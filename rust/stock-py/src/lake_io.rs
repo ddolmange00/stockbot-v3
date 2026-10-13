@@ -28,7 +28,7 @@ use arrow::array::{
 use arrow::datatypes::{DataType, Int64Type, Schema};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList};
+use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PySet, PyTuple};
 
 use stock_data::bar::Bar;
 use stock_domain::arrow_schema::{Timeframe, bars_schema};
@@ -75,7 +75,7 @@ const BARS_COLUMNS: [&str; 14] = [
 /// revision+1 로 다시 실어야 하므로 `ts_ns` 단독 키는 정정을 덮어쓴다.
 const BARS_KEY_COLUMNS: [&str; 3] = ["instrument_id", "ts_ns", "revision"];
 
-fn lake_err(err: LakeError) -> PyErr {
+pub(crate) fn lake_err(err: LakeError) -> PyErr {
     PyRuntimeError::new_err(err.to_string())
 }
 
@@ -88,7 +88,7 @@ fn arg_err<E: std::fmt::Display>(err: E) -> PyErr {
 /// 이 모듈의 두 갈래(`ValueError` = 내 인자가 틀렸다 · `RuntimeError` = lake 가 거부했다)를
 /// 유지하기 위한 것이다. 인자 검사를 lake 가 하는 함수(`gc` 의 grace 바닥)는 거부가 `LakeError`
 /// 로 나오지만 고칠 쪽은 호출자다.
-fn lake_arg_err(err: LakeError) -> PyErr {
+pub(crate) fn lake_arg_err(err: LakeError) -> PyErr {
     match err {
         LakeError::InvalidArgument { field, reason } => {
             PyValueError::new_err(format!("{field}: {reason}"))
@@ -817,6 +817,7 @@ pub(crate) fn commit_bar_rows(
 /// (약 60만 행)를 파이썬 dict 로 읽던 경로(리드 46 2026-10-13 메모리 인벤토리 #1)를 대신한다.
 #[pyfunction]
 #[pyo3(signature = (root, market, tf, date_iso, instrument_id, *, verify="sha256", extended=false))]
+#[allow(clippy::too_many_arguments)]
 fn lake_read_bars_instrument(
     py: Python<'_>,
     root: &str,
@@ -1511,7 +1512,7 @@ const CANONICAL_DATASETS: [(&str, &str, &str); 10] = [
     ),
 ];
 
-fn canonical_binding(dataset: &str) -> PyResult<(&'static str, &'static str)> {
+pub(crate) fn canonical_binding(dataset: &str) -> PyResult<(&'static str, &'static str)> {
     CANONICAL_DATASETS
         .iter()
         .find(|(name, _, _)| *name == dataset)
@@ -1533,7 +1534,11 @@ fn canonical_binding(dataset: &str) -> PyResult<(&'static str, &'static str)> {
 /// dataset 별 행 규칙(`stock_domain::canonical` · `stock_domain::feature_rows`). 커밋 전에 여기서
 /// 한 번, lake 가 다시 한 번 본다 — 앞의 것은 위치를 담은 `ValueError` 를 주고, 뒤의 것은 이
 /// 바인딩을 거치지 않은 writer 까지 막는다.
-fn validate_rows_arg(dataset: &str, partition: &str, batches: &[RecordBatch]) -> PyResult<()> {
+pub(crate) fn validate_rows_arg(
+    dataset: &str,
+    partition: &str,
+    batches: &[RecordBatch],
+) -> PyResult<()> {
     // 규칙은 한 곳에만 있다 — `stock_lake::schema::validate_rows` 가 dataset 별 행 규칙·파티션
     // 대조·payload 정규형까지 전부 소유하고, 여기서는 그 거부를 호출자 잘못(`ValueError`)으로
     // 옮기기만 한다. 커밋 경로가 같은 검사를 다시 하지만 그것은 이 바인딩을 거치지 않는 writer 를
@@ -1769,7 +1774,7 @@ fn hex_nibble(byte: u8) -> Option<u8> {
     }
 }
 
-fn encode_digest(bytes: &[u8]) -> String {
+pub(crate) fn encode_digest(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         out.push_str(&format!("{byte:02x}"));
@@ -1782,7 +1787,7 @@ fn encode_digest(bytes: &[u8]) -> String {
 /// 키 집합은 스키마 열과 **정확히** 같아야 한다. 누락 키를 NULL 로 채우지 않는 이유는 bars 와
 /// 같다: 빠뜨린 열과 "없다고 진술한 열"은 다른 사실이고, 전자를 후자로 바꾸면 결손이 데이터가
 /// 된다. 비-nullable 열의 `None` 도 마찬가지로 거부한다.
-fn rows_to_batch(schema: &Schema, rows: &Bound<'_, PyAny>) -> PyResult<RecordBatch> {
+pub(crate) fn rows_to_batch(schema: &Schema, rows: &Bound<'_, PyAny>) -> PyResult<RecordBatch> {
     let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
     let mut columns: Vec<ColumnValues> = schema
         .fields()
@@ -2082,20 +2087,20 @@ fn lake_commit_rows(
 }
 
 /// 행 dict 커밋 한 건의 대상 — `lake_commit_rows` 와 `lake_commit_features` 가 같은 경로를 쓴다.
-struct RowsCommit<'a> {
-    root: &'a str,
-    dataset: &'a str,
-    schema_version: &'static str,
-    key_columns: &'a [&'a str],
-    partition: &'a str,
-    writer_id: &'a str,
-    source_revisions: &'a [String],
-    expected_prev: u64,
+pub(crate) struct RowsCommit<'a> {
+    pub(crate) root: &'a str,
+    pub(crate) dataset: &'a str,
+    pub(crate) schema_version: &'static str,
+    pub(crate) key_columns: &'a [&'a str],
+    pub(crate) partition: &'a str,
+    pub(crate) writer_id: &'a str,
+    pub(crate) source_revisions: &'a [String],
+    pub(crate) expected_prev: u64,
     /// features: 행 규칙이 완전 동일 행을 허용하므로 접기 **전** 목록을 검증한다 — 거부 메시지의
     /// `rows[i]` 가 호출자가 보낸 위치와 같다. canonical 은 "한 사실에 두 행" 규칙이 있어 접은 뒤.
-    validate_before_collapse: bool,
+    pub(crate) validate_before_collapse: bool,
     /// features: 다음 generation 이 커밋된 행을 모두 그대로 담는지 확인한다(추가만 허용).
-    append_only: bool,
+    pub(crate) append_only: bool,
 }
 
 /// 행 dict → 계약 스키마 batch → (행 규칙) → 같은 행 접기 → (행 규칙) → (추가만 허용) → CAS 커밋.
@@ -2107,6 +2112,18 @@ fn commit_rows(
     let contract =
         lake_schema::expected_schema(target.dataset, target.schema_version).map_err(lake_err)?;
     let batch = rows_to_batch(&contract, rows)?;
+    commit_batch(py, target, batch, None)
+}
+
+/// [`commit_rows`] after the rows are a batch. `committed` = the generation the batch was merged
+/// onto, when the caller holds it (the append-only check then reads it from there instead of
+/// reading the partition again; the CAS on `expected_prev` still refuses a generation that moved).
+pub(crate) fn commit_batch(
+    py: Python<'_>,
+    target: RowsCommit<'_>,
+    batch: RecordBatch,
+    committed: Option<&[RecordBatch]>,
+) -> PyResult<Py<PyDict>> {
     if target.validate_before_collapse {
         validate_rows_arg(
             target.dataset,
@@ -2124,7 +2141,11 @@ fn commit_rows(
         validate_rows_arg(target.dataset, target.partition, &batches)?;
     }
     if target.append_only {
-        refuse_dropped_rows(py, &target, &batches)?;
+        match committed {
+            Some(held) => stock_domain::feature_rows::validate_features_append(held, &batches)
+                .map_err(arg_err)?,
+            None => refuse_dropped_rows(py, &target, &batches)?,
+        }
     }
 
     let request = CommitRequest {
@@ -2187,6 +2208,90 @@ fn lake_read_rows(
 ) -> PyResult<Py<PyDict>> {
     canonical_binding(dataset)?;
     read_rows(py, root, dataset, partition, verify)
+}
+
+/// 커밋된 canonical 파티션 행의 `columns` 값 묶음 집합 — 행을 dict 로 만들지 않는 "이미 있는 키" 읽기
+/// (리드 46 2026-10-13 메모리 인벤토리 #8c, `backfill_kr_values.held_values`). 반환 = 커밋된 것이 없으면
+/// `None`, 아니면 `{(값, …)}`(문자열 튜플의 `set`). 각 열은 Arrow cast 로 문자열이 된다 — `Date32` =
+/// `YYYY-MM-DD`(`lake_read_rows` 의 표기), 정수 = 십진. `only = (열, 값)` 이면 그 열(같은 cast)이 값과 같은
+/// 행만. 격리된 파일이 있으면 `RuntimeError`, 키 칸의 null 도 `RuntimeError` 다(키 열은 비-nullable —
+/// `str(None)` 을 키로 만들지 않는다).
+#[pyfunction]
+#[pyo3(signature = (root, dataset, partition, columns, *, only=None))]
+fn lake_rows_key_set<'py>(
+    py: Python<'py>,
+    root: &str,
+    dataset: &str,
+    partition: &str,
+    columns: Vec<String>,
+    only: Option<(String, String)>,
+) -> PyResult<Option<Bound<'py, PySet>>> {
+    canonical_binding(dataset)?;
+    let root_path = Path::new(root);
+    let dir = layout::partition_dir(root_path, dataset, partition).map_err(lake_arg_err)?;
+    let Some(generation) = py.detach(|| layout::read_current(&dir)).map_err(lake_err)? else {
+        return Ok(None);
+    };
+    let outcome = py
+        .detach(|| {
+            stock_lake::reader::read_generation(
+                root_path,
+                dataset,
+                partition,
+                generation,
+                Verify::Sha256,
+            )
+        })
+        .map_err(lake_err)?;
+    if !outcome.quarantined.is_empty() {
+        return Err(PyRuntimeError::new_err(format!(
+            "{dataset}/{partition}: 격리된 파일이 있거나 읽는 사이 generation 이 바뀌었다"
+        )));
+    }
+    let mut keys: std::collections::HashSet<Vec<String>> = std::collections::HashSet::new();
+    for batch in &outcome.batches {
+        let text = |name: &str| -> PyResult<StringArray> {
+            let column = batch
+                .column_by_name(name)
+                .ok_or_else(|| PyValueError::new_err(format!("{dataset} 에 {name} 열이 없다")))?;
+            let cast = arrow::compute::cast(column, &DataType::Utf8)
+                .map_err(|err| PyRuntimeError::new_err(format!("{name}: {err}")))?;
+            cast.as_any()
+                .downcast_ref::<StringArray>()
+                .cloned()
+                .ok_or_else(|| PyRuntimeError::new_err(format!("{name} 이 문자열로 바뀌지 않았다")))
+        };
+        let picked = columns
+            .iter()
+            .map(|name| text(name))
+            .collect::<PyResult<Vec<_>>>()?;
+        let filter = match &only {
+            None => None,
+            Some((name, value)) => Some((text(name)?, value.as_str())),
+        };
+        for i in 0..batch.num_rows() {
+            if let Some((array, value)) = &filter
+                && (array.is_null(i) || array.value(i) != *value)
+            {
+                continue;
+            }
+            let mut key = Vec::with_capacity(picked.len());
+            for (array, name) in picked.iter().zip(&columns) {
+                if array.is_null(i) {
+                    return Err(PyRuntimeError::new_err(format!(
+                        "{dataset}/{partition}: {name}[{i}] 가 null 이다 — 키 열이 아니다"
+                    )));
+                }
+                key.push(array.value(i).to_string());
+            }
+            keys.insert(key);
+        }
+    }
+    let out = PySet::empty(py)?;
+    for key in keys {
+        out.add(PyTuple::new(py, key)?)?;
+    }
+    Ok(Some(out))
 }
 
 /// `investor_flows` 의 시점 읽기(`stock_lake::investor_flows::read_window`, DAT-29 ②) — 요청한 종목·세션 창.
@@ -2468,6 +2573,156 @@ fn lake_commit_features(
     )
 }
 
+/// `features.v1` 한 파티션의 읽기 → 병합 → 커밋을 Rust 에서 한 번에(리드 46 2026-10-13 메모리 인벤토리 #3).
+///
+/// 커밋된 세대는 Arrow 로 읽고(`stock_domain::feature_rows::feature_rows` 가 배열에서 빌려 온 행),
+/// 새 행만 파이썬에서 온다. 병합 규칙은 `stock_data::rows_merge::features::merge_features`(첫 수신 유지 —
+/// 같은 값 재관측, 다른 값 충돌 줄, 커밋된 행은 그대로)이고, 다음 세대는 커밋된 batch 와 새 행 batch 에서
+/// `interleave` 로 만든다(행이 파이썬 dict 로 돌아오지 않는다). 순서: 병합 순서 `(feature_id, ts_ns)`, 또는
+/// `instrument_first` 면 그 위에 `(instrument_id, feature_id, ts_ns)` 안정 정렬(종목 범위 파티션의 row-group
+/// 통계용 — `ingest_symbol_features`·`_open_commit` 이 하던 정렬). 계보 = `revisions` ∪ 커밋된 세대의 계보.
+///
+/// 반환 `{"partition_rows", "added", "reobserved", "conflicts", "commit"}` — `added` = 들어간 새 행(호출자의
+/// 객체 그대로), `commit` = `lake_commit_features` 와 같은 요약, 새 행이 없거나 `write=False` 면 `None`.
+/// `write=False` 도 새 행이 있으면 다음 세대를 커밋과 같은 규칙으로 검증한다(dry run 이 커밋이 거부할 것을
+/// 녹색으로 보고하지 않게). 격리된 파일이 있으면 `RuntimeError`.
+#[pyfunction]
+#[pyo3(signature = (root, partition, rows, revisions, *, writer_id, instrument_first, write=true))]
+#[allow(clippy::too_many_arguments)]
+fn features_snapshot_commit(
+    py: Python<'_>,
+    root: &str,
+    partition: &str,
+    rows: &Bound<'_, PyAny>,
+    revisions: Vec<String>,
+    writer_id: &str,
+    instrument_first: bool,
+    write: bool,
+) -> PyResult<Py<PyDict>> {
+    use stock_data::rows_merge::features::{FeatureSlot, merge_features};
+    let dataset = domain_lake::FEATURES_DATASET;
+    let contract = Arc::new(
+        lake_schema::expected_schema(dataset, lake_schema::FEATURES_V1).map_err(lake_err)?,
+    );
+    let incoming = rows_to_batch(&contract, rows)?;
+    let objects: Vec<Bound<'_, PyAny>> = rows.try_iter()?.collect::<PyResult<_>>()?;
+    let root_path = Path::new(root);
+    let dir = layout::partition_dir(root_path, dataset, partition).map_err(lake_arg_err)?;
+    let current = py.detach(|| layout::read_current(&dir)).map_err(lake_err)?;
+    let (committed, committed_revisions, expected_prev) = match current {
+        None => (Vec::new(), Vec::new(), 0),
+        Some(generation) => {
+            let (outcome, held) = py
+                .detach(|| {
+                    let outcome = stock_lake::reader::read_generation(
+                        root_path,
+                        dataset,
+                        partition,
+                        generation,
+                        Verify::Sha256,
+                    )?;
+                    let manifest = stock_lake::reader::read_manifest_at(
+                        root_path, dataset, partition, generation,
+                    )?;
+                    Ok::<_, LakeError>((outcome, manifest.source_revisions().to_vec()))
+                })
+                .map_err(lake_err)?;
+            if !outcome.quarantined.is_empty() {
+                return Err(PyRuntimeError::new_err(format!(
+                    "{partition}: 격리된 파일이 있다(generation {generation}) — 병합할 수 없다"
+                )));
+            }
+            // One schema for the interleave: the contract's (a file's own schema may carry metadata).
+            let batches = outcome
+                .batches
+                .iter()
+                .map(|batch| RecordBatch::try_new(contract.clone(), batch.columns().to_vec()))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|err| PyRuntimeError::new_err(err.to_string()))?;
+            (batches, held, generation)
+        }
+    };
+    let held_rows = stock_domain::feature_rows::feature_rows(&committed).map_err(|err| {
+        PyRuntimeError::new_err(format!("{partition}: 커밋된 행을 읽지 못했다: {err}"))
+    })?;
+    let new_rows = stock_domain::feature_rows::feature_rows(std::slice::from_ref(&incoming))
+        .map_err(arg_err)?;
+    let merged = merge_features(&held_rows, &new_rows);
+    let mut slots = merged.rows;
+    if instrument_first {
+        let row_of = |slot: &FeatureSlot| match *slot {
+            FeatureSlot::Existing(i) => &held_rows[i],
+            FeatureSlot::Incoming(i) => &new_rows[i],
+        };
+        // Stable: ties keep the merge order, as Python's `list.sort` did.
+        slots.sort_by(|a, b| {
+            let (x, y) = (row_of(a), row_of(b));
+            (x.instrument_id, x.feature_id, x.ts_ns).cmp(&(y.instrument_id, y.feature_id, y.ts_ns))
+        });
+    }
+    let out = PyDict::new(py);
+    out.set_item("partition_rows", slots.len())?;
+    let added = PyList::empty(py);
+    for i in &merged.added {
+        added.append(&objects[*i])?;
+    }
+    out.set_item("added", added)?;
+    out.set_item("reobserved", merged.reobserved)?;
+    out.set_item("conflicts", merged.conflicts.clone())?;
+    out.set_item("commit", py.None())?;
+    if merged.added.is_empty() {
+        return Ok(out.unbind());
+    }
+    // The next generation from the two batches: (0, i) = committed row i, (1, i) = incoming row i.
+    let base = if committed.is_empty() {
+        RecordBatch::new_empty(contract.clone())
+    } else {
+        arrow::compute::concat_batches(&contract, &committed)
+            .map_err(|err| PyRuntimeError::new_err(err.to_string()))?
+    };
+    let picks: Vec<(usize, usize)> = slots
+        .iter()
+        .map(|slot| match *slot {
+            FeatureSlot::Existing(i) => (0, i),
+            FeatureSlot::Incoming(i) => (1, i),
+        })
+        .collect();
+    drop(held_rows);
+    let next = arrow::compute::interleave_record_batch(&[&base, &incoming], &picks)
+        .map_err(|err| PyRuntimeError::new_err(err.to_string()))?;
+    drop(base);
+    let source_revisions: Vec<String> = revisions
+        .into_iter()
+        .chain(committed_revisions)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if !write {
+        validate_rows_arg(dataset, partition, std::slice::from_ref(&next))?;
+        stock_domain::feature_rows::validate_features_append(
+            &committed,
+            std::slice::from_ref(&next),
+        )
+        .map_err(arg_err)?;
+        return Ok(out.unbind());
+    }
+    let target = RowsCommit {
+        root,
+        dataset,
+        schema_version: lake_schema::FEATURES_V1,
+        key_columns: &FEATURES_KEY_COLUMNS,
+        partition,
+        writer_id,
+        source_revisions: &source_revisions,
+        expected_prev,
+        validate_before_collapse: true,
+        append_only: true,
+    };
+    let summary = commit_batch(py, target, next, Some(&committed))?;
+    out.set_item("commit", summary)?;
+    Ok(out.unbind())
+}
+
 /// 커밋된 feature 행을 읽는다 — 반환 모양은 `lake_read_rows` 와 같다.
 #[pyfunction]
 #[pyo3(signature = (root, partition, *, verify="sha256"))]
@@ -2488,6 +2743,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lake_commit_rows, m)?)?;
     m.add_function(wrap_pyfunction!(lake_validate_rows, m)?)?;
     m.add_function(wrap_pyfunction!(lake_read_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(lake_rows_key_set, m)?)?;
     m.add_function(wrap_pyfunction!(investor_flows_window, m)?)?;
     m.add_function(wrap_pyfunction!(canonical_partition, m)?)?;
     m.add_function(wrap_pyfunction!(market_features_partition, m)?)?;
@@ -2495,6 +2751,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(relations_partition, m)?)?;
     m.add_function(wrap_pyfunction!(lake_commit_features, m)?)?;
     m.add_function(wrap_pyfunction!(lake_read_features, m)?)?;
+    m.add_function(wrap_pyfunction!(features_snapshot_commit, m)?)?;
     m.add_function(wrap_pyfunction!(lake_current_generation, m)?)?;
     m.add_function(wrap_pyfunction!(lake_generation_lineage, m)?)?;
     m.add_function(wrap_pyfunction!(lake_recover, m)?)?;

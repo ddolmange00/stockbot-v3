@@ -76,6 +76,10 @@ pub const ANALYSIS_ARTIFACTS_V1: &str = "analysis_artifacts.v1";
 pub const KNOWLEDGE_EVENTS_DATASET: &str = "knowledge_events";
 /// Original summary bytes and separate preparation/publication observations.
 pub const KNOWLEDGE_EVENTS_V1: &str = "knowledge_events.v1";
+/// The instrument page's company reports (`plan/impl/COMPANY-REPORT.md`), one row per report.
+pub const COMPANY_REPORT_DATASET: &str = "company_report";
+/// First contract of [`COMPANY_REPORT_DATASET`].
+pub const COMPANY_REPORT_V1: &str = "company_report.v1";
 /// Deep (per-request) analyses, one row per instrument and analysis revision.
 pub const ANALYSIS_DEEP_DATASET: &str = "analysis_deep";
 /// First contract of [`ANALYSIS_DEEP_DATASET`].
@@ -489,6 +493,32 @@ pub fn analysis_deep_schema_v1() -> Schema {
         Field::new("source_bytes", DataType::Int64, false),
         Field::new("source_mtime_ns", DataType::Int64, true),
         Field::new("imported_at_ns", DataType::Int64, false),
+        utf8("document", false),
+    ])
+}
+
+/// `company_report.v1` — one stored company report (`stock_analysis::report::contract::Report`,
+/// `plan/impl/COMPANY-REPORT.md` §5) per row, partition `market=<M>/bucket=<NN>` (the
+/// `analysis_deep` symbol buckets). `document` is the report's JSON text verbatim (its bundle
+/// included); the identity, the bundle it was written from, the model and prompt revision, the
+/// check status and the creation instant are columns, so a reader picks an instrument's latest
+/// report — or the report of one bundle — without opening a document. Rows are appended, never
+/// replaced.
+pub fn company_report_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("instrument_id", false),
+        utf8("market", false),
+        utf8("report_id", false),
+        utf8("bundle_id", false),
+        utf8("as_of", false),
+        Field::new("as_of_ns", DataType::Int64, false),
+        utf8("model", false),
+        utf8("prompt_revision", false),
+        utf8("checker_revision", false),
+        utf8("check_status", false),
+        Field::new("created_at_ns", DataType::Int64, false),
+        utf8("document_sha256", false),
+        Field::new("document_bytes", DataType::Int64, false),
         utf8("document", false),
     ])
 }

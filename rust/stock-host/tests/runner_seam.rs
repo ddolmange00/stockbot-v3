@@ -2679,6 +2679,103 @@ fn runner_state_round_trips_the_generation_nine_snapshot() {
     assert!(state_recovered_missing(&mut world));
 }
 
+/// `id`'s scenario `scenario_id` at `revision`, entering at `entry`, alive
+/// until 10 000.
+fn envelope(
+    id: &CandidateId,
+    scenario_id: &str,
+    revision: u32,
+    entry: i64,
+) -> stock_domain::scenario::ScenarioEnvelope {
+    use stock_domain::numeric::Price;
+    use stock_domain::scenario::{Invalidation, InvalidationKind, ScenarioCoordinates};
+    let coordinates = ScenarioCoordinates::new(
+        Price::new(entry, 0).unwrap(),
+        Some(Price::new(entry - 500, 0).unwrap()),
+        None,
+        "await_break_accept".to_string(),
+        10_000,
+    )
+    .unwrap();
+    stock_domain::scenario::ScenarioEnvelope::new(
+        scenario_id.to_string(),
+        revision,
+        id.clone(),
+        id.horizon(),
+        String::new(),
+        Vec::new(),
+        coordinates,
+        vec![Invalidation {
+            kind: InvalidationKind::Thesis,
+            spec: "rvol_collapse".to_string(),
+        }],
+        "1.0.0".to_string(),
+        Vec::new(),
+    )
+    .unwrap()
+}
+
+/// Runtime generation 25 (TRADING-PIPELINE §7-3, `CandidateRegistry::revise_scenario`): a
+/// `SCENARIO_READY` candidate's scenario moves only to its next revision of the same
+/// scenario. The commit keeps refusing a rewrite of the revision it holds, a skipped
+/// revision and another scenario's — and admits revision 2, the replaced one kept in
+/// `candidate_scenario_history` (Mac n15: the commit's own history rule still refused
+/// every revision the trigger admits, so a revision was rolled back each tick).
+#[test]
+fn a_ready_candidates_scenario_moves_only_to_its_next_revision() {
+    let mut world = World::new();
+    let (mut registry, id) = discovered(100);
+    registry
+        .advance(&id, CandidateState::Observing, 200)
+        .unwrap();
+    registry
+        .attach_scenario(&id, envelope(&id, "SCN-1", 1, 9_900), 300)
+        .unwrap();
+    let ready = record_of(&registry, &id);
+    commit(
+        &mut world,
+        TickCommit {
+            candidates: vec![candidate(ready.clone(), None)],
+            ..TickCommit::default()
+        },
+    )
+    .unwrap();
+    let only = |record: CandidateRecordWire| TickCommit {
+        candidates: vec![candidate(record, Some(1))],
+        ..TickCommit::default()
+    };
+    for (scenario_id, revision, what) in [
+        ("SCN-1", 1, "the revision it holds, rewritten"),
+        ("SCN-1", 3, "a skipped revision"),
+        ("SCN-2", 2, "another scenario's"),
+    ] {
+        let mut forged = ready.clone();
+        forged.scenario = Some(envelope(&id, scenario_id, revision, 9_200));
+        forged.revision += 1;
+        assert!(forged.scenario != ready.scenario, "{what}");
+        refused_cleanly(
+            &mut world,
+            only(forged),
+            "a candidate record may not rewrite its history",
+        );
+    }
+
+    registry
+        .revise_scenario(&id, envelope(&id, "SCN-1", 2, 9_200), 400)
+        .unwrap();
+    let revised = record_of(&registry, &id);
+    let receipt = commit(&mut world, only(revised)).unwrap();
+    assert_eq!(receipt.candidate_versions[id.as_str()], 2);
+    assert_eq!(
+        world.count(
+            K::Runtime,
+            "SELECT count(*) FROM candidate_scenario_history WHERE revision = 1"
+        ),
+        1,
+        "the replaced revision is kept"
+    );
+}
+
 /// Every rewritable row moves by compare-and-swap and only forward; every
 /// append-only row is written once and recognised when handed in again. Each
 /// refusal writes nothing and leaves the writer alone.

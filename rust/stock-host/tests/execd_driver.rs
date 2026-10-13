@@ -1509,7 +1509,7 @@ fn a_limit_outside_the_band_its_plan_carries_is_refused_at_execds_preflight() {
     commit_rows(
         &rig.lake,
         &s1_partition(INSTRUMENT),
-        (0..5).map(|s| flat(INSTRUMENT, s)).collect(),
+        (0..10).map(|s| flat(INSTRUMENT, s)).collect(),
     );
     let mut driver = driver(&rig.lake);
     rig.tick(&mut driver, sec(2));
@@ -1539,17 +1539,25 @@ fn a_limit_outside_the_band_its_plan_carries_is_refused_at_execds_preflight() {
             && event.contains("PRICE_OUTSIDE_DAILY_LIMIT")),
         "{events:?}"
     );
-    // At its 상한가, on its own tick: the refusal above left the pair's truth
-    // to be restated — new risk is not admitted on it until a tick has.
-    let restated = rig.tick(&mut driver, sec(4));
+    // At its 상한가, on its own tick: the refusal above, applied, left the
+    // pair's truth `RECOVERING` (`invalidate_truth`), and a refusal at
+    // preflight is no venue answer — the pair is restated at its interval,
+    // not at once. New risk is admitted once it has been.
+    let interval = sec(2) + RECONCILE_INTERVAL_NS;
+    let restated = rig.tick(&mut driver, interval);
+    assert!(restated.reconcile_run(), "due at the interval: {restated:?}");
+    assert_eq!(
+        rig.truth(K::Runtime, INSTRUMENT).as_deref(),
+        Some("MATCHED")
+    );
     let mut at = entry("int-band-at", &instrument(), PRICE, rig.account_revision());
     at.price_band = band(PRICE);
     assert_eq!(
         rig.commit(vec![at], Vec::new()).len(),
         1,
-        "admitted once the pair is restated: {restated:?}"
+        "admitted once the pair is restated"
     );
-    let report = rig.tick(&mut driver, sec(5));
+    let report = rig.tick(&mut driver, interval + SECOND);
     assert_ne!(rig.order_state("int-band-at"), "REJECTED", "{report:?}");
 }
 
@@ -3051,7 +3059,9 @@ fn an_after_market_protective_sell_fills_on_the_after_market_tape() {
     let mut plan = exit("int-exit", "lot-int-lot", SHARES, None, revision, lot);
     plan.session = stock_execution::OrderSession::KrxAfterMarket;
     rig.commit(vec![plan], Vec::new());
-    let sent = rig.tick(&mut driver, submitted);
+    // The commit's frame took the clock's next nanosecond: the drive is a
+    // second on, still inside the 16:05 minute.
+    let sent = rig.tick(&mut driver, submitted + SECOND);
     assert_eq!(sent.submissions, 1, "inside the window: {sent:?}");
     assert_eq!(sent.fills, 0, "the 16:05 minute has not ended");
     assert_eq!(rig.order_state("int-exit"), "ACK");

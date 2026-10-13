@@ -44,6 +44,7 @@
 pub mod account_toss;
 pub mod analysis;
 pub mod analysis_request;
+pub mod company_report;
 pub mod atlas;
 pub mod blank;
 pub mod briefing;
@@ -281,6 +282,7 @@ pub async fn start_with_commands(
             warming.warm();
         })?;
     let analysis_requests = Arc::new(analysis_request::Requests::new(&config.repo_root));
+    let company_reports = Arc::new(company_report::Reports::new(&config.repo_root));
     // The desk's live view (plan/UI.md §19): the collector's state directory
     // is the first `--runtime-state` — the one `stockctl` starts it in.
     let live = live::LiveHub::new(config.runtime.state_dirs.first().cloned(), Arc::clone(&hub));
@@ -288,6 +290,7 @@ pub async fn start_with_commands(
     let app = server::router(AppState {
         store: Arc::clone(&store),
         analysis_requests,
+        company_reports,
         live,
         hub: Arc::clone(&hub),
         assets,

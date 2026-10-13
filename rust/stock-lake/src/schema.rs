@@ -45,6 +45,7 @@
 //! | `analysis_universe` | `analysis_universe.v3` | additive original annual pair pins and component exclusions |
 //! | `analysis_evaluations` | `analysis_evaluations.v1` | [`crate::analysis_schema`] |
 //! | `analysis_deep` | `analysis_deep.v1` | [`crate::analysis_schema`] |
+//! | `company_report` | `company_report.v1` | [`crate::analysis_schema`] — the instrument page's company reports |
 //! | `filing_documents` | `filing_documents.v1` | [`crate::analysis_schema`] |
 //! | `filing_digests` | `filing_digests.v1` | [`crate::analysis_schema`] |
 //! | `provider_cache` | `provider_cache.v1` | [`crate::analysis_schema`] |
@@ -85,17 +86,18 @@ use crate::analysis_schema::{
     ANALYSIS_SCORES_DATASET, ANALYSIS_SCORES_HISTORY_DATASET, ANALYSIS_SCORES_HISTORY_V1,
     ANALYSIS_SCORES_V1, ANALYSIS_UNIVERSE_DATASET, ANALYSIS_UNIVERSE_V1, ANALYSIS_UNIVERSE_V2,
     ANALYSIS_UNIVERSE_V3, CHART_LATEST_DATASET, CHART_LATEST_V1, CHART_SERIES_DATASET,
-    CHART_SERIES_V1, CORE_SCREEN_DATASET, CORE_SCREEN_ROWS_DATASET, CORE_SCREEN_ROWS_V1,
-    CORE_SCREEN_V1, EDGE_EVENTS_DATASET, EDGE_EVENTS_V1, EDGE_STATS_DATASET, EDGE_STATS_V1,
-    FILING_DIGESTS_DATASET, FILING_DIGESTS_V1, FILING_DOCUMENTS_DATASET, FILING_DOCUMENTS_V1,
-    FUNDAMENTAL_PERIODS_DATASET, FUNDAMENTAL_PERIODS_V1, FUNDAMENTAL_PERIODS_V2,
-    INSTRUMENT_REFERENCE_DATASET, INSTRUMENT_REFERENCE_V1, INSTRUMENT_REFERENCE_V2,
-    KNOWLEDGE_EVENTS_DATASET, KNOWLEDGE_EVENTS_V1, PROVIDER_CACHE_DATASET, PROVIDER_CACHE_V1,
-    SETUP_EVENTS_DATASET, SETUP_EVENTS_V1, TAG_EDGE_OBS_DATASET, TAG_EDGE_OBS_V1,
-    TAG_EDGE_STATS_DATASET, TAG_EDGE_STATS_V1, acc_inputs_rows_schema_v1,
-    analysis_artifacts_schema_v1, analysis_deep_schema_v1, analysis_evaluations_schema_v1,
-    analysis_scores_schema_v1, analysis_universe_schema_v1, analysis_universe_schema_v2,
-    analysis_universe_schema_v3, chart_latest_schema_v1, chart_series_schema_v1,
+    CHART_SERIES_V1, COMPANY_REPORT_DATASET, COMPANY_REPORT_V1, CORE_SCREEN_DATASET,
+    CORE_SCREEN_ROWS_DATASET, CORE_SCREEN_ROWS_V1, CORE_SCREEN_V1, EDGE_EVENTS_DATASET,
+    EDGE_EVENTS_V1, EDGE_STATS_DATASET, EDGE_STATS_V1, FILING_DIGESTS_DATASET, FILING_DIGESTS_V1,
+    FILING_DOCUMENTS_DATASET, FILING_DOCUMENTS_V1, FUNDAMENTAL_PERIODS_DATASET,
+    FUNDAMENTAL_PERIODS_V1, FUNDAMENTAL_PERIODS_V2, INSTRUMENT_REFERENCE_DATASET,
+    INSTRUMENT_REFERENCE_V1, INSTRUMENT_REFERENCE_V2, KNOWLEDGE_EVENTS_DATASET,
+    KNOWLEDGE_EVENTS_V1, PROVIDER_CACHE_DATASET, PROVIDER_CACHE_V1, SETUP_EVENTS_DATASET,
+    SETUP_EVENTS_V1, TAG_EDGE_OBS_DATASET, TAG_EDGE_OBS_V1, TAG_EDGE_STATS_DATASET,
+    TAG_EDGE_STATS_V1, acc_inputs_rows_schema_v1, analysis_artifacts_schema_v1,
+    analysis_deep_schema_v1, analysis_evaluations_schema_v1, analysis_scores_schema_v1,
+    analysis_universe_schema_v1, analysis_universe_schema_v2, analysis_universe_schema_v3,
+    chart_latest_schema_v1, chart_series_schema_v1, company_report_schema_v1,
     core_screen_rows_schema_v1, core_screen_schema_v1, edge_events_schema_v1, edge_stats_schema_v1,
     filing_digests_schema_v1, filing_documents_schema_v1, fundamental_periods_schema_v1,
     fundamental_periods_schema_v2, instrument_reference_schema_v1, instrument_reference_schema_v2,
@@ -193,7 +195,7 @@ pub const STREAM_COVERAGE_DATASET: &str = "stream_coverage";
 pub const STREAM_COVERAGE_V1: &str = "stream_coverage.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 47] = [
+pub const KNOWN: [(&str, &[&str]); 48] = [
     ("bars", &[BARS_V1, BARS_V2]),
     // Extended-session (pre-/after-market) minutes: the `bars` columns, kept
     // out of `bars` whose minutes every reader takes as the regular session
@@ -292,6 +294,9 @@ pub const KNOWN: [(&str, &[&str]); 47] = [
     (TAG_EDGE_STATS_DATASET, &[TAG_EDGE_STATS_V1]),
     // The HIDDEN_GEM producer's acc_inputs.v1 snapshots (per-run JSON files until 2026-10-04).
     (ACC_INPUTS_DATASET, &[ACC_INPUTS_ROWS_V1]),
+    // plan/impl/COMPANY-REPORT.md: the instrument page's company reports (LLM opinion, never a
+    // runner input).
+    (COMPANY_REPORT_DATASET, &[COMPANY_REPORT_V1]),
 ];
 
 /// Dataset of the collector's REST minute tape (`stock_stream::tape`).
@@ -733,6 +738,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         (TAG_EDGE_OBS_DATASET, TAG_EDGE_OBS_V1) => Ok(tag_edge_obs_schema_v1()),
         (TAG_EDGE_STATS_DATASET, TAG_EDGE_STATS_V1) => Ok(tag_edge_stats_schema_v1()),
         (ACC_INPUTS_DATASET, ACC_INPUTS_ROWS_V1) => Ok(acc_inputs_rows_schema_v1()),
+        (COMPANY_REPORT_DATASET, COMPANY_REPORT_V1) => Ok(company_report_schema_v1()),
         _ => Err(LakeError::UnknownSchemaVersion {
             dataset: dataset.to_string(),
             schema_version: schema_version.to_string(),
@@ -749,7 +755,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
 /// an arm in [`dataset_rules`]; a dataset in neither is refused at commit
 /// (`every_known_dataset_declares_its_row_rules` keeps the two in step, so a
 /// new dataset cannot slip through with no validation at all).
-pub const NO_ROW_RULES: [&str; 36] = [
+pub const NO_ROW_RULES: [&str; 37] = [
     "bars",
     BARS_EXT_DATASET,
     BARS_REST_DATASET,
@@ -786,6 +792,7 @@ pub const NO_ROW_RULES: [&str; 36] = [
     TAG_EDGE_OBS_DATASET,
     TAG_EDGE_STATS_DATASET,
     ACC_INPUTS_DATASET,
+    COMPANY_REPORT_DATASET,
 ];
 
 /// The row rules of a `dataset` that declares some — `None` when it declares

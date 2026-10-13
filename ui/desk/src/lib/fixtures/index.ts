@@ -330,6 +330,9 @@ export function fixtureRuntime(_variant: FixtureVariant, req: RuntimeRequest): u
       return req.market === 'KR'
         ? wrap('ui.runtime_gates.v1', 'f1a0c3e5b7d91e03', RUNTIME_GATES.kr as unknown as Golden)
         : wrap('ui.runtime_gates.v1', 'f1a0c3e5b7d91e04', RUNTIME_GATES.us as unknown as Golden);
+    // §16 목표 측정 — Rust 골든(`surface_review.rs` golden_measure_for_both_markets)이 생성되면 여기서 읽는다(생성 전 = 견본 없음).
+    case 'measure':
+      return null;
   }
 }
 

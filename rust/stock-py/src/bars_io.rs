@@ -703,6 +703,9 @@ fn bars_turnover_ranking(
     Ok(scan::turnover_ranking(&scan_rows(&read.batches)?, limit_ns))
 }
 
+/// One instrument's raw daily reference in `bars_day_refs`: `(close, high, low, price_scale)`.
+type DayRef = (i64, i64, i64, u8);
+
 /// One day's raw daily references of a `D1` partition: instrument → `(close, high, low,
 /// price_scale)` of the highest-revision row whose `source_id` is one of `sources` and whose
 /// `ts_ns` lies in `[start_ns, end_ns)` (the caller's local day). Empty when nothing is committed;
@@ -721,12 +724,12 @@ fn bars_day_refs(
     sources: Vec<String>,
     start_ns: i64,
     end_ns: i64,
-) -> PyResult<std::collections::HashMap<String, (i64, i64, i64, u8)>> {
+) -> PyResult<std::collections::HashMap<String, DayRef>> {
     let Some((_, read)) = read_optional(py, root, market, timeframe, date_iso)? else {
         return Ok(std::collections::HashMap::new());
     };
     let wanted: HashSet<&str> = sources.iter().map(String::as_str).collect();
-    let mut best: std::collections::HashMap<String, (u32, (i64, i64, i64, u8))> =
+    let mut best: std::collections::HashMap<String, (u32, DayRef)> =
         std::collections::HashMap::new();
     for batch in &read.batches {
         let instrument = typed::<StringArray>(batch, "instrument_id")?;
@@ -1033,6 +1036,62 @@ fn bars_bar_sources(
         return Ok(std::collections::HashMap::new());
     };
     Ok(scan::bar_sources(&scan_rows(&read.batches)?))
+}
+
+/// `ingest_benchmarks._committed_view`'s read of one partition (lead 46 2026-10-13 memory inventory
+/// #8b): `None` when nothing is committed, else `{"generation", "quarantined": [{"path", "reason"}],
+/// "benchmark": [(ts_ns, revision, source_id)], "labels": [ts_ns]}` — `benchmark` = the rows of
+/// `instrument_id` in read order (the job keeps, per session date, the highest revision, the later
+/// of equal ones), `labels` = the distinct `ts_ns` of every other instrument's rows, ascending. The
+/// session date of a `ts_ns` stays the caller's. A read with a quarantined file returns the
+/// quarantine list and empty `benchmark`/`labels` — the caller refuses it. The rows never cross into
+/// Python.
+#[pyfunction]
+fn bars_benchmark_view<'py>(
+    py: Python<'py>,
+    root: &str,
+    market: &str,
+    timeframe: &str,
+    date_iso: &str,
+    instrument_id: &str,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
+    let Some((_, read)) = read_optional(py, root, market, timeframe, date_iso)? else {
+        return Ok(None);
+    };
+    let quarantined = PyList::empty(py);
+    for (path, reason) in &read.quarantined {
+        let entry = PyDict::new(py);
+        entry.set_item("path", path)?;
+        entry.set_item("reason", reason)?;
+        quarantined.append(entry)?;
+    }
+    let mut benchmark: Vec<(i64, i64, String)> = Vec::new();
+    let mut labels: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
+    if read.quarantined.is_empty() {
+        for batch in &read.batches {
+            let instrument = typed::<StringArray>(batch, "instrument_id")?;
+            let ts = typed::<Int64Array>(batch, "ts_ns")?;
+            let revision = typed::<UInt32Array>(batch, "revision")?;
+            let source = typed::<StringArray>(batch, "source_id")?;
+            for i in 0..batch.num_rows() {
+                if instrument.value(i) == instrument_id {
+                    benchmark.push((
+                        ts.value(i),
+                        i64::from(revision.value(i)),
+                        source.value(i).to_string(),
+                    ));
+                } else {
+                    labels.insert(ts.value(i));
+                }
+            }
+        }
+    }
+    let out = PyDict::new(py);
+    out.set_item("generation", read.generation)?;
+    out.set_item("quarantined", quarantined)?;
+    out.set_item("benchmark", benchmark)?;
+    out.set_item("labels", labels.into_iter().collect::<Vec<i64>>())?;
+    Ok(Some(out))
 }
 
 // ── the commit plan ────────────────────────────────────────────────────────
@@ -1623,6 +1682,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bars_first_ts_of_other_sources, m)?)?;
     m.add_function(wrap_pyfunction!(bars_sources, m)?)?;
     m.add_function(wrap_pyfunction!(bars_bar_sources, m)?)?;
+    m.add_function(wrap_pyfunction!(bars_benchmark_view, m)?)?;
     m.add_function(wrap_pyfunction!(kis_minute_day, m)?)?;
     m.add_function(wrap_pyfunction!(kr_highs_lows, m)?)?;
     m.add_function(wrap_pyfunction!(kr_fear_greed, m)?)?;

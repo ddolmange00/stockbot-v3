@@ -1576,6 +1576,10 @@ impl AccPmParams {
 }
 
 /// The parameters of the position policy a package pins.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Copy params read once per pinned package; boxing the ladder variant would drop Copy"
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PositionPolicyParams {
     /// [`PositionGrammar::Swing`].

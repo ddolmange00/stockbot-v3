@@ -1,0 +1,467 @@
+//! The company report's public-data bundle (`company_report_bundle.v1`,
+//! `plan/impl/COMPANY-REPORT.md` §2): one instrument's code-built evidence and tables as of one
+//! instant, read from the lake and dropped after the request (the worker keeps no lane or cache).
+//!
+//! # What goes in
+//!
+//! Public company data only (AGENTS §4): the stored deep analysis (`analysis_deep.v1`) laid over
+//! stage 1 (`stock_analysis::read::merge_deep`), the filed periods, the D1 lanes of the
+//! instrument, its market index and its sector index, investor flows, dividends, the risk-free
+//! series and the valuation computed from them ([`sections`]). Nothing of the runner — no holding,
+//! plan, candidate, rank, lot, order, account or NAV — is read here; [`FORBIDDEN_KEYS`] is checked
+//! over the finished bundle.
+//!
+//! # Point in time
+//!
+//! `as_of` is the build instant. An item whose `available_at` is after it is not in the bundle.
+//! `bundle_id` is the sha256 of the bundle's content (inputs, evidence, tables, context — not
+//! `as_of`), so the same data builds the same id and the worker reuses its report.
+
+pub mod chart;
+pub mod format;
+pub mod sections;
+pub mod sources;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::process::ExitCode;
+
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use stock_analysis::report::contract::{
+    BUNDLE_SCHEMA, Bundle, Cause, Cell, Column, Context, Evidence, EvidenceValue, Grade,
+    InputState, Row, Table, Unit,
+};
+
+use crate::surface_http::runtime::RuntimeConfig;
+
+/// The builder's rule revision.
+pub const BUILDER_REVISION: &str = "report-bundle.2026-10-14.2";
+
+/// Keys no bundle may carry (runner state, accounts, keys — AGENTS §4).
+pub const FORBIDDEN_KEYS: [&str; 14] = [
+    "account",
+    "account_no",
+    "holding",
+    "position",
+    "lot",
+    "order",
+    "nav",
+    "candidate",
+    "plan",
+    "rank",
+    "entry_state",
+    "api_key",
+    "token",
+    "secret",
+];
+
+/// The bundle under construction.
+pub struct Builder {
+    market: String,
+    symbol: String,
+    as_of_ns: i64,
+    name: String,
+    evidence: Vec<Evidence>,
+    ids: BTreeSet<String>,
+    inputs: BTreeMap<String, InputState>,
+    tables: Vec<Table>,
+    context: Vec<Context>,
+}
+
+fn rfc3339_ns(ns: i64) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(ns)
+        .to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+}
+
+/// A cause.
+pub fn cause(code: &str, detail: impl Into<String>) -> Cause {
+    Cause {
+        code: code.to_owned(),
+        detail: detail.into(),
+    }
+}
+
+/// A numeric item for [`Builder::number`].
+pub struct Num<'a> {
+    /// Its id.
+    pub id: String,
+    /// Its input.
+    pub input: &'a str,
+    /// Its label.
+    pub label: String,
+    /// Its value.
+    pub value: f64,
+    /// Its unit.
+    pub unit: Unit,
+    /// Decimals of its display (ratios).
+    pub decimals: u32,
+    /// Its grade.
+    pub grade: Grade,
+    /// Its source.
+    pub source: String,
+    /// When it became available, UTC ns.
+    pub available_ns: i64,
+}
+
+impl Builder {
+    /// A bundle of `market:symbol` as of `as_of_ns`.
+    pub fn new(market: &str, symbol: &str, as_of_ns: i64) -> Builder {
+        Builder {
+            market: market.to_owned(),
+            symbol: symbol.to_owned(),
+            as_of_ns,
+            name: symbol.to_owned(),
+            evidence: Vec::new(),
+            ids: BTreeSet::new(),
+            inputs: BTreeMap::new(),
+            tables: Vec::new(),
+            context: Vec::new(),
+        }
+    }
+
+    /// The bundle's instant.
+    pub fn as_of_ns(&self) -> i64 {
+        self.as_of_ns
+    }
+
+    /// The market.
+    pub fn market(&self) -> &str {
+        &self.market
+    }
+
+    /// The ticker.
+    pub fn symbol(&self) -> &str {
+        &self.symbol
+    }
+
+    /// Names the company.
+    pub fn set_name(&mut self, name: &str) {
+        if !name.trim().is_empty() {
+            self.name = name.trim().to_owned();
+        }
+    }
+
+    /// The input is present (unless an earlier step said why not).
+    pub fn ok(&mut self, input: &str) {
+        self.inputs.entry(input.to_owned()).or_insert(InputState {
+            id: input.to_owned(),
+            status: "OK".to_owned(),
+            cause: None,
+        });
+    }
+
+    /// The input is missing, with its cause (the first cause stands).
+    pub fn missing(&mut self, input: &str, code: &str, detail: impl Into<String>) {
+        let entry = self.inputs.entry(input.to_owned()).or_insert(InputState {
+            id: input.to_owned(),
+            status: "MISSING".to_owned(),
+            cause: None,
+        });
+        if entry.cause.is_none() {
+            entry.status = "MISSING".to_owned();
+            entry.cause = Some(cause(code, detail));
+        }
+    }
+
+    /// A numeric item; `None` (no item) when the value is not finite, it became available after
+    /// the bundle's instant, or the id is taken.
+    pub fn number(&mut self, item: Num<'_>) -> Option<String> {
+        if !item.value.is_finite()
+            || item.available_ns > self.as_of_ns
+            || self.ids.contains(&item.id)
+        {
+            return None;
+        }
+        let display = format::display(item.value, item.unit, item.decimals);
+        self.ids.insert(item.id.clone());
+        self.evidence.push(Evidence {
+            id: item.id.clone(),
+            input: item.input.to_owned(),
+            label: item.label,
+            value: EvidenceValue::Number(item.value),
+            unit: item.unit,
+            decimals: Some(item.decimals),
+            display,
+            grade: item.grade,
+            source: item.source,
+            source_url: None,
+            available_at: rfc3339_ns(item.available_ns),
+        });
+        Some(item.id)
+    }
+
+    /// A text item (a filing title, a setup, a date); `None` as [`Builder::number`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn text(
+        &mut self,
+        id: String,
+        input: &str,
+        label: String,
+        text: &str,
+        unit: Unit,
+        grade: Grade,
+        source: String,
+        url: Option<String>,
+        available_ns: i64,
+    ) -> Option<String> {
+        if text.trim().is_empty() || available_ns > self.as_of_ns || self.ids.contains(&id) {
+            return None;
+        }
+        self.ids.insert(id.clone());
+        self.evidence.push(Evidence {
+            id: id.clone(),
+            input: input.to_owned(),
+            label,
+            value: EvidenceValue::Text(text.trim().to_owned()),
+            unit,
+            decimals: None,
+            display: text.trim().to_owned(),
+            grade,
+            source,
+            source_url: url,
+            available_at: rfc3339_ns(available_ns),
+        });
+        Some(id)
+    }
+
+    /// A readable, never citable context item (grade L).
+    pub fn context(&mut self, id: String, of: String, kind: &str, text: &str) {
+        if !text.trim().is_empty() {
+            self.context.push(Context {
+                id,
+                of,
+                kind: kind.to_owned(),
+                grade: "L".to_owned(),
+                text: text.trim().to_owned(),
+            });
+        }
+    }
+
+    /// Adds a table.
+    pub fn table(&mut self, table: Table) {
+        self.tables.push(table);
+    }
+
+    /// The finished bundle: content-addressed, refused if a forbidden key slipped in.
+    pub fn finish(mut self) -> Result<Bundle, String> {
+        self.tables.retain(|t| !t.rows.is_empty());
+        let inputs: Vec<InputState> = self.inputs.into_values().collect();
+        let content = json!({
+            "market": self.market, "symbol": self.symbol, "name": self.name,
+            "inputs": inputs, "evidence": self.evidence, "tables": self.tables,
+            "context": self.context, "builder_revision": BUILDER_REVISION,
+        });
+        let text = serde_json::to_string(&content).map_err(|e| e.to_string())?;
+        let bundle = Bundle {
+            schema: BUNDLE_SCHEMA.to_owned(),
+            builder_revision: BUILDER_REVISION.to_owned(),
+            market: self.market,
+            symbol: self.symbol,
+            name: self.name,
+            as_of: rfc3339_ns(self.as_of_ns),
+            bundle_id: hex::encode(Sha256::digest(text.as_bytes())),
+            inputs,
+            evidence: self.evidence,
+            tables: self.tables,
+            context: self.context,
+        };
+        if let Some(key) = forbidden_key(&serde_json::to_value(&bundle).unwrap_or_default()) {
+            return Err(format!(
+                "묶음에 금지 키 {key:?} — 러너·계좌 상태는 보내지 않음"
+            ));
+        }
+        Ok(bundle)
+    }
+}
+
+/// The first object key of `value` that names runner or account state ([`FORBIDDEN_KEYS`], as a
+/// whole key or a `_`-separated part of one).
+pub fn forbidden_key(value: &Value) -> Option<String> {
+    match value {
+        Value::Object(map) => map.iter().find_map(|(key, inner)| {
+            let lowered = key.to_ascii_lowercase();
+            let hit = lowered
+                .split('_')
+                .any(|part| FORBIDDEN_KEYS.contains(&part))
+                || FORBIDDEN_KEYS.contains(&lowered.as_str());
+            if hit {
+                Some(key.clone())
+            } else {
+                forbidden_key(inner)
+            }
+        }),
+        Value::Array(items) => items.iter().find_map(forbidden_key),
+        _ => None,
+    }
+}
+
+/// A table of `rows` × `columns`.
+pub fn table(
+    id: &str,
+    section: &str,
+    title: &str,
+    inputs: &[&str],
+    columns: Vec<(String, String)>,
+    rows: Vec<Row>,
+    note: Option<String>,
+) -> Table {
+    Table {
+        id: id.to_owned(),
+        section: section.to_owned(),
+        title: title.to_owned(),
+        inputs: inputs.iter().map(|s| (*s).to_owned()).collect(),
+        columns: columns
+            .into_iter()
+            .map(|(id, label)| Column { id, label })
+            .collect(),
+        rows,
+        note,
+    }
+}
+
+/// A row of cells: an evidence id or a blank with its cause.
+pub fn row(id: &str, label: &str, cells: Vec<Result<String, Cause>>) -> Row {
+    Row {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        cells: cells
+            .into_iter()
+            .map(|cell| match cell {
+                Ok(evidence_id) => Cell::Evidence { evidence_id },
+                Err(blank) => Cell::Blank { blank },
+            })
+            .collect(),
+    }
+}
+
+/// `market:symbol`'s bundle as of `now_us`; `runtime` = the deployment the chart facts read
+/// (`None`: the `chart` input is `DESK_PATTERN_NOT_CONFIGURED`).
+pub fn build(
+    root: &Path,
+    market: &str,
+    symbol: &str,
+    now_us: i64,
+    runtime: Option<&RuntimeConfig>,
+) -> Result<Bundle, String> {
+    let as_of_ns = now_us.saturating_mul(1_000);
+    let mut builder = Builder::new(market, symbol, as_of_ns);
+    let read = sources::Sources::read(root, market, symbol, as_of_ns, runtime)?;
+    sections::fill(&mut builder, &read, root);
+    builder.finish()
+}
+
+/// Why a report as of `as_of` (RFC 3339) can be refreshed: the instrument's filings after it in
+/// its stored analysis. Empty when none (or nothing readable).
+pub fn refresh_reasons(root: &Path, market: &str, symbol: &str, as_of: &str) -> Vec<Value> {
+    let Ok(as_of_ns) = chrono::DateTime::parse_from_rfc3339(as_of)
+        .map(|t| t.timestamp_nanos_opt().unwrap_or(i64::MAX))
+    else {
+        return Vec::new();
+    };
+    sources::filings_after(root, market, symbol, as_of_ns)
+}
+
+const BUNDLE_USAGE: &str = "stock-surface report-bundle --repo-root <repo> --market KR|US --symbol S \
+                            [--runtime-state <dir>]... [--shadow-config <file>]...";
+
+/// `stock-surface report-bundle --repo-root <repo> --market KR|US --symbol S [--runtime-state
+/// <dir>]... [--shadow-config <file>]...`: the bundle as of now on stdout (diagnosis; no engine, no
+/// store).
+pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
+    let (mut root, mut market, mut symbol) = (None, None, None);
+    let mut runtime = RuntimeConfig::default();
+    let mut args = args.into_iter();
+    while let Some(flag) = args.next() {
+        let value = args.next();
+        match (flag.as_str(), value) {
+            ("--repo-root", value) => root = value,
+            ("--market", value) => market = value,
+            ("--symbol", value) => symbol = value,
+            ("--runtime-state", Some(dir)) => runtime.state_dirs.push(dir.into()),
+            ("--shadow-config", Some(file)) => runtime.shadow_configs.push(file.into()),
+            _ => {
+                eprintln!("{BUNDLE_USAGE}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let (Some(root), Some(market), Some(symbol)) = (root, market, symbol) else {
+        eprintln!("{BUNDLE_USAGE}");
+        return ExitCode::from(2);
+    };
+    match build(
+        Path::new(&root),
+        &market,
+        &symbol,
+        super::worker::now_us(),
+        Some(&runtime),
+    ) {
+        Ok(bundle) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&bundle).unwrap_or_default()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            eprintln!("{why}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_forbidden_key_anywhere_is_found() {
+        assert_eq!(forbidden_key(&json!({"a": [{"b": 1}]})), None);
+        assert_eq!(
+            forbidden_key(&json!({"a": [{"lot_id": 1}]})),
+            Some("lot_id".to_owned())
+        );
+        assert_eq!(
+            forbidden_key(&json!({"evidence": {"account_no": "x"}})),
+            Some("account_no".to_owned())
+        );
+        // A word that merely contains a forbidden one is not it.
+        assert_eq!(
+            forbidden_key(&json!({"planned_capex": 1, "explanation": 2})),
+            None
+        );
+    }
+
+    #[test]
+    fn items_after_the_instant_and_duplicates_are_left_out_and_the_id_is_content() {
+        let make = |as_of: i64| {
+            let mut b = Builder::new("KR", "000001", as_of);
+            let num = |id: &str, at: i64| Num {
+                id: id.to_owned(),
+                input: "quote",
+                label: "종가".to_owned(),
+                value: 71_300.0,
+                unit: Unit::Krw,
+                decimals: 0,
+                grade: Grade::A,
+                source: "lake D1".to_owned(),
+                available_ns: at,
+            };
+            assert!(b.number(num("Q-CLOSE", 10)).is_some());
+            assert!(b.number(num("Q-CLOSE", 10)).is_none(), "an id once");
+            assert!(
+                b.number(num("Q-LATE", as_of + 1)).is_none(),
+                "after the instant"
+            );
+            b.ok("quote");
+            b.finish().unwrap()
+        };
+        // Instants a microsecond apart or more: `as_of` is written at microsecond precision.
+        let (a, b) = (make(100_000), make(200_000));
+        assert_eq!(a.evidence.len(), 1);
+        assert_eq!(a.evidence[0].display, "71,300원");
+        assert_ne!(a.as_of, b.as_of);
+        assert_eq!(a.bundle_id, b.bundle_id, "the same content, the same id");
+    }
+}

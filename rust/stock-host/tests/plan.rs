@@ -3049,7 +3049,7 @@ fn each_condition_of_one_draft_refuses_only_that_draft() {
 /// Breaks of the runner's contract refuse the whole batch, nothing planned
 /// and the cursor untouched — no later tick could cure them: a pin naming
 /// another package hash, a package the active set does not hold, a mode that
-/// may not hand an order off, a draft not decided at the instant, a cursor
+/// may not hand an order off, a draft decided after the instant, a cursor
 /// behind the drafts' links, one candidate twice, a snapshot of another
 /// account, another market's fees, a quote tolerance that is not positive.
 #[test]
@@ -3091,9 +3091,13 @@ fn contract_breaks_refuse_the_whole_batch() {
         fails(&live, "UNSUPPORTED_MODE");
     }
 
-    let mut later = base();
-    later.at += 1;
-    fails(&later, "DRAFT_MALFORMED");
+    // A draft decided after the tick it is planned on. One decided before it
+    // is no break since lead 46 2026-10-13: a trigger held for its broker
+    // truth, planned under its own instant
+    // (`a_trigger_held_for_its_truth_plans_under_its_own_instant`).
+    let mut ahead = base();
+    ahead.at -= 1;
+    fails(&ahead, "DRAFT_MALFORMED");
     let mut behind = base();
     behind.seq -= 1;
     fails(&behind, "SEQ_REGRESSION");
@@ -3123,6 +3127,30 @@ fn contract_breaks_refuse_the_whole_batch() {
         assert_eq!(error.code(), "POLICY_CONTRACT", "{tolerance}");
     }
     assert_eq!(PlanPolicy::v1(kr_fees(), 1).unwrap().quote_max_age_ns, 1);
+}
+
+/// Lead 46 2026-10-13 (`runner.rs` `hold_for_truth`): a trigger held for its
+/// broker truth is planned on a later tick as it was drafted, under its own
+/// instant — the intent the record's trigger names, which a restarted runner
+/// finds it by — and is skipped `STALE_DRAFT` once the record no longer
+/// states that trigger.
+#[test]
+fn a_trigger_held_for_its_truth_plans_under_its_own_instant() {
+    let at = at_default();
+    let mut case = Case::new(at);
+    let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    case.at = at + 1;
+    let (batch, _) = case.run().unwrap();
+    assert_eq!(
+        intents(&batch),
+        [entry_intent_id(&id, at)],
+        "the trigger's instant, not the tick's"
+    );
+    case.records[0].last_step_at_ns = Some(at + 1);
+    let (batch, seq) = case.run().unwrap();
+    assert!(batch.plans.is_empty(), "{batch:?}");
+    assert_eq!(batch.skipped[0].code, "STALE_DRAFT");
+    assert_eq!(seq, case.seq);
 }
 
 /// The runtime's read seam maps onto the planner's account: free cash, the

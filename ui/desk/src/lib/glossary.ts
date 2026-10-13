@@ -51,6 +51,9 @@ export type Domain =
   | 'supervisorPhase'
   | 'positionPhase'
   | 'sleeve'
+  | 'measureBand'
+  | 'measureCause'
+  | 'measureConfidence'
   | 'rebaseStatus'
   | 'runnerObs'
   | 'setup'
@@ -798,6 +801,36 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   sleeve: {
     SWING: '스윙',
     ACCUMULATE: '적립',
+  },
+  /** §16 목표 측정 — 주간 수익이 정민님 목표 밴드(주 10–30 %)의 어디인가(서버 `band_of`). */
+  measureBand: {
+    BELOW: '목표 아래',
+    IN: '목표 안',
+    ABOVE: '목표 위',
+  },
+  /** §16 목표 측정 — 값이 없는 원인 코드(서버 `measure.rs` Gap, 사유의 `cause`)와 호가 깊이 원인(`BOOK.DEPTH`). */
+  measureCause: {
+    NO_NAV_POINT: '세션 마감 NAV 점 없음',
+    NO_PRIOR_WEEK_POINT: '앞 주 마감 점 없음',
+    NAV_NOT_POSITIVE: '시작 NAV 0 이하',
+    VALUATION_NAV_MISSING: '평가액 NAV 없음',
+    NO_CLOSED_LOT: '닫힌 lot 없음',
+    TOTAL_NOT_POSITIVE: '순실현 합 0 이하',
+    FILL_TIMES_UNREADABLE: '체결 시각 못 읽음',
+    NO_R: '1R 없음',
+    NO_WIN: '이긴 lot 없음',
+    NO_LOSS: '진 lot 없음',
+    AXIS_NOT_STAMPED: '표지 전 lot',
+    ADV_ABSENT: 'ADV 없음',
+    BOOK_DEPTH_LAKE_UNREADABLE: '호가 lake 못 읽음',
+    BOOK_DEPTH_MISSING: '결정 시각 호가 없음',
+    CAPTURE_NOT_PRODUCED: '놓친 급등주 생산자 미가동',
+  },
+  /** §16 재보정 단계 상한의 확신도(가중 문헌 §4-0-5). */
+  measureConfidence: {
+    STRONG: '강',
+    MEDIUM: '중',
+    WEAK: '약',
   },
   /** LIVE-12 기업행동 재기준 상태(stock_position RebaseStatus). */
   /** 셋업 이름(STR-31 — `stock_data::screen::setups` 코드, 이름 = 셋업 연구 docs/research/2026-10-04-scan-setups §2·§3). */

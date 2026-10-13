@@ -1095,6 +1095,19 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                             host.record_alert(&record)?;
                         }
                     }
+                    // Paper orders handed to an operator, as execd's paper
+                    // status file lists them (SB-48 3(b), lead 46 2026-10-13).
+                    if let Some(evidence) =
+                        crate::observability::paper_manual_intervention(&options.directory)
+                    {
+                        for record in alerter.raise_fault(
+                            crate::observability::EXECD_PAPER_MANUAL_INTERVENTION,
+                            &evidence,
+                            now.unix_ns,
+                        )? {
+                            host.record_alert(&record)?;
+                        }
+                    }
                     sampler.publish(&options.directory, &report)?;
                     if now.unix_ns - *last_prune_ns >= SLA_WINDOW_NS {
                         host.prune_soak_samples_before(

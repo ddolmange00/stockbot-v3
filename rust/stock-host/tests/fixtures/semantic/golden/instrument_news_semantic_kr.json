@@ -6,7 +6,11 @@
       "pit_cutoff": "2026-09-22T23:17:48.285539Z",
       "revision": "company_analysis:stock_analyze_once.v1",
       "schema_version": "company_analysis.v1",
-      "stage1": null
+      "stage1": null,
+      "stage1_blank_reason": {
+        "code": "NOT_READY",
+        "text": "1단 전 종목 분석(analysis_universe)이 이 시장에 아직 없음 — 저장된 심층 분석만"
+      }
     },
     "blank_reason": null,
     "body": {
@@ -18,10 +22,22 @@
         "items": [
           {
             "ai_note": null,
+            "ai_note_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "at": null,
+            "at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "DART 공시는 접수일만 — 접수 시각 없음(접수일은 filed_date 칸)"
+            },
             "blank_reason": "접수 시각 없음(DART 접수일만)",
             "classification": {
               "category_label": null,
+              "category_label_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "분석 정본 공시 행에는 분류 라벨이 없음 — 서식(form_label)·위험 등급(risk_level)만"
+              },
               "form_label": "CAPITAL",
               "risk_level": "INFO"
             },
@@ -95,8 +111,20 @@
             },
             "market": "KR",
             "provider_text": null,
+            "provider_text_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "reaction": null,
+            "reaction_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "seen_at": null,
+            "seen_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "source": {
               "name": "DART",
               "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260821000616"
@@ -105,7 +133,13 @@
               {
                 "code": "005930",
                 "market": "KR",
-                "name": null
+                "name": null,
+                "name_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "종목 사전(NameIndex)",
+                  "quality": "이름 없음",
+                  "text": "종목명 사전에 005930 없음"
+                }
               }
             ],
             "title": "주요사항보고서(자기주식취득결정)",
@@ -113,10 +147,22 @@
           },
           {
             "ai_note": null,
+            "ai_note_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "at": null,
+            "at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "DART 공시는 접수일만 — 접수 시각 없음(접수일은 filed_date 칸)"
+            },
             "blank_reason": "접수 시각 없음(DART 접수일만)",
             "classification": {
               "category_label": null,
+              "category_label_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "분석 정본 공시 행에는 분류 라벨이 없음 — 서식(form_label)·위험 등급(risk_level)만"
+              },
               "form_label": "EARNINGS",
               "risk_level": "INFO"
             },
@@ -190,8 +236,20 @@
             },
             "market": "KR",
             "provider_text": null,
+            "provider_text_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "reaction": null,
+            "reaction_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "seen_at": null,
+            "seen_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "source": {
               "name": "DART",
               "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260730800103"
@@ -200,7 +258,13 @@
               {
                 "code": "005930",
                 "market": "KR",
-                "name": null
+                "name": null,
+                "name_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "종목 사전(NameIndex)",
+                  "quality": "이름 없음",
+                  "text": "종목명 사전에 005930 없음"
+                }
               }
             ],
             "title": "[기재정정]연결재무제표기준영업(잠정)실적(공정공시)",
@@ -208,10 +272,22 @@
           },
           {
             "ai_note": null,
+            "ai_note_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "at": null,
+            "at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "DART 공시는 접수일만 — 접수 시각 없음(접수일은 filed_date 칸)"
+            },
             "blank_reason": "접수 시각 없음(DART 접수일만)",
             "classification": {
               "category_label": null,
+              "category_label_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "분석 정본 공시 행에는 분류 라벨이 없음 — 서식(form_label)·위험 등급(risk_level)만"
+              },
               "form_label": "EARNINGS",
               "risk_level": "INFO"
             },
@@ -285,8 +361,20 @@
             },
             "market": "KR",
             "provider_text": null,
+            "provider_text_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "reaction": null,
+            "reaction_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "seen_at": null,
+            "seen_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "source": {
               "name": "DART",
               "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260730800077"
@@ -295,7 +383,13 @@
               {
                 "code": "005930",
                 "market": "KR",
-                "name": null
+                "name": null,
+                "name_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "종목 사전(NameIndex)",
+                  "quality": "이름 없음",
+                  "text": "종목명 사전에 005930 없음"
+                }
               }
             ],
             "title": "연결재무제표기준영업(잠정)실적(공정공시)",
@@ -303,10 +397,22 @@
           },
           {
             "ai_note": null,
+            "ai_note_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "at": null,
+            "at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "DART 공시는 접수일만 — 접수 시각 없음(접수일은 filed_date 칸)"
+            },
             "blank_reason": "접수 시각 없음(DART 접수일만)",
             "classification": {
               "category_label": null,
+              "category_label_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "분석 정본 공시 행에는 분류 라벨이 없음 — 서식(form_label)·위험 등급(risk_level)만"
+              },
               "form_label": "OWNERSHIP",
               "risk_level": "CAUTION"
             },
@@ -631,8 +737,20 @@
             },
             "market": "KR",
             "provider_text": null,
+            "provider_text_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "reaction": null,
+            "reaction_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "seen_at": null,
+            "seen_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "source": {
               "name": "DART",
               "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260724000625"
@@ -641,7 +759,13 @@
               {
                 "code": "005930",
                 "market": "KR",
-                "name": null
+                "name": null,
+                "name_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "종목 사전(NameIndex)",
+                  "quality": "이름 없음",
+                  "text": "종목명 사전에 005930 없음"
+                }
               }
             ],
             "title": "주식등의대량보유상황보고서(일반)",
@@ -649,10 +773,22 @@
           },
           {
             "ai_note": null,
+            "ai_note_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "at": null,
+            "at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "DART 공시는 접수일만 — 접수 시각 없음(접수일은 filed_date 칸)"
+            },
             "blank_reason": "접수 시각 없음(DART 접수일만)",
             "classification": {
               "category_label": null,
+              "category_label_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "분석 정본 공시 행에는 분류 라벨이 없음 — 서식(form_label)·위험 등급(risk_level)만"
+              },
               "form_label": "OPS",
               "risk_level": "INFO"
             },
@@ -726,8 +862,20 @@
             },
             "market": "KR",
             "provider_text": null,
+            "provider_text_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "reaction": null,
+            "reaction_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "seen_at": null,
+            "seen_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "source": {
               "name": "DART",
               "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260723800875"
@@ -736,7 +884,13 @@
               {
                 "code": "005930",
                 "market": "KR",
-                "name": null
+                "name": null,
+                "name_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "종목 사전(NameIndex)",
+                  "quality": "이름 없음",
+                  "text": "종목명 사전에 005930 없음"
+                }
               }
             ],
             "title": "풍문또는보도에대한해명(미확정)",
@@ -754,9 +908,17 @@
         "items": [
           {
             "ai_note": null,
+            "ai_note_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "at": "2026-09-22T23:12:00.000000Z",
             "blank_reason": "기사 본문 미수집 — 허용 목록 밖 발행처(www.cstimes.com)",
             "classification": null,
+            "classification_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "기사는 분류(서식·위험 등급)가 없음 — 공시 전용 칸"
+            },
             "date": "2026-09-23",
             "id": "NEWS:KR:naver_news_e8e156ab6c7ef3e8cd5f7a17",
             "importance": "HIGH",
@@ -783,7 +945,15 @@
             },
             "market": "KR",
             "provider_text": null,
+            "provider_text_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "reaction": null,
+            "reaction_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "seen_at": "2026-09-23T02:58:00.000000Z",
             "seen_at_basis": "SEMANTIC_PRODUCER_FIRST_SEEN",
             "source": {
@@ -794,7 +964,13 @@
               {
                 "code": "005930",
                 "market": "KR",
-                "name": null
+                "name": null,
+                "name_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "종목 사전(NameIndex)",
+                  "quality": "이름 없음",
+                  "text": "종목명 사전에 005930 없음"
+                }
               }
             ],
             "title": "키움증권 \" 삼성전자 , HBM·파운드리 중장기 성장성 주목\"",
@@ -802,9 +978,17 @@
           },
           {
             "ai_note": null,
+            "ai_note_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "at": "2026-09-22T23:12:00.000000Z",
             "blank_reason": "기사 본문 미수집 — 허용 목록 밖 발행처(www.thebell.co.kr)",
             "classification": null,
+            "classification_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "기사는 분류(서식·위험 등급)가 없음 — 공시 전용 칸"
+            },
             "date": "2026-09-23",
             "id": "NEWS:KR:naver_news_7992d373ef6ab72d8f500552",
             "importance": "HIGH",
@@ -831,7 +1015,15 @@
             },
             "market": "KR",
             "provider_text": null,
+            "provider_text_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "reaction": null,
+            "reaction_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "seen_at": "2026-09-23T02:58:00.000000Z",
             "seen_at_basis": "SEMANTIC_PRODUCER_FIRST_SEEN",
             "source": {
@@ -842,7 +1034,13 @@
               {
                 "code": "005930",
                 "market": "KR",
-                "name": null
+                "name": null,
+                "name_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "종목 사전(NameIndex)",
+                  "quality": "이름 없음",
+                  "text": "종목명 사전에 005930 없음"
+                }
               }
             ],
             "title": "[더벨][이슈 & 보드] 삼성전자 신제윤 의장, 성과급 논란 속 주식 매입 ...",
@@ -850,9 +1048,17 @@
           },
           {
             "ai_note": null,
+            "ai_note_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "at": "2026-09-22T23:07:00.000000Z",
             "blank_reason": null,
             "classification": null,
+            "classification_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "기사는 분류(서식·위험 등급)가 없음 — 공시 전용 칸"
+            },
             "date": "2026-09-23",
             "id": "NEWS:KR:naver_news_598df52e9d1c92756efa88d5",
             "importance": "HIGH",
@@ -1041,7 +1247,15 @@
             },
             "market": "KR",
             "provider_text": null,
+            "provider_text_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "reaction": null,
+            "reaction_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "seen_at": "2026-09-23T02:58:00.000000Z",
             "seen_at_basis": "SEMANTIC_PRODUCER_FIRST_SEEN",
             "source": {
@@ -1052,7 +1266,13 @@
               {
                 "code": "005930",
                 "market": "KR",
-                "name": null
+                "name": null,
+                "name_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "종목 사전(NameIndex)",
+                  "quality": "이름 없음",
+                  "text": "종목명 사전에 005930 없음"
+                }
               }
             ],
             "title": "[마켓뷰] 추석 앞둔 코스피, 미 기술주 강세에 상승세 이어갈까",
@@ -1060,9 +1280,17 @@
           },
           {
             "ai_note": null,
+            "ai_note_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "at": "2026-09-22T23:05:00.000000Z",
             "blank_reason": "기사 본문 미수집 — 추출한 본문이 0자 — 유료·스크립트 화면으로 보고 해석하지 않음",
             "classification": null,
+            "classification_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "기사는 분류(서식·위험 등급)가 없음 — 공시 전용 칸"
+            },
             "date": "2026-09-23",
             "id": "NEWS:KR:naver_news_8ff2c1a5d1e0bff5a1a0436d",
             "importance": "INFO",
@@ -1086,7 +1314,15 @@
             },
             "market": "KR",
             "provider_text": null,
+            "provider_text_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "reaction": null,
+            "reaction_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "seen_at": "2026-09-23T02:58:00.000000Z",
             "seen_at_basis": "SEMANTIC_PRODUCER_FIRST_SEEN",
             "source": {
@@ -1097,7 +1333,13 @@
               {
                 "code": "005930",
                 "market": "KR",
-                "name": null
+                "name": null,
+                "name_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "종목 사전(NameIndex)",
+                  "quality": "이름 없음",
+                  "text": "종목명 사전에 005930 없음"
+                }
               }
             ],
             "title": "美 반도체 랠리에 삼전·닉스 프리마켓서 2~3%↑",
@@ -1105,6 +1347,10 @@
           }
         ],
         "note": null,
+        "note_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "값 있는 축 — 근거 구획에 생산자 결손 메모(blank_reason) 없음"
+        },
         "total": 4
       }
     },
@@ -1117,10 +1363,26 @@
       "fiscal_month": 12,
       "homepage_url": "https://www.samsung.com/sec",
       "industry": null,
+      "industry_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "국장 업종명 원천",
+        "quality": "생산자에 원천 없음",
+        "text": "국장 생산자는 업종명을 싣지 않음(빠진 능력 industry) — 섹터(KIS 업종 분류)와 DART 업종코드(industry_code)만"
+      },
       "industry_code": "264",
       "ir_url": null,
+      "ir_url_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "OpenDART 기업개황",
+        "quality": "값 없음",
+        "text": "DART 기업개황에 이 칸 값 없음"
+      },
       "market_cap_krw": 1616496000000000.0,
       "market_cap_usd": null,
+      "market_cap_usd_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "국장 시가총액은 원화 칸(market_cap_krw)"
+      },
       "name": "삼성전자",
       "sector": "전기·전자"
     },

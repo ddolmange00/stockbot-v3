@@ -1468,6 +1468,21 @@ pub fn entry_lot_id(candidate: &CandidateId, decided_at_ns: i64) -> String {
     format!("lot:{candidate}@{decided_at_ns}")
 }
 
+/// The instant `draft`'s entry was decided: its `ENTRY_PM_INTENT` link's
+/// `entry:<candidate_id>@<decided_at_ns>` — the tick's own, or an earlier
+/// tick's for a trigger held for its broker truth (`runner.rs`
+/// `hold_for_truth`), whose plan is named by that instant ([`entry_intent_id`]).
+/// `None` when the link is absent or names no instant of the draft's candidate.
+pub fn draft_decided_at(draft: &EntryIntentDraft) -> Option<i64> {
+    draft
+        .decision
+        .item(StepKind::EntryPmIntent)?
+        .id()
+        .strip_prefix(&format!("entry:{}@", draft.candidate_id))?
+        .parse::<i64>()
+        .ok()
+}
+
 /// What every id an account's decision produces ends in (`plan/LIVE.md`
 /// LIVE-13 U4): nothing for an account whose orders stay counterfactual —
 /// `SHADOW` (and `REPLAY`, `LIVE_DRY_RUN`) — so a Shadow account's intents,
@@ -2340,10 +2355,7 @@ fn prepare<'a>(
     // decision stays the trigger's — the instant its record states, which a
     // restarted runner finds its intent by (`entry_intent_id`) — and
     // `standing` skips it once the record is not TRIGGERED at that instant.
-    let decided = entry
-        .id()
-        .strip_prefix(&format!("entry:{candidate}@"))
-        .and_then(|at| at.parse::<i64>().ok())
+    let decided = draft_decided_at(draft)
         .filter(|at| *at <= now)
         .ok_or_else(|| {
             malformed(format!(

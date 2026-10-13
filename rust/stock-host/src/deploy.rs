@@ -3680,7 +3680,6 @@ fn generate(operator: OperatorFile, now_ns: i64, staged: bool) -> Result<Generat
     );
     // Staged, and every loader and the rehearsal took it: the manifest, the diff in the output
     // directory, and the slot replaced whole (module doc, step 4, "Staged").
-    let mut files = files;
     if staged {
         files.push((at(Path::new(UNIVERSE_DIFF_FILE)), digest(&diff_bytes)));
         let live_sha = |name: &str| -> Value {

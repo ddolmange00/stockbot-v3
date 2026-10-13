@@ -114,13 +114,49 @@
               "institution_net_qty": -500000.0,
               "institution_net_value": -35000.0,
               "investment_trust_net_qty": null,
+              "investment_trust_net_qty_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "investment_trust_net_value": null,
+              "investment_trust_net_value_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "other_corporation_net_qty": null,
+              "other_corporation_net_qty_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "other_corporation_net_value": null,
+              "other_corporation_net_value_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "pension_net_qty": 12000.0,
               "pension_net_value": 840.0,
               "private_fund_net_qty": null,
-              "private_fund_net_value": null
+              "private_fund_net_qty_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
+              "private_fund_net_value": null,
+              "private_fund_net_value_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              }
             },
             {
               "date": "2026-08-31",
@@ -131,13 +167,49 @@
               "institution_net_qty": 300000.0,
               "institution_net_value": 21000.0,
               "investment_trust_net_qty": null,
+              "investment_trust_net_qty_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "investment_trust_net_value": null,
+              "investment_trust_net_value_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "other_corporation_net_qty": null,
+              "other_corporation_net_qty_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "other_corporation_net_value": null,
+              "other_corporation_net_value_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "pension_net_qty": 12000.0,
               "pension_net_value": 840.0,
               "private_fund_net_qty": null,
-              "private_fund_net_value": null
+              "private_fund_net_qty_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
+              "private_fund_net_value": null,
+              "private_fund_net_value_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              }
             },
             {
               "date": "2026-09-01",
@@ -148,13 +220,49 @@
               "institution_net_qty": 100000.0,
               "institution_net_value": 7000.0,
               "investment_trust_net_qty": null,
+              "investment_trust_net_qty_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "investment_trust_net_value": null,
+              "investment_trust_net_value_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "other_corporation_net_qty": null,
+              "other_corporation_net_qty_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "other_corporation_net_value": null,
+              "other_corporation_net_value_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "pension_net_qty": 12000.0,
               "pension_net_value": 840.0,
               "private_fund_net_qty": null,
-              "private_fund_net_value": null
+              "private_fund_net_qty_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
+              "private_fund_net_value": null,
+              "private_fund_net_value_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              }
             },
             {
               "date": "2026-09-02",
@@ -165,13 +273,49 @@
               "institution_net_qty": -400000.0,
               "institution_net_value": -28000.0,
               "investment_trust_net_qty": null,
+              "investment_trust_net_qty_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "investment_trust_net_value": null,
+              "investment_trust_net_value_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "other_corporation_net_qty": null,
+              "other_corporation_net_qty_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "other_corporation_net_value": null,
+              "other_corporation_net_value_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "pension_net_qty": 12000.0,
               "pension_net_value": 840.0,
               "private_fund_net_qty": null,
-              "private_fund_net_value": null
+              "private_fund_net_qty_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
+              "private_fund_net_value": null,
+              "private_fund_net_value_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              }
             }
           ],
           "rows_total_count": 4,
@@ -192,13 +336,49 @@
               "institution_net_qty": -500000.0,
               "institution_net_value": -35000.0,
               "investment_trust_net_qty": null,
+              "investment_trust_net_qty_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "investment_trust_net_value": null,
+              "investment_trust_net_value_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "other_corporation_net_qty": null,
+              "other_corporation_net_qty_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "other_corporation_net_value": null,
+              "other_corporation_net_value_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "pension_net_qty": 12000.0,
               "pension_net_value": 840.0,
               "private_fund_net_qty": null,
-              "private_fund_net_value": null
+              "private_fund_net_qty_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
+              "private_fund_net_value": null,
+              "private_fund_net_value_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              }
             },
             {
               "date": "2026-08-31",
@@ -209,13 +389,49 @@
               "institution_net_qty": 300000.0,
               "institution_net_value": 21000.0,
               "investment_trust_net_qty": null,
+              "investment_trust_net_qty_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "investment_trust_net_value": null,
+              "investment_trust_net_value_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "other_corporation_net_qty": null,
+              "other_corporation_net_qty_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "other_corporation_net_value": null,
+              "other_corporation_net_value_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "pension_net_qty": 12000.0,
               "pension_net_value": 840.0,
               "private_fund_net_qty": null,
-              "private_fund_net_value": null
+              "private_fund_net_qty_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
+              "private_fund_net_value": null,
+              "private_fund_net_value_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              }
             },
             {
               "date": "2026-09-01",
@@ -226,13 +442,49 @@
               "institution_net_qty": 100000.0,
               "institution_net_value": 7000.0,
               "investment_trust_net_qty": null,
+              "investment_trust_net_qty_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "investment_trust_net_value": null,
+              "investment_trust_net_value_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "other_corporation_net_qty": null,
+              "other_corporation_net_qty_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "other_corporation_net_value": null,
+              "other_corporation_net_value_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "pension_net_qty": 12000.0,
               "pension_net_value": 840.0,
               "private_fund_net_qty": null,
-              "private_fund_net_value": null
+              "private_fund_net_qty_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
+              "private_fund_net_value": null,
+              "private_fund_net_value_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              }
             },
             {
               "date": "2026-09-02",
@@ -243,13 +495,49 @@
               "institution_net_qty": -400000.0,
               "institution_net_value": -28000.0,
               "investment_trust_net_qty": null,
+              "investment_trust_net_qty_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "investment_trust_net_value": null,
+              "investment_trust_net_value_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "other_corporation_net_qty": null,
+              "other_corporation_net_qty_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "other_corporation_net_value": null,
+              "other_corporation_net_value_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
               "pension_net_qty": 12000.0,
               "pension_net_value": 840.0,
               "private_fund_net_qty": null,
-              "private_fund_net_value": null
+              "private_fund_net_qty_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              },
+              "private_fund_net_value": null,
+              "private_fund_net_value_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                "quality": "값 없음",
+                "text": "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음"
+              }
             }
           ],
           "rows_total_count": 4,
@@ -449,6 +737,10 @@
       "generated_at": "2026-09-03T00:00:00.000000Z",
       "market": "US",
       "sector_source": null,
+      "sector_source_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "섹터별 합 없음 — 섹터 원천도 없음: NASDAQ 스크리너 당일 캐시 없음 — 섹터별 합 생략(OSError)"
+      },
       "sectors": null,
       "sectors_blank_reason": "NASDAQ 스크리너 당일 캐시 없음 — 섹터별 합 생략(OSError)",
       "source": "FINRA Reg SHO daily short sale volume — CNMSshvol<날짜>.txt",

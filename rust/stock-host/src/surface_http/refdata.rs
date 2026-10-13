@@ -223,8 +223,18 @@ pub fn parse_market_flow(bytes: &[u8]) -> Result<Value, String> {
         .iter()
         .filter_map(Value::as_object)
         .map(|board| {
-            let (rows, total) = last_rows(board.get("rows"), MARKET_FLOW_ROWS);
-            json!({
+            let (mut rows, total) = last_rows(board.get("rows"), MARKET_FLOW_ROWS);
+            // SB-52: a group the KIS market row did not state stays null (never 0) and says so.
+            for row in &mut rows {
+                blank::reason_nulls(row, |_| {
+                    blank::unjudgeable(
+                        "KIS 시장별 투자자매매동향 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음",
+                        "KIS 시장별 투자자매매동향(FHPTJ04040000)",
+                        "값 없음",
+                    )
+                });
+            }
+            let mut board = json!({
                 "board": text(board.get("board")),
                 "source": text(board.get("source")),
                 "through_session": text(board.get("through_session")),
@@ -232,10 +242,12 @@ pub fn parse_market_flow(bytes: &[u8]) -> Result<Value, String> {
                 "rows_total_count": total,
                 "dropped_unsettled": number(board.get("dropped_unsettled")),
                 "blank_reason": text(board.get("blank_reason")),
-            })
+            });
+            blank::reason_nulls(&mut board, |_| market_flow_missing("boards[]"));
+            board
         })
         .collect();
-    Ok(json!({
+    let mut block = json!({
         "market": "KR",
         "source": "KIS 시장별 투자자매매동향(일별, FHPTJ04040000)",
         "generated_at": time_of(doc.get("generated_at_utc")),
@@ -246,7 +258,9 @@ pub fn parse_market_flow(bytes: &[u8]) -> Result<Value, String> {
         "value_unit_verified": doc.get("value_unit_verified").and_then(Value::as_bool).unwrap_or(false),
         "unit_note": text(doc.get("unit_note")),
         "boards": boards,
-    }))
+    });
+    blank::reason_nulls(&mut block, |_| market_flow_missing(""));
+    Ok(block)
 }
 
 /// `finra_short_volume.v1` → the `us_short_volume` block (per-symbol rows left out).
@@ -259,34 +273,81 @@ pub fn parse_finra(bytes: &[u8]) -> Result<Value, String> {
         rows.iter()
             .filter_map(Value::as_object)
             .map(|row| {
-                json!({
+                let mut row = json!({
                     "sector": text(row.get("sector")),
                     "symbols": number(row.get("symbols")),
                     "short_volume": number(row.get("short_volume")),
                     "total_volume": number(row.get("total_volume")),
                     "short_ratio": number(row.get("short_ratio")),
-                })
+                });
+                blank::reason_nulls(&mut row, |_| finra_missing("sectors[]"));
+                row
             })
             .collect::<Vec<_>>()
     });
-    Ok(json!({
+    let mut totals_block = json!({
+        "symbols": pick("symbols"),
+        "short_volume": pick("short_volume"),
+        "total_volume": pick("total_volume"),
+        "short_ratio": pick("short_ratio"),
+        "universe_symbols": pick("universe_symbols"),
+        "missing_symbols": pick("missing_symbols"),
+    });
+    blank::reason_nulls(&mut totals_block, |_| finra_missing("totals"));
+    let sectors_reason = text(doc.get("sectors_blank_reason"));
+    let has_sectors = sectors.is_some();
+    let mut block = json!({
         "market": "US",
         "trade_date": text(doc.get("trade_date")),
         "generated_at": time_of(doc.get("generated_at_utc")),
         "source": text(doc.get("source")),
         "basis": text(doc.get("basis")),
-        "totals": {
-            "symbols": pick("symbols"),
-            "short_volume": pick("short_volume"),
-            "total_volume": pick("total_volume"),
-            "short_ratio": pick("short_ratio"),
-            "universe_symbols": pick("universe_symbols"),
-            "missing_symbols": pick("missing_symbols"),
-        },
+        "totals": totals_block,
         "sectors": sectors,
         "sector_source": text(doc.get("sector_source")),
-        "sectors_blank_reason": text(doc.get("sectors_blank_reason")),
-    }))
+        "sectors_blank_reason": sectors_reason.clone(),
+    });
+    // No sector sums (no screener cache that day): no sector source either — the producer's own
+    // reason for the sums says why.
+    if !has_sectors && block["sector_source"].is_null() {
+        block["sector_source_blank_reason"] =
+            blank::not_applicable(match sectors_reason.as_str() {
+                Some(why) => format!("섹터별 합 없음 — 섹터 원천도 없음: {why}"),
+                None => "섹터별 합 없음 — 섹터 원천도 없음".to_string(),
+            });
+    }
+    blank::reason_nulls(&mut block, |_| finra_missing(""));
+    Ok(block)
+}
+
+/// Why a cell of `market_investor_flow.v1` is blank: the producer's document does not state it
+/// (`at` = the block it sits in).
+fn market_flow_missing(at: &str) -> Value {
+    let input = if at.is_empty() {
+        "market_investor_flow.v1".to_string()
+    } else {
+        format!("market_investor_flow.v1 {at}")
+    };
+    blank::unjudgeable(
+        "KIS 시장 수급 문서(investor_flow.py --market KR)에 이 값 없음 — 채우지 않음",
+        &input,
+        "값 없음",
+    )
+}
+
+/// Why a cell of `finra_short_volume.v1` is blank: the producer's document does not state it
+/// (`at` = the block it sits in) — never 0.
+fn finra_missing(at: &str) -> Value {
+    let input = if at.is_empty() {
+        "finra_short_volume.v1".to_string()
+    } else {
+        format!("finra_short_volume.v1 {at}")
+    };
+    blank::unjudgeable(
+        "FINRA 공매도 문서(investor_flow.py --market US)에 이 값 없음 — 0 으로 채우지 않음",
+        &input,
+        "값 없음",
+    )
 }
 
 /// The reference files the importer thread polls every tick (changed files only).

@@ -111,7 +111,7 @@ use stock_execution::{
 };
 use stock_position::{FillId, OrderId, Purpose, Side};
 
-use super::driver::BookedOrder;
+use super::driver::{BookHolding, BookedOrder};
 use super::shadow_adapter::{AccountObservation, ShadowExecutionAdapter};
 use super::{
     BrokerAdapter, BrokerBalanceFacts, BrokerCancelOutcome, BrokerCashObservation, BrokerRefusal,
@@ -168,6 +168,24 @@ pub fn unknown_escalate_window(side: Side, configured_ns: i64) -> i64 {
 /// The prefix of a sell's escalation in [`KisPaperVenue::status`]'s manual
 /// list — what the operator alert (SB-49) keys on.
 pub const SELL_UNKNOWN_ESCALATED: &str = "SELL_UNKNOWN";
+
+/// The prefix of an escalation in [`KisPaperVenue::status`]'s manual list
+/// when neither the broker's daily orders nor its balance prove what became
+/// of an order a restart left unknown (SB-48 3(b), lead 46 2026-10-13): the
+/// order is an operator's at once, not after the escalation window.
+pub const BALANCE_UNPROVEN: &str = "BALANCE_UNPROVEN";
+
+/// What the broker's balance says of one unknown order
+/// ([`KisPaperVenue::balance_verdict`]).
+#[derive(Clone, Debug)]
+enum BalanceVerdict {
+    /// The balance is no evidence now (why): the question waits as before.
+    NotEvidence(String),
+    /// Nothing moved unheard: the order as execd last knew it.
+    Proves(BrokerResolution),
+    /// The balance is evidence and cannot say what the order became (why).
+    Unproven(String),
+}
 /// Consecutive cancels of one order that did not leave (no branch number,
 /// the I/O busy) before an operator is told; past it the cancel is tried
 /// again only every [`CANCEL_RETRY_BACKOFF_NS`]. `[U]` prior: ten.
@@ -2147,10 +2165,19 @@ impl KisPaperVenue {
     /// record on, and only a row received after that may answer it — so an
     /// answer from before never restates the order again (the cache is asked
     /// again every [`DAILY_CCLD_REFRESH_NS`] while it stands).
+    ///
+    /// SB-48 3(b) (lead 46 2026-10-13): an order with a known broker id whose
+    /// row has not come is also read against the broker's balance and
+    /// execd's book of the pair (`holding`, [`KisPaperVenue::balance_verdict`]):
+    /// a balance that proves nothing moved unheard resolves it; once a daily-
+    /// order answer newer than the question lacks its row and the balance
+    /// cannot prove what it became, it is an operator's at once
+    /// ([`BALANCE_UNPROVEN`]) — never sent again (`IN-0024`).
     pub fn match_unknown(
         &mut self,
         attempt: &BrokerAttempt,
         order: &BookedOrder,
+        holding: Option<&BookHolding>,
         now_ns: i64,
     ) -> UnknownVerdict {
         let intent = &order.handoff.order;
@@ -2170,27 +2197,40 @@ impl KisPaperVenue {
             .clone()
             .or_else(|| order.record.order_id().map(|id| id.as_str().to_string()));
         if let Some(known) = known {
-            return match self.row_verdict(order, &known, since, now_ns) {
-                RowVerdict::Resolve(resolution) => UnknownVerdict::Resolved(resolution),
-                // An order still unknown always takes the row's answer; a row
-                // that agrees cannot happen here, and is waited past.
-                RowVerdict::Agrees | RowVerdict::Wait(_) => self.wait_or_escalate(
-                    attempt,
-                    asked_from,
-                    now_ns,
-                    window_ns,
-                    "no daily-order answer of the accepted order newer than the question yet",
-                ),
-                RowVerdict::NoRow => self.wait_or_escalate(
-                    attempt,
-                    asked_from,
-                    now_ns,
-                    window_ns,
-                    "no daily-order row of the accepted order yet",
-                ),
+            let (no_row, why) = match self.row_verdict(order, &known, since, now_ns) {
+                RowVerdict::Resolve(resolution) => return UnknownVerdict::Resolved(resolution),
                 RowVerdict::Manual(reason) => {
                     self.escalate(&attempt.intent_id, &reason);
+                    return UnknownVerdict::ManualIntervention(reason);
+                }
+                // An order still unknown always takes the row's answer; a row
+                // that agrees cannot happen here, and is waited past.
+                RowVerdict::Agrees | RowVerdict::Wait(_) => (
+                    false,
+                    "no daily-order answer of the accepted order newer than the question yet",
+                ),
+                RowVerdict::NoRow => (true, "no daily-order row of the accepted order yet"),
+            };
+            return match self.balance_verdict(order, &known, holding, since, now_ns) {
+                BalanceVerdict::Proves(resolution) => UnknownVerdict::Resolved(resolution),
+                BalanceVerdict::Unproven(reason) if no_row => {
+                    let reason = format!(
+                        "{BALANCE_UNPROVEN}: the broker's daily orders do not list the order and \
+                         its balance cannot say what it became ({reason}): an operator checks \
+                         the broker screen now"
+                    );
+                    self.escalate(&attempt.intent_id, &reason);
                     UnknownVerdict::ManualIntervention(reason)
+                }
+                // Not yet an operator's: it waits as before, what the balance said
+                // stated with it (the pending reason, the escalation's).
+                BalanceVerdict::Unproven(reason) => {
+                    let why = format!("{why}; the balance cannot say what it became: {reason}");
+                    self.wait_or_escalate(attempt, asked_from, now_ns, window_ns, &why)
+                }
+                BalanceVerdict::NotEvidence(reason) => {
+                    let why = format!("{why}; the balance is no evidence: {reason}");
+                    self.wait_or_escalate(attempt, asked_from, now_ns, window_ns, &why)
                 }
             };
         }
@@ -2338,6 +2378,148 @@ impl KisPaperVenue {
                 UnknownVerdict::ManualIntervention(reason)
             }
         }
+    }
+
+    /// SB-48 3(b) (lead 46 2026-10-13): what the broker's balance
+    /// (`VTTC8434R`) proves of `order` — a paper order a restart left in
+    /// `UNKNOWN_RECOVERY` under the broker id `broker_id`, whose daily-order
+    /// row has not come (paper has not been seen to return one, 6ed5d3c48) —
+    /// against execd's own book of the pair (`holding`).
+    ///
+    /// The balance is evidence only when it was answered after the question
+    /// (`since_ns`) and within [`KisPaperVenueConfig::cash_max_age_ns`], the
+    /// notice channel was continuous from before it (a fill after it comes as
+    /// a notice), nothing was sent or filled on the instrument since it, no
+    /// fill of the order waits deferred, the order is the pair's only one
+    /// working at the broker, and execd's book states the holding (its share
+    /// actions placed). It proves one thing: whether a share moved unheard.
+    ///
+    /// * None moved — the order is as execd last knew it: past its trade
+    ///   date its remainder expired (`CANCELLED`, the fills kept); with a
+    ///   cancel sent and unanswered on its own date, unknown — the balance
+    ///   cannot tell a cancel that landed from one that did not; otherwise
+    ///   still working (`ACK` / `PARTIAL` at the cumulative execd holds).
+    /// * Shares moved — the balance does not state their price — or the
+    ///   holding contradicts the book: unknown.
+    fn balance_verdict(
+        &self,
+        order: &BookedOrder,
+        broker_id: &str,
+        holding: Option<&BookHolding>,
+        since_ns: i64,
+        now_ns: i64,
+    ) -> BalanceVerdict {
+        let not = |why: &str| BalanceVerdict::NotEvidence(why.to_string());
+        let intent = order.handoff.order.intent_id().to_string();
+        let Some(holding) = holding else {
+            return not("execd's book of the pair was not read");
+        };
+        let Some(expected) = holding.qty else {
+            return not("a share action of the pair cannot be placed or read");
+        };
+        if holding.working.as_slice() != std::slice::from_ref(&intent) {
+            return BalanceVerdict::NotEvidence(format!(
+                "{} orders of the pair work at the broker",
+                holding.working.len()
+            ));
+        }
+        if self
+            .deferred
+            .get(&intent)
+            .is_some_and(|fills| !fills.is_empty())
+        {
+            return not("fill notices of the order wait for its naming");
+        }
+        let cache = self.io.account_cache();
+        let Some(balance) = cache
+            .balance
+            .filter(|balance| balance.at_ns > since_ns && balance.at_ns <= now_ns)
+        else {
+            return not("no balance answer newer than the question");
+        };
+        if now_ns.saturating_sub(balance.at_ns) > self.config.cash_max_age_ns {
+            return not("the balance answer is past its age");
+        }
+        if !self
+            .io
+            .notice_status()
+            .continuous_since_ns
+            .is_some_and(|since| since <= balance.at_ns)
+        {
+            return not("the notice channel was not continuous from before the balance");
+        }
+        let instrument = order.handoff.order.instrument_id();
+        if self
+            .activity
+            .get(instrument.as_str())
+            .is_some_and(|at| *at >= balance.at_ns)
+        {
+            return not("the instrument moved after the balance");
+        }
+        let Ok(pdno) = self.pdno(instrument, None) else {
+            return not("the order's KRX code is not declared");
+        };
+        let Some(held) = balance
+            .value
+            .holdings
+            .iter()
+            .filter(|row| row.pdno.trim() == pdno.as_str())
+            .map(|row| row.hldg_qty)
+            .try_fold(0_u64, |total, qty| total.checked_add(qty?))
+            .and_then(|held| i64::try_from(held).ok())
+        else {
+            return not("a holding row of the instrument without its quantity");
+        };
+        let at = balance.at_ns;
+        if held != expected {
+            return BalanceVerdict::Unproven(format!(
+                "the balance at {at} holds {held} shares, execd's book {expected}: shares moved \
+                 unheard at prices the balance does not state"
+            ));
+        }
+        let record = &order.record;
+        let qty = order.handoff.order.qty().raw();
+        let filled = record.cumulative_filled().raw();
+        let expired = split_broker_order_id(broker_id)
+            .and_then(|(date, _)| self.day_end_ns(&date))
+            .is_some_and(|end| now_ns >= end);
+        let (observed, cancelled, why) = if filled >= qty {
+            (OrderState::Filled, Some(0), "filled")
+        } else if expired {
+            (
+                OrderState::Cancelled,
+                Some(qty - filled),
+                "a DAY order past its trade date: the remainder expired",
+            )
+        } else if holding.cancel_open {
+            return BalanceVerdict::Unproven(format!(
+                "the balance at {at} holds the {held} shares execd's book does, and a cancel \
+                 sent on the order's own date is unanswered: whether it landed is not in the \
+                 balance"
+            ));
+        } else if filled > 0 {
+            (OrderState::Partial, None, "working, part filled")
+        } else {
+            (OrderState::Ack, None, "working")
+        };
+        let Ok(id) = OrderId::new(broker_id) else {
+            return BalanceVerdict::NotEvidence(format!("{broker_id} is not an order id"));
+        };
+        let Ok(cancelled) = cancelled.map(|qty| Qty::new(qty, 0)).transpose() else {
+            return not("a remainder out of range");
+        };
+        BalanceVerdict::Proves(BrokerResolution {
+            broker_order_id: Some(id),
+            observed,
+            cumulative_filled: record.cumulative_filled(),
+            avg_fill_price: record.avg_fill_price(),
+            cancelled,
+            broker_org_no: None,
+            evidence: format!(
+                "the broker's balance (VTTC8434R at {at}): {held} shares, as execd's book holds \
+                 — nothing moved unheard; {why}"
+            ),
+        })
     }
 
     fn wait_or_escalate(

@@ -243,12 +243,12 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
     for partition, added in sorted(merged.added.items()):
         snapshot = merged.snapshots[partition]
         try:
-            current = stockcore.lake_current_generation(str(lake_root), DATASET, partition)
-            committed_lineage: list[str] = []
-            if current is not None:
-                committed_lineage = read_committed(lake_root, DATASET, partition)[
-                    "source_revisions"
-                ]
+            # The committed generation's lineage from its manifest only — its rows were read (and their files
+            # verified) above, and the commit's CAS on expected_prev refuses a generation that moved since
+            # (lead 46 2026-10-13 memory inventory #3: no second read of the partition into dicts).
+            held = stockcore.lake_generation_lineage(str(lake_root), DATASET, partition)
+            current = None if held is None else int(held["generation"])
+            committed_lineage: list[str] = [] if held is None else list(held["source_revisions"])
             result = stockcore.lake_commit_rows(
                 str(lake_root),
                 DATASET,

@@ -441,8 +441,8 @@ use super::plan::{
     InstrumentFacts, MacroDial, MarkedHolding, PlanAccount, PlanBatch, PlanInput, PlanMarket,
     PlanPolicy, SUPPORTS_NO_KEY_LEVELS, SUPPORTS_NONE_BELOW, SUPPORTS_UNREADABLE, SetupCapital,
     SizingContext, SkippedDraft, StarterDraft, StarterInput, Statistic, UNCLASSIFIED_SECTOR,
-    account_suffix, entry_intent_id, judge_one, plan, plan_starters, plans_starter, starter_draft,
-    takes_starter,
+    account_suffix, draft_decided_at, entry_intent_id, judge_one, plan, plan_starters,
+    plans_starter, starter_draft, takes_starter,
 };
 use super::regime_basis::{BasisRead, RegimeBasisBook, RegimeBasisTable};
 use super::regular_sessions::{
@@ -1044,7 +1044,7 @@ pub struct JsonlDecisionInputs {
 #[derive(Clone, Debug)]
 enum Injection {
     Signal(DiscoverySignal, String),
-    Scenario(CandidateId, ScenarioFacts, Pit4),
+    Scenario(CandidateId, Box<ScenarioFacts>, Pit4),
     Family(FamilyFact),
     Close(CandidateId, CandidateTerminalReason, String),
 }
@@ -1095,7 +1095,7 @@ impl JsonlDecisionInputs {
             }
             if let Some(scenario) = parsed.scenario {
                 let (candidate, facts, at) = scenario.into_kernel();
-                items.push(Injection::Scenario(candidate, facts, at));
+                items.push(Injection::Scenario(candidate, Box::new(facts), at));
             }
             if let Some(family) = parsed.family {
                 items.push(Injection::Family(family));
@@ -1131,7 +1131,7 @@ impl DecisionInputs for JsonlDecisionInputs {
             match item.clone() {
                 Injection::Signal(signal, strategy) => due.signals.push((signal, strategy)),
                 Injection::Scenario(candidate, facts, attach_at) => {
-                    due.scenario_facts.push((candidate, facts, attach_at));
+                    due.scenario_facts.push((candidate, *facts, attach_at));
                 }
                 Injection::Family(fact) => due.families.push(fact),
                 Injection::Close(candidate, why, code) => due.closes.push((candidate, why, code)),
@@ -9882,10 +9882,13 @@ impl Runner {
                 else {
                     continue;
                 };
-                let Some(draft) = mine
-                    .iter()
-                    .find(|draft| entry_intent_id(&draft.candidate_id, now_ns) == intent_id)
-                else {
+                // A held trigger's plan is named by the trigger's instant, not
+                // the tick's (`plan::draft_decided_at`).
+                let Some(draft) = mine.iter().find(|draft| {
+                    draft_decided_at(draft).is_some_and(|decided| {
+                        entry_intent_id(&draft.candidate_id, decided) == intent_id
+                    })
+                }) else {
                     report.refuse("plan", "PLAN_WITHOUT_DRAFT", &intent_id);
                     dropped.insert(intent_id);
                     continue;
@@ -10313,7 +10316,6 @@ impl Runner {
         gathered: &mut Gathered,
         report: &mut TickReport,
     ) -> Result<()> {
-        let now_ns = at.decision_at_ns();
         let suffix = account_suffix(account, ExecutionMode::Paper);
         for skipped in batch.skipped {
             report.paper_note(
@@ -10341,7 +10343,10 @@ impl Runner {
                 continue;
             };
             let Some(draft) = mine.iter().find(|draft| {
-                format!("{}{suffix}", entry_intent_id(&draft.candidate_id, now_ns)) == intent_id
+                draft_decided_at(draft).is_some_and(|decided| {
+                    let named = entry_intent_id(&draft.candidate_id, decided);
+                    format!("{named}{suffix}") == intent_id
+                })
             }) else {
                 report.refuse("plan", "PLAN_WITHOUT_DRAFT", &intent_id);
                 dropped.insert(intent_id);
@@ -11867,6 +11872,9 @@ impl Runner {
                             Ok(()) => true,
                             Err(why) => why.starts_with("PAPER_UNIVERSE_NOT_READY"),
                         },
+                    // ⑦: KIS 모의투자 takes no after-hours order (lead 6e
+                    // 2026-10-14); the Shadow venue prices the extended tape.
+                    extended_orders: read.is_shadow(),
                 },
             );
         }

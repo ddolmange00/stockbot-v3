@@ -5033,9 +5033,8 @@ fn intraday_setups_judge_the_window_with_the_sessions_bar_so_far() {
     let out = derivation
         .on_view(&view(MarketId::Kr, MOM, evening, vec![]), &world.bars)
         .expect("derived");
-    assert_eq!(
+    assert!(
         one(&out, "kr-setups").flags[derived::SETUPS_JUDGED],
-        true,
         "the window an intraday judgment extends"
     );
     let next = "2025-10-15";
@@ -5063,7 +5062,7 @@ fn intraday_setups_judge_the_window_with_the_sessions_bar_so_far() {
     };
     // No profiles set: not judged, and why.
     let first = quarter(0, &mut world, &mut derivation);
-    assert_eq!(first.flags[derived::SETUPS_JUDGED], false);
+    assert!(!first.flags[derived::SETUPS_JUDGED]);
     assert_eq!(
         first.codes[derived::SETUPS_UNJUDGED],
         "INTRADAY_VOLUME_PARTIAL:TOD_PROFILES_NOT_SET"
@@ -5073,7 +5072,7 @@ fn intraday_setups_judge_the_window_with_the_sessions_bar_so_far() {
     let profile: derived::TodProfile = std::array::from_fn(|step| 200 * (step as i64 + 1));
     derivation.set_tod_profiles(MOM, date(next), Ok(vec![profile; 20]));
     let second = quarter(1, &mut world, &mut derivation);
-    assert_eq!(second.flags[derived::SETUPS_JUDGED], true, "{second:?}");
+    assert!(second.flags[derived::SETUPS_JUDGED], "{second:?}");
     assert_eq!(
         second.values[derived::SETUPS_M15_TOD_RVOL],
         fixed(10_000, 4)

@@ -357,7 +357,7 @@ fn sector_strength(inputs: &SectorInputs<'_>, index: &str, basis: (&str, &LaneRe
         .indexes
         .iter()
         .filter(|(id, _)| *id != index)
-        .filter_map(|(_, lane)| relative(*lane))
+        .filter_map(|(_, lane)| relative(lane))
         .collect();
     let n = others.len() + 1;
     let rank = 1 + others.iter().filter(|other| **other > own).count();

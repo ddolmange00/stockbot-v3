@@ -54,7 +54,7 @@ import argparse
 import os
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -198,37 +198,46 @@ def _session_date(market: str, ts_ns: int) -> str:
 
 
 class _CommittedView:
-    """커밋된 월 파티션 하나가 이 job 에 말하는 것 — 기준지수 봉의 원천과, 거래일마다 다른 종목 봉의 라벨."""
+    """커밋된 월 파티션 하나가 이 job 에 말하는 것 — 기준지수 봉의 원천과, 거래일마다 다른 종목 봉의 라벨.
 
-    def __init__(self, market: str, instrument_id: str, rows: Sequence[Mapping[str, Any]]) -> None:
-        #: 날짜 → 기준지수 봉(최신 revision)의 `source_id`.
+    ``benchmark`` = 기준지수 행의 ``(ts_ns, revision, source_id)`` (파티션을 읽은 순서), ``labels`` = 다른 종목 행의
+    ``ts_ns``. 날짜 변환(시장 현지 날짜)은 여기서 한다.
+    """
+
+    def __init__(
+        self, market: str, benchmark: Iterable[Sequence[Any]], labels: Iterable[int]
+    ) -> None:
+        #: 날짜 → 기준지수 봉(최신 revision, 같은 revision 이면 나중에 읽은 것)의 `source_id`.
         self.held: dict[str, str] = {}
         #: 날짜 → 기준지수 아닌 봉들의 `ts_ns` 집합.
         self.labels: dict[str, set[int]] = {}
         revision: dict[str, int] = {}
-        for row in rows:
-            day = _session_date(market, int(row["ts_ns"]))
-            if row["instrument_id"] == instrument_id:
-                if int(row["revision"]) >= revision.get(day, -1):
-                    revision[day] = int(row["revision"])
-                    self.held[day] = str(row["source_id"])
-            else:
-                self.labels.setdefault(day, set()).add(int(row["ts_ns"]))
+        for ts_ns, row_revision, source_id in benchmark:
+            day = _session_date(market, int(ts_ns))
+            if int(row_revision) >= revision.get(day, -1):
+                revision[day] = int(row_revision)
+                self.held[day] = str(source_id)
+        for ts_ns in labels:
+            self.labels.setdefault(_session_date(market, int(ts_ns)), set()).add(int(ts_ns))
 
 
 def _committed_view(
     lake_root: Path, market: str, partition: str, date_iso: str, instrument_id: str
 ) -> _CommittedView:
-    """`partition` 의 커밋된 세대(없으면 빈 것). 격리된 파일이 있으면 라벨·보유를 말할 수 없어 오류."""
-    if stockcore.lake_current_generation(str(lake_root), DATASET, partition) is None:
-        return _CommittedView(market, instrument_id, [])
-    outcome = stockcore.lake_read_bars(str(lake_root), market, TIMEFRAME, date_iso)
-    if outcome["quarantined"]:
+    """`partition` 의 커밋된 세대(없으면 빈 것). 격리된 파일이 있으면 라벨·보유를 말할 수 없어 오류.
+
+    파티션 행은 파이썬으로 오지 않는다 — 기준지수 행의 (ts, revision, source) 와 다른 종목 라벨 ts 만 Rust 에서 읽는다
+    (``stockcore.bars_benchmark_view``, 리드 46 2026-10-13 메모리 인벤토리 #8b).
+    """
+    view = stockcore.bars_benchmark_view(str(lake_root), market, TIMEFRAME, date_iso, instrument_id)
+    if view is None:
+        return _CommittedView(market, [], [])
+    if view["quarantined"]:
         raise RuntimeError(
-            f"{partition} generation {outcome['generation']} 에 격리된 파일이 있다 — 보유·세션 표지를 "
-            f"읽을 수 없다: {outcome['quarantined']}"
+            f"{partition} generation {view['generation']} 에 격리된 파일이 있다 — 보유·세션 표지를 "
+            f"읽을 수 없다: {view['quarantined']}"
         )
-    return _CommittedView(market, instrument_id, outcome["rows"])
+    return _CommittedView(market, view["benchmark"], view["labels"])
 
 
 def _session_label(

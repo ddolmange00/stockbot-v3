@@ -129,6 +129,9 @@ pub struct AppState {
     pub commands: Arc<super::command::Gate>,
     /// Analysis requests (plan/UI.md §19.1): the request queue route.
     pub analysis_requests: Arc<super::analysis_request::Requests>,
+    /// Company reports (`plan/impl/COMPANY-REPORT.md` §6): the report queue route; the separate
+    /// report worker writes.
+    pub company_reports: Arc<super::company_report::Reports>,
     /// The desk's live view over `/ws/v1` ([`super::live`]).
     pub live: Arc<super::live::LiveHub>,
 }
@@ -199,6 +202,7 @@ pub fn router(state: AppState) -> Router {
         .route("/ws/v1", get(websocket))
         .merge(super::analysis::routes())
         .merge(super::analysis_request::routes())
+        .merge(super::company_report::routes())
         .merge(super::scenario::routes())
         .merge(super::market_session::routes())
         .merge(super::outlook::routes())

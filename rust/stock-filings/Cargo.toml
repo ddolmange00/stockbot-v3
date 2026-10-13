@@ -1,0 +1,28 @@
+[package]
+name = "stock-filings"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+# Public-source producers for the company report (plan/impl/COMPANY-REPORT.md §4, lead 46
+# 2026-10-13/14): OpenDART, SEC and other keyless or key-by-name public APIs, normalized into lake
+# datasets. No order capability, no account, no runtime database; a producer holds at most the one
+# public-data key it names.
+[lib]
+name = "stock_filings"
+path = "src/lib.rs"
+
+[[bin]]
+name = "stock-filings"
+path = "src/bin/stock-filings.rs"
+
+[dependencies]
+stock-domain = { path = "../stock-domain" }
+stock-analysis = { path = "../stock-analysis" }
+chrono = { workspace = true }
+chrono-tz = { workspace = true }
+reqwest = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

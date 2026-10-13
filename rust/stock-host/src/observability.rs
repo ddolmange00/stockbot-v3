@@ -753,6 +753,49 @@ pub fn execd_driver_stall(state_dir: &Path) -> Option<String> {
     ))
 }
 
+/// The alert fingerprint of paper orders handed to an operator
+/// ([`paper_manual_intervention`]).
+pub const EXECD_PAPER_MANUAL_INTERVENTION: &str = "execd.paper_manual_intervention";
+
+/// The paper orders no broker evidence settled, an operator's now (SB-48
+/// 3(b) `BALANCE_UNPROVEN`, SB-50 `SELL_UNKNOWN`, the escalation window), as
+/// execd's paper status file states them (`paper_venue_status.json`,
+/// `venues[].manual_intervention`), as the alert's evidence:
+/// `paper_manual:<account>=<intent>,<intent>;…` — stable while the list
+/// stands, so the alert row counts its sightings. `None` when execd's health
+/// document is absent or stale (its file then speaks for no running venue),
+/// the status file is absent, unreadable or of another schema, or no venue
+/// lists an order.
+pub fn paper_manual_intervention(state_dir: &Path) -> Option<String> {
+    let health = crate::supervisor::health::read(
+        state_dir,
+        crate::supervisor::health::file_name(stock_runtime::lifecycle::ServiceKind::Execd),
+    )
+    .ok()?;
+    if health["supervisor"]["health_stale"] == serde_json::Value::Bool(true) {
+        return None;
+    }
+    let bytes = std::fs::read(state_dir.join(crate::shadow_config::PAPER_STATUS_FILE)).ok()?;
+    let document: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    if document["schema"] != crate::shadow_config::PAPER_STATUS_SCHEMA {
+        return None;
+    }
+    let accounts: Vec<String> = document["venues"]
+        .as_array()?
+        .iter()
+        .filter_map(|venue| {
+            let account = venue["account_id"].as_str()?;
+            let intents: Vec<&str> = venue["manual_intervention"]
+                .as_array()?
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect();
+            (!intents.is_empty()).then(|| format!("{account}={}", intents.join(",")))
+        })
+        .collect();
+    (!accounts.is_empty()).then(|| format!("paper_manual:{}", accounts.join(";")))
+}
+
 /// [`SlaMetric::DuplicateOrders`]'s producer.
 pub const DUPLICATE_PRODUCER: &str = "broker order id presented for an intent whose record \
      already holds a different one (Submitted/ReconcileResolved, before the reducer's \

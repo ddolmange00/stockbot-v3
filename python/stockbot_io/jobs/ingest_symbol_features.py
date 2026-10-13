@@ -50,7 +50,7 @@ from ..providers.kis import KisQuoteClient, QuoteCredentials
 from ..providers.kis_observe import ZONES, runner_window
 from ..providers.kr.listing_dates import status_symbols, universe_symbols
 from ..providers.symbols import resolve_many
-from .ingest_market_context import MAX_CONFLICT_LINES, merge_rows
+from .ingest_market_context import MAX_CONFLICT_LINES, commit_features_partition
 
 DATASET = "features"
 EXIT_OK, EXIT_PROVIDER, EXIT_LAKE = 0, 2, 3
@@ -289,37 +289,20 @@ def main(
             return max(emit(EXIT_OK, rows, partition) for partition, rows in sorted(groups.items()))
         for partition, rows in sorted(groups.items()):
             try:
-                current = stockcore.lake_current_generation(str(lake_root), DATASET, partition)
-                existing: list[dict[str, Any]] = []
-                committed_revisions: list[str] = []
-                if current is not None:
-                    outcome = stockcore.lake_read_features(str(lake_root), partition)
-                    if outcome["quarantined"] or outcome["generation"] != current:
-                        raise RuntimeError("격리된 파일이 있거나 읽는 사이 generation 이 바뀌었다")
-                    existing = outcome["rows"]
-                    committed_revisions = outcome["source_revisions"]
-                snapshot, added, reobserved, conflicts = merge_rows(existing, rows)
-                # 종목 범위: instrument_id 먼저 — row-group 통계로 종목 조회가 걸러지게.
-                snapshot.sort(key=lambda r: (r["instrument_id"], r["feature_id"], int(r["ts_ns"])))
+                set_name = partition.split("/set=")[1].split("/")[0]
+                lineage = {r for r in revisions if r.split(":")[1] in _trs_of(set_name)}
+                # 종목 범위: instrument_id 먼저 — row-group 통계로 종목 조회가 걸러지게(instrument_first).
+                result = commit_features_partition(
+                    lake_root, partition, rows, lineage, writer_id=WRITER_ID, instrument_first=True
+                )
+                added, reobserved, conflicts = result["added"], result["reobserved"], result["conflicts"]
                 notes = []
                 if reobserved:
                     notes.append(f"재관측 {reobserved}행 — 같은 값, 첫 수신 유지")
                 notes.extend(conflicts[:MAX_CONFLICT_LINES])
                 if len(conflicts) > MAX_CONFLICT_LINES:
                     notes.append(f"충돌 {len(conflicts) - MAX_CONFLICT_LINES}행 더 — 첫 수신 유지")
-                generation = None
-                if added:
-                    set_name = partition.split("/set=")[1].split("/")[0]
-                    lineage = {r for r in revisions if r.split(":")[1] in _trs_of(set_name)}
-                    result = stockcore.lake_commit_features(
-                        str(lake_root),
-                        partition,
-                        snapshot,
-                        writer_id=WRITER_ID,
-                        source_revisions=sorted(lineage | set(committed_revisions)),
-                        expected_prev=current or 0,
-                    )
-                    generation = int(result["generation"])
+                generation = int(result["commit"]["generation"]) if result["commit"] else None
             except (ValueError, RuntimeError, OSError) as exc:
                 return emit(EXIT_LAKE, [], partition,
                             error=f"{type(exc).__name__}: {exc} (넣으려던 행 {len(rows)})")  # fmt: skip
