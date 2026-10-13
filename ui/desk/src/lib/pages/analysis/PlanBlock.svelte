@@ -25,18 +25,27 @@
     pending = false,
     since = null,
     onretry,
+    summarized = false,
   }: {
     plan: SymbolPlanData | null;
     error?: RequestError | null;
     pending?: boolean;
     since?: number | null;
     onretry: () => void;
+    /**
+     * 첫 화면이 이미 요약 3줄(지금 · 기다리는 자리 · 근거)과 계획 상태를 보이는가(2026-10-14 개편 — '봇 판단' 절). 그러면 여기서는 그 줄과
+     * 상태 머리를 다시 그리지 않고 손절·사다리 · 손익·만료 줄과 상세만 — 같은 원천을 두 번 그리지 않는다.
+     */
+    summarized?: boolean;
   } = $props();
+
+  const FIRST_SCREEN = new Set(['now', 'wait', 'evidence']);
 
   const columns = $derived(plan ? ladderColumns(plan) : []);
 </script>
 
 <div class="plan" aria-label="지금 계획">
+  {#if !summarized}
   <p class="head">
     <span class="eyebrow">지금 계획</span>
     {#if plan}
@@ -50,6 +59,7 @@
       {/if}
     {/if}
   </p>
+  {/if}
   {#if plan?.basis?.account?.text}
     <!-- 정합 6: 이 계획의 수량은 늘 참조 계좌의 것 — 러너 후보면 실계좌 수량은 아래 "러너 게이트 지금"(서버 문장 그대로). -->
     <p class="account" use:tip={plan.basis.account.blank_reason}>{plan.basis.account.text}</p>
@@ -57,7 +67,7 @@
 
   {#if plan}
     <ul class="lines">
-      {#each plan.summary as line (line.id)}
+      {#each plan.summary.filter((l) => !summarized || !FIRST_SCREEN.has(l.id)) as line (line.id)}
         <li class:lead={line.id === 'now'}>{line.text}</li>
       {/each}
     </ul>
@@ -133,7 +143,7 @@
 
     {#if plan.status !== 'NOT_READY'}
       <details class="why">
-        <summary>계획 펼쳐 보기 — 상태 · 조건 · 근거 통계 · 손절 · 사다리 · 손익 · 반대 근거</summary>
+        <summary>{summarized ? '계획 상세' : '계획 펼쳐 보기'} — 상태 · 조건 · 근거 통계 · 손절 · 사다리 · 손익 · 반대 근거</summary>
 
         {#if plan.now}
           {@const st = plan.now}

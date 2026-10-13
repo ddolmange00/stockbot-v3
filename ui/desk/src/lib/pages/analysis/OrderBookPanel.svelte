@@ -5,15 +5,31 @@
    * 잔량 막대 = 보이는 단계 잔량 중 가장 큰 값 = 칸 폭(같은 화면 안 비교용 그림, 판정 아님). 총잔량 막대 = 두 총잔량의 몫을
    * 그대로 나눈 그림. 값이 바뀐 줄은 잠깐 밝아진다(가격 플래시 토큰). 빈 칸은 비워 둔다(0 으로 그리지 않음).
    * 실시간 자리를 못 받으면(데스크 요청은 러너 후보·보유 다음 순위) 수집기가 밝힌 상태를 그대로 쓴다.
+   * 사다리가 없을 때(2026-10-14 개편, 명세 문제 17 — 장 전 "호가 대기"는 결함이 아니라 세션): 서버 세션 판정(`ui.market_session.v1`,
+   * 상단 바와 같은 원천)으로 "장 닫힘 · 다음 개장 시각"과 마지막 체결가를 보인다. 시계·시간표로 세션을 추정하지 않는다.
    */
   import { NO_REASON } from '../../blank';
+  import { desk } from '../../data/client.svelte';
   import type { BookLevel, LiveMessage } from '../../data/live';
-  import { kstStamp } from '../../format';
+  import { sessionRow } from '../../data/marketSession';
+  import { kstHm, kstStamp, sessionLabel } from '../../format';
   import { now } from '../../now.svelte';
   import RollText from '../../widgets/RollText.svelte';
   import { priceText } from './view';
 
-  let { live }: { live: LiveMessage | null } = $props();
+  let { live, market }: { live: LiveMessage | null; /** 보는 종목의 시장 — 실시간 값이 아직 없어도 세션 줄을 그린다. */ market: 'KR' | 'US' } = $props();
+
+  /** 서버 세션 판정의 이 시장 줄 — 장이 닫혔으면 다음 전환 시각. 판정 불가면 null(추정하지 않음). */
+  const closed = $derived.by(() => {
+    const d = desk.marketSession.env?.data ?? null;
+    const row = d ? sessionRow(d, market) : null;
+    if (!row || row.status !== 'READY' || row.state !== 'CLOSED') return null;
+    const holiday = row.day !== null && row.day !== 'TRADING_DAY';
+    return {
+      label: holiday ? '휴장' : '장 닫힘',
+      next: row.next ? `다음 ${sessionLabel(market, row.next.state, false)} ${kstHm(row.next.at, now.ms)}` : null,
+    };
+  });
 
   const q = $derived(live?.quote ?? null);
   const w = $derived(live?.watch ?? null);
@@ -78,8 +94,13 @@
     {/if}
     <p class="meta">
       {w ? (TIER[w.tier] ?? w.tier) : '실시간 대기'}{q.book_received_at ? ` · 수신(조회) ${kstStamp(q.book_received_at, now.ms)}` : ''}{q.quoted_at ? ` · 거래소 호가 시각 ${kstStamp(q.quoted_at, now.ms)}` : ''}
-      {#if ladder.length === 1} · 최우선 1단계만{live?.market === 'US' ? '(미장 원천)' : '(사다리 미수신)'}{:else} · 거래소 {ladder.length}단계{/if}
+      {#if ladder.length === 1} · {market === 'US' ? '미장 호가 원천은 최우선 1단만 제공' : '최우선 1단계만(사다리 미수신)'}{:else} · 거래소 {ladder.length}단계{/if}
     </p>
+  {:else if closed && w?.state !== 'FAILING'}
+    <p class="closed"><b>{closed.label}</b>{#if closed.next}<span> · {closed.next}</span>{/if}</p>
+    {#if q?.price}
+      <p class="last tnum"><span class="lbl">마지막 체결</span> <b>{priceText(q.price)}</b>{#if q.price_received_at}<span class="meta"> · 수신 {kstStamp(q.price_received_at, now.ms)}</span>{/if}</p>
+    {/if}
   {:else}
     <p class="meta">{w?.state === 'FAILING' ? `수집 실패 — ${w.detail ?? NO_REASON}` : (live?.watch_blank_reason ?? (w ? `${TIER[w.tier] ?? w.tier} — 호가 대기` : '실시간 대기'))}</p>
   {/if}
@@ -89,6 +110,30 @@
   .ob {
     display: grid;
     gap: 6px;
+  }
+
+  .closed {
+    font-size: var(--fs-14);
+    color: var(--ink2);
+  }
+
+  .closed b {
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .last {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 8px;
+    font-size: var(--fs-14);
+  }
+
+  .last b {
+    font-size: var(--fs-18);
+    font-weight: 600;
+    color: var(--ink);
   }
 
   .ladder {

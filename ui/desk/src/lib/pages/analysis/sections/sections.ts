@@ -1,0 +1,72 @@
+/**
+ * 종목분석 절 목록(2026-10-14 개편, 명세 https://claude.ai/artifact/UpbAF6z6nDkY8Xj8bUehT2 — D1 가 · D2 C 승인).
+ * 탭 대신 한 문서: 순서 = 기업 리포트(`ui.company_report.v1`) 절 순서에 봇 판단 · 공시·뉴스 · 근거를 끼운 것.
+ * 절마다 어떤 조회 모델 본문을 읽는지(`needs`) — 절이 화면 가까이 오면 그 본문만 받는다(첫 화면은 머리·일봉·러너·계획만).
+ * `report` = 그 절에 붙는 리포트 절 id(없으면 리포트 줄 없음).
+ */
+import type { InstrumentSection } from '../../../data/instrument';
+
+/** 절이 읽는 본문 — 조회 모델 절 7 중 머리(`overview`)를 뺀 여섯 + 리포트. 머리·일봉·러너·계획은 늘 받는다. */
+export type SectionNeed = Exclude<InstrumentSection, 'overview'> | 'report';
+
+export type SectionId =
+  | 'cover'
+  | 'bot'
+  | 'earnings'
+  | 'statements'
+  | 'business'
+  | 'valuation'
+  | 'shareholder'
+  | 'dilution'
+  | 'market'
+  | 'calendar'
+  | 'risks'
+  | 'news'
+  | 'evidence';
+
+export interface SectionDef {
+  id: SectionId;
+  label: string;
+  needs: readonly SectionNeed[];
+  /** 이 절에 붙는 리포트 절 id(`company_report.v1` sections[].id) — 없으면 리포트 줄 없음. */
+  report: string | null;
+}
+
+export const SECTION_DEFS: readonly SectionDef[] = [
+  { id: 'cover', label: '투자 요약', needs: ['report', 'consensus', 'financials'], report: 'cover' },
+  { id: 'bot', label: '봇 판단', needs: [], report: null },
+  { id: 'earnings', label: '실적', needs: ['financials', 'consensus', 'report'], report: 'earnings' },
+  { id: 'statements', label: '재무제표', needs: ['financials', 'report'], report: 'statements' },
+  { id: 'business', label: '사업', needs: ['financials', 'consensus', 'relations', 'report'], report: 'business' },
+  { id: 'valuation', label: '밸류에이션', needs: ['financials', 'report'], report: 'valuation' },
+  { id: 'shareholder', label: '주주환원·지배구조', needs: ['flow', 'report'], report: 'shareholder' },
+  { id: 'dilution', label: '희석·오버행', needs: ['flow', 'report'], report: 'dilution' },
+  { id: 'market', label: '수급·시장', needs: ['flow', 'relations', 'report'], report: 'market' },
+  { id: 'calendar', label: '이벤트 달력', needs: ['consensus', 'report'], report: 'calendar' },
+  { id: 'risks', label: '리스크', needs: ['news', 'report'], report: 'risks' },
+  { id: 'news', label: '공시·뉴스', needs: ['news'], report: null },
+  { id: 'evidence', label: '근거', needs: ['evidence', 'financials', 'consensus', 'flow'], report: null },
+];
+
+const BY_ID = new Map(SECTION_DEFS.map((d) => [d.id, d]));
+
+export function isSectionId(value: string): value is SectionId {
+  return BY_ID.has(value as SectionId);
+}
+
+export function sectionDef(id: SectionId): SectionDef {
+  const def = BY_ID.get(id);
+  if (!def) throw new Error(`알 수 없는 절 ${id}`);
+  return def;
+}
+
+/** 절 요소의 DOM id — 주소의 절로 스크롤하고 목차가 현재 절을 찾는 데 쓴다. */
+export function sectionDomId(id: SectionId): string {
+  return `sec-${id}`;
+}
+
+/**
+ * 리포트 표 중 그 절의 "지금 값"이 이미 그리는 것(D1 가 — 같은 숫자 표는 한 번만, 조회 모델 쪽). 리포트 줄은 여기 없는 표만 그린다.
+ * 표 id = `rust/stock-analysis/src/report/layout.rs` TABLES(8f 53213aa96). 문장과 근거 칩은 이 표와 관계없이 늘 보인다.
+ */
+export const LIVE_TABLES: Readonly<Partial<Record<SectionId, readonly string[]>>> = {};

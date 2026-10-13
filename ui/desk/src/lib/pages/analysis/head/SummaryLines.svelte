@@ -1,0 +1,132 @@
+<script lang="ts">
+  /**
+   * 첫 화면 요약 3줄(2026-10-14 개편, 명세 문제 14 — 긴 문단 셋이 첫 화면을 차지했다) — `ui.symbol_plan.v1` 의 요약 줄 중
+   * 지금 · 기다리는 자리 · 근거만, 줄마다 이름표(흐린 글) + 서버 문장. 손절·사다리·손익·만료 줄과 계획 상세는 '봇 판단' 절(같은 원천, 한 번만).
+   * 문장은 서버의 코드 틀 그대로다(LLM 없음) — 화면은 줄 앞의 "지금:" 같은 머리말을 이름표로 옮길 뿐 문장을 고치지 않는다.
+   * 코드가 박힌 문장(예: 시나리오 생산자 거부)은 생산자가 `{code, args}` 필드로 바꿀 때 사전 말로 바뀐다(백엔드 공백 G1, de).
+   */
+  import type { RequestError } from '../../../data/http';
+  import type { SymbolPlanData } from '../../../data/symbolPlan';
+  import Term from '../../../widgets/Term.svelte';
+  import Mark from '../../../widgets/state/Mark.svelte';
+  import SkLines from '../../../widgets/skeleton/SkLines.svelte';
+
+  let {
+    plan,
+    error = null,
+    pending = false,
+    since = null,
+    onretry,
+  }: {
+    plan: SymbolPlanData | null;
+    error?: RequestError | null;
+    pending?: boolean;
+    since?: number | null;
+    onretry: () => void;
+  } = $props();
+
+  const LABEL: Record<string, string> = { now: '지금', wait: '기다리는 자리', evidence: '근거' };
+  const PREFIX = /^(지금|기다리는 자리|근거(\([^)]*\))?)\s*:\s*/;
+  const lines = $derived((plan?.summary ?? []).filter((l) => Object.hasOwn(LABEL, l.id)).map((l) => ({ id: l.id, label: LABEL[l.id], text: l.text.replace(PREFIX, '') })));
+</script>
+
+<div class="sum" aria-label="종목 요약">
+  {#if plan}
+    <p class="basis">
+      <b><Term domain="planStatus" code={plan.status} /></b>
+      {#if plan.basis}
+        <span>
+          {#if plan.basis.coordinates}<Term domain="planCoordinates" code={plan.basis.coordinates} /> · {/if}일봉 {plan.basis.last_trade_date ?? '—'} 종가 기준
+        </span>
+        {#if plan.basis.fresh === false}<Mark reason="마지막 완료 일봉이 직전 거래일보다 오래됨" tone="warn" />{/if}
+      {/if}
+    </p>
+    <dl>
+      {#each lines as l (l.id)}
+        <div class:lead={l.id === 'now'}>
+          <dt>{l.label}</dt>
+          <dd>{l.text}</dd>
+        </div>
+      {/each}
+    </dl>
+  {:else if error}
+    <p class="err">지금 계획을 받지 못함 — {error.message} <button type="button" class="retry" onclick={onretry}>다시</button></p>
+  {:else if pending}
+    <SkLines lines={3} label="지금 계획" {since} />
+  {/if}
+</div>
+
+<style>
+  .sum {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .basis {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 10px;
+    font-size: var(--fs-13);
+    color: var(--ink3);
+  }
+
+  .basis b {
+    font-size: var(--fs-15);
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  dl {
+    display: grid;
+    gap: 4px;
+  }
+
+  dl div {
+    display: grid;
+    grid-template-columns: 96px minmax(0, 1fr);
+    gap: 2px 12px;
+    align-items: baseline;
+  }
+
+  dt {
+    font-size: var(--fs-13);
+    color: var(--ink3);
+  }
+
+  dd {
+    font-size: var(--fs-14);
+    line-height: 1.55;
+    color: var(--ink2);
+    overflow-wrap: anywhere;
+    max-width: 92ch;
+  }
+
+  .lead dd {
+    font-size: var(--fs-15);
+    color: var(--ink);
+  }
+
+  .err {
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
+  .retry {
+    margin-left: 6px;
+    padding: 1px 8px;
+    border: 1px solid var(--line2);
+    border-radius: var(--r-chip);
+    font-size: var(--fs-12);
+    color: var(--ink);
+  }
+
+  @media (max-width: 720px) {
+    dl div {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>
