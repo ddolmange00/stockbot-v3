@@ -2731,7 +2731,10 @@ fn event_age(last_event_ns: Option<i64>, now: i64) -> (Quality, Option<String>) 
 /// The quote's quality at `now` and, when it refuses, why — preflight check
 /// 13's order for an order that is not a protective exit: age first, then
 /// quality. A replay without a quote is `HEALTHY` with nothing to use: the
-/// spread is not observed.
+/// spread is not observed. Each refusal's condition leads with its code
+/// (`QUOTE_ABSENT` · `QUOTE_AHEAD` · `QUOTE_STALE` · `QUOTE_UNHEALTHY`): the
+/// runner holds a trigger refused for an absent, stale or unhealthy book and
+/// judges it again on the pending book (`runner.rs` `hold_for_truth`, CODEMAP A8).
 fn quote_state(
     quote: Option<PreflightQuote>,
     input: &PlanInput<'_>,
@@ -2741,7 +2744,10 @@ fn quote_state(
         return if input.mode == ExecutionMode::Replay {
             (Quality::Healthy, None)
         } else {
-            (Quality::Missing, Some("quote absent".to_string()))
+            (
+                Quality::Missing,
+                Some("QUOTE_ABSENT: quote absent".to_string()),
+            )
         };
     };
     let age = i128::from(now) - i128::from(quote.as_of_ns());
@@ -2750,7 +2756,7 @@ fn quote_state(
         (
             Quality::Missing,
             Some(format!(
-                "quote as of {} is after the decision instant",
+                "QUOTE_AHEAD: quote as of {} is after the decision instant",
                 quote.as_of_ns()
             )),
         )
@@ -2758,13 +2764,16 @@ fn quote_state(
         (
             Quality::Stale,
             Some(format!(
-                "quote {age}ns old, the venue's preflight accepts {tolerance}ns"
+                "QUOTE_STALE: quote {age}ns old, the venue's preflight accepts {tolerance}ns"
             )),
         )
     } else if quote.quality() != Quality::Healthy {
         (
             quote.quality(),
-            Some(format!("quote quality {}", quote.quality().code())),
+            Some(format!(
+                "QUOTE_UNHEALTHY: quote quality {}",
+                quote.quality().code()
+            )),
         )
     } else {
         (Quality::Healthy, None)

@@ -1477,6 +1477,12 @@ pub const TRUTH_HOLD_NS: i64 = 30_000_000_000;
 /// answer that disagrees.
 const TRUTH_HOLD_CODES: [&str; 3] = ["TRUTH_LAPSED:", "TRUTH_MISSING:", "TRUTH_RECOVERING:"];
 
+/// The quote refusals a trigger is held for alike (CODEMAP A8, `plan.rs` `quote_state`): a
+/// book absent, older than the venue's tolerance or not `HEALTHY` — the HOT demand states a
+/// triggered candidate `PENDING_ENTRY`, whose book is asked for first — never `QUOTE_AHEAD`, a
+/// book dated after the decision.
+const QUOTE_HOLD_CODES: [&str; 3] = ["QUOTE_ABSENT:", "QUOTE_STALE:", "QUOTE_UNHEALTHY:"];
+
 /// One trigger held for fresh broker truth ([`Runner::hold_for_truth`]).
 #[derive(Clone, Debug)]
 struct TruthHold {
@@ -4379,7 +4385,9 @@ impl Runner {
 
     /// Lead 46 2026-10-13: the Shadow batch's triggers refused only because
     /// their instrument's broker truth was not fresh — one `SAFETY_DENY` whose
-    /// condition is `TRUTH_LAPSED`, `TRUTH_MISSING` or `TRUTH_RECOVERING` —
+    /// condition is `TRUTH_LAPSED`, `TRUTH_MISSING` or `TRUTH_RECOVERING` — or
+    /// (CODEMAP A8) only because their book was — one `DATA_NOT_READY` whose
+    /// condition is `QUOTE_ABSENT`, `QUOTE_STALE` or `QUOTE_UNHEALTHY` —
     /// are held `TRIGGERED` instead of going back to `WATCH`: their row and
     /// their release are taken out of the batch and the draft is judged again
     /// next tick ([`Runner::reinject_truth_holds`]). The runner's HOT demand
@@ -4412,12 +4420,14 @@ impl Runner {
         let holds = &mut self.truth_holds;
         batch.no_trades.retain(|row| {
             let candidate = row.candidate_id().as_str();
-            let stale = row.reasons() == [stock_runtime::no_trade::NoTradeReason::SafetyDeny]
-                && row.missing_condition().is_some_and(|condition| {
-                    TRUTH_HOLD_CODES
-                        .iter()
-                        .any(|code| condition.starts_with(code))
-                });
+            let codes: &[&str] = match row.reasons() {
+                [stock_runtime::no_trade::NoTradeReason::SafetyDeny] => &TRUTH_HOLD_CODES,
+                [stock_runtime::no_trade::NoTradeReason::DataNotReady] => &QUOTE_HOLD_CODES,
+                _ => &[],
+            };
+            let stale = row
+                .missing_condition()
+                .is_some_and(|condition| codes.iter().any(|code| condition.starts_with(code)));
             if !stale {
                 return true;
             }

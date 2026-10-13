@@ -3108,13 +3108,15 @@ impl QuoteSource for StaleBook {
 }
 
 /// `hot_set` "Pending entries", end to end over the runner: the waiting
-/// candidate is published `ENTRY_NEAR_CANDIDATE`; its 09:15:01 trigger is
-/// refused on a stale book and released to `WATCH`, and from the next build
-/// the publisher states it `PENDING_ENTRY` — the entry the runner is deciding
-/// and will decide again — with its readiness tier; it stays so for one
-/// width of the trigger timeframe (M15) after that move and then drops back
-/// to `ENTRY_NEAR_CANDIDATE`. The decision that admits it (the normal
-/// morning, above) moves it to `PENDING_ORDER`.
+/// candidate is published `ENTRY_NEAR_CANDIDATE`; its 09:15:01 trigger meets a
+/// stale book and is held `TRIGGERED` for a fresh one (CODEMAP A8, as for stale
+/// truth: no row while it waits) — the publisher states it `PENDING_ENTRY`, the
+/// entry the runner is deciding, with its readiness tier; the book still stale
+/// when the hold ends ([`TRUTH_HOLD_NS`]), it is refused `DATA_NOT_READY`
+/// (`QUOTE_STALE`) and released to `WATCH`, stays `PENDING_ENTRY` for one width
+/// of the trigger timeframe (M15) after that move and then drops back to
+/// `ENTRY_NEAR_CANDIDATE`. The decision that admits it (the normal morning,
+/// above) moves it to `PENDING_ORDER`.
 #[test]
 fn a_refused_trigger_is_published_as_a_pending_entry_for_one_trigger_bar() {
     use stock_host::composition::hot_set::HotSetPublisher;
@@ -3145,17 +3147,31 @@ fn a_refused_trigger_is_published_as_a_pending_entry_for_one_trigger_bar() {
     );
 
     rig.reconcile(0, Vec::new(), day(9, 15, 0) + NS / 2);
-    let trigger = rig.tick(day(9, 15, 1));
-    assert_eq!(trigger.entries, 0, "a stale book refuses the entry");
-    assert!(
+    let quote_rows = |rig: &Rig| {
         rig.strings("SELECT record_json FROM no_trade_record")
-            .iter()
-            .any(|row| row.contains("DATA_NOT_READY") && row.contains("quote")),
-        "the refusal names the quote"
-    );
+            .into_iter()
+            .filter(|row| row.contains("DATA_NOT_READY") && row.contains("QUOTE_STALE"))
+            .count()
+    };
+    let trigger = rig.tick(day(9, 15, 1));
+    assert_eq!(trigger.entries, 0, "a stale book admits no entry");
+    assert_eq!(trigger.truth_holds, 1, "held for a fresh book");
+    assert_eq!(quote_rows(&rig), 0, "no row while it waits");
     assert_eq!(
         published(&mut rig, day(9, 15, 2)),
         (DemandReason::PendingEntry, Some(PRIORITY_SCENARIO_READY)),
+        "held TRIGGERED: the entry is being decided"
+    );
+    let end = day(9, 15, 1) + TRUTH_HOLD_NS;
+    let last = rig.tick(end);
+    assert_eq!((last.entries, last.truth_holds), (0, 0), "{last:#?}");
+    assert!(
+        quote_rows(&rig) > 0,
+        "the refusal names the quote at the hold's end"
+    );
+    assert_eq!(
+        published(&mut rig, end + NS).0,
+        DemandReason::PendingEntry,
         "released to WATCH after a trigger: the entry is being decided"
     );
     assert_eq!(
@@ -3164,7 +3180,7 @@ fn a_refused_trigger_is_published_as_a_pending_entry_for_one_trigger_bar() {
         "held for one M15 width after the move"
     );
     assert_eq!(
-        published(&mut rig, day(9, 30, 3)).0,
+        published(&mut rig, end + 15 * MINUTE + NS).0,
         DemandReason::EntryNearCandidate,
         "no move for a whole trigger bar: near again"
     );
