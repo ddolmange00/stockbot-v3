@@ -15,19 +15,56 @@
 //! # Why a poll of the lists
 //!
 //! The whole-universe minute bars are not streamed (STRATEGY §9, the REST pacer's 8 calls a second
-//! are the HOT set's); the KIS ranking answers name the movers of the moment, 30 lines a call
-//! (the legacy client's measured ceiling, no continuation — `stockbot/markets/kr/sources/
-//! kis_ranking.py`, last at 174eea55^). A board per call (`FID_INPUT_ISCD` `0001` KOSPI, `1001`
-//! KOSDAQ — the 2026-10-13 probe's first lines are KOSPI names on `0001` and KOSDAQ names on
-//! `1001`) gives each market its own 30. Two lists × two boards = 4 calls a minute. The
+//! are the HOT set's); the KIS ranking answers name the movers of the moment. A board per call
+//! (`FID_INPUT_ISCD` `0001` KOSPI, `1001` KOSDAQ — the 2026-10-13 probe's first lines are KOSPI
+//! names on `0001` and KOSDAQ names on `1001`) gives each market its own list. The
 //! execution-strength list answers (`rt_cd=0`, 30 lines a board, 2026-10-13) but leads with thin
 //! names at the strength cap — every first line `999.99` on 2 to 8,467 shares — so
 //! [`RankList::Power`] is asked only when the configuration names it (the deploy's collector lists
 //! do not).
 //!
+//! # How deep a list is read (lead 46 2026-10-13, C1-4)
+//!
+//! One answer is one page and there is no next page to ask for:
+//!
+//! * **KR**: 30 lines ([`KR_PAGE_LINES`]) — all 27 answers of the 2026-10-13 probe
+//!   (`data/state/logs/probe_kr_rank/20261013T003007Z.jsonl`: 3 rounds × 3 lists × `0000` /
+//!   `0001` / `1001`) held exactly 30, the legacy client saw 30 and never paged, and nothing here
+//!   cuts an answer. The continuation header (`tr_cont`) is not observable through
+//!   [`QuoteApi`] (a body only) and no raw answer with it was ever kept, so no paging is tried.
+//! * **US**: 100 lines ([`US_PAGE_LINES`]) — the features lake's `us_rank_updown` / `us_rank_amount`
+//!   positions (every 2026-10 snapshot, NAS/NYS/AMS) reach 100 and never more. `KEYB` paging of
+//!   these TRs was never measured; it is not tried.
+//!
+//! So depth past a page comes from **price bands**: a parameter every successful call already
+//! sends blank (`FID_INPUT_PRICE_1/2`, `fid_input_price_1/2`, `PRC1/2`) splits a board into
+//! [`KR_PRICE_BANDS`] / [`US_PRICE_BANDS`], each its own page of the list's top names in that band.
+//! A board's sweep is its **base** ask (the unbanded call, as before) and, only when the base
+//! filled its page, one ask per band. Ranks `1..=n` stay the base's own lines in KIS's order (so a
+//! rank read today means the same); the bands' names not already listed follow from `n + 1`,
+//! ordered by the list's sort key ([`RankList::sort_key`] — the key every probe answer and lake
+//! snapshot is ordered by: KR volume `acml_vol`, KR change rate **`lwpr_vrss_prpr_rate`** (the rise
+//! from the day's low, `fid_prc_cls_code 0`), US `rate` / `tamt`). `US_UP` has no price parameter:
+//! it stays one page an exchange, its truncation stated.
+//!
+//! The depth that is exact ([`RankDepth::exact_depth`]): every band whose page did not fill was
+//! read whole; a band whose page filled hides names at or below its last line's key; a band not
+//! asked (budget) or failed hides names at or below the base's last key. Lines above the highest
+//! such key are every name there is, in order. Disjoint bands with shared boundaries: whether KIS
+//! counts a boundary price in both bands is unmeasured — a name is listed once (by its code). The
+//! bands are asked after the base, so a value that moved in between can sort an extra line above
+//! the base's last one; the rank is the composite of those instants.
+//!
+//! The calls: at most [`RANK_CALLS_PER_SWEEP`] a sweep, bases first. With the deploy's lists a
+//! sweep is at most ([`max_calls_per_sweep`]) KR `VOLUME,FLUCT` 2 × 2 × (1 + 6) = **28 calls a
+//! minute** (was 4) and US `US_UP,US_AMOUNT` 3 + 3 × (1 + 4) = **18** (was 6), at
+//! [`RANK_POLL_PERIOD`] — of the shared pacer's 480 a minute (8/s). Every live KR base filled its
+//! page in the probe, so the KR figure is what a session costs.
+//!
 //! # What a row says
 //!
-//! One row per line of an answer, `rank` = its position (1 = the first line; the lists are
+//! One row per line of an answer (a band's line already listed by its code is dropped), `rank` = its
+//! position in the board's list as above (1 = the first line of the base; the lists are
 //! rank-ordered by definition — each line's own `data_rank` equalled its position on every line
 //! the 2026-10-13 probe kept, and is not read). The instrument code is the list's own key
 //! ([`RankList::ticker_key`] — `mksc_shrn_iscd` for the volume rank, `stck_shrn_iscd` for the
@@ -80,6 +117,27 @@ pub const RANK_POLL_PERIOD: Duration = Duration::from_secs(60);
 pub const BOARDS: [&str; 2] = ["0001", "1001"];
 /// The US exchanges asked, each a call (`EXCD`, the legacy `kis_symbol_observe` ones).
 pub const US_BOARDS: [&str; 3] = ["NAS", "NYS", "AMS"];
+/// Lines one KR ranking answer holds, with no next page (module doc, "How deep": 27 of 27 probe
+/// answers held exactly 30).
+pub const KR_PAGE_LINES: usize = 30;
+/// Lines one US ranking answer holds (module doc: the features lake's positions reach 100, never
+/// more).
+pub const US_PAGE_LINES: usize = 100;
+/// The KR price bands a full board is split by, won, `(from, to)` with blank = open `[U]` (the
+/// KIS parameters' own "blank = all"): a page of the list's top names in each.
+pub const KR_PRICE_BANDS: [(&str, &str); 6] = [
+    ("", "2000"),
+    ("2000", "5000"),
+    ("5000", "10000"),
+    ("10000", "20000"),
+    ("20000", "50000"),
+    ("50000", ""),
+];
+/// The US price bands a full exchange is split by, dollars `[U]` (as [`KR_PRICE_BANDS`]).
+pub const US_PRICE_BANDS: [(&str, &str); 4] = [("", "5"), ("5", "20"), ("20", "50"), ("50", "")];
+/// The calls one sweep may make, bases first `[U]`: above the deploy lists' 28 (KR) and 18 (US),
+/// below the 42 of all three KR lists — 36 a minute is 7.5 % of the shared pacer's 480.
+pub const RANK_CALLS_PER_SWEEP: usize = 36;
 /// The single bucket of the day's partition.
 const BUCKETS: u16 = 1;
 /// The key the day's partition is placed by (one partition a day).
@@ -319,6 +377,78 @@ impl RankList {
     pub fn ticker_key(self) -> &'static str {
         self.fields()[0]
     }
+
+    /// Lines one answer holds, with no next page ([`KR_PAGE_LINES`], [`US_PAGE_LINES`]).
+    pub const fn page_lines(self) -> usize {
+        match self.market() {
+            MarketId::Kr => KR_PAGE_LINES,
+            MarketId::Us => US_PAGE_LINES,
+        }
+    }
+
+    /// The value an answer's lines are ordered by, descending — measured on the 2026-10-13 probe's
+    /// first lines (KR) and the features lake's 2026-10 snapshots (US). The change-rate list as
+    /// asked (`fid_prc_cls_code 0`) is ordered by the rise from the day's low, not `prdy_ctrt`.
+    pub const fn sort_key(self) -> &'static str {
+        match self {
+            RankList::Volume => "acml_vol",
+            RankList::Fluct => "lwpr_vrss_prpr_rate",
+            RankList::Power => "tday_rltv",
+            RankList::UsUp => "rate",
+            RankList::UsAmount => "tamt",
+        }
+    }
+
+    /// The `(from, to)` price parameters of its call, when it has them (`US_UP` does not).
+    pub const fn price_keys(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            RankList::Volume => Some(("FID_INPUT_PRICE_1", "FID_INPUT_PRICE_2")),
+            RankList::Fluct | RankList::Power => Some(("fid_input_price_1", "fid_input_price_2")),
+            RankList::UsAmount => Some(("PRC1", "PRC2")),
+            RankList::UsUp => None,
+        }
+    }
+
+    /// The price bands a full board is split by (module doc, "How deep"); none without price
+    /// parameters.
+    pub fn bands(self) -> &'static [(&'static str, &'static str)] {
+        match (self.price_keys(), self.market()) {
+            (None, _) => &[],
+            (Some(_), MarketId::Kr) => &KR_PRICE_BANDS,
+            (Some(_), MarketId::Us) => &US_PRICE_BANDS,
+        }
+    }
+
+    /// The parameters of one board's call: [`RankList::params`], with band `band`'s prices when
+    /// one is named (`None` = the base ask).
+    pub fn band_params(self, board: &str, band: Option<usize>) -> Vec<(&'static str, String)> {
+        let mut out = self.params(board);
+        let chosen = band.and_then(|index| self.bands().get(index));
+        if let (Some((from, to)), Some((from_key, to_key))) = (chosen, self.price_keys()) {
+            for (key, value) in &mut out {
+                if *key == from_key {
+                    *value = (*from).to_string();
+                } else if *key == to_key {
+                    *value = (*to).to_string();
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The most calls a sweep of `lists` asks: each board's base and, when it fills its page, each
+/// band (module doc, "How deep") — before [`RANK_CALLS_PER_SWEEP`] cuts.
+pub fn max_calls_per_sweep(lists: &[RankList]) -> usize {
+    lists
+        .iter()
+        .map(|list| list.boards().len() * (1 + list.bands().len()))
+        .sum()
+}
+
+/// A band's name in errors and raw file names: `P<from>-<to>` (blank = open).
+fn band_label(band: (&str, &str)) -> String {
+    format!("P{}-{}", band.0, band.1)
 }
 
 /// What a line says about itself.
@@ -357,13 +487,14 @@ impl RankState {
 pub struct RankRow {
     /// Market code (`KR`).
     pub market: String,
-    /// The answer's receipt.
+    /// The answer's receipt; for a band's line, the board's base answer's (one snapshot per
+    /// board and sweep — module doc, "How deep").
     pub ts_ns: i64,
     /// The list.
     pub list: RankList,
     /// The board asked (`0001`, `1001`).
     pub board: String,
-    /// The line's position, 1 = first.
+    /// The line's position in the board's list, 1 = first (the base's lines, then the bands').
     pub rank: u32,
     /// The KRX short code; `None` when the line has none (`UNREADABLE`).
     pub instrument_id: Option<String>,
@@ -382,12 +513,13 @@ pub struct RankRow {
     /// `OK` with an instrument, `UNREADABLE` without one.
     pub state: RankState,
     /// For an `UNREADABLE` line, where the whole answer was kept
-    /// ([`RankPoll::with_raw_dir`]: `<date>/<HHMMSS>-<board>-<list>.json` below it); `None`
-    /// otherwise or when nothing was kept.
+    /// ([`RankPoll::with_raw_dir`]: `<date>/<HHMMSS>-<board>-<list>[-P<from>-<to>].json` below
+    /// it); `None` otherwise or when nothing was kept.
     pub raw_ref: Option<String>,
-    /// When the line became knowable: the receipt.
+    /// When the line became knowable: the receipt; for a band's line, the board's last band
+    /// answer's (its rank needs every band).
     pub pit_available_at_ns: i64,
-    /// When this process received the answer.
+    /// When this process received the answer (a band's line: as `pit_available_at_ns`).
     pub ingested_at_ns: i64,
     /// Always [`RANK_SOURCE_ID`] here.
     pub source_id: String,
@@ -532,6 +664,43 @@ fn text_of(line: &Value, key: &str) -> Option<String> {
         _ => return None,
     };
     (!text.is_empty()).then_some(text)
+}
+
+/// The finite number `text` states (thousands commas dropped); `None` otherwise.
+fn number_of(text: &str) -> Option<f64> {
+    text.replace(',', "")
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
+}
+
+/// Each line's sort key ([`RankList::sort_key`]), in line order — one per line, as
+/// [`parse_rank_answer`] makes one row per line.
+fn sort_keys(body: &Value, list: RankList) -> Vec<Option<f64>> {
+    body.get(list.output_key())
+        .and_then(Value::as_array)
+        .map(|lines| {
+            lines
+                .iter()
+                .map(|line| {
+                    text_of(line, list.sort_key())
+                        .as_deref()
+                        .and_then(number_of)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Whether a line's price lies outside `band` (inclusive ends, blank = open); an unreadable price
+/// cannot be judged and is not counted.
+fn outside_band(price: Option<&str>, band: (&str, &str)) -> bool {
+    let Some(price) = price.and_then(number_of) else {
+        return false;
+    };
+    let below = number_of(band.0).is_some_and(|from| price < from);
+    let above = number_of(band.1).is_some_and(|to| price > to);
+    below || above
 }
 
 /// The rows of one answer (module doc, "What a row says"): every line of `output`, in order. An
@@ -962,6 +1131,36 @@ impl RankWriter {
 
 // ── the poll ─────────────────────────────────────────────────────────────────
 
+/// How deep one `(list, board)` was read in the last sweep (module doc, "How deep").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RankDepth {
+    /// The list.
+    pub list: RankList,
+    /// The board asked (`0001`, `NAS`, …).
+    pub board: String,
+    /// Calls asked for it, base and bands, answered or failed.
+    pub calls: u64,
+    /// Lines written: the base's, then the bands' not already listed.
+    pub lines: u64,
+    /// Ranks `1..=exact_depth` are every name there is down to that line, in order.
+    pub exact_depth: u64,
+    /// Lines one answer holds ([`RankList::page_lines`]).
+    pub page_lines: u64,
+    /// Whether names past what was read may exist: a page that filled, a band not asked or failed,
+    /// a base not answered — `causes` says which.
+    pub truncated: bool,
+    /// Why, each a code with its count where one applies: `COMPLETE` (the base did not fill its
+    /// page — the whole board read), `SLICES_COMPLETE` (it did, and no band filled its own),
+    /// `PAGE_CAP_NO_SLICE` (it did, and the list has no price parameter to split by),
+    /// `BAND_AT_CAP:n` (bands whose page filled), `BUDGET:n` (bands [`RANK_CALLS_PER_SWEEP`] left
+    /// unasked), `BAND_FAILED:n`, `OUTSIDE_BAND:n` (band lines priced outside the band asked — the
+    /// filter not applied as read; the depth bound still holds), `KEY_UNORDERED` (the base is not
+    /// ordered by a readable [`RankList::sort_key`] — nothing past it is called exact),
+    /// `BASE_BUDGET` (the base not asked: no row), `BASE_FAILED` (no row), `NO_OUTPUT` (the base
+    /// answer has no line list: no row).
+    pub causes: Vec<String>,
+}
+
 /// The ranking poll's health, as the collector publishes it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct RankView {
@@ -977,43 +1176,104 @@ pub struct RankView {
     pub unreadable: u64,
     /// Lines the last sweep wrote.
     pub last_lines: u64,
+    /// Calls the last sweep asked, answered or failed.
+    pub last_calls: u64,
+    /// The calls a sweep may make ([`RANK_CALLS_PER_SWEEP`] unless set).
+    pub call_budget: u64,
     /// Duration of the last sweep, ms.
     pub last_sweep_ms: u64,
+    /// Per `(list, board)`, how deep the last sweep read it.
+    pub depth: Vec<RankDepth>,
     /// Up to five calls whose last attempt failed, with the error.
     pub errors: Vec<String>,
 }
 
-/// One KR session's ranking poll (module doc).
+/// One call of a sweep.
+enum Asked {
+    /// Not asked: the sweep's budget was spent.
+    Unasked,
+    /// Asked and failed (counted in the view).
+    Failed,
+    /// Answered at `received`.
+    Answered { body: Value, received: i64 },
+}
+
+/// One `(list, board)`'s calls in a sweep: the base ask, then a band each when the base filled.
+struct BoardAsks {
+    list: RankList,
+    board: &'static str,
+    base: Asked,
+    bands: Vec<Asked>,
+}
+
+impl BoardAsks {
+    /// Whether the base answer filled its page.
+    fn base_filled(&self) -> bool {
+        match &self.base {
+            Asked::Answered { body, .. } => body
+                .get(self.list.output_key())
+                .and_then(Value::as_array)
+                .is_some_and(|lines| lines.len() >= self.list.page_lines()),
+            Asked::Unasked | Asked::Failed => false,
+        }
+    }
+
+    /// Calls asked, answered or failed.
+    fn calls(&self) -> u64 {
+        std::iter::once(&self.base)
+            .chain(&self.bands)
+            .filter(|asked| !matches!(asked, Asked::Unasked))
+            .count() as u64
+    }
+}
+
+/// One session's ranking poll (module doc).
 #[derive(Debug)]
 pub struct RankPoll {
     session: SessionSpec,
     lists: Vec<RankList>,
     /// Where an answer with an `UNREADABLE` line is kept whole ([`RankPoll::with_raw_dir`]).
     raw_dir: Option<PathBuf>,
+    /// The calls one sweep may make.
+    budget: usize,
     view: RankView,
-    /// Per `(list, board)`, the last call's error.
-    last: BTreeMap<(RankList, String), Option<String>>,
+    /// Per `(list, board, band)` (`None` = the base ask), the last call's error.
+    last: BTreeMap<(RankList, String, Option<usize>), Option<String>>,
 }
 
 impl RankPoll {
-    /// A poll of `session` asking `lists` (each on every board of [`BOARDS`]).
+    /// A poll of `session` asking `lists` (each on every board of [`RankList::boards`]), at most
+    /// [`RANK_CALLS_PER_SWEEP`] calls a sweep.
     pub fn new(session: SessionSpec, lists: Vec<RankList>) -> RankPoll {
         RankPoll {
             session,
             lists,
             raw_dir: None,
-            view: RankView::default(),
+            budget: RANK_CALLS_PER_SWEEP,
+            view: RankView {
+                call_budget: RANK_CALLS_PER_SWEEP as u64,
+                ..RankView::default()
+            },
             last: BTreeMap::new(),
         }
     }
 
     /// Keeps the whole answer of every call that had an `UNREADABLE` line under `dir`
-    /// (`<date>/<HHMMSS>-<board>-<list>.json`, the receipt's KST time), and names it on those
-    /// rows (`raw_ref`, relative to `dir`) — the collector's `logs/rank_raw` (lead 46
-    /// 2026-10-13: the cause of an unreadable line must be findable; not in the lake).
+    /// (`<date>/<HHMMSS>-<board>-<list>[-P<from>-<to>].json`, the receipt's KST time, the band's
+    /// prices for a band's answer), and names it on those rows (`raw_ref`, relative to `dir`) —
+    /// the collector's `logs/rank_raw` (lead 46 2026-10-13: the cause of an unreadable line must
+    /// be findable; not in the lake).
     #[must_use]
     pub fn with_raw_dir(mut self, dir: PathBuf) -> RankPoll {
         self.raw_dir = Some(dir);
+        self
+    }
+
+    /// Caps the calls one sweep makes, bases first (default [`RANK_CALLS_PER_SWEEP`]).
+    #[must_use]
+    pub fn with_call_budget(mut self, calls: usize) -> RankPoll {
+        self.budget = calls;
+        self.view.call_budget = calls as u64;
         self
     }
 
@@ -1027,8 +1287,9 @@ impl RankPoll {
         &self.view
     }
 
-    /// One sweep: every list on every board, once. A failed call is counted, no row, and the sweep
-    /// goes on.
+    /// One sweep (module doc, "How deep"): every list's base ask on every board, then a call per
+    /// price band of each board whose base filled its page, within the call budget. A failed call
+    /// is counted, no row, and the sweep goes on; a board whose base failed writes no row.
     ///
     /// # Errors
     ///
@@ -1038,52 +1299,65 @@ impl RankPoll {
         api: &mut A,
     ) -> Result<Vec<RankCommitUnit>, StreamError> {
         let started = api.now_ns()?;
-        let mut rows = Vec::new();
+        // A band's error is this sweep's: a band not asked again leaves none behind.
+        self.last.retain(|(_, _, band), _| band.is_none());
+        let mut left = self.budget;
+        let mut boards: Vec<BoardAsks> = Vec::new();
         for list in self.lists.clone() {
             for &board in list.boards() {
-                let (path, tr) = list.endpoint();
-                let params = list.params(board);
-                let pairs: Vec<(&str, &str)> =
-                    params.iter().map(|(k, v)| (*k, v.as_str())).collect();
-                match api.get(path, tr, &pairs).await {
-                    Ok(body) => {
-                        let received = api.now_ns()?;
-                        let mut answer = parse_rank_answer(&body, list, board, received)?;
-                        let kept = if answer.iter().any(|row| row.state == RankState::Unreadable) {
-                            self.keep_raw(&body, list, board, received, &mut answer)
-                        } else {
-                            None
-                        };
-                        self.view.calls += 1;
-                        if answer.is_empty() {
-                            self.view.empty += 1;
-                        }
-                        self.view.unreadable += answer
-                            .iter()
-                            .filter(|row| row.state == RankState::Unreadable)
-                            .count() as u64;
-                        self.last.insert((list, board.to_string()), kept);
-                        rows.extend(answer);
-                    }
-                    Err(error) => {
-                        self.view.failed += 1;
-                        self.last
-                            .insert((list, board.to_string()), Some(error.to_string()));
-                    }
-                }
+                let base = if left == 0 {
+                    Asked::Unasked
+                } else {
+                    left -= 1;
+                    self.ask(api, list, board, None).await?
+                };
+                boards.push(BoardAsks {
+                    list,
+                    board,
+                    base,
+                    bands: Vec::new(),
+                });
             }
+        }
+        for held in &mut boards {
+            if !held.base_filled() {
+                continue;
+            }
+            for index in 0..held.list.bands().len() {
+                let asked = if left == 0 {
+                    Asked::Unasked
+                } else {
+                    left -= 1;
+                    self.ask(api, held.list, held.board, Some(index)).await?
+                };
+                held.bands.push(asked);
+            }
+        }
+        let mut rows = Vec::new();
+        let mut depth = Vec::with_capacity(boards.len());
+        for held in boards {
+            let (mut lines, read) = self.assemble(held)?;
+            rows.append(&mut lines);
+            depth.push(read);
         }
         let ended = api.now_ns()?;
         self.view.sweeps += 1;
         self.view.last_lines = rows.len() as u64;
+        self.view.last_calls = depth.iter().map(|read| read.calls).sum();
+        self.view.depth = depth;
         self.view.last_sweep_ms =
             u64::try_from(ended.saturating_sub(started) / 1_000_000).unwrap_or(u64::MAX);
         self.view.errors = self
             .last
             .iter()
-            .filter_map(|((list, board), last)| {
-                last.as_ref()
-                    .map(|error| format!("{} {board}: {error}", list.code()))
+            .filter_map(|((list, board, band), last)| {
+                let error = last.as_ref()?;
+                Some(match (*band).and_then(|index| list.bands().get(index)) {
+                    Some(&prices) => {
+                        format!("{} {board} {}: {error}", list.code(), band_label(prices))
+                    }
+                    None => format!("{} {board}: {error}", list.code()),
+                })
             })
             .take(5)
             .collect();
@@ -1092,6 +1366,218 @@ impl RankPoll {
 }
 
 impl RankPoll {
+    /// One call: the base ask (`band` `None`) or a band's, counted in the view.
+    async fn ask<A: QuoteApi>(
+        &mut self,
+        api: &mut A,
+        list: RankList,
+        board: &str,
+        band: Option<usize>,
+    ) -> Result<Asked, StreamError> {
+        let (path, tr) = list.endpoint();
+        let params = list.band_params(board, band);
+        let pairs: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let key = (list, board.to_string(), band);
+        match api.get(path, tr, &pairs).await {
+            Ok(body) => {
+                let received = api.now_ns()?;
+                self.view.calls += 1;
+                self.last.insert(key, None);
+                Ok(Asked::Answered { body, received })
+            }
+            Err(error) => {
+                self.view.failed += 1;
+                self.last.insert(key, Some(error.to_string()));
+                Ok(Asked::Failed)
+            }
+        }
+    }
+
+    /// One answer's rows at its receipt, an unreadable line's answer kept whole.
+    fn read_answer(
+        &mut self,
+        body: &Value,
+        list: RankList,
+        board: &str,
+        band: Option<usize>,
+        received: i64,
+    ) -> Result<Vec<RankRow>, StreamError> {
+        let mut answer = parse_rank_answer(body, list, board, received)?;
+        let unreadable = answer
+            .iter()
+            .filter(|row| row.state == RankState::Unreadable)
+            .count();
+        if unreadable > 0
+            && let Some(error) = self.keep_raw(body, list, board, band, received, &mut answer)
+        {
+            self.last
+                .insert((list, board.to_string(), band), Some(error));
+        }
+        if answer.is_empty() {
+            self.view.empty += 1;
+        }
+        self.view.unreadable += unreadable as u64;
+        Ok(answer)
+    }
+
+    /// One board's rows and depth (module doc, "How deep"): the base's lines as answered, then
+    /// the bands' lines not already listed by their code, by the list's sort key, at the base's
+    /// receipt and knowable once the last band answered.
+    fn assemble(&mut self, held: BoardAsks) -> Result<(Vec<RankRow>, RankDepth), StreamError> {
+        let calls = held.calls();
+        let BoardAsks {
+            list,
+            board,
+            base,
+            bands,
+        } = held;
+        let page = list.page_lines();
+        let mut depth = RankDepth {
+            list,
+            board: board.to_string(),
+            calls,
+            lines: 0,
+            exact_depth: 0,
+            page_lines: page as u64,
+            truncated: true,
+            causes: Vec::new(),
+        };
+        let (body, base_at) = match base {
+            Asked::Unasked => {
+                depth.causes.push("BASE_BUDGET".to_string());
+                return Ok((Vec::new(), depth));
+            }
+            Asked::Failed => {
+                depth.causes.push("BASE_FAILED".to_string());
+                return Ok((Vec::new(), depth));
+            }
+            Asked::Answered { body, received } => (body, received),
+        };
+        let mut rows = self.read_answer(&body, list, board, None, base_at)?;
+        let base_lines = rows.len();
+        depth.lines = base_lines as u64;
+        depth.exact_depth = base_lines as u64;
+        if body
+            .get(list.output_key())
+            .and_then(Value::as_array)
+            .is_none()
+        {
+            depth.causes.push("NO_OUTPUT".to_string());
+            return Ok((rows, depth));
+        }
+        if base_lines < page {
+            depth.truncated = false;
+            depth.causes.push("COMPLETE".to_string());
+            return Ok((rows, depth));
+        }
+        let base_keys = sort_keys(&body, list);
+        let ordered = base_keys.iter().all(Option::is_some)
+            && base_keys.windows(2).all(|pair| pair[0] >= pair[1]);
+        // Names a band did not show are at or below its floor; a band not read whole is covered
+        // by the base's page, so its floor is the base's last key.
+        let base_floor = base_keys.last().copied().flatten().unwrap_or(f64::INFINITY);
+        let mut listed: BTreeSet<String> = rows
+            .iter()
+            .filter_map(|row| row.instrument_id.clone())
+            .collect();
+        let mut extras: Vec<(Option<f64>, RankRow)> = Vec::new();
+        let mut floors: Vec<f64> = Vec::new();
+        let (mut at_cap, mut unasked, mut failed, mut outside) = (0_usize, 0_usize, 0_usize, 0);
+        let mut last_at = base_at;
+        for (index, asked) in bands.into_iter().enumerate() {
+            match asked {
+                Asked::Unasked => {
+                    unasked += 1;
+                    floors.push(base_floor);
+                }
+                Asked::Failed => {
+                    failed += 1;
+                    floors.push(base_floor);
+                }
+                Asked::Answered { body, received } => {
+                    last_at = last_at.max(received);
+                    let lines = self.read_answer(&body, list, board, Some(index), received)?;
+                    let keys = sort_keys(&body, list);
+                    if let Some(&prices) = list.bands().get(index) {
+                        outside += lines
+                            .iter()
+                            .filter(|row| outside_band(row.price.as_deref(), prices))
+                            .count();
+                    }
+                    if lines.len() >= page {
+                        at_cap += 1;
+                        floors.push(keys.last().copied().flatten().unwrap_or(f64::INFINITY));
+                    } else {
+                        floors.push(f64::NEG_INFINITY);
+                    }
+                    for (row, key) in lines.into_iter().zip(keys) {
+                        let again = row
+                            .instrument_id
+                            .as_ref()
+                            .is_some_and(|code| !listed.insert(code.clone()));
+                        if !again {
+                            extras.push((key, row));
+                        }
+                    }
+                }
+            }
+        }
+        // Highest key first; a line without a readable key last, in answer order.
+        extras.sort_by(|a, b| match (a.0, b.0) {
+            (Some(x), Some(y)) => y.total_cmp(&x),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        });
+        let floor = if list.bands().is_empty() {
+            base_floor
+        } else {
+            floors.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+        };
+        let exact_extras = if ordered {
+            extras
+                .iter()
+                .take_while(|(key, _)| key.is_some_and(|key| key > floor))
+                .count()
+        } else {
+            0
+        };
+        for (offset, (_, mut row)) in extras.into_iter().enumerate() {
+            let rank = base_lines + offset + 1;
+            row.rank = u32::try_from(rank).map_err(|_| StreamError::RankRow {
+                reason: format!("a list of {rank} lines"),
+            })?;
+            row.ts_ns = base_at;
+            row.pit_available_at_ns = last_at;
+            row.ingested_at_ns = last_at;
+            row.check()?;
+            rows.push(row);
+        }
+        depth.lines = rows.len() as u64;
+        depth.exact_depth = (base_lines + exact_extras) as u64;
+        depth.truncated = !ordered || floor > f64::NEG_INFINITY;
+        if !ordered {
+            depth.causes.push("KEY_UNORDERED".to_string());
+        }
+        if list.bands().is_empty() {
+            depth.causes.push("PAGE_CAP_NO_SLICE".to_string());
+        }
+        for (code, count) in [
+            ("BAND_AT_CAP", at_cap),
+            ("BUDGET", unasked),
+            ("BAND_FAILED", failed),
+            ("OUTSIDE_BAND", outside),
+        ] {
+            if count > 0 {
+                depth.causes.push(format!("{code}:{count}"));
+            }
+        }
+        if !depth.truncated {
+            depth.causes.push("SLICES_COMPLETE".to_string());
+        }
+        Ok((rows, depth))
+    }
+
     /// Writes `body` below the raw directory and names it on `rows`' unreadable lines; a write
     /// that fails is the call's error in the view (returned), never fatal.
     fn keep_raw(
@@ -1099,6 +1585,7 @@ impl RankPoll {
         body: &Value,
         list: RankList,
         board: &str,
+        band: Option<usize>,
         received_ns: i64,
         rows: &mut [RankRow],
     ) -> Option<String> {
@@ -1107,8 +1594,12 @@ impl RankPoll {
             received_ns,
             stock_data::calendar::market_tz(list.market()),
         );
+        let suffix = band
+            .and_then(|index| list.bands().get(index))
+            .map(|&prices| format!("-{}", band_label(prices)))
+            .unwrap_or_default();
         let relative = format!(
-            "{}/{}-{board}-{}.json",
+            "{}/{}-{board}-{}{suffix}.json",
             local.format("%Y-%m-%d"),
             local.format("%H%M%S"),
             list.code()
@@ -1283,5 +1774,45 @@ mod tests {
         for list in [RankList::Volume, RankList::Fluct, RankList::Power] {
             assert_eq!(RankList::from_code(list.code()).unwrap(), list);
         }
+    }
+
+    #[test]
+    fn a_band_sets_the_lists_own_price_parameters_and_the_calls_are_counted() {
+        let base = RankList::Volume.band_params("0001", None);
+        assert!(base.contains(&("FID_INPUT_PRICE_1", String::new())));
+        assert!(base.contains(&("FID_INPUT_PRICE_2", String::new())));
+        let second = RankList::Volume.band_params("0001", Some(1));
+        assert!(second.contains(&("FID_INPUT_PRICE_1", "2000".to_string())));
+        assert!(second.contains(&("FID_INPUT_PRICE_2", "5000".to_string())));
+        assert_eq!(second.len(), base.len(), "set in place, never added");
+        let fluct = RankList::Fluct.band_params("1001", Some(5));
+        assert!(fluct.contains(&("fid_input_price_1", "50000".to_string())));
+        assert!(fluct.contains(&("fid_input_price_2", String::new())));
+        let us = RankList::UsAmount.band_params("NAS", Some(0));
+        assert!(us.contains(&("PRC2", "5".to_string())));
+        assert!(RankList::UsUp.bands().is_empty(), "no price parameter");
+        assert_eq!(
+            RankList::UsUp.band_params("NAS", Some(0)),
+            RankList::UsUp.params("NAS")
+        );
+        // Before: a call per list and board (KR 4, US 6 a minute); now at most with every band.
+        assert_eq!(
+            max_calls_per_sweep(&[RankList::Volume, RankList::Fluct]),
+            28
+        );
+        assert_eq!(
+            max_calls_per_sweep(&[RankList::UsUp, RankList::UsAmount]),
+            18
+        );
+        assert_eq!(
+            max_calls_per_sweep(&[RankList::Volume, RankList::Fluct, RankList::Power]),
+            42
+        );
+        assert!(max_calls_per_sweep(&[RankList::Volume, RankList::Fluct]) <= RANK_CALLS_PER_SWEEP);
+        assert_eq!(band_label(KR_PRICE_BANDS[0]), "P-2000");
+        assert!(outside_band(Some("1999"), ("2000", "5000")));
+        assert!(!outside_band(Some("5000"), ("2000", "5000")), "inclusive");
+        assert!(!outside_band(Some("70000"), ("50000", "")), "open above");
+        assert!(!outside_band(None, ("2000", "5000")), "not judged");
     }
 }
