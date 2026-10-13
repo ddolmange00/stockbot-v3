@@ -486,6 +486,14 @@ MERGES: dict[str, Callable[[list, list], tuple[list, list, list[str]]]] = {
 }
 
 
+#: Datasets whose merge runs in Rust with the read and the commit (`stockcore.rows_snapshot_commit`); the
+#: Python rules above are the originals it ports (parity: tests/unit/test_rows_snapshot_commit.py).
+RUST_MERGED = frozenset(
+    {"relations", "fundamentals", "daily_values", "investor_flows", "volume_profiles",
+     "regular_session_values", "sec_fetch_receipts"}
+)  # fmt: skip
+
+
 # ── 파티션 하나 ─────────────────────────────────────────────────────────────
 
 
@@ -514,6 +522,17 @@ def commit_partition(
         )  # fmt: skip
         outcome.added = list(done["added"])
         outcome.notes = feature_notes(int(done["reobserved"]), list(done["conflicts"]))
+        if done["commit"] is None:
+            return outcome
+        return _committed(outcome, done["commit"], lake_root, dataset, partition, gc_args, now_ns, label)
+    if dataset in RUST_MERGED:
+        # Read, merge (the rule of MERGES[dataset], ported) and commit in one Rust call; only the appended
+        # rows come back (stockcore.rows_snapshot_commit, lead 46 2026-10-13 memory inventory #3).
+        done = stockcore.rows_snapshot_commit(
+            str(lake_root), dataset, partition, clean, sorted(lineage), writer_id=writer_id, write=not dry_run
+        )  # fmt: skip
+        outcome.added = list(done["added"])
+        outcome.notes = list(done["notes"])
         if done["commit"] is None:
             return outcome
         return _committed(outcome, done["commit"], lake_root, dataset, partition, gc_args, now_ns, label)

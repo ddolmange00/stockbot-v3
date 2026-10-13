@@ -75,7 +75,7 @@ const BARS_COLUMNS: [&str; 14] = [
 /// revision+1 로 다시 실어야 하므로 `ts_ns` 단독 키는 정정을 덮어쓴다.
 const BARS_KEY_COLUMNS: [&str; 3] = ["instrument_id", "ts_ns", "revision"];
 
-fn lake_err(err: LakeError) -> PyErr {
+pub(crate) fn lake_err(err: LakeError) -> PyErr {
     PyRuntimeError::new_err(err.to_string())
 }
 
@@ -88,7 +88,7 @@ fn arg_err<E: std::fmt::Display>(err: E) -> PyErr {
 /// 이 모듈의 두 갈래(`ValueError` = 내 인자가 틀렸다 · `RuntimeError` = lake 가 거부했다)를
 /// 유지하기 위한 것이다. 인자 검사를 lake 가 하는 함수(`gc` 의 grace 바닥)는 거부가 `LakeError`
 /// 로 나오지만 고칠 쪽은 호출자다.
-fn lake_arg_err(err: LakeError) -> PyErr {
+pub(crate) fn lake_arg_err(err: LakeError) -> PyErr {
     match err {
         LakeError::InvalidArgument { field, reason } => {
             PyValueError::new_err(format!("{field}: {reason}"))
@@ -1511,7 +1511,7 @@ const CANONICAL_DATASETS: [(&str, &str, &str); 10] = [
     ),
 ];
 
-fn canonical_binding(dataset: &str) -> PyResult<(&'static str, &'static str)> {
+pub(crate) fn canonical_binding(dataset: &str) -> PyResult<(&'static str, &'static str)> {
     CANONICAL_DATASETS
         .iter()
         .find(|(name, _, _)| *name == dataset)
@@ -1533,7 +1533,11 @@ fn canonical_binding(dataset: &str) -> PyResult<(&'static str, &'static str)> {
 /// dataset 별 행 규칙(`stock_domain::canonical` · `stock_domain::feature_rows`). 커밋 전에 여기서
 /// 한 번, lake 가 다시 한 번 본다 — 앞의 것은 위치를 담은 `ValueError` 를 주고, 뒤의 것은 이
 /// 바인딩을 거치지 않은 writer 까지 막는다.
-fn validate_rows_arg(dataset: &str, partition: &str, batches: &[RecordBatch]) -> PyResult<()> {
+pub(crate) fn validate_rows_arg(
+    dataset: &str,
+    partition: &str,
+    batches: &[RecordBatch],
+) -> PyResult<()> {
     // 규칙은 한 곳에만 있다 — `stock_lake::schema::validate_rows` 가 dataset 별 행 규칙·파티션
     // 대조·payload 정규형까지 전부 소유하고, 여기서는 그 거부를 호출자 잘못(`ValueError`)으로
     // 옮기기만 한다. 커밋 경로가 같은 검사를 다시 하지만 그것은 이 바인딩을 거치지 않는 writer 를
@@ -1782,7 +1786,7 @@ fn encode_digest(bytes: &[u8]) -> String {
 /// 키 집합은 스키마 열과 **정확히** 같아야 한다. 누락 키를 NULL 로 채우지 않는 이유는 bars 와
 /// 같다: 빠뜨린 열과 "없다고 진술한 열"은 다른 사실이고, 전자를 후자로 바꾸면 결손이 데이터가
 /// 된다. 비-nullable 열의 `None` 도 마찬가지로 거부한다.
-fn rows_to_batch(schema: &Schema, rows: &Bound<'_, PyAny>) -> PyResult<RecordBatch> {
+pub(crate) fn rows_to_batch(schema: &Schema, rows: &Bound<'_, PyAny>) -> PyResult<RecordBatch> {
     let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
     let mut columns: Vec<ColumnValues> = schema
         .fields()
@@ -2082,20 +2086,20 @@ fn lake_commit_rows(
 }
 
 /// 행 dict 커밋 한 건의 대상 — `lake_commit_rows` 와 `lake_commit_features` 가 같은 경로를 쓴다.
-struct RowsCommit<'a> {
-    root: &'a str,
-    dataset: &'a str,
-    schema_version: &'static str,
-    key_columns: &'a [&'a str],
-    partition: &'a str,
-    writer_id: &'a str,
-    source_revisions: &'a [String],
-    expected_prev: u64,
+pub(crate) struct RowsCommit<'a> {
+    pub(crate) root: &'a str,
+    pub(crate) dataset: &'a str,
+    pub(crate) schema_version: &'static str,
+    pub(crate) key_columns: &'a [&'a str],
+    pub(crate) partition: &'a str,
+    pub(crate) writer_id: &'a str,
+    pub(crate) source_revisions: &'a [String],
+    pub(crate) expected_prev: u64,
     /// features: 행 규칙이 완전 동일 행을 허용하므로 접기 **전** 목록을 검증한다 — 거부 메시지의
     /// `rows[i]` 가 호출자가 보낸 위치와 같다. canonical 은 "한 사실에 두 행" 규칙이 있어 접은 뒤.
-    validate_before_collapse: bool,
+    pub(crate) validate_before_collapse: bool,
     /// features: 다음 generation 이 커밋된 행을 모두 그대로 담는지 확인한다(추가만 허용).
-    append_only: bool,
+    pub(crate) append_only: bool,
 }
 
 /// 행 dict → 계약 스키마 batch → (행 규칙) → 같은 행 접기 → (행 규칙) → (추가만 허용) → CAS 커밋.
@@ -2113,7 +2117,7 @@ fn commit_rows(
 /// [`commit_rows`] after the rows are a batch. `committed` = the generation the batch was merged
 /// onto, when the caller holds it (the append-only check then reads it from there instead of
 /// reading the partition again; the CAS on `expected_prev` still refuses a generation that moved).
-fn commit_batch(
+pub(crate) fn commit_batch(
     py: Python<'_>,
     target: RowsCommit<'_>,
     batch: RecordBatch,
