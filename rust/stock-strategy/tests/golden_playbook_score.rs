@@ -364,7 +364,11 @@ fn grade_boundaries() {
 
     // 0.79999 → t = 0.899995, f 899_995 (× 100_000 = 89_999.5k): Σ = 749_999.5k → ⌊⌋
     // 749_999 → B.
-    inputs[12] = ("sector_rs_strength", Some(0.799_99));
+    let at_sector = inputs
+        .iter()
+        .position(|(id, _)| *id == "sector_rs_strength")
+        .expect("the sector RS row");
+    inputs[at_sector] = ("sector_rs_strength", Some(0.799_99));
     let below = card(Playbook::Brk, &inputs);
     assert_eq!(f_of(&below, "sector_rs_strength"), Some(899_995));
     assert_eq!(below.score_ppm, Some(749_999));
@@ -543,8 +547,11 @@ fn band_is_a_tent_with_a_plateau() {
     for (playbook, _, rows) in all_tables() {
         for row in rows {
             let banded = matches!(row.norm, Norm::Band { .. });
+            // Rule .7: the tiers rank is a band on PB-PULL and PB-BRK-PB (PULLBACK_IN_UPTREND
+            // full, ALIGNED_UP half), linear on PB-BRK.
             let expected = row.id == "rvol_tod"
-                || (playbook == Playbook::Mom && row.id == "intraday_change_pct");
+                || (playbook == Playbook::Mom && row.id == "intraday_change_pct")
+                || (row.id == "tiers_alignment_rank" && playbook != Playbook::Brk);
             assert_eq!(banded, expected, "{} {}", playbook.code(), row.id);
         }
     }

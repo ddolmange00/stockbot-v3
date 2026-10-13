@@ -14,15 +14,15 @@
 //! |---|---|
 //! | starter limit | the ask, 10,000 (below the trigger, 196 bp under it — inside the 300 bp breakout band) |
 //! | risk a share | 10,000 − 9,700 = 300 (3 % of the limit, under the 8 % cap) |
-//! | `Q` | floor(100,000 / 300) = 333 (cap 20 % = 4,000,000 → 400 shares, not binding) |
+//! | `Q` | floor(100,000 / 300) = 333 (cap 30 % = 6,000,000 → 600 shares, not binding; 정민님 2026-10-13 "전 종목 30%") |
 //! | starter | ceil(333 / 3) = 111 |
 //! | ladder (ATR 400, supports 9,850 · 9,750) | leg2 = max(9,850, 10,000 − 200) = 9,850 (structure) × 111 · leg3 = max(9,750, 10,000 − 400) = 9,750 (structure) × 111 |
 //! | ladder worst case | 111 × 300 + 111 × 150 + 111 × 50 = 55,500 ≤ 1R |
 //! | main limit | 10,200 × 1.03 = 10,506 → tick 10 → 10,500 (width 800 / 10,500 = 7.6 %) |
-//! | main | min(floor((100,000 − 33,300) / 800) = 83, floor((4,000,000 − 1,110,000 − 1,093,350 − 1,082,250) / 10,500) = 68) = 68 |
+//! | main | min(floor((100,000 − 33,300) / 800) = 83, floor((6,000,000 − 1,110,000 − 1,093,350 − 1,082,250) / 10,500) = 258) = 83 |
 //! | fee budget | ceil(1,110,000 × 0.015 %) + (111 − 1) = 167 + 110 = 277 |
 //! | requested | 1,110,000 + 277 = 1,110,277 |
-//! | conditional claim | 68 × 10,500 + 111 × 9,850 + 111 × 9,750 = 2,889,600 |
+//! | conditional claim | 83 × 10,500 + 111 × 9,850 + 111 × 9,750 = 3,047,100 |
 
 #[path = "support/world.rs"]
 mod world;
@@ -494,7 +494,7 @@ fn the_hand_computed_starter_and_its_plan() {
     assert_eq!(
         rungs,
         vec![
-            ("main", RungKind::Main, 10_500, 68),
+            ("main", RungKind::Main, 10_500, 83),
             ("leg2", RungKind::Ladder, 9_850, 111),
             ("leg3", RungKind::Ladder, 9_750, 111),
         ]
@@ -516,7 +516,7 @@ fn the_hand_computed_starter_and_its_plan() {
     assert_eq!(capital["qty"], 111);
     assert_eq!(capital["requested"], 1_110_277);
     assert_eq!(capital["budget_1r"], 100_000);
-    assert_eq!(capital["conditional_claim"], 2_889_600);
+    assert_eq!(capital["conditional_claim"], 3_047_100);
     // The plan's shape and the supports it was placed on.
     assert_eq!(capital["supports_below"], 2);
     assert_eq!(capital["planned_rungs_main"], 1);
@@ -1055,7 +1055,7 @@ fn the_starter_lot_freezes_the_whole_plan_and_one_r() {
     let state = lot.state();
     assert_eq!(state.initial_risk_1r(), money(100_000));
     assert_eq!(state.initial_stop(), Some(price(STOP)));
-    assert_eq!(state.conditional_claim().expect("claim"), money(2_889_600));
+    assert_eq!(state.conditional_claim().expect("claim"), money(3_047_100));
     assert_eq!(state.reservation().reserved_qty(), shares(111));
     assert_eq!(lot.rung("main"), RungStatus::Planned);
     assert!(
@@ -1166,8 +1166,8 @@ fn a_gap_through_a_leg_above_the_floor_sends_it_at_its_price() {
 }
 
 /// The breakout: the trigger of the candidate is the lot's main entry,
-/// sized against what the starter left of 1R and within the notional cap
-/// the plan froze (68), and the legs below are discarded.
+/// sized against what the starter left of 1R (83; the notional cap the plan froze, 258 at
+/// 30 %, does not bind), and the legs below are discarded.
 #[test]
 fn the_trigger_is_the_main_entry_and_withdraws_the_legs() {
     let mut lot = Lot::starter_filled();
@@ -1195,7 +1195,7 @@ fn the_trigger_is_the_main_entry_and_withdraws_the_legs() {
         intent.intent_id().as_str(),
         format!("buy:{}@{at}", candidate())
     );
-    assert_eq!(intent.qty(), shares(68));
+    assert_eq!(intent.qty(), shares(83));
     assert_eq!(intent.limit(), Some(price(10_500)));
     assert_eq!(plan.decision, trigger.decision, "the trigger's own prefix");
     assert!(
@@ -1213,7 +1213,7 @@ fn the_trigger_is_the_main_entry_and_withdraws_the_legs() {
     // Its fill moves the candidate to ACTIVE; the lot holds 1R at most.
     let main = intent.intent_id().as_str().to_owned();
     lot.ack(&main, at);
-    let filled = lot.fill(&main, "f-main", 68, 10_500, at + NS);
+    let filled = lot.fill(&main, "f-main", 83, 10_500, at + NS);
     assert!(
         filled
             .outputs
@@ -1221,10 +1221,10 @@ fn the_trigger_is_the_main_entry_and_withdraws_the_legs() {
                 candidate: candidate()
             }))
     );
-    // 33,300 + 68 × 800 = 87,700.
+    // 33,300 + 83 × 800 = 99,700 ≤ 1R.
     assert_eq!(
         lot.state().total_committed_risk().expect("risk"),
-        money(87_700)
+        money(99_700)
     );
 }
 
@@ -2135,8 +2135,9 @@ fn the_starter_and_its_main_entry_commit_through_the_host() {
         .expect("on_main_trigger")
         .expect("the candidate has a starter lot");
     let plan = buy(&batch).clone();
-    assert_eq!(plan.intents[0].qty(), shares(34));
-    assert_eq!(plan.fee_budget, money(87));
+    // The 30 % cap (정민님 2026-10-13): 41 shares, fee ⌈41 × 10,500 × 0.015 %⌉ + 40 = 105.
+    assert_eq!(plan.intents[0].qty(), shares(41));
+    assert_eq!(plan.fee_budget, money(105));
     let mut links = trigger.links.clone();
     links.extend(batch.links.clone());
     let receipt = commit(
@@ -2158,7 +2159,7 @@ fn the_starter_and_its_main_entry_commit_through_the_host() {
         .runtime()
         .capital_view(&world::kr(), now)
         .expect("view");
-    assert_eq!(after.hard_reserved, money(560_139 + 357_000 + 87));
+    assert_eq!(after.hard_reserved, money(560_139 + 430_500 + 105));
 }
 
 // ── ⑥.5 pyramiding on a starter lot ──────────────────────────────────────────

@@ -533,6 +533,10 @@ pub const MAX_SPREAD_BP: u32 = 50;
 /// policy's value.
 pub const NOTIONAL_CAP_PPM: u32 = 300_000;
 
+/// The why_not marker of a candidate whose card was refused under the threshold or with no
+/// score (정민님 §19 ④): it stays on the watch list, rescored at its next trigger.
+pub const WATCH_BELOW_THRESHOLD: &str = "WATCH_BELOW_THRESHOLD";
+
 /// The sector used for an instrument whose facts name none.
 pub const UNCLASSIFIED_SECTOR: &str = "UNCLASSIFIED";
 
@@ -2079,6 +2083,14 @@ pub fn plan(input: &PlanInput<'_>, seq: &mut u64) -> Result<PlanBatch, PlanError
                         .or_insert_with(|| input.setup.open.get(&setup.scope).copied().unwrap_or(0))
                 });
                 let mut numbers = setup_numbers(entry, open.as_deref().copied().unwrap_or(0))?;
+                // §19 ④: a watched card that cleared on its rescore says so.
+                if candidates
+                    .get(candidate)
+                    .and_then(CandidateRecord::last_why_not)
+                    == Some(WATCH_BELOW_THRESHOLD)
+                {
+                    numbers.push(number("watch_promoted_on_rescore", 1, 0)?);
+                }
                 if let Some(ladder) = &sized.ladder {
                     for &(label, raw, scale) in &ladder.numbers {
                         numbers.push(number(label, raw, scale)?);
@@ -3034,7 +3046,9 @@ fn size_tiered(
     let risk = limit_raw - i128::from(stop.raw());
     if let Some(x_model) = usable.x_model {
         // §4-1: the width is the anchor's distance to H, capped by the package.
-        if let Some(condition) = x_width_refusal(coordinates.entry(), stop, x_model) {
+        if let Some(condition) =
+            x_width_refusal(coordinates.entry(), stop, draft_x_model(entry, x_model))
+        {
             return refuse(NoTradeReason::SafetyDeny, condition);
         }
     } else if risk * BP > i128::from(MAX_STOP_WIDTH_BP) * limit_raw {
@@ -5320,6 +5334,21 @@ fn size_starter_tiered(
     }))
 }
 
+/// The width cap a draft's gate 4 holds it to (정민님 §19 ⑥): a breakout-family playbook's
+/// (PB-BRK, PB-BRK-PB, PB-MOM) is the factory's breakout cap
+/// (`BREAKOUT_STOP_WIDTH_CAP_PPM`, 12 %) — the V2 factory let a width over the package's cap
+/// through only with `X` inside the breakout structure; every other draft's, the package's.
+fn draft_x_model(entry: &Prepared<'_>, x_model: XModel) -> XModel {
+    match entry.playbook {
+        Some(Playbook::Brk | Playbook::BrkPb | Playbook::Mom) => XModel {
+            cap_ppm: x_model
+                .cap_ppm
+                .max(stock_strategy::lifecycle::BREAKOUT_STOP_WIDTH_CAP_PPM),
+        },
+        _ => x_model,
+    }
+}
+
 /// §4-1 `STOP_TOO_WIDE` (`STRATEGY.md` §4-1 "손절 폭 상한"): the anchor's
 /// distance to `H` wider than the package's cap of the anchor —
 /// `(anchor − H) × 10⁶ > cap_ppm × anchor`, exact. `None` = within it.
@@ -5410,7 +5439,7 @@ fn size_starter_x(
             ),
         );
     }
-    if let Some(condition) = x_width_refusal(trigger, stop, x_model) {
+    if let Some(condition) = x_width_refusal(trigger, stop, draft_x_model(entry, x_model)) {
         return refuse(NoTradeReason::SafetyDeny, condition);
     }
     let limit_raw = i128::from(limit.raw());

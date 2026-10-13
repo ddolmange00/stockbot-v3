@@ -1399,16 +1399,17 @@ fn the_main_entry_keeps_the_remaining_legs() {
     assert!(lot.state().total_committed_risk().expect("risk").raw() <= 100_000);
 }
 
-/// Past the scenario's Horizon (its expiry, 5 days on) the planned legs are
-/// written off on the next print.
+/// Lead 46 L1 (정민님 10-06: no holding time): a lot that holds shares keeps its planned legs
+/// past the scenario's Horizon (its expiry, 5 days on) — only X, a kill, a zone breakout or
+/// PB-BRK's 1 R withdraw them.
 #[test]
-fn past_the_horizon_the_planned_legs_are_discarded() {
+fn a_filled_lots_legs_outlive_the_horizon() {
     let mut lot = Lot::starter_filled();
     lot.mark(10_050, kst_on(25, 10, 0, 0));
     assert_eq!(lot.rung("leg2"), RungStatus::Planned);
     lot.mark(10_050, kst_on(28, 10, 0, 0));
-    assert_eq!(lot.rung("leg2"), RungStatus::Discarded);
-    assert_eq!(lot.rung("leg3"), RungStatus::Discarded);
+    assert_eq!(lot.rung("leg2"), RungStatus::Planned);
+    assert_eq!(lot.rung("leg3"), RungStatus::Planned);
 }
 
 /// The closing judgement follows a VI-extended close: at 15:31 — after the

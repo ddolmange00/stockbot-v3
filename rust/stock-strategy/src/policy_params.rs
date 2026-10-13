@@ -180,7 +180,7 @@
 //!
 //! | key | type · range | §4-1 |
 //! |---|---|---|
-//! | `ladder_profile_pairs` | array of `"<SETUP>:<Tn>"` (a [`SETUP_TIMINGS`] pair, `Tn` its timing code's head), `1..=4` items, each once | the pairs it governs |
+//! | `ladder_profile_pairs` | array of `"<SETUP>:<Tn>"` (a [`SETUP_TIMINGS`] pair, `Tn` its timing code's head), `1..=12` items, each once (정민님 §19 ⑤: every PB-PULL T4 pair of a package) | the pairs it governs |
 //! | `ladder_profile_markets` | array of `KR` / `US`, `1..=2` items, each once | the markets it governs |
 //! | `ladder_profile_amount_weights` | array of integers `1 ≤ v ≤ 10`, `1..=3` items | money per leg, top to bottom (C3 = 1:2:2) |
 //! | `ladder_profile_loss_pct` | percent of the sizing base, `0 < v ≤ 10` | planned loss L at `H` with every leg filled at plan |
@@ -484,7 +484,7 @@ const SWING_LADDER_PROFILE_KEYS: [&str; 30] = [
 const SWING_LADDER_PROFILE_MARKER: &str = "ladder_profile_pairs";
 
 /// Most pairs one ladder profile governs.
-pub const MAX_PROFILE_PAIRS: usize = 4;
+pub const MAX_PROFILE_PAIRS: usize = 12;
 /// Most legs a profile plans: the setup ladder's three prices
 /// (`swing_ladder::setup_ladder_prices`).
 pub const MAX_PROFILE_LEGS: usize = 3;

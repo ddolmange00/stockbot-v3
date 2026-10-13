@@ -172,8 +172,8 @@ loss_definition_ref = "INVALIDATION_HARD_STOP_V1"   # 규칙 = §4-1 "사이징 
 
 # 계약 §2: SWING_PM_V4 = S04_SWING_BREAKOUT@1.4.0 의 값 그대로 — 트리거 TF M15 라 ① 도 1.4.0 그대로(M15 × 3).
 [position_policy]
-version = "4.0.0"                    # S04 1.4.0 과 같은 관리 문법(시간·익절 rung 없음, 구조 사다리)
-policy_ref = "SWING_PM_V4"           # 등록 = rust/stock-strategy/src/registry/policy.rs (Position, 1.0.0)
+version = "5.0.0"                    # 정민님 §19 ⑤: SWING_PM_V5 = S04 1.4.0 과 같은 관리 문법 + 사다리 프로필(S03S 1.2.0 과 같음)
+policy_ref = "SWING_PM_V5"           # SWING_PM_V4 + 사다리 프로필(계약 v1.15 §4) · 등록 = rust/stock-strategy/src/registry/policy.rs (Position, 1.0.0)
 stop_rule = "RAISE_ONLY"             # STRATEGY.md §7-1c stop 불변식 "올릴 수만 있다"
 reverse_signal_min_mfe_r = 0.5       # STRATEGY.md §7-1c ③.42 역신호 유지(SWING_PM_V1 기본값 그대로)
 reverse_signal_min_axes = 2
@@ -198,6 +198,17 @@ ladder_cushion_atr = 0.3             # §7-1 단계 2 "HL − 0.3 × ATR14"
 ladder_intraday_tf = "H1"            # §7-1 단계 1 "H1 확정 저점 … 본절까지만" — H1 봉은 러너가 V4 패키지마다 공급(runner.rs ladder_lane_depths)
 ladder_breakeven_fallback_mfe_r = 1.5  # §7-1 단계 1′ "MFE ≥ 1.5R"
 ladder_breakeven_cost_bps = 30       # §7-1 "평단 + 왕복비용"(§10 KR 왕복 약 0.3 %)
+# 정민님 §19 ⑤(2026-10-13): PB-PULL T4 쌍은 사다리 프로필(1:2:2 · L = NAV 4 % × 등급) — S03S 1.2.0 의 값 그대로.
+ladder_profile_pairs = ["D3_DOWNTREND_SUPPORT_LADDER:T4"]
+ladder_profile_markets = ["KR"]                      # S03S 1.2.0 과 같음(리드 결정 7: 국장 먼저)
+ladder_profile_amount_weights = [1, 2, 2]            # 정민님 "-15프로쯤에 물량 두배로 2차매수" → 금액 1:2:2
+ladder_profile_loss_pct = 4.0                        # 정민님 "계좌의 4%"(3차까지 다 체결 뒤 최종 손절 H)
+ladder_profile_stop_width_cap_pct = 30.0             # S03S 1.2.0 과 같음(리드 결정 2)
+ladder_profile_notional_cap_pct = 30.0               # 정민님 '전 종목 30%'
+ladder_profile_min_leg_gap_atr = 0.5                 # 설계 15891514 §1
+ladder_profile_leg_ttl_sessions = 20                 # 키는 문법이 요구 — 1차 체결 뒤에는 시간으로 다리를 거두지 않는다(정민님 10-06, 리드 46 L1: manage 가 읽지 않음)
+ladder_profile_entry_hold = "ON"                     # 계약 v1.15-b
+ladder_profile_hold_zone_atr = 1.0                   # 계약 v1.15-b
 
 [exit_policy]
 version = "2.0.0"

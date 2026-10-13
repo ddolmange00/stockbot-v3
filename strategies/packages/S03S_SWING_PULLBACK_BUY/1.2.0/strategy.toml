@@ -219,7 +219,7 @@ ladder_intraday_tf = "H1"            # §7-1 단계 1 "H1 확정 저점 … 본�
 ladder_breakeven_fallback_mfe_r = 1.5  # §7-1 단계 1′ "MFE ≥ 1.5R"
 ladder_breakeven_cost_bps = 30       # §7-1 "평단 + 왕복비용"(§10 KR 왕복 약 0.3 %)
 # 1.1.0 사다리 프로필 — STRATEGY.md §4-1 사다리 프로필 · §6 1R 행 · 계약 v1.15 §4 'C3 profile'(정민님 2026-10-12, 리드 46 결정 1~8).
-ladder_profile_pairs = ["C3_SMA50_FIRST_TOUCH:T4"]   # 정민님 "첫 적용은 C3" — R3 C3 손절폭 15–25 % +0.159 t 6.1, > 25 % +0.099 t 3.0
+ladder_profile_pairs = ["C2_EMA10_PULLBACK:T4", "C2_EMA21_PULLBACK:T4", "C3_SMA50_FIRST_TOUCH:T4", "C4_SUPPORT_ZONE:T4", "D1_BOX_BOTTOM:T4", "D2_CONFLUENCE_ZONE:T4"]   # 정민님 §19 ⑤(2026-10-13): 1:2:2 · L = NAV 4 % × 등급을 PB-PULL T4 전 쌍에(C3 만이 아니라) — 단일 진입 쌍 C2×2·D1 과 균등 사다리 C4·D2 도 이 규칙. 첫 근거 = R3 C3 손절폭 15–25 % +0.159 t 6.1
 ladder_profile_markets = ["KR"]                      # 리드 결정 7: 국장 먼저, 미장은 국장 Shadow 사다리 실측 뒤
 ladder_profile_amount_weights = [1, 2, 2]            # 정민님 "-15프로쯤에 물량 두배로 2차매수" → 금액 1:2:2
 ladder_profile_loss_pct = 4.0                        # 정민님 "계좌의 4%"(3차까지 다 체결 뒤 최종 손절 H)
