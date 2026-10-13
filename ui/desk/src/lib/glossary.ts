@@ -1293,6 +1293,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     PM_EMA10: '일봉 EMA10',
     PM_EMA21: '일봉 EMA21',
     PM_MOVING_AVERAGE: '일봉 이동평균',
+    PM_ZONE_BREAKOUT: '저항 존 돌파 — 넘은 존 아래로 손절 상향',
+    PM_ZONE_REJECT: '저항 존 거부 — 15분봉 스윙 저점으로 손절 조임',
     KOSPI: '코스피 지수',
     KOSDAQ: '코스닥 지수',
     SPY: 'SPY(S&P 500)',

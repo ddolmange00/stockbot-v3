@@ -16,6 +16,13 @@
 //! `H` before the structure breaks, which 단계 0 does not allow. The same rule as PM-PULL's
 //! break-even ([`PmParams::breakeven_after_all_legs`]).
 //!
+//! Held lots run the zone machine on top (TRADING-PIPELINE §12-1, SB-74 B, lead 46 2026-10-13;
+//! `stock-host` `composition/manage.rs`): a resistance band approached, broken on the M15 close
+//! with session RVOL (one confirmation, decision h), re-opens the lot's scenario under it — the
+//! stop to the band's `X − cushion` ([`ZONE_BREAKOUT_CODE`]) and an add — a rejection tightens to
+//! the M15 swing low ([`ZONE_REJECT_CODE`]), the first pullback into the broken band reclaimed on
+//! M5 adds again. Adds in all: [`PmParams::max_adds`], three for every variant (rule .3).
+//!
 //! Common to every variant (STRATEGY §7, 정민님 10-06): the stop only rises (the caller keeps the
 //! higher of this and the stop in force), nothing outside the plan is added, and there is **no
 //! holding-time exit and no fixed take-profit**. PB-MOM is not closed at the session's end: after
@@ -31,7 +38,7 @@ use stock_domain::numeric::Price;
 use super::Playbook;
 
 /// Rule version of this module (bump on any change of a variant's numbers).
-pub const PM_RULE: &str = "playbook-pm.2026-10-13.2";
+pub const PM_RULE: &str = "playbook-pm.2026-10-13.3";
 
 /// A management variant (module doc table).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -135,7 +142,8 @@ pub struct PmParams {
     pub switch_r_ppm: Option<u32>,
     /// The daily moving average the trail switches to; `None` = no switch.
     pub switch_ma: Option<MovingAverage>,
-    /// How many adds: one.
+    /// How many adds in all: the variant's trigger and the zone machine's (rule .3: three, the
+    /// reducer's safety cap; each add under §7-1b's rules and the plan's 1R).
     pub max_adds: u32,
     /// The add's trigger.
     pub add: AddTrigger,
@@ -153,7 +161,7 @@ pub const fn params(variant: PmVariant) -> PmParams {
             trail_tf: TrailTf::M15,
             switch_r_ppm: None,
             switch_ma: Some(MovingAverage::D1Ema(21)),
-            max_adds: 1,
+            max_adds: 3,
             add: AddTrigger::PullbackHighBreak,
             after_close: None,
         },
@@ -164,7 +172,7 @@ pub const fn params(variant: PmVariant) -> PmParams {
             trail_tf: TrailTf::M15,
             switch_r_ppm: Some(3_000_000),
             switch_ma: Some(MovingAverage::D1Ema(10)),
-            max_adds: 1,
+            max_adds: 3,
             add: AddTrigger::BreakoutPullbackReclaim,
             after_close: None,
         },
@@ -175,7 +183,7 @@ pub const fn params(variant: PmVariant) -> PmParams {
             trail_tf: TrailTf::M3,
             switch_r_ppm: None,
             switch_ma: None,
-            max_adds: 1,
+            max_adds: 3,
             add: AddTrigger::NewHighOnVolume,
             after_close: Some(AfterClose {
                 trail_tf: TrailTf::M15,
@@ -226,9 +234,19 @@ impl RaiseReason {
     }
 }
 
-/// Every code [`record_code`] gives (the desk's evidence reader lists them as the categories of
-/// `pm_reason`, `stock-host` `surface_http/runtime/evidence.rs`).
-pub const RECORD_CODES: [&str; 7] = [
+/// The zone machine's raise on a resistance broken on the M15 close (module doc).
+pub const ZONE_BREAKOUT_CODE: &str = "PM_ZONE_BREAKOUT";
+/// The zone machine's raise on a resistance that rejected the price (module doc).
+pub const ZONE_REJECT_CODE: &str = "PM_ZONE_REJECT";
+/// The zone machine's add at the breakout of a resistance.
+pub const ZONE_ADD_BREAKOUT_CODE: &str = "PM_ADD_ZONE_BREAKOUT";
+/// The zone machine's add on the first pullback into a broken band, reclaimed.
+pub const ZONE_ADD_RETEST_CODE: &str = "PM_ADD_ZONE_RETEST";
+
+/// Every code a playbook raise records: [`record_code`]'s and the zone machine's (the desk's
+/// evidence reader lists them as the categories of `pm_reason`, `stock-host`
+/// `surface_http/runtime/evidence.rs`).
+pub const RECORD_CODES: [&str; 9] = [
     "PM_BREAKEVEN_1R",
     "PM_BREAKEVEN",
     "PM_SWING_LOW_M3",
@@ -236,6 +254,8 @@ pub const RECORD_CODES: [&str; 7] = [
     "PM_EMA10",
     "PM_EMA21",
     "PM_MOVING_AVERAGE",
+    ZONE_BREAKOUT_CODE,
+    ZONE_REJECT_CODE,
 ];
 
 /// The decision record's code for a raise of `params` for `reason` (lead 46, 2026-10-13: the desk
@@ -364,7 +384,11 @@ mod tests {
         assert_eq!(variant_of(Playbook::Mom), PmVariant::Mom);
         assert!(params(PmVariant::Mom).after_close.is_some());
         for variant in [PmVariant::Pull, PmVariant::Brk, PmVariant::Mom] {
-            assert_eq!(params(variant).max_adds, 1, "{variant:?}: one add");
+            assert_eq!(
+                params(variant).max_adds,
+                3,
+                "{variant:?}: three adds (rule .3)"
+            );
         }
     }
 
