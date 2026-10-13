@@ -20,7 +20,7 @@ import stockcore
 from ..manifest import gc_grace_ns_of, run_partition_gc
 from ..normalize.events import merge_events
 from ..normalize.relations import merge_relations
-from .ingest_market_context import MAX_CONFLICT_LINES, merge_rows
+from .ingest_market_context import MAX_CONFLICT_LINES, commit_features_partition, merge_rows
 
 REV_KEY = "_rev"
 
@@ -63,14 +63,18 @@ def split_lineage(rows: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]],
 # ── 병합 규칙 ───────────────────────────────────────────────────────────────
 
 
+def event_notes(reobserved: int, revised: list[str]) -> list[str]:
+    notes = []
+    if reobserved:
+        notes.append(f"재관측 {reobserved}건 — 같은 payload, 첫 수신 유지")
+    if revised:
+        notes.append(f"정정 revision {len(revised)}건")
+    return notes
+
+
 def merge_event_rows(existing, rows):
     merged = merge_events(existing, rows)
-    notes = []
-    if merged.reobserved:
-        notes.append(f"재관측 {merged.reobserved}건 — 같은 payload, 첫 수신 유지")
-    if merged.revised:
-        notes.append(f"정정 revision {len(merged.revised)}건")
-    return merged.snapshot, merged.added, notes
+    return merged.snapshot, merged.added, event_notes(merged.reobserved, merged.revised)
 
 
 def merge_relation_rows(existing, rows):
@@ -159,16 +163,20 @@ def merge_fundamental_rows(existing, rows):
     return merged, added, notes
 
 
-def merge_feature_rows(existing, rows):
-    snapshot, added, reobserved, conflicts = merge_rows(existing, rows)
-    snapshot.sort(key=lambda r: (r["instrument_id"], r["feature_id"], int(r["ts_ns"])))
+def feature_notes(reobserved: int, conflicts: list[str]) -> list[str]:
     notes = []
     if reobserved:
         notes.append(f"재관측 {reobserved}행 — 같은 값, 첫 수신 유지")
     notes.extend(conflicts[:MAX_CONFLICT_LINES])
     if len(conflicts) > MAX_CONFLICT_LINES:
         notes.append(f"충돌 {len(conflicts) - MAX_CONFLICT_LINES}행 더 — 첫 수신 유지")
-    return snapshot, added, notes
+    return notes
+
+
+def merge_feature_rows(existing, rows):
+    snapshot, added, reobserved, conflicts = merge_rows(existing, rows)
+    snapshot.sort(key=lambda r: (r["instrument_id"], r["feature_id"], int(r["ts_ns"])))
+    return snapshot, added, feature_notes(reobserved, conflicts)
 
 
 #: `daily_values` 의 논리 사실 — 같은 원천·시장·티커·세션·지표(`stock_domain::canonical`
@@ -482,6 +490,14 @@ MERGES: dict[str, Callable[[list, list], tuple[list, list, list[str]]]] = {
 }
 
 
+#: Datasets whose merge runs in Rust with the read and the commit (`stockcore.rows_snapshot_commit`); the
+#: Python rules above are the originals it ports (parity: tests/unit/test_rows_snapshot_commit.py).
+RUST_MERGED = frozenset(
+    {"relations", "fundamentals", "daily_values", "investor_flows", "volume_profiles",
+     "regular_session_values", "sec_fetch_receipts"}
+)  # fmt: skip
+
+
 # ── 파티션 하나 ─────────────────────────────────────────────────────────────
 
 
@@ -500,14 +516,47 @@ def commit_partition(
     """읽기 → 병합 → (dry-run 이 아니면) 커밋 → gc. lake 쪽 실패는 ``RuntimeError``/``ValueError``/``OSError``."""
     clean, lineage = split_lineage(rows)
     outcome = PartitionOutcome(dataset, partition, len(clean), revisions=sorted(lineage))
+    if dataset == "features":
+        # Read, merge (merge_feature_rows' rule and order) and commit in one Rust call: the committed
+        # rows never become Python dicts (lead 46 2026-10-13 memory inventory #3). A dry run plans and
+        # validates the next generation without writing.
+        done = commit_features_partition(
+            lake_root, partition, clean, lineage, writer_id=writer_id, instrument_first=True,
+            write=not dry_run,
+        )  # fmt: skip
+        outcome.added = list(done["added"])
+        outcome.notes = feature_notes(int(done["reobserved"]), list(done["conflicts"]))
+        if done["commit"] is None:
+            return outcome
+        return _committed(outcome, done["commit"], lake_root, dataset, partition, gc_args, now_ns, label)
+    if dataset in RUST_MERGED:
+        # Read, merge (the rule of MERGES[dataset], ported) and commit in one Rust call; only the appended
+        # rows come back (stockcore.rows_snapshot_commit, lead 46 2026-10-13 memory inventory #3).
+        done = stockcore.rows_snapshot_commit(
+            str(lake_root), dataset, partition, clean, sorted(lineage), writer_id=writer_id, write=not dry_run
+        )  # fmt: skip
+        outcome.added = list(done["added"])
+        outcome.notes = list(done["notes"])
+        if done["commit"] is None:
+            return outcome
+        return _committed(outcome, done["commit"], lake_root, dataset, partition, gc_args, now_ns, label)
+    if dataset == "events":
+        # Read, merge (merge_event_rows' kernel, stock_data::rows_merge::events) and commit in one Rust call;
+        # only the appended rows come back (stockcore.merge_snapshot_commit, lead 46 2026-10-13 memory inventory #3).
+        done = stockcore.merge_snapshot_commit(
+            str(lake_root), dataset, partition, clean, sorted(lineage), rule="events", writer_id=writer_id,
+            write=not dry_run,
+        )  # fmt: skip
+        outcome.added = list(done["added"])
+        outcome.notes = event_notes(int(done["reobserved"]), list(done["revised"]))
+        if done["commit"] is None:
+            return outcome
+        return _committed(outcome, done["commit"], lake_root, dataset, partition, gc_args, now_ns, label)
     current = stockcore.lake_current_generation(str(lake_root), dataset, partition)
     existing: list[dict[str, Any]] = []
     committed_revisions: list[str] = []
     if current is not None:
-        if dataset == "features":
-            read = stockcore.lake_read_features(str(lake_root), partition)
-        else:
-            read = stockcore.lake_read_rows(str(lake_root), dataset, partition)
+        read = stockcore.lake_read_rows(str(lake_root), dataset, partition)
         if read["quarantined"] or read["generation"] != current:
             raise RuntimeError(
                 f"{partition}: 격리된 파일이 있거나 읽는 사이 generation 이 바뀌었다"
@@ -520,8 +569,8 @@ def commit_partition(
     if dry_run:
         # A dry run judges the snapshot by the rule the commit applies (Rust row rules and the
         # partition check, `stockcore.lake_validate_rows`) — never a green the commit would refuse
-        # (2026-10-11 LANE). `features` has its own commit binding and rules.
-        if added and dataset != "features":
+        # (2026-10-11 LANE).
+        if added:
             stockcore.lake_validate_rows(dataset, partition, snapshot)
         return outcome
     if not added:
@@ -531,10 +580,21 @@ def commit_partition(
         "source_revisions": sorted(lineage | set(committed_revisions)),
         "expected_prev": current or 0,
     }
-    if dataset == "features":
-        result = stockcore.lake_commit_features(str(lake_root), partition, snapshot, **common)
-    else:
-        result = stockcore.lake_commit_rows(str(lake_root), dataset, partition, snapshot, **common)
+    result = stockcore.lake_commit_rows(str(lake_root), dataset, partition, snapshot, **common)
+    return _committed(outcome, result, lake_root, dataset, partition, gc_args, now_ns, label)
+
+
+def _committed(
+    outcome: PartitionOutcome,
+    result: Mapping[str, Any],
+    lake_root: Path,
+    dataset: str,
+    partition: str,
+    gc_args: Any,
+    now_ns: Callable[[], int],
+    label: str,
+) -> PartitionOutcome:
+    """A durable commit's generation and clock on ``outcome``, then the partition's gc."""
     outcome.generation = int(result["generation"])
     committed_at = result.get("committed_at_ns")
     outcome.committed_at_ns = int(committed_at) if committed_at is not None else None
@@ -565,6 +625,7 @@ __all__ = [
     "PartitionOutcome",
     "commit_partition",
     "daily_value_id",
+    "event_notes",
     "fundamentals_fact_id",
     "investor_flow_id",
     "lineage_of",

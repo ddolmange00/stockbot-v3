@@ -1038,6 +1038,62 @@ fn bars_bar_sources(
     Ok(scan::bar_sources(&scan_rows(&read.batches)?))
 }
 
+/// `ingest_benchmarks._committed_view`'s read of one partition (lead 46 2026-10-13 memory inventory
+/// #8b): `None` when nothing is committed, else `{"generation", "quarantined": [{"path", "reason"}],
+/// "benchmark": [(ts_ns, revision, source_id)], "labels": [ts_ns]}` — `benchmark` = the rows of
+/// `instrument_id` in read order (the job keeps, per session date, the highest revision, the later
+/// of equal ones), `labels` = the distinct `ts_ns` of every other instrument's rows, ascending. The
+/// session date of a `ts_ns` stays the caller's. A read with a quarantined file returns the
+/// quarantine list and empty `benchmark`/`labels` — the caller refuses it. The rows never cross into
+/// Python.
+#[pyfunction]
+fn bars_benchmark_view<'py>(
+    py: Python<'py>,
+    root: &str,
+    market: &str,
+    timeframe: &str,
+    date_iso: &str,
+    instrument_id: &str,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
+    let Some((_, read)) = read_optional(py, root, market, timeframe, date_iso)? else {
+        return Ok(None);
+    };
+    let quarantined = PyList::empty(py);
+    for (path, reason) in &read.quarantined {
+        let entry = PyDict::new(py);
+        entry.set_item("path", path)?;
+        entry.set_item("reason", reason)?;
+        quarantined.append(entry)?;
+    }
+    let mut benchmark: Vec<(i64, i64, String)> = Vec::new();
+    let mut labels: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
+    if read.quarantined.is_empty() {
+        for batch in &read.batches {
+            let instrument = typed::<StringArray>(batch, "instrument_id")?;
+            let ts = typed::<Int64Array>(batch, "ts_ns")?;
+            let revision = typed::<UInt32Array>(batch, "revision")?;
+            let source = typed::<StringArray>(batch, "source_id")?;
+            for i in 0..batch.num_rows() {
+                if instrument.value(i) == instrument_id {
+                    benchmark.push((
+                        ts.value(i),
+                        i64::from(revision.value(i)),
+                        source.value(i).to_string(),
+                    ));
+                } else {
+                    labels.insert(ts.value(i));
+                }
+            }
+        }
+    }
+    let out = PyDict::new(py);
+    out.set_item("generation", read.generation)?;
+    out.set_item("quarantined", quarantined)?;
+    out.set_item("benchmark", benchmark)?;
+    out.set_item("labels", labels.into_iter().collect::<Vec<i64>>())?;
+    Ok(Some(out))
+}
+
 // ── the commit plan ────────────────────────────────────────────────────────
 
 /// What [`snapshot_plan`] reads besides the fetched rows (the two snapshot calls' shared keywords).
@@ -1626,6 +1682,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bars_first_ts_of_other_sources, m)?)?;
     m.add_function(wrap_pyfunction!(bars_sources, m)?)?;
     m.add_function(wrap_pyfunction!(bars_bar_sources, m)?)?;
+    m.add_function(wrap_pyfunction!(bars_benchmark_view, m)?)?;
     m.add_function(wrap_pyfunction!(kis_minute_day, m)?)?;
     m.add_function(wrap_pyfunction!(kr_highs_lows, m)?)?;
     m.add_function(wrap_pyfunction!(kr_fear_greed, m)?)?;

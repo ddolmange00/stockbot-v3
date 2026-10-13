@@ -89,7 +89,7 @@ from ..manifest import (
     run_partition_gc,
     write_manifest,
 )
-from ..normalize.events import merge_events
+from ..normalize.events import regress_policy
 from ..providers import kis_events
 from ..providers.base import CallBudget, ProviderError, RawRequest
 from ..providers.kis import KisQuoteClient, QuoteCredentials
@@ -265,37 +265,25 @@ def commit_partition_events(
 ) -> PartitionCommit:
     """커밋된 generation 을 읽어 병합(첫 수신 · 정정 = 다음 revision)하고 새 행이 있으면 다음 generation 으로 커밋한다.
 
+    읽기·병합(`normalize.events.merge_events` 의 커널 ``stock_data::rows_merge::events``)·커밋을 Rust 한 번에 한다
+    (``stockcore.merge_snapshot_commit``, 리드 46 2026-10-13 메모리 인벤토리 #3) — 커밋된 행은 파이썬 dict 로 오지 않고 새로 붙는
+    행만 돌아온다. 계보 = ``source_revisions`` 와 커밋된 세대의 계보의 합집합.
+
     실패 = ``ValueError``(행 규칙) · ``RuntimeError``(격리 파일·CAS) · ``OSError`` — 호출자가 lake 실패로 다룬다.
     """
-    current = stockcore.lake_current_generation(str(lake_root), DATASET, partition)
-    existing: list[dict[str, Any]] = []
-    committed_revisions: list[str] = []
-    if current is not None:
-        outcome = stockcore.lake_read_rows(str(lake_root), DATASET, partition)
-        if outcome["quarantined"] or outcome["generation"] != current:
-            raise RuntimeError("격리된 파일이 있거나 읽는 사이 generation 이 바뀌었다")
-        existing = outcome["rows"]
-        committed_revisions = outcome["source_revisions"]
-    merged = merge_events(existing, rows, regresses=regresses)
+    done = stockcore.merge_snapshot_commit(
+        str(lake_root), DATASET, partition, list(rows), sorted(set(source_revisions)), rule="events",
+        regress=regress_policy(regresses), writer_id=writer_id,
+    )  # fmt: skip
     notes = []
-    if merged.reobserved:
-        notes.append(f"재관측 {merged.reobserved}건 — 같은 payload, 첫 수신 유지")
-    if merged.revised:
-        notes.append(f"정정 revision {len(merged.revised)}건")
-    notes.extend(merged.held[:MAX_CONFLICT_LINES])
-    generation = None
-    if merged.added:
-        result = stockcore.lake_commit_rows(
-            str(lake_root),
-            DATASET,
-            partition,
-            merged.snapshot,
-            writer_id=writer_id,
-            source_revisions=sorted(set(source_revisions) | set(committed_revisions)),
-            expected_prev=current or 0,
-        )
-        generation = int(result["generation"])
-    return PartitionCommit(merged.added, generation, notes)
+    if done["reobserved"]:
+        notes.append(f"재관측 {done['reobserved']}건 — 같은 payload, 첫 수신 유지")
+    if done["revised"]:
+        notes.append(f"정정 revision {len(done['revised'])}건")
+    notes.extend(list(done["held"])[:MAX_CONFLICT_LINES])
+    commit = done["commit"]
+    generation = None if commit is None else int(commit["generation"])
+    return PartitionCommit(list(done["added"]), generation, notes)
 
 
 def main(

@@ -66,7 +66,9 @@ def merge_rows(
     Rust ``stock_data::rows_merge::fundamentals`` (``stockcore.fundamentals_merge``, CLEAN-4): a replayed
     source revision must match, a later filing is the next revision with ``fact_id`` rehashed
     (``dart_fundamentals.fact_id``'s canonical JSON), an earlier one is refused. Parity =
-    ``rust/stock-data/tests/golden_rows_merge.rs``.
+    ``rust/stock-data/tests/golden_rows_merge.rs``. The job's commit path runs the same kernel with the read and
+    the commit in one Rust call (``stockcore.merge_snapshot_commit(rule="dart_fundamentals")``); this stays as its
+    identity oracle (``tests/unit/test_merge_snapshot_commit.py``).
     """
     out = stockcore.fundamentals_merge(existing, incoming)
     return out["snapshot"], out["added"]
@@ -176,27 +178,22 @@ def main(
         if args.dry_run:
             return finish(EXIT_OK)
         try:
-            current = stockcore.lake_current_generation(str(lake_root), DATASET, partition)
-            existing: list[dict[str, Any]] = []
-            previous_revisions: list[str] = []
-            if current is not None:
-                outcome = stockcore.lake_read_rows(str(lake_root), DATASET, partition)
-                if outcome["quarantined"] or outcome["generation"] != current:
-                    raise RuntimeError("quarantined or concurrently changed snapshot")
-                existing = outcome["rows"]
-                previous_revisions = outcome["source_revisions"]
-            snapshot, added = merge_rows(existing, rows)
-            revisions = sorted(set(revisions + previous_revisions))
-            expected = (current or 0) if added else (current or 1) - 1
-            summary = stockcore.lake_commit_rows(
+            # Read, merge (merge_rows' kernel) and commit in one Rust call: the committed partition never becomes
+            # Python dicts (lead 46 2026-10-13 memory inventory #3). Nothing new = the committed rows committed again
+            # as the retry of the current generation (expected_prev = current - 1): the lake verifies writer, bytes
+            # and lineage and answers with that generation, as before.
+            done = stockcore.merge_snapshot_commit(
                 str(lake_root),
                 DATASET,
                 partition,
-                snapshot,
+                rows,
+                revisions,
+                rule="dart_fundamentals",
                 writer_id="stockbot_io.dart_fundamentals",
-                source_revisions=revisions,
-                expected_prev=expected,
+                verify_unchanged=True,
             )
+            revisions = list(done["source_revisions"])
+            summary = done["commit"]
         except (ValueError, RuntimeError, OSError) as exc:
             return finish(EXIT_LAKE, error=str(exc).replace(api_key, "[REDACTED]"))
         # Only once the commit is durable: a generation is a snapshot, so the previous one is

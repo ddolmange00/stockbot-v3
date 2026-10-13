@@ -274,7 +274,8 @@ def test_lake_failure_exit_3(body, tmp_path, monkeypatch):
     def fail(*args, **kwargs):
         raise RuntimeError("synthetic CAS failure")
 
-    monkeypatch.setattr(stockcore, "lake_commit_rows", fail)
+    # The job's read-merge-commit is one Rust call (stockcore.merge_snapshot_commit, memory inventory #3).
+    monkeypatch.setattr(stockcore, "merge_snapshot_commit", fail, raising=False)
     with client_for(body) as client:
         assert main(argv(tmp_path), client=client, now_ns=lambda: NOW) == 3
 

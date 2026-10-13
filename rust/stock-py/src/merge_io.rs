@@ -33,7 +33,7 @@ use crate::bars_io::{DATASET, bars_partition_of, kernel_err, lake_err, read_part
 /// The regress policy name `dart_major_reports.regresses.policy` carries.
 const DART_DETAIL_STATUS: &str = "dart_detail_status";
 
-fn merge_err(err: MergeError) -> PyErr {
+pub(crate) fn merge_err(err: MergeError) -> PyErr {
     match err {
         MergeError::Runtime(m) => PyRuntimeError::new_err(m),
         MergeError::MissingColumn(c) => PyKeyError::new_err(c),
@@ -41,7 +41,10 @@ fn merge_err(err: MergeError) -> PyErr {
     }
 }
 
-fn dicts<'py>(rows: &Bound<'py, PyAny>, what: &str) -> PyResult<Vec<Bound<'py, PyDict>>> {
+pub(crate) fn dicts<'py>(
+    rows: &Bound<'py, PyAny>,
+    what: &str,
+) -> PyResult<Vec<Bound<'py, PyDict>>> {
     let mut out = Vec::new();
     for (i, item) in rows.try_iter()?.enumerate() {
         out.push(
@@ -93,7 +96,7 @@ fn scalar(value: &Bound<'_, PyAny>) -> PyResult<Scalar> {
     )))
 }
 
-fn items(row: &Bound<'_, PyDict>) -> PyResult<Vec<(String, Scalar)>> {
+pub(crate) fn items(row: &Bound<'_, PyDict>) -> PyResult<Vec<(String, Scalar)>> {
     row.iter()
         .map(|(k, v)| Ok((k.extract::<String>()?, scalar(&v)?)))
         .collect()
@@ -101,14 +104,30 @@ fn items(row: &Bound<'_, PyDict>) -> PyResult<Vec<(String, Scalar)>> {
 
 // ── events ─────────────────────────────────────────────────────────────────
 
-fn event_row(row: &Bound<'_, PyDict>, dart: bool) -> PyResult<EventRow> {
+/// `payload_json`'s `detail_status` when it is a string ([`Regress::DartDetailStatus`] reads it).
+pub(crate) fn detail_status_of(payload: &str) -> PyResult<Option<String>> {
+    Ok(serde_json::from_str::<serde_json::Value>(payload)
+        .map_err(|e| PyValueError::new_err(format!("payload_json 이 JSON 이 아니다: {e}")))?
+        .get("detail_status")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string))
+}
+
+/// The regress policy a caller names (`None` = every changed payload is the next revision).
+pub(crate) fn regress_of(regress: Option<&str>) -> PyResult<Regress> {
+    match regress {
+        None => Ok(Regress::Never),
+        Some(DART_DETAIL_STATUS) => Ok(Regress::DartDetailStatus),
+        Some(other) => Err(PyValueError::new_err(format!(
+            "모르는 regress 정책: {other:?}"
+        ))),
+    }
+}
+
+pub(crate) fn event_row(row: &Bound<'_, PyDict>, dart: bool) -> PyResult<EventRow> {
     let detail_status = if dart {
         let payload: String = text(row, "payload_json")?;
-        serde_json::from_str::<serde_json::Value>(&payload)
-            .map_err(|e| PyValueError::new_err(format!("payload_json 이 JSON 이 아니다: {e}")))?
-            .get("detail_status")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string)
+        detail_status_of(&payload)?
     } else {
         None
     };
@@ -136,15 +155,7 @@ fn events_merge<'py>(
     incoming: &Bound<'py, PyAny>,
     regress: Option<&str>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let policy = match regress {
-        None => Regress::Never,
-        Some(DART_DETAIL_STATUS) => Regress::DartDetailStatus,
-        Some(other) => {
-            return Err(PyValueError::new_err(format!(
-                "모르는 regress 정책: {other:?}"
-            )));
-        }
-    };
+    let policy = regress_of(regress)?;
     let dart = policy == Regress::DartDetailStatus;
     let existing = dicts(existing, "existing")?;
     let incoming = dicts(incoming, "incoming")?;
@@ -258,6 +269,19 @@ fn features_merge<'py>(
 
 // ── immutable SEC events ───────────────────────────────────────────────────
 
+/// One SEC event dict as [`merge_immutable`] reads it: its key, every column it names, the sort instant.
+pub(crate) fn immutable_row(row: &Bound<'_, PyDict>) -> PyResult<ImmutableRow> {
+    Ok(ImmutableRow {
+        key: (
+            text(row, "source_id")?,
+            text(row, "source_event_id")?,
+            text(row, "event_kind")?,
+        ),
+        items: items(row)?,
+        available_at_ns: scalar(&cell(row, "available_at_ns")?)?,
+    })
+}
+
 /// `ingest_events.py` `merge_rows` — `{"snapshot", "added"}` (the caller's own objects), or the
 /// original's `RuntimeError` for a replay with different content.
 #[pyfunction]
@@ -268,19 +292,14 @@ fn immutable_events_merge<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let existing = dicts(existing, "existing")?;
     let incoming = dicts(incoming, "incoming")?;
-    let to_row = |row: &Bound<'py, PyDict>| -> PyResult<ImmutableRow> {
-        Ok(ImmutableRow {
-            key: (
-                text(row, "source_id")?,
-                text(row, "source_event_id")?,
-                text(row, "event_kind")?,
-            ),
-            items: items(row)?,
-            available_at_ns: scalar(&cell(row, "available_at_ns")?)?,
-        })
-    };
-    let ex: Vec<ImmutableRow> = existing.iter().map(to_row).collect::<PyResult<_>>()?;
-    let inc: Vec<ImmutableRow> = incoming.iter().map(to_row).collect::<PyResult<_>>()?;
+    let ex: Vec<ImmutableRow> = existing
+        .iter()
+        .map(immutable_row)
+        .collect::<PyResult<_>>()?;
+    let inc: Vec<ImmutableRow> = incoming
+        .iter()
+        .map(immutable_row)
+        .collect::<PyResult<_>>()?;
     let merged = merge_immutable(&ex, &inc).map_err(merge_err)?;
     let snapshot = PyList::empty(py);
     for slot in &merged.rows {
