@@ -1427,6 +1427,8 @@ fn a_minute_tape_operator_file_binds_m1_tails_it_and_takes_the_lanes_from_it() {
         "--token-cache-dir",
         &world.root.0.join("authority").display().to_string()
     ));
+    // A tape per quote key unless the operator keeps it on the first (decision e).
+    assert!(has(&collector.args, "--tape-keys", "2"));
     // The rehearsal booted the runner on it.
     assert_eq!(
         generated.rehearsal.activated,
@@ -1491,6 +1493,49 @@ fn collector_ranks_ride_the_rest_tape_as_one_flag() {
         "--ranks",
         "VOLUME,FLUCT,US_UP,US_AMOUNT"
     ));
+}
+
+/// The operator file of `world` with the minute tape when `minutes` and
+/// `[collector] tape_keys = <keys>`.
+fn tape_keys_operator(world: &World, minutes: bool, keys: u8) -> PathBuf {
+    let path = ranks_operator(world, minutes, false, None);
+    let mut text = std::fs::read_to_string(&path).expect("operator");
+    text.push_str(&format!("\n[collector]\ntape_keys = {keys}\n"));
+    std::fs::write(&path, text).expect("operator rewritten");
+    path
+}
+
+/// `[collector] tape_keys = 1` keeps the REST tape on the first quote key: no `--tape-keys`.
+#[test]
+fn collector_tape_keys_one_keeps_the_tape_on_the_first_key() {
+    let world = World::new();
+    let path = tape_keys_operator(&world, true, 1);
+    deploy::init(&path, wall_ns() + NS).unwrap_or_else(|error| panic!("deploy init: {error}"));
+    let config = Config::parse(
+        &std::fs::read_to_string(world.out().join(deploy::STOCKCTL_FILE)).expect("toml"),
+    )
+    .expect("stockctl.toml");
+    let collector = config.collector.expect("the collector is supervised");
+    assert!(args(&collector.args).contains(&"--rest-tape"));
+    assert!(!args(&collector.args).contains(&"--tape-keys"));
+}
+
+/// `[collector] tape_keys` outside 1..=2, or without the REST tape it splits, is refused with its
+/// code before anything is written.
+#[test]
+fn collector_tape_keys_out_of_range_or_without_the_rest_tape_are_refused() {
+    for (minutes, keys, code) in [
+        (true, 3, deploy::COLLECTOR_TAPE_KEYS_INVALID),
+        (true, 0, deploy::COLLECTOR_TAPE_KEYS_INVALID),
+        (false, 2, deploy::COLLECTOR_TAPE_KEYS_WITHOUT_REST_TAPE),
+    ] {
+        let world = World::new();
+        let path = tape_keys_operator(&world, minutes, keys);
+        let error = deploy::init(&path, wall_ns() + NS).expect_err("refused");
+        let message = error.to_string();
+        assert!(message.contains(code), "{keys}: {message}");
+        assert!(!world.out().exists(), "nothing written");
+    }
 }
 
 /// Ranking polls without the REST tape they run beside are refused before anything is written.

@@ -642,6 +642,10 @@ pub struct CollectorSnapshot {
     /// HOT targets the allocator granted that no session had room for (`hot::split_targets`).
     #[serde(skip_serializing_if = "is_zero")]
     pub unplaced_targets: usize,
+    /// The REST tapes: `--tape-keys` asked, and how many run — one when the env file holds one
+    /// quote key, whatever was asked. Absent without `--rest-tape`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tape_keys: Option<TapeKeysView>,
     /// Bar rows committed, this process.
     pub rows_committed: u64,
     /// Quote rows committed, this process.
@@ -877,6 +881,15 @@ struct SweepLink {
     fault: Option<String>,
 }
 
+/// The REST tapes, for the snapshot (`--tape-keys`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct TapeKeysView {
+    /// Tapes asked (`--tape-keys`).
+    pub asked: usize,
+    /// Tapes running: one per quote key, at most the keys the env file holds.
+    pub running: usize,
+}
+
 /// The running held lane (`crate::held_lane`).
 struct HeldLaneLink {
     /// The lots and working orders of the demand, and the open window's tape client.
@@ -977,6 +990,10 @@ impl Collector {
                 Vec::new()
             },
             unplaced_targets: self.unplaced,
+            tape_keys: self.options.rest_tape.is_some().then(|| TapeKeysView {
+                asked: self.options.tape_keys,
+                running: self.tape_keys_running(),
+            }),
             rows_committed: self.rows_committed,
             quote_rows_committed: self.quote_rows_committed,
             tiers: self.tiers(),
@@ -1018,6 +1035,16 @@ impl Collector {
                 view
             }),
             fault: self.fault.clone(),
+        }
+    }
+
+    /// The REST tapes that run: two when `--tape-keys 2` asked it and the env file holds two
+    /// quote keys, else one.
+    fn tape_keys_running(&self) -> usize {
+        if self.options.tape_keys > 1 && self.credentials.len() > 1 {
+            2
+        } else {
+            1
         }
     }
 
@@ -1498,7 +1525,7 @@ impl Collector {
         let tape = Tape::new(spec.clone(), buckets, self.options.quotes);
         // One tape per key when asked and two keys are configured (`tape_keys`): the second on
         // the second key's client, beside its book, VI and ranking polls under one pacer.
-        let split = self.options.tape_keys > 1 && self.credentials.len() > 1;
+        let split = self.tape_keys_running() > 1;
         let keys = if split { 2 } else { 1 };
         let (plan, plan_rx) =
             watch::channel(crate::tape::targets_of_key(&self.tape_targets, 0, keys));
@@ -2903,6 +2930,13 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
         dry_run = options.dry_run,
         "stock-stream supervised boot"
     );
+    if options.rest_tape.is_some() && options.tape_keys > credentials.len() {
+        tracing::warn!(
+            asked = options.tape_keys,
+            keys = credentials.len(),
+            "--tape-keys asks for more tapes than the env file holds quote keys: one tape, on the first key"
+        );
+    }
     let mut control = control_channel();
     let started_at_ns = wall_clock_ns()?;
     let live = match &options.live {
