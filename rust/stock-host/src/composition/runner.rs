@@ -7285,7 +7285,8 @@ impl Runner {
             }),
             // `hot_set` `STARTER_ENTRY`: the package test `plan_account_starters` applies, KR
             // and US alike (lead 46 2026-10-13: the starter is confirmed by a socket print in
-            // either market).
+            // either market), with the band its starter is judged in (lead 6e D9: the slot is an
+            // in-band one's; a setup pair's band is its rule's, no Family read).
             starter: self
                 .active
                 .members
@@ -7293,9 +7294,10 @@ impl Runner {
                 .filter(|member| {
                     member.verified.compiled.frozen.ir.identity.version == id.strategy_version()
                 })
-                .is_some_and(|member| {
+                .and_then(|member| {
                     let ir = &member.verified.compiled.frozen.ir;
-                    plans_starter(&ir.capital_policy) && takes_starter(ir, id)
+                    (plans_starter(&ir.capital_policy) && takes_starter(ir, id))
+                        .then(|| super::plan::starter_band_bp(ir, id, None))
                 }),
         }
     }
@@ -11167,15 +11169,14 @@ impl Runner {
             for observation in observations.into_iter().flatten() {
                 // Each session its own window: KRX's and NXT's after-markets overlap from
                 // 16:00, so the window open at the instant may be the other's (lead 6e D7).
-                let window = super::manage::ext_session_of(observation.session_kind).and_then(
-                    |session| {
+                let window =
+                    super::manage::ext_session_of(observation.session_kind).and_then(|session| {
                         crate::execution::extended_hours::window(
                             self.composition.boot.calendar(market),
                             session,
                             observation.session_date,
                         )
-                    },
-                );
+                    });
                 let mut seq = self.seq;
                 // The calendar is borrowed per call (as manage.on_mark does): held across the
                 // loop it would outlive manage_result's &mut self (E0502).

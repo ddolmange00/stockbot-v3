@@ -15,7 +15,7 @@
 //! | a lot holding nothing while its entry works | `PENDING_ORDER` | an order waiting for a fill |
 //! | a candidate whose entry is `ORDER_PENDING` | `PENDING_ORDER` | the same, before its lot is seen (an `ACTIVE` entry is its lot's claim) |
 //! | a `SCENARIO_READY` candidate whose entry is being decided (below) | `PENDING_ENTRY` | the planner sizes its entry only on a book at most `quote_max_age_ns` (30 s) old |
-//! | any other `SCENARIO_READY` candidate whose package takes a starter on its pair (`plan.rs` `plans_starter` and `takes_starter`: a setup package's line-cross pair), KR and US | `STARTER_ENTRY` | the runner may place its starter at any tick before a trigger, on the price of the socket's prints — a name off the socket has none (SB-47; KR too, lead 46 2026-10-13 decision h) |
+//! | any other `SCENARIO_READY` candidate whose package takes a starter on its pair (`plan.rs` `plans_starter` and `takes_starter`: a setup package's line-cross pair), KR and US, while its freshest close is in that starter's band below `E` (`plan::starter_band_bp`, `swing_ladder::decide_starter_band` — lead 6e D9 2026-10-14 [U]) | `STARTER_ENTRY` | the runner may place its starter at any tick before a trigger, on the price of the socket's prints — a name off the socket has none (SB-47; KR too, lead 46 2026-10-13 decision h); one out of its band (or with no close) is a near candidate like any other, so far breakouts no longer outrank the pullbacks near their line |
 //! | any other candidate `SCENARIO_READY` or `OBSERVING` | `ENTRY_NEAR_CANDIDATE` | its trigger, and before that its scenario, are read off completed intraday bars (`discovery.rs`: the latest `entry.trigger_tf` close) |
 //!
 //! `DISCOVERED` candidates are not HOT: they move on the next view of any
@@ -222,9 +222,31 @@ pub struct CandidateHints {
     pub setup_rank: Option<u32>,
     /// The entry line the judged day published for the candidate's pair.
     pub setup_line: Option<Price>,
-    /// A candidate whose package takes a starter on its pair, KR or US (module
-    /// doc, `STARTER_ENTRY`).
-    pub starter: bool,
+    /// The band (bp of `E`) of the starter the candidate's package takes on its
+    /// pair, KR or US (module doc, `STARTER_ENTRY`); `None` = no starter.
+    pub starter: Option<u32>,
+}
+
+/// Lead 6e D9 (2026-10-14) [U]: a ready candidate takes the `STARTER_ENTRY` slot only while
+/// `close` is in its starter's band — below `E` within `band_bp`, the planner's own test
+/// (`swing_ladder::decide_starter_band`); out of it, crossed, or with no close it does not.
+fn starter_in_band(record: &CandidateRecord, close: Option<Price>, band_bp: u32) -> bool {
+    let (Some(close), Some(entry)) = (
+        close,
+        record
+            .scenario()
+            .map(|scenario| scenario.coordinates().entry()),
+    ) else {
+        return false;
+    };
+    close.scale() == entry.scale()
+        && stock_strategy::swing_ladder::decide_starter_band(
+            i128::from(close.raw()),
+            i128::from(entry.raw()),
+            stock_strategy::swing_ladder::ApproachSide::Below,
+            band_bp,
+        )
+        .eligible
 }
 
 /// [`BAND_NEAR`] when `close` is within `atr` of `line`, [`BAND_FAR`]
@@ -422,6 +444,23 @@ pub fn demand_with(
             continue;
         }
         let known = hints(record);
+        let instrument = record.id().instrument_id().to_string();
+        let tf = price_lane(record.id().strategy_id(), &instrument);
+        // The freshest completed close the runner holds (HOT proximity A-1 2, lead 46 2026-10-13):
+        // the minute tape's, else the price lane's, else — for an observing candidate — the
+        // daily's. The price lane alone moved the distance only at its own close (M15 for a US
+        // package until SB-47).
+        let freshest = |instrument: &str, daily: bool| {
+            trigger_close(instrument, Timeframe::M1)
+                .or_else(|| tf.and_then(|tf| trigger_close(instrument, tf)))
+                .or_else(|| {
+                    if daily {
+                        trigger_close(instrument, Timeframe::D1)
+                    } else {
+                        None
+                    }
+                })
+        };
         let reason = match (record.state(), record.entry()) {
             (CandidateState::Discovered | CandidateState::Closed, _) => continue,
             // Its position is the lot's claim, stated above.
@@ -439,7 +478,9 @@ pub fn demand_with(
                     at_ns,
                 ) {
                     DemandReason::PendingEntry
-                } else if known.starter {
+                } else if known.starter.is_some_and(|band_bp| {
+                    starter_in_band(record, freshest(&instrument, false), band_bp)
+                }) {
                     DemandReason::StarterEntry
                 } else {
                     DemandReason::EntryNearCandidate
@@ -447,27 +488,10 @@ pub fn demand_with(
             }
             (CandidateState::Observing, _) => DemandReason::EntryNearCandidate,
         };
-        let instrument = record.id().instrument_id().to_string();
         let requested_at_ns = match (record.order(), record.observing_at_ns()) {
             (Some(order), _) if reason == DemandReason::PendingOrder => order.at_ns,
             (_, Some(observing)) => observing,
             _ => record.created().decision_at_ns(),
-        };
-        let tf = price_lane(record.id().strategy_id(), &instrument);
-        // The freshest completed close the runner holds (HOT proximity A-1 2, lead 46 2026-10-13):
-        // the minute tape's, else the price lane's, else — for an observing candidate — the
-        // daily's. The price lane alone moved the distance only at its own close (M15 for a US
-        // package until SB-47).
-        let freshest = |instrument: &str, daily: bool| {
-            trigger_close(instrument, Timeframe::M1)
-                .or_else(|| tf.and_then(|tf| trigger_close(instrument, tf)))
-                .or_else(|| {
-                    if daily {
-                        trigger_close(instrument, Timeframe::D1)
-                    } else {
-                        None
-                    }
-                })
         };
         let (priority, line, close) = match (reason, record.state()) {
             (

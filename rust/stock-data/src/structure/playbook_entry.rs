@@ -292,7 +292,10 @@ pub fn breakout_confirmed(entry: Price, ready_at_ns: i64, d1: &[Bar]) -> bool {
 }
 
 /// The feasibility gate of a marketable rule (module doc): no fire while the latest price close
-/// is above `E × (1 + chase)`, recorded.
+/// is above `anchor × (1 + chase)`, recorded — the anchor `E`, PB-BRK-PB's its touch line
+/// `E + ⌊ATR / 2⌋` (lead 6e D8 2026-10-14 [U]: the rule fires on a pullback into the band over
+/// `E`, so a chase cap on `E` held every high-ATR name's reclaim back; the host's order limit is
+/// the same, `stock-host` `plan.rs` `chase_anchor`).
 fn chase_gate(
     rule: Rule,
     lines: &Lines,
@@ -308,7 +311,11 @@ fn chase_gate(
         return Ok(Verdict { arm, fire, records });
     };
     let close = on_lane(latest.close(), lines.entry.scale())?;
-    let cap = i128::from(lines.entry.raw()) * (BP_PER_UNIT + i128::from(lines.chase_bp));
+    let anchor = match rule {
+        Rule::BrkPb => i128::from(lines.entry.raw()) + i128::from(lines.atr.raw()) / 2,
+        _ => i128::from(lines.entry.raw()),
+    };
+    let cap = anchor * (BP_PER_UNIT + i128::from(lines.chase_bp));
     if close * BP_PER_UNIT > cap {
         records.push(("chase_exceeded", 1));
         return Ok(Verdict {
