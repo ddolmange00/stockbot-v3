@@ -1689,8 +1689,11 @@ fn a_brokers_message_is_written_with_long_digit_runs_masked() {
 
 /// SB-48 3(a) (lead review NOTE 7): a protective sell working at the broker
 /// when execd drains is left there — the drain stops with it `ACK`, writes it
-/// down — and the next boot takes it back: a venue seated from execd's book
-/// and polled sends nothing again, and the order is still `ACK`.
+/// down — and the next boot takes it back: the restart makes it
+/// `UNKNOWN_RECOVERY` by design (`recover_paper`: notices sent while execd was
+/// down were not heard), a venue seated from execd's book and polled sends
+/// nothing again, and the broker's daily-order row naming it working returns
+/// it to `ACK`.
 #[test]
 fn a_sell_left_working_by_a_drain_is_reseated_at_the_next_boot_without_a_second_send() {
     let mut world = World::new();
@@ -1751,5 +1754,51 @@ fn a_sell_left_working_by_a_drain_is_reseated_at_the_next_boot_without_a_second_
     let _ = seated.poll(world.now().unix_ns);
     world.pump();
     assert_eq!(io.state().sent.len(), sent, "nothing sent again");
+    assert_eq!(
+        world.order_state(&sell),
+        "UNKNOWN_RECOVERY",
+        "held until the broker answers"
+    );
+
+    // The broker's daily-order row of its order number (as
+    // `a_working_paper_order_across_a_restart_waits_for_the_brokers_row`):
+    // working, nothing filled, nothing cancelled — it is `ACK` again.
+    let attempt = world.execd().broker_attempt(&sell).unwrap().unwrap();
+    assert_eq!(attempt.outcome, "ACCEPTED", "the acceptance stays on file");
+    let order = world.execd().execution_order(&sell).unwrap().unwrap();
+    let at = world.now().unix_ns;
+    assert!(matches!(
+        seated.match_unknown(&attempt, &order, at + 1),
+        UnknownVerdict::Pending(_)
+    ));
+    io.state().cache.daily_ccld = Some(stock_broker_kis::net::service::Stamped {
+        value: daily_ccld(
+            &kst_date(attempt.attempt_at_ns),
+            vec![vec![
+                ("odno", "0000041002"),
+                ("orgn_odno", ""),
+                ("pdno", "005930"),
+                ("sll_buy_dvsn_cd", "01"),
+                ("ord_qty", "10"),
+                ("ord_tmd", "090002"),
+                ("tot_ccld_qty", "0"),
+                ("cncl_yn", "N"),
+                ("avg_prvs", "0"),
+            ]],
+        ),
+        at_ns: at + 2,
+    });
+    let UnknownVerdict::Resolved(resolution) = seated.match_unknown(&attempt, &order, at + 3)
+    else {
+        panic!("the row names the order");
+    };
+    assert_eq!(resolution.observed, OrderState::Ack);
+    let now = world.tick();
+    world
+        .execd()
+        .resolve_broker_unknown(&sell, &resolution, now)
+        .unwrap();
+    world.pump();
     assert_eq!(world.order_state(&sell), "ACK", "taken back as it was");
+    assert_eq!(io.state().sent.len(), sent, "nothing sent again");
 }
