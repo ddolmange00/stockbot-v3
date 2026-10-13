@@ -2459,9 +2459,9 @@ fn deploy_init_is_idempotent_and_diffs_the_universe_it_replaces() {
     use stock_host::deploy::UniverseChange;
     let world = World::new();
     let at = wall_ns() + NS;
-    let first = world
-        .init_at(&world.us_universe, world.start, at)
-        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    // One operator file for both runs: `World::operator` stamps `tape_from` from the wall clock.
+    let operator = world.operator(&world.us_universe, world.start);
+    let first = deploy::init(&operator, at).unwrap_or_else(|error| panic!("deploy init: {error}"));
     // Against an empty output directory: every member added, nothing removed.
     assert_eq!(first.universe_diff.previous_shadow_config_sha256, None);
     assert!(first.universe_diff.removed.is_empty());
@@ -2475,8 +2475,7 @@ fn deploy_init_is_idempotent_and_diffs_the_universe_it_replaces() {
         "{:?}",
         first.universe_diff
     );
-    let again = world
-        .init_at(&world.us_universe, world.start, at + 60 * NS)
+    let again = deploy::init(&operator, at + 60 * NS)
         .unwrap_or_else(|error| panic!("deploy init: {error}"));
     assert_eq!(again.boot_sha256, first.boot_sha256);
     assert_eq!(again.shadow_config_sha256, first.shadow_config_sha256);
@@ -2577,10 +2576,24 @@ fn a_staged_deployment_is_promoted_whole_or_not_at_all() {
     let again = deploy::init_staged(&operator, at + 120 * NS, true)
         .unwrap_or_else(|error| panic!("deploy init --stage: {error}"));
     assert_eq!(again.shadow_config_sha256, staged.shadow_config_sha256);
+    // The pinned files; the diff beside them (not pinned) states when it was deployed.
+    let pinned = |generated: &deploy::Generated| {
+        generated
+            .files
+            .iter()
+            .filter(|(path, _)| !path.ends_with(deploy::UNIVERSE_DIFF_FILE))
+            .map(|(_, sha)| sha.clone())
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        again.files.iter().map(|(_, sha)| sha).collect::<Vec<_>>(),
-        staged.files.iter().map(|(_, sha)| sha).collect::<Vec<_>>(),
+        pinned(&again),
+        pinned(&staged),
         "the same inputs stage the same files"
+    );
+    assert_eq!(
+        pinned(&staged).len() + 1,
+        staged.files.len(),
+        "and the diff"
     );
     assert_ne!(staged.shadow_config_sha256, live.shadow_config_sha256);
     let stage = out.join(deploy::STAGE_DIR);
