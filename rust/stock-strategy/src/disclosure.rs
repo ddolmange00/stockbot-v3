@@ -44,7 +44,7 @@
 //! A held lot leaves at once, whole, on a filing whose primary category is one
 //! of the [`EXIT_CATEGORIES`] of `STRATEGY.md` §7-1c ⑤ — the block five
 //! (감사거절·횡령·상폐·부도·거래정지) and [`DELISTING_MERGER`] (the same exit for a
-//! cash-out, counted apart), whatever their grade (the legacy
+//! cash-out, counted apart; module doc, "Merger causes"), whatever their grade (the legacy
 //! `require_block_grade = false`) — dated on or after the lot's entry date and
 //! usable at the decision (dated before `D`). A filing before the entry date
 //! was known when the lot was entered: a block one kept it out, a warn one was
@@ -86,13 +86,35 @@
 //! runner appends to the title as ` [3.01:<READING>]` (lead 6e 2026-10-14):
 //! [`LISTING_READING_DEFICIENCY`] (a continued-listing deficiency or delisting notice) and
 //! [`LISTING_READING_DELISTING`] (another delisting decision) read as `delisting` — the block
-//! and the ⑤ exit, as 관리종목지정·상장폐지 in KR; [`LISTING_READING_MERGER`] (a merger's
-//! cash-out or conversion) reads as [`DELISTING_MERGER`] — the same exit, not bad news (below);
+//! and the ⑤ exit, as 관리종목지정·상장폐지 in KR; [`LISTING_READING_CASH_OUT`] (the shares
+//! paid out in cash on a merger or a tender offer) reads as [`DELISTING_MERGER`] and
+//! [`LISTING_READING_CONVERSION`] (the shares converted into others) as
+//! [`CORPORATE_ACTION_UNFOLLOWED`] ("Merger causes", below);
 //! [`LISTING_READING_TRANSFER`] (a voluntary transfer, no deficiency named) is recorded, nothing
 //! more; no reading (the text was not read or decided nothing) stays [`LISTING_NOTICE_UNJUDGED`]
 //! — it blocks new risk (severity [`BLOCK_THRESHOLD`]) with its cause named and never exits a
 //! lot (a good holding is not sold at market on a transfer). A 3.03 (a reverse split among them)
 //! only freezes, as 감자.
+//!
+//! # Merger causes (lead 08 2026-10-14)
+//!
+//! A delisting or a halt a merger, a share exchange / transfer or a tender offer caused is not
+//! bad news, and the three outcomes differ for a holding:
+//!
+//! * [`DELISTING_MERGER`] — the shares are paid out in cash (a cash merger, a tender offer's
+//!   delisting): the ⑤ exit and the block as a delisting (a stock about to be cash need not be
+//!   held), counted apart from the adverse exits by measurement, the desk and the report;
+//! * [`CORPORATE_ACTION_UNFOLLOWED`] — the shares are converted into other shares (a share
+//!   exchange or transfer, a stock merger, a holding-company merger): the runner cannot follow
+//!   the conversion, so new risk is blocked and the holding's new legs freeze, never an automatic
+//!   exit — the desk shows the holding with this cause for the owner to decide;
+//! * [`MERGER_HALT`] — trading halted while a merger is reviewed (a SPAC merger): new risk
+//!   blocked, nothing else — a halted share cannot be sold, and it becomes the merged company's.
+//!
+//! KR reads them from a `delisting` or `trading_halt` title naming one of [`MERGER_TERMS`] (not
+//! reversed): a halt is [`MERGER_HALT`]; a delisting on a tender offer (공개매수) is
+//! [`DELISTING_MERGER`], on a merger or a share exchange / transfer — the KR merger pays in
+//! shares — [`CORPORATE_ACTION_UNFOLLOWED`]. The US reads them from the 3.01 reading.
 //!
 //! # Polled filings — the same session ([`entry_gate_polled`], [`exit_trigger_polled`], [`freeze_trigger_polled`])
 //!
@@ -216,23 +238,44 @@ pub const LISTING_READING_TRANSFER: &str = "TRANSFER";
 /// A 3.01 reading of the filing's text: a continued-listing deficiency or delisting notice —
 /// read as `delisting`.
 pub const LISTING_READING_DEFICIENCY: &str = "DELISTING_DEFICIENCY";
-/// A 3.01 reading of the filing's text: the listing withdrawn on a merger, a share exchange or a
-/// tender offer — read as [`DELISTING_MERGER`].
-pub const LISTING_READING_MERGER: &str = "DELISTING_MERGER";
+/// A 3.01 reading of the filing's text: the listing withdrawn as the shares are paid out in cash
+/// (a cash merger, a tender offer) — read as [`DELISTING_MERGER`].
+pub const LISTING_READING_CASH_OUT: &str = "DELISTING_CASH_OUT";
+/// A 3.01 reading of the filing's text: the listing withdrawn as the shares are converted into
+/// others (a stock merger, a share exchange, a holding-company merger) — read as
+/// [`CORPORATE_ACTION_UNFOLLOWED`].
+pub const LISTING_READING_CONVERSION: &str = "DELISTING_CONVERSION";
 
-/// A delisting or a trading halt caused by a merger, a share exchange, a share transfer or a
-/// tender offer (lead 08 2026-10-14): the holding is cashed out or converted, so it exits and
-/// blocks new risk as a delisting does — a stock about to be cash need not be held — but it is
-/// not bad news: measurement, the desk and the report count it apart from the adverse exits. KR:
-/// a `delisting` or `trading_halt` title naming one of [`MERGER_TERMS`]; US: a 3.01 read
-/// [`LISTING_READING_MERGER`].
+/// A delisting on a cash-out (module doc, "Merger causes"): exits and blocks as a delisting,
+/// counted apart from the adverse exits.
 pub const DELISTING_MERGER: &str = "delisting_merger";
 /// [`DELISTING_MERGER`]'s severity: past [`BLOCK_THRESHOLD`], less negative than a delisting.
 pub const DELISTING_MERGER_SEVERITY: i16 = -80;
+/// A conversion into other shares the runner cannot follow (module doc, "Merger causes"): blocks
+/// new risk and freezes the holding's new legs, never exits; the desk shows the holding with it.
+pub const CORPORATE_ACTION_UNFOLLOWED: &str = "corporate_action_unfollowed";
+/// A halt while a merger is reviewed (module doc, "Merger causes"): blocks new risk only.
+pub const MERGER_HALT: &str = "merger_halt";
+/// The severity of [`CORPORATE_ACTION_UNFOLLOWED`] and [`MERGER_HALT`]: past
+/// [`BLOCK_THRESHOLD`], no exit.
+pub const MERGER_BLOCK_SEVERITY: i16 = -72;
 /// The words that name a merger cause in a KR title.
 pub const MERGER_TERMS: [&str; 4] = ["합병", "주식교환", "주식이전", "공개매수"];
-/// The categories a merger cause relabels to [`DELISTING_MERGER`].
+/// The categories a merger cause relabels (module doc, "Merger causes").
 pub const MERGER_RELABELED: [&str; 2] = ["delisting", "trading_halt"];
+
+/// The category a merger cause gives a KR title of `category` (module doc, "Merger causes");
+/// `None` when the title names none, or the category is not relabeled.
+pub fn merger_cause(category: &str, title: &str) -> Option<(&'static str, i16)> {
+    if !MERGER_RELABELED.contains(&category) || !MERGER_TERMS.iter().any(|t| title.contains(t)) {
+        return None;
+    }
+    Some(match category {
+        "trading_halt" => (MERGER_HALT, MERGER_BLOCK_SEVERITY),
+        _ if title.contains("공개매수") => (DELISTING_MERGER, DELISTING_MERGER_SEVERITY),
+        _ => (CORPORATE_ACTION_UNFOLLOWED, MERGER_BLOCK_SEVERITY),
+    })
+}
 
 /// The title suffix that carries a 3.01 reading (` [3.01:<READING>]`, module doc).
 pub fn listing_reading_suffix(reading: &str) -> String {
@@ -301,10 +344,15 @@ pub fn classify_8k(text: &str) -> Option<Classification> {
                 severity_of("delisting"),
                 "8-K Item 3.01 (본문: 상장폐지)",
             )),
-            ("3.01", Some(LISTING_READING_MERGER)) => Some((
+            ("3.01", Some(LISTING_READING_CASH_OUT)) => Some((
                 DELISTING_MERGER,
                 DELISTING_MERGER_SEVERITY,
-                "8-K Item 3.01 (본문: 합병에 따른 상장폐지)",
+                "8-K Item 3.01 (본문: 현금 합병·공개매수 상장폐지)",
+            )),
+            ("3.01", Some(LISTING_READING_CONVERSION)) => Some((
+                CORPORATE_ACTION_UNFOLLOWED,
+                MERGER_BLOCK_SEVERITY,
+                "8-K Item 3.01 (본문: 다른 주식으로 전환되는 상장폐지)",
             )),
             _ => SEC_8K_ITEMS
                 .iter()
@@ -337,9 +385,9 @@ pub const NON_REVERSIBLE: [&str; 4] =
     ["audit_rejection", "embezzlement", "delisting", "bankruptcy"];
 
 /// `STRATEGY.md` §7-1c ⑤ 악재공시 즉시 전량청산: the block five (감사거절·횡령·
-/// 상폐·부도·거래정지) and [`DELISTING_MERGER`] — a merger's delisting or halt exits the same
-/// way, not as bad news (lead 08 2026-10-14). 감자·유증 left the list on 2026-10-06 (51f87cd4)
-/// for [`FREEZE_CATEGORIES`].
+/// 상폐·부도·거래정지) and [`DELISTING_MERGER`] — a cash-out exits the same way, not as bad news
+/// (module doc, "Merger causes"). 감자·유증 left the list on 2026-10-06 (51f87cd4) for
+/// [`FREEZE_CATEGORIES`].
 pub const EXIT_CATEGORIES: [&str; 6] = [
     "audit_rejection",
     "embezzlement",
@@ -388,9 +436,10 @@ impl Classification {
         EXIT_CATEGORIES.contains(&self.category)
     }
 
-    /// One of the §7-1c warn two: freezes new legs, never exits.
+    /// One of the §7-1c warn two — or a conversion the runner cannot follow (module doc,
+    /// "Merger causes") — freezes new legs, never exits.
     pub fn freezes(&self) -> bool {
-        FREEZE_CATEGORIES.contains(&self.category)
+        FREEZE_CATEGORIES.contains(&self.category) || self.category == CORPORATE_ACTION_UNFOLLOWED
     }
 }
 
@@ -432,11 +481,11 @@ pub fn classify(title: &str) -> Classification {
             reversed: true,
         };
     }
-    // A delisting or a halt a merger caused: the same exit, counted apart (DELISTING_MERGER).
-    if MERGER_RELABELED.contains(&category) && MERGER_TERMS.iter().any(|term| text.contains(term)) {
+    // A delisting or a halt a merger caused (module doc, "Merger causes").
+    if let Some((category, severity)) = merger_cause(category, text) {
         return Classification {
-            category: DELISTING_MERGER,
-            severity: DELISTING_MERGER_SEVERITY,
+            category,
+            severity,
             matched_keyword,
             reversed: false,
         };

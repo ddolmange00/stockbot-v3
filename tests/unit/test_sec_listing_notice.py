@@ -14,10 +14,11 @@ rendered HTML), each a 3.01 found through EDGAR full-text search:
 * `merger_faro` — …/917491/000119312525161621/d97014d8k.htm (cash merger closed, Form 25)
 * `merger_tourmaline` — …/1827506/000110465925102971/tm2529486d1_8k.htm (cash merger; the 3.01 refers to Item 2.01)
 * `holdco_blackrock` — …/1364742/000119312524229654/d856279d8k.htm (Old BlackRock withdrawn from the NYSE by Form 25
-  in the holding-company merger: the old security is delisted and converted — a merger delisting, not bad news)
+  in the holding-company merger: its shares converted one for one into New BlackRock's — a conversion)
 
-The three delistings the kernel tells apart (lead 08 2026-10-14): a deficiency notice and another delisting read as
-`delisting`; a merger's (cash-out or conversion) as `delisting_merger` — the same exit, counted apart from bad news.
+The delistings the kernel tells apart (lead 08 2026-10-14): a deficiency notice and another delisting read as
+`delisting` (block and exit); a merger paying cash as `delisting_merger` (the same exit, counted apart from bad news); a
+merger converting the shares into others as `corporate_action_unfollowed` (block and freeze, never an automatic exit).
 """
 
 from __future__ import annotations
@@ -46,9 +47,9 @@ def doc(name: str) -> bytes:
         ("tier_igm", notice.DELISTING_DEFICIENCY),
         ("transfer_walmart", notice.TRANSFER),
         ("transfer_lumen", notice.TRANSFER),
-        ("merger_faro", notice.DELISTING_MERGER),
-        ("merger_tourmaline", notice.DELISTING_MERGER),
-        ("holdco_blackrock", notice.DELISTING_MERGER),
+        ("merger_faro", notice.DELISTING_CASH_OUT),
+        ("merger_tourmaline", notice.DELISTING_CASH_OUT),
+        ("holdco_blackrock", notice.DELISTING_CONVERSION),
     ],
 )
 def test_a_stored_3_01_filing_reads_as_its_event(name: str, expected: str) -> None:
@@ -128,3 +129,24 @@ def test_a_delisting_without_a_merger_or_a_deficiency_is_a_plain_delisting() -> 
                   + b"The Board approved the voluntary withdrawal of the common stock; the Company will file a "
                     b"Form 25 to delist the shares from Nasdaq and a Form 15 to deregister them.</p>")
     assert notice.classify_listing_notice(going_dark)[0] == notice.DELISTING
+
+
+def test_a_merger_without_a_stated_cash_consideration_is_a_conversion() -> None:
+    """Unclear consideration never auto-exits a holding: it is read as a conversion (block, freeze, owner)."""
+    unclear = (b"<p>Item 3.01 Notice of Delisting.</p><p>" + b"x " * 200
+               + b"In connection with the Merger, the Company requested that Nasdaq file a Form 25 to delist the "
+                 b"shares.</p>")
+    assert notice.classify_listing_notice(unclear)[0] == notice.DELISTING_CONVERSION
+
+
+def test_cash_per_share_wording_is_a_cash_out_and_a_share_count_a_conversion() -> None:
+    def merger(words: bytes) -> bytes:
+        return (b"<p>Item 3.01 Notice of Delisting.</p><p>" + b"x " * 200
+                + b"In connection with the Merger, Nasdaq will file a Form 25 to delist the shares.</p>"
+                + b"<p>Item 2.01 Completion.</p><p>" + words + b"</p>")
+    cash = merger(b"Each share was converted into the right to receive $44.00 per share of Company common stock "
+                  b"in cash, without interest.")
+    assert notice.classify_listing_notice(cash)[0] == notice.DELISTING_CASH_OUT
+    stock = merger(b"Each share was converted into the right to receive 0.5 validly issued shares of Parent "
+                   b"common stock.")
+    assert notice.classify_listing_notice(stock)[0] == notice.DELISTING_CONVERSION

@@ -10,10 +10,14 @@ hands the kernel (`stock_strategy::disclosure`, "SEC Form 8-K"):
 * ``DELISTING_DEFICIENCY`` — the Item 3.01 text names a deficiency (``not in compliance``,
   ``minimum bid price``, ``hearings panel`` …) — a move to a lower tier to buy time is a deficiency
   too: the kernel's ``delisting`` (block and exit);
-* ``DELISTING_MERGER`` — no deficiency and no transfer, a delisting (``Form 25``, ``delist``) on a
-  merger, an acquisition, a tender offer or a share exchange: the holding is cashed out or
-  converted — the kernel's ``delisting_merger``, the same exit counted apart from bad news (lead 08
-  2026-10-14);
+* ``DELISTING_CASH_OUT`` — no deficiency and no transfer, a delisting (``Form 25``, ``delist``) on a
+  merger, an acquisition or a tender offer that pays the shares out in cash: the kernel's
+  ``delisting_merger`` — the same exit, counted apart from bad news (lead 08 2026-10-14);
+* ``DELISTING_CONVERSION`` — the same, the shares converted into other shares (a stock merger, a
+  holding-company merger, an exchange ratio), or a merger whose consideration the text does not
+  state as cash: the kernel's ``corporate_action_unfollowed`` — new risk blocked, the holding's
+  new legs frozen and the holding shown for the owner, never an automatic exit (the runner cannot
+  follow the conversion);
 * ``DELISTING`` — any other delisting (a voluntary withdrawal, an exchange's removal without a
   stated deficiency): the kernel's ``delisting``;
 * ``TRANSFER`` — no deficiency, and a transfer of the listing or a successor issuer taking it over
@@ -33,7 +37,8 @@ import re
 from typing import Any
 
 DELISTING_DEFICIENCY = "DELISTING_DEFICIENCY"
-DELISTING_MERGER = "DELISTING_MERGER"
+DELISTING_CASH_OUT = "DELISTING_CASH_OUT"
+DELISTING_CONVERSION = "DELISTING_CONVERSION"
 DELISTING = "DELISTING"
 TRANSFER = "TRANSFER"
 UNJUDGEABLE = "UNJUDGEABLE"
@@ -105,6 +110,20 @@ MERGER_TERMS = (
     "plan of arrangement",
 )
 
+#: The shares paid out in cash.
+CASH_TERMS = (
+    "in cash",
+    "right to receive cash",
+    "cash consideration",
+    "without interest",
+)
+#: The shares converted into other shares (the runner cannot follow them).
+_CONVERSION = re.compile(
+    r"converted (?:automatically )?into (?:the right to receive )?"
+    r"(?:one|a|an|\d[\d.,]*|the number of|a number of)(?: (?!per\b|cash\b)\S+){0,3} shares? of"
+    r"|exchange ratio"
+)
+
 _SCRIPT = re.compile(r"<(script|style)\b.*?</\1\s*>", re.I | re.S)
 _TAG = re.compile(r"<[^>]+>")
 _SPACE = re.compile(r"\s+")
@@ -167,7 +186,15 @@ def classify_listing_notice(raw: bytes) -> tuple[str, list[str]]:
     if delist:
         merger = _hits(section, MERGER_TERMS)
         if merger:
-            return DELISTING_MERGER, (delist + merger)[:5]
+            # The consideration is stated in the merger's own item (2.01): read the whole text.
+            text = document_text(raw)
+            conversion = _CONVERSION.search(text)
+            if conversion is not None:
+                return DELISTING_CONVERSION, (merger + [conversion.group(0)])[:5]
+            cash = _hits(text, CASH_TERMS)
+            if cash:
+                return DELISTING_CASH_OUT, (merger + cash)[:5]
+            return DELISTING_CONVERSION, (merger + ["consideration not stated as cash"])[:5]
         return DELISTING, delist[:5]
     return UNJUDGEABLE, []
 
@@ -190,7 +217,8 @@ def reading(raw: bytes | None, document: str, *, why: str | None = None) -> dict
 __all__ = [
     "DELISTING",
     "DELISTING_DEFICIENCY",
-    "DELISTING_MERGER",
+    "DELISTING_CASH_OUT",
+    "DELISTING_CONVERSION",
     "TRANSFER",
     "UNJUDGEABLE",
     "classify_listing_notice",
