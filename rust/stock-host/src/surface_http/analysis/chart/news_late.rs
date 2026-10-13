@@ -79,7 +79,8 @@ pub(crate) fn stamp_section(
     let lanes = Lanes::read(reads, inst);
     for item in items.iter_mut().filter(|item| item["type"] == "NEWS") {
         let (late, why) = match (&lanes, published_ns(item)) {
-            (Err(why), _) | (Ok(_), Err(why)) => (Value::Null, why.clone()),
+            (Err(why), _) => (Value::Null, why.clone()),
+            (Ok(_), Err(why)) => (Value::Null, why),
             (Ok(lanes), Ok(at)) => match lanes.sessions(reads, inst, at, now_ns) {
                 Ok(sessions) => (mark(at, &sessions), Value::Null),
                 Err(why) => (Value::Null, why),
