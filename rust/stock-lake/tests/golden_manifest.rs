@@ -673,7 +673,7 @@ fn the_symbol_master_dataset_is_registered() {
     // a side the venue did not quote is NULL, never a zero level.
     assert_eq!(
         schema::known_versions("quotes"),
-        Some(["quotes.v1", "quotes.v2"].as_slice())
+        Some(["quotes.v1", "quotes.v2", "quotes.v3"].as_slice())
     );
     // vi_state.v2 = vi_state.v1 + the answer's three nullable daily-limit
     // prices (D-5-BAND-VI).
@@ -704,6 +704,29 @@ fn the_symbol_master_dataset_is_registered() {
         let field = v2.field_with_name(depth).expect("depth column");
         assert!(field.is_nullable());
         assert_eq!(field.data_type(), &arrow::datatypes::DataType::Int64);
+    }
+    // quotes.v3 = quotes.v2 + the four nullable List<Int64> ladder columns (SB-64).
+    let v3 = schema::expected_schema("quotes", schema::QUOTES_V3).expect("quotes.v3");
+    assert_eq!(v3.fields().len(), v2.fields().len() + 4);
+    for (index, field) in v2.fields().iter().enumerate() {
+        assert_eq!(
+            v3.field(index),
+            field.as_ref(),
+            "v2 columns first, unchanged"
+        );
+    }
+    for name in [
+        "bid_ladder_price",
+        "bid_ladder_size",
+        "ask_ladder_price",
+        "ask_ladder_size",
+    ] {
+        let field = v3.field_with_name(name).expect("ladder column");
+        assert!(field.is_nullable());
+        assert!(matches!(
+            field.data_type(),
+            arrow::datatypes::DataType::List(_)
+        ));
     }
     let quotes = schema::expected_schema("quotes", schema::QUOTES_V1).expect("quotes.v1");
     for key in ["instrument_id", "ts_ns", "revision"] {
