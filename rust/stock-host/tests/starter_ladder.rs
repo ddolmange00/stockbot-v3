@@ -533,22 +533,56 @@ fn the_hand_computed_starter_and_its_plan() {
     );
 }
 
+/// 정민님 2026-10-13 decision h: the §3-3 grade and the source are recorded on the starter's
+/// `CAPITAL_DECISION`, never gates — a grade B, an unknown grade or an unknown source takes the
+/// same starter as grade A.
 #[test]
-fn the_canon_grade_and_source_gate_the_starter() {
+fn the_canon_grade_and_source_are_recorded_never_gates() {
     let mut starter = Starter::new();
-    starter.grade = Some(StarterGrade::B);
-    assert_eq!(
-        starter.skipped(),
+    let (batch, _) = starter.run();
+    let capital = numbers(&batch.links[3]);
+    assert_eq!(capital.get("starter_grade_a"), Some(&1));
+    assert_eq!(capital.get("starter_source_eligible"), Some(&1));
+    for (grade, source, grade_label, source_label) in [
         (
-            "STARTER_INELIGIBLE".to_owned(),
-            "GRADE_INELIGIBLE".to_owned()
-        )
-    );
-    starter.grade = None;
-    assert_eq!(starter.skipped().1, "GRADE_UNKNOWN");
-    starter.grade = Some(StarterGrade::A);
-    starter.source = None;
-    assert_eq!(starter.skipped().1, "SOURCE_UNKNOWN");
+            Some(StarterGrade::B),
+            Some(true),
+            "starter_grade_b",
+            "starter_source_eligible",
+        ),
+        (
+            None,
+            Some(true),
+            "starter_grade_unknown",
+            "starter_source_eligible",
+        ),
+        (
+            Some(StarterGrade::A),
+            None,
+            "starter_grade_a",
+            "starter_source_unknown",
+        ),
+        (
+            Some(StarterGrade::C),
+            Some(false),
+            "starter_grade_c",
+            "starter_source_ineligible",
+        ),
+    ] {
+        starter.grade = grade;
+        starter.source = source;
+        let (batch, _) = starter.run();
+        assert_eq!(
+            batch.grants.len(),
+            1,
+            "{grade:?} {source:?}: {:?}",
+            batch.skipped
+        );
+        let capital = numbers(&batch.links[3]);
+        assert_eq!(capital.get(grade_label), Some(&1), "{grade:?}");
+        assert_eq!(capital.get(source_label), Some(&1), "{source:?}");
+        assert_eq!(capital["qty"], 111, "the same starter whatever the grade");
+    }
 }
 
 #[test]

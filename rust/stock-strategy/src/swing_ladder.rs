@@ -417,20 +417,36 @@ pub fn decide_starter(facts: &StarterFacts) -> StarterDecision {
     if facts.extended == Some(true) {
         return StarterDecision::no("EXTENDED");
     }
-    if facts.price <= 0 || facts.anchor <= 0 || facts.band_bp == 0 {
+    decide_starter_band(facts.price, facts.anchor, facts.approach, facts.band_bp)
+}
+
+/// The proximity band half of the starter (정민님 2026-10-13 decision h: an entry = one
+/// definition + one confirmation, every other filter recorded only): `price` approaching
+/// `anchor` from `approach`'s side, within `band_bp` of it. The host's starter is defined by
+/// the playbook score card (the planner's threshold) and this band, and confirmed by a socket
+/// print; the §3-3 grade, the source and the extension that [`decide_starter`] gates on are
+/// recorded there, never checked. Refusals, in order: `NON_POSITIVE_LEVELS`,
+/// `ALREADY_CROSSED_ANCHOR`, `THESIS_INVALIDATED_BELOW_ANCHOR`, `OUTSIDE_PROXIMITY_BAND`.
+pub fn decide_starter_band(
+    price: i128,
+    anchor: i128,
+    approach: ApproachSide,
+    band_bp: u32,
+) -> StarterDecision {
+    if price <= 0 || anchor <= 0 || band_bp == 0 {
         return StarterDecision::no("NON_POSITIVE_LEVELS");
     }
-    match facts.approach {
-        ApproachSide::Below if facts.price >= facts.anchor => {
+    match approach {
+        ApproachSide::Below if price >= anchor => {
             return StarterDecision::no("ALREADY_CROSSED_ANCHOR");
         }
-        ApproachSide::Above if facts.price < facts.anchor => {
+        ApproachSide::Above if price < anchor => {
             return StarterDecision::no("THESIS_INVALIDATED_BELOW_ANCHOR");
         }
         _ => {}
     }
     // |price − anchor| / anchor > band  ⇔  |price − anchor| × 10 000 > band × anchor
-    if (facts.price - facts.anchor).abs() * BP > i128::from(facts.band_bp) * facts.anchor {
+    if (price - anchor).abs() * BP > i128::from(band_bp) * anchor {
         return StarterDecision::no("OUTSIDE_PROXIMITY_BAND");
     }
     StarterDecision {

@@ -2943,8 +2943,11 @@ fn the_hot_demand_follows_the_candidate_and_then_its_lot() {
 /// `hot_set` `STARTER_ENTRY` (SB-47, lead 46 2026-10-13): a ready candidate
 /// whose package takes a starter is published `STARTER_ENTRY` — after a pending
 /// entry, before a near candidate —, keeping its tier and the instant it began
-/// waiting. The runner states it for a US candidate only: this KR one stays
-/// `ENTRY_NEAR_CANDIDATE` on the runner's own hints.
+/// waiting. The runner states it in KR and US alike (decision h, lead 46
+/// 2026-10-13) for a package that plans a starter on the pair: the rig's S04
+/// plans none (`SWING_3_TRANCHE_V1`), so its KR candidate stays
+/// `ENTRY_NEAR_CANDIDATE` on the runner's own hints — the package, not the
+/// market, decides.
 #[test]
 fn a_ready_starter_candidate_is_demanded_as_a_starter_entry() {
     use stock_host::composition::hot_set::{CandidateHints, PendingMemory, demand_with};
@@ -2984,7 +2987,7 @@ fn a_ready_starter_candidate_is_demanded_as_a_starter_entry() {
     assert_eq!(
         (own[0].market, own[0].reason),
         (MarketId::Kr, DemandReason::EntryNearCandidate),
-        "a KR candidate is no starter entry"
+        "a package planning no starter takes no starter entry"
     );
     let starter = build(Some(true));
     assert_eq!(starter.len(), 1, "{starter:?}");
