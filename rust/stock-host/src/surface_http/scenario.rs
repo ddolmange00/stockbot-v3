@@ -81,10 +81,15 @@ use stock_data::indicators::{AtrValue, wilder_atr};
 use stock_data::resample::session_interval;
 use stock_data::structure::KeyLevels;
 use stock_data::structure::breakout::{
-    Detection, STALE_BREAKOUT_BP, breakout_is_stale, momentum_52w_facts, rectangle_facts,
+    Detection, Momentum52wParams, RectangleParams, STALE_BREAKOUT_BP, breakout_is_stale,
+    momentum_52w_facts, rectangle_facts,
 };
-use stock_data::structure::key_levels::{KeyLevelInputs, build_key_levels, resolve_base_low};
+use stock_data::structure::key_levels::{
+    KeyLevelInputs, MA_LEVEL_MAX_DIST_ATR, MA_LEVEL_PERIODS, WEEKLY_AGG_MIN_DAILY_BARS,
+    WEEKLY_MIN_WEEKS, build_key_levels, resolve_base_low,
+};
 use stock_data::structure::level_map::{LevelZone, ZoneSide, build_level_map};
+use stock_data::structure::trendline::TrendlineParams;
 use stock_data::structure::zones::{ZONE_RULE, build_zones};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
@@ -103,11 +108,12 @@ use stock_strategy::registry::store::{ActiveSet, load_active_rows, runtime_state
 
 use super::analysis::chart;
 use super::analysis::{COMPOSITE_KIND, last, read_model};
+use super::blank;
 use super::envelope::SourceFile;
 use super::runtime::read::{self, InstrumentMap, decimal};
 use super::runtime::{Answer, Refused, RuntimeConfig};
 use super::server::AppState;
-use super::symbol_plan::{RUNNER_SCENARIO, RunnerView};
+use super::symbol_plan::{RUNNER_NOT_READY, RUNNER_OBSERVING, RUNNER_SCENARIO, RunnerView};
 use crate::composition::BarStore;
 use crate::composition::derive::{
     ATR_PERIOD, BREAKOUT_WARMUP, DailyLane, fixed_from_stat, lane_breakout,
@@ -334,17 +340,35 @@ pub(super) fn packages_value(packages: &[ScenarioPackage<'_>]) -> Value {
         packages
             .iter()
             .map(|(strategy_id, ir, rule, state)| {
-                json!({
+                let mut row = json!({
                     "strategy_id": strategy_id,
                     "version": ir.identity.version,
                     "runtime_state": runtime_state_code(*state),
                     "discovery_rule": rule.id(),
                     "scenario_factory": ScenarioFactory::of(ir).map(ScenarioFactory::pin).ok(),
                     "recomputed_on_request": recomputes(ir),
-                })
+                });
+                blank::reason_nulls(&mut row, |key: &str| factory_blank(key, ir));
+                row
             })
             .collect(),
     )
+}
+
+/// Why `scenario_factory` of a package row is blank: the package's scenario pin names no factory
+/// with a producer here (`ScenarioFactory::of`'s refusal). [`scenario_packages`] keeps no such
+/// package, so this is the defensive line.
+fn factory_blank(key: &str, ir: &NormalizedStrategyIr) -> Value {
+    match (key, ScenarioFactory::of(ir)) {
+        ("scenario_factory", Err(refusal)) => blank::unjudgeable(
+            format!(
+                "패키지의 시나리오 핀이 이 빌드에 생산자가 있는 시나리오 생산자가 아님 — {refusal}"
+            ),
+            "패키지 IR scenario.policy_refs",
+            refusal.code(),
+        ),
+        _ => missing_value(key, "시나리오 패키지 행"),
+    }
 }
 
 // ── the bars ─────────────────────────────────────────────────────────────────
@@ -624,6 +648,7 @@ pub(super) fn lanes_on_basis(
     let Some((revision, known)) = lane.basis.clone() else {
         let mut out = stored(true);
         out.basis["next_rebase"] = json!(lane.next_rebase.map(|d| d.to_string()));
+        blank::reason_nulls(&mut out.basis, |key: &str| price_basis_blank(key, None));
         return out;
     };
     let d1 = lane.bars.to_vec();
@@ -647,21 +672,39 @@ pub(super) fn lanes_on_basis(
     let weeks_reason = weeks.is_none().then_some(
         "수정 봉의 주봉을 달력으로 묶지 못함 — 러너도 이날 존을 만들지 않는다(주봉 없이 계산)",
     );
+    let mut basis = json!({
+        "code": ADJUSTED_VIEW,
+        "reached": true,
+        "from_date": d1.first().map(|bar| local_date_text(market, bar.ts_ns())),
+        "bars_before_cut": lane.from,
+        "factor_revision": revision,
+        "factors_known_at": known.map_or(Value::Null, at),
+        "next_rebase": lane.next_rebase.map(|d| d.to_string()),
+        "weeks": if weeks.is_some() { "VIEW_WEEKS" } else { "NOT_ROLLED" },
+        "weeks_reason": weeks_reason,
+    });
+    blank::reason_nulls(&mut basis, |key: &str| price_basis_blank(key, known));
     BasisLanes {
-        basis: json!({
-            "code": ADJUSTED_VIEW,
-            "reached": true,
-            "from_date": d1.first().map(|bar| local_date_text(market, bar.ts_ns())),
-            "bars_before_cut": lane.from,
-            "factor_revision": revision,
-            "factors_known_at": known.map_or(Value::Null, at),
-            "next_rebase": lane.next_rebase.map(|d| d.to_string()),
-            "weeks": if weeks.is_some() { "VIEW_WEEKS" } else { "NOT_ROLLED" },
-            "weeks_reason": weeks_reason,
-        }),
+        basis,
         d1,
         w1: weeks.unwrap_or_default(),
         not_read: None,
+    }
+}
+
+/// Why a cell of `basis.price_basis` is blank (`derive_basis::BasisSeries`): no action after the
+/// lane's last bar is placed (`next_rebase`), no factor moved a bar — the view only cuts
+/// (`factors_known_at`, `known` = `None`) — or an instant RFC 3339 cannot write.
+fn price_basis_blank(key: &str, known: Option<i64>) -> Value {
+    match key {
+        "next_rebase" => blank::not_applicable(
+            "마지막 봉 뒤로 기준을 바꿀 기업행위(계수·미해결 행위)의 날짜가 놓이지 않음 — 다음 재기준 없음",
+        ),
+        "factors_known_at" if known.is_none() => {
+            blank::not_applicable("봉을 옮긴 계수 없음 — 이 보기는 끊김(cut)으로만 저장 봉과 다름")
+        }
+        "factors_known_at" => instant_blank("기업행위 원장 계수의 수신 시각(factors_known_at)"),
+        _ => missing_value(key, "price_basis"),
     }
 }
 
@@ -807,6 +850,8 @@ pub(super) fn answer_over(
         now_ns,
     });
     let last = d1.last().map(Bar::close);
+    // A setup package's scenario is the runner's record or none: its blank scenario says why
+    // from the runner's facts, never the request evaluation's step.
     match runner {
         Some(view) if view.scenario().is_some() => {
             if let Some(row) = &view.candidate {
@@ -815,15 +860,18 @@ pub(super) fn answer_over(
         }
         Some(view) if !recomputes(ir) => {
             let (status, code, reason) = view.absent();
+            data["scenario_blank_reason"] = runner_absent_blank(code, &reason);
             data["status"] = json!(status);
             data["verdict"] = json!({"code": code, "reason": reason});
         }
         None if !recomputes(ir) => {
-            data["status"] = json!("NO_SCENARIO");
-            data["verdict"] = json!({"code": SCENARIO_NOT_RECOMPUTED, "reason": format!(
+            let reason = format!(
                 "{} — 이 답은 러너 후보 기록을 읽지 않음(종목 계획·시나리오 보기가 러너 시나리오를 보인다)",
                 not_recomputed_reason(ir)
-            )});
+            );
+            data["scenario_blank_reason"] = blank::not_applicable(reason.clone());
+            data["status"] = json!("NO_SCENARIO");
+            data["verdict"] = json!({"code": SCENARIO_NOT_RECOMPUTED, "reason": reason});
         }
         _ => {}
     }
@@ -837,6 +885,29 @@ pub(super) fn answer_over(
             .filter(|_| selection == SELECTED_BY_RUNNER)
             .and_then(RunnerView::pinned_version)
             .map_or(Value::Null, |version| json!(version));
+        if package["pinned_version"].is_null() {
+            package["pinned_version_blank_reason"] = match runner {
+                None => blank::not_applicable(
+                    "이 답은 러너 후보 기록을 읽지 않음 — 후보가 고정한 판본 없음",
+                ),
+                Some(view) if view.status != "READY" => blank::unjudgeable(
+                    format!("러너 원천을 읽지 못함 — {}", view.absent().2),
+                    "러너 상태 DB(runtime.sqlite)",
+                    "읽지 못함",
+                ),
+                Some(view) if view.candidate.is_none() => {
+                    blank::not_applicable(format!("{} — 후보가 고정한 판본 없음", view.absent().2))
+                }
+                Some(_) if selection != SELECTED_BY_RUNNER => blank::not_applicable(format!(
+                    "러너 후보가 이 패키지({strategy_id})의 것이 아님(선택 {selection}) — 후보가 고정한 판본 없음"
+                )),
+                Some(_) => blank::unjudgeable(
+                    "러너 후보 행에 strategy_version 값이 없음",
+                    "러너 후보 행 strategy_version",
+                    "값 없음",
+                ),
+            };
+        }
         package["scenario_packages"] = packages_value(&packages);
         map.insert("package".into(), package);
         map.insert(
@@ -845,6 +916,8 @@ pub(super) fn answer_over(
                 || {
                     json!({"source": "RUNTIME", "status": "NOT_READ", "blank_reason": "이 답은 러너 후보 기록을 읽지 않음",
                            "candidate_id": null, "candidates": null,
+                           "candidate_id_blank_reason": blank::not_applicable("이 답(종목 전망)은 러너 후보 기록을 읽지 않음 — 후보 id 없음"),
+                           "candidates_blank_reason": blank::not_applicable("이 답(종목 전망)은 러너 후보 기록을 읽지 않음 — 후보 목록 없음"),
                            "verdict": {"status": "NOT_READY", "code": "RUNNER_NOT_READ", "reason": "이 답은 러너 후보 기록을 읽지 않음"}})
                 },
                 |view| view.block(now_ns),
@@ -852,6 +925,19 @@ pub(super) fn answer_over(
         );
     }
     data
+}
+
+/// Why a setup package's scenario is blank when the runner holds none ([`RunnerView::absent`]):
+/// the runner's source unread (`RUNNER_NOT_READY`), candidates still observing
+/// (`RUNNER_OBSERVING`, no scenario yet), or none to show (outside its universe, the last one
+/// closed, never one).
+fn runner_absent_blank(code: &str, reason: &str) -> Value {
+    let text = format!("{reason} — 셋업 패키지의 시나리오는 러너 후보 기록뿐({code})");
+    match code {
+        RUNNER_NOT_READY => blank::unjudgeable(text, "러너 상태 DB(runtime.sqlite)", "읽지 못함"),
+        RUNNER_OBSERVING => blank::not_ready(text, None, None, ""),
+        _ => blank::not_applicable(text),
+    }
 }
 
 /// Replaces `data`'s request-time scenario by the runner's: `row` is the
@@ -889,7 +975,7 @@ fn project_runner_scenario(
     let invalidation_model = ScenarioFactory::of(ir)
         .is_ok_and(ScenarioFactory::is_invalidation_model)
         || !s["structure_floor"].is_null();
-    data["scenario"] = json!({
+    let mut scenario = json!({
         "kind": RUNNER_SCENARIO,
         "source": "RUNNER_CANDIDATE",
         "candidate_id": row["candidate_id"].clone(),
@@ -929,6 +1015,98 @@ fn project_runner_scenario(
         "state": state,
         "invalidation": s["invalidation"].clone(),
     });
+    // The runner row's own reasons first (`runtime::candidate_row` writes one beside every null
+    // of the row and of its scenario), then what this projection adds.
+    let tp_why = take_profit_blank(&stock_strategy::position_policy_params(ir), || {
+        blank::not_applicable(
+            "러너 후보 기록은 R 배수 익절가를 싣지 않음 — 시나리오 좌표는 진입·손절·구조선·목표·만료뿐",
+        )
+    });
+    if let Some(take_profit) = scenario.get_mut("take_profit") {
+        blank::reason_nulls(take_profit, |_key: &str| tp_why.clone());
+    }
+    let unparsed = |key: &str| {
+        blank::unjudgeable(
+            format!(
+                "러너 시나리오의 {key} 값 {} 을 마지막 종가 자릿수({scale})의 가격으로 읽지 못함",
+                s[key]
+            ),
+            "runtime.sqlite candidate_record scenario",
+            "자릿수 불일치",
+        )
+    };
+    blank::reason_nulls(&mut scenario, |key: &str| {
+        let own = match key {
+            "candidate_state" => row_reason(row, "state"),
+            "scenario_revision" => row_reason(s, "revision"),
+            "floor" | "floor_source" => row_reason(s, "structure_floor"),
+            "expired" => row_reason(s, "expiry_at"),
+            "scenario_id" | "wait_label" | "entry" | "stop" | "target" | "expiry_at"
+            | "invalidation" => row_reason(s, key),
+            "candidate_id" | "strategy_id" | "strategy_version" | "structural_scope"
+            | "entry_state" | "last_why_not" => row_reason(row, key),
+            _ => None,
+        };
+        if let Some(why) = own {
+            return why;
+        }
+        match key {
+            "last_why_not" => blank::not_applicable("진입을 거절한 기록 없음"),
+            "target" => {
+                blank::not_applicable("러너 시나리오에 고정 목표가 없음 — 추적(TRAIL) 청산")
+            }
+            "floor" | "floor_source" => blank::not_applicable(
+                "러너 시나리오가 구조 무효선 X(structure_floor)를 얼리지 않음",
+            ),
+            "atr_floor_widened" => blank::not_applicable(
+                "러너 후보 기록은 ATR 하한 확대 여부를 싣지 않음 — 요청 때 계산한 시나리오의 근거에만 있음",
+            ),
+            "atr_14" => blank::not_applicable(
+                "러너 후보 기록은 시나리오를 만든 때의 ATR 을 싣지 않음 — 일봉 ATR 은 levels.atr_14",
+            ),
+            "entry_distance_bp" | "state" if last.is_none() => blank::unjudgeable(
+                "완료 일봉이 없어 마지막 종가 없음 — 진입선까지 거리·트리거 대비 상태를 재지 않음",
+                "lake 완료 일봉",
+                "없음",
+            ),
+            "entry_distance_bp" | "risk_per_share" | "stop_width_bp" | "state"
+                if entry.is_none() =>
+            {
+                unparsed("entry")
+            }
+            "risk_per_share" | "stop_width_bp" if s["stop"].is_null() => {
+                blank::not_applicable("러너 시나리오에 손절가가 없음 — 1주 위험·손절 폭 없음")
+            }
+            "risk_per_share" | "stop_width_bp" if stop.is_none() => unparsed("stop"),
+            "entry_distance_bp" => match (entry, last) {
+                (Some(entry), Some(last)) => bp_blank(entry, last, last),
+                _ => missing_value(key, "러너 후보 시나리오"),
+            },
+            "stop_width_bp" => match (entry, stop) {
+                (Some(entry), Some(stop)) => bp_blank(entry, stop, entry),
+                _ => missing_value(key, "러너 후보 시나리오"),
+            },
+            "risk_per_share" => blank::unjudgeable(
+                "진입가 − 손절가를 가격으로 쓰지 못함(자릿수·범위)",
+                "러너 시나리오 entry·stop",
+                "변환 실패",
+            ),
+            "expired" => blank::unjudgeable(
+                format!(
+                    "러너 시나리오 만료 시각 {} 을 RFC 3339 로 읽지 못함",
+                    s["expiry_at"]
+                ),
+                "runtime.sqlite candidate_record scenario expiry_at",
+                "형식 오류",
+            ),
+            _ => missing_value(key, "러너 후보 시나리오"),
+        }
+    });
+    data["scenario"] = scenario;
+    if let Some(map) = data.as_object_mut() {
+        // The request evaluation's reason for its own blank scenario no longer applies.
+        map.remove("scenario_blank_reason");
+    }
     if expired == Some(true) {
         data["status"] = json!("NO_SCENARIO");
         data["verdict"] = json!({"code": "HORIZON_EXPIRED",
@@ -996,7 +1174,7 @@ pub(super) fn package_value(
     state: RuntimeState,
     others: usize,
 ) -> Value {
-    json!({
+    let mut value = json!({
         "strategy_id": strategy_id,
         "version": ir.identity.version,
         "runtime_state": runtime_state_code(state),
@@ -1004,7 +1182,9 @@ pub(super) fn package_value(
         "discovery_rule": rule.id(),
         "scenario_factory": ScenarioFactory::of(ir).map(ScenarioFactory::pin).ok(),
         "others": others,
-    })
+    });
+    blank::reason_nulls(&mut value, |key: &str| factory_blank(key, ir));
+    value
 }
 
 pub(super) fn file(
@@ -1092,6 +1272,192 @@ pub(super) fn feature_atr(d1: &[Bar]) -> Option<(Fixed, AtrValue)> {
     Some((value, atr))
 }
 
+// ── SB-52: why a value is blank ─────────────────────────────────────────────
+//
+// Every builder of this module puts `<field>_blank_reason` beside each null it writes, from the
+// step and the state that left it blank: the kernels' warm-ups, the detection, the factory's
+// refusal, the package's declarations, the runner's record. `levels.key` carries sentences (the
+// desk reads that map as a map of strings).
+
+/// A cell `source` left blank with no cause named for it — the defensive line: names the source
+/// and the field.
+fn missing_value(key: &str, source: &str) -> Value {
+    blank::unjudgeable(
+        format!("{source} 의 {key} 값이 비어 있음"),
+        source,
+        "값 없음",
+    )
+}
+
+/// An instant the record holds that RFC 3339 cannot write ([`at`]).
+fn instant_blank(source: &str) -> Value {
+    blank::unjudgeable(
+        "기록된 시각(ns)이 RFC 3339 로 쓸 수 있는 범위 밖",
+        source,
+        "범위 밖",
+    )
+}
+
+/// The reason the runner's row gave for its blank `key` (`runtime::candidate_row` writes one
+/// beside every null of the row and of its scenario), when it gave one.
+fn row_reason(row: &Value, key: &str) -> Option<Value> {
+    row.get(format!("{key}_blank_reason").as_str())
+        .filter(|why| !why.is_null())
+        .cloned()
+}
+
+/// Why [`bp`] gave none for `(a − b) / base`: the prices are on different scales, the base is
+/// not positive, or the ratio leaves `i64`.
+fn bp_blank(a: Fixed, b: Fixed, base: Fixed) -> Value {
+    let source = "가격 bp 거리";
+    if a.scale() != b.scale() || base.scale() != a.scale() {
+        blank::unjudgeable(
+            format!(
+                "가격 자릿수(scale)가 서로 다름({}·{}·{}) — bp 거리를 재지 않음",
+                a.scale(),
+                b.scale(),
+                base.scale()
+            ),
+            source,
+            "자릿수 불일치",
+        )
+    } else if base.raw() <= 0 {
+        blank::unjudgeable(
+            "기준 가격이 0 이하 — bp 거리를 재지 않음",
+            source,
+            "기준 0 이하",
+        )
+    } else {
+        blank::unjudgeable("bp 거리가 정수 범위(i64)를 넘음", source, "범위 밖")
+    }
+}
+
+/// Why [`feature_atr`] gives none for `d1` — `then` says what that leaves out: fewer than
+/// `ATR_PERIOD + 1` completed bars (`wilder_atr`'s warm-up), a smoothed ATR that is not positive
+/// (every true range zero), or a refusal on the way (the kernel, the fact's round trip).
+fn atr_blank(d1: &[Bar], then: &str) -> Value {
+    let need = ATR_PERIOD + 1;
+    if d1.len() < need {
+        return blank::not_ready(
+            format!(
+                "완료 일봉 {}개 — ATR({ATR_PERIOD})은 {need}개부터 잰다 — {then}",
+                d1.len()
+            ),
+            u64::try_from(d1.len()).ok(),
+            u64::try_from(need).ok(),
+            "일봉",
+        );
+    }
+    let source = "FEATURE.atr_14 (wilder_atr)";
+    match wilder_atr(d1, ATR_PERIOD) {
+        Ok(None) => blank::unjudgeable(
+            format!("ATR({ATR_PERIOD})이 0 — 일봉 고저 폭(true range)이 모두 0 — {then}"),
+            source,
+            "0 이하",
+        ),
+        Err(error) => blank::error(
+            format!("ATR 커널 거부: {error} — {then}"),
+            source,
+            &error.to_string(),
+            None,
+        ),
+        Ok(Some(atr)) => {
+            let scale = d1.last().map_or(0, |bar| bar.close().scale());
+            let read_back = fixed_from_stat(atr.stat())
+                .map_err(|error| error.to_string())
+                .and_then(|value| {
+                    AtrValue::new(to_f64(value), scale)
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                });
+            match read_back {
+                Err(message) => blank::error(
+                    format!("ATR 사실 값의 왕복 변환 실패: {message} — {then}"),
+                    "FEATURE.atr_14 (fixed_from_stat · AtrValue::new)",
+                    &message,
+                    None,
+                ),
+                Ok(()) => missing_value("atr_14", "FEATURE.atr_14"),
+            }
+        }
+    }
+}
+
+/// Why the levels of the latest day's week are blank: the calendar does not place every day of
+/// that week (`discovery::weeks_before` = `None`), so no completed week is cut there — `then` says
+/// what that leaves out.
+fn calendar_week_blank(market: MarketId, latest: &Bar, then: &str) -> Value {
+    blank::unjudgeable(
+        format!(
+            "거래일 달력이 마지막 일봉({})이 든 주의 날 중 개장 여부를 싣지 않은 날이 있음 — {then}",
+            local_date_text(market, latest.ts_ns())
+        ),
+        "거래일 달력(배포 calendar)",
+        "주의 날 없음",
+    )
+}
+
+/// Why the scenario is blank when the factory refused (`factory.rs` "Refusals"): a gate or a
+/// structure rule that leaves no scenario (`NOT_APPLICABLE`), a kernel refusal (`ERROR`), else an
+/// input the factory cannot build from (`UNJUDGEABLE`, the refusal code its quality).
+fn refusal_blank(refusal: &FactoryRefusal) -> Value {
+    let text = format!(
+        "{} — 시나리오를 만들지 않음({})",
+        refusal_reason(refusal),
+        refusal.code()
+    );
+    match refusal {
+        FactoryRefusal::StaleBreakout { .. }
+        | FactoryRefusal::EntryUnreachable { .. }
+        | FactoryRefusal::NoInvalidationStructure { .. }
+        | FactoryRefusal::StopTooWide { .. } => blank::not_applicable(text),
+        FactoryRefusal::Kernel(error) => blank::error(
+            text,
+            "stock_strategy::lifecycle 시나리오 생산자",
+            &error.to_string(),
+            None,
+        ),
+        _ => blank::unjudgeable(
+            text,
+            "돌파 시나리오 생산자 입력(swing_scenario_at)",
+            refusal.code(),
+        ),
+    }
+}
+
+/// Why the R take-profit prices (`take_profit`) are blank under the package's position policy
+/// `params`: a policy with no fixed R take-profit (the structural ladder, accumulation), a policy
+/// that cannot be read, or — on the swing grid — `swing()`, why this scenario has none.
+fn take_profit_blank(
+    params: &Result<PositionPolicyParams, stock_strategy::CompileError>,
+    swing: impl FnOnce() -> Value,
+) -> Value {
+    match params {
+        Ok(PositionPolicyParams::Swing(_)) => swing(),
+        Ok(ladder @ PositionPolicyParams::Ladder(_)) => blank::not_applicable(format!(
+            "사다리 정책({}) — 고정 익절(R 배수) 없음, 구조 손절선 사다리(STRATEGY §7)",
+            ladder.grammar().code()
+        )),
+        Ok(PositionPolicyParams::Accumulate(_)) => {
+            blank::not_applicable("누적 매수 정책(ACCUMULATE) — 익절 규칙 없음")
+        }
+        Err(error) => blank::error(
+            format!("포지션 정책을 읽을 수 없음 — {error}"),
+            "패키지 IR position_policy",
+            &error.to_string(),
+            None,
+        ),
+    }
+}
+
+/// Ends the evaluation at a step that stopped it: each top-level block the step left null
+/// (`detection`, `levels`, `scenario`) gets `why(block)` beside it, then the gaps.
+fn stopped(mut out: Value, gaps: Vec<Value>, why: impl Fn(&str) -> Value) -> Value {
+    blank::reason_nulls(&mut out, why);
+    out["gaps"] = Value::Array(gaps);
+    out
+}
+
 /// The request-time scenario (module doc). Pure: the same inputs give the
 /// same answer.
 pub fn evaluate(e: &Evaluation<'_>) -> Value {
@@ -1112,7 +1478,7 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
         ),
     ];
     let last_bar = e.d1.last();
-    let basis = json!({
+    let mut basis = json!({
         "bars": "LAKE_COMPLETED_D1",
         "d1_count": e.d1.len(),
         "w1_count": e.w1.len(),
@@ -1121,6 +1487,16 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
         "last_price_basis": "D1_CLOSE",
         "runner_last_price_basis": format!("{}_CLOSE", ir.entry.trigger_tf.code()),
         "evaluated_at": at(e.now_ns),
+    });
+    blank::reason_nulls(&mut basis, |key: &str| match key {
+        "last_trade_date" | "last_close" => blank::not_ready(
+            "lake 에 이 종목의 완료 일봉이 없음 — 마지막 거래일·종가 없음",
+            Some(0),
+            Some(1),
+            "일봉",
+        ),
+        "evaluated_at" => instant_blank("요청 시각(now)"),
+        _ => missing_value(key, "요청 평가 basis"),
     });
     let mut out = json!({
         "basis": basis,
@@ -1147,8 +1523,13 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
             "NO_BARS",
             "lake 에 이 종목의 완료 일봉이 없음".into(),
         );
-        out["gaps"] = Value::Array(gaps);
-        return out;
+        let why = blank::not_ready(
+            "lake 에 이 종목의 완료 일봉이 없음 — 돌파 검출·레벨·시나리오를 계산하지 않음",
+            Some(0),
+            u64::try_from(BREAKOUT_WARMUP).ok(),
+            "일봉",
+        );
+        return stopped(out, gaps, |_key: &str| why.clone());
     };
     out["detectors"] = detectors(e.d1);
     if e.d1.len() < BREAKOUT_WARMUP {
@@ -1161,8 +1542,16 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
                 e.d1.len()
             ),
         );
-        out["gaps"] = Value::Array(gaps);
-        return out;
+        let why = blank::not_ready(
+            format!(
+                "완료 일봉 {}개 — 돌파 검출은 {BREAKOUT_WARMUP}개부터 판정하고 레벨·시나리오는 그 뒤에 계산",
+                e.d1.len()
+            ),
+            u64::try_from(e.d1.len()).ok(),
+            u64::try_from(BREAKOUT_WARMUP).ok(),
+            "일봉",
+        );
+        return stopped(out, gaps, |_key: &str| why.clone());
     }
     let breakout = match lane_breakout(e.d1, e.calendar) {
         Ok(breakout) => breakout,
@@ -1173,8 +1562,13 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
                 "KERNEL_REFUSED",
                 format!("돌파 검출 커널 거부 — {error}"),
             );
-            out["gaps"] = Value::Array(gaps);
-            return out;
+            let why = blank::error(
+                format!("돌파 검출 커널 거부 — {error} — 검출·레벨·시나리오를 계산하지 않음"),
+                "derive::lane_breakout (STRUCTURE.BREAKOUT)",
+                &error.to_string(),
+                None,
+            );
+            return stopped(out, gaps, |_key: &str| why.clone());
         }
     };
     // `FEATURE.atr_14` as the runner publishes and reads it.
@@ -1191,20 +1585,29 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
         }],
         None => breakout.today.clone(),
     };
-    let key_levels = weeks.and_then(|w1| {
-        build_key_levels(
-            &KeyLevelInputs {
-                d1: e.d1,
-                w1,
-                price: latest.close(),
-                atr,
-                detections: &level_detections,
-            },
-            None,
-        )
-        .ok()
-    });
-    out["levels"] = levels(key_levels.as_ref(), latest.close(), atr, e.d1, market);
+    let level_inputs = KeyLevelInputs {
+        d1: e.d1,
+        w1: weeks.unwrap_or_default(),
+        price: latest.close(),
+        atr,
+        detections: &level_detections,
+    };
+    let key_levels = match weeks {
+        Some(_) => build_key_levels(&level_inputs, None).map_err(|error| {
+            blank::error(
+                format!("레벨 커널 거부 — {error}"),
+                "stock_data::structure::key_levels::build_key_levels",
+                &error.to_string(),
+                None,
+            )
+        }),
+        None => Err(calendar_week_blank(
+            market,
+            latest,
+            "주봉을 묶지 못해 핵심 레벨을 만들지 않음",
+        )),
+    };
+    out["levels"] = levels(key_levels.as_ref(), &level_inputs, market);
     // A setup package's scenario is the runner's record or none (module doc,
     // "Setup packages"): the daily facts above stay — they are the bars' —
     // and no breakout scenario is built in its name.
@@ -1218,11 +1621,19 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
         );
         out["sizing"] = setup_sizing(ir);
     };
+    let no_detection = || {
+        blank::not_applicable(format!(
+            "최근 {LIVE_WINDOW}거래일 안에 52주 신고가 돌파·박스 돌파 검출이 없음 — 두 검출기의 마지막 일봉 조건은 detectors"
+        ))
+    };
     let Some(live) = breakout.live else {
         if !recompute {
             not_recomputed(&mut out);
-            out["gaps"] = Value::Array(gaps);
-            return out;
+            let scenario = blank::not_applicable(not_recomputed_reason(ir));
+            return stopped(out, gaps, |key: &str| match key {
+                "scenario" => scenario.clone(),
+                _ => no_detection(),
+            });
         }
         set_verdict(
             &mut out,
@@ -1232,8 +1643,12 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
                 "최근 {LIVE_WINDOW}거래일 안에 52주 신고가 돌파·박스 돌파 검출이 없음 — S04 는 검출이 있어야 후보가 되고 시나리오를 만든다(두 검출기가 마지막 일봉에서 어느 조건에 미달했는지 함께 싣는다)"
             ),
         );
-        out["gaps"] = Value::Array(gaps);
-        return out;
+        return stopped(out, gaps, |key: &str| match key {
+            "scenario" => blank::not_applicable(
+                "돌파 검출이 없어 S04 시나리오를 만들지 않음 — S04 는 검출이 있어야 후보가 된다",
+            ),
+            _ => no_detection(),
+        });
     };
     let detected_date = local_date_text(market, live.detected_at_ns);
     let age = local_datetime(live.detected_at_ns, market_tz(market)).date_naive();
@@ -1241,7 +1656,7 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
     let age = trading_days_between(calendar, age, latest_date)
         .ok()
         .flatten();
-    out["detection"] = json!({
+    let mut detection = json!({
         "detector": live.detector.code(),
         "breakout_level": px(live.level),
         "base_low": live.base_low.map(px),
@@ -1250,10 +1665,27 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
         "age_trading_days": age,
         "live_window_trading_days": LIVE_WINDOW,
     });
+    // The live detection merges the day's fired detectors (`derive.rs`): the lowest base low of
+    // them, and only the box detector stamps one.
+    blank::reason_nulls(&mut detection, |key: &str| match key {
+        "base_low" => blank::not_applicable(
+            "검출 날 발화한 검출기가 52주 신고가(MOMENTUM_52W)뿐 — 52주 검출은 베이스 저점을 내지 않음(박스 돌파만 박스 하단을 냄)",
+        ),
+        "detected_at" => instant_blank("STRUCTURE.BREAKOUT detected_at_ns"),
+        "age_trading_days" => blank::unjudgeable(
+            format!(
+                "거래일 달력으로 검출일 {detected_date}부터 마지막 일봉 {latest_date}까지 거래일 수를 세지 못함"
+            ),
+            "거래일 달력(배포 calendar)",
+            "구간의 날 없음",
+        ),
+        _ => missing_value(key, "요청 평가 돌파 검출"),
+    });
+    out["detection"] = detection;
     if !recompute {
         not_recomputed(&mut out);
-        out["gaps"] = Value::Array(gaps);
-        return out;
+        let why = blank::not_applicable(not_recomputed_reason(ir));
+        return stopped(out, gaps, |_key: &str| why.clone());
     }
     let Some(atr) = atr else {
         set_verdict(
@@ -1264,8 +1696,8 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
                 "ATR({ATR_PERIOD}) 을 잴 일봉이 부족 — 러너도 ATR 없이는 시나리오를 만들지 않고 기다린다"
             ),
         );
-        out["gaps"] = Value::Array(gaps);
-        return out;
+        let why = atr_blank(e.d1, "러너도 ATR 없이는 시나리오를 만들지 않고 기다린다");
+        return stopped(out, gaps, |_key: &str| why.clone());
     };
     let Some(w1) = weeks else {
         set_verdict(
@@ -1275,8 +1707,12 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
             "거래일 달력이 마지막 일봉이 든 주의 날 중 개장 여부를 싣지 않은 날이 있음 — 러너는 이 후보를 STRUCTURE_LOST 로 닫는다"
                 .into(),
         );
-        out["gaps"] = Value::Array(gaps);
-        return out;
+        let why = calendar_week_blank(
+            market,
+            latest,
+            "주봉을 묶지 못해 베이스 존을 판정하지 않음 — 러너는 이 후보를 STRUCTURE_LOST 로 닫는다",
+        );
+        return stopped(out, gaps, |_key: &str| why.clone());
     };
     let refused = |out: &mut Value, refusal: &FactoryRefusal| {
         let code = refusal.code();
@@ -1286,8 +1722,8 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
         Ok(entry) => entry,
         Err(refusal) => {
             refused(&mut out, &refusal);
-            out["gaps"] = Value::Array(gaps);
-            return out;
+            let why = refusal_blank(&refusal);
+            return stopped(out, gaps, |_key: &str| why.clone());
         }
     };
     let last = latest.close();
@@ -1319,8 +1755,13 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
                 "KERNEL_REFUSED",
                 format!("레벨 커널 거부 — {error}"),
             );
-            out["gaps"] = Value::Array(gaps);
-            return out;
+            let why = blank::error(
+                format!("레벨 커널 거부(진입선의 베이스 존 판정) — {error}"),
+                "stock_data::structure::key_levels (build_key_levels · resolve_base_low)",
+                &error.to_string(),
+                None,
+            );
+            return stopped(out, gaps, |_key: &str| why.clone());
         }
     };
     let inputs = SwingInputs {
@@ -1341,7 +1782,10 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
     // The factory the package pins: V1, or the §4-1 X/H model (stop = H,
     // floor = X).
     match swing_scenario_at(ir, scenario_id, live.detected_at_ns, &inputs, calendar) {
-        Err(refusal) => refused(&mut out, &refusal),
+        Err(refusal) => {
+            refused(&mut out, &refusal);
+            out["scenario_blank_reason"] = refusal_blank(&refusal);
+        }
         Ok(built) => {
             let facts = &built.facts;
             let provenance = &built.provenance;
@@ -1349,7 +1793,7 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
             let risk = stop.map(|stop| Fixed::new(entry.raw() - stop.raw(), entry.scale()));
             let risk = risk.and_then(Result::ok);
             let expired = facts.expiry_at_ns <= e.now_ns;
-            let params = stock_strategy::position_policy_params(ir).ok();
+            let params = stock_strategy::position_policy_params(ir);
             let take = |r_ppm: Option<u32>| -> Value {
                 match (r_ppm, risk) {
                     (Some(r_ppm), Some(risk)) => {
@@ -1363,13 +1807,28 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
                     _ => Value::Null,
                 }
             };
-            let (tp1, tp2) = match params {
-                Some(PositionPolicyParams::Swing(swing)) => {
+            let (tp1, tp2) = match &params {
+                Ok(PositionPolicyParams::Swing(swing)) => {
                     (take(Some(swing.tp1_r_ppm())), take(Some(swing.tp2_r_ppm())))
                 }
                 _ => (Value::Null, Value::Null),
             };
-            out["scenario"] = json!({
+            let tp_why = take_profit_blank(&params, || match risk {
+                Some(_) => blank::unjudgeable(
+                    "익절가 E + 1R × 배수가 가격 범위를 넘음",
+                    "시나리오 진입가·1R",
+                    "범위 밖",
+                ),
+                None if stop.is_none() => blank::not_applicable(
+                    "손절가가 없어 1R 이 없음 — R 배수 익절가를 계산하지 않음",
+                ),
+                None => blank::unjudgeable(
+                    "진입가 − 손절가(1R)를 가격으로 쓰지 못함 — R 배수 익절가를 계산하지 않음",
+                    "시나리오 진입가·손절가",
+                    "변환 실패",
+                ),
+            });
+            let mut scenario = json!({
                 "kind": "BREAKOUT_TRIGGER",
                 "wait_label": ir.scenario.coordinates.wait_label,
                 "entry": px(entry),
@@ -1392,6 +1851,33 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
                 "expired": expired,
                 "state": if expired { "EXPIRED" } else if last.raw() >= entry.raw() { "AT_OR_ABOVE_TRIGGER" } else { "BELOW_TRIGGER" },
             });
+            if let Some(take_profit) = scenario.get_mut("take_profit") {
+                blank::reason_nulls(take_profit, |_key: &str| tp_why.clone());
+            }
+            blank::reason_nulls(&mut scenario, |key: &str| match key {
+                "stop" => blank::not_applicable(
+                    "패키지 좌표에 손절(stop) 라벨이 없어 시나리오 생산자가 손절가를 내지 않음",
+                ),
+                "target" => blank::not_applicable(
+                    "돌파 시나리오는 목표가 없음(target 라벨 NONE) — 추적 손절(TRAIL)로 청산",
+                ),
+                "risk_per_share" | "stop_width_bp" if stop.is_none() => {
+                    blank::not_applicable("손절가가 없어 1주 위험·손절 폭 없음")
+                }
+                "risk_per_share" => blank::unjudgeable(
+                    "진입가 − 손절가를 가격으로 쓰지 못함(자릿수·범위)",
+                    "시나리오 진입가·손절가",
+                    "변환 실패",
+                ),
+                "stop_width_bp" => stop.map_or_else(
+                    || missing_value(key, "요청 평가 시나리오"),
+                    |stop| bp_blank(entry, stop, entry),
+                ),
+                "entry_distance_bp" => bp_blank(entry, last, last),
+                "expiry_at" => instant_blank("시나리오 만료 시각 expiry_at_ns"),
+                _ => missing_value(key, "요청 평가 시나리오"),
+            });
+            out["scenario"] = scenario;
             if expired {
                 set_verdict(
                     &mut out,
@@ -1442,14 +1928,13 @@ fn setup_sizing(ir: &NormalizedStrategyIr) -> Value {
             .copied(),
         _ => None,
     };
-    let cap_bp = stock_strategy::position_policy_params(ir)
-        .ok()
-        .and_then(|params| {
-            params
-                .invalidation_model()
-                .map(|model| model.stop_width_cap_ppm() / 100)
-        });
-    json!({
+    let params = stock_strategy::position_policy_params(ir);
+    let cap_bp = params.as_ref().ok().and_then(|params| {
+        params
+            .invalidation_model()
+            .map(|model| model.stop_width_cap_ppm() / 100)
+    });
+    let mut value = json!({
         "kind": "RISK_BASED",
         "risk_budget_ref": budget.map(|(id, _)| id),
         "risk_budget_bp": budget.map(|(_, bp)| bp),
@@ -1457,7 +1942,47 @@ fn setup_sizing(ir: &NormalizedStrategyIr) -> Value {
         "chase_cap_bp": null,
         "formula": "계획 위험 Σ 수량×(가격 − 하드 손절 H) ≤ 1R · (진입선 E − H) ÷ E 가 상한을 넘으면 시나리오를 만들지 않음",
         "blank_reason": "셋업 진입의 지정가·다리별 수량은 러너 셋업 사다리가 계좌 자본·호가로 발주 직전에 정함 — 이 답은 수량·지정가를 내지 않음",
-    })
+    });
+    // Per cell (the row's reason above is the order's): the capital policy's kind and budget
+    // reference, the position policy's §4-1 cap, and the planner's chase rule for setup pairs
+    // (`plan.rs` `SetupDraft::limit_rule`), which is per pair, not per package.
+    blank::reason_nulls(&mut value, |key: &str| match key {
+        "risk_budget_ref" | "risk_budget_bp" => match &ir.capital_policy {
+            stock_domain::capital::CapitalPolicy::RiskBased {
+                risk_budget_policy_ref,
+                ..
+            } => blank::unjudgeable(
+                format!(
+                    "위험 예산 정책 {risk_budget_policy_ref} 가 계획기 예산 표(RISK_BUDGETS)에 없음 — 계획기는 UNSUPPORTED_RISK_BUDGET 로 거부"
+                ),
+                "패키지 IR capital_policy.risk_budget_policy_ref",
+                "예산 표에 없음",
+            ),
+            stock_domain::capital::CapitalPolicy::TargetWeight { .. } => {
+                blank::not_applicable("자본 정책이 목표 비중(TARGET_WEIGHT) — 1R 위험 예산 없음")
+            }
+            stock_domain::capital::CapitalPolicy::FixedNotional { .. } => {
+                blank::not_applicable("자본 정책이 고정 금액(FIXED_NOTIONAL) — 1R 위험 예산 없음")
+            }
+        },
+        "max_stop_width_bp" => match &params {
+            Ok(params) => blank::not_applicable(format!(
+                "포지션 정책 {} 에 §4-1 손절 폭 상한(stop_width_cap_pct) 없음",
+                params.grammar().code()
+            )),
+            Err(error) => blank::error(
+                format!("포지션 정책을 읽을 수 없음 — {error}"),
+                "패키지 IR position_policy",
+                &error.to_string(),
+                None,
+            ),
+        },
+        "chase_cap_bp" => blank::not_applicable(
+            "셋업 패키지의 추격 상한은 쌍마다 다름 — T4·진입 아키타입 없는 규칙은 진입선 E 에 걸고 추격 없음, 그 밖은 발견 규칙 진입 아키타입의 상한 — 패키지 단위 블록이라 한 값으로 싣지 않음",
+        ),
+        _ => missing_value(key, "셋업 패키지 sizing"),
+    });
+    value
 }
 
 /// A factory refusal in words (codes: `factory.rs` "Refusals").
@@ -1480,37 +2005,55 @@ fn refusal_reason(refusal: &FactoryRefusal) -> String {
 
 /// The two gates of the factory, measured (they are the factory's own calls).
 fn gates(last: Fixed, entry: Fixed, atr: AtrValue) -> Value {
-    let stale = breakout_is_stale(last, entry).ok();
-    let unreachable = entry_unreachable(last, entry, atr).ok();
-    json!([
-        {
-            "gate": "STALE_BREAKOUT",
-            "passed": stale.map(|stale| !stale),
-            "measured_bp": bp(last, entry, last),
-            "limit_bp": STALE_BREAKOUT_BP,
-            "rule": "(마지막 가격 − 트리거) / 마지막 가격 ≤ 10%",
-        },
-        {
-            "gate": "ENTRY_UNREACHABLE",
-            "passed": unreachable.map(|unreachable| !unreachable),
-            "measured_bp": bp(last, entry, last),
-            "limit_bp": null,
-            "rule": format!(
-                "트리거가 마지막 가격 아래일 때 그 거리 ≤ min({REACH_ATR_PER_SESSION} ATR × {QUEUE_TTL_TRADING_DAYS}거래일, 가격의 {REACH_MAX_PERCENT_OF_PRICE}%)"
-            ),
-        },
-    ])
+    let stale = breakout_is_stale(last, entry);
+    let unreachable = entry_unreachable(last, entry, atr);
+    let mut stale_gate = json!({
+        "gate": "STALE_BREAKOUT",
+        "passed": stale.as_ref().ok().map(|&is_stale| !is_stale),
+        "measured_bp": bp(last, entry, last),
+        "limit_bp": STALE_BREAKOUT_BP,
+        "rule": "(마지막 가격 − 트리거) / 마지막 가격 ≤ 10%",
+    });
+    blank::reason_nulls(&mut stale_gate, |key: &str| match (key, &stale) {
+        ("passed", Err(error)) => blank::error(
+            format!("돌파 신선도 커널 거부 — {error}"),
+            "stock_data::structure::breakout::breakout_is_stale",
+            &error.to_string(),
+            None,
+        ),
+        ("measured_bp", _) => bp_blank(last, entry, last),
+        _ => missing_value(key, "STALE_BREAKOUT 관문"),
+    });
+    let mut reach_gate = json!({
+        "gate": "ENTRY_UNREACHABLE",
+        "passed": unreachable.as_ref().ok().map(|&is_unreachable| !is_unreachable),
+        "measured_bp": bp(last, entry, last),
+        "limit_bp": null,
+        "rule": format!(
+            "트리거가 마지막 가격 아래일 때 그 거리 ≤ min({REACH_ATR_PER_SESSION} ATR × {QUEUE_TTL_TRADING_DAYS}거래일, 가격의 {REACH_MAX_PERCENT_OF_PRICE}%)"
+        ),
+    });
+    blank::reason_nulls(&mut reach_gate, |key: &str| match (key, &unreachable) {
+        ("passed", Err(error)) => blank::error(
+            format!("도달 가능성 커널 거부 — {error}"),
+            "stock_strategy::lifecycle::entry_unreachable",
+            &error.to_string(),
+            None,
+        ),
+        ("measured_bp", _) => bp_blank(last, entry, last),
+        ("limit_bp", _) => blank::not_applicable(format!(
+            "도달 한계는 고정 bp 가 아님 — 판정마다 min({REACH_ATR_PER_SESSION} ATR × {QUEUE_TTL_TRADING_DAYS}거래일, 가격의 {REACH_MAX_PERCENT_OF_PRICE}%)로 계산(rule)"
+        )),
+        _ => missing_value(key, "ENTRY_UNREACHABLE 관문"),
+    });
+    json!([stale_gate, reach_gate])
 }
 
 /// Both detectors on the latest bar, with the conditions each measured.
 fn detectors(d1: &[Bar]) -> Value {
     let momentum = match momentum_52w_facts(d1, None) {
-        Ok(Some(facts)) => json!({
-            "detector": "MOMENTUM_52W",
-            "evaluated": true,
-            "fired": facts.is_breakout,
-            "reasons": facts.reasons(),
-            "facts": {
+        Ok(Some(facts)) => {
+            let mut measured = json!({
                 "close": px(facts.close),
                 "high_52w": px(facts.high_52w),
                 "near_high": facts.near_high,
@@ -1519,25 +2062,36 @@ fn detectors(d1: &[Bar]) -> Value {
                 "base_cv": facts.base_cv,
                 "volume_ok": facts.volume_ok,
                 "vrat": facts.vrat,
-            },
-            "blank_reason": null,
-        }),
+            });
+            blank::reason_nulls(&mut measured, |key: &str| stat_blank("MOMENTUM_52W", key));
+            json!({
+                "detector": "MOMENTUM_52W",
+                "evaluated": true,
+                "fired": facts.is_breakout,
+                "reasons": facts.reasons(),
+                "facts": measured,
+                "blank_reason": null,
+            })
+        }
         Ok(None) => json!({
             "detector": "MOMENTUM_52W", "evaluated": false, "fired": false, "reasons": [], "facts": null,
             "blank_reason": format!("완료 일봉 {}개 — 52주 신고가 검출은 252개(또는 양의 거래량 기준선)가 있어야 판정", d1.len()),
+            "facts_blank_reason": momentum_unjudged(d1),
         }),
         Err(error) => json!({
             "detector": "MOMENTUM_52W", "evaluated": false, "fired": false, "reasons": [], "facts": null,
             "blank_reason": format!("커널 거부 — {error}"),
+            "facts_blank_reason": blank::error(
+                format!("52주 신고가 검출 커널 거부 — {error}"),
+                "stock_data::structure::breakout::momentum_52w_facts",
+                &error.to_string(),
+                None,
+            ),
         }),
     };
     let rectangle = match rectangle_facts(d1, None) {
-        Ok(Some(facts)) => json!({
-            "detector": "RECTANGLE",
-            "evaluated": true,
-            "fired": facts.is_rectangle_breakout,
-            "reasons": facts.reasons,
-            "facts": {
+        Ok(Some(facts)) => {
+            let mut measured = json!({
                 "state": facts.state.label(),
                 "close": px(facts.close),
                 "box_top": facts.box_top.stat(),
@@ -1547,30 +2101,125 @@ fn detectors(d1: &[Bar]) -> Value {
                 "top_touches": facts.top_touches,
                 "bottom_touches": facts.bottom_touches,
                 "close_vs_top": facts.close_vs_top,
-            },
-            "blank_reason": null,
-        }),
+            });
+            blank::reason_nulls(&mut measured, |key: &str| stat_blank("RECTANGLE", key));
+            json!({
+                "detector": "RECTANGLE",
+                "evaluated": true,
+                "fired": facts.is_rectangle_breakout,
+                "reasons": facts.reasons,
+                "facts": measured,
+                "blank_reason": null,
+            })
+        }
         Ok(None) => json!({
             "detector": "RECTANGLE", "evaluated": false, "fired": false, "reasons": [], "facts": null,
             "blank_reason": format!("완료 일봉 {}개 — 박스 검출은 60개와 스윙 고점·저점이 있어야 판정", d1.len()),
+            "facts_blank_reason": rectangle_unjudged(d1),
         }),
         Err(error) => json!({
             "detector": "RECTANGLE", "evaluated": false, "fired": false, "reasons": [], "facts": null,
             "blank_reason": format!("커널 거부 — {error}"),
+            "facts_blank_reason": blank::error(
+                format!("박스 검출 커널 거부 — {error}"),
+                "stock_data::structure::breakout::rectangle_facts",
+                &error.to_string(),
+                None,
+            ),
         }),
     };
     json!([momentum, rectangle])
 }
 
+/// Why a detector's measured statistic is blank: an `f64` that is not finite serializes as null.
+fn stat_blank(detector: &str, key: &str) -> Value {
+    blank::unjudgeable(
+        format!("{detector} 검출기 통계 {key} 가 유한한 수가 아님"),
+        detector,
+        "유한하지 않음",
+    )
+}
+
+/// Why the 52-week detector did not evaluate (`momentum_52w_facts` = `Ok(None)`, its defaults):
+/// fewer than its `min_bars` completed bars, or no positive volume baseline (the `vrat_window`
+/// volumes before the judged bar sum to zero).
+fn momentum_unjudged(d1: &[Bar]) -> Value {
+    let p = Momentum52wParams::default();
+    if d1.len() < p.min_bars {
+        return blank::not_ready(
+            format!(
+                "완료 일봉 {}개 — 52주 신고가 검출은 {}개부터 판정",
+                d1.len(),
+                p.min_bars
+            ),
+            u64::try_from(d1.len()).ok(),
+            u64::try_from(p.min_bars).ok(),
+            "일봉",
+        );
+    }
+    blank::unjudgeable(
+        format!(
+            "판정 봉 앞 {}봉의 거래량 합이 0 — 거래량 기준선이 없어 판정하지 않음",
+            p.vrat_window
+        ),
+        "완료 일봉 거래량",
+        "기준선 0",
+    )
+}
+
+/// Why the box detector did not evaluate (`rectangle_facts` = `Ok(None)`, its defaults): fewer
+/// than its `min_bars` completed bars, the stage moving average not yet measurable while its
+/// trend filter is on, or no swing-high rail and swing-low rail both in the box window.
+fn rectangle_unjudged(d1: &[Bar]) -> Value {
+    let p = RectangleParams::default();
+    let n = d1.len();
+    if n < p.min_bars {
+        return blank::not_ready(
+            format!("완료 일봉 {n}개 — 박스 검출은 {}개부터 판정", p.min_bars),
+            u64::try_from(n).ok(),
+            u64::try_from(p.min_bars).ok(),
+            "일봉",
+        );
+    }
+    if p.use_trend_filter && n < p.ma_trend {
+        return blank::not_ready(
+            format!(
+                "완료 일봉 {n}개 — 박스 검출의 추세 이동평균은 {}개부터",
+                p.ma_trend
+            ),
+            u64::try_from(n).ok(),
+            u64::try_from(p.ma_trend).ok(),
+            "일봉",
+        );
+    }
+    blank::unjudgeable(
+        format!(
+            "박스 창(최근 {}봉, 판정 봉 제외)에 스윙 고점 레일과 스윙 저점 레일이 함께 서지 않음 — 박스를 판정하지 않음",
+            p.base_window
+        ),
+        "완료 일봉 스윙(박스 창)",
+        "레일 없음",
+    )
+}
+
 fn zone_json(zone: &LevelZone) -> Value {
-    json!({
+    let mut value = json!({
         "lo": px(zone.lo),
         "hi": px(zone.hi),
         "center": px(zone.center),
         "strength": zone.strength,
         "sources": zone.sources.iter().map(|source| source.name()).collect::<Vec<_>>(),
         "side": zone.side.label(),
-    })
+    });
+    blank::reason_nulls(&mut value, |key: &str| match key {
+        "strength" => blank::unjudgeable(
+            "존 강도 통계가 유한한 수가 아님",
+            "stock_data::structure::level_map LevelZone.strength",
+            "유한하지 않음",
+        ),
+        _ => missing_value(key, "레벨 존"),
+    });
+    value
 }
 
 /// The support/resistance zone list (STR-24) over the completed daily bars,
@@ -1598,19 +2247,20 @@ fn zone_list(key: Option<&KeyLevels>, d1: &[Bar], market: MarketId) -> Value {
     }
 }
 
-/// The key levels and the confluence zones nearest the price on each side.
-fn levels(
-    key: Option<&KeyLevels>,
-    price: Fixed,
-    atr: Option<AtrValue>,
-    d1: &[Bar],
-    market: MarketId,
-) -> Value {
-    let zones = zone_list(key, d1, market);
-    let Some(kl) = key else {
-        return json!({"key": null, "zones_above": [], "zones_below": [], "zones_at": [],
-            "zones": zones,
-            "blank_reason": "핵심 레벨을 만들 수 없음(주봉 달력 또는 레벨 커널)"});
+/// The key levels and the confluence zones nearest the price on each side: `key` = the levels
+/// built from `inputs`, or why there are none (the calendar placed no week, the level kernel
+/// refused).
+fn levels(key: Result<&KeyLevels, &Value>, inputs: &KeyLevelInputs<'_>, market: MarketId) -> Value {
+    let (price, atr, d1) = (inputs.price, inputs.atr, inputs.d1);
+    let zones = zone_list(key.ok(), d1, market);
+    let kl = match key {
+        Ok(kl) => kl,
+        Err(why) => {
+            return json!({"key": null, "zones_above": [], "zones_below": [], "zones_at": [],
+                "zones": zones,
+                "blank_reason": "핵심 레벨을 만들 수 없음(주봉 달력 또는 레벨 커널)",
+                "key_blank_reason": why});
+        }
     };
     let opt = |p: Option<Fixed>| p.map(px);
     let mut above = Vec::new();
@@ -1627,33 +2277,101 @@ fn levels(
     }
     above.sort_by(|a, b| a.center_stat.total_cmp(&b.center_stat));
     below.sort_by(|a, b| b.center_stat.total_cmp(&a.center_stat));
-    json!({
-        "key": {
-            "price": px(price),
-            "resistance": opt(kl.resistance),
-            "support": opt(kl.support),
-            "prior_high": opt(kl.prior_high),
-            "prior_low": opt(kl.prior_low),
-            "prior_close": opt(kl.prior_close),
-            "weekly_resistance": opt(kl.weekly_resistance),
-            "weekly_support": opt(kl.weekly_support),
-            "ma_resistance": opt(kl.ma_resistance),
-            "ma_support": opt(kl.ma_support),
-            "trendline_resistance": opt(kl.trendline_resistance),
-            "trendline_support": opt(kl.trendline_support),
-        },
+    let mut key_value = json!({
+        "price": px(price),
+        "resistance": opt(kl.resistance),
+        "support": opt(kl.support),
+        "prior_high": opt(kl.prior_high),
+        "prior_low": opt(kl.prior_low),
+        "prior_close": opt(kl.prior_close),
+        "weekly_resistance": opt(kl.weekly_resistance),
+        "weekly_support": opt(kl.weekly_support),
+        "ma_resistance": opt(kl.ma_resistance),
+        "ma_support": opt(kl.ma_support),
+        "trendline_resistance": opt(kl.trendline_resistance),
+        "trendline_support": opt(kl.trendline_support),
+    });
+    blank::reason_nulls(&mut key_value, |field: &str| {
+        Value::String(key_level_blank(field, inputs))
+    });
+    let mut value = json!({
+        "key": key_value,
         "atr_14": atr.map(|atr| format!("{}", atr.stat())),
         "zones_above": above.iter().take(ZONES_PER_SIDE).map(zone_json).collect::<Vec<_>>(),
         "zones_below": below.iter().take(ZONES_PER_SIDE).map(zone_json).collect::<Vec<_>>(),
         "zones_at": at_price.iter().map(zone_json).collect::<Vec<_>>(),
         "zones": zones,
         "blank_reason": null,
-    })
+    });
+    blank::reason_nulls(&mut value, |key: &str| match key {
+        "atr_14" => atr_blank(d1, "ATR 값 없음"),
+        _ => missing_value(key, "요청 평가 levels"),
+    });
+    value
+}
+
+/// Why one key level is blank (`stock_data::structure::key_levels::build_key_levels`): its
+/// source could not evaluate (too few daily bars or weeks, no ATR) or found nothing on that side
+/// of the price; the detector levels exist only with a detection, and the 52-week detector
+/// stamps no base. A sentence: the desk reads `levels.key` as a map of strings.
+fn key_level_blank(field: &str, inputs: &KeyLevelInputs<'_>) -> String {
+    let price = px(inputs.price);
+    let (n_d1, n_w1) = (inputs.d1.len(), inputs.w1.len());
+    let upper = field.ends_with("resistance");
+    let side = if upper { "위" } else { "아래" };
+    let trend = TrendlineParams::default();
+    match field {
+        "resistance" | "support" if inputs.detections.is_empty() => format!(
+            "최근 {LIVE_WINDOW}거래일 안 돌파 검출 없음 — 검출기 레벨(돌파선·베이스 저점) 없음"
+        ),
+        "support" if inputs.detections.iter().all(|d| d.base_low.is_none()) => {
+            "검출이 52주 신고가(MOMENTUM_52W)뿐 — 52주 검출은 베이스 저점을 내지 않음(박스 돌파만 박스 하단을 냄)"
+                .to_string()
+        }
+        "prior_high" | "prior_low" | "prior_close" if n_d1 < 2 => {
+            format!("완료 일봉 {n_d1}개 — 전일 고가·저가·종가는 일봉 2개부터")
+        }
+        "weekly_resistance" | "weekly_support" if n_d1 < WEEKLY_AGG_MIN_DAILY_BARS => format!(
+            "완료 일봉 {n_d1}개 — 주간 스윙 레벨은 일봉 {WEEKLY_AGG_MIN_DAILY_BARS}개부터"
+        ),
+        "weekly_resistance" | "weekly_support" if n_w1 < WEEKLY_MIN_WEEKS => format!(
+            "완료 주봉 {n_w1}개(마지막 일봉의 주 제외) — 주간 스윙 레벨은 {WEEKLY_MIN_WEEKS}주부터"
+        ),
+        "weekly_resistance" => format!("현재가 {price} 위에 확정 주간 스윙 고점 없음"),
+        "weekly_support" => format!("현재가 {price} 아래에 확정 주간 스윙 저점 없음"),
+        "ma_resistance" | "ma_support" | "trendline_resistance" | "trendline_support"
+            if inputs.atr.is_none() =>
+        {
+            "ATR(14) 없음 — 이 레벨은 ATR 거리로 판정하므로 평가하지 않음(까닭은 atr_14 칸)"
+                .to_string()
+        }
+        "ma_resistance" | "ma_support" => format!(
+            "현재가 {price} {side} {MA_LEVEL_MAX_DIST_ATR} ATR 안에 든 이동평균({}일선) 없음",
+            MA_LEVEL_PERIODS
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("·")
+        ),
+        "trendline_resistance" | "trendline_support" if n_d1 < trend.min_bars => format!(
+            "완료 일봉 {n_d1}개 — 추세선은 일봉 {}개부터",
+            trend.min_bars
+        ),
+        "trendline_resistance" | "trendline_support" => format!(
+            "현재가 {price} {side}로 투영되는 유효 추세선 없음 — 최근 {}봉의 스윙 {} 쌍, 터치 {}회 이상(±{} ATR), 종가 이탈 {:.0}% 이하",
+            trend.lookback_bars,
+            if upper { "고점" } else { "저점" },
+            trend.min_touches,
+            trend.touch_tol_atr_mult,
+            trend.max_penetration_frac * 100.0
+        ),
+        _ => format!("요청 평가 핵심 레벨의 {field} 값이 비어 있음"),
+    }
 }
 
 /// The package's entry rules and invalidations, as declared.
 fn entry_rules(ir: &NormalizedStrategyIr) -> Value {
-    json!({
+    let mut value = json!({
         "can_arm": ir.entry.can_arm,
         "can_trigger": ir.entry.can_trigger,
         "invalidate": match &ir.entry.invalidate {
@@ -1670,13 +2388,21 @@ fn entry_rules(ir: &NormalizedStrategyIr) -> Value {
             "kind": clause.kind.code(),
             "spec": clause.spec,
         })).collect::<Vec<_>>(),
-    })
+    });
+    blank::reason_nulls(&mut value, |key: &str| match key {
+        "invalidate" => {
+            blank::not_applicable("패키지가 진입 무효화 조건(entry.invalidate)을 선언하지 않음")
+        }
+        _ => missing_value(key, "패키지 진입 규칙"),
+    });
+    value
 }
 
 /// The position policy's exits, as the package pins them.
 fn exits(ir: &NormalizedStrategyIr) -> Value {
     let ppm = |value: u32| f64::from(value) / 1_000_000.0;
-    match stock_strategy::position_policy_params(ir) {
+    let params = stock_strategy::position_policy_params(ir);
+    let mut value = match &params {
         Ok(PositionPolicyParams::Swing(p)) => json!({
             "grammar": "SWING",
             "policy_ref": ir.position_policy.body.get("policy_ref").and_then(|v| v.as_str()),
@@ -1714,7 +2440,34 @@ fn exits(ir: &NormalizedStrategyIr) -> Value {
         Err(error) => {
             json!({"grammar": null, "blank_reason": format!("포지션 정책을 읽을 수 없음 — {error}")})
         }
-    }
+    };
+    // Per cell: the ladder grammar (`SWING_PM_V4`/`_V5`, STRATEGY §7) has no take-profit and no
+    // holding-time rung; `policy_ref` is the body's own key.
+    blank::reason_nulls(&mut value, |key: &str| match (key, &params) {
+        ("grammar", Err(error)) => blank::error(
+            format!("포지션 정책을 읽을 수 없음 — {error}"),
+            "패키지 IR position_policy",
+            &error.to_string(),
+            None,
+        ),
+        ("policy_ref", _) => blank::unjudgeable(
+            "포지션 정책 본문에 policy_ref 문자열이 없음",
+            "패키지 IR position_policy.body.policy_ref",
+            "값 없음",
+        ),
+        ("tp1_r" | "tp2_r", Ok(params)) => blank::not_applicable(format!(
+            "사다리 정책({}) — 고정 익절(R 배수) 없음, 구조 손절선 사다리(STRATEGY §7)",
+            params.grammar().code()
+        )),
+        ("time_stop_stall_bars" | "holding_limit_trading_days", Ok(params)) => {
+            blank::not_applicable(format!(
+                "사다리 정책({}) — 정체 봉 수·보유 기간 청산 없음, 구조 손절선 사다리(STRATEGY §7)",
+                params.grammar().code()
+            ))
+        }
+        _ => missing_value(key, "포지션 정책 exits"),
+    });
+    value
 }
 
 /// The planner's sizing rule (`plan.rs` "Sizing").
@@ -1870,6 +2623,29 @@ mod tests {
         assert_eq!(zones["supports"], json!([]));
         assert!(zones["blank_reason"].is_string());
         assert_eq!(zones["as_of"], "2026-09-25");
+        // Every blank says why (SB-52): the 52-week detector stamps no base, a breakout trails,
+        // the reach limit is no fixed bp, no completed week was given.
+        assert_eq!(
+            out["detection"]["base_low_blank_reason"]["code"],
+            "NOT_APPLICABLE"
+        );
+        assert_eq!(scenario["target_blank_reason"]["code"], "NOT_APPLICABLE");
+        assert_eq!(
+            out["gates"][1]["limit_bp_blank_reason"]["code"],
+            "NOT_APPLICABLE"
+        );
+        assert!(
+            out["levels"]["key"]["weekly_support_blank_reason"]
+                .as_str()
+                .is_some_and(|why| why.contains("20주")),
+            "{:#}",
+            out["levels"]["key"]
+        );
+        let unreasoned = crate::surface_http::blank::reasonless_nulls(&out);
+        assert!(
+            unreasoned.is_empty(),
+            "scenario evaluation: null without a reason at {unreasoned:?}"
+        );
     }
 
     /// A breakout that already ran more than 10 % past its trigger is
@@ -1897,6 +2673,15 @@ mod tests {
         assert_eq!(out["gates"][0]["passed"], false);
         assert_eq!(out["gates"][0]["measured_bp"], 1304);
         assert!(out["verdict"]["reason"].as_str().unwrap().contains("10%"));
+        // The blank scenario names the refusing gate (SB-52).
+        let why = &out["scenario_blank_reason"];
+        assert_eq!(why["code"], "NOT_APPLICABLE", "{why:#}");
+        assert!(why["text"].as_str().unwrap().contains("STALE_BREAKOUT"));
+        let unreasoned = crate::surface_http::blank::reasonless_nulls(&out);
+        assert!(
+            unreasoned.is_empty(),
+            "refused evaluation: null without a reason at {unreasoned:?}"
+        );
     }
 
     /// A quiet last bar fires neither detector: no scenario, and the detector
@@ -1926,6 +2711,63 @@ mod tests {
                 .iter()
                 .any(|r| r == "volume_insufficient"),
             "{momentum:#}"
+        );
+        // No detection: the detection, the scenario and the detector levels say so (SB-52).
+        assert_eq!(out["detection_blank_reason"]["code"], "NOT_APPLICABLE");
+        assert_eq!(out["scenario_blank_reason"]["code"], "NOT_APPLICABLE");
+        assert!(out["levels"]["key"]["resistance_blank_reason"].is_string());
+        let unreasoned = crate::surface_http::blank::reasonless_nulls(&out);
+        assert!(
+            unreasoned.is_empty(),
+            "undetected evaluation: null without a reason at {unreasoned:?}"
+        );
+    }
+
+    /// Too little history stops the evaluation before the detection: each blank block says
+    /// which step stopped it and how far the bars are (have / need), and no bars at all says
+    /// so for the last trade date and close too.
+    #[test]
+    fn a_short_history_says_why_each_block_is_blank() {
+        let ir = ir();
+        let cal = calendar();
+        let all = bars((9_960, 9_990, 9_950, 9_970, 100_000));
+        let short = &all[all.len() - 30..];
+        let evaluation = |d1: &[Bar]| {
+            evaluate(&Evaluation {
+                market: MarketId::Kr,
+                ir: &ir,
+                d1,
+                w1: &[],
+                calendar: &cal,
+                now_ns: at_ns("2026-09-25", 9),
+            })
+        };
+        let out = evaluation(short);
+        assert_eq!(out["verdict"]["code"], "INSUFFICIENT_HISTORY", "{out:#}");
+        for block in ["detection", "levels", "scenario"] {
+            let why = &out[format!("{block}_blank_reason")];
+            assert_eq!(why["code"], "NOT_READY", "{block}: {why:#}");
+            assert_eq!(why["have"], 30);
+            assert_eq!(why["need"], BREAKOUT_WARMUP);
+        }
+        assert_eq!(out["detectors"][0]["facts_blank_reason"]["need"], 252);
+        let unreasoned = crate::surface_http::blank::reasonless_nulls(&out);
+        assert!(
+            unreasoned.is_empty(),
+            "short history: null without a reason at {unreasoned:?}"
+        );
+
+        let none = evaluation(&[]);
+        assert_eq!(none["verdict"]["code"], "NO_BARS", "{none:#}");
+        assert_eq!(none["scenario_blank_reason"]["have"], 0);
+        assert_eq!(
+            none["basis"]["last_close_blank_reason"]["code"],
+            "NOT_READY"
+        );
+        let unreasoned = crate::surface_http::blank::reasonless_nulls(&none);
+        assert!(
+            unreasoned.is_empty(),
+            "no bars: null without a reason at {unreasoned:?}"
         );
     }
 

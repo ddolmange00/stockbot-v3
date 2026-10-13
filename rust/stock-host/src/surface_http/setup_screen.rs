@@ -55,6 +55,7 @@ use stock_symbol::{CanonicalId, SymbolMaster};
 
 use super::analysis::chart::setups::{pair_of, runner_eligibility, runner_levels, universe_of};
 use super::analysis::last;
+use super::blank;
 use super::briefing::NameIndex;
 use super::envelope::SourceFile;
 use super::materializer::Store;
@@ -64,6 +65,7 @@ use super::runtime::{Answer, Refused, RuntimeConfig, open_all};
 use super::scenario::{active_set, shadow_config};
 use crate::composition::plan::rank_of;
 use crate::composition::runner_inputs::feature_knowable_ns;
+use crate::composition::setup_priority::SetupPriorityTable;
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::rfc3339_micros;
 use stock_strategy::ir::{CompiledPackage, RuntimeState};
@@ -100,6 +102,9 @@ struct PairFields {
     entry_dist_atr: Option<f64>,
     proximity_ok: Option<f64>,
     proximity_score: Option<f64>,
+    /// The fields whose row the run carries: `Some(quality)` when that row was `MISSING` /
+    /// `UNSUPPORTED` (why a blank field is blank, [`ScreenRow::lake_blank`]).
+    seen: BTreeMap<&'static str, Option<&'static str>>,
 }
 
 /// One instrument in a run.
@@ -194,7 +199,12 @@ fn runs_of(batches: &[arrow::array::RecordBatch]) -> Result<BTreeMap<i64, Run>, 
             run.knowable_ns = run
                 .knowable_ns
                 .max(feature_knowable_ns(row.available_at_ns));
-            let missing = matches!(row.quality, "MISSING" | "UNSUPPORTED");
+            let missing_quality = match row.quality {
+                "MISSING" => Some("MISSING"),
+                "UNSUPPORTED" => Some("UNSUPPORTED"),
+                _ => None,
+            };
+            let missing = missing_quality.is_some();
             let value = (!missing)
                 .then(|| {
                     row.value.or_else(|| {
@@ -217,6 +227,7 @@ fn runs_of(batches: &[arrow::array::RecordBatch]) -> Result<BTreeMap<i64, Run>, 
                 Field::Scanned => held.scanned = Some(value),
                 Field::Pair(pair, name) => {
                     let f = held.pairs.entry(pair).or_default();
+                    f.seen.insert(name, missing_quality);
                     match name {
                         "bucket" => f.bucket = value,
                         "entry" => f.entry = raw,
@@ -343,24 +354,43 @@ fn symbol_of(master: &SymbolMaster, market: MarketId, id: &str, at_ns: i64) -> O
 /// state, package)` — and how the read went.
 type RunnerIndex = HashMap<(String, Pair), (Value, String)>;
 
-fn runner_index(
-    config: &RuntimeConfig,
-    market: MarketId,
-) -> (RunnerIndex, &'static str, Option<String>) {
+/// The runner join of a run ([`runner_index`]): the index, how the read went (`status`, the
+/// gap's sentence `reason`) and, when the join was not made, why a row has no runner block
+/// (`unjoined`, the coded reason of `reason`).
+struct RunnerJoin {
+    index: RunnerIndex,
+    status: &'static str,
+    reason: Option<String>,
+    unjoined: Option<Value>,
+}
+
+impl RunnerJoin {
+    /// No join: `status`, the sentence and its coded reason.
+    fn unread(status: &'static str, reason: String, why: Value) -> RunnerJoin {
+        RunnerJoin {
+            index: RunnerIndex::new(),
+            status,
+            reason: Some(reason),
+            unjoined: Some(why),
+        }
+    }
+}
+
+fn runner_index(config: &RuntimeConfig, market: MarketId) -> RunnerJoin {
     if !config.configured() {
-        return (
-            HashMap::new(),
-            "NOT_CONFIGURED",
-            Some("러너 상태 폴더가 지정되지 않음 — 러너 후보를 잇지 않음".into()),
+        let reason = "러너 상태 폴더가 지정되지 않음 — 러너 후보를 잇지 않음".to_string();
+        let why = blank::unjudgeable(
+            reason.clone(),
+            "러너 상태 폴더(--runtime-state)",
+            "지정 안 됨",
         );
+        return RunnerJoin::unread("NOT_CONFIGURED", reason, why);
     }
     let opened = open_all(config);
     if !opened.instruments.configured() {
-        return (
-            HashMap::new(),
-            "NOT_READY",
-            Some("배포 설정(--shadow-config)이 없어 러너 종목을 잇지 못함".into()),
-        );
+        let reason = "배포 설정(--shadow-config)이 없어 러너 종목을 잇지 못함".to_string();
+        let why = blank::unjudgeable(reason.clone(), "배포 설정(--shadow-config)", "없음");
+        return RunnerJoin::unread("NOT_READY", reason, why);
     }
     let unread: Vec<String> = opened
         .files
@@ -369,7 +399,9 @@ fn runner_index(
         .filter_map(|f| f.blank_reason.clone())
         .collect();
     if !unread.is_empty() {
-        return (HashMap::new(), "NOT_READY", Some(unread.join("; ")));
+        let reason = unread.join("; ");
+        let why = blank::error(reason.clone(), "runtime_db (runtime.sqlite)", &reason, None);
+        return RunnerJoin::unread("NOT_READY", reason, why);
     }
     let sql = format!(
         "SELECT candidate_id, instrument_id, record_json FROM candidate_record \
@@ -386,11 +418,14 @@ fn runner_index(
         match candidate_rows(conn, &sql, &none, &mut defects) {
             Ok(rows) => found.extend(rows),
             Err(e) => {
-                return (
-                    HashMap::new(),
-                    "NOT_READY",
-                    Some(format!("러너 DB 읽기 실패 — {e}")),
+                let reason = format!("러너 DB 읽기 실패 — {e}");
+                let why = blank::error(
+                    reason.clone(),
+                    "runtime.sqlite candidate_record",
+                    &e.to_string(),
+                    None,
                 );
+                return RunnerJoin::unread("NOT_READY", reason, why);
             }
         }
     }
@@ -419,7 +454,12 @@ fn runner_index(
             )
         });
     }
-    (index, "READY", None)
+    RunnerJoin {
+        index,
+        status: "READY",
+        reason: None,
+        unjoined: None,
+    }
 }
 
 /// One row before filters (module doc).
@@ -442,6 +482,9 @@ struct ScreenRow {
     package: Option<String>,
     /// The planner's capital rank (module doc).
     capital_rank: Option<u32>,
+    /// Why a cell is blank, stated where the row is read ([`rows_of`]: symbol, name, runner) and
+    /// ranked ([`rank_rows`]: package, capital rank); the lake cells' come from `fields`.
+    blanks: BTreeMap<&'static str, Value>,
 }
 
 impl ScreenRow {
@@ -478,7 +521,7 @@ impl ScreenRow {
             Some(0.0) => Some(false),
             _ => None,
         };
-        json!({
+        let mut value = json!({
             "instrument_id": self.instrument_id,
             "symbol": self.symbol,
             "name": self.name,
@@ -502,8 +545,91 @@ impl ScreenRow {
             "runner_gate_blank_reason": self.gate.1,
             "eligibility": eligibility,
             "eligibility_blank_reason": eligibility_reason,
-        })
+        });
+        blank::reason_nulls(&mut value, |key: &str| self.cell_blank(key));
+        value
     }
+
+    /// Why one cell of the row is blank: the reason its read or rank left ([`ScreenRow::blanks`]),
+    /// the setup catalog for the archetype and playbook, the lake row of a pair field
+    /// ([`ScreenRow::lake_blank`]).
+    fn cell_blank(&self, key: &str) -> Value {
+        if let Some(why) = self.blanks.get(key) {
+            return why.clone();
+        }
+        match key {
+            "archetype" | "playbook" => blank::unjudgeable(
+                format!(
+                    "셋업 {} 이 셋업 카탈로그(SETUP_CATALOG)에 없음 — 아키타입·플레이북 없음",
+                    self.pair.0
+                ),
+                "stock_data::screen::setups::catalog",
+                "카탈로그에 없음",
+            ),
+            "bucket" | "proximity_ok" | "proximity_score" | "entry" | "invalidation"
+            | "hard_stop" | "atr" | "entry_dist_atr" => self.lake_blank(key),
+            "name" if self.symbol.is_none() => blank::unjudgeable(
+                "종목 코드가 없어 종목명을 찾지 않음",
+                "심볼 마스터 상장",
+                "종목 코드 없음",
+            ),
+            _ => missing_value(key, "셋업 화면 행"),
+        }
+    }
+
+    /// Why a pair field the lake publishes is blank — `setup_facts::facts_rows` writes all eight
+    /// `HEALTHY` per fired pair: the run carries no row of the feature, its row is `MISSING` /
+    /// `UNSUPPORTED`, a flag is neither 0 nor 1, or the row holds no finite number (a price: no
+    /// exact value and scale).
+    fn lake_blank(&self, key: &str) -> Value {
+        let (setup, timing) = self.pair;
+        let feature = format!("{SETUP_SET}__{}__{key}", fact_id(setup, timing));
+        let flag = match key {
+            "bucket" => self.fields.bucket,
+            "proximity_ok" => self.fields.proximity_ok,
+            _ => None,
+        };
+        let price = matches!(key, "entry" | "invalidation" | "hard_stop" | "atr");
+        match (self.fields.seen.get(key), flag) {
+            (None, _) => blank::unjudgeable(
+                format!(
+                    "이 실행에 {feature} 행이 없음 — 생산자(setup-facts)는 발화한 쌍마다 이 값을 적재함"
+                ),
+                &feature,
+                "행 없음",
+            ),
+            (Some(Some(quality)), _) => blank::unjudgeable(
+                format!("{feature} 행의 품질이 {quality} — 값 없음"),
+                &feature,
+                quality,
+            ),
+            (Some(None), Some(value)) => blank::unjudgeable(
+                format!("{feature} 값 {value} 이 0·1 이 아님 — 표지로 읽지 않음"),
+                &feature,
+                "0·1 아님",
+            ),
+            (Some(None), None) if price => blank::unjudgeable(
+                format!("{feature} 행에 정수 값·자릿수(value_raw·value_scale)가 없음"),
+                &feature,
+                "값 없음",
+            ),
+            (Some(None), None) => blank::unjudgeable(
+                format!("{feature} 행에 유한한 수 값이 없음"),
+                &feature,
+                "값 없음",
+            ),
+        }
+    }
+}
+
+/// A cell `source` left blank with no cause named for it — the defensive line: names the source
+/// and the field.
+fn missing_value(key: &str, source: &str) -> Value {
+    blank::unjudgeable(
+        format!("{source} 의 {key} 값이 비어 있음"),
+        source,
+        "값 없음",
+    )
 }
 
 /// The filters the request named (`None` = not filtered).
@@ -542,7 +668,11 @@ impl Filters {
     }
 
     fn json(&self) -> Value {
-        json!({"setup": self.setup, "timing": self.timing, "archetype": self.archetype, "bucket": self.bucket})
+        let mut value = json!({"setup": self.setup, "timing": self.timing, "archetype": self.archetype, "bucket": self.bucket});
+        blank::reason_nulls(&mut value, |key: &str| {
+            blank::not_applicable(format!("요청에 {key} 필터 없음 — 이 칸으로 거르지 않음"))
+        });
+        value
     }
 }
 
@@ -563,11 +693,12 @@ fn facet<'a>(values: impl Iterator<Item = &'a str>, order: &[&str]) -> Value {
 }
 
 /// The facet counts of the whole run (module doc).
-/// `runner_read` = the runtime was read (`runner_index` READY): otherwise the `runner` facet is
-/// `null` — unknown, never "NONE" for every row (review G F1, 2026-10-13).
-fn facets(rows: &[ScreenRow], runner_read: bool) -> Value {
+/// `runner_unread` = why the runtime's candidates were not joined (`runner_index` not READY, or
+/// no run to join): then the `runner` facet is `null` with that reason — never "NONE" for every
+/// row (review G F1, 2026-10-13).
+fn facets(rows: &[ScreenRow], runner_unread: Option<&Value>) -> Value {
     let setups: Vec<&str> = SETUP_CATALOG.iter().map(|(s, _, _)| *s).collect();
-    json!({
+    let mut value = json!({
         "setup": facet(rows.iter().map(|r| r.pair.0), &setups),
         "timing": facet(rows.iter().map(|r| r.pair.1.short()), &["T1", "T2", "T3", "T4", "T5", "T6"]),
         "archetype": facet(
@@ -575,7 +706,7 @@ fn facets(rows: &[ScreenRow], runner_read: bool) -> Value {
             &["BREAKOUT", "RETEST", "PULLBACK", "SUPPORT", "REVERSAL", "EVENT"],
         ),
         "bucket": facet(rows.iter().filter_map(ScreenRow::bucket), &["READY", "WATCH"]),
-        "runner": if runner_read {
+        "runner": if runner_unread.is_none() {
             facet(
                 rows.iter().map(|r| if r.runner.is_some() { "HELD" } else { "NONE" }),
                 &["HELD", "NONE"],
@@ -583,7 +714,11 @@ fn facets(rows: &[ScreenRow], runner_read: bool) -> Value {
         } else {
             Value::Null
         },
-    })
+    });
+    if let Some(why) = runner_unread {
+        value["runner_blank_reason"] = why.clone();
+    }
+    value
 }
 
 /// The contract's order: capital rank (none yet — module doc), proximity score descending,
@@ -638,6 +773,29 @@ fn rank_rows(rows: &mut [ScreenRow], config: &RuntimeConfig, now_ns: i64) -> Vec
         .and_then(|(set, _)| shadow_config(config).map(|(shadow, _)| (set, shadow)));
     match deployed {
         Err(reason) => {
+            let source = "러너 배포(runtime.sqlite 활성 패키지 · --shadow-config)";
+            for row in rows.iter_mut() {
+                row.blanks.insert(
+                    "capital_rank",
+                    blank::error(
+                        format!("러너 배포를 읽지 못해 순위를 싣지 않음 — {reason}"),
+                        source,
+                        &reason,
+                        None,
+                    ),
+                );
+                row.blanks.insert(
+                    "package",
+                    blank::error(
+                        format!(
+                            "러너 배포를 읽지 못해 이 쌍을 거래하는 패키지를 정하지 않음(러너 후보도 없음) — {reason}"
+                        ),
+                        source,
+                        &reason,
+                        None,
+                    ),
+                );
+            }
             missing.insert(
                 format!("러너 배포를 읽지 못해 순위를 싣지 않음 — {reason}"),
                 rows.len(),
@@ -646,6 +804,18 @@ fn rank_rows(rows: &mut [ScreenRow], config: &RuntimeConfig, now_ns: i64) -> Vec
         Ok((set, shadow)) => {
             for row in rows.iter_mut() {
                 let Some(compiled) = package_of(&set, row.pair) else {
+                    row.blanks.insert(
+                        "capital_rank",
+                        blank::not_applicable(
+                            "이 쌍을 거래하는 셋업 패키지가 배포되지 않음 — 계획기 순위 없음",
+                        ),
+                    );
+                    row.blanks.insert(
+                        "package",
+                        blank::not_applicable(
+                            "이 쌍을 거래하는 셋업 패키지가 배포되지 않았고 러너 후보도 없음",
+                        ),
+                    );
                     *missing
                         .entry("이 쌍을 거래하는 셋업 패키지가 배포되지 않음".to_string())
                         .or_default() += 1;
@@ -659,6 +829,10 @@ fn rank_rows(rows: &mut [ScreenRow], config: &RuntimeConfig, now_ns: i64) -> Vec
                 match rank_of(shadow.setup_priority(), compiled, row.pair.0, row.pair.1) {
                     Ok(Some(rank)) => row.capital_rank = Some(rank),
                     Ok(None) => {
+                        row.blanks.insert(
+                            "capital_rank",
+                            priority_missing(shadow.setup_priority(), compiled, row.pair),
+                        );
                         *missing
                             .entry(
                                 "배포 고정 우선순위 표에 행 없음(priority_row_missing — 계획기도 목록 뒤 카탈로그 순)"
@@ -666,7 +840,17 @@ fn rank_rows(rows: &mut [ScreenRow], config: &RuntimeConfig, now_ns: i64) -> Vec
                             )
                             .or_default() += 1;
                     }
-                    Err(why) => *missing.entry(why).or_default() += 1,
+                    Err(why) => {
+                        row.blanks.insert(
+                            "capital_rank",
+                            blank::unjudgeable(
+                                format!("계획기가 이 쌍을 순위에 올리지 않음 — {why}"),
+                                "composition::plan::rank_of",
+                                "순위 대상 아님",
+                            ),
+                        );
+                        *missing.entry(why).or_default() += 1;
+                    }
                 }
             }
         }
@@ -675,6 +859,83 @@ fn rank_rows(rows: &mut [ScreenRow], config: &RuntimeConfig, now_ns: i64) -> Vec
         .into_iter()
         .map(|(reason, n)| gap("capital_rank", format!("{reason} — {n}행")))
         .collect()
+}
+
+/// Why the planner reads no rank for `pair` in the deployed package `compiled` (`rank_of` =
+/// `Ok(None)`, `priority_row_missing`), in `setup_priority::planner_row`'s order: the package's
+/// position policy has no §4-1 width cap to match a row by (or cannot be read), the deployment
+/// pinned no table, the table has no row of the pair in the package, or the row was measured
+/// under another width cap or PM axis.
+fn priority_missing(
+    table: Option<&SetupPriorityTable>,
+    compiled: &CompiledPackage,
+    pair: Pair,
+) -> Value {
+    let ir = &compiled.frozen.ir;
+    let package = format!("{}@{}", ir.identity.strategy_id, ir.identity.version);
+    let (setup, timing) = pair;
+    let input = "배포 고정 셋업 우선순위 표(runner.derivations.setup_priority)";
+    let tail = "계획기도 목록 뒤 카탈로그 순(priority_row_missing)";
+    let params = match stock_strategy::position_policy_params(ir) {
+        Ok(params) => params,
+        Err(error) => {
+            return blank::error(
+                format!(
+                    "패키지 {package} 의 포지션 정책을 읽지 못해 우선순위 표의 행과 맞추지 않음 — {error}"
+                ),
+                "패키지 IR position_policy",
+                &error.to_string(),
+                None,
+            );
+        }
+    };
+    let Some(cap_ppm) = params
+        .invalidation_model()
+        .map(|model| model.stop_width_cap_ppm())
+    else {
+        return blank::unjudgeable(
+            format!(
+                "패키지 {package} 에 §4-1 손절 폭 상한이 없어 우선순위 표의 행과 맞추지 않음 — {tail}"
+            ),
+            "패키지 IR position_policy (stop_width_cap_pct)",
+            "상한 없음",
+        );
+    };
+    let Some(table) = table else {
+        return blank::unjudgeable(
+            format!("배포에 고정된 셋업 우선순위 표 없음 — {tail}"),
+            input,
+            "표 없음",
+        );
+    };
+    let Some(row) = table.row(&package, setup, timing) else {
+        return blank::unjudgeable(
+            format!(
+                "우선순위 표에 {package} {setup} {} 행 없음 — {tail}",
+                timing.short()
+            ),
+            input,
+            "행 없음",
+        );
+    };
+    if row.cap_ppm != cap_ppm {
+        return blank::unjudgeable(
+            format!(
+                "표의 행은 손절 폭 상한 {}ppm 으로 잰 것 — 패키지 상한 {cap_ppm}ppm 과 다름 — {tail}",
+                row.cap_ppm
+            ),
+            input,
+            "다른 상한의 행",
+        );
+    }
+    blank::unjudgeable(
+        format!(
+            "표의 행은 다른 PM 축({})으로 잰 것 — 패키지 지문의 PM 축({})과 다름 — {tail}",
+            row.pm, compiled.abi.pm_policy_version
+        ),
+        input,
+        "다른 PM 축의 행",
+    )
 }
 
 /// `YYYYMMDD` → `YYYY-MM-DD`.
@@ -695,13 +956,14 @@ fn gap(field: &str, reason: String) -> Value {
     json!({"field": field, "reason": reason})
 }
 
-/// The rows of `run` (every judged instrument's fired pairs), named and joined.
+/// The rows of `run` (every judged instrument's fired pairs), named and joined: `master` = the
+/// committed symbol master, or why it was not read.
 fn rows_of(
     run: &Run,
     market: MarketId,
-    master: Option<&SymbolMaster>,
+    master: Result<&SymbolMaster, &str>,
     names: &NameIndex,
-    runner: &RunnerIndex,
+    runner: &RunnerJoin,
     instruments: Option<&InstrumentMap>,
     gates: &GateBook,
 ) -> Vec<ScreenRow> {
@@ -710,10 +972,56 @@ fn rows_of(
         if inst.scanned != Some(Some(1.0)) {
             continue;
         }
-        let symbol = master.and_then(|m| symbol_of(m, market, id, run.ts_ns));
-        let name = symbol
-            .as_deref()
-            .and_then(|s| names.resolve(Some(market.code()), s).ok().map(|(n, _)| n));
+        let symbol = master
+            .ok()
+            .and_then(|m| symbol_of(m, market, id, run.ts_ns));
+        let mut blanks: BTreeMap<&'static str, Value> = BTreeMap::new();
+        if symbol.is_none() {
+            let why = match master {
+                Err(error) => blank::error(
+                    format!("심볼 마스터를 읽지 못해 종목 코드를 잇지 않음 — {error}"),
+                    "lake canonical 심볼 마스터",
+                    error,
+                    None,
+                ),
+                Ok(_) if CanonicalId::parse(id).is_err() => blank::unjudgeable(
+                    format!(
+                        "스캔 사실의 종목 id {id} 가 정본 id 형식이 아님 — 종목 코드를 찾지 않음"
+                    ),
+                    "lake features instrument_id",
+                    "정본 id 아님",
+                ),
+                Ok(_) => blank::unjudgeable(
+                    format!(
+                        "심볼 마스터에 {id} 의 {} 상장이 없음 — 마스터 id 로 표시",
+                        market.code()
+                    ),
+                    "심볼 마스터 상장",
+                    "상장 없음",
+                ),
+            };
+            blanks.insert("symbol", why);
+        }
+        let name = match symbol.as_deref() {
+            Some(s) => match names.resolve(Some(market.code()), s) {
+                Ok((name, _)) => Some(name),
+                Err(why) => {
+                    blanks.insert("name", blank::unjudgeable(why, "종목명 사전", "이름 없음"));
+                    None
+                }
+            },
+            None => {
+                blanks.insert(
+                    "name",
+                    blank::unjudgeable(
+                        "종목 코드가 없어 종목명을 찾지 않음",
+                        "심볼 마스터 상장",
+                        "종목 코드 없음",
+                    ),
+                );
+                None
+            }
+        };
         let universe = match (instruments, symbol.as_deref()) {
             (Some(map), Some(s)) => universe_of(map, market.code(), s),
             (None, _) => {
@@ -746,7 +1054,24 @@ fn rows_of(
             let row_catalog = catalog(pair.0);
             let joined = symbol
                 .as_ref()
-                .and_then(|s| runner.get(&(s.clone(), *pair)).cloned());
+                .and_then(|s| runner.index.get(&(s.clone(), *pair)).cloned());
+            let mut row_blanks = blanks.clone();
+            if joined.is_none() {
+                let why = match (&runner.unjoined, &symbol) {
+                    (Some(why), _) => why.clone(),
+                    (None, None) => blank::unjudgeable(
+                        "종목 코드가 없어 러너 후보를 잇지 않음",
+                        "심볼 마스터 상장",
+                        "종목 코드 없음",
+                    ),
+                    (None, Some(_)) => blank::not_applicable(format!(
+                        "러너에 이 종목의 셋업 쌍({} {}) 열린 후보 없음",
+                        pair.0,
+                        pair.1.short()
+                    )),
+                };
+                row_blanks.insert("runner", why);
+            }
             rows.push(ScreenRow {
                 instrument_id: id.clone(),
                 symbol: symbol.clone(),
@@ -760,6 +1085,7 @@ fn rows_of(
                 gate: gate.clone(),
                 package: None,
                 capital_rank: None,
+                blanks: row_blanks,
             });
         }
     }
@@ -787,21 +1113,25 @@ pub fn read(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
     );
     let now_ns = now_us.saturating_mul(1_000);
     let mut gaps = Vec::new();
-    let empty = |gaps: Vec<Value>, file: SourceFile| -> Answer {
-        Ok((
-            json!({
-                "market": market.code(),
-                "as_of": null,
-                "source": {"set": SETUP_SET, "run_ts": null},
-                "rule_version": null,
-                "screen_rule": SCREEN_RULE,
-                "facets": facets(&[], false),
-                "rows": [],
-                "filters": filters.json(),
-                "gaps": gaps,
-            }),
-            vec![file],
-        ))
+    // No run to show: the run's instant and date, its rule and the runner facet are blank for the
+    // reason the rows are (`why`).
+    let empty = |gaps: Vec<Value>, file: SourceFile, why: Value| -> Answer {
+        let mut data = json!({
+            "market": market.code(),
+            "as_of": null,
+            "source": {"set": SETUP_SET, "run_ts": null},
+            "rule_version": null,
+            "screen_rule": SCREEN_RULE,
+            "facets": facets(&[], Some(&why)),
+            "rows": [],
+            "filters": filters.json(),
+            "gaps": gaps,
+        });
+        blank::reason_nulls(&mut data, |_key: &str| why.clone());
+        if let Some(source) = data.get_mut("source") {
+            blank::reason_nulls(source, |_key: &str| why.clone());
+        }
+        Ok((data, vec![file]))
     };
     let run = match latest_run(&features, market, now_ns) {
         Ok(Ok(run)) => run,
@@ -818,6 +1148,7 @@ pub fn read(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
                 ),
             };
             gaps.push(gap("rows", why.clone()));
+            let not_yet = blank::not_ready(why.clone(), None, None, "");
             return empty(
                 gaps,
                 SourceFile {
@@ -827,6 +1158,7 @@ pub fn read(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
                     status: SourceStatus::Missing,
                     blank_reason: Some(why),
                 },
+                not_yet,
             );
         }
         Err(problem) => {
@@ -834,6 +1166,12 @@ pub fn read(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
                 "rows",
                 format!("셋업 스캔 레이크를 읽지 못함 — {problem}"),
             ));
+            let unread = blank::error(
+                format!("셋업 스캔 레이크를 읽지 못함 — {problem}"),
+                &set_path,
+                &problem,
+                None,
+            );
             return empty(
                 gaps,
                 SourceFile {
@@ -843,23 +1181,24 @@ pub fn read(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
                     status: SourceStatus::Unreadable,
                     blank_reason: Some(problem),
                 },
+                unread,
             );
         }
     };
     let canonical = root.join("data").join(LAKE_CANONICAL);
     let master = match stock_symbol::arrow_io::load_committed_cached(&canonical, market) {
-        Ok(master) => Some(master),
+        Ok(master) => Ok(master),
         Err(e) => {
             gaps.push(gap(
                 "symbol",
                 format!("심볼 마스터를 읽지 못해 종목 코드를 잇지 않음 — {e}"),
             ));
-            None
+            Err(e.to_string())
         }
     };
-    let (runner, runner_status, runner_reason) = runner_index(store.runtime_config(), market);
-    if runner_status != "READY"
-        && let Some(reason) = &runner_reason
+    let join = runner_index(store.runtime_config(), market);
+    if join.status != "READY"
+        && let Some(reason) = &join.reason
     {
         gaps.push(gap("runner", reason.clone()));
     }
@@ -872,14 +1211,14 @@ pub fn read(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
     let mut rows = rows_of(
         &run,
         market,
-        master.as_deref(),
+        master.as_deref().map_err(String::as_str),
         &names,
-        &runner,
+        &join,
         instruments.as_ref(),
         &gates,
     );
     let unnamed = rows.iter().filter(|r| r.symbol.is_none()).count();
-    if unnamed > 0 && master.is_some() {
+    if unnamed > 0 && master.is_ok() {
         gaps.push(gap(
             "symbol",
             format!(
@@ -888,7 +1227,7 @@ pub fn read(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
             ),
         ));
     }
-    let facet_counts = facets(&rows, runner_status == "READY");
+    let facet_counts = facets(&rows, join.unjoined.as_ref());
     gaps.extend(rank_rows(&mut rows, store.runtime_config(), now_ns));
     rows.retain(|row| filters.keeps(row));
     order(&mut rows);
@@ -902,22 +1241,49 @@ pub fn read(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
     } else {
         format!("scan_setup feature {}", run.version)
     };
+    let mut data = json!({
+        "market": market.code(),
+        "as_of": as_of,
+        "source": {
+            "set": SETUP_SET,
+            "run_ts": rfc3339_micros(run.ts_ns.div_euclid(1_000)),
+            "runner_source": {"status": join.status, "blank_reason": join.reason},
+        },
+        "rule_version": rule_version,
+        "screen_rule": SCREEN_RULE,
+        "facets": facet_counts,
+        "rows": rows.iter().map(ScreenRow::json).collect::<Vec<_>>(),
+        "filters": filters.json(),
+        "gaps": gaps,
+    });
+    // The run's date is the first judged instrument's `scan_setup__as_of` (YYYYMMDD).
+    blank::reason_nulls(&mut data, |key: &str| match key {
+        "as_of" => match run.instruments.values().find_map(|i| i.as_of) {
+            None => blank::unjudgeable(
+                "이 실행의 어느 종목에도 scan_setup__as_of 값이 없음 — 판정 세션 없음",
+                "lake features scan_setup__as_of",
+                "값 없음",
+            ),
+            Some(value) => blank::unjudgeable(
+                format!("scan_setup__as_of 값 {value} 이 YYYYMMDD 날짜가 아님"),
+                "lake features scan_setup__as_of",
+                "날짜 아님",
+            ),
+        },
+        _ => missing_value(key, "셋업 화면"),
+    });
+    if let Some(source) = data.get_mut("source") {
+        blank::reason_nulls(source, |key: &str| match key {
+            "run_ts" => blank::unjudgeable(
+                "실행 시각(ts_ns)이 RFC 3339 로 쓸 수 있는 범위 밖",
+                "lake features scan_setup ts_ns",
+                "범위 밖",
+            ),
+            _ => missing_value(key, "셋업 화면 source"),
+        });
+    }
     Ok((
-        json!({
-            "market": market.code(),
-            "as_of": as_of,
-            "source": {
-                "set": SETUP_SET,
-                "run_ts": rfc3339_micros(run.ts_ns.div_euclid(1_000)),
-                "runner_source": {"status": runner_status, "blank_reason": runner_reason},
-            },
-            "rule_version": rule_version,
-            "screen_rule": SCREEN_RULE,
-            "facets": facet_counts,
-            "rows": rows.iter().map(ScreenRow::json).collect::<Vec<_>>(),
-            "filters": filters.json(),
-            "gaps": gaps,
-        }),
+        data,
         vec![SourceFile {
             name: SOURCE,
             path: set_path,
@@ -957,7 +1323,11 @@ mod tests {
             },
             runner: held.then(|| {
                 (
+                    // `runner_levels`' shape: a candidate before its scenario, its blank stop
+                    // reasoned.
                     json!({"candidate_id": "cand:1", "entry_state": "WATCH", "hard_stop": null,
+                           "hard_stop_blank_reason": {"code": "NOT_READY",
+                               "text": "시나리오 생성 전(SCENARIO_NOT_BUILT, 관찰 단계) — 진입·무효·손절 가격과 만료 없음"},
                            "levels_blank_reason": "SCENARIO_NOT_BUILT"}),
                     "S04_SWING_BREAKOUT@1.5.0".to_string(),
                 )
@@ -970,6 +1340,7 @@ mod tests {
             },
             package: None,
             capital_rank: None,
+            blanks: BTreeMap::new(),
         }
     }
 
@@ -1029,12 +1400,29 @@ mod tests {
     #[test]
     fn facets_count_the_whole_run_and_filters_keep_the_rows_they_name() {
         let rows = sample();
-        let f = facets(&rows, true);
-        assert_eq!(
-            facets(&rows, false)["runner"],
-            Value::Null,
-            "unread runtime: unknown"
+        let f = facets(&rows, None);
+        assert!(f.get("runner_blank_reason").is_none(), "{f:#}");
+        let unread = crate::surface_http::blank::unjudgeable(
+            "러너 상태 폴더가 지정되지 않음 — 러너 후보를 잇지 않음",
+            "러너 상태 폴더(--runtime-state)",
+            "지정 안 됨",
         );
+        let not_joined = facets(&rows, Some(&unread));
+        assert_eq!(
+            not_joined["runner"],
+            Value::Null,
+            "unread runtime: not counted"
+        );
+        assert_eq!(not_joined["runner_blank_reason"], unread);
+        // An unrequested filter says so (SB-52).
+        let named = Filters {
+            timing: Some("T4".into()),
+            ..Filters::default()
+        }
+        .json();
+        assert_eq!(named["setup_blank_reason"]["code"], "NOT_APPLICABLE");
+        assert!(named.get("timing_blank_reason").is_none());
+        assert!(crate::surface_http::blank::reasonless_nulls(&named).is_empty());
         assert_eq!(
             f["archetype"],
             json!([
@@ -1121,6 +1509,93 @@ mod tests {
         let mut far = rows[0].clone();
         far.fields.proximity_ok = Some(0.0);
         assert_eq!(far.json()["eligibility"], json!(["NOT_CANDIDATE_SHAPED"]));
+        // Every blank cell says why (SB-52): a lake field the run did not carry names its row.
+        assert!(
+            j["invalidation_blank_reason"]["text"].as_str().is_some_and(
+                |why| why.contains("scan_setup__a2_box_breakout_t2__invalidation 행이 없음")
+            ),
+            "{j:#}"
+        );
+        for row in [
+            j,
+            rows[2].json(),
+            refused.json(),
+            unjudged.json(),
+            far.json(),
+        ] {
+            let unreasoned = crate::surface_http::blank::reasonless_nulls(&row);
+            assert!(
+                unreasoned.is_empty(),
+                "setup screen row: null without a reason at {unreasoned:?}"
+            );
+        }
+    }
+
+    /// A run read without a symbol master, a runner or a deployment: every blank of the row
+    /// says which read is missing — the master (`ERROR`), the name for want of a code, the
+    /// runner join, the rank and the package for want of a deployment — and a lake field the run
+    /// did not carry, or carried as `MISSING`, names its feature row.
+    #[test]
+    fn a_row_says_why_each_cell_is_blank() {
+        let pair = ("A2_BOX_BREAKOUT", Timing::LineCross);
+        let fields = PairFields {
+            bucket: Some(1.0),
+            entry: Some((2_770_000_000, 4)),
+            proximity_ok: Some(1.0),
+            proximity_score: Some(0.8),
+            seen: BTreeMap::from([
+                ("bucket", None),
+                ("entry", None),
+                ("proximity_ok", None),
+                ("proximity_score", None),
+                ("hard_stop", Some("MISSING")),
+            ]),
+            ..PairFields::default()
+        };
+        let run = Run {
+            ts_ns: 1,
+            knowable_ns: 1,
+            version: FEATURE_VERSION.to_string(),
+            instruments: BTreeMap::from([(
+                "KR-0000001".to_string(),
+                InstrumentRun {
+                    as_of: Some(20_261_012.0),
+                    scanned: Some(Some(1.0)),
+                    pairs: BTreeMap::from([(pair, fields)]),
+                },
+            )]),
+        };
+        let config = RuntimeConfig::default();
+        let join = runner_index(&config, MarketId::Kr);
+        assert_eq!(join.status, "NOT_CONFIGURED");
+        let mut rows = rows_of(
+            &run,
+            MarketId::Kr,
+            Err("CURRENT 세대 없음"),
+            &NameIndex::default(),
+            &join,
+            None,
+            &GateBook::default(),
+        );
+        assert_eq!(rank_rows(&mut rows, &config, 0).len(), 1);
+        let j = rows[0].json();
+        assert_eq!(j["symbol_blank_reason"]["code"], "ERROR", "{j:#}");
+        assert_eq!(j["name_blank_reason"]["code"], "UNJUDGEABLE");
+        assert_eq!(j["runner_blank_reason"]["code"], "UNJUDGEABLE");
+        assert_eq!(j["capital_rank_blank_reason"]["code"], "ERROR");
+        assert_eq!(j["package_blank_reason"]["code"], "ERROR");
+        assert_eq!(j["hard_stop_blank_reason"]["quality"], "MISSING");
+        assert!(
+            j["atr_blank_reason"]["text"]
+                .as_str()
+                .is_some_and(|why| why.contains("scan_setup__a2_box_breakout_t2__atr 행이 없음"))
+        );
+        assert!(j["runner_gate_blank_reason"].is_string());
+        let unreasoned = crate::surface_http::blank::reasonless_nulls(&j);
+        assert!(
+            unreasoned.is_empty(),
+            "setup screen row: null without a reason at {unreasoned:?}"
+        );
     }
 
     #[test]

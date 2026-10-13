@@ -30,6 +30,7 @@ use stock_domain::market::MarketId;
 use super::read::candidate_rows;
 use super::{RuntimeConfig, at_ns, observations, open_all};
 use crate::legacy_import::SourceStatus;
+use crate::surface_http::blank;
 
 /// The eligibility code of an instrument the runner's gate left out at the item's session.
 pub const RUNNER_GATE_EXCLUDED: &str = "RUNNER_GATE_EXCLUDED";
@@ -227,7 +228,7 @@ impl GateBook {
             })
             .max_by_key(|seen| seen.at_ns);
         let day = |d: Option<NaiveDate>| d.map(|d| d.format("%Y-%m-%d").to_string());
-        let gate = match found {
+        let mut gate = match found {
             Some(seen) => {
                 let (status, code, detail, source) = match &seen.excluded {
                     Some((code, detail)) => (
@@ -287,8 +288,69 @@ impl GateBook {
                 }),
             },
         };
+        reason_gate(&mut gate);
         (gate, None)
     }
+}
+
+/// Why a cell of a gate block ([`GateBook::judge`]) is blank, from the gate's own status: an
+/// admission has no exclusion code or detail, an exclusion or a skipped lane may carry no detail
+/// or strategy, a session the runner left without a gate row has none of a row's fields, and a
+/// market none of the runner's rows names has no runner session.
+fn reason_gate(gate: &mut Value) {
+    let status = gate["status"].as_str().unwrap_or_default().to_string();
+    let not_judged = gate["not_judged"].as_str().unwrap_or_default().to_string();
+    let source = "runtime::gate::GateBook (runner_observations.v1 · candidate_record)";
+    blank::reason_nulls(gate, |key: &str| match (key, status.as_str()) {
+        ("not_judged", _) => blank::not_applicable(format!(
+            "러너 관문 기록 있음({status}) — 판정 안 된 까닭 없음"
+        )),
+        ("runner_session", _) => {
+            blank::not_applicable("러너 기록이 이 시장의 세션을 하나도 싣지 않음 — 러너 세션 없음")
+        }
+        ("observed_at", _) if gate_row_written(&status, &not_judged) => blank::unjudgeable(
+            "기록된 시각(ns)이 RFC 3339 로 쓸 수 있는 범위 밖",
+            source,
+            "범위 밖",
+        ),
+        ("code" | "detail", "ADMITTED") => blank::not_applicable(
+            "관문 통과(ADMITTED) — 러너가 이 세션의 검출로 후보를 열었음, 제외 코드·상세 없음",
+        ),
+        ("detail", "EXCLUDED") => {
+            blank::not_applicable("러너 제외 관측(UNIVERSE_EXCLUDED)에 상세가 기록되지 않음")
+        }
+        ("strategy", "EXCLUDED") => blank::not_applicable(
+            "러너 제외 관측에 전략(subject)이 기록되지 않음 — 관문은 종목 단위",
+        ),
+        ("strategy", _) if not_judged == SETUPS_NOT_HEALTHY => blank::not_applicable(
+            "셋업 사실 품질 미달(SETUPS_NOT_HEALTHY) — 러너가 발굴에서 건너뛰어 판정한 전략 없음",
+        ),
+        ("detail", _) if not_judged == SETUPS_NOT_HEALTHY => {
+            blank::not_applicable("품질 미달 관측에 상세가 기록되지 않음")
+        }
+        (_, "NOT_JUDGED") if not_judged == RUNNER_BEHIND_SESSION => blank::not_ready(
+            format!(
+                "러너가 이 세션을 아직 판정하지 않음(RUNNER_BEHIND_SESSION) — 관문 행 없음, {key} 없음"
+            ),
+            None,
+            None,
+            "",
+        ),
+        (_, "NOT_JUDGED") if not_judged == NO_SIGNAL => blank::not_applicable(format!(
+            "러너가 이 세션을 판정했으나 이 종목의 검출이 관문에 오지 않음(NO_SIGNAL) — 관문 행 없음, {key} 없음"
+        )),
+        _ => blank::unjudgeable(
+            format!("{source} 의 {key} 값이 비어 있음"),
+            source,
+            "값 없음",
+        ),
+    });
+}
+
+/// Whether the gate block is a runner row's (an admission, an exclusion, a skipped lane), whose
+/// instant a blank `observed_at` failed to write.
+fn gate_row_written(status: &str, not_judged: &str) -> bool {
+    status == "ADMITTED" || status == "EXCLUDED" || not_judged == SETUPS_NOT_HEALTHY
 }
 
 /// The eligibility codes and reason of one item or row given its `runner_gate` (module doc):
@@ -354,6 +416,43 @@ mod tests {
             },
         );
         b
+    }
+
+    /// SB-52: the gate's own blanks say why, by its status — an admission has no exclusion, a
+    /// session the runner has not judged yet has no gate row (worker E's cases, moved here with
+    /// the reasons).
+    #[test]
+    fn the_runner_gate_cells_say_why_they_are_blank() {
+        let mut admitted = json!({
+            "status": "ADMITTED", "session": "2026-10-12", "runner_session": "2026-10-12",
+            "code": null, "detail": null, "strategy": "S04_SWING_BREAKOUT",
+            "observed_at": "2026-10-12T07:00:00.000000Z", "source": "candidate_record",
+            "not_judged": null,
+        });
+        reason_gate(&mut admitted);
+        assert_eq!(admitted["code_blank_reason"]["code"], "NOT_APPLICABLE");
+        assert_eq!(
+            admitted["not_judged_blank_reason"]["code"],
+            "NOT_APPLICABLE"
+        );
+        let mut behind = json!({
+            "status": "NOT_JUDGED", "session": "2026-10-12", "runner_session": null,
+            "code": null, "detail": null, "strategy": null, "observed_at": null, "source": null,
+            "not_judged": RUNNER_BEHIND_SESSION,
+        });
+        reason_gate(&mut behind);
+        assert_eq!(behind["source_blank_reason"]["code"], "NOT_READY");
+        assert_eq!(
+            behind["runner_session_blank_reason"]["code"],
+            "NOT_APPLICABLE"
+        );
+        for gate in [&admitted, &behind] {
+            let unreasoned = crate::surface_http::blank::reasonless_nulls(gate);
+            assert!(
+                unreasoned.is_empty(),
+                "runner gate: null without a reason at {unreasoned:?}"
+            );
+        }
     }
 
     #[test]
