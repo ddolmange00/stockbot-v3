@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { fixtureInstrument } from '../fixtures/instrument';
 import { ContractError } from './guard';
 import { SECTIONS, instrumentPath, parseBot, parseChart, parseInstrument, parseOverview, parseQuick, type InstrumentRequest } from './instrument';
+import { normalizeReasons } from './reason';
 
 const MARKETS = [
   ['KR', '005930'],
@@ -27,7 +28,8 @@ describe('§19 골든 — 국장·미장 같은 깊이', () => {
     expect(parsed.data.content.body.comparison.value).toBeNull();
     expect(parsed.data.content.body.comparison.health).toBeNull();
     expect(parsed.data.content.body.comparison.blank_reason).toContain('서버 판본');
-    expect(parsed.data.content.body.periods.value).toEqual(wire.data.body.periods && (wire.data.body.periods as { value: unknown }).value);
+    // 원 재무는 그대로 — SB-52 사유 객체만 응답 입구에서 문장(normalizeReasons).
+    expect(parsed.data.content.body.periods.value).toEqual(normalizeReasons(structuredClone((wire.data.body.periods as { value: unknown }).value)));
   });
   it('연구 구획의 판단 권한(`authority`)은 서버가 실을 때만 옮기고, 옛 서버는 null — 화면이 만들지 않는다(정합 2)', () => {
     const wire = golden({ kind: 'overview', market: 'KR', symbol: '005930', section: 'flow' }) as { data: { body: Record<string, Record<string, unknown>> } };
