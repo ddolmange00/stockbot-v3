@@ -729,6 +729,7 @@ impl Lot {
                     per_instrument_cap_ppm: None,
                     exposure_by_instrument: BTreeMap::new(),
                     unquoted_adds: false,
+                    order_capable: true,
                 },
             )]),
         };
