@@ -644,19 +644,22 @@ fn a_version_is_every_candidate_judged_over_the_sessions_the_lake_collected() {
         [
             ("BELOW_ADV", 2),
             ("BELOW_CAP", 1),
-            ("MEMBER", 3),
+            ("MEMBER", 5),
             ("NOT_COMMON", 0),
-            ("NOT_READY", 3),
+            ("NOT_READY", 1),
             ("UNSUPPORTED_EXCHANGE", 1),
         ]
     );
+    // Only NOCAP: HALTED and PROXY are judged on their 19 sessions of a known
+    // official value (rule v2, the mean over n >= 5).
     assert_eq!(
         (
+            built.not_ready.history_short,
             built.not_ready.session_missing,
             built.not_ready.session_unofficial,
             built.not_ready.cap_unknown
         ),
-        (1, 1, 1)
+        (0, 0, 0, 1)
     );
     assert_eq!(built.sessions.len(), US_ADV_SESSIONS);
 
@@ -669,12 +672,13 @@ fn a_version_is_every_candidate_judged_over_the_sessions_the_lake_collected() {
     assert_eq!(file["valid_from"], s[n - 1].to_string());
     assert_eq!(file["version"], s[n - 1].to_string());
     assert_eq!(file["as_of"], s[n - 2].to_string());
-    assert_eq!(file["rule"], "us_liquidity_floor.v1");
+    assert_eq!(file["rule"], "us_liquidity_floor.v2");
+    assert_eq!(file["window"]["min_known_sessions"], 5);
     assert_eq!(
         file["exchange_source"]["filter_revision"],
         "common_stock_name_markers.v4"
     );
-    let members: Vec<(&str, &str, f64, f64)> = file["members"]
+    let members: Vec<(&str, &str, f64, u64, f64)> = file["members"]
         .as_array()
         .expect("members")
         .iter()
@@ -683,6 +687,7 @@ fn a_version_is_every_candidate_judged_over_the_sessions_the_lake_collected() {
                 member["instrument_id"].as_str().expect("id"),
                 member["kis_excd"].as_str().expect("excd"),
                 member["adv20_usd"].as_f64().expect("adv"),
+                member["adv_sessions"].as_u64().expect("adv sessions"),
                 member["market_cap_usd"].as_f64().expect("cap"),
             )
         })
@@ -690,9 +695,11 @@ fn a_version_is_every_candidate_judged_over_the_sessions_the_lake_collected() {
     assert_eq!(
         members,
         [
-            ("BIG", "NAS", 5.0e7, 5.0e9),
-            ("CBOE", "AMS", 5.0e7, 2.0e10),
-            ("EDGE", "NYS", 1.0e7, 3.0e8)
+            ("BIG", "NAS", 5.0e7, 20, 5.0e9),
+            ("CBOE", "AMS", 5.0e7, 20, 2.0e10),
+            ("EDGE", "NYS", 1.0e7, 20, 3.0e8),
+            ("HALTED", "NAS", 5.0e7, 19, 1.0e9),
+            ("PROXY", "NYS", 5.0e7, 19, 1.0e9)
         ]
     );
 
@@ -732,9 +739,15 @@ fn a_version_is_every_candidate_judged_over_the_sessions_the_lake_collected() {
         )
     );
     // A session neither traded nor stated is not known; neither is a value
-    // the bar does not carry.
-    assert_eq!(rows["HALTED"], ("NOT_READY".to_string(), None, 19, 0, 0, 1));
-    assert_eq!(rows["PROXY"], ("NOT_READY".to_string(), None, 20, 0, 1, 0));
+    // the bar does not carry: not one of the sessions the mean is of.
+    assert_eq!(
+        rows["HALTED"],
+        ("MEMBER".to_string(), Some(5.0e7), 19, 0, 0, 1)
+    );
+    assert_eq!(
+        rows["PROXY"],
+        ("MEMBER".to_string(), Some(5.0e7), 20, 0, 1, 0)
+    );
 
     // Built again: the same version, nothing written.
     let again = build(&world.request(Some(s[n - 2]))).expect("built again");
@@ -1226,9 +1239,13 @@ fn a_version_takes_the_official_values_knowable_beside_the_bars_at_its_known_at(
     let before = build(&world.request(None)).expect("built");
     assert_eq!(
         (before.counts["MEMBER"], before.counts["NOT_READY"]),
-        (3, 3)
+        (5, 1)
     );
-    assert_eq!(before.not_ready.session_unofficial, 1);
+    // PROXY's session without a value is not one of its 19.
+    assert_eq!(
+        evidence_rows(&before.evidence)["PROXY"],
+        ("MEMBER".to_string(), Some(5.0e7), 20, 0, 1, 0)
+    );
     assert_eq!(before.side_values.partitions, partitions);
     assert_eq!(
         (before.side_values.sessions, before.side_values.candidates),
@@ -1250,8 +1267,7 @@ fn a_version_takes_the_official_values_knowable_beside_the_bars_at_its_known_at(
         ..world.request(None)
     })
     .expect("built");
-    assert_eq!((after.counts["MEMBER"], after.counts["NOT_READY"]), (4, 2));
-    assert_eq!(after.not_ready.session_unofficial, 0);
+    assert_eq!((after.counts["MEMBER"], after.counts["NOT_READY"]), (5, 1));
     assert_eq!(
         (after.side_values.sessions, after.side_values.candidates),
         (1, 1)

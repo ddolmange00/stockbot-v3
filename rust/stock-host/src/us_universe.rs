@@ -16,7 +16,11 @@
 //!
 //! and judges every candidate by the rule ([`us_universe`]: its venue, then
 //! the floors over the [`US_ADV_SESSIONS`] sessions ending at the as-of
-//! session — the runner's gate reads the same floors, `us_universe_gate.rs`).
+//! session, the average over the `n ≥ 5` of them of a known official value —
+//! rule `us_liquidity_floor.v2`, owner decision 2026-10-13 05:0x; the
+//! runner's gate reads the same floors, `us_universe_gate.rs`). Each member
+//! carries its `n` (`adv_sessions`): a listing younger than the window is a
+//! member on the sessions it has.
 //! A master listing is a common stock by the master's own filter, so the
 //! rule's common-stock test is the master's. The as-of session is the latest
 //! completed at `known_at` on the NYSE rule calendar the boot runs US on
@@ -81,8 +85,8 @@ use stock_domain::market::MarketId;
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_strategy::registry::capability::builtin;
 use stock_strategy::us_universe::{
-    US_ADV_SESSIONS, US_MIN_ADV_USD, US_MIN_MARKET_CAP_USD, US_UNIVERSE_RULE, UsListing, UsReading,
-    UsVerdict, session_window, us_universe,
+    US_ADV_MIN_SESSIONS, US_ADV_SESSIONS, US_MIN_ADV_USD, US_MIN_MARKET_CAP_USD, US_UNIVERSE_RULE,
+    UsListing, UsReading, UsVerdict, session_window, us_universe,
 };
 
 use crate::composition::daily_values::{
@@ -261,9 +265,13 @@ pub enum Outcome {
 /// several.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct NotReadyCauses {
-    /// A session of the window with neither a bar nor a no-trade statement.
+    /// Fewer than five sessions of a known official value: no average
+    /// (`TURNOVER_HISTORY_SHORT`).
+    pub history_short: usize,
+    /// Of those, a session of the window with neither a bar nor a no-trade
+    /// statement.
     pub session_missing: usize,
-    /// A session whose bar has no official traded value.
+    /// Of those, a session whose bar has no official traded value.
     pub session_unofficial: usize,
     /// No screener cap.
     pub cap_unknown: usize,
@@ -565,8 +573,11 @@ pub fn build(request: &BuildRequest) -> Result<Built, String> {
         let reading = &candidate.reading;
         *counts.entry(reading.verdict.code()).or_default() += 1;
         if reading.verdict == UsVerdict::NotReady {
-            not_ready.session_missing += usize::from(reading.missing_sessions > 0);
-            not_ready.session_unofficial += usize::from(reading.unofficial_sessions > 0);
+            if reading.adv_usd.is_none() {
+                not_ready.history_short += 1;
+                not_ready.session_missing += usize::from(reading.missing_sessions > 0);
+                not_ready.session_unofficial += usize::from(reading.unofficial_sessions > 0);
+            }
             not_ready.cap_unknown += usize::from(reading.market_cap_usd.is_none());
         }
     }
@@ -647,7 +658,10 @@ pub fn build(request: &BuildRequest) -> Result<Built, String> {
         "as_of": as_of,
         "as_of_requested": requested,
         "known_at": known_at,
-        "window": {"first": window[0], "last": as_of, "sessions": US_ADV_SESSIONS},
+        "window": {
+            "first": window[0], "last": as_of, "sessions": US_ADV_SESSIONS,
+            "min_known_sessions": US_ADV_MIN_SESSIONS,
+        },
         "floors": {"market_cap_usd": US_MIN_MARKET_CAP_USD, "adv_usd": US_MIN_ADV_USD},
         "calendar": {"rule": "NYSE", "revision": calendar.revision().as_str()},
         "exchange_source": {
@@ -691,6 +705,8 @@ pub fn build(request: &BuildRequest) -> Result<Built, String> {
             "listing_exchange": member.listing.exchange,
             "name": member.listing.name,
             "adv20_usd": member.reading.adv_usd,
+            // The sessions `adv20_usd` is the mean of (`TURNOVER_MEAN_N`).
+            "adv_sessions": member.reading.known_sessions(),
             "market_cap_usd": member.reading.market_cap_usd,
         })).collect::<Vec<_>>(),
     });

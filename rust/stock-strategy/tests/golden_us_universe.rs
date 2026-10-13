@@ -2,8 +2,9 @@
 //! owner 2026-10-05) — market cap 3억 USD, the 20-session average official traded
 //! value 1,000만 USD, a common stock KIS can address — over the window of sessions,
 //! not of bars: a no-trade session counts 0, a session without a bar or without an
-//! official value leaves the average not ready, and a floor failed on a known figure
-//! outranks an input not known.
+//! official value is not one of the sessions the mean is of (rule v2: five of them
+//! at least, else not ready), and a floor failed on a known figure outranks an
+//! input not known.
 
 use std::collections::BTreeSet;
 
@@ -12,8 +13,8 @@ use stock_data::bar::Bar;
 use stock_data::calendar::UsRuleCalendar;
 use stock_domain::numeric::Fixed;
 use stock_strategy::us_universe::{
-    US_ADV_SESSIONS, US_GATE_ADV_MIN_SESSIONS, US_MIN_ADV_USD, US_MIN_MARKET_CAP_USD, UsListing,
-    UsVerdict, WindowSession, session_window, us_floors, us_floors_min, us_universe,
+    US_ADV_MIN_SESSIONS, US_ADV_SESSIONS, US_MIN_ADV_USD, US_MIN_MARKET_CAP_USD, UsListing,
+    UsVerdict, WindowSession, session_window, us_universe,
 };
 
 fn date(text: &str) -> NaiveDate {
@@ -118,45 +119,41 @@ fn the_average_is_over_sessions_and_a_no_trade_session_counts_zero() {
     );
 }
 
+/// The mean is over the sessions of a known official value, judged from five
+/// of them (rule v2, owner decision 2026-10-13 05:0x — the KR gate's rule): a
+/// session not received, or one whose bar carries no official value, is not
+/// one of the `n` — never 0, never the proxy; a new listing of seven sessions
+/// is judged on its seven, one of three is not.
 #[test]
-fn a_session_not_received_or_without_an_official_value_leaves_it_not_ready() {
-    let mut missing = window(50_000_000.0);
+fn the_average_is_the_mean_of_five_or_more_known_sessions() {
+    let mut missing = window(20_000_000.0);
     missing[0] = WindowSession::Missing;
     let reading = us_universe(&missing, Some(5.0e8), LISTED);
-    assert_eq!(reading.verdict, UsVerdict::NotReady);
-    assert_eq!((reading.adv_usd, reading.missing_sessions), (None, 1));
-    assert!(
-        reading.why.as_deref().unwrap().contains("거래대금 미상"),
-        "{reading:?}"
+    assert_eq!(
+        (
+            reading.verdict,
+            reading.adv_usd,
+            reading.known_sessions(),
+            reading.missing_sessions
+        ),
+        (UsVerdict::Member, Some(20_000_000.0), 19, 1)
     );
 
-    // `close × volume` would be a proxy: not this rule's figure.
-    let mut proxy = window(50_000_000.0);
+    // `close × volume` would be a proxy: not this rule's figure, and not 0.
+    let mut proxy = window(20_000_000.0);
     proxy[19] = traded(None);
     let reading = us_universe(&proxy, Some(5.0e8), LISTED);
-    assert_eq!(reading.verdict, UsVerdict::NotReady);
-    assert_eq!(reading.unofficial_sessions, 1);
-
-    // A window the caller could not fill is short, and says so.
-    let reading = us_universe(&window(50_000_000.0)[..15], Some(5.0e8), LISTED);
     assert_eq!(
-        (reading.verdict, reading.missing_sessions),
-        (UsVerdict::NotReady, 5)
+        (
+            reading.verdict,
+            reading.adv_usd,
+            reading.known_sessions(),
+            reading.unofficial_sessions
+        ),
+        (UsVerdict::Member, Some(20_000_000.0), 19, 1)
     );
 
-    // A cap not known: not ready either, and it says which.
-    let reading = us_universe(&window(50_000_000.0), None, LISTED);
-    assert_eq!(reading.verdict, UsVerdict::NotReady);
-    assert_eq!(reading.why.as_deref(), Some("시총 미상"));
-    assert_eq!(reading.adv_usd, Some(50_000_000.0));
-}
-
-/// The runner's gate (owner decision 2026-10-13 05:0x, KR's rule): the mean over
-/// the sessions of a known official value, judged from five of them — a new
-/// listing of seven sessions is judged on its seven, one of three is not; the
-/// producer still needs all twenty.
-#[test]
-fn the_gate_judges_the_mean_of_five_or_more_known_sessions() {
+    // A new listing: the sessions before its first are not received.
     let young = |listed: usize| -> Vec<WindowSession> {
         (0..US_ADV_SESSIONS)
             .map(|index| {
@@ -168,7 +165,7 @@ fn the_gate_judges_the_mean_of_five_or_more_known_sessions() {
             })
             .collect()
     };
-    let seven = us_floors_min(&young(7), Some(5.0e8), US_GATE_ADV_MIN_SESSIONS);
+    let seven = us_universe(&young(7), Some(5.0e8), LISTED);
     assert_eq!(
         (
             seven.verdict,
@@ -178,34 +175,41 @@ fn the_gate_judges_the_mean_of_five_or_more_known_sessions() {
         ),
         (UsVerdict::Member, Some(12_000_000.0), 7, 13)
     );
-    assert_eq!(
-        us_floors(&young(7), Some(5.0e8)).verdict,
-        UsVerdict::NotReady,
-        "the producer reads all twenty"
-    );
-    let three = us_floors_min(&young(3), Some(5.0e8), US_GATE_ADV_MIN_SESSIONS);
-    assert_eq!(
-        (three.verdict, three.adv_usd, three.known_sessions()),
-        (UsVerdict::NotReady, None, 3)
-    );
-
-    // A session without an official value is not one of the `n`, and not 0:
-    // 19 × 20M / 19, never the proxy.
-    let mut proxy = window(20_000_000.0);
-    proxy[4] = traded(None);
-    let reading = us_floors_min(&proxy, Some(5.0e8), US_GATE_ADV_MIN_SESSIONS);
-    assert_eq!(
-        (reading.verdict, reading.adv_usd, reading.known_sessions()),
-        (UsVerdict::Member, Some(20_000_000.0), 19)
-    );
-    // A no-trade session is: its 0 is in the mean.
+    // A no-trade session is one of them: its 0 is in the mean.
     let mut quiet = young(7);
     quiet[US_ADV_SESSIONS - 1] = WindowSession::NoTrade;
-    let reading = us_floors_min(&quiet, Some(5.0e8), US_GATE_ADV_MIN_SESSIONS);
+    let reading = us_universe(&quiet, Some(5.0e8), LISTED);
     assert_eq!(
         (reading.verdict, reading.adv_usd, reading.known_sessions()),
         (UsVerdict::Member, Some(6.0 * 12_000_000.0 / 7.0), 7)
     );
+    // Three are too few: not ready, and it says how many.
+    let three = us_universe(&young(3), Some(5.0e8), LISTED);
+    assert_eq!(
+        (three.verdict, three.adv_usd, three.known_sessions()),
+        (UsVerdict::NotReady, None, 3)
+    );
+    let why = three.why.as_deref().unwrap();
+    assert!(why.starts_with("TURNOVER_HISTORY_SHORT:3 — "), "{why}");
+    let five = us_universe(&young(US_ADV_MIN_SESSIONS), Some(5.0e8), LISTED);
+    assert_eq!(five.verdict, UsVerdict::Member, "five is enough");
+
+    // A window the caller could not fill is short, and says so.
+    let reading = us_universe(&window(50_000_000.0)[..15], Some(5.0e8), LISTED);
+    assert_eq!(
+        (
+            reading.verdict,
+            reading.missing_sessions,
+            reading.known_sessions()
+        ),
+        (UsVerdict::Member, 5, 15)
+    );
+
+    // A cap not known: not ready, and it says which.
+    let reading = us_universe(&window(50_000_000.0), None, LISTED);
+    assert_eq!(reading.verdict, UsVerdict::NotReady);
+    assert_eq!(reading.why.as_deref(), Some("시총 미상"));
+    assert_eq!(reading.adv_usd, Some(50_000_000.0));
 }
 
 #[test]
