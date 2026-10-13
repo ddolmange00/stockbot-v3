@@ -109,6 +109,8 @@ pub struct LakeQuotes {
     buckets: u16,
     /// Per market code, today's partitions.
     days: BTreeMap<&'static str, Day>,
+    /// The trade-flow partitions read (`stock_stream::flow`): partition → (generation, rows).
+    flows: BTreeMap<String, (u64, Vec<stock_stream::flow::FlowRow>)>,
     /// The VI state below the same root and layout.
     vi: LakeVi,
     /// The KRX ranking lists below the same root (`ranks.rs`).
@@ -188,6 +190,7 @@ impl LakeQuotes {
             root,
             buckets: INTRADAY_DEFAULT_BUCKETS,
             days: BTreeMap::new(),
+            flows: BTreeMap::new(),
         }
     }
 
@@ -283,6 +286,153 @@ impl QuoteSource for LakeQuotes {
     fn ranks(&mut self, market: MarketId, at_ns: i64) -> RankBook {
         self.ranks.book(market, at_ns)
     }
+
+    fn session_flow(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        at_ns: i64,
+    ) -> Result<Option<SessionFlow>> {
+        if instrument.trim().is_empty() {
+            return Err(HostError::Contract("a flow names its instrument"));
+        }
+        let date = local_datetime(at_ns, market_tz(market))
+            .date_naive()
+            .to_string();
+        let partition = quotes_partition(market, &date, instrument, self.buckets)
+            .map_err(|error| HostError::Composition(format!("flow partition: {error}")))?;
+        let dir = layout::partition_dir(
+            &self.root,
+            stock_stream::flow::TRADE_FLOW_DATASET,
+            &partition,
+        )
+        .map_err(|error| lake(&partition, error))?;
+        let Some(current) = layout::read_current(&dir).map_err(|error| lake(&partition, error))?
+        else {
+            return Ok(None);
+        };
+        // Today's partitions only: another date drops what was read.
+        self.flows
+            .retain(|kept, _| kept.contains(&format!("date={date}")));
+        if self
+            .flows
+            .get(&partition)
+            .is_none_or(|(generation, _)| *generation != current)
+        {
+            let Some(committed) = stock_stream::flow::read_committed_flow(&self.root, &partition)
+                .map_err(|error| lake(&partition, error))?
+            else {
+                return Ok(None);
+            };
+            if !committed.quarantined.is_empty() {
+                return Err(lake(
+                    &partition,
+                    format!(
+                        "files that did not verify: {}",
+                        committed.quarantined.join("; ")
+                    ),
+                ));
+            }
+            self.flows
+                .insert(partition.clone(), (committed.generation, committed.rows));
+        }
+        let rows = self
+            .flows
+            .get(&partition)
+            .map(|(_, rows)| rows.as_slice())
+            .unwrap_or(&[]);
+        Ok(session_flow(rows, instrument, at_ns))
+    }
+}
+
+/// `SESSION.FLOW` (SB-64, keys agreed with c2 2026-10-13): an instrument's trade flow of the
+/// session as knowable at an instant, from the collector's per-second `trade_flow` rows. Plain
+/// `Copy` data; `None` keys are values the rows do not state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionFlow {
+    /// The newest 체결강도 (scale 2).
+    pub cttr_last: Option<Fixed>,
+    /// The mean 체결강도 of the last completed minute (scale 2, half to even).
+    pub cttr_m1_mean: Option<Fixed>,
+    /// Buy-initiated volume of the last completed minute.
+    pub buy_vol_m1: i64,
+    /// Sell-initiated volume of the last completed minute.
+    pub sell_vol_m1: i64,
+    /// Buy / (buy + sell) volume of the session so far (scale 6); `None` without a sided print.
+    pub buy_ratio_session: Option<Fixed>,
+    /// The newest row's receipt (the reading's age clock).
+    pub as_of_ns: i64,
+    /// How the rows read the side (`CCLD_DVSN`, `BIVL_ASVL_DELTA`).
+    pub side_source: &'static str,
+}
+
+/// The [`SessionFlow`] of `instrument` among `rows` (one day's partition) at `at_ns`: of each
+/// second the highest revision received by then; `None` without such a row.
+pub(crate) fn session_flow(
+    rows: &[stock_stream::flow::FlowRow],
+    instrument: &str,
+    at_ns: i64,
+) -> Option<SessionFlow> {
+    const MINUTE: i64 = 60_000_000_000;
+    let mut best: BTreeMap<i64, &stock_stream::flow::FlowRow> = BTreeMap::new();
+    for row in rows
+        .iter()
+        .filter(|row| row.instrument_id == instrument && row.pit_available_at_ns <= at_ns)
+    {
+        if best
+            .get(&row.ts_ns)
+            .is_none_or(|kept| kept.revision < row.revision)
+        {
+            best.insert(row.ts_ns, row);
+        }
+    }
+    let last = best.values().next_back()?;
+    let minute_end = at_ns.div_euclid(MINUTE) * MINUTE;
+    let minute = (minute_end - MINUTE)..minute_end;
+    let (mut buy_m1, mut sell_m1, mut cttr_sum, mut cttr_n) = (0i64, 0i64, 0i128, 0i128);
+    let (mut buy, mut sell) = (0i128, 0i128);
+    for row in best.values() {
+        buy += i128::from(row.buy_volume);
+        sell += i128::from(row.sell_volume);
+        if minute.contains(&row.ts_ns) {
+            buy_m1 = buy_m1.saturating_add(row.buy_volume);
+            sell_m1 = sell_m1.saturating_add(row.sell_volume);
+            if let Some(cttr) = row.cttr {
+                cttr_sum += i128::from(cttr);
+                cttr_n += 1;
+            }
+        }
+    }
+    let half_even = |num: i128, den: i128| -> i64 {
+        let (q, r) = (num.div_euclid(den), num.rem_euclid(den));
+        (if 2 * r > den || (2 * r == den && q % 2 != 0) {
+            q + 1
+        } else {
+            q
+        }) as i64
+    };
+    let side_source = if last.side_source == stock_stream::flow::SIDE_BIVL_ASVL_DELTA {
+        stock_stream::flow::SIDE_BIVL_ASVL_DELTA
+    } else {
+        stock_stream::flow::SIDE_CCLD_DVSN
+    };
+    Some(SessionFlow {
+        cttr_last: best
+            .values()
+            .rev()
+            .find_map(|row| row.cttr)
+            .and_then(|raw| Fixed::new(raw, 2).ok()),
+        cttr_m1_mean: (cttr_n > 0)
+            .then(|| half_even(cttr_sum, cttr_n))
+            .and_then(|raw| Fixed::new(raw, 2).ok()),
+        buy_vol_m1: buy_m1,
+        sell_vol_m1: sell_m1,
+        buy_ratio_session: (buy + sell > 0)
+            .then(|| half_even(buy * 1_000_000, buy + sell))
+            .and_then(|raw| Fixed::new(raw, 6).ok()),
+        as_of_ns: last.pit_available_at_ns,
+        side_source,
+    })
 }
 
 impl Partition {
@@ -587,4 +737,57 @@ pub(crate) fn preflight(row: &QuoteRow, market: MarketId) -> Result<Option<Prefl
 /// A lake failure on `partition`, as the runner's error.
 fn lake(partition: &str, error: impl std::fmt::Display) -> HostError {
     HostError::Composition(format!("quotes lake {partition}: {error}"))
+}
+
+#[cfg(test)]
+mod flow_tests {
+    use super::*;
+    use stock_stream::flow::{FlowRow, SIDE_CCLD_DVSN};
+
+    const MINUTE: i64 = 60_000_000_000;
+    const T0: i64 = 1_789_344_000_000_000_000; // 09:00 KST, a whole minute
+
+    fn row(second: i64, buy: i64, sell: i64, cttr: Option<i64>, revision: u32) -> FlowRow {
+        let ts = T0 + second * 1_000_000_000;
+        FlowRow {
+            instrument_id: "005930".to_owned(),
+            market: "KR".to_owned(),
+            ts_ns: ts,
+            buy_volume: buy,
+            sell_volume: sell,
+            other_volume: 0,
+            trades: 1,
+            cttr,
+            side_source: SIDE_CCLD_DVSN.to_owned(),
+            pit_available_at_ns: ts + 500_000_000,
+            ingested_at_ns: ts + 500_000_000,
+            source_id: "kis-ws".to_owned(),
+            revision,
+        }
+    }
+
+    /// The last completed minute's sided volume and mean 체결강도, the session's buy share, the
+    /// newest 체결강도; a revision replaces its second; a row received later is not read.
+    #[test]
+    fn the_session_flow_reads_the_last_minute_and_the_session() {
+        let rows = vec![
+            row(10, 100, 50, Some(10_000), 0),
+            row(10, 120, 50, Some(10_100), 1),
+            row(70, 30, 70, Some(9_000), 0),
+            row(80, 10, 0, None, 0),
+            row(130, 5, 5, Some(9_500), 0),
+        ];
+        // 09:02:35: the last completed minute is 09:01 (seconds 60..120); second 130 is received
+        let at = T0 + 2 * MINUTE + 35_000_000_000;
+        let flow = session_flow(&rows, "005930", at).expect("rows");
+        assert_eq!((flow.buy_vol_m1, flow.sell_vol_m1), (40, 70));
+        assert_eq!(flow.cttr_m1_mean, Fixed::new(9_000, 2).ok());
+        assert_eq!(flow.cttr_last, Fixed::new(9_500, 2).ok());
+        // (120 + 30 + 10 + 5) / (165 + 125) = 0.568966 (half even)
+        assert_eq!(flow.buy_ratio_session, Fixed::new(568_966, 6).ok());
+        // second 130 is received at 130.5 s: not yet at 130.4 s
+        let early = session_flow(&rows, "005930", T0 + 130_400_000_000).expect("rows");
+        assert_eq!(early.cttr_last, Fixed::new(9_000, 2).ok());
+        assert!(session_flow(&rows, "000660", at).is_none());
+    }
 }

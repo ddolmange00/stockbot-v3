@@ -1192,6 +1192,19 @@ pub trait QuoteSource {
         Ok(None)
     }
 
+    /// `instrument`'s trade flow of the session as of `at_ns` (`quotes.rs`
+    /// [`super::quotes::SessionFlow`], SB-64): `None` without a flow row; a
+    /// source that keeps none answers `None`.
+    fn session_flow(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        at_ns: i64,
+    ) -> Result<Option<super::quotes::SessionFlow>> {
+        let _ = (market, instrument, at_ns);
+        Ok(None)
+    }
+
     /// The VI state of `instrument` as of `at_ns` (`vi.rs`, "The answer").
     /// Never an error: what cannot be read is unknown, and new risk holds.
     fn vi(&mut self, market: MarketId, instrument: &str, at_ns: i64) -> ViState {
