@@ -2,7 +2,8 @@
   /**
    * 자동매매 · 복기·검증 — 대표님(2026-09-27) "국장·미장 각각, 스캔 전략마다 결과·시나리오·포지션 관리 — 어떤 스캔 전략이 나빴는지,
    * 관리가 나빴는지 피드백". 원천 = §18.1 `ui.runtime_review_attribution.v1`(시장 × 전략 × 검출기 × 청산 사유, 요청 때 읽음) +
-   * §18 `ui.runtime_review.v1`(세 갈래 모의 체결 · trial · 세션 감사 — 시장 하나일 때).
+   * §18 `ui.runtime_review.v1`(세 갈래 모의 체결 · trial · 세션 감사 — 시장 하나일 때) + TRADING-PIPELINE §16
+   * `ui.runtime_measure.v1`(목표 측정 — 시장 하나일 때, 요약 바로 아래 `MeasurePanel`).
    * 배치: 시장·기간 → 요약 한 줄 → 피드백(서버 판정 문장 — 표본 게이트 미달은 "표본 부족 n/N") → 전략·검출기 표(한 행 = 전략×검출기)
    * → 고른 행의 상세(AttributionDetail) → 검증 기록. 값·판정·문장은 서버 그대로 — 화면은 배치와 단위 표기만.
    */
@@ -28,6 +29,7 @@
   import RowDefects from '../brief/RowDefects.svelte';
   import AttributionDetail from './AttributionDetail.svelte';
   import EntryArms from './EntryArms.svelte';
+  import MeasurePanel from './MeasurePanel.svelte';
   import { feedbackMeta, gapLabel, gapsIn, shareText } from './ledger';
   import Section from './Section.svelte';
   import { absentShort, decimalDirection, decimalText, moneyText } from './view';
@@ -194,6 +196,11 @@
     {/if}
     {#if a.blank_reason}<p class="note warn">{a.blank_reason}</p>{/if}
     {#if error}<ErrorState {error} pending={loading} onretry={load} compact />{/if}
+
+    <!-- §16 목표 측정(주 10–30 %) — 시장 하나일 때, 요약 바로 아래(정민님 목표가 맨 위) -->
+    {#if scope !== 'ALL'}
+      <MeasurePanel market={scope} />
+    {/if}
 
     <!-- 피드백 — 서버 판정 문장 -->
     <Section id="rv-fb" title="피드백" meta={feedbackMeta(rows.flatMap((g) => g.verdicts))}>
