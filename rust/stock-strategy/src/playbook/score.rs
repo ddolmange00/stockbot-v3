@@ -1259,6 +1259,17 @@ pub fn all_tables() -> Vec<(Playbook, Option<RegimeBucket>, &'static [Indicator]
         .collect()
 }
 
+/// The §0-2 indicator (`group`) a row id belongs to, for a reader that has only the id (ec,
+/// the desk's §15 card: `score_w_<id>` stamps): every table states one group per id
+/// (`golden_playbook_score` `every_id_has_one_group`). `None` for an id no table reads.
+pub fn group_of(id: &str) -> Option<&'static str> {
+    all_tables()
+        .into_iter()
+        .flat_map(|(_, _, rows)| rows.iter())
+        .find(|row| row.id == id)
+        .map(|row| row.group)
+}
+
 /// A grade. Ordered best first (`A < B < C < D`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Grade {

@@ -9,7 +9,7 @@ use std::cmp::Ordering;
 use stock_strategy::playbook::Playbook;
 use stock_strategy::playbook::score::{
     self, BRK, BRK_PB, COVERAGE_CAP_PPM, Grade, IndicatorStatus, MOM, Norm, PULL, REV,
-    RegimeBucket, SCORE_RULE, ScoreCard, all_tables, allocation_order, table, table_in,
+    RegimeBucket, SCORE_RULE, ScoreCard, all_tables, allocation_order, group_of, table, table_in,
 };
 
 const PPM: u32 = 1_000_000;
@@ -777,4 +777,23 @@ fn worked_pb_mom() {
     assert_eq!(c.coverage, 1.0);
     assert_eq!(c.grade, Grade::B);
     assert!(c.unrecognized.is_empty());
+}
+
+/// ec's §15 card reads a row's group from its id alone (`score::group_of`): every table states
+/// one group per id, and `group_of` gives it; an id no table reads has none.
+#[test]
+fn every_id_has_one_group() {
+    let mut seen: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
+    for (playbook, bucket, rows) in all_tables() {
+        for row in rows {
+            let group = *seen.entry(row.id).or_insert(row.group);
+            assert_eq!(
+                group, row.group,
+                "{} is {group} in one table and {} in {playbook:?} {bucket:?}",
+                row.id, row.group
+            );
+            assert_eq!(group_of(row.id), Some(row.group));
+        }
+    }
+    assert_eq!(group_of("no_such_row"), None);
 }

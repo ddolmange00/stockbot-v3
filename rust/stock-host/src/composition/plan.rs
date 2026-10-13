@@ -3944,6 +3944,21 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
         ScoreGrade::D => "score_grade_d",
     };
     evidence.push((grade.into(), 1, 0));
+    // ec (the desk's §15 card): the table that scored the card — one-hot, the playbook's code
+    // lower-cased (`score_playbook_pb_pull`) — and each of its rows' weight, in table order
+    // (`score_w_<id>`, ppm; the group is `score::group_of(id)`).
+    evidence.push((
+        format!("score_playbook_{}", card.playbook.code().to_ascii_lowercase()).into(),
+        1,
+        0,
+    ));
+    for reading in &card.per_indicator {
+        evidence.push((
+            format!("score_w_{}", reading.id).into(),
+            i128::from(reading.weight_ppm),
+            6,
+        ));
+    }
     evidence.push(("risk_tier_ppm".into(), i128::from(card.risk_tier_ppm), 6));
     if let Some(score) = card.score_ppm {
         evidence.push(("score_ppm".into(), i128::from(score), 6));

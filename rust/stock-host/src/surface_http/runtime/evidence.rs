@@ -67,7 +67,7 @@ const SECTOR_INDEX_VALUES: [&str; 1] = ["vs_sma200_pct"];
 /// "Sizing": `regime_<state>`), and why a playbook lot's stop was raised
 /// (`composition/manage.rs` STR-32 WP6: `pm_reason_<code>`, the codes of
 /// `stock_strategy::playbook::pm::RECORD_CODES` lower-cased).
-const CATEGORIES: [(&str, &[&str]); 7] = [
+const CATEGORIES: [(&str, &[&str]); 8] = [
     ("regime", &["bull", "sideways", "bear"]),
     // The index `rs_3m_vs_market_pp` was read against (`composition/plan.rs`, SB-56): the
     // benchmarks file's market and board benchmarks, lower-cased.
@@ -88,6 +88,20 @@ const CATEGORIES: [(&str, &[&str]); 7] = [
     // rows read, and the sector index's trend label.
     ("sector_rows_basis", &["index", "members"]),
     ("sector_trend", &["bull", "sideways", "bear"]),
+    // The table that scored a card (`composition/plan.rs` `card_record`, ec's §15 card): the
+    // playbook's code lower-cased.
+    (
+        "score_playbook",
+        &[
+            "pb_pull",
+            "pb_brk",
+            "pb_brk_pb",
+            "pb_ret",
+            "pb_rev",
+            "pb_evt",
+            "pb_mom",
+        ],
+    ),
     (
         "pm_reason",
         &[
