@@ -47,7 +47,7 @@
 //! | 7 | `INSTRUMENT_STATUS` | a halted instrument, or one whose status is unknown |
 //! | 8 | `MARKET_FRESHNESS` | unusable market quality, and the §17 stale tiers |
 //! | 9 | `QTY_POSITIVE` | a zero or negative quantity |
-//! | 10 | `TICK_LOT` | a quantity off the lot grid, a price off the tick grid |
+//! | 10 | `TICK_LOT` | a quantity off the lot grid, a price off the tick grid, a `LIMIT` outside the session's daily price limits when they are known ([`PriceBand`]) — never a protective exit |
 //! | 11 | `BUYING_POWER` | a buy larger than uncommitted cash |
 //! | 12 | `POSITION_REVISION` | an intent built on a superseded revision of a lot it names (of the account, when it names none) |
 //! | 13 | `QUOTE_FRESHNESS` | a missing, stale or unhealthy quote where one is required — except under a protective `MARKET` `SELL`, which passes carrying the quote's state |
@@ -237,6 +237,10 @@ code_enum! {
         LimitPriceInvalid => "LIMIT_PRICE_INVALID",
         /// The limit price is not on the exchange tick grid.
         PriceNotTickAligned => "PRICE_NOT_TICK_ALIGNED",
+        /// A `LIMIT` outside the session's daily price limits ([`PriceBand`]):
+        /// the exchange takes no order there. Never raised for a protective
+        /// exit, nor without a band.
+        PriceOutsideDailyLimit => "PRICE_OUTSIDE_DAILY_LIMIT",
         /// A quote is required for this order and none was supplied.
         QuoteRequired => "QUOTE_REQUIRED",
         /// Uncommitted cash does not cover the buy.
@@ -283,7 +287,8 @@ impl DenyReason {
             | DenyReason::LimitPriceMissing
             | DenyReason::LimitPriceUnexpected
             | DenyReason::LimitPriceInvalid
-            | DenyReason::PriceNotTickAligned => CheckId::TickLot,
+            | DenyReason::PriceNotTickAligned
+            | DenyReason::PriceOutsideDailyLimit => CheckId::TickLot,
             DenyReason::InsufficientBuyingPower | DenyReason::NumericOverflow => {
                 CheckId::BuyingPower
             }
@@ -474,6 +479,23 @@ fn require_label(field: &str, value: &str) -> Result<String, PreflightDeny> {
     Ok(value.to_string())
 }
 
+/// The session's daily price limits of the instrument (KRX 하한가·상한가),
+/// as the planner computed them for the order
+/// (`stock_data::order_price::kr_price_band` of the day's reference price,
+/// review D-5): check 10 refuses a `LIMIT` outside them
+/// ([`DenyReason::PriceOutsideDailyLimit`]) — the broker would refuse it
+/// anyway. Absent ([`PreflightIntent::price_band`] `None`) when not known or
+/// not fixed (US): then nothing is refused for it, and the planner states
+/// why on its decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PriceBand {
+    /// 하한가: the lowest price the session accepts.
+    pub lower: Price,
+    /// 상한가: the highest price the session accepts.
+    pub upper: Price,
+}
+
 /// The view of an order intent that preflight needs.
 ///
 /// The execution `OrderIntent` (IMP-40 §9) carries scenario pins, package
@@ -495,6 +517,7 @@ pub struct PreflightIntent {
     expected_position_revision: u64,
     execution_mode: ExecutionMode,
     lots: Vec<LotId>,
+    price_band: Option<PriceBand>,
 }
 
 impl PreflightIntent {
@@ -534,6 +557,7 @@ impl PreflightIntent {
             expected_position_revision,
             execution_mode,
             lots: Vec::new(),
+            price_band: None,
         })
     }
 
@@ -555,6 +579,19 @@ impl PreflightIntent {
     /// The lots the order trades, in id order; empty when the view names none.
     pub fn lots(&self) -> &[LotId] {
         &self.lots
+    }
+
+    /// The session's daily price limits the order was planned under
+    /// ([`PriceBand`]); `None` leaves check 10's band test out.
+    #[must_use]
+    pub fn with_price_band(mut self, band: Option<PriceBand>) -> PreflightIntent {
+        self.price_band = band;
+        self
+    }
+
+    /// The session's daily price limits, when the planner knew them.
+    pub const fn price_band(&self) -> Option<PriceBand> {
+        self.price_band
     }
 
     /// Engine-side identity of this intent.
@@ -1961,10 +1998,39 @@ fn check_tick_lot(intent: &PreflightIntent, broker: &BrokerSnapshot) -> Result<(
                         intent.market().code()
                     ),
                 )),
-                Ok(true) => Ok(()),
+                Ok(true) => check_daily_limit(intent, price),
             }
         }
     }
+}
+
+/// Check 10's band test (review D-5): a `LIMIT` outside the session's daily
+/// price limits is refused. A protective exit is never refused here — the
+/// protection fallback and a person's protective command go out whatever the
+/// band says (lead 46, D-5-BAND condition 2); a `MARKET` order has no price
+/// to test. No band, or one on another scale than the price, refuses nothing:
+/// the band is the planner's knowledge, not a requirement.
+fn check_daily_limit(intent: &PreflightIntent, price: Price) -> Result<(), PreflightDeny> {
+    let Some(band) = intent.price_band() else {
+        return Ok(());
+    };
+    if intent.is_protective()
+        || band.lower.scale() != price.scale()
+        || band.upper.scale() != price.scale()
+        || (band.lower.raw()..=band.upper.raw()).contains(&price.raw())
+    {
+        return Ok(());
+    }
+    Err(PreflightDeny::new(
+        DenyReason::PriceOutsideDailyLimit,
+        format!(
+            "limit price raw {} is outside the session's daily limits {}..={} (scale {})",
+            price.raw(),
+            band.lower.raw(),
+            band.upper.raw(),
+            price.scale()
+        ),
+    ))
 }
 
 /// Check 11 — uncommitted cash must cover a buy.
