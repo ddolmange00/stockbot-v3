@@ -8,6 +8,9 @@
    * 미장은 TradingView 위젯을 보조 차트로 볼 수 있다(자체 데이터 — 출처 줄에 명시).
    * 조작은 트레이딩뷰식(2026-10-07 대표님 A안): 도구줄 = 봉 단위 드롭다운 · [지표] 창 · 장외 포함, 차트 왼쪽 위 범례 = 켜진 지표의 이름·인자·값
    * (올리면 숨기기·지우기), 거래량 = 가격 아래 별도 칸.
+   * 첫 화면 차트(`budget`, 2026-10-14 개편 D3 가)는 겹침 예산으로 시작한다: 봉 · 거래량 · 20·60일선 · 가장 가까운 지지·저항 띠 하나씩 ·
+   * 마지막가 · 봇 레벨(`levels` — 러너 시나리오·보유가 있을 때만 부모가 준다). [차트 읽기]를 켜면 지표 창에서 고른 겹침과
+   * `readingLevels`(계획 자리·패턴 시나리오·참고 레벨)가 더해진다 — 고른 상태는 이 뷰어에 남는다.
    */
   import { NO_REASON, reasonText } from '../../blank';
   import { CHART_TFS, isIntradayTf, type ChartData, type ChartEnvelope, type ChartTf } from '../../data/instrument';
@@ -18,7 +21,7 @@
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
   import StateMark from '../../widgets/state/Mark.svelte';
-  import { chartPrefs, setLegend, setView, toggleExt } from './chartPrefs.svelte';
+  import { chartPrefs, setLegend, setReading, setView, toggleExt } from './chartPrefs.svelte';
   import { withLive } from './liveChart';
   import { priceBasisLine } from './chart';
   import TradingViewChart from './TradingViewChart.svelte';
@@ -37,6 +40,7 @@
   import SourceNote from './SourceNote.svelte';
   import type { BreakMark, StructureZone } from '../../data/instrument';
   import { kstShort, priceText } from './view';
+  import { mergeNearLevels } from './chartBudget';
 
   let {
     env,
@@ -44,8 +48,10 @@
     pending,
     since = null,
     levels = [],
+    readingLevels = [],
     planZones = [],
     runnerZone = null,
+    budget = false,
     marks = [],
     height = 380,
     tf = 'D1',
@@ -60,6 +66,10 @@
     /** 지금 요청을 보낸 시각(받는 중일 때) — 진행 줄의 경과 시간. */
     since?: number | null;
     levels?: readonly Level[];
+    /** [차트 읽기]를 켤 때만 더하는 레벨(계획 자리·패턴 시나리오·참고 레벨) — 예산 보기가 아니면 늘 더한다. */
+    readingLevels?: readonly Level[];
+    /** 첫 화면 겹침 예산으로 시작(종목분석 첫 화면). 작업면·미니 차트는 끈다. */
+    budget?: boolean;
     /** 지금 계획의 자리 상자(일봉 차트에만 — 서버 좌표가 일봉 기준). */
     planZones?: readonly PlanBox[];
     /** 러너 지지 존(세대 17) — 범례 한 줄(상자는 planZones 맨 앞). */
@@ -276,8 +286,16 @@
     }
   }
 
+  /** 겹침 예산 보기 — 첫 화면 차트이고 [차트 읽기]가 꺼져 있다. */
+  const lean = $derived(budget && !chartPrefs.reading);
+  /** 예산 보기가 켜는 겹침(값이 있을 때만): 이동평균(20·60일 — 거르기는 차트) · 존(가장 가까운 둘). */
+  const LEAN_KEYS: ReadonlySet<OverlayKey> = new Set(['ma', 'zones']);
   /** 켜져 있고 값이 있는 겹침(범례에 줄이 생긴다). */
-  const enabled = $derived<OverlayShow>(Object.fromEntries(INDICATORS.map((d) => [d.key, overlayPrefs[d.key] && !unavailable(d.key)])) as OverlayShow);
+  const enabled = $derived<OverlayShow>(Object.fromEntries(INDICATORS.map((d) => [d.key, (lean ? LEAN_KEYS.has(d.key) : overlayPrefs[d.key]) && !unavailable(d.key)])) as OverlayShow);
+  /** 차트에 그리는 레벨 — 예산 보기면 봇 레벨만, 아니면 읽기 레벨까지(같은 가격대 이름은 한 표지로 합친다). */
+  const drawnLevels = $derived(lean ? levels : mergeNearLevels([...levels, ...readingLevels], data?.bars ?? null, height));
+  /** 차트에 그리는 상자 — 예산 보기면 러너 지지 존(러너가 쓰는 값)만. */
+  const drawnZones = $derived(lean ? planZones.filter((z) => z.tone === 'runner') : planZones);
   /** 차트에 그리는 겹침 = 켜짐 − 눈 단추로 숨김. */
   const show = $derived<OverlayShow>(Object.fromEntries(INDICATORS.map((d) => [d.key, !!enabled[d.key] && !hidden.has(d.key)])) as OverlayShow);
   /** 서버 겹침이 밝힌 역할(`role`) — 존·패턴·구조(오더블록·FVG 포함)만 싣는다. 나머지 겹침은 밝히지 않음(null). */
@@ -381,6 +399,9 @@
       {#if intraday && !tvMode}
         <button type="button" class="tb" class:on={chartPrefs.ext} aria-pressed={chartPrefs.ext} use:tip={'프리·애프터·주간거래 분봉(지난 거래일 = 분봉 백필, 오늘 = 수집기 REST 테이프·이 종목을 보는 동안 받은 것 — 러너 판단에는 들어가지 않는다)'} onclick={toggleExt}>장외 포함</button>
       {/if}
+      {#if budget && !tvMode}
+        <button type="button" class="tb" class:on={chartPrefs.reading} aria-pressed={chartPrefs.reading} use:tip={'켜면 지표 창에서 고른 겹침 · 계획 자리 · 참고 레벨(거래 집중 · 가치 영역 · 매물대 · 전일 고저)을 더해 그린다. 끄면 봉 · 거래량 · 20·60일선 · 가장 가까운 지지·저항 · 봇 레벨만.'} onclick={() => setReading(!chartPrefs.reading)}>차트 읽기</button>
+      {/if}
       <span class="grow"></span>
       {#if pending}<LoadingNote label={TF_LABEL[tf] ?? null} {since} />{/if}
       {#if olderBusy}<span class="older">지난 {pageUnit(data.tf)} 받는 중</span>{/if}
@@ -427,12 +448,13 @@
         setupFocus={focusKey}
         onbreak={openEvidence}
         {resetKey}
-        {levels}
-        {planZones}
+        levels={drawnLevels}
+        planZones={drawnZones}
         {marks}
         {height}
         overlays={ov}
         {show}
+        budget={lean}
         volumePane
         label="{data.symbol} {TF_LABEL[data.tf] ?? data.tf} {view.bars.length}개"
         {onlevel}
@@ -470,8 +492,9 @@
       </CandleChart>
       <IndicatorDialog bind:open={indicatorsOpen} items={indicatorItems} ontoggle={(k) => toggleOverlay(k)} />
       <p class="legend">
-        {#if show.zones && ov?.zones?.runner}<span class="lg">존 — {ov.zones.runner}</span>{/if}
-        {#if planZones.some((z) => z.tone !== 'runner') && ov?.zones?.runner}<span class="lg"><i class="box"></i>계획 자리 상자(같은 존 계산)</span>{/if}
+        <!-- 존 설명 문단은 범례 툴팁으로(2026-10-14 개편, 명세 문제 3 — 서버 문장이 본문을 차지했다). -->
+        {#if show.zones && ov?.zones?.runner}<span class="lg nm" use:tip={ov.zones.runner}>{lean ? '가장 가까운 지지·저항 띠' : '지지·저항 존'} — 러너가 판정에 쓰지 않는 관측</span>{/if}
+        {#if drawnZones.some((z) => z.tone !== 'runner') && ov?.zones?.runner}<span class="lg"><i class="box"></i>계획 자리 상자(같은 존 계산)</span>{/if}
         {#if marks.length}<span class="lg">▼ 공시 접수일(같은 날 여럿이면 숫자)</span>{/if}
         {#if runnerZone && runnerZone.status !== 'READY'}<span class="lg"><StateMark tone="muted" label="러너 지지 존" reason={reasonText(runnerZone.blank_reason, runnerZone.status)} text="러너 지지 존 없음" /></span>{/if}
         {#if pendingBreaks}<span class="lg">● 검증 대기 {pendingBreaks}곳(원장이 설명하지 못하는 큰 하루 변동 — 자르지 않고 이어 그림)</span>{/if}
@@ -770,6 +793,11 @@
     gap: 2px 14px;
     font-size: var(--fs-12);
     color: var(--ink3);
+  }
+
+  .lg.nm {
+    text-decoration: underline dotted;
+    text-underline-offset: 3px;
   }
 
   .lg {

@@ -203,9 +203,15 @@ pub const REFERENCE_NAV: i128 = 2_000_000_000_000;
 const PPM: i128 = 1_000_000;
 /// `plan.rs` `RR_HALF_PPM`: reward/risk under 3 halves the budget.
 const RR_HALF_PPM: i128 = 500_000;
-/// The authored S04 version whose capital policy plans the starter and the
-/// ladder (`strategies/packages/S04_SWING_BREAKOUT/1.1.0` — the test below
-/// compiles it and checks its tranche policy).
+/// The authored S04 version whose capital policy first planned the starter
+/// and the ladder (`strategies/packages/S04_SWING_BREAKOUT/1.1.0` — the test
+/// below compiles it and checks its tranche policy). Only the tests name it:
+/// the plan never shows a fixed version — the ladder version it states is the
+/// active (deployed) package's own when that package plans the starter
+/// ladder, and the one-tranche plan's "if active" column names the tranche
+/// policy, not a package version (lead 08 2026-10-14: a retired version's
+/// name must not reach the desk).
+#[cfg(test)]
 pub const LADDER_PACKAGE_VERSION: &str = "1.1.0";
 /// [`rules_value`] `EDGE_CI_LOW`: an interval whose lower end is under this
 /// share is listed among the observations (a reading rule, not a gate).
@@ -2690,7 +2696,8 @@ fn package_facts(input: &PlanInput<'_>) -> Value {
         "tranche_policy": tranche,
         "plans_starter": plans_starter(&input.ir.capital_policy),
         "ladder_policy": STARTER_LADDER_POLICIES[0],
-        "ladder_version": LADDER_PACKAGE_VERSION,
+        // The deployed package's own version when it plans the starter ladder — never a fixed string.
+        "ladder_version": plans_starter(&input.ir.capital_policy).then(|| input.ir.identity.version.clone()),
         "plan_model": plan_model(input.ir).code(),
         "pinned_version": input.runner.pinned_version(),
         "active_version": input.active_version.unwrap_or(&input.ir.identity.version),
@@ -2715,6 +2722,9 @@ fn package_facts(input: &PlanInput<'_>) -> Value {
         ),
         "tranche_policy" => blank::not_applicable(
             "패키지 자본 정책이 위험 기준(RiskBased)이 아님 — 트랜치 정책 없음",
+        ),
+        "ladder_version" => blank::not_applicable(
+            "활성 판본이 1트랜치로 계획함 — 스타터 사다리를 계획하는 판본이 아님",
         ),
         _ => missing_value(key, "계획 package"),
     });
@@ -4075,7 +4085,7 @@ fn v1_ladder_value(
     } else {
         let current = vec![main_row("1R 전부")];
         let mut if_active = json!({
-            "version": LADDER_PACKAGE_VERSION,
+            "version": null,
             "tranche_policy": STARTER_LADDER_POLICIES[0],
             "rows": ladder_rows,
             "starter": starter,
@@ -4084,6 +4094,10 @@ fn v1_ladder_value(
         });
         blank::reason_nulls(&mut if_active, |key: &str| match key {
             "refusal" => planned.clone(),
+            "version" => blank::not_applicable(format!(
+                "사다리 정책 {}을 따를 때의 계획 — 배포된 판본이 아니라 정책 이름으로 부름",
+                STARTER_LADDER_POLICIES[0]
+            )),
             _ => missing_value(key, "진입 사다리 '활성 시' 열"),
         });
         let mut out = json!({
@@ -4098,13 +4112,15 @@ fn v1_ladder_value(
             "share_rule": V1_SHARE_RULE,
             "split_example": split_quantities(10),
             "text": format!(
-                "진입: 지금 판본 {version}은 1트랜치(트리거에서 1R 한 번, 사다리 판본 {LADDER_PACKAGE_VERSION} 미활성) · {LADDER_PACKAGE_VERSION} 활성 시 {full_text}"
+                "진입: 지금 판본 {version}은 1트랜치(트리거에서 1R 한 번) · 사다리 정책 {} 활성 시 {full_text}",
+                STARTER_LADDER_POLICIES[0]
             ),
             "blank_reason": null,
         });
         blank::reason_nulls(&mut out, |key: &str| match key {
             "starter" | "refusal" => blank::not_applicable(format!(
-                "지금 판본 {version}은 1트랜치 — 스타터·사다리와 그 거부는 '활성 시' 열(판본 {LADDER_PACKAGE_VERSION})에"
+                "지금 판본 {version}은 1트랜치 — 스타터·사다리와 그 거부는 '활성 시' 열(사다리 정책 {})에",
+                STARTER_LADDER_POLICIES[0]
             )),
             _ => missing_value(key, "진입 사다리(1트랜치)"),
         });

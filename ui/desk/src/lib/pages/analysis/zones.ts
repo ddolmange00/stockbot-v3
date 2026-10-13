@@ -128,3 +128,26 @@ export function zoneLines(d: ZoneDraw): string[] {
   lines.push(r ? `마지막 반응 ${r.at ?? '보이는 구간 앞'} ${r.direction === 'UP' ? '위로 벗어남' : '아래로 벗어남'}` : '마지막 반응 없음(첫 접촉 중)');
   return lines;
 }
+
+/**
+ * 첫 화면 차트의 겹침 예산(2026-10-14 개편 D3 가) — 존은 서버가 지지로 둔 것 중 마지막 종가에 가장 가까운 하나, 저항으로 둔 것 중
+ * 가장 가까운 하나만. 고르기만 한다: 존·역할·경계는 서버 값 그대로(화면이 존을 계산하지 않는다). 이탈한 존은 뺀다.
+ * 이름표는 띠 안 왼쪽에 말로("아래 지지 246,000–249,157 · 1번 닿음") — 축 표지를 쓰지 않는다. 위·아래는 종가와 띠의 자리.
+ */
+export function nearestZoneDraws(draws: readonly ZoneDraw[], close: number | null): ZoneDraw[] {
+  if (close === null || !Number.isFinite(close)) return [];
+  const dist = (d: ZoneDraw) => (close < d.lo ? d.lo - close : close > d.hi ? close - d.hi : 0);
+  let sup: ZoneDraw | null = null;
+  let res: ZoneDraw | null = null;
+  for (const d of draws) {
+    if (d.kind === 'broken' || !d.open) continue;
+    if (d.kind === 'support' && (!sup || dist(d) < dist(sup))) sup = d;
+    if (d.kind === 'resistance' && (!res || dist(d) < dist(res))) res = d;
+  }
+  const side = (d: ZoneDraw) => (close > d.hi ? '아래' : close < d.lo ? '위' : '지금 가격이 든');
+  const label = (d: ZoneDraw, role: string) => `${side(d)} ${role} ${priceText(d.zone.lo)}–${priceText(d.zone.hi)}${d.zone.touches > 0 ? ` · ${d.zone.touches}번 닿음` : ''}`;
+  const out: ZoneDraw[] = [];
+  if (res) out.push({ ...res, label: label(res, '저항') });
+  if (sup) out.push({ ...sup, label: label(sup, '지지') });
+  return out;
+}
