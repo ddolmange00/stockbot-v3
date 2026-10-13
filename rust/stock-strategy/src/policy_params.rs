@@ -1725,6 +1725,71 @@ pub fn position_policy_params(
 /// `anticipatory_observation_tf` must be the trigger timeframe (module doc,
 /// [`PositionGrammar::SwingV2`]). `None` = not declared yet: stage 7 refuses
 /// the package for it.
+/// The published versions whose ladder profile turns the T4 entry hold `ON` while their entry
+/// guard never reads it — the hold only recorded (`setup_press`), never keeping a fire back.
+/// Kept compiling for the lots and replays opened on them; [`check_entry_hold`] refuses every
+/// other (re-audit 2026-10-14: their 1.2.0 read the hold).
+pub const ENTRY_HOLD_UNREAD_PUBLISHED: [(&str, &str); 2] = [
+    ("S06_SWING_TREND_FOLLOW", "1.1.0"),
+    ("S09_VALUE_PULLBACK_BUY", "1.1.0"),
+];
+
+/// A ladder profile whose T4 entry hold is `ON` (STR-31 v1.15-b) holds leg 1 only when the
+/// entry guard reads it — `can_trigger` carries `NOT setup_hold` — and its session RVOL is
+/// declared (`SESSION.ACTIVITY`, without which every verdict is `setup_hold_unjudged`).
+/// Otherwise the profile says a fire is held and the package fires it: refused, save the
+/// versions already published ([`ENTRY_HOLD_UNREAD_PUBLISHED`]).
+fn check_entry_hold(
+    package: &ResolvedPackage,
+    position_pin: &PolicyRef,
+    params: &PositionPolicyParams,
+) -> Result<(), CompileError> {
+    let PositionPolicyParams::Ladder(ladder) = params else {
+        return Ok(());
+    };
+    if ladder
+        .profile()
+        .is_none_or(|profile| profile.entry_hold() != EntryHold::On)
+    {
+        return Ok(());
+    }
+    let raw = &package.raw;
+    let identity = (raw.identity.strategy_id.as_str(), raw.identity.version.as_str());
+    if ENTRY_HOLD_UNREAD_PUBLISHED.contains(&identity) {
+        return Ok(());
+    }
+    let tokens: Vec<&str> = raw
+        .entry
+        .can_trigger
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|token| !token.is_empty())
+        .collect();
+    let reads = tokens
+        .windows(2)
+        .any(|pair| pair[0] == "NOT" && pair[1] == "setup_hold");
+    let declared = raw
+        .data_contract
+        .required
+        .iter()
+        .chain(raw.data_contract.optional.iter().flatten())
+        .any(|requirement| requirement.capability == "SESSION.ACTIVITY");
+    if reads && declared {
+        return Ok(());
+    }
+    Err(CompileError::PolicyIncompatible {
+        position: position_pin.pin(),
+        axis: "ladder_profile_entry_hold".to_owned(),
+        expected: "ON read by the entry guard: can_trigger with NOT setup_hold, SESSION.ACTIVITY \
+                   declared"
+            .to_owned(),
+        actual: format!(
+            "can_trigger {:?}, SESSION.ACTIVITY {}",
+            raw.entry.can_trigger,
+            if declared { "declared" } else { "not declared" }
+        ),
+    })
+}
+
 fn check_observation_tf(
     body: &Body<'_>,
     params: &PositionPolicyParams,
@@ -1813,6 +1878,7 @@ pub fn resolved_policy_reading(package: &ResolvedPackage) -> Result<PolicyReadin
     let merged_body = Body::new(POSITION_SECTION, &merged_position);
     let params = read_position(&merged_body, position_grammar)?;
     check_observation_tf(&merged_body, &params, raw.entry.trigger_tf)?;
+    check_entry_hold(package, position_pin, &params)?;
     let merged_exit = merged(&exit_spec.defaults, &raw.exit_policy.body);
     check_order(
         &Body::new(EXIT_SECTION, &merged_exit),
