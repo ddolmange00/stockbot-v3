@@ -528,3 +528,79 @@ fn a_lot_states_its_re_arm_ledger_capital_action_flags_and_rebase() {
     assert_eq!(m["ca_suspect_since"], Value::Null);
     assert_eq!(position["capital_actions"], json!([]));
 }
+
+/// §15 (TRADING-PIPELINE §12-D 9): a held lot's row states its scenario now — the zone
+/// machine's revision with its X, H and bands — or the entry's revision and why no zone record
+/// exists yet; the thesis states the runner's record; every blank of both says why (SB-52).
+#[test]
+fn a_lot_states_its_scenario_now_and_its_zone_machine() {
+    let band = |at_ns: i64| {
+        json!({
+            "lo": serde_json::to_value(price(1_000)).unwrap(),
+            "hi": serde_json::to_value(price(1_020)).unwrap(),
+            "id": "res-1",
+            "at_ns": at_ns,
+        })
+    };
+    let mut memory = sidecar();
+    // Entry X 960 / H 950 (cushion 10); the band [1000, 1020] broke: X' 995, H' 985.
+    memory["entry_structure_lo"] = serde_json::to_value(price(995)).unwrap();
+    memory["zone"] = json!({
+        "rev": 2,
+        "cushion": 10,
+        "broken": band(BASE_NS + 3_600_000_000_000),
+        "last": band(BASE_NS + 3_600_000_000_000),
+        "pending_add": "PM_ADD_ZONE_BREAKOUT",
+        "m5_close_over_hi": true,
+    });
+    let world = fixture_with(held_state(), memory);
+    let data = auto(&config(&world), "KR", NOW_US);
+    let position = &data["positions"][0];
+    assert_eq!(position["scenario_revision_now"], 2, "{position}");
+    assert_eq!(position["scenario_revision_now_basis"], "ZONE_MACHINE");
+    let zone = &position["zone"];
+    assert_eq!(zone["rev"], 2);
+    assert_eq!(zone["x"], "995");
+    assert_eq!(zone["h"], "985");
+    assert_eq!(zone["support"]["id"], "res-1");
+    assert_eq!(zone["support"]["lo"], "1000");
+    assert!(zone["support"]["broke_at"].is_string(), "{zone}");
+    assert_eq!(
+        zone["support"]["strength_milli_blank_reason"]["code"],
+        "NOT_APPLICABLE"
+    );
+    assert_eq!(zone["watch"], Value::Null);
+    assert_eq!(zone["watch_blank_reason"]["code"], "NOT_APPLICABLE");
+    assert_eq!(zone["pending_add"], "PM_ADD_ZONE_BREAKOUT");
+    assert_eq!(zone["m5_close_over_hi"], true);
+    for (name, block) in [("zone", zone), ("thesis", &position["thesis"])] {
+        let unreasoned = stock_host::surface_http::blank::reasonless_nulls(block);
+        assert!(
+            unreasoned.is_empty(),
+            "{name}: null without a reason at {unreasoned:?}"
+        );
+    }
+    // The fixture's record leaves the entry ATR and target blank: the thesis says why.
+    let thesis = &position["thesis"]["memory"];
+    assert_eq!(thesis["atr_at_entry"], Value::Null);
+    assert_eq!(
+        thesis["atr_at_entry_blank_reason"]["code"],
+        "NOT_APPLICABLE"
+    );
+
+    // The plain lot: the machine has made no decision of it yet — the entry's revision,
+    // and why there is no zone record (held, with X and H).
+    let world = fixture();
+    let data = auto(&config(&world), "KR", NOW_US);
+    let position = &data["positions"][0];
+    assert_eq!(position["scenario_revision_now_basis"], "ENTRY_PIN");
+    assert_eq!(
+        position["scenario_revision_now"],
+        position["scenario_revision"]
+    );
+    assert_eq!(position["zone"], Value::Null);
+    assert_eq!(
+        position["zone_blank_reason"]["code"], "NOT_READY",
+        "{position}"
+    );
+}

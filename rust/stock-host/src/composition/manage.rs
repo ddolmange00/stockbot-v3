@@ -2878,6 +2878,71 @@ impl ManageMemory {
     pub const fn ca_suspect_since_ns(&self) -> Option<i64> {
         self.ca_suspect_since
     }
+
+    /// The zone machine's record, read-only (the desk's position rows,
+    /// `surface_http::runtime`; TRADING-PIPELINE §12-D 9 "보유 행에 현재 revision"):
+    /// `None` until the machine's first decision of the lot.
+    pub fn zone(&self) -> Option<ZoneView<'_>> {
+        self.zone.as_ref().map(|zone| ZoneView {
+            rev: zone.rev,
+            cushion: zone.cushion,
+            watch: zone.watch.as_ref().map(ZoneBand::view),
+            broken: zone.broken.as_ref().map(ZoneBand::view),
+            retested: zone.retested,
+            pending_add: zone.pending_add.as_deref(),
+            last: zone.last.as_ref().map(ZoneBand::view),
+            m5_close_over_hi: zone.m5_close_over_hi,
+        })
+    }
+}
+
+/// A held playbook lot's zone machine as [`ManageMemory::zone`] reads it (`ZoneMemory`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ZoneView<'a> {
+    /// The lot's scenario revision now: the entry's until the first breakout, one more at each.
+    pub rev: u32,
+    /// The entry's cushion `X − H` (raw, the price's scale): every new `H` is `X` less it.
+    pub cushion: i64,
+    /// The band the price came near and the machine watches.
+    pub watch: Option<ZoneBandView<'a>>,
+    /// The band last broken — the lot's support now.
+    pub broken: Option<ZoneBandView<'a>>,
+    /// Whether the broken band's retest was taken.
+    pub retested: bool,
+    /// The add a zone event asks for (`PM_ADD_ZONE_*`), until it is taken.
+    pub pending_add: Option<&'a str>,
+    /// The band of the last event (the raise's record).
+    pub last: Option<ZoneBandView<'a>>,
+    /// At the last breakout, whether the latest M5 close was over the band's high (recorded
+    /// only — decision h).
+    pub m5_close_over_hi: Option<bool>,
+}
+
+/// One band of a [`ZoneView`] (`ZoneBand`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ZoneBandView<'a> {
+    /// The band's low edge.
+    pub lo: Price,
+    /// The band's high edge.
+    pub hi: Price,
+    /// af's stable band id, when the fact states one.
+    pub id: Option<&'a str>,
+    /// af's band strength (scale 3), when the fact states it.
+    pub strength_milli: Option<i64>,
+    /// When it broke (`0` while only watched).
+    pub at_ns: i64,
+}
+
+impl ZoneBand {
+    fn view(&self) -> ZoneBandView<'_> {
+        ZoneBandView {
+            lo: self.lo,
+            hi: self.hi,
+            id: self.id.as_deref(),
+            strength_milli: self.strength_milli,
+            at_ns: self.at_ns,
+        }
+    }
 }
 
 // ── lots ─────────────────────────────────────────────────────────────────────

@@ -43,6 +43,7 @@ use super::read::{self, Position, fixed};
 use super::{at_ns, at_value, local_date};
 use crate::composition::manage::ManageMemory;
 use crate::composition::plan::RISK_BUDGETS;
+use crate::surface_http::blank;
 
 /// `STRATEGY.md` §6 포트 총 오픈 리스크(heat) 경고선: 6 % of account capital,
 /// a display line (STR-22 removed the block).
@@ -382,23 +383,51 @@ pub fn thesis_json(
         }
     };
     let price = |p: Option<Fixed>| p.map(fixed);
+    let sidecar = "runtime.sqlite position_state sidecar_json";
+    let held = position.state.qty().raw() > 0;
     let x_confirm = memory.x_confirm().map(|x| {
-        json!({
+        let mut confirm = json!({
             "date": x.date.format("%Y-%m-%d").to_string(),
             "closes_before": x.closes_before,
             "broken": x.broken,
             "price": price(x.price),
             "actual_close": price(x.actual_close),
-        })
+        });
+        blank::reason_nulls(&mut confirm, |key| match key {
+            "price" => blank::not_applicable(
+                "읽은 체결가 칸이 생기기 전에 쓴 판정 기록 — 판정이 읽은 체결가 없음",
+            ),
+            "actual_close" => blank::not_ready(
+                "판정한 날의 일봉이 아직 완료되지 않음 — 실제 종가 대조 전",
+                None,
+                None,
+                "",
+            ),
+            other => blank::unjudgeable(
+                format!("X 종가 확인 기록에 {other} 값이 없음"),
+                sidecar,
+                "값 없음",
+            ),
+        });
+        confirm
     });
     let focus: Vec<Value> = memory
         .focus()
         .iter()
-        .map(
-            |f| json!({"kind": f.kind.code(), "level": fixed(f.level), "since": at_ns(f.since_ns)}),
-        )
+        .map(|f| {
+            let mut mark =
+                json!({"kind": f.kind.code(), "level": fixed(f.level), "since": at_ns(f.since_ns)});
+            blank::reason_nulls(&mut mark, |_| {
+                blank::unjudgeable(
+                    "집중관찰 진입 시각(ns)을 RFC 3339 로 쓸 수 없음",
+                    sidecar,
+                    "범위 밖",
+                )
+            });
+            mark
+        })
         .collect();
-    let memory_json = json!({
+    let mut memory_json = json!({
         "stage": memory.stage().code(),
         "starter": memory.is_starter(),
         "sessions_seen": memory.sessions_seen(),
@@ -421,11 +450,22 @@ pub fn thesis_json(
             .ladder_legs()
             .into_iter()
             .map(|(intent, sent, ended)| {
-                json!({
+                let mut leg = json!({
                     "intent_id": intent,
                     "sent_on": sent.format("%Y-%m-%d").to_string(),
                     "ended_at": at_value(ended),
-                })
+                });
+                blank::reason_nulls(&mut leg, |_| match ended {
+                    None => blank::not_applicable(
+                        "이 leg 주문이 취소로 끝난 기록 없음 — 대기 중이거나 체결됨",
+                    ),
+                    Some(_) => blank::unjudgeable(
+                        "leg 주문이 끝난 시각(ns)을 RFC 3339 로 쓸 수 없음",
+                        sidecar,
+                        "범위 밖",
+                    ),
+                });
+                leg
             })
             .collect::<Vec<_>>(),
         "ladder_horizon": at_value(memory.ladder_horizon_ns()),
@@ -436,12 +476,58 @@ pub fn thesis_json(
         "working_exits": memory.working_exits(),
         "contradicted": memory.contradicted(),
     });
+    // SB-52: why each blank of the runner's record is blank, from what the record means.
+    blank::reason_nulls(&mut memory_json, |key| match key {
+        "bars_held" => blank::not_ready(
+            "보유 세션 관측 전 — 진입 뒤 첫 세션을 아직 세지 않음",
+            Some(0),
+            Some(1),
+            "세션",
+        ),
+        "entry_date" | "high_water" if !held => {
+            blank::not_applicable("체결 전 — 진입 거래일·진입 뒤 고점 기록 없음")
+        }
+        "entry_date" => blank::unjudgeable(
+            "진입 시각의 거래일을 시장 달력에서 찾지 못함",
+            "시장 달력(세션 일정)",
+            "날짜 없음",
+        ),
+        "high_water" => {
+            blank::not_ready("진입 체결 뒤 읽은 봉 없음 — 고점 기록 전", None, None, "")
+        }
+        "atr_at_entry" => blank::not_applicable("러너가 진입 때 일봉 ATR 을 얼리지 않음"),
+        "target_at_entry" => {
+            blank::not_applicable("러너가 진입 때 목표가를 얼리지 않음 — 목표 없는 시나리오")
+        }
+        "entry_structure_lo" => {
+            blank::not_applicable("이 로트는 진입 때 구조 무효선 X 를 얼리지 않음")
+        }
+        "risk_anchor" => blank::not_applicable("불타기 전 — 관리 R 을 다시 잡은 손절 없음"),
+        "x_confirm" => blank::not_applicable(
+            "X 종가 확인 기록 없음 — 첫 종가 판정 전이거나 X 종가 확인(SWING_PM_V3)을 쓰지 않는 로트",
+        ),
+        "x_not_ready" => blank::not_applicable("판정 시각에 읽을 체결가가 없었던 미장 거래일 없음"),
+        "x_exit" => blank::not_applicable("EXIT_BY_AVG 결정 없음"),
+        "ladder_horizon" => blank::not_applicable(
+            "사다리 Horizon 없음 — 사다리 없는 로트이거나 Horizon 을 얼리는 SWING_PM_V3 스타터 로트가 아님",
+        ),
+        "rearm_off" => blank::not_applicable(
+            "재무장 종료 기록 없음 — 사다리 없는 로트이거나 재무장이 아직 끝나지 않음",
+        ),
+        "ca_suspect_since" => blank::not_applicable("반영 안 된 기업행동 의심 없음"),
+        other => blank::unjudgeable(
+            format!("러너 관리 기록에 {other} 값이 없음"),
+            sidecar,
+            "값 없음",
+        ),
+    });
     let candidate_id = memory.candidate_id().as_str().to_string();
     let pinned = position.state.pin().originating_scenario_revision();
     let scenario = match candidate(&candidate_id) {
         Some(Ok(record)) => {
             let current = record.scenario.as_ref().map(|s| s.revision());
-            json!({
+            let ended = record.terminal.is_some();
+            let mut scenario = json!({
                 "candidate_id": candidate_id,
                 "state": record.state.code(),
                 "entry_state": record.entry.map(|e| e.code()),
@@ -450,7 +536,25 @@ pub fn thesis_json(
                 "scenario_revision": current,
                 "pinned_revision": pinned,
                 "blank_reason": null,
-            })
+            });
+            blank::reason_nulls(&mut scenario, |key| match key {
+                "entry_state" => blank::not_applicable("후보 기록에 진입 상태 없음"),
+                "terminal_reason" | "ended_at" if !ended => {
+                    blank::not_applicable("후보가 종결되지 않음")
+                }
+                "ended_at" => blank::unjudgeable(
+                    "후보 종결 시각(ns)을 RFC 3339 로 쓸 수 없음",
+                    "runtime.sqlite candidate_record",
+                    "범위 밖",
+                ),
+                "scenario_revision" => blank::not_applicable("후보 기록에 시나리오 없음"),
+                other => blank::unjudgeable(
+                    format!("후보 기록에 {other} 값이 없음"),
+                    "runtime.sqlite candidate_record",
+                    "값 없음",
+                ),
+            });
+            scenario
         }
         found => json!({
             "candidate_id": candidate_id,
