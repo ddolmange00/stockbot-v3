@@ -915,7 +915,7 @@ impl Collector {
                     .iter()
                     .enumerate()
                     .map(|(index, (namespace, fingerprint))| SessionKeyView {
-                        namespace: *namespace,
+                        namespace,
                         key_fingerprint: fingerprint.clone(),
                         wire: self.session_wires.get(index).copied().unwrap_or_default(),
                     })

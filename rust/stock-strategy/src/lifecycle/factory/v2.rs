@@ -674,13 +674,13 @@ fn under_buffer(
 
 /// The usable support bands strictly between `x` and `entry`, deepest first,
 /// as `(lo, hi, band)` on the tick grid and the lane's scale.
-fn usable_bands<'b>(
+fn usable_bands(
     market: MarketId,
-    bands: &'b [LevelBand],
+    bands: &[LevelBand],
     x: Price,
     entry: Price,
     lane: u8,
-) -> Result<Vec<(Price, Price, &'b LevelBand)>, FactoryRefusal> {
+) -> Result<Vec<(Price, Price, &LevelBand)>, FactoryRefusal> {
     let mut usable = Vec::new();
     for band in bands {
         if band.state == BandState::Broken || band.lo.raw() <= 0 || band.hi.raw() < band.lo.raw() {

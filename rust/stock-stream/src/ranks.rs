@@ -1093,9 +1093,7 @@ impl RankPoll {
         received_ns: i64,
         rows: &mut [RankRow],
     ) -> Option<String> {
-        let Some(dir) = self.raw_dir.as_ref() else {
-            return None;
-        };
+        let dir = self.raw_dir.as_ref()?;
         let local = stock_data::calendar::local_datetime(
             received_ns,
             stock_data::calendar::market_tz(list.market()),

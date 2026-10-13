@@ -192,11 +192,9 @@ async fn serve(mut stream: TcpStream, script: Script, seen: Arc<Mutex<Vec<Record
 fn credentials(submit: &str) -> PaperCredentials {
     PaperCredentials::from_env_text(
         "test.env",
-        &format!(
-            "KIS_PAPER_APP_KEY=appkey-test\nKIS_PAPER_APP_SECRET=appsecret-test\n\
-             KIS_PAPER_ACCOUNT_NO=50123456\nKIS_PAPER_ACCOUNT_PRODUCT_CODE=01\n\
-             KIS_PAPER_HTS_ID=testhts01\nKIS_PAPER_ENV=paper\n"
-        ),
+        "KIS_PAPER_APP_KEY=appkey-test\nKIS_PAPER_APP_SECRET=appsecret-test\n\
+         KIS_PAPER_ACCOUNT_NO=50123456\nKIS_PAPER_ACCOUNT_PRODUCT_CODE=01\n\
+         KIS_PAPER_HTS_ID=testhts01\nKIS_PAPER_ENV=paper\n",
     )
     .expect("credentials")
     // SB-38: the deployment's `[[paper]] submit`, as execd's opener applies it.

@@ -1316,11 +1316,9 @@ pub fn score_in(
         let mut supplied = inputs.iter().filter(|(id, _)| *id == indicator.id);
         let state = states.iter().find(|(id, _, _)| *id == indicator.id);
         let (raw, f_ppm, status) = match (supplied.next(), supplied.next(), state) {
-            (None, _, Some((_, code, f_ppm))) => (
-                None,
-                Some((*f_ppm).min(PPM)),
-                IndicatorStatus::Stated(*code),
-            ),
+            (None, _, Some((_, code, f_ppm))) => {
+                (None, Some((*f_ppm).min(PPM)), IndicatorStatus::Stated(code))
+            }
             (Some(_), _, Some(_)) => (None, None, IndicatorStatus::Duplicate),
             (None, _, None) => (None, None, IndicatorStatus::NotSupplied),
             (Some(_), Some(_), None) => (None, None, IndicatorStatus::Duplicate),
@@ -1347,11 +1345,9 @@ pub fn score_in(
 
     // Σ w·f ≤ Σ w · 10⁶, so the quotient is ≤ 10⁶ and fits a u32.
     let score_ppm = (weight_known > 0).then(|| (weighted_f / weight_known) as u32);
-    let coverage_ppm = if weight_all == 0 {
-        0
-    } else {
-        (weight_known * u64::from(PPM) / weight_all) as u32
-    };
+    let coverage_ppm = (weight_known * u64::from(PPM))
+        .checked_div(weight_all)
+        .map_or(0, |quotient| quotient as u32);
     let coverage_low = coverage_ppm < COVERAGE_CAP_PPM;
     let grade = if coverage_low {
         Grade::B
