@@ -8,7 +8,7 @@
 //! | `US_PRE` | 04:00–09:30 ET | KIS overseas `order`: 프리마켓 18:00–23:30 KST / DST 17:00–22:30 |
 //! | `US_AFTER` | the regular completion – 17:00 ET (EST) / 18:00 ET (EDT) | KIS overseas `order`: 애프터마켓 06:00–07:00 KST / DST 05:00–07:00 — **not** the exchange's 20:00 ET |
 //! | `NXT_PRE` | 08:00–08:50 KST | NXT 프리마켓; KIS order-cash `EXCG_ID_DVSN_CD = NXT` (정민님 결정 ⑦ 2026-10-14) |
-//! | `NXT_AFTER` | 15:30–20:00 KST | NXT 애프터마켓; as `NXT_PRE` |
+//! | `NXT_AFTER` | 15:40–20:00 KST | NXT 애프터마켓; as `NXT_PRE` (both from `stock_data::calendar::session`'s `KR_NXT_*`) |
 //!
 //! Every window is on a trading day of its market's calendar; a date the
 //! calendar does not cover or does not trade has none. The windows are the
@@ -35,10 +35,16 @@ use stock_execution::OrderSession;
 
 /// The KRX after-market's open and close, KST local minutes.
 const KRX_AFTER: (u32, u32) = (16 * 60, 20 * 60);
-/// NXT's pre-market, KST local minutes.
-const NXT_PRE: (u32, u32) = (8 * 60, 8 * 60 + 50);
-/// NXT's after-market, KST local minutes.
-const NXT_AFTER: (u32, u32) = (15 * 60 + 30, 20 * 60);
+/// NXT's pre-market, KST local minutes — the KR calendar's own boundaries.
+const NXT_PRE: (u32, u32) = (
+    stock_data::calendar::session::KR_NXT_PRE_OPEN.minutes_since_midnight() as u32,
+    stock_data::calendar::session::KR_PRE_AUCTION.minutes_since_midnight() as u32,
+);
+/// NXT's after-market, KST local minutes — the KR calendar's own boundaries.
+const NXT_AFTER: (u32, u32) = (
+    stock_data::calendar::session::KR_NXT_AFTER_OPEN.minutes_since_midnight() as u32,
+    stock_data::calendar::session::KR_NXT_AFTER_CLOSE.minutes_since_midnight() as u32,
+);
 /// The US pre-market's open and close, ET local minutes.
 const US_PRE: (u32, u32) = (4 * 60, 9 * 60 + 30);
 /// The end of the US after-market KIS takes orders in, ET local minutes:
@@ -169,11 +175,11 @@ mod tests {
             (kst(monday, 16, 0), kst(monday, 20, 0))
         );
         assert_eq!(window_at(&calendar, kst(monday, 16, 30)), Some(window));
-        // NXT's after-market holds 15:30–16:00 alone, then overlaps KRX's (lead 6e D7).
+        // NXT's after-market holds 15:40–16:00 alone, then overlaps KRX's (lead 6e D7).
         let nxt_after = super::window(&calendar, OrderSession::NxtAfter, monday).unwrap();
         assert_eq!(
             (nxt_after.open_ns, nxt_after.close_ns),
-            (kst(monday, 15, 30), kst(monday, 20, 0))
+            (kst(monday, 15, 40), kst(monday, 20, 0))
         );
         assert_eq!(window_at(&calendar, kst(monday, 15, 59)), Some(nxt_after));
         assert!(nxt_after.contains(kst(monday, 16, 30)), "both open at 16:30");

@@ -232,7 +232,7 @@ pub enum OrderSession {
     /// 거래를 지원하지 않으며", KIS notice 2025-02-25).
     #[serde(rename = "NXT_PRE")]
     NxtPre,
-    /// NXT's after-market, 15:30–20:00 KST (as [`OrderSession::NxtPre`]).
+    /// NXT's after-market, 15:40–20:00 KST (as [`OrderSession::NxtPre`]).
     #[serde(rename = "NXT_AFTER")]
     NxtAfter,
 }
