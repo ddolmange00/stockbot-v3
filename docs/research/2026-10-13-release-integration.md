@@ -688,3 +688,24 @@ $d='C:\t\33-int\scripts\ops\deploy\deploy-20261006.ps1'; $a=@('-Repo','C:\t\33-i
   - **백필을 설치 전에 돌리면 안 된다.** 옛 stock-analysis.exe가 KRIDX 46개를 종목으로 넣는다.
   - 설치부터 백필이 끝날 때까지 KR 섹터 두 행은 `SECTOR_BASIS_SHORT:0`이다. 이것이 정상이다.
   - 리허설에서도 같은 순서로 확인한다.
+- **미리보기 갱신(18:2x~18:3x) = 713093547**:
+  - f213e97cd: ec 14/n, 빨리감기다.
+  - d43abc04b: b6 084106e96 병합이다. WP8, FAILED_TO_EXECUTE_PROTECTION, SB-65 a가 들어 있다. manage.rs는 c2의 zone 기억과 b6의 trigger_entries를 둘 다 둔다. 매도는 lot당 하나만 산다(EXIT_WORKING). 보호 결정은 걸린 익절을 먼저 취소한다(PROTECT_CANCEL_FIRST). b6 설명이다.
+  - 4aa39857a: 5a 80ccb96dd 병합이다. 섹터 lane을 lake 세대와 판단 가능 시점마다 캐시한다.
+  - b1f0926b9와 713093547: 02 ef3125d4a와 c8157ba84 병합이다.
+    - SB-70 FEATURE_VERSION 1.7.0, SB-55 **runtime 세대 23**, 순위 30위 너머 읽기, ui_demand.v2, C1-5, KR 클래스 5종이 들어 있다.
+    - 순위 호출이 늘어난다(KR 4→28/분, US 6→18/분).
+    - 데스크가 KR daily_values 약 71.5만 행을 메모리에 든다. 이 크기는 아직 재지 않았다(설치 뒤 데스크 메모리를 실측한다).
+  - 머지마다 배열 0, 구조체 새 누락 0이다. 빌드는 아직 안 했다.
+- **설치 체크리스트 추가(리드 18:3x, 02 몫)**:
+  1. **KR 아침 체인 08:40 재시도 트리거 추가**:
+     - 손으로 등록된 작업이라 저장소에 정의가 없다.
+     - 09:20 트리거를 복사해 08:40 트리거를 하나 더 만든다.
+     - 백업 XML은 `C:\stock\etc\task-backup-20261006-krchain`이다.
+     - 체인 스크립트는 바꾸지 않는다(kr-morning-chain.cmd는 주석만 바뀐다).
+     - C1-5의 regular_session_values 자체 유예 120 s가 함께 들어간다.
+  2. **KR 클래스 표지 반영 순서**:
+     - 설치 → symbol_dictionary 작업(kr_etp_master.json 갱신) → `stock-migrate symbols bootstrap`(승인 파일, 손으로) → 다음 deploy init.
+     - 그 전까지 MEMBER_CLASS 표지는 옛 마스터 기준이다.
+  3. 02 US 신규 상장 일 단위 판본: us-daily-final.cmd 마지막 단계와 새 exe는 같은 설치로 들어가야 한다.
+- **runtime 세대 22→23은 표 추가뿐이다(02 SB-55)**: 설치 단계 d의 마이그레이션 리허설은 live 사본과 체인 경로 둘 다에서 23을 확인한다.
