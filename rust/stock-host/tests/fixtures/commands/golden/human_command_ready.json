@@ -40,8 +40,16 @@
             "allowed": true,
             "blank_reason": null,
             "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
             "kind": "PAUSE_NEW_RISK",
             "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너 상태 주의 없음 — 러너가 정상 가동으로 읽힘"
+            },
             "risk_class": "RISK_REDUCING"
           },
           {
@@ -50,14 +58,26 @@
             "block": "NOT_ALLOWED",
             "kind": "RESUME_NEW_RISK",
             "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
+            },
             "risk_class": "RISK_INCREASING"
           },
           {
             "allowed": true,
             "blank_reason": null,
             "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
             "kind": "KILL_ACTIVATE",
             "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너 상태 주의 없음 — 러너가 정상 가동으로 읽힘"
+            },
             "risk_class": "RISK_REDUCING"
           },
           {
@@ -66,14 +86,26 @@
             "block": "NOT_ALLOWED",
             "kind": "KILL_RELEASE",
             "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
+            },
             "risk_class": "RISK_INCREASING"
           },
           {
             "allowed": true,
             "blank_reason": null,
             "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
             "kind": "REQUEST_RECONCILE",
             "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너 상태 주의 없음 — 러너가 정상 가동으로 읽힘"
+            },
             "risk_class": "RISK_REDUCING"
           }
         ],
@@ -101,8 +133,16 @@
             "allowed": true,
             "blank_reason": null,
             "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
             "kind": "PAUSE_NEW_RISK",
             "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너 상태 주의 없음 — 러너가 정상 가동으로 읽힘"
+            },
             "risk_class": "RISK_REDUCING"
           },
           {
@@ -111,14 +151,26 @@
             "block": "NOT_ALLOWED",
             "kind": "RESUME_NEW_RISK",
             "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
+            },
             "risk_class": "RISK_INCREASING"
           },
           {
             "allowed": true,
             "blank_reason": null,
             "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
             "kind": "KILL_ACTIVATE",
             "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너 상태 주의 없음 — 러너가 정상 가동으로 읽힘"
+            },
             "risk_class": "RISK_REDUCING"
           },
           {
@@ -127,14 +179,26 @@
             "block": "NOT_ALLOWED",
             "kind": "KILL_RELEASE",
             "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
+            },
             "risk_class": "RISK_INCREASING"
           },
           {
             "allowed": true,
             "blank_reason": null,
             "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
             "kind": "REQUEST_RECONCILE",
             "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너 상태 주의 없음 — 러너가 정상 가동으로 읽힘"
+            },
             "risk_class": "RISK_REDUCING"
           }
         ],
@@ -162,22 +226,46 @@
             "allowed": true,
             "blank_reason": null,
             "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
             "kind": "DRAIN",
             "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너 상태 주의 없음 — 러너가 정상 가동으로 읽힘"
+            },
             "risk_class": "RISK_REDUCING"
           },
           {
             "allowed": true,
             "blank_reason": null,
             "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
             "kind": "STOP",
             "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너 상태 주의 없음 — 러너가 정상 가동으로 읽힘"
+            },
             "risk_class": "RISK_REDUCING"
           }
         ],
         "control": null,
+        "control_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "플랫폼 범위 명령(종료 절차·정지)은 계좌 제어 행이 없음"
+        },
         "gaps": [],
         "market": null,
+        "market_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "플랫폼 범위 — 시장 없음"
+        },
         "revision": 0,
         "revision_blank_reason": null,
         "scope": "PLATFORM",
@@ -192,6 +280,10 @@
     {
       "blank_reason": null,
       "mtime": null,
+      "mtime_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "이 원천 항목은 수정 시각을 싣지 않음 — 데이터베이스·파티션 디렉터리·계산 원천처럼 표면이 시각을 따로 기록하지 않는 원천"
+      },
       "name": "runtime_db",
       "path": "<state>/runtime.sqlite",
       "status": "OK"

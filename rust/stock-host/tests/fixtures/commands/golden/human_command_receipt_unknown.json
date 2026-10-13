@@ -3,6 +3,10 @@
     "asked_at": "2026-09-26T00:00:00.000000Z",
     "command_id": "desk-rst-00000001",
     "door_error": null,
+    "door_error_blank_reason": {
+      "code": "NOT_APPLICABLE",
+      "text": "이 서버가 이 명령의 전달 실패를 받지 않음 — 도어 오류 없음"
+    },
     "expected_revision": 0,
     "in_flight": false,
     "kind": "KILL_ACTIVATE",
