@@ -56,7 +56,9 @@
 //!   print is refused, never rounded. Quality is the KR rule: `HEALTHY` with a
 //!   turnover (`eamt`) whose average price lies in the bar
 //!   (`stock_data::volume_basis::turnover_within_bar`), else `DEGRADED` — the
-//!   rule of the websocket and the minute history alike. The volume is
+//!   rule of the websocket and the minute history alike — with the minute
+//!   history's one dollar either way, `eamt` being whole dollars
+//!   (`stock_data::volume_basis::turnover_tolerance`, lead 46 2026-10-13). The volume is
 //!   exchange prints only, no off-exchange TRF volume
 //!   (`stock_data::volume_basis::volume_basis`, measured 2026-10-05: = the
 //!   minute history = the websocket's prints); that is the source's volume
@@ -139,7 +141,10 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
-use stock_data::volume_basis::{MinuteSession, minute_session, turnover_within_bar};
+use stock_data::volume_basis::{
+    MinuteSession, minute_session, turnover_tolerance, turnover_within_bar,
+    turnover_within_bar_tolerating,
+};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::lake::bars_partition_bucketed;
 use stock_domain::market::MarketId;
@@ -914,11 +919,13 @@ impl Lane {
                     .filter(|value| turnover_within_bar(row.low, row.high, row.volume, *value));
                 (0, turnover, turnover.is_some())
             }
-            // The same check on the given minute value (module doc).
+            // The same check on the given minute value, tolerating its whole dollars
+            // (module doc; `stock_data::volume_basis::turnover_tolerance`).
             MarketId::Us => {
-                let turnover = row
-                    .value
-                    .filter(|value| turnover_within_bar(row.low, row.high, row.volume, *value));
+                let tolerance = turnover_tolerance(MarketId::Us, TAPE_SOURCE_ID);
+                let turnover = row.value.filter(|value| {
+                    turnover_within_bar_tolerating(row.low, row.high, row.volume, *value, tolerance)
+                });
                 (US_SCALE, turnover, turnover.is_some())
             }
         };

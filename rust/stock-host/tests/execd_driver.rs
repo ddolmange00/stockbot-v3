@@ -929,7 +929,7 @@ fn a_us_kis_minute_row_is_taken_at_the_quality_its_values_earn() {
     };
     assert_eq!(quality(&us), Quality::Healthy);
     // `kis_overseas_minute` states whole dollars: within one dollar (10,000 raw)
-    // of the bar is tolerated, a tick beyond that is not; the REST tape is exact.
+    // of the bar is tolerated, a tick beyond that is not; the REST tape alike (2026-10-13).
     let mut within = us.clone();
     within.turnover = Some(2_510_000 * 400 + 10_000);
     assert_eq!(quality(&within), Quality::Healthy, "within a dollar");
@@ -940,13 +940,17 @@ fn a_us_kis_minute_row_is_taken_at_the_quality_its_values_earn() {
         Quality::Degraded,
         "average price above the high by more than a dollar"
     );
+    // The US REST tape reads the same whole-dollar `eamt` (lead 46 2026-10-13): the same dollar.
     let mut rest_within = within.clone();
     rest_within.source_id = "kis-rest".to_string();
     assert_eq!(
         quality(&rest_within),
-        Quality::Degraded,
-        "the REST tape is exact"
+        Quality::Healthy,
+        "the REST tape tolerates the same dollar"
     );
+    let mut rest_outside = outside.clone();
+    rest_outside.source_id = "kis-rest".to_string();
+    assert_eq!(quality(&rest_outside), Quality::Degraded);
     let mut no_turnover = us.clone();
     no_turnover.turnover = None;
     assert_eq!(quality(&no_turnover), Quality::Degraded);
