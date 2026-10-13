@@ -5990,6 +5990,19 @@ struct Judge {
 }
 
 impl Judge {
+    /// The judge with the KR 하한가 lock read at `price` — the price the
+    /// decision reads (IN-0064): a mark at or under the session's lower
+    /// limit locks a protective sell whatever the lot's previous mark was.
+    fn at_price(mut self, price: Price) -> Judge {
+        if let Ok(band) = self.instrument.price_band
+            && price.scale() == band.lower.scale()
+            && price.raw() <= band.lower.raw()
+        {
+            self.lower_limit_locked = true;
+        }
+        self
+    }
+
     fn new(
         gates: &ManageGates,
         account: &AccountGates,
@@ -10184,7 +10197,9 @@ fn mark_step(
     }
     let now = at.decision_at_ns();
     let account = gates_of(gates, lot)?;
-    let judge = Judge::new(gates, account, lot, mark.session, now, calendar);
+    // IN-0064: the lock is judged at the price this decision reads — the
+    // lot's mark is the previous price until the decision feeds this one.
+    let judge = Judge::new(gates, account, lot, mark.session, now, calendar).at_price(mark.price);
     if lot.memory.contradicted {
         hold(work, lot, Cause::Lattice, HoldReason::LotContradiction);
         return Ok(());
@@ -13483,33 +13498,36 @@ mod tests {
 
     #[test]
     fn every_cause_round_trips_its_code() {
-        let causes = Rule::ALL.map(Cause::Rule).into_iter().chain([
-            Cause::ProtectionDeadline,
-            Cause::HumanProtect,
-            Cause::HumanReduce,
-            Cause::AdverseDisclosure,
-            Cause::AnticipatoryStop,
-            Cause::CloseConfirmBreak,
-            Cause::TargetReached,
-            Cause::Lattice,
-            Cause::Reconcile,
-            Cause::Execution,
-            Cause::Kill,
-            Cause::LadderLeg,
-            Cause::LadderDiscard,
-            Cause::LadderUnderStop,
-            Cause::MainEntry,
-            Cause::ThesisInvalidated,
-            Cause::ExitByAvgStopLoss,
-            Cause::ExitByAvgTakeProfit,
-            Cause::LadderRearm,
-            Cause::InvalidationJudgement,
-            Cause::FailedBreakout,
-            Cause::LegsWithdrawnOnZoneBreakout,
-            Cause::ZoneRejectTakeProfit,
-            Cause::AfterHoursBreach,
-        ])
-        .chain(stock_strategy::playbook::pm::Invalidation::ALL.map(Cause::PlaybookInvalid));
+        let causes = Rule::ALL
+            .map(Cause::Rule)
+            .into_iter()
+            .chain([
+                Cause::ProtectionDeadline,
+                Cause::HumanProtect,
+                Cause::HumanReduce,
+                Cause::AdverseDisclosure,
+                Cause::AnticipatoryStop,
+                Cause::CloseConfirmBreak,
+                Cause::TargetReached,
+                Cause::Lattice,
+                Cause::Reconcile,
+                Cause::Execution,
+                Cause::Kill,
+                Cause::LadderLeg,
+                Cause::LadderDiscard,
+                Cause::LadderUnderStop,
+                Cause::MainEntry,
+                Cause::ThesisInvalidated,
+                Cause::ExitByAvgStopLoss,
+                Cause::ExitByAvgTakeProfit,
+                Cause::LadderRearm,
+                Cause::InvalidationJudgement,
+                Cause::FailedBreakout,
+                Cause::LegsWithdrawnOnZoneBreakout,
+                Cause::ZoneRejectTakeProfit,
+                Cause::AfterHoursBreach,
+            ])
+            .chain(stock_strategy::playbook::pm::Invalidation::ALL.map(Cause::PlaybookInvalid));
         for cause in causes {
             assert_eq!(Cause::from_code(cause.code()).expect("parse"), cause);
             let json = serde_json::to_string(&cause).expect("json");

@@ -3125,6 +3125,8 @@ fn a_paper_account_declared_before_its_key_is_off_and_shadow_is_ready() {
     let step = time(day(8, 55, 1));
     venue.tick(&mut execd, step).expect("a Shadow step");
     let mut readiness = VenueReadiness::new();
+    // SB-48 D-6: the venue opened with its execution modes (`local.rs`).
+    readiness.mode_loaded("SHADOW_VENUE_OPENED test");
     readiness
         .note(step, venue.reconcile_book(&execd))
         .expect("noted");
