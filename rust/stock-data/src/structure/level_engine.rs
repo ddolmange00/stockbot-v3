@@ -110,6 +110,14 @@ pub enum EvidenceKind {
     HighAllTime,
     /// A moving average (E5).
     MovingAverage,
+    /// The session VWAP (intraday, `structure::intraday_bands`).
+    SessionVwap,
+    /// A ±1σ / ±2σ band around the session VWAP (intraday).
+    VwapBand,
+    /// An edge of a completed 5/15/30-minute opening range (intraday).
+    OpeningRange,
+    /// The level of the latest live M15 swing break, BOS or CHoCH (intraday).
+    StructureBreak,
 }
 
 impl EvidenceKind {
@@ -130,6 +138,10 @@ impl EvidenceKind {
             EvidenceKind::High52w => "HIGH_52W",
             EvidenceKind::HighAllTime => "HIGH_ALL_TIME",
             EvidenceKind::MovingAverage => "MA",
+            EvidenceKind::SessionVwap => "SESSION_VWAP",
+            EvidenceKind::VwapBand => "VWAP_BAND",
+            EvidenceKind::OpeningRange => "OPENING_RANGE",
+            EvidenceKind::StructureBreak => "STRUCTURE_BREAK",
         }
     }
 }
@@ -202,10 +214,11 @@ pub const fn kind_weight(kind: EvidenceKind) -> f64 {
         | EvidenceKind::Hvn
         | EvidenceKind::AnchoredVwap
         | EvidenceKind::PriorHigh
-        | EvidenceKind::PriorLow => 0.6,
-        EvidenceKind::GapEdge | EvidenceKind::MovingAverage => 0.5,
-        EvidenceKind::PriorClose => 0.4,
-        EvidenceKind::Lvn => 0.3,
+        | EvidenceKind::PriorLow
+        | EvidenceKind::SessionVwap => 0.6,
+        EvidenceKind::GapEdge | EvidenceKind::MovingAverage | EvidenceKind::StructureBreak => 0.5,
+        EvidenceKind::PriorClose | EvidenceKind::OpeningRange => 0.4,
+        EvidenceKind::Lvn | EvidenceKind::VwapBand => 0.3,
     }
 }
 

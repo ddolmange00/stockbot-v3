@@ -302,6 +302,15 @@ fn the_book_reads_a_partition_once_per_generation_and_answers_at_the_cutoff() {
         .expect("revision 1 knowable");
     assert_eq!(last.revision, 1);
     assert_eq!(book.session(MarketId::Kr, "000660", day, i64::MAX), None);
+    // the anchored-VWAP sums of revision 0: Σ 2 × bin low × volume over bins 710..713 of 100
+    let sum = book
+        .session_sum(MarketId::Kr, "005930", day, EVENING + grace)
+        .expect("sums");
+    assert_eq!(
+        (sum.num2, sum.volume, sum.low_raw, sum.high_raw),
+        (1_423_000, 10, 71_000, 71_400)
+    );
+    assert_eq!(book.sums_from(MarketId::Kr), book.held_from(MarketId::Kr));
 
     // the stamp moves when a row becomes knowable, not in between
     let before = book.stamp(MarketId::Kr, EVENING + grace - 1);
