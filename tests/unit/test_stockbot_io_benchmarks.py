@@ -344,6 +344,14 @@ ingest_daily = _load_script()
 KR_DAYS = [date(2026, 9, 22), date(2026, 9, 23)]
 
 
+def index_calls(seen: list[httpx.Request], iscd: str = "0001") -> list[httpx.Request]:
+    """The KIS index-daily calls of one index (``0001`` KOSPI, the direction benchmark; ``1001``
+    KOSDAQ, SB-56's board index taken by the same daily run)."""
+    return [
+        r for r in seen if r.url.path == INDEX_PATH and r.url.params["FID_INPUT_ISCD"] == iscd
+    ]
+
+
 def kr_sessions(market: str, start: date, end: date) -> list[tuple[date, int]]:
     close = lambda d: int(datetime(d.year, d.month, d.day, 6, 30, tzinfo=UTC).timestamp()) * 10**9  # noqa: E731
     return [(d, close(d)) for d in KR_DAYS if start <= d <= end]
@@ -400,11 +408,17 @@ def test_daily_run_keeps_kospi_fresh_without_it_counting_as_a_stock_day(tmp_path
         assert ingest_daily.main(argv, client=client, **run) == 0
     paths = [r.url.path for r in seen]
     assert any(p.startswith("/svc/apis/") for p in paths), "종목 일봉은 여전히 받는다"
-    (window_call,) = [r for r in seen if r.url.path == INDEX_PATH]
+    (window_call,) = index_calls(seen)
     assert window_call.url.params["FID_INPUT_DATE_1"] == "20260923", "있는 날도 창을 다시 받는다(정정 기록)"
     rows = stockcore.lake_read_bars(str(tmp_path / "canonical"), "KR", "D1", "2026-09-23")["rows"]
     day = session_open_ns("KR", "2026-09-23")
-    assert {r["instrument_id"] for r in rows if r["ts_ns"] == day} == {"005930", "035720", "KOSPI"}
+    # SB-56: the KOSDAQ board's own index comes with the same run.
+    assert {r["instrument_id"] for r in rows if r["ts_ns"] == day} == {
+        "005930",
+        "035720",
+        "KOSPI",
+        "KOSDAQ",
+    }
     assert {r["revision"] for r in rows if r["instrument_id"] == "KOSPI"} == {0}, "같은 값 = 재관측"
 
     # 새 거래일이 오면 기준지수도 그날만큼 받는다.
@@ -415,7 +429,7 @@ def test_daily_run_keeps_kospi_fresh_without_it_counting_as_a_stock_day(tmp_path
         run["now_ns"] = Clock(KR_NOW + 5 * 86_400 * 10**9)
         with kis_handler(later, seen=seen, krx=krx_boards) as client:
             assert ingest_daily.main(argv, client=client, **run) == 0
-        (index_call,) = [r for r in seen if r.url.path == INDEX_PATH]
+        (index_call,) = index_calls(seen)
         assert index_call.url.params["FID_INPUT_DATE_1"] == "20260928"
         rows = stockcore.lake_read_bars(str(tmp_path / "canonical"), "KR", "D1", "2026-09-28")[
             "rows"
@@ -461,8 +475,12 @@ def test_daily_run_takes_a_kr_index_day_only_once_it_is_final(tmp_path: Path) ->
     seen: list[httpx.Request] = []
     with kis_handler(index_days, seen=seen, krx=krx_boards) as client:
         assert ingest_daily.main(argv, client=client, **run) == 0
-    (call,) = [r for r in seen if r.url.path == INDEX_PATH]
+    (call,) = index_calls(seen)
     assert call.url.params["FID_INPUT_DATE_1"] == "20260922", "the day is not final at 17:00"
+    assert [r.url.params["FID_INPUT_DATE_1"] for r in index_calls(seen, "1001")] in (
+        [],
+        ["20260922"],
+    ), "SB-56's KOSDAQ board index follows the same 18:30 rule"
     day = session_open_ns("KR", "2026-09-23")
     rows = stockcore.lake_read_bars(str(tmp_path / "canonical"), "KR", "D1", "2026-09-23")["rows"]
     assert not [r for r in rows if r["instrument_id"] == "KOSPI" and r["ts_ns"] == day]
@@ -471,7 +489,7 @@ def test_daily_run_takes_a_kr_index_day_only_once_it_is_final(tmp_path: Path) ->
     run["now_ns"] = Clock(KR_NOW)  # 19:00 KST
     with kis_handler(index_days, seen=seen, krx=krx_boards) as client:
         assert ingest_daily.main(argv, client=client, **run) == 0
-    (call,) = [r for r in seen if r.url.path == INDEX_PATH]
+    (call,) = index_calls(seen)
     assert call.url.params["FID_INPUT_DATE_1"] == "20260923"
     rows = stockcore.lake_read_bars(str(tmp_path / "canonical"), "KR", "D1", "2026-09-23")["rows"]
     assert [r for r in rows if r["instrument_id"] == "KOSPI" and r["ts_ns"] == day]
@@ -504,7 +522,7 @@ def test_daily_run_backfills_benchmark_history_once_when_the_gate_window_is_shor
     seen: list[httpx.Request] = []
     with kis_handler(table, seen=seen, krx=krx_boards) as client:
         assert ingest_daily.main(argv, client=client, **run) == 0
-    assert [r for r in seen if r.url.path == INDEX_PATH], "이력이 짧으면 기준지수 이력을 받는다"
+    assert index_calls(seen), "이력이 짧으면 기준지수 이력을 받는다"
     first = weekday_sessions("KR", date(2026, 1, 1), date(2026, 9, 23))[-30][0]
     rows = stockcore.lake_read_bars(str(tmp_path / "canonical"), "KR", "D1", first.isoformat())["rows"]
     assert session_open_ns("KR", first.isoformat()) in {
@@ -517,9 +535,9 @@ def test_daily_run_backfills_benchmark_history_once_when_the_gate_window_is_shor
     run["now_ns"] = Clock(KR_NOW)
     with kis_handler(table, seen=seen, krx=krx_boards) as client:
         assert ingest_daily.main(argv, client=client, **run) == 0
-    assert len([r for r in seen if r.url.path == INDEX_PATH]) == 1, "이력이 차면 창만 다시 받는다"
+    assert len(index_calls(seen)) == 1, "이력이 차면 창만 다시 받는다"
     log = next((tmp_path / "state" / "logs" / "ingest_daily").glob("KR-*.log")).read_text(encoding="utf-8")
-    assert log.count("이력 적재") == 1
+    assert log.count("기준지수 KOSPI 이력이") == 1, "KOSPI's history is loaded once"
     assert stockcore.lake_current_generation(str(tmp_path / "canonical"), "bars", partition) == before
 
 
