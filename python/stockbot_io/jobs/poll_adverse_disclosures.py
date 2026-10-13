@@ -28,6 +28,15 @@ US poll reads every **core** target each run — the claims that hold risk or ar
 ``ceil(n / 40)`` polls, and ``--us-since-days`` overlaps far longer than that, so a filing is late, never
 missed. ``near_rotation`` in the summary says which slice.
 
+**US receipts** (SB-54, lead 46 2026-10-13; the runner's 8-K no-news window reads them, c2): a filer
+without an 8-K leaves no ``events`` row, so "none" and "not read" looked the same. Every filer read
+whose response normalised commits one ``sec_fetch_receipts.v1`` row per instrument its CIK window (else
+its ticker) covers at the fetch: ``fetched_at_ns`` (the response), ``recent_from_ns`` (the oldest
+``acceptanceDateTime`` in ``filings.recent`` — the unit the runner places an 8-K by),
+``recent_count``, ``recent_truncated`` (``filings.files`` pages left unread), ``since_date`` and
+``source`` (``poll``, or ``backfill`` for a ``--universe``/``--us-since`` run), partitioned by the
+fetch's New York day. A filer the read or the normaliser failed for has no receipt: not read.
+
 **KR** — DART ``list.json`` for the KST date, filing types ``I`` (거래소공시: 감사의견·횡령/배임·상장폐지·
 부도·거래정지·조회공시) and ``B`` (주요사항보고: 감자·유상증자·회생 …) — the ⑤ seven and the A11 five
 are filed under these two — every page, all companies (one query per type instead of one per target);
@@ -75,11 +84,12 @@ import json
 import os
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import httpx
+import stockcore
 
 from .. import events_layout
 from ..fsio import atomic_write_json, read_json
@@ -284,6 +294,91 @@ def universe_symbols(doc: Any) -> set[str]:
     return out
 
 
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+RECEIPTS_DATASET = "sec_fetch_receipts"
+
+
+def accepted_ns(text: Any) -> int | None:
+    """SEC ``acceptanceDateTime`` (``2026-10-06T16:05:09.000Z``) → ns since the epoch, exactly; ``None``
+    when it does not parse."""
+    try:
+        moment = datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        return None
+    return (moment - EPOCH) // timedelta(microseconds=1) * 1_000
+
+
+def receipt_rows(
+    provider: SecEventsProvider,
+    body: Mapping[str, Any],
+    tickers: Sequence[str],
+    *,
+    symbol_master: str,
+    fetched_at_ns: int,
+    since: str,
+    source: str,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """The ``sec_fetch_receipts.v1`` rows of one filer read (module doc, "US receipts"), without
+    ``ingested_at_ns`` (the commit sets it); the second item says why there are none."""
+    filings = body.get("filings") if isinstance(body, Mapping) else None
+    recent = (filings or {}).get("recent") or {}
+    count = len(recent.get("accessionNumber") or [])
+    accepted = [ns for ns in map(accepted_ns, recent.get("acceptanceDateTime") or []) if ns is not None]
+    if count and len(accepted) != count:
+        return [], "acceptanceDateTime unreadable for some filings"
+    ids = list(provider._by_cik(fetched_at_ns))  # the provider's own CIK-window lookup
+    if not ids:
+        verdicts = stockcore.symbol_resolve(
+            symbol_master, "US", list(tickers), provider=provider.provider_id, at_ns=fetched_at_ns
+        )
+        ids = [v["instrument_id"] for v in verdicts if v.get("status") == "RESOLVED"]
+    if not ids:
+        return [], "no instrument resolved for the filer"
+    ticker = sorted(tickers)[0]
+    rows = []
+    for instrument_id in sorted(set(ids)):
+        rows.append({
+            "receipt_id": f"US:{instrument_id}:{fetched_at_ns}",
+            "market": "US",
+            "instrument_id": instrument_id,
+            "ticker": ticker,
+            "cik": int(provider.cik),
+            "fetched_at_ns": fetched_at_ns,
+            "recent_from_ns": min(accepted) if accepted else None,
+            "recent_count": count,
+            "recent_truncated": bool((filings or {}).get("files")),
+            "since_date": since,
+            "source": source,
+            "source_id": provider.provider_id,
+            "available_at_ns": fetched_at_ns,
+        })
+    return rows, None
+
+
+def commit_receipts(lake: Path, rows: list[dict[str, Any]], args, now_ns) -> list[dict[str, Any]]:
+    """Per New York day: read → union → CAS commit → gc (``_open_commit``), every row ingested now."""
+    from zoneinfo import ZoneInfo
+
+    new_york = ZoneInfo("America/New_York")
+    ingested = now_ns()
+    by_partition: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        day = datetime.fromtimestamp(row["fetched_at_ns"] / 1_000_000_000, new_york).date().isoformat()
+        partition = stockcore.canonical_partition(RECEIPTS_DATASET, day, market="US")
+        by_partition.setdefault(partition, []).append({**row, "ingested_at_ns": ingested})
+    out = []
+    for partition, part in sorted(by_partition.items()):
+        outcome = commit_partition(
+            lake, RECEIPTS_DATASET, partition, part, writer_id=WRITER_ID, dry_run=args.dry_run,
+            gc_args=args, now_ns=now_ns, label="poll_adverse_disclosures",
+        )
+        out.append({"partition": partition, "offered": outcome.rows, "added": len(outcome.added),
+                    "generation": outcome.generation})
+    return out
+
+
 def sec_cik(ciks: Mapping[str, int], ticker: str) -> int | None:
     """The filer of a listing symbol in SEC's ticker table — class shares are ``BRK-B`` there,
     ``BRK.B`` in the master and ``BRK/B`` at KIS."""
@@ -442,6 +537,7 @@ def main(
     except (events_layout.LayoutPending, OSError, ValueError) as exc:
         return done(EXIT_LAKE, error=str(exc))
     owned = client is None
+    receipt_list: list[dict[str, Any]] = []
     http = client if client is not None else httpx.Client()
     try:
         if args.market == "KR":
@@ -511,6 +607,7 @@ def main(
                 else:
                     by_cik.setdefault(cik, []).append(ticker)
             kinds: dict[str, int] = {}
+            receipt_source = "backfill" if (args.universe or args.us_since) else "poll"
             unresolved_rows = 0
             short_window: list[str] = []
             previous = os.environ.get(args.user_agent_env)
@@ -528,10 +625,23 @@ def main(
                             user_agent_env=args.user_agent_env, since=since, now_ns=now_ns,
                         )
                         raw = fetch_submissions(sec, provider, RawRequest("US", day.isoformat()), now_ns)
+                        fetched_at_ns = now_ns()
                         report = provider.normalize_report(raw)
                     except (ProviderError, ValueError) as exc:
                         summary.setdefault("failed", []).append(f"{'/'.join(tickers)}: {exc}")
                         continue
+                    # SB-54: what this read covered, only for a response that normalised.
+                    try:
+                        receipts, why = receipt_rows(
+                            provider, raw.payloads[0].body, tickers,
+                            symbol_master=args.symbol_master, fetched_at_ns=fetched_at_ns,
+                            since=since, source=receipt_source,
+                        )
+                    except (RuntimeError, ValueError) as exc:
+                        receipts, why = [], str(exc)
+                    if why:
+                        summary.setdefault("no_receipt", []).append(f"{'/'.join(tickers)}: {why}")
+                    receipt_list.extend(receipts)
                     if recent_misses_since(raw.payloads[0].body, since):
                         short_window.append("/".join(tickers))
                     unresolved_rows += report.unresolved_rows
@@ -560,6 +670,12 @@ def main(
             partitions = _commit(lake, rows, args, now_ns)
         except (ValueError, RuntimeError, OSError) as exc:
             return done(EXIT_LAKE, error=str(exc), rows=len(rows))
+        if args.market == "US" and receipt_list:
+            # After the events: a receipt never says "read" for filings the lake does not hold.
+            try:
+                summary["receipts"] = commit_receipts(lake, receipt_list, args, now_ns)
+            except (ValueError, RuntimeError, OSError) as exc:
+                return done(EXIT_LAKE, error=f"receipts: {exc}", rows=len(rows), partitions=partitions)
         return done(EXIT_OK, rows=len(rows), partitions=partitions)
     finally:
         if owned:

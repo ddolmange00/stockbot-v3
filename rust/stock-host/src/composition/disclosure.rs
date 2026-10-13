@@ -361,7 +361,7 @@ pub enum CatalystReading {
 pub enum NewsWindow {
     /// The span cannot be read: a cause code and what it means.
     Unknown {
-        /// `US_8K_NOT_WIRED` · `CALENDAR_UNKNOWN` · `NO_DISCLOSURE_SNAPSHOT` ·
+        /// `US_8K_COVERAGE_UNSTATED` · `CALENDAR_UNKNOWN` · `NO_DISCLOSURE_SNAPSHOT` ·
         /// `DISCLOSURE_LIST_SHORT` · `DISCLOSURE_LIST_MISSING` · `DISCLOSURE_SOURCE_UNSUPPORTED`.
         code: &'static str,
         /// Why, in words.
@@ -379,35 +379,67 @@ pub enum NewsWindow {
     },
 }
 
+/// The 8-K items that make a filing material for `no_news_window` (SB-54) [U]: the
+/// agreements, the completed transactions and results, the triggering events, the listing
+/// and security changes, the auditor and non-reliance items, control and officers, the
+/// articles, Regulation FD and other events. Not material: 5.04 (blackout notice), 5.05
+/// (code of ethics), 5.06 (shell status), 5.07 (the vote), 5.08 (nominations), 6.xx
+/// (asset-backed), 9.01 (exhibits). An 8-K naming no item, or an item this list does not
+/// know, counts as material: a "no news" claim errs toward news.
+pub const MATERIAL_8K_ITEMS: [&str; 21] = [
+    "1.01", "1.02", "1.03", "1.04", "1.05", "2.01", "2.02", "2.03", "2.04", "2.05", "2.06", "3.01",
+    "3.02", "3.03", "4.01", "4.02", "5.01", "5.02", "5.03", "7.01", "8.01",
+];
+
+/// The 8-K items no filing makes material ([`MATERIAL_8K_ITEMS`]).
+const ROUTINE_8K_ITEMS: [&str; 6] = ["5.04", "5.05", "5.06", "5.07", "5.08", "9.01"];
+
+/// Whether an SEC filing's form-and-items text (`8-K:2.02,9.01`, `8-K/A:5.02`) is a material
+/// 8-K ([`MATERIAL_8K_ITEMS`]); its sign is not judged.
+pub fn material_8k(form_items: &str) -> bool {
+    let (form, items) = form_items.split_once(':').unwrap_or((form_items, ""));
+    if !matches!(form.trim(), "8-K" | "8-K/A") {
+        return false;
+    }
+    let items: Vec<&str> = items
+        .split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .collect();
+    items.is_empty()
+        || items.iter().any(|item| {
+            MATERIAL_8K_ITEMS.contains(item)
+                || (!ROUTINE_8K_ITEMS.contains(item) && !item.starts_with("6."))
+        })
+}
+
 /// The [`NewsWindow`] of `instrument` from `from` at `at_ns`: the admissible DART list's material
 /// filings dated `from ..= the previous closed session`, plus the poll's material filings of the
 /// decision day. A material filing the poll holds today is read even when the list is short.
+/// In the US the filings are the SEC 8-Ks (`sec`, SB-54): a material one dated in the window
+/// or today is 0; none is `US_8K_COVERAGE_UNSTATED` until the receipts state how far each
+/// filer's list was fetched (`sec_fetch_receipts`, af).
+#[allow(clippy::too_many_arguments)]
 pub fn news_window(
     book: Option<&AccInputBook>,
     polled: &[PolledFiling],
+    sec: &[PolledFiling],
+    receipts: &[super::runner_inputs::SecReceipt],
     calendar: &dyn MarketCalendar,
     market: MarketId,
     instrument: &str,
     from: NaiveDate,
     at_ns: i64,
 ) -> NewsWindow {
-    if !applies(market) {
-        // US filings exist (SEC 8-K: the F-8 poll, the events backfill per CIK), but the runner
-        // reads no `events` partition of them and no per-filer statement of how far a CIK's
-        // list is complete — so "none found" could not mean none (lead 46: never "not
-        // applicable"; the next work item).
-        return NewsWindow::Unknown {
-            code: "US_8K_NOT_WIRED",
-            detail: "the runner reads no SEC 8-K events list with a completeness statement"
-                .to_owned(),
-        };
-    }
     let Some(day) = decision_day(calendar, market, at_ns) else {
         return NewsWindow::Unknown {
             code: "CALENDAR_UNKNOWN",
             detail: format!("the calendar cannot place the session before {at_ns}"),
         };
     };
+    if !applies(market) {
+        return us_news_window(sec, receipts, &day, from, at_ns);
+    }
     let through = day.previous_session;
     let from = from.min(through);
     let material = |title: &str| !disclosure::classify(title).matched_keyword.is_empty();
@@ -455,6 +487,67 @@ pub fn news_window(
         }
         Input::Missing(why) => unknown("DISCLOSURE_LIST_MISSING", why.to_string()),
         Input::Unsupported(why) => unknown("DISCLOSURE_SOURCE_UNSUPPORTED", why.to_string()),
+    }
+}
+
+/// The US [`NewsWindow`] (SB-54) over the SEC 8-Ks of the instrument and its filer's fetch
+/// receipts: a material 8-K in the window or today is 0; none is 1 only when a receipt
+/// committed by the decision was fetched on a US day after the window's last session, asked from
+/// the window's first day or earlier (`since_date`: older acceptances never reach the events), and
+/// its list holds the whole window — `filings.recent` not truncated (every filing is in it), or
+/// its oldest acceptance on a US day before the window's first (a same-day older one may sit in
+/// an unread page) — else `US_8K_COVERAGE_UNSTATED`.
+fn us_news_window(
+    sec: &[PolledFiling],
+    receipts: &[super::runner_inputs::SecReceipt],
+    day: &DecisionDay,
+    from: NaiveDate,
+    at_ns: i64,
+) -> NewsWindow {
+    let through = day.previous_session;
+    let from = from.min(through);
+    let material = sec
+        .iter()
+        .filter(|filing| filing.available_at_ns <= at_ns && material_8k(&filing.title))
+        .filter(|filing| (filing.date >= from && filing.date <= through) || filing.date == day.date)
+        .count();
+    if material > 0 {
+        return NewsWindow::Read {
+            from,
+            through,
+            material,
+        };
+    }
+    let tz = market_tz(MarketId::Us);
+    let local = |at: i64| local_datetime(at, tz).date_naive();
+    let covered = receipts.iter().any(|receipt| {
+        receipt.knowable_ns <= at_ns
+            && local(receipt.fetched_at_ns) > through
+            && receipt.since <= from
+            && (!receipt.truncated
+                || receipt
+                    .recent_from_ns
+                    .is_some_and(|oldest| local(oldest) < from))
+    });
+    if covered {
+        return NewsWindow::Read {
+            from,
+            through,
+            material: 0,
+        };
+    }
+    let last_fetched = receipts
+        .iter()
+        .filter(|receipt| receipt.knowable_ns <= at_ns)
+        .map(|receipt| receipt.fetched_at_ns)
+        .max();
+    NewsWindow::Unknown {
+        code: "US_8K_COVERAGE_UNSTATED",
+        detail: format!(
+            "no material 8-K in {from}..={through}, and no receipt states the filer's SEC list was \
+             read over it (latest receipt fetched at {})",
+            last_fetched.map_or_else(|| "none".to_owned(), |at| at.to_string())
+        ),
     }
 }
 
@@ -529,5 +622,101 @@ pub fn catalyst(
         previous_session,
         source: snapshot.map(|snapshot| snapshot.id.clone()),
         causes,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DecisionDay, NaiveDate, NewsWindow, material_8k, us_news_window};
+
+    /// SB-54: an 8-K is material by its items, its sign not judged; exhibits, votes and the
+    /// like are not; a bare 8-K or an unknown item errs toward news; other forms are not 8-Ks.
+    #[test]
+    fn an_8k_is_material_by_its_items() {
+        assert!(material_8k("8-K:2.02,9.01"));
+        assert!(material_8k("8-K/A:5.02"));
+        assert!(material_8k("8-K"));
+        assert!(material_8k("8-K:7.99"));
+        assert!(!material_8k("8-K:9.01"));
+        assert!(!material_8k("8-K:5.07,9.01"));
+        assert!(!material_8k("8-K:6.01"));
+        assert!(!material_8k("10-Q"));
+        assert!(!material_8k("4"));
+    }
+
+    /// SB-54: no material 8-K reads 1 only under a receipt committed by the decision, fetched
+    /// after the window's last session, whose list reaches before the window's first day.
+    #[test]
+    fn a_us_window_without_8ks_is_read_only_under_a_covering_receipt() {
+        use crate::composition::runner_inputs::SecReceipt;
+        let date = |d: u32| NaiveDate::from_ymd_opt(2026, 10, d).unwrap();
+        // 2026-10-13 09:00 New York (EDT) = 13:00 UTC.
+        let ny = |d: u32, h: i64| {
+            date(d)
+                .and_hms_opt(0, 0, 0)
+                .unwrap()
+                .and_utc()
+                .timestamp_nanos_opt()
+                .unwrap()
+                + (h + 4) * 3_600_000_000_000
+        };
+        let day = DecisionDay {
+            date: date(13),
+            previous_session: date(12),
+        };
+        let at = ny(13, 9);
+        let receipt =
+            |fetched: i64, oldest: Option<i64>, truncated: bool, knowable: i64| SecReceipt {
+                receipt_id: format!("r{fetched}"),
+                fetched_at_ns: fetched,
+                recent_from_ns: oldest,
+                truncated,
+                since: date(1) - chrono::Days::new(30),
+                knowable_ns: knowable,
+            };
+        let read = |receipts: &[SecReceipt]| us_news_window(&[], receipts, &day, date(1), at);
+        let covered = |window: NewsWindow| matches!(window, NewsWindow::Read { material: 0, .. });
+        // fetched this morning, the truncated list reaching September
+        assert!(covered(read(&[receipt(
+            ny(13, 6),
+            Some(ny(20, 0) - 30 * 86_400_000_000_000),
+            true,
+            ny(13, 6)
+        )])));
+        // an untruncated list holds every filing
+        assert!(covered(read(&[receipt(
+            ny(13, 6),
+            Some(ny(5, 10)),
+            false,
+            ny(13, 6)
+        )])));
+        // truncated, its oldest on the window's first day: unstated
+        assert!(!covered(read(&[receipt(
+            ny(13, 6),
+            Some(ny(1, 10)),
+            true,
+            ny(13, 6)
+        )])));
+        // fetched on the window's last session: unstated
+        assert!(!covered(read(&[receipt(
+            ny(12, 15),
+            None,
+            false,
+            ny(12, 15)
+        )])));
+        // committed after the decision: unstated
+        assert!(!covered(read(&[receipt(
+            ny(13, 6),
+            None,
+            false,
+            ny(13, 10)
+        )])));
+        assert!(!covered(read(&[])));
+        // asked from after the window's first day: its older 8-Ks never reached the events
+        let late = SecReceipt {
+            since: date(2),
+            ..receipt(ny(13, 6), None, false, ny(13, 6))
+        };
+        assert!(!covered(read(&[late])));
     }
 }

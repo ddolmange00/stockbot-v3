@@ -390,3 +390,40 @@ def test_us_poll_reads_core_targets_every_run_and_rotates_ready_candidates(tmp_p
     assert summary["targets"] == 21
     submissions = [c for c in calls if not c.endswith("company_tickers.json")]
     assert len(submissions) == 21  # AAPL every run + this run's 20 candidates
+
+
+def test_a_filer_read_gives_one_receipt_per_instrument_it_covers() -> None:
+    """SB-54: a read says how far back filings.recent reached (acceptance instants, exact) and whether
+    pages were left unread; an 8-K-free filer gets a receipt all the same."""
+
+    class Stub:
+        provider_id = "sec_edgar"
+        cik = 1067983
+
+        def _by_cik(self, at_ns: int) -> list[str]:
+            return ["US-000000777", "US-000000778"]  # two share classes
+
+    fetched = int(datetime(2026, 10, 6, 21, 0, tzinfo=UTC).timestamp()) * 1_000_000_000
+    body = {"filings": {
+        "recent": {
+            "accessionNumber": ["a", "b"],
+            "acceptanceDateTime": ["2026-10-06T16:05:09.000Z", "2026-09-01T12:00:00.250Z"],
+        },
+        "files": [{"name": "CIK0001067983-submissions-001.json"}],
+    }}
+    rows, why = job.receipt_rows(Stub(), body, ["BRK-B", "BRK-A"], symbol_master="m",
+                                 fetched_at_ns=fetched, since="2026-10-03", source="poll")
+    assert why is None
+    assert [r["instrument_id"] for r in rows] == ["US-000000777", "US-000000778"]
+    first = rows[0]
+    assert first["receipt_id"] == f"US:US-000000777:{fetched}"
+    assert first["ticker"] == "BRK-A" and first["cik"] == 1067983
+    assert first["recent_count"] == 2 and first["recent_truncated"] is True
+    assert first["recent_from_ns"] == int(datetime(2026, 9, 1, 12, 0, tzinfo=UTC).timestamp()) * 10**9 + 250_000_000
+    assert first["available_at_ns"] == first["fetched_at_ns"] == fetched
+    assert first["since_date"] == "2026-10-03" and first["source"] == "poll"
+    # An empty recent list: a receipt with no oldest filing.
+    rows, why = job.receipt_rows(Stub(), {"filings": {"recent": {}}}, ["BRK-B"], symbol_master="m",
+                                 fetched_at_ns=fetched, since="2026-10-03", source="backfill")
+    assert why is None and rows[0]["recent_from_ns"] is None and rows[0]["recent_count"] == 0
+    assert rows[0]["recent_truncated"] is False

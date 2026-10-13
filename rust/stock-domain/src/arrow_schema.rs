@@ -535,6 +535,28 @@ pub fn break_verdicts_schema() -> Schema {
     ])
 }
 
+/// One SEC `submissions` read of one filer, per instrument it covers
+/// (`sec_fetch_receipts.v1`, `crate::canonical::sec_fetch_receipts`, SB-54):
+/// how far back `filings.recent` reached and whether pages were left unread.
+pub fn sec_fetch_receipts_schema() -> Schema {
+    Schema::new(vec![
+        Field::new("receipt_id", DataType::Utf8, false),
+        Field::new("market", DataType::Utf8, false),
+        Field::new("instrument_id", DataType::Utf8, false),
+        Field::new("ticker", DataType::Utf8, false),
+        Field::new("cik", DataType::Int64, false),
+        Field::new("fetched_at_ns", DataType::Int64, false),
+        Field::new("recent_from_ns", DataType::Int64, true),
+        Field::new("recent_count", DataType::Int64, false),
+        Field::new("recent_truncated", DataType::Boolean, false),
+        Field::new("since_date", DataType::Date32, false),
+        Field::new("source", DataType::Utf8, false),
+        Field::new("source_id", DataType::Utf8, false),
+        Field::new("available_at_ns", DataType::Int64, false),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+    ])
+}
+
 /// One instrument's regular-session volume at price for one session
 /// (`volume_profiles.v1`, `crate::canonical::volume_profiles` — the grid, the
 /// one list column and the clocks). `volumes` holds bin `first_bin + k` at

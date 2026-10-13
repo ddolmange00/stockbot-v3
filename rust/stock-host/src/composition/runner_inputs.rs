@@ -117,6 +117,13 @@ pub const SYMBOL_PROVIDER: &str = "kis";
 const EVENTS_DATASET: &str = "events";
 /// The poll's source family (`stockbot_io.jobs.poll_adverse_disclosures`).
 pub const POLL_SOURCE_KR: &str = "dart_list_poll";
+/// The SEC filings' source family (`stockbot_io.providers.us.sec_events`: the US 300 s poll
+/// and the universe backfill, one normaliser) — read for its 8-Ks (SB-54).
+pub const SEC_SOURCE_US: &str = "sec_edgar";
+/// The filers' SEC fetch receipts (af `sec_fetch_receipts.v1`, SB-54).
+const SEC_RECEIPTS_DATASET: &str = stock_domain::canonical::SEC_FETCH_RECEIPTS_DATASET;
+/// US days of receipts read: a window's last closed session is at most a few days back.
+pub const RECEIPT_DAYS: u32 = 5;
 /// The macro schedule's source family (`stockbot_io.jobs.ingest_macro_schedule`).
 pub const MACRO_SOURCE: &str = "macro_releases";
 /// The `kr_status` feature set.
@@ -356,6 +363,24 @@ struct Polled {
     revision: u32,
 }
 
+/// One SEC `submissions` read of a filer (`sec_fetch_receipts.v1`, SB-54): what it covered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecReceipt {
+    /// Immutable identity.
+    pub receipt_id: String,
+    /// When the response was received.
+    pub fetched_at_ns: i64,
+    /// The oldest acceptance in `filings.recent`; `None` = the list was empty.
+    pub recent_from_ns: Option<i64>,
+    /// Older filings sit in pages the read did not open.
+    pub truncated: bool,
+    /// The window start the read asked for (US date): nothing accepted before it reaches the
+    /// events (af f8a77857e).
+    pub since: NaiveDate,
+    /// Our commit of it: usable from then on.
+    pub knowable_ns: i64,
+}
+
 /// What one market holds.
 #[derive(Default)]
 struct MarketInputs {
@@ -363,6 +388,8 @@ struct MarketInputs {
     features: HashMap<String, BTreeMap<String, Vec<Observation>>>,
     /// master id → its polled filings.
     polled: HashMap<String, Vec<Polled>>,
+    /// master id → its SEC fetch receipts (US, SB-54).
+    receipts: HashMap<String, Vec<SecReceipt>>,
     /// master id → `scan_setup` runs by `ts_ns` (module doc, "Scan setup facts").
     setups: HashMap<String, BTreeMap<i64, SetupRun>>,
     /// The market's committed symbol master (module doc, "Identity").
@@ -508,6 +535,11 @@ impl LakeInputs {
         for &market in markets {
             if market == MarketId::Kr
                 && let Err(problem) = self.refresh_polled(now_ns)
+            {
+                problems.push(problem);
+            }
+            if market == MarketId::Us
+                && let Err(problem) = self.refresh_us_filings(now_ns)
             {
                 problems.push(problem);
             }
@@ -777,6 +809,130 @@ impl LakeInputs {
             Ok(())
         } else {
             Err(problems.join("; "))
+        }
+    }
+
+    /// SB-54: the US SEC 8-Ks over the poll window and the filers' fetch receipts of the last
+    /// [`RECEIPT_DAYS`] US days (`sec_fetch_receipts.v1`, af).
+    fn refresh_us_filings(&mut self, now_ns: i64) -> Result<(), String> {
+        let Some(root) = self.canonical.clone() else {
+            return Ok(());
+        };
+        let oldest = now_ns.saturating_sub(POLL_HISTORY_DAYS * DAY_NS);
+        let mut problems = Vec::new();
+        for year in utc_years(oldest, now_ns) {
+            self.refresh_sec(&root, year, &mut problems);
+        }
+        let today = local_datetime(now_ns, market_tz(MarketId::Us)).date_naive();
+        for back in 0..RECEIPT_DAYS {
+            let Some(day) = today.checked_sub_days(chrono::Days::new(u64::from(back))) else {
+                continue;
+            };
+            self.refresh_receipts(&root, day, &mut problems);
+        }
+        // Receipts older than the window are not read again.
+        let floor = now_ns.saturating_sub(i64::from(RECEIPT_DAYS + 1) * DAY_NS);
+        if let Some(held) = self.markets.get_mut(MarketId::Us.code()) {
+            for list in held.receipts.values_mut() {
+                list.retain(|receipt| receipt.fetched_at_ns >= floor);
+            }
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems.join("; "))
+        }
+    }
+
+    /// One US day's `sec_fetch_receipts` partition (SB-54).
+    fn refresh_receipts(&mut self, root: &Path, day: NaiveDate, problems: &mut Vec<String>) {
+        let partition = format!("market=US/period={day}");
+        let generation = match self.moved(root, SEC_RECEIPTS_DATASET, &partition) {
+            Ok(Some(generation)) => generation,
+            Ok(None) => return,
+            Err(problem) => {
+                problems.push(problem);
+                return;
+            }
+        };
+        match read_committed(root, SEC_RECEIPTS_DATASET, &partition) {
+            Ok(Some((_, batches))) => {
+                let mut rows = Vec::new();
+                for batch in &batches {
+                    let read =
+                        stock_domain::canonical::visit_sec_fetch_receipt_rows(batch, |row| {
+                            // Date32 = days since 1970-01-01; the row rules checked it is a date.
+                            let Some(since) = row
+                                .since_date
+                                .checked_add(719_163)
+                                .and_then(NaiveDate::from_num_days_from_ce_opt)
+                            else {
+                                return Ok(());
+                            };
+                            rows.push((
+                                row.instrument_id.to_owned(),
+                                SecReceipt {
+                                    receipt_id: row.receipt_id.to_owned(),
+                                    fetched_at_ns: row.fetched_at_ns,
+                                    recent_from_ns: row.recent_from_ns,
+                                    truncated: row.recent_truncated,
+                                    since,
+                                    knowable_ns: row.ingested_at_ns,
+                                },
+                            ));
+                            Ok(())
+                        });
+                    if let Err(error) = read {
+                        problems.push(format!("{SEC_RECEIPTS_DATASET}/{partition}: {error}"));
+                        return;
+                    }
+                }
+                let held = self.markets.entry(MarketId::Us.code()).or_default();
+                for (instrument, receipt) in rows {
+                    let list = held.receipts.entry(instrument).or_default();
+                    if !list
+                        .iter()
+                        .any(|kept| kept.receipt_id == receipt.receipt_id)
+                    {
+                        list.push(receipt);
+                    }
+                }
+                self.read
+                    .insert(format!("{SEC_RECEIPTS_DATASET}/{partition}"), generation);
+            }
+            Ok(None) => {}
+            Err(error) => problems.push(format!("{SEC_RECEIPTS_DATASET}/{partition}: {error}")),
+        }
+    }
+
+    /// The US SEC partition of `year` (SB-54): its 8-K rows into the US market's filings.
+    fn refresh_sec(&mut self, root: &Path, year: i32, problems: &mut Vec<String>) {
+        let partition = format!("market=US/source={SEC_SOURCE_US}/period={year:04}");
+        let generation = match self.moved(root, EVENTS_DATASET, &partition) {
+            Ok(Some(generation)) => generation,
+            Ok(None) => return,
+            Err(problem) => {
+                problems.push(problem);
+                return;
+            }
+        };
+        match read_committed(root, EVENTS_DATASET, &partition) {
+            Ok(Some((_, batches))) => match sec_rows(&batches) {
+                Ok(rows) => {
+                    let held = self.markets.entry(MarketId::Us.code()).or_default();
+                    for (instrument, polled) in rows {
+                        let list = held.polled.entry(instrument).or_default();
+                        if !list.contains(&polled) {
+                            list.push(polled);
+                        }
+                    }
+                    self.read
+                        .insert(format!("{EVENTS_DATASET}/{partition}"), generation);
+                }
+                Err(problem) => problems.push(format!("{EVENTS_DATASET}/{partition}: {problem}")),
+            },
+            Ok(None) => {}
+            Err(error) => problems.push(format!("{EVENTS_DATASET}/{partition}: {error}")),
         }
     }
 
@@ -1122,12 +1278,41 @@ impl LakeInputs {
     /// The polled filings of `ticker` (KR) knowable at `at_ns`, each at its
     /// latest knowable revision, its `available_at_ns` the admission instant.
     pub fn polled_filings(&self, ticker: &str, at_ns: i64) -> Vec<PolledFiling> {
-        let Some(id) = self.master_id(MarketId::Kr, ticker, at_ns) else {
+        self.filings_of(MarketId::Kr, ticker, at_ns)
+    }
+
+    /// The SEC 8-Ks of `ticker` (US) knowable at `at_ns` (SB-54), as
+    /// [`LakeInputs::polled_filings`]: `filing` = the accession number, `title` =
+    /// the form and its items (`8-K:2.02,9.01`), `date` = the US local day of the
+    /// SEC acceptance.
+    pub fn sec_filings(&self, ticker: &str, at_ns: i64) -> Vec<PolledFiling> {
+        self.filings_of(MarketId::Us, ticker, at_ns)
+    }
+
+    /// The SEC fetch receipts of `ticker` (US) committed by `at_ns` (SB-54).
+    pub fn sec_receipts(&self, ticker: &str, at_ns: i64) -> Vec<SecReceipt> {
+        let Some(id) = self.master_id(MarketId::Us, ticker, at_ns) else {
+            return Vec::new();
+        };
+        self.markets
+            .get(MarketId::Us.code())
+            .and_then(|held| held.receipts.get(&id))
+            .map(|list| {
+                list.iter()
+                    .filter(|receipt| receipt.knowable_ns <= at_ns)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn filings_of(&self, market: MarketId, ticker: &str, at_ns: i64) -> Vec<PolledFiling> {
+        let Some(id) = self.master_id(market, ticker, at_ns) else {
             return Vec::new();
         };
         let Some(list) = self
             .markets
-            .get(MarketId::Kr.code())
+            .get(market.code())
             .and_then(|held| held.polled.get(&id))
         else {
             return Vec::new();
@@ -1190,6 +1375,47 @@ fn polled_rows(batches: &[RecordBatch]) -> Result<Vec<(String, Polled)>, String>
                         date,
                         filing: text("rcept_no").to_owned(),
                         title: text("report_nm").to_owned(),
+                        available_at_ns: knowable,
+                    },
+                    revision: revisions.value(row),
+                },
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// The SEC partition's 8-K rows (`FILING_8K`, its amendments included):
+/// `(master id, filing)`, admission instants applied (SB-54).
+fn sec_rows(batches: &[RecordBatch]) -> Result<Vec<(String, Polled)>, String> {
+    let tz = market_tz(MarketId::Us);
+    let mut out = Vec::new();
+    for batch in batches {
+        let instruments = string_column(batch, "instrument_id")?;
+        let kinds = string_column(batch, "event_kind")?;
+        let accessions = string_column(batch, "source_event_id")?;
+        let forms = string_column(batch, "source_event_kind")?;
+        let available = i64_column(batch, "available_at_ns")?;
+        let ingested = i64_column(batch, "ingested_at_ns")?;
+        let revisions = u32_column(batch, "revision")?;
+        for row in 0..batch.num_rows() {
+            if instruments.is_null(row) || kinds.value(row) != "FILING_8K" {
+                continue;
+            }
+            let Some(knowable) = admitted(available, ingested, row) else {
+                continue; // the SEC states its acceptance instant; a date-only row is not one
+            };
+            let accession = accessions.value(row).trim();
+            if accession.is_empty() {
+                return Err("an SEC 8-K without its accession number".to_owned());
+            }
+            out.push((
+                instruments.value(row).to_owned(),
+                Polled {
+                    filing: PolledFiling {
+                        date: local_datetime(available.value(row), tz).date_naive(),
+                        filing: accession.to_owned(),
+                        title: forms.value(row).trim().to_owned(),
                         available_at_ns: knowable,
                     },
                     revision: revisions.value(row),

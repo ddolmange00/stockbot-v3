@@ -580,6 +580,28 @@ pub fn investor_flows_partition(
 /// ```text
 /// lake/canonical/volume_profiles/market=KR/period=2026-09
 /// ```
+/// Partition directory of one market's `sec_fetch_receipts.v1` rows for the
+/// market-local **day** of their fetch
+/// (`crate::canonical::SEC_FETCH_RECEIPTS_DATASET`): the poll commits every
+/// 300 s and a commit rewrites its partition.
+///
+/// ```text
+/// lake/canonical/sec_fetch_receipts/market=US/period=2026-10-13
+/// ```
+pub fn sec_fetch_receipts_partition(
+    market: MarketId,
+    day_iso: &str,
+) -> Result<String, DomainError> {
+    if !is_iso_date(day_iso) {
+        return Err(DomainError::InvalidDate);
+    }
+    Ok(format!(
+        "{LAKE_CANONICAL}/{}/{}",
+        crate::canonical::SEC_FETCH_RECEIPTS_DATASET,
+        canonical_partition_segment(market.code(), day_iso)
+    ))
+}
+
 pub fn volume_profiles_partition(
     market: MarketId,
     session_iso: &str,
