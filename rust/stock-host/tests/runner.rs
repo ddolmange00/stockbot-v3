@@ -2875,17 +2875,20 @@ fn the_hot_demand_follows_the_candidate_and_then_its_lot() {
     // The publisher also states the candidate's trigger distance, its band
     // and its capital rank where the runner knows them (`hot_set::demand_with`,
     // "Band and capital order"); the rest of the claim is the demand's.
-    let undistanced: Vec<HotDemandEntry> = written
-        .entries
-        .iter()
-        .map(|entry| HotDemandEntry {
-            distance_bp: None,
-            band: None,
-            setup_rank: None,
-            ..entry.clone()
-        })
-        .collect();
-    assert_eq!(undistanced, waiting);
+    let undistanced = |entries: &[HotDemandEntry]| -> Vec<HotDemandEntry> {
+        entries
+            .iter()
+            .map(|entry| HotDemandEntry {
+                distance_bp: None,
+                band: None,
+                setup_rank: None,
+                distance_atr_milli: None,
+                proximity_cause: None,
+                ..entry.clone()
+            })
+            .collect()
+    };
+    assert_eq!(undistanced(&written.entries), undistanced(&waiting));
     assert_eq!(
         waiting[0].priority,
         Some(stock_stream::hot_demand::PRIORITY_SCENARIO_READY),

@@ -8,6 +8,9 @@
 //! | `ws_rank` | its place among the allocator's grants (1 = first), `None` off the socket |
 //! | `tape_order` | its place in the tape's poll order (1 = first), `None` off the tape |
 //! | `waiting` | why it is not on the socket: the allocator's rejection (`LIMIT_EXCEEDED`, `LIMIT_RESERVED_FOR_TRADING`, `COOLDOWN`), `UNSUPPORTED: <reason>`, or `NOT_GRANTED` (wanted, under the limit's order cut) |
+//! | `tape_slot` | its place in the tape's last cycle (`crate::tape::LaneMark`): `HEAD`, `TAIL k/n` (polled in the tail window, k-th stalest of n), `TAIL_WAIT k/n`, `BACKFILL`, `BACKFILL_WAIT`, `EXTENDED`; `None` off the tape |
+//! | `tape_age_ms` | how old its newest regular minute bar on the tape is at the snapshot (now − that bar's end); `None` off the tape or before its first bar (HOT proximity A-1 7, lead 46 2026-10-13) |
+//! | `tape_seen_age_ms` | how old the newest complete minute the tape has seen is, a no-trade minute included (`LaneMark::last_seen_end_ns`): younger than `tape_age_ms` by a minute or more = it traded nothing since its last bar |
 //!
 //! One row per demanded instrument, its strongest claim first (`claim`, the allocator's rank
 //! order), rows in that order.
@@ -18,7 +21,7 @@ use serde::Serialize;
 use stock_feed::alloc::Demand;
 
 use crate::hot::HotUpdate;
-use crate::tape::TapeTarget;
+use crate::tape::{TapeTarget, TapeView};
 
 /// One demanded instrument's placement (module doc).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -35,6 +38,46 @@ pub struct Placement {
     pub tape_order: Option<usize>,
     /// Why it is not on the socket; `None` on it.
     pub waiting: Option<String>,
+    /// Its slot in the tape's last cycle (module doc).
+    pub tape_slot: Option<String>,
+    /// The age of its newest tape bar at the snapshot, ms (module doc).
+    pub tape_age_ms: Option<i64>,
+    /// The age of the newest complete minute the tape has seen, ms (module doc).
+    pub tape_seen_age_ms: Option<i64>,
+}
+
+/// `placements` with each one's tape slot and age from the tape's last `view`, at `now_ns`
+/// (`None` = the clock could not be read: no age is stated).
+pub fn with_tape(
+    placements: &[Placement],
+    view: Option<&TapeView>,
+    now_ns: Option<i64>,
+) -> Vec<Placement> {
+    placements
+        .iter()
+        .map(|placement| {
+            let mark = view.and_then(|view| {
+                view.lanes
+                    .iter()
+                    .find(|mark| mark.instrument == placement.instrument)
+            });
+            Placement {
+                tape_slot: mark.map(|mark| match &mark.tail_rank {
+                    Some(rank) => format!("{} {rank}", mark.slot),
+                    None => mark.slot.to_owned(),
+                }),
+                tape_age_ms: mark
+                    .and_then(|mark| mark.last_bar_end_ns)
+                    .zip(now_ns)
+                    .map(|(end, now)| now.saturating_sub(end) / 1_000_000),
+                tape_seen_age_ms: mark
+                    .and_then(|mark| mark.last_seen_end_ns)
+                    .zip(now_ns)
+                    .map(|(end, now)| now.saturating_sub(end) / 1_000_000),
+                ..placement.clone()
+            }
+        })
+        .collect()
 }
 
 /// The placements of `demands` after `update`, with the tape's targets `tape` (empty without a
@@ -104,6 +147,9 @@ pub fn placements(demands: &[Demand], update: &HotUpdate, tape: &[TapeTarget]) -
                 ws_rank,
                 tape_order,
                 waiting,
+                tape_slot: None,
+                tape_age_ms: None,
+                tape_seen_age_ms: None,
             }
         })
         .collect()

@@ -410,8 +410,13 @@ fn demand(id: &str, reason: DemandReason, urgency: u64, at: i64) -> Demand {
 /// the allocator's order, each once; and nothing outside KR.
 #[test]
 fn vi_targets_are_the_kr_lots_orders_and_ready_candidates() {
-    let ready = |distance: u64| (u64::from(PRIORITY_SCENARIO_READY) << 32) | distance;
-    let observing = u64::from(PRIORITY_OBSERVING) << 32;
+    // The word as `HotDemandEntry::urgency` writes it: the tier in the top byte, the proximity
+    // below it (the old `<< 32` layout let this test pass while the producer's tier was missed).
+    let ready = |distance: u64| {
+        (u64::from(PRIORITY_SCENARIO_READY) << 56)
+            | (distance << stock_stream::hot_demand::URGENCY_PROXIMITY_SHIFT)
+    };
+    let observing = u64::from(PRIORITY_OBSERVING) << 56;
     let demands = [
         demand(
             "000100",

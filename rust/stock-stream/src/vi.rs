@@ -546,9 +546,11 @@ pub fn vi_targets(market: MarketId, demands: &[Demand], desk: &[usize]) -> Vec<S
             | DemandReason::PendingOrder
             | DemandReason::PendingEntry
             | DemandReason::StarterEntry => true,
-            // `HotDemandEntry::urgency`: the readiness tier is the high word.
+            // `HotDemandEntry::urgency`: the readiness tier is the top byte
+            // (`hot_demand::urgency_tier`; the `>> 32` read here since
+            // 2026-10-12 decision c moved it found no ready candidate).
             DemandReason::EntryNearCandidate => {
-                demand.urgency >> 32 == u64::from(PRIORITY_SCENARIO_READY)
+                crate::hot_demand::urgency_tier(demand.urgency) == Some(PRIORITY_SCENARIO_READY)
             }
             DemandReason::OnDemandUi => false,
         })

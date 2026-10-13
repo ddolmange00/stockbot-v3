@@ -4139,10 +4139,11 @@ impl Runner {
     }
 
     /// `row` with `; lane_cause <placement> <coverage>` appended to its
-    /// condition (`lane_cause.rs`) when it is a US name's `DATA_NOT_READY`
-    /// whose `M1` lane is not current at the decision — the socket does not
-    /// carry it, so its price conditions are `MISSING`; `row` unchanged
-    /// otherwise, or when the sources are not set.
+    /// condition (`lane_cause.rs`) when it is a `DATA_NOT_READY` whose `M1`
+    /// lane is not current at the decision — a US name the socket does not
+    /// carry, or a KR name the tape has not reached (HOT proximity A-1 7: its
+    /// tape slot and age say which) — so its price conditions are `MISSING`;
+    /// `row` unchanged otherwise, or when the sources are not set.
     fn with_lane_cause(&self, row: NoTradeRecord) -> NoTradeRecord {
         use stock_runtime::no_trade::{NoTradeReason, NoTradeRecordDraft};
         let Some(sources) = &self.lane_causes else {
@@ -4156,9 +4157,10 @@ impl Runner {
         else {
             return row;
         };
-        if !row.has_reason(NoTradeReason::DataNotReady)
-            || self.markets.get(instrument) != Some(&MarketId::Us)
-        {
+        let Some(&market) = self.markets.get(instrument) else {
+            return row;
+        };
+        if !row.has_reason(NoTradeReason::DataNotReady) {
             return row;
         }
         // A current M1 (its bar started within the last three minutes) is fed:
@@ -4171,7 +4173,7 @@ impl Runner {
         if current {
             return row;
         }
-        let cause = super::lane_cause::explain(sources, instrument, at);
+        let cause = super::lane_cause::explain(sources, market, instrument, at);
         let draft = NoTradeRecordDraft {
             candidate_id: row.candidate_id().clone(),
             instrument_id: row.instrument_id().clone(),

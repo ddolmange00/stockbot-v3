@@ -158,6 +158,20 @@ pub fn band_of(close: Price, line: Price, atr: Option<f64>) -> Option<u8> {
         .then_some(if gap <= atr { BAND_NEAR } else { BAND_FAR })
 }
 
+/// `|close − line|` in thousandths of `atr`, rounded, saturated at `u32::MAX`;
+/// `None` when either price cannot be read or there is no positive ATR
+/// (`HotDemandEntry::distance_atr_milli`).
+pub fn atr_milli(close: Price, line: Price, atr: Option<f64>) -> Option<u32> {
+    let atr = atr.filter(|atr| atr.is_finite() && *atr > 0.0)?;
+    let milli = ((to_f64(close) - to_f64(line)).abs() / atr * 1_000.0).round();
+    if !milli.is_finite() {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let saturated = milli.min(f64::from(u32::MAX)) as u32;
+    Some(saturated)
+}
+
 fn to_f64(price: Price) -> f64 {
     stock_data::bar::to_f64(price)
 }
@@ -311,6 +325,8 @@ pub fn demand_with(
             distance_bp: None,
             band: None,
             setup_rank: None,
+            distance_atr_milli: None,
+            proximity_cause: None,
         });
     }
     *first_seen = seen_now;
@@ -357,35 +373,58 @@ pub fn demand_with(
             _ => record.created().decision_at_ns(),
         };
         let tf = price_lane(record.id().strategy_id(), &instrument);
-        let (priority, measured) = match (reason, record.state()) {
+        // The freshest completed close the runner holds (HOT proximity A-1 2, lead 46 2026-10-13):
+        // the minute tape's, else the price lane's, else — for an observing candidate — the
+        // daily's. The price lane alone moved the distance only at its own close (M15 for a US
+        // package until SB-47).
+        let freshest = |instrument: &str, daily: bool| {
+            trigger_close(instrument, Timeframe::M1)
+                .or_else(|| tf.and_then(|tf| trigger_close(instrument, tf)))
+                .or_else(|| {
+                    if daily {
+                        trigger_close(instrument, Timeframe::D1)
+                    } else {
+                        None
+                    }
+                })
+        };
+        let (priority, line, close) = match (reason, record.state()) {
             (
                 DemandReason::EntryNearCandidate
                 | DemandReason::PendingEntry
                 | DemandReason::StarterEntry,
                 CandidateState::ScenarioReady,
-            ) => {
-                let measured = record.scenario().and_then(|scenario| {
-                    let close = trigger_close(&instrument, tf?)?;
-                    Some((close, scenario.coordinates().entry()))
-                });
-                (Some(PRIORITY_SCENARIO_READY), measured)
-            }
+            ) => (
+                Some(PRIORITY_SCENARIO_READY),
+                record
+                    .scenario()
+                    .map(|scenario| scenario.coordinates().entry()),
+                freshest(&instrument, false),
+            ),
             // No trigger yet: the line its judged day published, from the
-            // latest trigger-timeframe close, else the latest daily close
-            // (module doc, "Band and capital order").
-            (DemandReason::EntryNearCandidate, _) => {
-                let measured = known.setup_line.and_then(|line| {
-                    let close = tf
-                        .and_then(|tf| trigger_close(&instrument, tf))
-                        .or_else(|| trigger_close(&instrument, Timeframe::D1))?;
-                    Some((close, line))
-                });
-                (Some(PRIORITY_OBSERVING), measured)
-            }
-            _ => (None, None),
+            // freshest close, else the latest daily close (module doc, "Band
+            // and capital order").
+            (DemandReason::EntryNearCandidate, _) => (
+                Some(PRIORITY_OBSERVING),
+                known.setup_line,
+                freshest(&instrument, true),
+            ),
+            _ => (None, None, None),
         };
+        let measured = close.zip(line);
         let distance = measured.and_then(|(close, line)| distance_bp(close, line));
         let band = measured.and_then(|(close, line)| band_of(close, line, known.atr));
+        let distance_atr_milli =
+            measured.and_then(|(close, line)| atr_milli(close, line, known.atr));
+        // A candidate's absent proximity says which input is missing (module doc).
+        let proximity_cause = priority
+            .filter(|_| distance_atr_milli.is_none())
+            .map(|_| match (line, close) {
+                (None, _) => "NO_LINE",
+                (_, None) => "NO_CLOSE",
+                _ => "NO_ATR",
+            })
+            .map(str::to_owned);
         let setup_rank = priority.and(known.setup_rank);
         let Some(market) = market_of(&instrument) else {
             unplaced.push(UnplacedDemand {
@@ -406,6 +445,8 @@ pub fn demand_with(
             distance_bp: distance,
             band,
             setup_rank,
+            distance_atr_milli,
+            proximity_cause,
         });
     }
     pending.seen = pending_seen;

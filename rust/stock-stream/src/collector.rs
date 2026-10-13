@@ -173,11 +173,10 @@ pub const IDLE_RECHECK: Duration = Duration::from_secs(60);
 /// Wait before a session that failed (refused approval, …) is opened again
 /// inside its window.
 pub const SESSION_RETRY: Duration = Duration::from_secs(60);
-/// Margin, in the low word of `HotDemandEntry::urgency` (basis points of
-/// trigger distance), a held candidate is credited before a nearer one takes
-/// its socket slot. `[U]` prior: half a percent — a candidate a few ticks
-/// nearer is not worth a subscribe burst, one a half percent nearer is.
-pub const HOT_URGENCY_HYSTERESIS_BP: u64 = 50;
+/// Margin a held candidate is credited off its `HotDemandEntry::urgency` before a nearer one
+/// takes its socket slot: 0.05 ATR of the proximity field (lead 46 2026-10-13, HOT proximity
+/// A-1 3 — the old margin was 50 bp of the distance). `[U]`, `hot_demand::URGENCY_HYSTERESIS`.
+pub const HOT_URGENCY_HYSTERESIS: u64 = crate::hot_demand::URGENCY_HYSTERESIS;
 /// How long an instrument whose feed KIS refused is held out of the HOT set.
 pub const REFUSAL_HOLD_NS: i64 = 5 * 60 * 1_000_000_000;
 /// How often counters are logged.
@@ -927,7 +926,11 @@ impl Collector {
             rows_committed: self.rows_committed,
             quote_rows_committed: self.quote_rows_committed,
             tiers: self.tiers(),
-            hot_placement: self.placements.clone(),
+            hot_placement: crate::placement::with_tape(
+                &self.placements,
+                self.tape_view.as_ref(),
+                crate::wall_clock_ns().ok(),
+            ),
             tape: self.tape_view.clone(),
             tape_rows_committed: self.tape_rows_committed,
             tape_ext_rows_committed: self.tape_ext_rows_committed,
@@ -1703,7 +1706,7 @@ impl Collector {
             KIS_WS_SUBSCRIPTION_CAP_DEFAULT * keys,
             HOT_COOLDOWN_NS,
         )?
-        .with_hysteresis(HOT_URGENCY_HYSTERESIS_BP);
+        .with_hysteresis(HOT_URGENCY_HYSTERESIS);
         let base_rows = self.rows_committed;
         let base_quotes = self.quote_rows_committed;
         self.session = Some(window.clone());
@@ -2281,29 +2284,36 @@ pub fn tier_view(demands: &[DemandLine], tape: Option<&TapeView>) -> Option<Tier
 }
 
 /// The tape's targets after one allocation: every supported demand once, in
-/// the allocator's own order — rank, urgency, the claim's FIFO — so the
-/// instruments nearest their trigger are polled first; `ws_held` = the socket
-/// carries it. A US ticker without a known venue has no minute chart key and
-/// is left out (the HOT set already reports it unsupported).
+/// the allocator's own order — rank, urgency with the socket's holder credited
+/// its [`HOT_URGENCY_HYSTERESIS`] as the allocator credits it, the claim's
+/// FIFO — so the instruments nearest their trigger in ATR are polled first
+/// and the tape's head is the socket's order (HOT proximity A-1 5); `ws_held`
+/// = the socket carries it. A US ticker without a known venue has no minute
+/// chart key and is left out (the HOT set already reports it unsupported).
 pub fn tape_targets(hot: &HotSet, demands: &[Demand], update: &HotUpdate) -> Vec<TapeTarget> {
-    let mut order: Vec<(u8, u64, i64, &str)> = demands
-        .iter()
-        .map(|demand| {
-            (
-                demand.reason.rank(),
-                demand.urgency,
-                demand.requested_at_ns,
-                demand.instrument_id.as_str(),
-            )
-        })
-        .collect();
-    order.sort();
     let granted: std::collections::BTreeSet<&str> = update
         .allocation
         .subscribed
         .iter()
         .map(|subscription| subscription.instrument_id.as_str())
         .collect();
+    let mut order: Vec<(u8, u64, i64, &str)> = demands
+        .iter()
+        .map(|demand| {
+            let held = granted.contains(demand.instrument_id.as_str());
+            (
+                demand.reason.rank(),
+                if held && demand.urgency != stock_feed::alloc::NO_URGENCY {
+                    demand.urgency.saturating_sub(HOT_URGENCY_HYSTERESIS)
+                } else {
+                    demand.urgency
+                },
+                demand.requested_at_ns,
+                demand.instrument_id.as_str(),
+            )
+        })
+        .collect();
+    order.sort();
     let unsupported: std::collections::BTreeSet<&str> = update
         .unsupported
         .iter()

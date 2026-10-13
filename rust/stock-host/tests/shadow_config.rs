@@ -1489,6 +1489,8 @@ fn execd_restates_truth_for_the_runners_hot_demand_only() {
         distance_bp: None,
         band: None,
         setup_rank: None,
+        distance_atr_milli: None,
+        proximity_cause: None,
     };
     let at = opened + NS;
     HotDemandDocument::new(

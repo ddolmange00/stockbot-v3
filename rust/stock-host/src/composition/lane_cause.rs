@@ -1,5 +1,6 @@
-//! Why a US name has no socket-fed lane (SB-47 part 2, lead 46 2026-10-13 decision (ii);
-//! 정민님 "모르는 값이 없게 — 없으면 원인을 정확히").
+//! Why a name has no current minute lane (SB-47 part 2, lead 46 2026-10-13 decision (ii);
+//! 정민님 "모르는 값이 없게 — 없으면 원인을 정확히"; KR and the tape's slot and age since HOT
+//! proximity A-1 7, lead 46 2026-10-13).
 //!
 //! Since SB-47 a US name's `M1` (and every lane above it) is rolled from the socket's prints:
 //! a name the socket does not carry has no `M1`, its price conditions are `MISSING` and the
@@ -9,8 +10,8 @@
 //!
 //! | part | source | reads as |
 //! |---|---|---|
-//! | placement | `<state>/health/stock-stream.json` — the collector's snapshot, its `hot_placement` (`stock_stream::placement`) and `hot.limit`, as of the supervisor's `last_snapshot_ns` | `WS_SLOT_FULL:<limit> demand_rank=<i>/<n> claim=<reason> tier=<REST\|UNFED> tape_order=<n\|-> waiting=<why>` — the socket's slots went to stronger claims; `WS_NOT_GRANTED:<why> …` — refused for another reason (cooldown, unsupported); `WS_PLACED rank=<n>` — on the socket (the coverage part says what the feed did); `NOT_DEMANDED` — the runner's demand did not name it; `PLACEMENT_*` — the snapshot cannot say (no file, no snapshot, one taken after the decision, unreadable) |
-//! | coverage | `stream_coverage` (2a, `stock_stream::coverage`) for the decision's market day and the second before the decision | `NO_TRADE` · `NOT_WS_SUBSCRIBED[:last_to=<ns>]` · `FEED_MISSING:short_ms=<n>` · `PRE_SB47_SESSION:<yyyymmdd>` · `COVERAGE_WRITER_FAILED:<yyyymmdd>` · `COVERAGE_PARTITION_ABSENT:<yyyymmdd>` · `COVERAGE_UNREADABLE:<why>` |
+//! | placement | `<state>/health/stock-stream.json` — the collector's snapshot, its `hot_placement` (`stock_stream::placement`) and `hot.limit`, as of the supervisor's `last_snapshot_ns` | `WS_SLOT_FULL:<limit> demand_rank=<i>/<n> claim=<reason> tier=<REST\|UNFED> tape_order=<n\|-> tape_slot=<HEAD\|TAIL k/n\|TAIL_WAIT k/n\|BACKFILL…\|-> tape_age_ms=<n\|-> waiting=<why>` — the socket's slots went to stronger claims; `WS_NOT_GRANTED:<why> …` — refused for another reason (cooldown, unsupported); `WS_PLACED rank=<n>` — on the socket (the coverage part says what the feed did); `NOT_DEMANDED` — the runner's demand did not name it; `PLACEMENT_*` — the snapshot cannot say (no file, no snapshot, one taken after the decision, unreadable) |
+//! | coverage | US: `stream_coverage` (2a, `stock_stream::coverage`) for the decision's market day and the second before the decision; KR: the REST tape's own minutes in the placement row (`tape_age_ms`, `tape_seen_age_ms` — the collector keeps no per-second coverage of the KR tape) | KR: `NO_TRADE:seen_ms=<n>` (the tape saw the minutes since its last bar and nothing traded) · `TAPE_STALE:seen_ms=<n>` (it has not seen a minute for over [`KR_TAPE_STALE_MS`]) · `TAPE_NOT_REACHED` (no minute seen) · US: `NO_TRADE` · `NOT_WS_SUBSCRIBED[:last_to=<ns>]` · `FEED_MISSING:short_ms=<n>` · `PRE_SB47_SESSION:<yyyymmdd>` · `COVERAGE_WRITER_FAILED:<yyyymmdd>` · `COVERAGE_PARTITION_ABSENT:<yyyymmdd>` · `COVERAGE_UNREADABLE:<why>` |
 //!
 //! PIT: coverage rows are the ones committed at or before the decision (`rows_as_of`); the
 //! placement snapshot is the latest one, used only when the supervisor saw it at or before the
@@ -27,7 +28,11 @@ use stock_stream::coverage::{
 use stock_stream::hot::TR_OVERSEAS_TRADE;
 
 /// Rule version of this module (bump on any change of a reading or a code).
-pub const LANE_CAUSE_RULE: &str = "lane-cause.2026-10-13.1";
+pub const LANE_CAUSE_RULE: &str = "lane-cause.2026-10-13.2";
+
+/// A KR tape lane whose newest seen minute is older than this is stale, not quiet: two minutes
+/// past the one-minute poll.
+pub const KR_TAPE_STALE_MS: i64 = 120_000;
 
 const SECOND_NS: i64 = 1_000_000_000;
 
@@ -41,11 +46,20 @@ pub struct LaneCauseSources {
     pub coverage: Option<(PathBuf, u16)>,
 }
 
-/// `lane_cause` of a US `instrument` at `at_ns` (module doc): the placement part, then the
-/// coverage part.
-pub fn explain(sources: &LaneCauseSources, instrument: &str, at_ns: i64) -> String {
+/// `lane_cause` of `instrument` of `market` at `at_ns` (module doc): the placement part, then
+/// the coverage part.
+pub fn explain(
+    sources: &LaneCauseSources,
+    market: MarketId,
+    instrument: &str,
+    at_ns: i64,
+) -> String {
     let placement = placement_cause(&sources.collector_health, instrument, at_ns);
     match &sources.coverage {
+        _ if market == MarketId::Kr => format!(
+            "{placement} {}",
+            kr_tape_cause(&sources.collector_health, instrument)
+        ),
         Some((root, buckets)) => {
             format!(
                 "{placement} {}",
@@ -109,13 +123,19 @@ pub fn placement_of(document: &serde_json::Value, instrument: &str, at_ns: i64) 
         return format!("WS_PLACED rank={}", number("ws_rank"));
     }
     let waiting = text("waiting");
+    let age = row
+        .get("tape_age_ms")
+        .and_then(serde_json::Value::as_i64)
+        .map_or_else(|| "-".to_owned(), |ms| ms.to_string());
     let detail = format!(
-        "demand_rank={}/{} claim={} tier={} tape_order={} waiting={waiting}",
+        "demand_rank={}/{} claim={} tier={} tape_order={} tape_slot={} tape_age_ms={age} \
+         waiting={waiting}",
         index + 1,
         rows.len(),
         text("claim"),
         text("tier"),
         number("tape_order"),
+        text("tape_slot"),
     );
     // The socket's slots went to stronger claims: the cap, or the order cut under it.
     if matches!(
@@ -129,6 +149,41 @@ pub fn placement_of(document: &serde_json::Value, instrument: &str, at_ns: i64) 
         format!("WS_SLOT_FULL:{limit} {detail}")
     } else {
         format!("WS_NOT_GRANTED:{waiting} {detail}")
+    }
+}
+
+/// The KR coverage part (module doc), from the instrument's placement row.
+pub fn kr_tape_cause(path: &Path, instrument: &str) -> String {
+    let document: Option<serde_json::Value> = std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let row = document.as_ref().and_then(|document| {
+        document
+            .pointer("/snapshot/hot_placement")?
+            .as_array()?
+            .iter()
+            .find(|row| {
+                row.get("instrument").and_then(serde_json::Value::as_str) == Some(instrument)
+            })
+            .cloned()
+    });
+    let ms = |key: &str| {
+        row.as_ref()
+            .and_then(|row| row.get(key))
+            .and_then(serde_json::Value::as_i64)
+    };
+    kr_tape_reading(ms("tape_age_ms"), ms("tape_seen_age_ms"))
+}
+
+/// [`kr_tape_cause`] of a row's bar age and seen age.
+pub fn kr_tape_reading(bar_age_ms: Option<i64>, seen_age_ms: Option<i64>) -> String {
+    match seen_age_ms {
+        None => "TAPE_NOT_REACHED".to_owned(),
+        Some(seen) if seen > KR_TAPE_STALE_MS => format!("TAPE_STALE:seen_ms={seen}"),
+        Some(seen) if bar_age_ms.is_none_or(|bar| bar >= seen + 60_000) => {
+            format!("NO_TRADE:seen_ms={seen}")
+        }
+        Some(seen) => format!("TAPE_CURRENT:seen_ms={seen}"),
     }
 }
 
@@ -190,14 +245,44 @@ mod tests {
             {"instrument": "XNAS:AAPL", "claim": "OPEN_POSITION", "tier": "WS", "ws_rank": 1,
              "tape_order": null, "waiting": null},
             {"instrument": "XNAS:NVDA", "claim": "ENTRY_NEAR_CANDIDATE", "tier": "REST",
-             "ws_rank": null, "tape_order": 7, "waiting": "LIMIT_EXCEEDED"},
+             "ws_rank": null, "tape_order": 7, "tape_slot": "TAIL_WAIT 3/40",
+             "tape_age_ms": 241000, "waiting": "LIMIT_EXCEEDED"},
+            {"instrument": "005930", "claim": "PENDING_ENTRY", "tier": "REST",
+             "ws_rank": null, "tape_order": 2, "tape_slot": "HEAD", "tape_age_ms": 31000,
+             "waiting": "LIMIT_EXCEEDED"},
         ]);
         let document = health(100, rows);
         assert_eq!(
             placement_of(&document, "XNAS:NVDA", 200),
-            "WS_SLOT_FULL:40 demand_rank=2/2 claim=ENTRY_NEAR_CANDIDATE tier=REST tape_order=7 \
-             waiting=LIMIT_EXCEEDED"
+            "WS_SLOT_FULL:40 demand_rank=2/3 claim=ENTRY_NEAR_CANDIDATE tier=REST tape_order=7 \
+             tape_slot=TAIL_WAIT 3/40 tape_age_ms=241000 waiting=LIMIT_EXCEEDED"
         );
+        // KR: the coverage part reads the tape's own minutes.
+        let sources = LaneCauseSources {
+            collector_health: PathBuf::from("does-not-exist.json"),
+            coverage: None,
+        };
+        assert_eq!(
+            explain(&sources, MarketId::Kr, "005930", 200),
+            "PLACEMENT_NO_FILE TAPE_NOT_REACHED"
+        );
+        assert_eq!(
+            kr_tape_reading(Some(400_000), Some(30_000)),
+            "NO_TRADE:seen_ms=30000"
+        );
+        assert_eq!(
+            kr_tape_reading(None, Some(30_000)),
+            "NO_TRADE:seen_ms=30000"
+        );
+        assert_eq!(
+            kr_tape_reading(Some(400_000), Some(300_000)),
+            "TAPE_STALE:seen_ms=300000"
+        );
+        assert_eq!(
+            kr_tape_reading(Some(31_000), Some(30_000)),
+            "TAPE_CURRENT:seen_ms=30000"
+        );
+        assert_eq!(kr_tape_reading(None, None), "TAPE_NOT_REACHED");
         assert_eq!(
             placement_of(&document, "XNAS:AAPL", 200),
             "WS_PLACED rank=1"

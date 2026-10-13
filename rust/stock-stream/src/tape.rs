@@ -212,6 +212,13 @@ pub const AFTER_CLOSE_NS: i64 = 3 * MINUTE_NS;
 /// `DEFAULT_REST_RATE_PER_SEC`, about one live lane's page a minute for
 /// sixty targets.
 pub const EXT_CALLS_PER_MINUTE: u64 = 60;
+/// The regular phase's tail window (lead 46 2026-10-13, HOT proximity A-1 6): the last stretch
+/// of a cycle the lanes past the head share, least recently polled first, so a lane the head
+/// leaves out is still refreshed every few minutes and moves up once its price nears its line.
+/// `[U]`: 7.5 s ≈ 60 calls at the collector's 8 calls/s of one app key (`rest.rs`).
+pub const TAIL_WINDOW: Duration = Duration::from_millis(7_500);
+/// The regular phase's reserve for first contacts after the tail. `[U]`: 5 s.
+pub const BACKFILL_RESERVE: Duration = Duration::from_secs(5);
 
 // ── the provider seam ────────────────────────────────────────────────────────
 
@@ -749,6 +756,8 @@ struct Lane {
     /// The last poll's outcome instant and error.
     last_ok_ns: Option<i64>,
     last_error: Option<String>,
+    /// The instant of the last poll asked, answered or not (the tail's order).
+    last_polled_ns: Option<i64>,
 }
 
 impl Lane {
@@ -983,6 +992,34 @@ pub struct TapeView {
     pub rest_stats: crate::rest::RestStats,
     /// Up to five failing instruments with their error, safe to show.
     pub errors: Vec<String>,
+    /// Live lanes polled in the last regular cycle's head window.
+    pub head: usize,
+    /// Live lanes past it (the tail), and how many of them its window polled.
+    pub tail: usize,
+    pub tail_polled: usize,
+    /// Every target's place in the last cycle and the age of its tape (HOT proximity A-1 7).
+    pub lanes: Vec<LaneMark>,
+}
+
+/// One target's place in the last cycle (`TapeView::lanes`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LaneMark {
+    /// The instrument.
+    pub instrument: String,
+    /// `HEAD` (polled in the head window), `TAIL` (polled in the tail window), `TAIL_WAIT`
+    /// (past the head, not reached this cycle), `BACKFILL` (a first contact polled),
+    /// `BACKFILL_WAIT` (a first contact not reached), `EXTENDED` (an extended-phase cycle).
+    pub slot: &'static str,
+    /// A tail lane's place among the tail by staleness, `"k/n"` (1 = polled longest ago).
+    pub tail_rank: Option<String>,
+    /// The end of its newest regular minute written, Unix ns; `None` before the first.
+    pub last_bar_end_ns: Option<i64>,
+    /// The end of the newest complete minute the tape has seen of it, a no-trade minute
+    /// (a zero-volume row, which writes no bar) included: later than `last_bar_end_ns` = the
+    /// minutes since were seen and nothing traded.
+    pub last_seen_end_ns: Option<i64>,
+    /// When it was last polled, Unix ns.
+    pub polled_ns: Option<i64>,
 }
 
 /// The tape of one market session (module doc).
@@ -995,6 +1032,8 @@ pub struct Tape {
     view: TapeView,
     /// Where the next extended-phase cycle starts in its targets.
     ext_cursor: usize,
+    /// Each target's slot in the last regular cycle, with its tail rank.
+    slots: BTreeMap<String, (&'static str, Option<String>)>,
 }
 
 impl Tape {
@@ -1008,6 +1047,7 @@ impl Tape {
             lanes: BTreeMap::new(),
             view: TapeView::default(),
             ext_cursor: 0,
+            slots: BTreeMap::new(),
         }
     }
 
@@ -1026,10 +1066,15 @@ impl Tape {
         self.lanes.get(instrument).map(|lane| lane.state)
     }
 
-    /// One cycle over `targets` (in priority order). In the regular phase:
-    /// every live lane polled, the books of the tier-REST ones first when
-    /// `boundary`; then first contacts paged back towards the open until
-    /// `deadline`. In an extended phase: no book, the targets from where the
+    /// One cycle over `targets` (in priority order). In the regular phase
+    /// (HOT proximity A-1 6, lead 46 2026-10-13): the live lanes in order —
+    /// the books of the tier-REST ones when `boundary` — until the head window
+    /// ends ([`TAIL_WINDOW`] and [`BACKFILL_RESERVE`] before `deadline`); the
+    /// live lanes past it (the tail), least recently polled first, until the
+    /// tail window ends; then first contacts paged back towards the open until
+    /// `deadline`. A cycle no longer overruns its minute when the targets are
+    /// more than it can poll: the head is every minute, the tail every few.
+    /// In an extended phase: no book, the targets from where the
     /// last capped cycle stopped, until [`EXT_CALLS_PER_MINUTE`] calls or
     /// `deadline` (module doc, "Extended sessions"). Each instrument's rows go
     /// to `sink` as soon as they are made.
@@ -1051,27 +1096,79 @@ impl Tape {
         let calls_before = api.stats().calls;
         let phase = tape_phase(&self.session, api.now_ns()?);
         if phase == TapePhase::Regular {
-            for target in targets {
-                let lane = self.lanes.entry(target.instrument_id.clone()).or_default();
-                if lane.state != LaneState::Live {
+            let tail_end = deadline.checked_sub(BACKFILL_RESERVE).unwrap_or(deadline);
+            let head_end = tail_end.checked_sub(TAIL_WINDOW).unwrap_or(tail_end);
+            let mut slots: BTreeMap<String, (&'static str, Option<String>)> = BTreeMap::new();
+            let live: Vec<&TapeTarget> = targets
+                .iter()
+                .filter(|target| {
+                    self.lanes
+                        .entry(target.instrument_id.clone())
+                        .or_default()
+                        .state
+                        == LaneState::Live
+                })
+                .collect();
+            let mut head = 0;
+            for target in &live {
+                if tokio::time::Instant::now() >= head_end {
+                    break;
+                }
+                let batch = self.poll(api, target, boundary, phase).await?;
+                send(sink, batch).await?;
+                slots.insert(target.instrument_id.clone(), ("HEAD", None));
+                head += 1;
+            }
+            // The tail, least recently polled first (never polled first), ties in target order.
+            let mut tail: Vec<(Option<i64>, usize, &TapeTarget)> = live[head..]
+                .iter()
+                .enumerate()
+                .map(|(index, target)| {
+                    let polled = self
+                        .lanes
+                        .get(&target.instrument_id)
+                        .and_then(|lane| lane.last_polled_ns);
+                    (polled, index, *target)
+                })
+                .collect();
+            tail.sort_by_key(|(polled, index, _)| (*polled, *index));
+            let tail_len = tail.len();
+            let mut tail_polled = 0;
+            for (rank, (_, _, target)) in tail.iter().enumerate() {
+                let place = Some(format!("{}/{tail_len}", rank + 1));
+                if tokio::time::Instant::now() >= tail_end {
+                    slots.insert(target.instrument_id.clone(), ("TAIL_WAIT", place));
                     continue;
                 }
                 let batch = self.poll(api, target, boundary, phase).await?;
                 send(sink, batch).await?;
+                slots.insert(target.instrument_id.clone(), ("TAIL", place));
+                tail_polled += 1;
             }
             for target in targets {
-                if tokio::time::Instant::now() >= deadline {
-                    break;
-                }
                 if self.lanes.get(&target.instrument_id).map(|lane| lane.state)
                     == Some(LaneState::Live)
+                    || slots.contains_key(&target.instrument_id)
                 {
                     continue;
                 }
+                if tokio::time::Instant::now() >= deadline {
+                    slots.insert(target.instrument_id.clone(), ("BACKFILL_WAIT", None));
+                    continue;
+                }
                 let batch = self.poll(api, target, boundary, phase).await?;
                 send(sink, batch).await?;
+                slots.insert(target.instrument_id.clone(), ("BACKFILL", None));
             }
+            self.slots = slots;
+            self.view.head = head;
+            self.view.tail = tail_len;
+            self.view.tail_polled = tail_polled;
         } else if !targets.is_empty() {
+            self.slots = targets
+                .iter()
+                .map(|target| (target.instrument_id.clone(), ("EXTENDED", None)))
+                .collect();
             let first = self.ext_cursor % targets.len();
             let mut next = first;
             for step in 0..targets.len() {
@@ -1162,6 +1259,10 @@ impl Tape {
         let (open_ns, _) = regular_hours(&self.session);
         let market = self.session.market();
         let instrument = target.instrument_id.clone();
+        self.lanes
+            .entry(instrument.clone())
+            .or_default()
+            .last_polled_ns = Some(api.now_ns()?);
         let lane = self.lanes.entry(instrument.clone()).or_default().clone();
         // Where paging may stop: the open for a first contact, the newest row
         // held for a live lane (one page, unless it was away longer).
@@ -1374,6 +1475,9 @@ impl Tape {
             last_cycle_calls: self.view.last_cycle_calls,
             last_cycle_ms: self.view.last_cycle_ms,
             rest_stats: stats,
+            head: self.view.head,
+            tail: self.view.tail,
+            tail_polled: self.view.tail_polled,
             ..TapeView::default()
         };
         for target in targets {
@@ -1397,6 +1501,28 @@ impl Tape {
                 (false, true) => view.rest += 1,
                 (false, false) => view.unfed += 1,
             }
+            let (slot, tail_rank) = self
+                .slots
+                .get(&target.instrument_id)
+                .cloned()
+                .unwrap_or(("BACKFILL_WAIT", None));
+            view.lanes.push(LaneMark {
+                instrument: target.instrument_id.clone(),
+                slot,
+                tail_rank,
+                last_bar_end_ns: lane
+                    .and_then(|lane| lane.last_written_ns)
+                    .map(|start| start + MINUTE_NS),
+                last_seen_end_ns: lane.and_then(|lane| {
+                    let received = lane.last_ok_ns?;
+                    let complete_before = received - MINUTE_SETTLE_NS - MINUTE_NS;
+                    lane.rows
+                        .range(..=complete_before)
+                        .next_back()
+                        .map(|(start, _)| start + MINUTE_NS)
+                }),
+                polled_ns: lane.and_then(|lane| lane.last_polled_ns),
+            });
         }
         self.view = view;
     }

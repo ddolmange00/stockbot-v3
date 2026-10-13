@@ -120,6 +120,20 @@ pub struct HotDemandEntry {
     /// a setup package: it ranks after every ranked pair of its band.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_rank: Option<u32>,
+    /// The same distance in thousandths of the instrument's daily ATR
+    /// (`FEATURE.atr_14`), from the freshest completed close the runner holds
+    /// (its minute tape first): the proximity the allocator and the tape order
+    /// a tier by first (lead 46 2026-10-13, HOT proximity A-1 1-2 — replaces
+    /// decision c's band before capital rank). Absent when the ATR, the line or
+    /// the close is unknown — [`HotDemandEntry::proximity_cause`] says which.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distance_atr_milli: Option<u32>,
+    /// Why a candidate's proximity is absent: `NO_LINE` (no frozen trigger and
+    /// no published entry line), `NO_CLOSE` (no completed close of the
+    /// instrument), `NO_ATR` (no `HEALTHY` ATR). It then ranks after every
+    /// claim of its tier that states one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proximity_cause: Option<String>,
 }
 
 /// [`HotDemandEntry::priority`] of a candidate whose scenario is ready.
@@ -137,45 +151,49 @@ pub fn urgency_tier(urgency: u64) -> Option<u8> {
     (urgency != stock_feed::alloc::NO_URGENCY).then_some((urgency >> 56) as u8)
 }
 
-/// The band an entry without one ranks in: after both.
-const BAND_UNKNOWN: u64 = 2;
 /// The widest capital rank the urgency word holds; a larger rank, or none,
 /// ranks there.
 const RANK_UNKNOWN: u64 = 0xFFFF;
+/// Where the proximity sits in the urgency word ([`HotDemandEntry::urgency`]).
+pub const URGENCY_PROXIMITY_SHIFT: u32 = 24;
+/// The incumbent's margin, in thousandths of an ATR (`[U]`: 0.05 ATR — lead 46
+/// 2026-10-13; the old 50 bp margin was a tenth of the 1 ATR band, this is a
+/// twentieth of an ATR, about the noise of one minute's close for a name of
+/// average range).
+pub const URGENCY_HYSTERESIS_MILLI_ATR: u64 = 50;
+/// [`URGENCY_HYSTERESIS_MILLI_ATR`] as the allocator subtracts it from a held
+/// claim's word (`Allocator::with_hysteresis`).
+pub const URGENCY_HYSTERESIS: u64 = URGENCY_HYSTERESIS_MILLI_ATR << URGENCY_PROXIMITY_SHIFT;
 
 impl HotDemandEntry {
     /// The allocator's in-rank precedence of this entry
     /// ([`stock_feed::alloc::Demand::urgency`]), most significant first: the
-    /// tier (bits 56-63), the band (48-55), the capital rank (32-47), the
-    /// distance (0-31) — lead 46's order (2026-10-12, decision c): a ready
-    /// scenario before every observing candidate; inside a tier, a line within
-    /// one ATR before a farther one; inside a band, the better capital rank;
-    /// then the nearer line. Ties fall to the allocator's FIFO and then the
-    /// instrument id. An entry that states none of the four is
-    /// [`stock_feed::alloc::NO_URGENCY`]: the old FIFO. An entry with the tier
-    /// and the distance only (an older producer) orders among its kind exactly
-    /// as before: its band and rank sit at their unknown values alike.
+    /// tier (bits 56-63), the proximity in thousandths of an ATR (24-55), the
+    /// capital rank (8-23) — lead 46's order (2026-10-13, HOT proximity A-1:
+    /// the claim nearest its trigger gets the freshest price; it replaces
+    /// 2026-10-12 decision c's band and capital rank before the distance). A
+    /// ready scenario before every observing candidate; inside a tier, the
+    /// nearer line in ATR; at equal proximity, the better capital rank. Ties
+    /// fall to the allocator's FIFO and then the instrument id. An entry that
+    /// states no tier, proximity or rank is [`stock_feed::alloc::NO_URGENCY`]:
+    /// the old FIFO. `distance_bp` and `band` stay in the document for the
+    /// record and order nothing.
     ///
-    /// The allocator credits a held claim its hysteresis margin off this word
-    /// (`Allocator::with_hysteresis`, 50 bp): it acts on the distance inside
-    /// one band and rank; a claim whose distance is under the margin is
-    /// credited into the field above, which only lets it keep its slot.
+    /// The allocator credits a held claim [`URGENCY_HYSTERESIS`] off this word
+    /// (0.05 ATR): it acts on the proximity; a claim nearer than the margin is
+    /// credited into the tier field, which only lets it keep its slot.
     pub fn urgency(&self) -> u64 {
-        if self.priority.is_none()
-            && self.distance_bp.is_none()
-            && self.band.is_none()
-            && self.setup_rank.is_none()
+        if self.priority.is_none() && self.distance_atr_milli.is_none() && self.setup_rank.is_none()
         {
             return stock_feed::alloc::NO_URGENCY;
         }
         let tier = u64::from(self.priority.unwrap_or(u8::MAX));
-        let band = self.band.map_or(BAND_UNKNOWN, u64::from).min(0xFF);
+        let proximity = u64::from(self.distance_atr_milli.unwrap_or(u32::MAX));
         let rank = self
             .setup_rank
             .map_or(RANK_UNKNOWN, u64::from)
             .min(RANK_UNKNOWN);
-        let distance = u64::from(self.distance_bp.unwrap_or(u32::MAX));
-        (tier << 56) | (band << 48) | (rank << 32) | distance
+        (tier << 56) | (proximity << URGENCY_PROXIMITY_SHIFT) | (rank << 8)
     }
 }
 
@@ -361,6 +379,8 @@ mod tests {
             distance_bp: None,
             band: None,
             setup_rank: None,
+            distance_atr_milli: None,
+            proximity_cause: None,
         }
     }
 
@@ -429,20 +449,21 @@ mod tests {
         assert_eq!(plain.urgency(), stock_feed::alloc::NO_URGENCY);
         let ready = HotDemandEntry {
             priority: Some(PRIORITY_SCENARIO_READY),
-            distance_bp: Some(900),
+            distance_atr_milli: Some(9_000),
             ..plain.clone()
         };
         let near = HotDemandEntry {
             priority: Some(PRIORITY_OBSERVING),
-            distance_bp: Some(10),
+            distance_atr_milli: Some(100),
             ..plain.clone()
         };
         let far = HotDemandEntry {
-            distance_bp: Some(400),
+            distance_atr_milli: Some(4_000),
             ..near.clone()
         };
         let unknown = HotDemandEntry {
-            distance_bp: None,
+            distance_atr_milli: None,
+            proximity_cause: Some("NO_ATR".to_owned()),
             ..near.clone()
         };
         assert!(ready.urgency() < near.urgency());
@@ -454,50 +475,62 @@ mod tests {
         assert_eq!(HotDemandDocument::parse(&bytes).expect("parse"), document);
     }
 
-    /// Lead 46's order (2026-10-12, decision c), most significant first: tier,
-    /// band, capital rank, distance. A far line of the best rank still follows
-    /// a near line of the worst; inside a band the rank decides before the
-    /// distance; an unknown band and an unranked pair go last of their field;
-    /// both fields round trip and a document without them writes no key.
+    /// Lead 46's order (2026-10-13, HOT proximity A-1), most significant first:
+    /// tier, proximity in ATR, capital rank. A nearer line of the worst rank
+    /// leads a farther one of the best; at equal proximity the rank decides;
+    /// an unknown proximity and an unranked pair go last of their field; the
+    /// band and the bp distance order nothing; the fields round trip and a
+    /// document without them writes no key.
     #[test]
-    fn the_band_and_the_capital_rank_order_inside_a_tier() {
+    fn the_proximity_in_atr_orders_a_tier_before_the_capital_rank() {
         let base = HotDemandEntry {
             priority: Some(PRIORITY_OBSERVING),
             ..entry(MarketId::Kr, "000070", DemandReason::EntryNearCandidate, 5)
         };
-        let at = |band: Option<u8>, rank: Option<u32>, distance: u32| HotDemandEntry {
-            band,
+        let at = |milli: Option<u32>, rank: Option<u32>| HotDemandEntry {
+            distance_atr_milli: milli,
             setup_rank: rank,
-            distance_bp: Some(distance),
             ..base.clone()
         };
-        let near_worst = at(Some(BAND_NEAR), Some(40), 300);
-        let far_best = at(Some(BAND_FAR), Some(1), 5);
+        let near_worst = at(Some(200), Some(40));
+        let far_best = at(Some(1_500), Some(1));
         assert!(near_worst.urgency() < far_best.urgency());
-        let near_best_far_off = at(Some(BAND_NEAR), Some(1), 290);
-        let near_worse_closer = at(Some(BAND_NEAR), Some(2), 10);
-        assert!(near_best_far_off.urgency() < near_worse_closer.urgency());
-        assert!(near_worse_closer.urgency() < near_worst.urgency());
-        let near_unranked = at(Some(BAND_NEAR), None, 1);
+        let same_best = at(Some(200), Some(1));
+        assert!(same_best.urgency() < near_worst.urgency());
+        let near_unranked = at(Some(200), None);
         assert!(near_worst.urgency() < near_unranked.urgency());
-        let unbanded = at(None, Some(1), 1);
-        assert!(far_best.urgency() < unbanded.urgency());
+        let unknown_best = at(None, Some(1));
+        assert!(far_best.urgency() < unknown_best.urgency());
+        // The band and the bp distance are the record only.
+        let banded = HotDemandEntry {
+            band: Some(BAND_FAR),
+            distance_bp: Some(9_999),
+            ..near_worst.clone()
+        };
+        assert_eq!(banded.urgency(), near_worst.urgency());
         // The tier stays first: a ready scenario far off and unranked leads
         // every observing candidate.
         let ready = HotDemandEntry {
             priority: Some(PRIORITY_SCENARIO_READY),
-            ..at(Some(BAND_FAR), None, 9_000)
+            ..at(Some(90_000), None)
         };
-        assert!(ready.urgency() < near_best_far_off.urgency());
+        assert!(ready.urgency() < same_best.urgency());
         // A rank wider than the word holds ranks with the unranked.
         assert_eq!(
-            at(Some(BAND_NEAR), Some(1 << 20), 1).urgency(),
+            at(Some(200), Some(1 << 20)).urgency(),
             near_unranked.urgency()
         );
-        let document = HotDemandDocument::new(1, "p", vec![near_best_far_off.clone()], vec![]);
+        // The incumbent's margin is 0.05 ATR of the proximity field.
+        assert_eq!(URGENCY_HYSTERESIS, 50 << URGENCY_PROXIMITY_SHIFT);
+        assert_eq!(
+            at(Some(250), Some(40)).urgency() - URGENCY_HYSTERESIS,
+            near_worst.urgency()
+        );
+        let document =
+            HotDemandDocument::new(1, "p", vec![same_best.clone(), unknown_best], vec![]);
         let text = serde_json::to_string(&document).expect("json");
         assert!(
-            text.contains("\"band\":0") && text.contains("\"setup_rank\":1"),
+            text.contains("\"distance_atr_milli\":200") && text.contains("\"setup_rank\":1"),
             "{text}"
         );
         assert_eq!(
@@ -506,7 +539,7 @@ mod tests {
         );
         let plain = serde_json::to_string(&base).expect("json");
         assert!(
-            !plain.contains("band") && !plain.contains("setup_rank"),
+            !plain.contains("distance_atr_milli") && !plain.contains("proximity_cause"),
             "{plain}"
         );
     }
@@ -514,11 +547,10 @@ mod tests {
     /// 2026-10-12: 1,691 candidates were discovered at 16:39:08, all
     /// `OBSERVING`, all claimed at that one instant, none with a distance —
     /// and the allocator's FIFO fell to the instrument code: the 20 US socket
-    /// instruments were AA … ADSK. With the band, the capital rank and the
-    /// distance stated, 1,000 simultaneous claims through the 40-wire
-    /// allocator (two wires an instrument) grant exactly the 20 that lead by
-    /// (band, rank, distance) — here the last ids in code order — and no
-    /// claim of the first 900 ids.
+    /// instruments were AA … ADSK. With the proximity and the capital rank
+    /// stated, 1,000 simultaneous claims through the 40-wire allocator (two
+    /// wires an instrument) grant exactly the 20 nearest their lines in ATR —
+    /// here the last ids in code order — and no claim of the first 900 ids.
     #[test]
     fn a_simultaneous_discovery_is_not_granted_in_code_order() {
         const N: usize = 1_000;
@@ -527,17 +559,17 @@ mod tests {
         let entries: Vec<HotDemandEntry> = (0..N)
             .map(|i| {
                 // The leaders sit at the end of the code order: ids 980-999
-                // are within an ATR, of the best capital ranks, nearest.
+                // are the nearest their lines in ATR, though of worse capital
+                // ranks than many others.
                 let lead = i >= N - 20;
                 HotDemandEntry {
                     priority: Some(PRIORITY_OBSERVING),
-                    band: Some(if lead || i % 2 == 0 {
-                        BAND_NEAR
+                    setup_rank: Some(if lead { 30 } else { 1 + (i % 30) as u32 }),
+                    distance_atr_milli: Some(if lead {
+                        100 + i as u32 % 7
                     } else {
-                        BAND_FAR
+                        400 + (i % 500) as u32
                     }),
-                    setup_rank: Some(if lead { 1 } else { 2 + (i % 30) as u32 }),
-                    distance_bp: Some(if lead { 10 + i as u32 % 7 } else { 5 }),
                     ..entry(
                         MarketId::Us,
                         &format!("U{i:04}"),
@@ -559,7 +591,7 @@ mod tests {
             .collect();
         let mut allocator = stock_feed::alloc::Allocator::new(LIMIT, 60_000_000_000)
             .expect("allocator")
-            .with_hysteresis(50);
+            .with_hysteresis(URGENCY_HYSTERESIS);
         let allocation = allocator.allocate(&demands, at + 2).expect("allocation");
         let granted: std::collections::BTreeSet<String> = allocation
             .subscribed
