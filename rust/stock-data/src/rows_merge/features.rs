@@ -6,6 +6,11 @@
 //! `value_scale`, `quality`) all equal the known row's is a re-observation; any other is a conflict
 //! line and is not written — committed rows are never rewritten (the lake binding refuses that too).
 //! The snapshot is sorted by `(feature_id, ts_ns)`, stable.
+//!
+//! The rule reads rows through [`FeatureLike`]: the callers' own rows ([`FeatureRow`], built from
+//! Python dicts) or the rows of a committed generation borrowed from its Arrow arrays
+//! (`stock_domain::feature_rows::FeatureRow`), so a 1M-row partition merges without an owned copy
+//! (lead 46 2026-10-13 memory inventory #3).
 
 use std::collections::HashMap;
 
@@ -35,33 +40,120 @@ pub struct FeatureRow {
 }
 
 impl FeatureRow {
-    fn same_value(&self, other: &FeatureRow) -> bool {
-        // `None == None`, `nan != nan` — Python's `==` on the column values.
-        let value = match (self.value, other.value) {
-            (None, None) => true,
-            (Some(a), Some(b)) => a == b,
-            _ => false,
-        };
-        self.value_kind == other.value_kind
-            && value
-            && self.value_raw == other.value_raw
-            && self.value_scale == other.value_scale
-            && self.quality == other.quality
-    }
-
     /// `_value_text`: `repr(value)`, else `"<raw>e-<scale>"`, else the quality.
     pub fn value_text(&self) -> String {
-        if let Some(value) = self.value {
-            return float_repr(value);
-        }
-        if let Some(raw) = self.value_raw {
-            let scale = self
-                .value_scale
-                .map_or_else(|| "None".to_string(), |s| s.to_string());
-            return format!("{raw}e-{scale}");
-        }
-        self.quality.clone()
+        value_text(self)
     }
+}
+
+/// The columns [`merge_features`] reads, from any row shape.
+pub trait FeatureLike {
+    /// `instrument_id`.
+    fn instrument_id(&self) -> &str;
+    /// `ts_ns`.
+    fn ts_ns(&self) -> i64;
+    /// `feature_id`.
+    fn feature_id(&self) -> &str;
+    /// `feature_version`.
+    fn feature_version(&self) -> &str;
+    /// `value_kind`.
+    fn value_kind(&self) -> &str;
+    /// `value`.
+    fn value(&self) -> Option<f64>;
+    /// `value_raw`.
+    fn value_raw(&self) -> Option<i64>;
+    /// `value_scale`.
+    fn value_scale(&self) -> Option<i64>;
+    /// `quality`.
+    fn quality(&self) -> &str;
+}
+
+impl FeatureLike for FeatureRow {
+    fn instrument_id(&self) -> &str {
+        &self.instrument_id
+    }
+    fn ts_ns(&self) -> i64 {
+        self.ts_ns
+    }
+    fn feature_id(&self) -> &str {
+        &self.feature_id
+    }
+    fn feature_version(&self) -> &str {
+        &self.feature_version
+    }
+    fn value_kind(&self) -> &str {
+        &self.value_kind
+    }
+    fn value(&self) -> Option<f64> {
+        self.value
+    }
+    fn value_raw(&self) -> Option<i64> {
+        self.value_raw
+    }
+    fn value_scale(&self) -> Option<i64> {
+        self.value_scale
+    }
+    fn quality(&self) -> &str {
+        &self.quality
+    }
+}
+
+impl FeatureLike for stock_domain::feature_rows::FeatureRow<'_> {
+    fn instrument_id(&self) -> &str {
+        self.instrument_id
+    }
+    fn ts_ns(&self) -> i64 {
+        self.ts_ns
+    }
+    fn feature_id(&self) -> &str {
+        self.feature_id
+    }
+    fn feature_version(&self) -> &str {
+        self.feature_version
+    }
+    fn value_kind(&self) -> &str {
+        self.value_kind
+    }
+    fn value(&self) -> Option<f64> {
+        self.value
+    }
+    fn value_raw(&self) -> Option<i64> {
+        self.value_raw
+    }
+    fn value_scale(&self) -> Option<i64> {
+        self.value_scale.map(i64::from)
+    }
+    fn quality(&self) -> &str {
+        self.quality
+    }
+}
+
+/// Python's `==` on the value columns: `None == None`, `nan != nan`.
+fn same_value(a: &impl FeatureLike, b: &impl FeatureLike) -> bool {
+    let value = match (a.value(), b.value()) {
+        (None, None) => true,
+        (Some(x), Some(y)) => x == y,
+        _ => false,
+    };
+    a.value_kind() == b.value_kind()
+        && value
+        && a.value_raw() == b.value_raw()
+        && a.value_scale() == b.value_scale()
+        && a.quality() == b.quality()
+}
+
+/// `_value_text`: `repr(value)`, else `"<raw>e-<scale>"`, else the quality.
+pub fn value_text(row: &impl FeatureLike) -> String {
+    if let Some(value) = row.value() {
+        return float_repr(value);
+    }
+    if let Some(raw) = row.value_raw() {
+        let scale = row
+            .value_scale()
+            .map_or_else(|| "None".to_string(), |s| s.to_string());
+        return format!("{raw}e-{scale}");
+    }
+    row.quality().to_string()
 }
 
 /// Where a snapshot row comes from (the caller's own row object, not a copy).
@@ -87,16 +179,17 @@ pub struct FeaturesMerged {
 }
 
 /// `merge_rows(existing, incoming)`.
-pub fn merge_features(existing: &[FeatureRow], incoming: &[FeatureRow]) -> FeaturesMerged {
-    let key = |r: &FeatureRow| {
+pub fn merge_features<T: FeatureLike>(existing: &[T], incoming: &[T]) -> FeaturesMerged {
+    fn key<T: FeatureLike>(r: &T) -> (&str, i64, &str, &str) {
         (
-            r.instrument_id.clone(),
-            r.ts_ns,
-            r.feature_id.clone(),
-            r.feature_version.clone(),
+            r.instrument_id(),
+            r.ts_ns(),
+            r.feature_id(),
+            r.feature_version(),
         )
-    };
-    let mut known: HashMap<(String, i64, String, String), FeatureSlot> = HashMap::new();
+    }
+    let mut known: HashMap<(&str, i64, &str, &str), FeatureSlot> =
+        HashMap::with_capacity(existing.len() + incoming.len());
     for (i, row) in existing.iter().enumerate() {
         known.insert(key(row), FeatureSlot::Existing(i));
     }
@@ -116,19 +209,19 @@ pub fn merge_features(existing: &[FeatureRow], incoming: &[FeatureRow]) -> Featu
                 out.added.push(i);
                 known.insert(k, FeatureSlot::Incoming(i));
             }
-            Some(first) if row_of(first).same_value(row) => out.reobserved += 1,
+            Some(first) if same_value(row_of(first), row) => out.reobserved += 1,
             Some(first) => out.conflicts.push(format!(
                 "{} @ {}: 첫 수신 {} 유지 — 새 값 {} 은 쓰지 않음",
-                row.feature_id,
-                row.ts_ns,
-                row_of(first).value_text(),
-                row.value_text()
+                row.feature_id(),
+                row.ts_ns(),
+                value_text(row_of(first)),
+                value_text(row)
             )),
         }
     }
     out.rows.sort_by(|a, b| {
         let (x, y) = (row_of(*a), row_of(*b));
-        (x.feature_id.as_str(), x.ts_ns).cmp(&(y.feature_id.as_str(), y.ts_ns))
+        (x.feature_id(), x.ts_ns()).cmp(&(y.feature_id(), y.ts_ns()))
     });
     out
 }

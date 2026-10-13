@@ -80,7 +80,7 @@ import os
 import sys
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -237,6 +237,33 @@ def merge_rows(
     """
     out = stockcore.features_merge(existing, incoming)
     return out["snapshot"], out["added"], out["reobserved"], out["conflicts"]
+
+
+def commit_features_partition(
+    lake_root: Path,
+    partition: str,
+    rows: list[dict[str, Any]],
+    revisions: Iterable[str],
+    *,
+    writer_id: str,
+    instrument_first: bool,
+    write: bool = True,
+) -> dict[str, Any]:
+    """`features.v1` 한 파티션: 읽기 → :func:`merge_rows` 규칙의 병합 → 커밋을 Rust 한 번에
+    (`stockcore.features_snapshot_commit`). 커밋된 행은 파이썬으로 오지 않는다 — kr_ssts 2026-09 처럼 100만 행 파티션을
+    dict 로 읽으면 GB 단위였다(리드 46 2026-10-13 메모리 인벤토리 #3). 반환 = ``partition_rows``·``added``(새 행, 호출자의
+    객체)·``reobserved``·``conflicts``·``commit``(새 행이 없거나 ``write=False`` 면 ``None``). 계보 = ``revisions`` ∪
+    커밋된 세대의 계보. ``instrument_first`` = 종목 범위 파티션의 순서 ``(instrument_id, feature_id, ts_ns)``.
+    """
+    return stockcore.features_snapshot_commit(
+        str(lake_root),
+        partition,
+        rows,
+        sorted(set(revisions)),
+        writer_id=writer_id,
+        instrument_first=instrument_first,
+        write=write,
+    )
 
 
 def krx_fetch(
@@ -629,16 +656,15 @@ def main(
 
         for partition, rows in sorted(groups.items()):
             try:
-                current = stockcore.lake_current_generation(str(lake_root), DATASET, partition)
-                existing: list[dict[str, Any]] = []
-                committed_revisions: list[str] = []
-                if current is not None:
-                    outcome = stockcore.lake_read_features(str(lake_root), partition)
-                    if outcome["quarantined"] or outcome["generation"] != current:
-                        raise RuntimeError("격리된 파일이 있거나 읽는 사이 generation 이 바뀌었다")
-                    existing = outcome["rows"]
-                    committed_revisions = outcome["source_revisions"]
-                snapshot, added, reobserved, conflicts = merge_rows(existing, rows)
+                result = commit_features_partition(
+                    lake_root,
+                    partition,
+                    rows,
+                    lineage.get(partition, set()),
+                    writer_id=WRITER_ID,
+                    instrument_first=False,
+                )
+                added, reobserved, conflicts = result["added"], result["reobserved"], result["conflicts"]
                 skipped = list(report.skipped)
                 if reobserved:
                     skipped.append(f"재관측 {reobserved}행 — 같은 값, 첫 수신 유지")
@@ -647,19 +673,7 @@ def main(
                     skipped.append(
                         f"충돌 {len(conflicts) - MAX_CONFLICT_LINES}행 더 — 첫 수신 유지"
                     )
-                generation = None
-                if added:
-                    result = stockcore.lake_commit_features(
-                        str(lake_root),
-                        partition,
-                        snapshot,
-                        writer_id=WRITER_ID,
-                        source_revisions=sorted(
-                            lineage.get(partition, set()) | set(committed_revisions)
-                        ),
-                        expected_prev=current or 0,
-                    )
-                    generation = int(result["generation"])
+                generation = int(result["commit"]["generation"]) if result["commit"] else None
             except (ValueError, RuntimeError, OSError) as exc:
                 # rows = 들어간 행 수(0) — 넣으려던 수는 사유에.
                 return emit(
