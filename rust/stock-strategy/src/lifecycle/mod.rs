@@ -38,9 +38,10 @@
 //! | `CANDIDATE_CLOSED` | every mutation of a `CLOSED` record |
 //! | `ILLEGAL_TRANSITION` | a candidate move `CandidateState::transition` refuses |
 //! | `TRANSITION_NEEDS_INPUT` | [`CandidateRegistry::advance`] to `SCENARIO_READY` (needs a scenario) or `CLOSED` (needs a reason) |
-//! | `SCENARIO_MISMATCH` | [`CandidateRegistry::attach_scenario`] with another candidate's or another horizon's envelope |
+//! | `SCENARIO_MISMATCH` | [`CandidateRegistry::attach_scenario`] with another candidate's or another horizon's envelope; [`CandidateRegistry::revise_scenario`] with another candidate's, horizon's or scenario's envelope, or a revision that is not the current one + 1 |
+//! | `SCENARIO_REVISION_REFUSED` | [`CandidateRegistry::revise_scenario`] of a candidate that is not `SCENARIO_READY` with an entry at `WATCH` or `ARMED` |
 //! | `DUPLICATE_SCENARIO_ID` | [`CandidateRegistry::attach_scenario`] with a scenario id another open candidate holds |
-//! | `ALREADY_EXPIRED` | [`CandidateRegistry::attach_scenario`] or [`CandidateRegistry::mark_ordered`] at or after the scenario's expiry |
+//! | `ALREADY_EXPIRED` | [`CandidateRegistry::attach_scenario`], [`CandidateRegistry::revise_scenario`] or [`CandidateRegistry::mark_ordered`] at or after the scenario's expiry |
 //! | `NO_ENTRY` | an entry step, entry move, decision or why_not marker on a record without an entry state |
 //! | `ENTRY_STATE_MISMATCH` | an [`EntryStep`] that does not start at the record's entry state; an entry move from any state but its own (`TRIGGERED` for [`CandidateRegistry::mark_ordered`] and [`CandidateRegistry::release_trigger`], `ORDER_PENDING` for [`CandidateRegistry::mark_active`] and [`CandidateRegistry::release_order`]) |
 //! | `ILLEGAL_ENTRY_TRANSITION` | an entry move `EntryState::transition` refuses |
@@ -91,7 +92,10 @@ pub use factory::{
     swing_scenario, swing_scenario_at, swing_v1, swing_v1_at, swing_v2, swing_v2_at, trigger_level,
 };
 pub use family::{FAMILY_CLASSIFIER_V0, classify_family_v0};
-pub use scenario::{FIRST_SCENARIO_REVISION, ScenarioFacts, ScenarioRefusal, on_candidate_ready};
+pub use scenario::{
+    FIRST_SCENARIO_REVISION, ScenarioFacts, ScenarioRefusal, on_candidate_ready,
+    on_candidate_revised,
+};
 
 /// Every refusal of the lifecycle kernel (codes in the module doc).
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
@@ -141,6 +145,13 @@ pub enum LifecycleError {
     /// The envelope does not belong to this candidate.
     #[error("candidate {candidate_id}: {reason}")]
     ScenarioMismatch {
+        candidate_id: String,
+        reason: &'static str,
+    },
+    /// A revision of a candidate whose entry is not `WATCH` or `ARMED`
+    /// ([`CandidateRegistry::revise_scenario`]).
+    #[error("candidate {candidate_id}: scenario revision refused: {reason}")]
+    ScenarioRevisionRefused {
         candidate_id: String,
         reason: &'static str,
     },
@@ -233,6 +244,7 @@ impl LifecycleError {
             Self::IllegalTransition { .. } => "ILLEGAL_TRANSITION",
             Self::TransitionNeedsInput { .. } => "TRANSITION_NEEDS_INPUT",
             Self::ScenarioMismatch { .. } => "SCENARIO_MISMATCH",
+            Self::ScenarioRevisionRefused { .. } => "SCENARIO_REVISION_REFUSED",
             Self::DuplicateScenarioId { .. } => "DUPLICATE_SCENARIO_ID",
             Self::AlreadyExpired { .. } => "ALREADY_EXPIRED",
             Self::NoEntry { .. } => "NO_ENTRY",

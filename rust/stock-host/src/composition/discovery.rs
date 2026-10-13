@@ -350,6 +350,9 @@ pub struct DiscoveryPlan {
     pub faults: Vec<PlanFault>,
     /// What the V2 factory decided for each scenario it made.
     pub scenario_notes: Vec<ScenarioNote>,
+    /// The next revision of a `SCENARIO_READY` candidate's scenario (TRADING-PIPELINE
+    /// §7-3, [`revise_setup`]), with the instant it applies at.
+    pub scenario_revisions: Vec<(CandidateId, ScenarioFacts, Pit4)>,
 }
 
 impl DiscoveryPlan {
@@ -361,6 +364,7 @@ impl DiscoveryPlan {
             signals: self.signals,
             scenario_facts: self.scenario_facts,
             scenario_notes: self.scenario_notes,
+            scenario_revisions: self.scenario_revisions,
             families: self.families,
             closes: self
                 .closes
@@ -994,6 +998,23 @@ fn scenarios(
     plan: &mut DiscoveryPlan,
 ) {
     for record in scan.candidates().open_for_instrument(instrument) {
+        if record.state() == CandidateState::ScenarioReady {
+            // TRADING-PIPELINE §7-3: a ready setup candidate's scenario may need its
+            // next revision (the BRK pair after its breakout).
+            if let Some(package) = packages.iter().find(|package| {
+                package.strategy_id == record.id().strategy_id()
+                    && package.ir.identity.version == record.id().strategy_version()
+                    && package.rule.kind() == DiscoveryKind::Setups
+                    && package.rule.owns_scope(record.id().structural_scope())
+            }) && let Some((facts, note)) =
+                revise_setup(record, package, view, bars, at, &mut plan.faults)
+            {
+                plan.scenario_revisions
+                    .push((record.id().clone(), facts, at));
+                plan.scenario_notes.push(note);
+            }
+            continue;
+        }
         if record.state() != CandidateState::Observing {
             continue;
         }
@@ -1310,6 +1331,100 @@ fn compose_setup(
         // lost structure — the candidate stays and the next view decides.
         Err(FactoryRefusal::CalendarUnknown { .. }) => Step::Wait,
         Err(refusal) => structure_lost(refusal.code()),
+    }
+}
+
+/// The next revision of a `SCENARIO_READY` setup candidate's scenario, when one is due
+/// (TRADING-PIPELINE §7-3, lead 46 2026-10-13; SB-74): a PB-BRK pair at `WATCH` or `ARMED`
+/// whose breakout a completed D1 close confirmed after its scenario was attached
+/// (`scan::after_breakout` from the detection, and not already from the bars that ended by
+/// `ready_at_ns` — a scenario composed after the breakout is the band's from its first
+/// revision) and that is still on its first revision is recomposed by the V2 factory at
+/// `SetupStage::AfterBreakout` — `E` as frozen, `X` the breakout band's under the buffer,
+/// `H` under it — on the latest price close, the D1 ATR and the bands of `at`. The note
+/// says the revision and its cause (`BRK_TO_BRK_PB`). `None`: nothing due, or an input
+/// missing (the next view decides again), or a factory refusal (recorded as a fault — the
+/// candidate keeps the scenario it has).
+fn revise_setup(
+    record: &CandidateRecord,
+    package: &Discovering<'_>,
+    view: &TruthView,
+    bars: &BarStore,
+    at: Pit4,
+    faults: &mut Vec<PlanFault>,
+) -> Option<(ScenarioFacts, ScenarioNote)> {
+    use stock_domain::entry::EntryState;
+    use stock_strategy::playbook::Playbook;
+    if !matches!(record.entry(), Some(EntryState::Watch | EntryState::Armed)) {
+        return None;
+    }
+    let ir = package.ir;
+    if ScenarioFactory::of(ir) != Ok(ScenarioFactory::SetupV2) {
+        return None;
+    }
+    let scenario = record.scenario()?;
+    if scenario.revision() != stock_strategy::lifecycle::FIRST_SCENARIO_REVISION {
+        return None;
+    }
+    let (setup, timing) = package.rule.pair_of_scope(record.id().structural_scope())?;
+    let coordinates = scenario.coordinates();
+    let instrument = view.instrument.as_str();
+    let now = at.decision_at_ns();
+    let held: Vec<(Bar, i64)> = bars
+        .completed(instrument, Timeframe::D1)
+        .filter(|bar| bar.provenance.available_at_ns <= now)
+        .map(|bar| (*bar.bar, bar.provenance.occurred_at_ns))
+        .collect();
+    let d1: Vec<Bar> = held.iter().map(|(bar, _)| *bar).collect();
+    let detected = record.created().occurred_at_ns();
+    if !super::scan::after_breakout(setup, timing, coordinates.entry(), detected, &d1) {
+        return None;
+    }
+    let ready = record.ready_at_ns()?;
+    let at_attach: Vec<Bar> = held
+        .iter()
+        .filter(|(_, end)| *end <= ready)
+        .map(|(bar, _)| *bar)
+        .collect();
+    if super::scan::after_breakout(setup, timing, coordinates.entry(), detected, &at_attach) {
+        return None;
+    }
+    let calendar = bars.calendar(view.market)?;
+    let daily = bars.latest_completed(instrument, Timeframe::D1)?;
+    let atr = read_atr(view, daily.bar.close().scale(), faults)?;
+    let last = bars.latest_completed(instrument, ir.entry.price_timeframe())?;
+    let inputs = V2Inputs {
+        market: view.market,
+        last_price: last.bar.close(),
+        atr_14: atr,
+        source: V2Source::Setup {
+            entry: coordinates.entry(),
+            invalidation: coordinates.structure_floor()?,
+            detected_at_ns: detected,
+            timing,
+            stage: SetupStage::AfterBreakout,
+        },
+        levels: confluence_bands(view, faults),
+    };
+    match setup_scenario_v2(ir, record, &inputs, calendar) {
+        Ok(v2) if v2.playbook == Playbook::BrkPb => {
+            let mut note = scenario_note(record, view.market, &v2);
+            note.detail.push_str(&format!(
+                " revision={} cause=BRK_TO_BRK_PB",
+                scenario.revision() + 1
+            ));
+            Some((v2.scenario.facts, note))
+        }
+        Ok(_) => None,
+        Err(FactoryRefusal::CalendarUnknown { .. }) => None,
+        Err(refusal) => {
+            faults.push(PlanFault {
+                scope: instrument.to_owned(),
+                code: "SCENARIO_REVISION_REFUSED",
+                detail: format!("{}: {}", record.id(), refusal.code()),
+            });
+            None
+        }
     }
 }
 

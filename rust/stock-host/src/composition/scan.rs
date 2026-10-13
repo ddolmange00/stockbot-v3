@@ -367,7 +367,7 @@ use stock_strategy::ir::{
 use stock_strategy::lifecycle::{
     CandidateRecord, CandidateRecordWire, CandidateRegistry, CandidateTransition, DiscoverySignal,
     EntryAction, EntryMove, EntryStep, LifecycleError, ScenarioFactory, ScenarioFacts,
-    ScenarioRefusal, WaitReason, on_candidate_ready, step_entry,
+    ScenarioRefusal, WaitReason, on_candidate_ready, on_candidate_revised, step_entry,
 };
 use stock_strategy::playbook::Playbook;
 use stock_strategy::policy_params::{EntryHold, PositionPolicyParams};
@@ -1073,6 +1073,45 @@ impl ScanRuntime {
         }
         let scenario = on_candidate_ready(record, &facts, &package.ir)?;
         Ok(ScenarioAttach::Attached(self.candidates.attach_scenario(
+            candidate,
+            scenario,
+            at.decision_at_ns(),
+        )?))
+    }
+
+    /// Revises the candidate's scenario from injected coordinate facts
+    /// (`on_candidate_revised`, TRADING-PIPELINE §7-3, lead 46 2026-10-13) at `at`: its
+    /// next revision, the candidate still `SCENARIO_READY`. Facts equal to the current
+    /// scenario's are [`ScenarioAttach::Unchanged`]. A package that does not step refuses
+    /// (`PACKAGE_IDLE`); the kernel refuses a candidate whose entry is not `WATCH` or
+    /// `ARMED` (`SCENARIO_REVISION_REFUSED`), another scenario, an instant before the
+    /// record's floor or at or after the new expiry.
+    pub fn on_scenario_revision(
+        &mut self,
+        candidate: &CandidateId,
+        facts: ScenarioFacts,
+        at: Pit4,
+    ) -> Result<ScenarioAttach, ScanError> {
+        let record =
+            self.candidates
+                .get(candidate)
+                .ok_or_else(|| LifecycleError::UnknownCandidate {
+                    candidate_id: candidate.as_str().to_string(),
+                })?;
+        if record
+            .scenario()
+            .is_some_and(|stored| same_facts(stored, &facts))
+        {
+            return Ok(ScenarioAttach::Unchanged);
+        }
+        let package = self.package_of(candidate)?;
+        if package.steps().is_none() {
+            return Err(ScanError::PackageIdle {
+                strategy_id: candidate.strategy_id().to_string(),
+            });
+        }
+        let scenario = on_candidate_revised(record, &facts, &package.ir)?;
+        Ok(ScenarioAttach::Attached(self.candidates.revise_scenario(
             candidate,
             scenario,
             at.decision_at_ns(),
