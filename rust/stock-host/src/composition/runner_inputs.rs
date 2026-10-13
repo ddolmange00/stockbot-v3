@@ -1581,13 +1581,14 @@ fn polled_rows(batches: &[RecordBatch]) -> Result<Vec<(String, Polled)>, String>
 /// The title the kernel reads for an SEC 8-K event (`stock_strategy::disclosure::classify_8k`):
 /// its form and items (`8-K:3.01,9.01`) and, for a 3.01 whose text the poll read
 /// (`payload_json`'s `item_301.class`, `poll_adverse_disclosures` "US 3.01 readings"), the
-/// reading (` [3.01:DELISTING_DEFICIENCY]`, `_MERGER`, ` [3.01:DELISTING]`, ` [3.01:TRANSFER]`).
+/// reading (` [3.01:DELISTING_DEFICIENCY]`, `_CASH_OUT`, `_CONVERSION`, ` [3.01:DELISTING]`,
+/// ` [3.01:TRANSFER]`).
 /// No reading, or one that decided nothing,
 /// adds none: the kernel reads the 3.01 unjudged (lead 6e 2026-10-14).
 pub fn sec_title(source_event_kind: &str, payload_json: &str) -> String {
     use stock_strategy::disclosure::{
-        LISTING_READING_DEFICIENCY, LISTING_READING_DELISTING, LISTING_READING_MERGER,
-        LISTING_READING_TRANSFER, listing_reading_suffix,
+        LISTING_READING_CASH_OUT, LISTING_READING_CONVERSION, LISTING_READING_DEFICIENCY,
+        LISTING_READING_DELISTING, LISTING_READING_TRANSFER, listing_reading_suffix,
     };
     let mut title = source_event_kind.trim().to_owned();
     let names_301 = title
@@ -1608,7 +1609,8 @@ pub fn sec_title(source_event_kind: &str, payload_json: &str) -> String {
     if let Some(reading) = reading
         && [
             LISTING_READING_DEFICIENCY,
-            LISTING_READING_MERGER,
+            LISTING_READING_CASH_OUT,
+            LISTING_READING_CONVERSION,
             LISTING_READING_DELISTING,
             LISTING_READING_TRANSFER,
         ]

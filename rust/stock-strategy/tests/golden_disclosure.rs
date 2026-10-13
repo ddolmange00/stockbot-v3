@@ -24,10 +24,11 @@ use stock_domain::quality::Quality;
 use stock_strategy::accumulate::thesis::{Disclosure, block_category};
 use stock_strategy::accumulate::{DecisionDay, Feed, Input};
 use stock_strategy::disclosure::{
-    DELISTING_MERGER, EXIT_CATEGORIES, EntryGate, ExitTrigger, FREEZE_CATEGORIES, FreezeTrigger,
-    LISTING_READING_DELISTING, MERGER_RELABELED, MERGER_TERMS, PolledFiling, SEC_8K_ITEMS,
-    classify, classify_8k, entry_gate, entry_gate_polled, exit_trigger, exit_trigger_polled,
-    freeze_trigger, freeze_trigger_polled, listing_reading_suffix,
+    CORPORATE_ACTION_UNFOLLOWED, DELISTING_MERGER, EXIT_CATEGORIES, EntryGate, ExitTrigger,
+    FREEZE_CATEGORIES, FreezeTrigger, LISTING_READING_DELISTING, MERGER_HALT, PolledFiling,
+    SEC_8K_ITEMS, classify, classify_8k, entry_gate, entry_gate_polled, exit_trigger,
+    exit_trigger_polled, freeze_trigger, freeze_trigger_polled, listing_reading_suffix,
+    merger_cause,
 };
 
 const FIXTURE: &str = include_str!("fixtures/disclosure_parity.json");
@@ -116,14 +117,13 @@ fn every_title_classifies_as_the_legacy_does() {
     let mut relabeled = 0;
     for row in &parity.titles {
         let c = classify(&row.title);
-        // The one departure (lead 08 2026-10-14): a delisting or a halt a merger caused is
-        // DELISTING_MERGER — the same exit and block, counted apart from bad news.
-        if MERGER_RELABELED.contains(&row.category.as_str())
+        // The one departure (lead 08 2026-10-14): a delisting or a halt a merger caused reads
+        // its merger cause (module doc, "Merger causes") — a merger review's halt blocks only.
+        if let Some((category, _)) = merger_cause(&row.category, &row.title)
             && !row.reversed
-            && MERGER_TERMS.iter().any(|term| row.title.contains(term))
         {
-            assert_eq!(c.category, DELISTING_MERGER, "{:?}", row.title);
-            assert!(c.exits() && c.blocks_entry(), "{:?}", row.title);
+            assert_eq!(c.category, category, "{:?}", row.title);
+            assert!(c.blocks_entry(), "{:?}", row.title);
             relabeled += 1;
             continue;
         }
@@ -153,6 +153,50 @@ fn every_title_classifies_as_the_legacy_does() {
     }
     // The fixture's SPAC merger halt (주권매매거래정지 (SPAC 합병(예비심사청구대상))).
     assert_eq!(relabeled, 1);
+    let spac = classify("주권매매거래정지              (SPAC 합병(예비심사청구대상))");
+    assert_eq!(spac.category, MERGER_HALT);
+    assert!(spac.blocks_entry() && !spac.exits() && !spac.freezes());
+}
+
+/// Merger causes (lead 08 2026-10-14): a tender offer's delisting is a cash-out — the exit,
+/// counted apart; a merger's or a share exchange's delisting converts the shares — block and
+/// freeze, never an automatic exit; a halt while a merger is reviewed blocks only; a reversed
+/// title stays reversed.
+#[test]
+fn a_merger_cause_reads_as_its_outcome_for_a_holding() {
+    let cases = [
+        (
+            "상장폐지 결정 (공개매수에 따른 자진 상장폐지)",
+            DELISTING_MERGER,
+            true,
+            false,
+        ),
+        (
+            "주권 상장폐지 (흡수합병)",
+            CORPORATE_ACTION_UNFOLLOWED,
+            false,
+            true,
+        ),
+        (
+            "상장폐지 결정 (포괄적 주식교환)",
+            CORPORATE_ACTION_UNFOLLOWED,
+            false,
+            true,
+        ),
+        ("주권매매거래정지 (합병)", MERGER_HALT, false, false),
+    ];
+    for (title, category, exits, freezes) in cases {
+        let c = classify(title);
+        assert_eq!(c.category, category, "{title}");
+        assert!(c.blocks_entry(), "{title}");
+        assert_eq!(c.exits(), exits, "{title}");
+        assert_eq!(c.freezes(), freezes, "{title}");
+    }
+    assert_eq!(
+        classify("주권매매거래정지해제 (포괄적 주식교환)").category,
+        "reversed"
+    );
+    assert_eq!(classify("상장폐지 결정").category, "delisting");
 }
 
 /// The exit list is the fixture's seven less the warn two — the block five of
@@ -162,7 +206,7 @@ fn every_title_classifies_as_the_legacy_does() {
 #[test]
 fn the_exit_list_is_the_block_five_of_the_canon_seven() {
     let parity = parity();
-    // The canon's five; DELISTING_MERGER (2026-10-14) exits too, a relabel of two of them.
+    // The canon's five; DELISTING_MERGER (2026-10-14, a cash-out) exits too.
     let mut five: Vec<&str> = EXIT_CATEGORIES
         .iter()
         .copied()
@@ -192,6 +236,10 @@ fn the_exit_list_is_the_block_five_of_the_canon_seven() {
     let mut differing = 0;
     let mut warned = 0;
     for row in &parity.titles {
+        // A merger cause departs from the legacy (`every_title_classifies_as_the_legacy_does`).
+        if merger_cause(&row.category, &row.title).is_some() && !row.reversed {
+            continue;
+        }
         let warn = WARN_TWO.contains(&row.category.as_str());
         assert_eq!(
             classify(&row.title).exits(),
@@ -659,13 +707,21 @@ fn an_8k_reads_as_the_kr_category_of_its_event() {
             true,
             false,
         ),
-        // A merger's delisting: the same block and exit, its own category (lead 08 2026-10-14).
+        // A merger's delisting (lead 08 2026-10-14): a cash-out exits, counted apart; a
+        // conversion into other shares blocks and freezes, never exits.
         (
-            "8-K:2.01,3.01,3.03 [3.01:DELISTING_MERGER]",
+            "8-K:2.01,3.01,3.03 [3.01:DELISTING_CASH_OUT]",
             "delisting_merger",
             true,
             true,
             false,
+        ),
+        (
+            "8-K:2.01,3.01,3.03 [3.01:DELISTING_CONVERSION]",
+            "corporate_action_unfollowed",
+            true,
+            false,
+            true,
         ),
         (
             "8-K:3.01,9.01 [3.01:TRANSFER]",
