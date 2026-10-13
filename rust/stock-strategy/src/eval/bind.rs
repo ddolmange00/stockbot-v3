@@ -5,43 +5,45 @@ use std::collections::BTreeMap;
 
 use super::parser::Node;
 use super::value::ValueType;
-use super::{EvalContext, EvalError, Guard, Program, UndeclaredCause};
+use super::{Binder, EvalContext, EvalError, Guard, Program, UndeclaredCause};
 use crate::registry::capability::CapabilityId;
 use crate::registry::inputs::{self, Binding};
 
-/// Binds each identifier, in order of first appearance, to a capability the
-/// package declares, and returns the pairs in that order. The first identifier
-/// that does not bind is the refusal.
-pub(super) fn bind_names<'a>(
+/// Binds each identifier, in order of first appearance, through `binder`, and returns the
+/// pairs in that order. The first identifier that does not bind is the refusal.
+pub(super) fn bind_names<'a, D: Binder>(
     names: &[(&'a str, usize)],
-    ctx: &EvalContext<'_>,
-) -> Result<Vec<(&'a str, CapabilityId)>, EvalError> {
-    let undeclared =
-        |identifier: &str, offset: usize, cause: UndeclaredCause| EvalError::UndeclaredInput {
-            identifier: identifier.to_owned(),
-            offset,
-            cause,
-        };
+    binder: &D,
+) -> Result<Vec<(&'a str, D::Bound)>, EvalError> {
     let mut bound = Vec::with_capacity(names.len());
     for &(identifier, offset) in names {
-        match inputs::bind_entry(identifier, Some(ctx.trigger_tf), ctx.price_tf, ctx.registry) {
-            Binding::Capability(id) if ctx.declared.contains(&id) => bound.push((identifier, id)),
-            Binding::Capability(id) => {
-                return Err(undeclared(
-                    identifier,
-                    offset,
-                    UndeclaredCause::NotDeclared(id),
-                ));
-            }
-            // `bind` answers `BarWithoutTimeframe` only for a `None` timeframe,
-            // and the timeframe passed here is always `Some`. Either way the
-            // name reads no capability, so it is refused, never let through.
-            Binding::BarWithoutTimeframe | Binding::Unbound => {
-                return Err(undeclared(identifier, offset, UndeclaredCause::NoProducer));
-            }
-        }
+        bound.push((identifier, binder.bind(identifier, offset)?));
     }
     Ok(bound)
+}
+
+/// A package guard's name ([`super::CapabilityBinder`]): through [`inputs::bind_entry`] at the
+/// entry's trigger timeframe, to a capability the package declares.
+pub(super) fn bind_capability(
+    identifier: &str,
+    offset: usize,
+    ctx: &EvalContext<'_>,
+) -> Result<CapabilityId, EvalError> {
+    let undeclared = |cause: UndeclaredCause| EvalError::UndeclaredInput {
+        identifier: identifier.to_owned(),
+        offset,
+        cause,
+    };
+    match inputs::bind_entry(identifier, Some(ctx.trigger_tf), ctx.price_tf, ctx.registry) {
+        Binding::Capability(id) if ctx.declared.contains(&id) => Ok(id),
+        Binding::Capability(id) => Err(undeclared(UndeclaredCause::NotDeclared(id))),
+        // `bind` answers `BarWithoutTimeframe` only for a `None` timeframe,
+        // and the timeframe passed here is always `Some`. Either way the
+        // name reads no capability, so it is refused, never let through.
+        Binding::BarWithoutTimeframe | Binding::Unbound => {
+            Err(undeclared(UndeclaredCause::NoProducer))
+        }
+    }
 }
 
 /// What a program requires of one input, fixed at compile time.
