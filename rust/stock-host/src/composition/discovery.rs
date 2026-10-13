@@ -853,6 +853,25 @@ pub fn view_hints(view: &TruthView) -> ViewHints {
     ViewHints { atr, setup_lines }
 }
 
+/// The nearest WATCH pair of the view's judged `STRUCTURE.SETUPS` day (`derive.rs` "Setups",
+/// `watch__<id>__d_atr`): `|E − close| / ATR`, the smallest; `None` when the day was not
+/// judged, the fact is not `HEALTHY`, or it names no WATCH pair (B v1, the `SETUP_WATCH` demand).
+pub fn view_watch(view: &TruthView) -> Option<f64> {
+    let fact = healthy_fact(view, SETUPS)?;
+    if fact.flags.get(SETUPS_JUDGED) != Some(&true) {
+        return None;
+    }
+    let suffix = format!("__{}", super::derive::SETUP_WATCH_D_ATR);
+    fact.values
+        .iter()
+        .filter(|(key, _)| {
+            key.starts_with(super::derive::SETUP_WATCH_PREFIX) && key.ends_with(&suffix)
+        })
+        .map(|(_, d_atr)| to_f64(*d_atr).abs())
+        .filter(|d_atr| d_atr.is_finite())
+        .min_by(f64::total_cmp)
+}
+
 /// The view's fact of `capability` while the view reports it `HEALTHY`.
 fn healthy_fact<'v>(view: &'v TruthView, capability: &str) -> Option<&'v NormalizedFact> {
     let id = CapabilityId(capability.to_string());

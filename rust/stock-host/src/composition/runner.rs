@@ -2434,6 +2434,10 @@ pub struct Runner {
     /// showed, by pair: the line an `OBSERVING` setup candidate will freeze,
     /// which the HOT demand measures its distance to. A cache, as `view_atr`.
     setup_lines: BTreeMap<String, BTreeMap<(&'static str, Timing), Price>>,
+    /// The nearest WATCH pair (`|E − close| / ATR`) of each instrument's latest judged
+    /// `STRUCTURE.SETUPS` day that names one (`discovery::view_watch`): the `SETUP_WATCH` demand's
+    /// `D1_WATCH` source ([`Runner::watch_claims`]). A cache, as `setup_lines`.
+    setup_watch: BTreeMap<String, f64>,
     /// STR-31 v1.15-b: the instruments whose T4 entry hold the latest scan of
     /// their view found pressed (`Scan::entry_hold_pressed`) — the next
     /// management step's `InstrumentGates::entry_hold`.
@@ -3850,6 +3854,7 @@ impl Runner {
             universe_refresh: None,
             view_atr: BTreeMap::new(),
             setup_lines: BTreeMap::new(),
+            setup_watch: BTreeMap::new(),
             entry_holds: BTreeSet::new(),
             entry_refusals: BTreeMap::new(),
             disclosure_exits: disclosure::ExitMemo::default(),
@@ -6732,8 +6737,70 @@ impl Runner {
         }
         if let Some(lines) = hints.setup_lines {
             self.setup_lines.insert(view.instrument.clone(), lines);
+            // A judged day replaces its WATCH list: one naming none clears it.
+            match super::discovery::view_watch(view) {
+                Some(d_atr) => {
+                    self.setup_watch.insert(view.instrument.clone(), d_atr);
+                }
+                None => {
+                    self.setup_watch.remove(&view.instrument);
+                }
+            }
         }
         refused
+    }
+
+    /// The `SETUP_WATCH` claims (`hot_set.rs`, "The watch list"; B v1): every instrument whose
+    /// latest judged day names a WATCH pair (`D1_WATCH`, its nearest distance), and every member
+    /// of the ranking lists with a setup pair — a candidate-shaped one (distance 0) or a WATCH one
+    /// (`RANK_SURGE`). An instrument no view placed on a market is not claimed.
+    pub fn watch_claims(&self) -> Vec<super::hot_set::WatchClaim> {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let milli = |d_atr: f64| (d_atr * 1_000.0).round().clamp(0.0, f64::from(u32::MAX)) as u32;
+        let mut claims: BTreeMap<String, super::hot_set::WatchClaim> = BTreeMap::new();
+        for (instrument, d_atr) in &self.setup_watch {
+            let Some(market) = self.markets.get(instrument).copied() else {
+                continue;
+            };
+            claims.insert(
+                instrument.clone(),
+                super::hot_set::WatchClaim {
+                    market,
+                    instrument_id: instrument.clone(),
+                    distance_atr_milli: milli(*d_atr),
+                    source: "D1_WATCH",
+                },
+            );
+        }
+        for book in [&self.rank_book, &self.us_rank_book] {
+            for instrument in book.members.keys() {
+                let Some(market) = self.markets.get(instrument).copied() else {
+                    continue;
+                };
+                let shaped = self
+                    .setup_lines
+                    .get(instrument)
+                    .is_some_and(|lines| !lines.is_empty());
+                let distance = if shaped {
+                    Some(0)
+                } else {
+                    self.setup_watch.get(instrument).map(|d_atr| milli(*d_atr))
+                };
+                let Some(distance_atr_milli) = distance else {
+                    continue;
+                };
+                claims.insert(
+                    instrument.clone(),
+                    super::hot_set::WatchClaim {
+                        market,
+                        instrument_id: instrument.clone(),
+                        distance_atr_milli,
+                        source: "RANK_SURGE",
+                    },
+                );
+            }
+        }
+        claims.into_values().collect()
     }
 
     /// What the HOT demand states of `record` beside its tier

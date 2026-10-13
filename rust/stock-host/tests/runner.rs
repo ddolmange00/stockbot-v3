@@ -2884,6 +2884,7 @@ fn the_hot_demand_follows_the_candidate_and_then_its_lot() {
                 setup_rank: None,
                 distance_atr_milli: None,
                 proximity_cause: None,
+                watch_source: None,
                 ..entry.clone()
             })
             .collect()
@@ -2977,6 +2978,7 @@ fn a_ready_starter_candidate_is_demanded_as_a_starter_entry() {
             day(9, 2, 0),
             &mut BTreeMap::new(),
             &mut PendingMemory::default(),
+            &[],
         );
         assert!(unplaced.is_empty(), "{unplaced:?}");
         entries

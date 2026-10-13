@@ -134,6 +134,12 @@ pub struct HotDemandEntry {
     /// claim of its tier that states one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proximity_cause: Option<String>,
+    /// A [`DemandReason::SetupWatch`] claim's source (B v1, lead 46 2026-10-13): `D1_WATCH` — a
+    /// WATCH pair of the judged day within 1.5 ATR of its entry (`STRUCTURE.SETUPS`
+    /// `watch__<id>__*`) — or `RANK_SURGE` — a name on the ranking lists with a setup pair. Absent
+    /// for every other claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_source: Option<String>,
 }
 
 /// [`HotDemandEntry::priority`] of a candidate whose scenario is ready.
@@ -381,6 +387,7 @@ mod tests {
             setup_rank: None,
             distance_atr_milli: None,
             proximity_cause: None,
+            watch_source: None,
         }
     }
 
@@ -464,6 +471,7 @@ mod tests {
         let unknown = HotDemandEntry {
             distance_atr_milli: None,
             proximity_cause: Some("NO_ATR".to_owned()),
+            watch_source: None,
             ..near.clone()
         };
         assert!(ready.urgency() < near.urgency());
