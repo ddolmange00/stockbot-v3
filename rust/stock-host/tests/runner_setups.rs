@@ -3061,10 +3061,12 @@ fn paced(lake: &Path) {
 /// over 2 (against the 1,000,000-share baseline at 29/390 of the session)
 /// and the turnover over the 10억 floor, and the 09:30 bar closing 10,150
 /// arms and fires: a `DAY` limit at the breakout cap `⌊E × 1.03⌋` on the grid
-/// = 10,400. Filled at 10,150, the lot is judged in the closing call: the
-/// day's latest print, 9,740, is under `X × (1 − 50 bp)` = 9,751 and over
-/// `H` — the break is confirmed (one day) and, under the lot's average, sells
-/// the whole lot `EXIT_BY_AVG_STOP_LOSS` into the call.
+/// = 10,400 — the starter lot's main entry (`manage.on_main_trigger`), so it
+/// fills into the starter's lot `lot:starter:<candidate>@<09:15>`. Filled at
+/// 10,150, the lot is judged in the closing call: the day's latest print,
+/// 9,740, is under `X × (1 − 50 bp)` = 9,751 and over `H` — the break is
+/// confirmed (one day) and, under the lot's average, sells the whole lot
+/// `EXIT_BY_AVG_STOP_LOSS` into the call.
 #[test]
 fn t2_box_breakout_fills_and_exits_by_avg() {
     let t2 = Pick::s04(INSTRUMENT, "A2_BOX_BREAKOUT", Timing::LineCross)
@@ -3162,9 +3164,11 @@ fn t2_box_breakout_fills_and_exits_by_avg() {
     rig.reconcile_on(INSTRUMENT, shares, day(15, 19, 30));
     let close = day(15, 20, 1);
     let exit = rig.tick(close);
+    // The main leg filled into the starter's lot (decision h): the sell is that lot's.
     let sell = format!(
-        "pm:lot:{}@{at}:EXIT_BY_AVG_STOP_LOSS:{close}",
-        t2.candidate()
+        "pm:lot:starter:{}@{}:EXIT_BY_AVG_STOP_LOSS:{close}",
+        t2.candidate(),
+        day(9, 15, 1)
     );
     assert_eq!(
         admitted_all(&exit),
@@ -3316,11 +3320,13 @@ fn breakout_run(lake: &Path, fixture: Fixture) -> (Rig, CandidateTrace) {
 /// 09:30 close of 9,850 in it) triggers in the same tick. S04's admitted
 /// intents, candidate record, no-trade rows and tape links — its capital
 /// decision's numbers among them — are the same, and its order the same
-/// limit and size; in the shared tick the planner arbitrates by the playbook card's grade
-/// across every draft (lead 46 pre-install review 8, decision h): C4's card grades C (score
-/// rule .8), S04 1.4.0's draft has no card (the base B), so S04's decision comes first. Under
-/// decision h the 09:15 close of 9,950 (inside the breakout band, 300 bp under `E` 10,100)
-/// takes S04's starter in the first tick, alone and beside S03S alike.
+/// limit and size. Under decision h the 09:15 close of 9,950 (inside the breakout band, 300 bp
+/// under `E` 10,100) takes S04's starter in the first tick, alone and beside S03S alike; its
+/// capital decision (`capital:starter:…@09:15`) sizes the whole plan, and the 09:30 breakout is
+/// that starter lot's main entry (`manage.on_main_trigger`), not a draft — so in the shared tick
+/// the planner arbitrates C4 (its card grades C, score rule .8) alone, and S04 states no 09:30
+/// capital decision. The grade arbitration across same-tick drafts is
+/// `the_cards_then_the_entry_key_order_same_tick_requests`.
 #[test]
 fn s04_1_4_0_decisions_unchanged() {
     // The other instrument prints too before 09:30: new risk stops on a
@@ -3387,11 +3393,24 @@ fn s04_1_4_0_decisions_unchanged() {
         explain(&beside_rig)
     );
     let (c4_seq, c4_numbers) = capital_link(&beside_rig, &c4.candidate(), at);
-    let (s04_seq, _) = capital_link(&beside_rig, &S04_BREAKOUT.candidate(), at);
+    let (s04_seq, _) = starter_capital_link(&beside_rig, &S04_BREAKOUT.candidate(), day(9, 15, 1));
     assert_eq!(c4_numbers["score_grade_c"], 1, "C4's card grades C");
     assert!(
         s04_seq < c4_seq,
-        "grade B (S04, no card) before C4's C: {s04_seq} {c4_seq}"
+        "S04's starter (09:15) decided before C4 (09:30): {s04_seq} {c4_seq}"
+    );
+    let s04_at = format!("capital:{}@{at}", S04_BREAKOUT.candidate());
+    let capital_ids: Vec<String> = beside_rig
+        .strings("SELECT item_json FROM decision_tape_link WHERE kind = 'CAPITAL_DECISION'")
+        .iter()
+        .map(|item| {
+            let item: Value = serde_json::from_str(item).expect("an item");
+            item["id"].as_str().expect("an id").to_owned()
+        })
+        .collect();
+    assert!(
+        !capital_ids.contains(&s04_at),
+        "S04's 09:30 order is its starter lot's main entry, not a draft: {capital_ids:?}"
     );
     assert_eq!(
         beside_rig.order(&shared).intent().limit_price(),
