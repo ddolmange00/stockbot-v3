@@ -5,7 +5,7 @@
 
 ## 커서
 
-현재: **[2026-10-14 00:5x — 정민님 지시로 세션 전체 초기화 전 인계. 인계 = docs/research/handoff-20261014/46-lead.md(리드) + 작업자별 노트. 최종 형태 코드 진행 중(미루기 없음, 다 끝난 뒤 한 번 빌드): 통합 미리보기 wk/33-tonight-base, 맥 워크스페이스 check 통과·맥 test 실제 실패 13(담당별). 10-13 결정·지시 원문 = owner-decisions 맨 위(§19 12건, 기업분석 증권사급 리포트·Claude API+로컬 LLM, Python 메모리 경로 → Rust, 맥북 예외).]**
+현재: **[2026-10-14 00:5x — 정민님 지시로 세션 전체 초기화 전 인계. 인계 시작 = docs/research/handoff-20261014/BRIEFING.md → 46-lead.md(리드) + 작업자별 노트. 최종 형태 코드 진행 중(미루기 없음, 다 끝난 뒤 한 번 빌드): 통합 미리보기 wk/33-tonight-base, 맥 워크스페이스 check 통과·맥 test 실제 실패 13(담당별). 10-13 결정·지시 원문 = owner-decisions 맨 위(§19 12건, 기업분석 증권사급 리포트·Claude API+로컬 LLM, Python 메모리 경로 → Rust, 맥북 예외).]**
 가동: **2026-10-13 22:31 Shadow 정지(정민님 22:3x "섀도 다 꺼도 돼", STOCK Ops shadow stop OK — 모의 보유·대기 주문 없음, 로그온 기동 보류, 수집기·브로커 뷰 독립 실행, 데스크 유지). 오늘 Shadow 는 KR TRUTH_LAPSED(execd 갱신 프레임 64 KiB 초과, b6 453da7fe1)·US M15 거래대금 허용오차(5a)로 진입 측정 불가였음. 재기동 = 최종 빌드 설치 때.**
 다음: **[새 리드] 인계 노트 읽기 → 작업자 재배치(각 노트의 남은 순서) → 실패 수정 → 전부 끝나면 Windows 최종 게이트 → CODEMAP 재대조(전 행 OK) → 리허설 → 설치(체크리스트 docs/research/2026-10-13-release-integration.md §10) → 첫 1시간 → 모의 전송.]**
 결정 대기: **정민님 — §19 12건은 10-13 17:0x 결정됨(owner-decisions 맨 위, 49db2ae23) → 작업자 배정. 남은 확인: ⑪ 1분봉 보관 용도 이해 확인(리드 설명 대기 답) · 해석 정정 여부(① 거부 = lot 전량 익절, ② 뉴스 v1 데스크만, ⑥ 12 % [U], ⑦ 버퍼 0.3 ATR [U]). 이전 대기는 docs/research/2026-10-05-owner-decisions.md.**

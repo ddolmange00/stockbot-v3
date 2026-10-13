@@ -47,3 +47,4 @@
 - 인계 노트 위치: 이 폴더(s2a-stockbot)에 33·46·5a·b6·c2. **af·02·ec 노트는 각자 브랜치에 커밋**: af = wk/af-intraday(fd33a2530, `docs/research/handoff-20261014/af.md`), 02 = wk/02-final(27293c827, `02.md`), ec = wk/ec-sb52(07ff86d2c, `ec.md`) — `git show <branch>:docs/research/handoff-20261014/<id>.md`.
 - 리드 정리: 내 1회성 예약 작업 'STOCK OneOff 46 investor_flows timing probe 20261012'(10-12~13 dry-run 5회, 마지막 10-13 22:00 결과 0, 다음 실행 없음) 등록 해제. 결과는 investor_flows 작업 로그(data/state/logs/ingest_investor_flows/)에 있다. 남은 1회성 작업 중 2a 의 Ready 2개(cc web-rs build·paper one-name build)는 b6(2a) 소유 — 다음 세션이 확인.
 - 33 최종(01:3x): **통합 미리보기 최종 머리 76963d471** (= fbc401c1d + ec 인계 노트 07ff86d2c, 문서만). 33 노트 4b177ab97 에도 기록. ec 가 돌리지 않은 surface_http lib·surface_command 시험은 Windows 회차 surface_command 단계와 다음 맥 전체 시험이 덮는다.
+- 5a 보충 563c19433: R1 첫 컴파일 결과(오류 2, Cargo.lock 멤버 누락, clippy 2, US 배당 ex-date 누락) = 5a.md §7. 리드 마지막: BRIEFING.md 작성(01:4x).
