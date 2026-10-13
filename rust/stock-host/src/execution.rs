@@ -5,6 +5,10 @@ mod execd;
 mod kill_source;
 pub mod kis_venue;
 pub mod market_feed;
+// The one-name paper test (`src/bin/kis-paper-one-name.rs`): only the build
+// with the order sender has it.
+#[cfg(feature = "kis-paper-order")]
+pub mod paper_one_name;
 mod runtime;
 mod shadow_adapter;
 pub mod share_actions;

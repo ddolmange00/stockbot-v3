@@ -23,7 +23,7 @@ use stock_domain::canonical::CorporateActionKind;
 
 use crate::adjust::resolve::ResolvedAction;
 use crate::error::KernelError;
-use crate::tick::{is_tick_aligned, round_to_market_tick};
+use crate::tick::{is_tick_aligned, round_to_market_tick, tick_size};
 
 /// KRX daily price limit of common stock since 2015-06-15: ±30 % of the reference price
 /// (`crate::price_limit` keeps the dated table for the screen; the order path only prices today's orders).
@@ -58,12 +58,15 @@ fn scale_bps(p: Price, bps: i64, up: bool) -> Result<Price, KernelError> {
 }
 
 /// KRX 상한가·하한가 of a common stock whose reference price (기준가격, normally the previous close) is
-/// `reference`: `reference × (1 ± 30 %)`, the upper truncated and the lower rounded up onto the tick grid of
-/// its own price band, so both stay inside the ±30 % band.
+/// `reference`: the limit width (가격제한폭) is `reference × 30 %` truncated to the tick of the **reference
+/// price's** band; the upper is `reference + width`, truncated onto the grid of its own band when it crosses
+/// into a coarser one, and the lower is `reference − width` (on the grid already — every KRX tick divides the
+/// next band's).
 ///
-/// `[U]` The rounding direction (호가가격단위 미만 절사 for the upper, 절상 for the lower) follows the KRX rule as
-/// read for this module. It is not yet checked against a published day's 상한가·하한가 — a golden from the
-/// KIS daily price fields (`stck_mxpr`·`stck_llam`) is to be added before the first paper order.
+/// Measured: the KIS current-price fields `stck_mxpr`·`stck_llam` of ten KOSPI names on 2026-10-13
+/// (`probe_price_limits` 09:30, D-5 golden below). The earlier reading — each of `reference × (1 ± 30 %)`
+/// rounded onto its own band — is wrong for a lower limit whose band is finer than the reference's
+/// (005930: 175,400 against KRX 175,500; 001440: 17,990 against 18,000).
 ///
 /// # Errors
 ///
@@ -71,14 +74,27 @@ fn scale_bps(p: Price, bps: i64, up: bool) -> Result<Price, KernelError> {
 /// `i64`, and everything the tick table refuses.
 pub fn kr_limit_prices(reference: Price) -> Result<(Price, Price), KernelError> {
     require_positive("reference", reference)?;
+    let tick = tick_size(MarketId::Kr, reference)?.raw();
+    let exact = reference
+        .raw()
+        .checked_mul(KR_DAILY_LIMIT_BPS)
+        .ok_or(KernelError::Overflow)?
+        .div_euclid(BPS);
+    let width = exact - exact.rem_euclid(tick);
     let upper = round_to_market_tick(
         MarketId::Kr,
-        scale_bps(reference, KR_DAILY_LIMIT_BPS, false)?,
+        Fixed::new(
+            reference
+                .raw()
+                .checked_add(width)
+                .ok_or(KernelError::Overflow)?,
+            reference.scale(),
+        )?,
         RoundMode::Down,
     )?;
     let lower = round_to_market_tick(
         MarketId::Kr,
-        scale_bps(reference, -KR_DAILY_LIMIT_BPS, true)?,
+        Fixed::new(reference.raw() - width, reference.scale())?,
         RoundMode::Up,
     )?;
     Ok((upper, lower))
@@ -268,6 +284,32 @@ mod tests {
             (won(2_000), won(1_078))
         );
         assert!(kr_limit_prices(won(0)).is_err());
+    }
+
+    /// D-5 golden: KIS `FHKST01010100` (`stck_sdpr` 기준가, `stck_mxpr` 상한가, `stck_llam` 하한가) of ten
+    /// KOSPI names on 2026-10-13 09:30 KST (`probe_price_limits`,
+    /// `data/state/logs/probe_price_limits/20261013T003001Z.jsonl`). Every pair is KRX's own.
+    #[test]
+    fn kr_limit_prices_match_krx_on_2026_10_13() {
+        const KRX: [(&str, i64, i64, i64); 10] = [
+            ("005930", 250_500, 325_500, 175_500),
+            ("000660", 1_605_000, 2_086_000, 1_124_000),
+            ("035720", 32_000, 41_600, 22_400),
+            ("005490", 299_000, 388_500, 209_500),
+            ("034020", 71_500, 92_900, 50_100),
+            ("003490", 31_100, 40_400, 21_800),
+            ("010140", 18_010, 23_400, 12_610),
+            ("000880", 109_300, 142_000, 76_600),
+            ("001440", 25_700, 33_400, 18_000),
+            ("006400", 561_000, 729_000, 393_000),
+        ];
+        for (code, reference, upper, lower) in KRX {
+            assert_eq!(
+                kr_limit_prices(won(reference)).unwrap(),
+                (won(upper), won(lower)),
+                "{code}"
+            );
+        }
     }
 
     #[test]

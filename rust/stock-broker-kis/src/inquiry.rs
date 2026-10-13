@@ -153,6 +153,35 @@ pub fn psbl_order_request(account: &PaperAccount, pdno: &Pdno, ord_unpr: u64) ->
     }
 }
 
+/// 주식현재가 호가/예상체결 (`FHKST01010200`) for `pdno`, KRX division `J` —
+/// the request `stock-stream`'s REST tape sends (`tape::KR_BOOK_TR`). It holds
+/// no account field. The answer is read by `stock_stream::tape::parse_kr_book`,
+/// not here.
+pub fn asking_price_request(pdno: &Pdno) -> QueryRequest {
+    QueryRequest {
+        path: tr::INQUIRE_ASKING_PRICE_PATH,
+        tr_id: tr::TR_INQUIRE_ASKING_PRICE,
+        params: vec![
+            ("FID_COND_MRKT_DIV_CODE", "J".to_string()),
+            ("FID_INPUT_ISCD", pdno.as_str().to_string()),
+        ],
+    }
+}
+
+/// 주식현재가 시세 (`FHKST01010100`) for `pdno`, KRX division `J` — the
+/// request `stock-stream`'s VI poll sends. No account field; the answer is read
+/// by `stock_stream::vi::parse_kr_vi`, not here.
+pub fn price_request(pdno: &Pdno) -> QueryRequest {
+    QueryRequest {
+        path: tr::INQUIRE_PRICE_PATH,
+        tr_id: tr::TR_INQUIRE_PRICE,
+        params: vec![
+            ("FID_COND_MRKT_DIV_CODE", "J".to_string()),
+            ("FID_INPUT_ISCD", pdno.as_str().to_string()),
+        ],
+    }
+}
+
 /// 주식일별주문체결조회 within three months (`VTTC0081R`), one page, all
 /// sides and states, newest first. Dates are `YYYYMMDD` (KST trading dates).
 ///
@@ -502,6 +531,31 @@ mod tests {
 
     fn account() -> PaperAccount {
         PaperAccount::new("50123456", "01").expect("account")
+    }
+
+    #[test]
+    fn asking_price_request_names_the_book_tr_and_no_account() {
+        let request = asking_price_request(&Pdno::new("005930").expect("pdno"));
+        assert_eq!(request.tr_id, "FHKST01010200");
+        assert_eq!(
+            request.path,
+            "/uapi/domestic-stock/v1/quotations/inquire-asking-price-exp-ccn"
+        );
+        assert_eq!(
+            request.params,
+            vec![
+                ("FID_COND_MRKT_DIV_CODE", "J".to_string()),
+                ("FID_INPUT_ISCD", "005930".to_string()),
+            ]
+        );
+        assert!(request.params.iter().all(|(key, _)| !key.contains("CANO")));
+        let price = price_request(&Pdno::new("005930").expect("pdno"));
+        assert_eq!(price.tr_id, "FHKST01010100");
+        assert_eq!(
+            price.path,
+            "/uapi/domestic-stock/v1/quotations/inquire-price"
+        );
+        assert_eq!(price.params, request.params);
     }
 
     #[test]

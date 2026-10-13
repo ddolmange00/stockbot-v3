@@ -571,6 +571,31 @@ impl KisPaperClient {
         inquiry::parse_buying_power(&reply.body)
     }
 
+    /// 주식현재가 호가 (`FHKST01010200`) for `pdno`: the whole answer, read by
+    /// `stock_stream::tape::parse_kr_book` — the parser of the REST tape — so
+    /// this crate states no second reading of the book. A query: the retry
+    /// rule of every GET ([`decide`]) applies.
+    ///
+    /// # Errors
+    ///
+    /// Any [`KisError`] of the GET.
+    pub async fn inquire_asking_price(&mut self, pdno: &Pdno) -> Result<Value, KisError> {
+        let request = inquiry::asking_price_request(pdno);
+        Ok(self.get(&request, "").await?.body)
+    }
+
+    /// 주식현재가 시세 (`FHKST01010100`) for `pdno`: the whole answer, read by
+    /// `stock_stream::vi::parse_kr_vi` (the VI poll's reader). A query, under
+    /// the retry rule of every GET.
+    ///
+    /// # Errors
+    ///
+    /// Any [`KisError`] of the GET.
+    pub async fn inquire_price(&mut self, pdno: &Pdno) -> Result<Value, KisError> {
+        let request = inquiry::price_request(pdno);
+        Ok(self.get(&request, "").await?.body)
+    }
+
     /// 주식일별주문체결조회 (within three months), every page.
     ///
     /// # Errors

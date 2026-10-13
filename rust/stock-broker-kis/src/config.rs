@@ -428,6 +428,24 @@ impl PaperCredentials {
     pub const fn env_submit_key_stated(&self) -> bool {
         self.env_submit_key_stated
     }
+
+    /// The same credentials allowed to send, whatever `KIS_PAPER_SUBMIT` says
+    /// — the one-name paper test's authority (`stock-host`
+    /// `execution::paper_one_name`, 대표님 2026-10-13 via lead 46): that tool
+    /// sends only after its operator passed `--confirm-paper-one-name-test` on
+    /// its command line, while the file keeps `KIS_PAPER_SUBMIT=0` for execd.
+    ///
+    /// Everything else is the file's, through the same guard
+    /// ([`PaperCredentials::load`]): no other KIS namespace, no live lock, the
+    /// paper host. Only a build with the order sender (feature `order`) has
+    /// this; nothing else may call it — `stock-host`'s
+    /// `tests/paper_one_name_boundary.rs` pins the one caller.
+    #[cfg(feature = "order")]
+    #[must_use]
+    pub fn with_cli_submit(mut self) -> PaperCredentials {
+        self.submit = SubmitMode::Submit;
+        self
+    }
 }
 
 #[cfg(test)]
@@ -655,5 +673,19 @@ UNRELATED_SETTING=whatever
             PaperCredentials::load(missing),
             Err(KisError::EnvIo { .. })
         ));
+    }
+
+    #[cfg(feature = "order")]
+    #[test]
+    fn cli_submit_opens_sending_and_keeps_everything_else() {
+        let creds = load(GOOD).expect("loads");
+        assert_eq!(creds.submit(), SubmitMode::WouldSubmitOnly);
+        let opened = creds.with_cli_submit();
+        assert_eq!(opened.submit(), SubmitMode::Submit);
+        assert!(opened.hts_id().is_some());
+        // The guard still runs first: a file with the trade runner's key never
+        // becomes credentials to open.
+        let foreign = format!("{GOOD}KIS_APP_KEY=x\n");
+        assert!(load(&foreign).is_err());
     }
 }

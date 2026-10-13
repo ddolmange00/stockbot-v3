@@ -166,14 +166,42 @@ impl BootInputs {
             ProviderRegistry::from_json(&serde_json::to_string(&doc.provider_registry)?)?;
         let profile_bytes = serde_json::to_vec(&doc.fault_profile)?;
         let calendar_bytes = serde_json::to_vec(&doc.calendar)?;
-        if registry.config_hash()? != doc.runtime.provider_registry_hash
-            || digest(&profile_bytes) != doc.runtime.fault_profile_hash
-            || digest(&calendar_bytes) != doc.runtime.calendar_hash
-            || session_revision() != doc.runtime.session_revision
-        {
-            return Err(CompositionError::Contract(
-                "input or session revision pin mismatch".into(),
-            ));
+        // Each pin named with both values (lead 46 2026-10-13: a tool built at
+        // another commit than the deployed release met this as one opaque
+        // line). The session revision is the build's own (calendar sources and
+        // Cargo.lock compiled in), so a binary from another commit meets it.
+        let built = session_revision();
+        let pins = [
+            (
+                "provider registry hash",
+                registry.config_hash()?,
+                &doc.runtime.provider_registry_hash,
+            ),
+            (
+                "fault profile hash",
+                digest(&profile_bytes),
+                &doc.runtime.fault_profile_hash,
+            ),
+            (
+                "calendar hash",
+                digest(&calendar_bytes),
+                &doc.runtime.calendar_hash,
+            ),
+        ];
+        for (name, actual, pinned) in pins {
+            if &actual != pinned {
+                return Err(CompositionError::Contract(format!(
+                    "input pin mismatch: the boot document's {name} is {actual}, its pin {pinned}"
+                )));
+            }
+        }
+        if built != doc.runtime.session_revision {
+            return Err(CompositionError::Contract(format!(
+                "session revision pin mismatch: this binary's session_revision {built} (its build \
+                 commit's calendar sources and Cargo.lock) is not the deployed pin {} - run a \
+                 binary built from the deployed release commit",
+                doc.runtime.session_revision
+            )));
         }
         let profile = FaultProfile::from_json(&serde_json::to_string(&doc.fault_profile)?)?;
         let capabilities = builtin();
