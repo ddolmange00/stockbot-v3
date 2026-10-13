@@ -199,10 +199,11 @@ describe('ui.index_strip.v1', () => {
     for (const key of TAPE_KEYS) expect(INDEX_STRIP_KEYS).toContain(key);
   });
 
-  it('MISSING 항목의 값은 null 과 사유 그대로(now_a KOSDAQ 검증 실패)', () => {
+  it('MISSING 항목의 값은 null 과 사유 그대로(now_a KOSDAQ 일봉 확인 보류)', () => {
     const kosdaq = parseIndexStrip(raw('a', 'indexStrip')).data.items.find((i) => i.key === 'KOSDAQ');
     expect(kosdaq).toMatchObject({ status: 'MISSING', value: null });
-    expect(kosdaq?.blank_reason).toContain('검증 실패');
+    expect(kosdaq?.blank_reason).toContain('일봉으로 확인하지 못함');
+    expect(kosdaq?.blank_label).toBe('확인 보류 · 원값 −38.20%');
   });
 
   it('일봉 종가는 trade_date(달력의 YYYY-MM-DD) + as_of null', () => {

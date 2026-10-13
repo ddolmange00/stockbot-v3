@@ -18,8 +18,8 @@ describe('생산자 골든의 러너 기준가·거리·평가 손익', () => {
     expect(row?.current?.price).toBe('1020');
     expect(row?.current?.source).toBe('TRADE');
     expect(row?.current?.status).toBe('LIVE');
-    // (71 000 − 1 020) / 1 020 = 68.6078… → 686 078 bp(내림) — 서버 값 그대로.
-    expect(row?.distance?.entry?.distance_bp).toBe(686_078);
+    // 진입 1 050(4c36461ae 시나리오 축척): (1 050 − 1 020) / 1 020 = 2.941…% → 294 bp(내림) — 서버 값 그대로.
+    expect(row?.distance?.entry?.distance_bp).toBe(294);
     const lot = kr.positions?.[0].valuation;
     expect(lot?.market_value).toBe('30600');
     expect(lot?.unrealized_gross).toBe('600');

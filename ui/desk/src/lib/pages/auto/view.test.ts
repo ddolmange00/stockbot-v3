@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { normalizeReasons } from '../../data/reason';
 import { parseCandidateRow, parsePositionRow } from '../../data/runtime';
 import runtimeAutoKr from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_auto_kr.json';
 import runtimeCandidateKr from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_candidate_kr.json';
@@ -29,14 +30,15 @@ describe('무효선 X(검수 G-05)', () => {
 });
 
 describe('보유 행 무효선 X(c2 x · SB-52 x_blank_reason)', () => {
-  it('로트가 얼린 X 를 읽고, 없으면 null + 사유 — 키가 없으면(옛 서버) 둘 다 null', () => {
-    const raw = structuredClone(runtimeAutoKr.data.positions[0]) as Record<string, unknown>;
-    expect(parsePositionRow(raw, 'p')).toMatchObject({ x: null, x_blank_reason: null });
+  it('로트가 얼린 X 를 읽고, 없으면 null + 사유(SB-52 사유 객체는 응답 입구에서 문장) — 키가 없으면(옛 서버) 둘 다 null', () => {
+    // 골든의 x_blank_reason 은 {code: NOT_APPLICABLE, text} 객체 — 실화면처럼 parseEnvelope 의 normalizeReasons 를 거쳐 읽는다.
+    const raw = normalizeReasons(structuredClone(runtimeAutoKr.data.positions[0])) as Record<string, unknown>;
+    expect(parsePositionRow(raw, 'p')).toMatchObject({ x: null, x_blank_reason: '이 로트는 진입 때 구조 무효선 X 를 얼리지 않음' });
     raw.x = '995';
     expect(parsePositionRow(raw, 'p').x).toBe('995');
-    raw.x = null;
-    raw.x_blank_reason = '이 로트는 진입 때 구조 무효선 X 를 얼리지 않음';
-    expect(parsePositionRow(raw, 'p').x_blank_reason).toContain('얼리지 않음');
+    delete raw.x;
+    delete raw.x_blank_reason;
+    expect(parsePositionRow(raw, 'p')).toMatchObject({ x: null, x_blank_reason: null });
   });
 });
 
