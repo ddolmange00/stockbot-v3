@@ -103,13 +103,17 @@ function Get-DerivedVocabulary([string]$Repo, [string]$Rev) {
 # discovery planner and position manager, is derived whatever the packages declare, and a derived fact needs the daily
 # feed); OHLCV.W1 when declared or STRUCTURE.ZONES or STRUCTURE.CONFLUENCE is derived (both read the weekly lane);
 # every declared capability the host derives, in the
-# vocabulary's order. A declared capability the host does not produce (SECTOR_RS.MAP) is bound to nothing: deploy init
-# reports it and it takes no table.
-function Get-BoundCapabilities([string[]]$Declared, [string[]]$Derivable, [bool]$MinutesStated) {
+# vocabulary's order; STRUCTURE.SETUPS_M15 (B v1, 02 dc230940e) when the operator file states it and STRUCTURE.SETUPS
+# is derived - no package declares it, so a stated table is kept, never removed as unbound. A declared capability the
+# host does not produce (SECTOR_RS.MAP) is bound to nothing: deploy init reports it and it takes no table.
+function Get-BoundCapabilities([string[]]$Declared, [string[]]$Derivable, [bool]$MinutesStated, [bool]$IntradaySetupsStated = $false) {
     $timeframes = @('S1', 'M1', 'M5', 'M15', 'M30', 'H1', 'D1', 'W1')   # stock-domain arrow_schema.rs Timeframe
     $bars = @(@($Declared) | Where-Object { $_.StartsWith('OHLCV.') } | ForEach-Object { $_.Substring(6) } |
               Where-Object { $timeframes -ccontains $_ })
-    $derived = @(@($Derivable) | Where-Object { $_ -ceq 'FEATURE.atr_14' -or @($Declared) -ccontains $_ })
+    $derived = @(@($Derivable) | Where-Object {
+        $_ -ceq 'FEATURE.atr_14' -or @($Declared) -ccontains $_ -or
+        ($_ -ceq 'STRUCTURE.SETUPS_M15' -and $IntradaySetupsStated -and @($Declared) -ccontains 'STRUCTURE.SETUPS')
+    })
     $bound = New-Object System.Collections.Generic.List[string]
     $bound.Add('OHLCV.S1')
     if ($MinutesStated) { $bound.Add('OHLCV.M1') }
@@ -354,7 +358,7 @@ function Edit-PackageSetOperatorText {
     $declaredIds = @($declared | ForEach-Object { $_.Capability })
     $tables = @(Get-PackageSetTables $lines)
     $stated = @($tables | Where-Object { $_.Capability } | ForEach-Object { $_.Capability })
-    $bound = Get-BoundCapabilities $declaredIds $Derivable ($stated -ccontains 'OHLCV.M1')
+    $bound = Get-BoundCapabilities $declaredIds $Derivable ($stated -ccontains 'OHLCV.M1') ($stated -ccontains 'STRUCTURE.SETUPS_M15')
     $added = @($bound | Where-Object { $stated -cnotcontains $_ })
     $removed = @($stated | Where-Object { $bound -cnotcontains $_ })
     $report.Add("capabilities the packages bind (deploy.rs plan): $($bound -join ' ')")
