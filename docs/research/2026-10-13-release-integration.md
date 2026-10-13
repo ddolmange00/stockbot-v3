@@ -709,3 +709,8 @@ $d='C:\t\33-int\scripts\ops\deploy\deploy-20261006.ps1'; $a=@('-Repo','C:\t\33-i
      - 그 전까지 MEMBER_CLASS 표지는 옛 마스터 기준이다.
   3. 02 US 신규 상장 일 단위 판본: us-daily-final.cmd 마지막 단계와 새 exe는 같은 설치로 들어가야 한다.
 - **runtime 세대 22→23은 표 추가뿐이다(02 SB-55)**: 설치 단계 d의 마이그레이션 리허설은 live 사본과 체인 경로 둘 다에서 23을 확인한다.
+- **미리보기 = 298892c6d (18:3x)**: ec 9b3950424 병합 870f6a834(SB-52 15/n 종목 차트 +1,238줄, §15 (1) 섹터 맥락 표지), 02 147a3dc19 병합(SB-70 daily_values 메모리 하네스, ignored). 구조체 검사의 `chart.rs:549 Packed`는 알려진 오탐(전 548)이다.
+- **runtime 세대 배정 갱신**: 23 = 02 SB-55(미리보기에 있음), **24 = b6 범위 킬 kill_scopes**(표 추가, 23 위에). 리허설은 live 사본을 체인 경로로 24까지 올린다. frozen DDL과 golden_migrate 경로 목록도 함께 바뀐다.
+- **설치 뒤 예상 상태(b6 D-6 2fdb080c0)**: execd가 READY에 닿는다. READY 뒤 장부 불일치나 UNKNOWN이 있으면 `stockctl health`가 **DEGRADED**(이유 명시)다. 녹색이 아닌 것이 정상이다. 첫 1시간 점검은 그 이유가 장부 불일치·UNKNOWN 중 하나인지 확인한다.
+- **33 슬롯에 넣은 측정**: 02 SB-70 데스크 daily_values 책 메모리(KR·US held·peak MiB, live lake 읽기 전용). 결과로 02가 설치 전 열 축소·기간 적재를 정한다.
+- **18:38 메모리 0.53~0.6 GB**: c2 시험 rustc(2.66 GB)가 원인이다. c2 가드(0.5 GB) 안이다. 다시 할 때는 --test 1~2개씩 돌리라고 권했다.
