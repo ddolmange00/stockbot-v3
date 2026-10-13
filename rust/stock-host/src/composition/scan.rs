@@ -3005,6 +3005,8 @@ fn mom_slot(
             atr: Price::new(atr_raw, coordinates.entry().scale())
                 .map_err(|error| refused("PLAYBOOK_ENTRY_REFUSED", error))?,
             ready_at_ns,
+            // A momentum anchor has no setup detection: PB-BRK-PB is not its rule.
+            detected_at_ns: ready_at_ns,
             buffer_bp,
             chase_bp: rule
                 .and_then(DiscoveryRule::entry_archetype)
@@ -3141,6 +3143,7 @@ fn playbook_verdict(
         hard_stop: scenario.hard_stop,
         atr,
         ready_at_ns: scenario.ready_at_ns,
+        detected_at_ns,
         buffer_bp: scenario.buffer_bp,
         chase_bp,
     };
