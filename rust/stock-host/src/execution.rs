@@ -86,6 +86,15 @@ pub struct ExecutionPlan {
     pub fee_budget: Money,
     /// The real upstream decision prefix (facts, candidate, scenario, intent).
     pub decision: DecisionStep,
+    /// The session's daily price limits the order was planned under (KRX
+    /// 하한가·상한가, review D-5-BAND): preflight check 10 refuses a `LIMIT`
+    /// outside them. `None` when not known or not fixed — nothing is refused
+    /// for it, and the planner states why on its decision. A plan on file
+    /// from before has none (`default`), and a plan without one serializes as
+    /// it did (`skip_serializing_if`): its digest and would-submit payload do
+    /// not move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price_band: Option<stock_execution::PriceBand>,
 }
 
 impl ExecutionPlan {

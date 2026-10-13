@@ -650,6 +650,7 @@ impl Harness {
             reservation_price: self.px(open.entry),
             fee_budget: Money::new(0, self.venue.scale).expect("money"),
             decision,
+            price_band: None,
         };
         self.links.extend([
             cand_link,

@@ -436,7 +436,7 @@ fn facts(at: i64) -> InstrumentFacts {
         designation: DesignationGate::Clear { observed_ns: 0 },
         sizing: SizingContext::default(),
         macro_window: MacroDial::Inactive,
-        upper_limit: None,
+        price_band: Err(stock_host::composition::plan::NO_REFERENCE_CLOSE),
         score_inputs: Vec::new(),
         regime_bucket: Err(("NO_REGIME_FACT", 1)),
         score_context: Default::default(),
@@ -3892,16 +3892,26 @@ fn only_a_t2_setup_pair_takes_a_starter() {
 /// 10,000 with the breakout chase 300 bp is 10,300, capped at an upper limit
 /// of 10,200 and stamped `limit_at_upper`; risk 10,200 − 9,500 = 700, so
 /// qty = ⌊50,000 / 700⌋ = 71. An unknown upper limit leaves the chase limit
-/// and is stamped `upper_limit_unknown`; one above it leaves both unstamped.
+/// and is stamped `upper_limit_unknown` with its cause
+/// (`price_band_unknown:<cause>`, D-5-BAND condition 1); one above it leaves
+/// both unstamped. The plan carries the band to preflight check 10, or none.
 #[test]
 fn the_chase_limit_is_capped_at_the_upper_limit() {
+    use stock_execution::PriceBand;
     let at = at_default();
+    let band = |upper: i64| PriceBand {
+        lower: price(7_000),
+        upper: price(upper),
+    };
     let run = |upper: Option<i64>| {
         let mut case = Case::new(at);
         case.add("KRX:005930", "BASE", BASE_GEOMETRY);
-        case.facts("KRX:005930").upper_limit = upper.map(price);
+        case.facts("KRX:005930").price_band = upper
+            .map(band)
+            .ok_or(stock_host::composition::plan::NO_REFERENCE_CLOSE);
         let batch = case.ok();
         let intent = &batch.plans[0].intents[0];
+        assert_eq!(batch.plans[0].price_band, upper.map(band));
         let capital = numbers(capital_links(&batch)[0]);
         (
             intent.limit().expect("a limit").raw(),
@@ -3917,6 +3927,7 @@ fn the_chase_limit_is_capped_at_the_upper_limit() {
     let (limit, qty, capital) = run(None);
     assert_eq!((limit, qty), (10_300, 62));
     assert_eq!(capital["upper_limit_unknown"], (1, 0));
+    assert_eq!(capital["price_band_unknown:NO_REFERENCE_CLOSE"], (1, 0));
     assert!(!capital.contains_key("limit_at_upper"));
 
     let (limit, _, capital) = run(Some(13_000));

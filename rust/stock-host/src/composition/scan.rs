@@ -3975,6 +3975,7 @@ mod tests {
             reservation_price: Price::new(1_000, 0).expect("price"),
             fee_budget: Money::new(500, 0).expect("money"),
             decision,
+            price_band: None,
         }
     }
 

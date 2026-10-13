@@ -125,8 +125,8 @@ pub use preflight::{
     ApprovalEvidence, BrokerSnapshot, CHECK_COUNT, CapitalAccountSnapshot, CheckId, DenyReason,
     ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, InstrumentStatus, MarketState, PaperVenue,
     PaperVenueAuthority, PositionTruth, PreflightClock, PreflightDeny, PreflightIntent,
-    PreflightOrderKind, PreflightPermit, PreflightQuote, Route, StaleThresholds, WARN_TIER_NS,
-    Warn, preflight, preflight_with_paper,
+    PreflightOrderKind, PreflightPermit, PreflightQuote, PriceBand, Route, StaleThresholds,
+    WARN_TIER_NS, Warn, preflight, preflight_with_paper,
 };
 pub use reconcile::{
     BrokerHolding, BrokerOrderView, BrokerTermination, ExpectedOrder, FillProgress,

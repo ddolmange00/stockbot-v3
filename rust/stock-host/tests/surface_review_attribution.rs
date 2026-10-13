@@ -311,6 +311,7 @@ fn order(
         reservation_price: price(PRICE),
         fee_budget: money(FEE),
         decision: decision(&format!("d-{seq}")),
+        price_band: None,
     };
     let id = world.submit(plan).unwrap();
     world.pump();

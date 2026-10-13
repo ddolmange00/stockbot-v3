@@ -31,8 +31,8 @@ use stock_execution::preflight::{
     ApprovalEvidence, BrokerSnapshot, CHECK_COUNT, CapitalAccountSnapshot, CheckId, DenyReason,
     ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, InstrumentStatus, MarketState, PaperVenue,
     PaperVenueAuthority, PositionTruth, PreflightClock, PreflightDeny, PreflightIntent,
-    PreflightOrderKind, PreflightPermit, PreflightQuote, Route, StaleThresholds, WARN_TIER_NS,
-    Warn, preflight, preflight_with_paper,
+    PreflightOrderKind, PreflightPermit, PreflightQuote, PriceBand, Route, StaleThresholds,
+    WARN_TIER_NS, Warn, preflight, preflight_with_paper,
 };
 use stock_position::{KillState, Purpose, Side};
 
@@ -86,6 +86,9 @@ struct IntentSpec {
     execution_mode: ExecutionMode,
     /// The lots the order trades; none unless a golden names them.
     lots: &'static [&'static str],
+    /// The session's daily limits the order was planned under; none unless a
+    /// golden states them.
+    price_band: Option<PriceBand>,
 }
 
 impl IntentSpec {
@@ -102,6 +105,7 @@ impl IntentSpec {
             expected_position_revision: 7,
             execution_mode: ExecutionMode::Shadow,
             lots: &[],
+            price_band: None,
         }
     }
 
@@ -128,7 +132,11 @@ impl IntentSpec {
             self.expected_position_revision,
             self.execution_mode,
         )
-        .map(|intent| intent.with_lots(self.lots.iter().copied().map(lot_id)))
+        .map(|intent| {
+            intent
+                .with_lots(self.lots.iter().copied().map(lot_id))
+                .with_price_band(self.price_band)
+        })
     }
 
     fn build(&self) -> PreflightIntent {
@@ -1358,6 +1366,101 @@ fn a_non_positive_limit_price_cannot_be_checked_at_all() {
     assert_eq!(deny.reason, DenyReason::LimitPriceInvalid);
 }
 
+// ───────── check 10 — the session's daily price limits (review D-5)
+
+fn band(lower: i64, upper: i64) -> Option<PriceBand> {
+    Some(PriceBand {
+        lower: won(lower),
+        upper: won(upper),
+    })
+}
+
+/// A take-profit `LIMIT` sell at 71,500 on a day whose 하한가 is 72,000.
+fn case_sell_below_the_lower_limit(purpose: Purpose) -> Case {
+    Case {
+        intent: IntentSpec {
+            price_band: band(72_000, 93_600),
+            ..IntentSpec::sell(purpose)
+        },
+        ..Case::base()
+    }
+}
+
+#[test]
+fn a_limit_outside_the_daily_limits_is_refused() {
+    let deny = case_sell_below_the_lower_limit(Purpose::Reduce).deny();
+    assert_eq!(deny.reason, DenyReason::PriceOutsideDailyLimit);
+    assert_eq!(deny.reason.check(), Some(CheckId::TickLot));
+    assert!(deny.detail.contains("71500"), "{}", deny.detail);
+    // A buy above the 상한가.
+    let above = Case {
+        intent: IntentSpec {
+            price_band: band(38_500, 71_400),
+            ..IntentSpec::base()
+        },
+        ..Case::base()
+    };
+    assert_eq!(above.deny().reason, DenyReason::PriceOutsideDailyLimit);
+}
+
+#[test]
+fn a_limit_on_either_daily_limit_passes() {
+    for limits in [band(71_500, 92_900), band(50_100, 71_500)] {
+        let case = Case {
+            intent: IntentSpec {
+                price_band: limits,
+                ..IntentSpec::base()
+            },
+            ..Case::base()
+        };
+        assert!(case.run().is_ok(), "{limits:?}");
+    }
+}
+
+/// D-5-BAND condition 2 (lead 46): the protection fallback and a person's
+/// protective command are never refused for the band — a protective `LIMIT`
+/// outside it, and a `MARKET` exit, which has no price to test.
+#[test]
+fn a_protective_exit_is_never_refused_for_the_daily_limits() {
+    assert!(
+        case_sell_below_the_lower_limit(Purpose::ProtectiveExit)
+            .run()
+            .is_ok()
+    );
+    let market = Case {
+        intent: IntentSpec {
+            kind: PreflightOrderKind::Market,
+            limit_price: None,
+            price_band: band(72_000, 93_600),
+            ..IntentSpec::sell(Purpose::ProtectiveExit)
+        },
+        ..Case::base()
+    };
+    assert!(market.run().is_ok());
+}
+
+/// D-5-BAND condition 1: no band — not known, or not fixed — refuses
+/// nothing; neither does a band on another scale than the price.
+#[test]
+fn without_a_band_on_its_scale_nothing_is_refused_for_it() {
+    assert!(
+        case_limit_price(PreflightOrderKind::Limit, Some(won(71_500)))
+            .run()
+            .is_ok()
+    );
+    let other_scale = Case {
+        intent: IntentSpec {
+            price_band: Some(PriceBand {
+                lower: Price::new(7_200_000, 2).expect("price"),
+                upper: Price::new(9_360_000, 2).expect("price"),
+            }),
+            ..IntentSpec::sell(Purpose::Reduce)
+        },
+        ..Case::base()
+    };
+    assert!(other_scale.run().is_ok());
+}
+
 // ────────────────────────────────────────────── check 9 — buying power
 
 #[test]
@@ -2438,6 +2541,7 @@ fn produced_reasons() -> Vec<DenyReason> {
             PreflightOrderKind::Limit,
             Some(won(71_450)),
         )),
+        from_case(case_sell_below_the_lower_limit(Purpose::Reduce)),
         from_case(case_market_order(Side::Buy, None)),
         from_case(case_limit_price(
             PreflightOrderKind::Limit,

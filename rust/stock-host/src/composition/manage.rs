@@ -5340,6 +5340,9 @@ fn emit_exit(
         reservation_price: reservation,
         fee_budget: Money::new(0, reservation.scale())?,
         decision: step,
+        // D-5-BAND: management reads no reference close yet, so its orders
+        // carry no band; the broker refuses one outside the limits.
+        price_band: None,
     };
     // `commit_tick` pairs every plan with the `ORDER_INTENT` link whose item id
     // is the order's intent id; the pair is this module's to keep.
@@ -9167,6 +9170,9 @@ fn emit_add(
         reservation_price: limit,
         fee_budget,
         decision: step,
+        // D-5-BAND: management reads no reference close yet, so its orders
+        // carry no band; the broker refuses one outside the limits.
+        price_band: None,
     };
     if plan.order().map_err(plan_error)?.intent_id() != intent_id {
         return Err(ManageError::Internal(

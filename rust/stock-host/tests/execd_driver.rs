@@ -803,6 +803,7 @@ fn entry(intent_id: &str, instrument: &InstrumentId, limit: i64, revision: u64) 
         reservation_price: price(limit),
         fee_budget: money(FEE_BUDGET),
         decision: decision(intent_id),
+        price_band: None,
     }
 }
 
@@ -1488,6 +1489,51 @@ fn the_first_tick_reconciles_every_watched_pair_and_new_risk_becomes_admissible(
     );
     let admitted = rig.enter(&instrument(), &["int-first"], PRICE);
     assert_eq!(admitted, vec!["int-first".to_string()]);
+}
+
+/// D-5-BAND: the band a plan carries reaches execd's preflight (check 10). A
+/// LIMIT buy above the session's 상한가 is refused there — `REJECTED`, its
+/// refusal naming `PRICE_OUTSIDE_DAILY_LIMIT`, nothing sent — while one at
+/// its 상한가 is not.
+#[test]
+fn a_limit_outside_the_band_its_plan_carries_is_refused_at_execds_preflight() {
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        (0..5).map(|s| flat(INSTRUMENT, s)).collect(),
+    );
+    let mut driver = driver(&rig.lake);
+    rig.tick(&mut driver, sec(2));
+    let revision = rig.account_revision();
+    let band = |upper: i64| {
+        Some(stock_execution::PriceBand {
+            lower: price(49_000),
+            upper: price(upper),
+        })
+    };
+    let mut above = entry("int-band-above", &instrument(), PRICE, revision);
+    above.price_band = band(PRICE - 100);
+    let mut at = entry("int-band-at", &instrument(), PRICE, revision);
+    at.price_band = band(PRICE);
+    assert_eq!(rig.commit(vec![above, at], Vec::new()).len(), 2);
+
+    let report = rig.tick(&mut driver, sec(3));
+    assert_eq!(rig.order_state("int-band-above"), "REJECTED", "{report:?}");
+    let events: Vec<String> = rig
+        .db(K::Execd)
+        .prepare("SELECT event_json FROM execution_events WHERE intent_id=?1")
+        .unwrap()
+        .query_map(["int-band-above"], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        events.iter().any(|event| event.contains("PreflightDenied")
+            && event.contains("PRICE_OUTSIDE_DAILY_LIMIT")),
+        "{events:?}"
+    );
+    assert_ne!(rig.order_state("int-band-at"), "REJECTED", "{report:?}");
 }
 
 /// Entries on one instrument in one tick all reach the venue: truth is
@@ -2436,6 +2482,7 @@ fn exit_on(
         reservation_price: price(PRICE),
         fee_budget: money(FEE_BUDGET),
         decision: decision(intent_id),
+        price_band: None,
     }
 }
 
