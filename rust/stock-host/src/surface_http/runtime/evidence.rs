@@ -83,6 +83,8 @@ const CATEGORIES: [(&str, &[&str]); 5] = [
             "pm_ema10",
             "pm_ema21",
             "pm_moving_average",
+            "pm_zone_breakout",
+            "pm_zone_reject",
         ],
     ),
 ];

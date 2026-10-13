@@ -568,9 +568,9 @@ const SPRING_PAIRS: [(&str, Timing); 2] = [
 ];
 /// `D1_SETUPS_SPRING_V2` (`S10_WYCKOFF_SPRING@1.0.1`): V1 without E2 on T3.
 const SPRING_PAIRS_V2: [(&str, Timing); 1] = [("E1_SPRING", Timing::CloseConfirm)];
-/// `D1_SETUPS_GAP_FILL_V1` (`S07_EVENT_GAP_FILL@1.0.0`).
+/// `D1_SETUPS_GAP_FILL_V1` (`S07_EVENT_GAP_FILL@1.0.0`, `@1.1.0`).
 const GAP_FILL_PAIRS: [(&str, Timing); 1] = [("F3_GAPDOWN_RECLAIM", Timing::AtClose)];
-/// `D1_SETUPS_EVENT_V1` (`S08_EVENT_CONTINUATION@1.0.0`).
+/// `D1_SETUPS_EVENT_V1` (`S08_EVENT_CONTINUATION@1.0.0`, `@1.1.0`).
 const EVENT_PAIRS: [(&str, Timing); 2] = [
     ("F1_EPISODIC_PIVOT", Timing::OpenRange),
     ("F2_POST_GAP_PULLBACK", Timing::LimitAtLine),

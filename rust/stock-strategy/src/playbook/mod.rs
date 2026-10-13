@@ -128,6 +128,28 @@ impl Variant {
     }
 }
 
+/// The PB-EVT package versions whose lots the playbook PM (`pm`, PM-BRK) manages though they
+/// pin the setup factory V1 — PB-EVT has no V2 variant (`UNSUPPORTED_PLAYBOOK`). Lead 46 C3
+/// review 3, decision (a): a new version, so the lots opened under 1.0.0 keep the V4 ladder
+/// they were opened with and the management change is a new trial (the fingerprint's PM
+/// axis takes `pm::PM_RULE`).
+pub const EVT_PLAYBOOK_PM_PACKAGES: [(&str, &str); 2] = [
+    ("S07_EVENT_GAP_FILL", "1.1.0"),
+    ("S08_EVENT_CONTINUATION", "1.1.0"),
+];
+
+/// Whether `ir`'s lots are managed by the playbook PM variants (`pm`): a package that pins
+/// `SETUP_SCENARIO_FACTORY_V2`, or a version of [`EVT_PLAYBOOK_PM_PACKAGES`].
+pub fn playbook_pm(ir: &crate::ir::NormalizedStrategyIr) -> bool {
+    ir.scenario
+        .policy_refs
+        .iter()
+        .any(|pin| pin.id == crate::registry::policy::SETUP_SCENARIO_FACTORY_V2)
+        || EVT_PLAYBOOK_PM_PACKAGES
+            .iter()
+            .any(|(id, version)| ir.identity.strategy_id == *id && ir.identity.version == *version)
+}
+
 /// The playbook a `(setup, timing)` pair is traded by (module doc table);
 /// `None` for a pair the catalog does not emit.
 pub fn of_pair(setup: &str, timing: Timing) -> Option<Playbook> {

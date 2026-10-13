@@ -1016,6 +1016,13 @@ pub enum Cause {
     /// failed_breakout`) — the whole lot leaves before the failure rides down
     /// to `H` ([`failed_breakout`]).
     FailedBreakout,
+    /// TRADING-PIPELINE §12-1 (lead 46 2026-10-13): the planned and resting ladder legs a
+    /// zone breakout withdraws — the zone machine starts there, legs filled or not
+    /// ([`zone_step`]).
+    LegsWithdrawnOnZoneBreakout,
+    /// §19 ① (정민님 2026-10-13): a strong resistance band rejected the price over the lot's
+    /// average — the whole lot takes its profit ([`zone_step`]).
+    ZoneRejectTakeProfit,
 }
 
 impl Cause {
@@ -1044,6 +1051,8 @@ impl Cause {
             Cause::LadderRearm => "LADDER_REARM",
             Cause::InvalidationJudgement => "INVALIDATION_JUDGEMENT",
             Cause::FailedBreakout => "FAILED_BREAKOUT",
+            Cause::LegsWithdrawnOnZoneBreakout => "LEGS_WITHDRAWN_ON_ZONE_BREAKOUT",
+            Cause::ZoneRejectTakeProfit => "PM_TP_ZONE_REJECT",
         }
     }
 
@@ -1071,6 +1080,8 @@ impl Cause {
             "LADDER_REARM" => Cause::LadderRearm,
             "INVALIDATION_JUDGEMENT" => Cause::InvalidationJudgement,
             "FAILED_BREAKOUT" => Cause::FailedBreakout,
+            "LEGS_WITHDRAWN_ON_ZONE_BREAKOUT" => Cause::LegsWithdrawnOnZoneBreakout,
+            "PM_TP_ZONE_REJECT" => Cause::ZoneRejectTakeProfit,
             other => Cause::Rule(Rule::from_code(other)?),
         })
     }
@@ -2138,10 +2149,11 @@ fn load(package: &VerifiedPackage) -> Result<PmPackage, ManageError> {
             intraday_tf: declared.intraday_tf(),
             profile_notional_cap_ppm: declared.profile().map(|profile| profile.notional_cap_ppm()),
             breakeven_cost_bps: declared.breakeven_cost_bps(),
-            playbooks: (stock_strategy::lifecycle::ScenarioFactory::of(ir)
-                == Ok(stock_strategy::lifecycle::ScenarioFactory::SetupV2))
-            .then(|| ir.discovery.policy_ref.as_ref().and_then(DiscoveryRule::of))
-            .flatten(),
+            // The playbook PM: a V2 playbook package, or a PB-EVT version it manages
+            // (`playbook::playbook_pm`, lead 46 C3 review 3).
+            playbooks: stock_strategy::playbook::playbook_pm(ir)
+                .then(|| ir.discovery.policy_ref.as_ref().and_then(DiscoveryRule::of))
+                .flatten(),
         }),
         _ => None,
     };
@@ -2460,6 +2472,12 @@ pub struct ManageMemory {
     /// binary refuses a sidecar that carries it: roll back with none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     breakout: Option<BreakoutMark>,
+    /// A held playbook lot's zone machine (TRADING-PIPELINE §12-1, SB-74 B; [`ZoneMemory`]);
+    /// absent until its first actionable decision after the fill, and for every other lot,
+    /// so every sidecar written before it reads and writes as it did (an older binary
+    /// refuses a sidecar that carries it: roll back with none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    zone: Option<ZoneMemory>,
 }
 
 /// The §4-1 close confirmation of a lot's `X` (module doc, "Invalidation
@@ -4727,6 +4745,434 @@ fn new_high_close(first: i64, trail: &[Bar]) -> bool {
         .is_some_and(|high| last.close().raw() > high)
 }
 
+/// How near under a resistance band's low the price comes before the zone machine watches
+/// it, and how far over a broken band's high a pullback counts as its retest: 0.3 D1 ATR
+/// (TRADING-PIPELINE §12-1 "존 ± 0.3 ATR", lead 46 approved [U]).
+const ZONE_APPROACH_ATR_PPM: i128 = 300_000;
+
+/// A held playbook lot's zone machine (TRADING-PIPELINE §12-1, SB-74 B, lead 46 2026-10-13).
+/// The lot's scenario revision (`rev`, from the entry's), the cushion `X − H` of the entry
+/// (every new `H` keeps it under the new `X`), the band watched, the band last broken —
+/// the new support — and whether its retest was taken, the add a zone event asks for
+/// until it is taken, and the M15 bar last judged (one event a bar).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ZoneMemory {
+    rev: u32,
+    cushion: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    watch: Option<ZoneBand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    broken: Option<ZoneBand>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    retested: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_add: Option<String>,
+    #[serde(default)]
+    adds_at_pending: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_m15_end_ns: Option<i64>,
+    /// The band of the last event (the raise's record).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last: Option<ZoneBand>,
+    /// At the last breakout, whether the latest M5 close was over the band's high —
+    /// recorded only (decision h: the breakout is the M15 close, confirmed by RVOL alone).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    m5_close_over_hi: Option<bool>,
+}
+
+/// A `STRUCTURE.CONFLUENCE` band as the zone machine keeps it: its edges, af's stable id when
+/// the fact states one (`res1_id`; an intraday refold moves the edges, not the id), and the
+/// instant it broke (`0` while watched).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ZoneBand {
+    lo: Price,
+    hi: Price,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    /// af's band strength (`res1_strength`, scale 3), when the fact states it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    strength_milli: Option<i64>,
+    #[serde(default)]
+    at_ns: i64,
+}
+
+/// One zone event ([`zone_decide`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ZoneEvent {
+    /// The price came within the approach of the first resistance band: watch it.
+    Watch(ZoneBand),
+    /// The watched band broke on the M15 close with session RVOL (at the bar's end).
+    Breakout(ZoneBand),
+    /// The watched band rejected the price: an M15 close under its low less the buffer.
+    Reject(ZoneBand),
+    /// The first pullback into the broken band, reclaimed on M5.
+    Retest(ZoneBand),
+}
+
+/// What [`zone_step`] reads beyond the lot and the view.
+struct ZoneInputs<'a> {
+    pivot_bars: usize,
+    close: Price,
+    now: i64,
+    first: i64,
+    atr: Price,
+    buffer_bps: u32,
+    rvol_ok: bool,
+    read: &'a [EventId],
+    source_seq: u64,
+}
+
+/// Whether `a` and `b` are the same band: af's ids when both carry one, else the edges.
+fn same_band(a: &ZoneBand, b: &ZoneBand) -> bool {
+    match (&a.id, &b.id) {
+        (Some(left), Some(right)) => left == right,
+        _ => a.lo == b.lo && a.hi == b.hi,
+    }
+}
+
+/// The first resistance band above the price on the view's `STRUCTURE.CONFLUENCE` fact, when
+/// the fact was published after the lot's first fill (lead 46: the zone machine reads no band
+/// judged before the lot existed) and a decision may read it; a band of intraday evidence
+/// only (`res1_intraday_only`, af) is no zone — it never moves `X`. `None` otherwise, or off
+/// the lane's scale.
+fn zone_res1(view: &TruthView, first: i64, now: i64, scale: u8) -> Option<ZoneBand> {
+    let fact = view
+        .facts
+        .get(&CapabilityId("STRUCTURE.CONFLUENCE".to_owned()))?;
+    if !actionable(fact.quality)
+        || fact.occurred_at_ns <= first
+        || fact.occurred_at_ns > now
+        || fact.available_at_ns > now
+    {
+        return None;
+    }
+    let intraday_only = fact
+        .values
+        .get("res1_intraday_only")
+        .is_some_and(|flag| flag.raw() != 0)
+        || fact
+            .flags
+            .get("res1_intraday_only")
+            .copied()
+            .unwrap_or(false);
+    if intraday_only {
+        return None;
+    }
+    let (lo, hi) = (fact.values.get("res1_lo")?, fact.values.get("res1_hi")?);
+    if lo.scale() != scale || hi.scale() != scale {
+        return None;
+    }
+    Some(ZoneBand {
+        lo: Price::new(lo.raw(), scale).ok()?,
+        hi: Price::new(hi.raw(), scale).ok()?,
+        id: fact.codes.get("res1_id").cloned(),
+        strength_milli: fact
+            .values
+            .get("res1_strength")
+            .filter(|strength| strength.scale() == 3)
+            .map(|strength| strength.raw()),
+        at_ns: 0,
+    })
+}
+
+/// The zone event of one decision (TRADING-PIPELINE §12-1), from the lot's zone memory, the
+/// first resistance band, the decision's close, the latest completed M15 bar `(close, end)`,
+/// the completed M5 bars, the D1 ATR, whether the session RVOL clears the package's minimum,
+/// and the `X` buffer:
+/// * watching a band, on a fresh M15 bar: a close over its high with the RVOL is its
+///   breakout (one definition + one confirmation, decision h); a close under its low less
+///   the buffer its rejection; else nothing;
+/// * a broken band not yet retested: the first M5 bar reaching its high + 0.3 ATR, then the
+///   M5 reclaim over its low (`confirm::reclaim`) confirmed on the latest bar;
+/// * a first resistance band that is not the broken one, the close within 0.3 ATR under
+///   its low: watch it.
+#[allow(clippy::too_many_arguments)]
+fn zone_decide(
+    zone: &ZoneMemory,
+    res1: Option<&ZoneBand>,
+    close: Price,
+    m15: Option<(Price, i64)>,
+    m5: &[Bar],
+    atr: i64,
+    rvol_ok: bool,
+    buffer_bps: u32,
+) -> Option<ZoneEvent> {
+    let approach = i128::from(atr) * ZONE_APPROACH_ATR_PPM / 1_000_000;
+    if let Some(band) = &zone.watch {
+        let (close15, end) =
+            m15.filter(|(_, end)| zone.last_m15_end_ns.is_none_or(|last| *end > last))?;
+        if close15.raw() > band.hi.raw() && rvol_ok {
+            return Some(ZoneEvent::Breakout(ZoneBand {
+                at_ns: end,
+                ..band.clone()
+            }));
+        }
+        if i128::from(close15.raw()) * BP_I128
+            < i128::from(band.lo.raw()) * (BP_I128 - i128::from(buffer_bps))
+        {
+            return Some(ZoneEvent::Reject(band.clone()));
+        }
+        return None;
+    }
+    if let Some(band) = &zone.broken
+        && !zone.retested
+        && band_reclaim(
+            i128::from(band.hi.raw()) + approach,
+            band.lo,
+            buffer_bps,
+            band.at_ns,
+            m5,
+        )
+    {
+        return Some(ZoneEvent::Retest(band.clone()));
+    }
+    let band = res1?;
+    if zone
+        .broken
+        .as_ref()
+        .is_some_and(|broken| same_band(broken, band))
+    {
+        return None;
+    }
+    (i128::from(close.raw()) >= i128::from(band.lo.raw()) - approach)
+        .then(|| ZoneEvent::Watch(band.clone()))
+}
+
+/// Basis points per unit, as `i128`.
+const BP_I128: i128 = 10_000;
+
+/// The band strength (scale 3) from which a resistance's rejection takes the profit
+/// (정민님 §19 ① 2026-10-13 17:0x: "강도 중·대 위 저항 존"): `6 ln 2 ≈ 4.159`, the strength at
+/// which af's hold score (`level_engine::hold_score`, `1 − e^(−s/6)`) outweighs a neutral
+/// pressure on its own [U].
+const ZONE_TP_MIN_STRENGTH_MILLI: i64 = 4_159;
+
+/// What a zone event asks of the decision beyond the stop and the add.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ZoneOutcome {
+    /// Nothing more.
+    Held,
+    /// A strong resistance rejected the price over the lot's average: take the profit
+    /// (`PM_TP_ZONE_REJECT`, §19 ①).
+    TakeProfit,
+}
+
+/// The zone machine on one decision of a held playbook lot (TRADING-PIPELINE §12-1, SB-74 B):
+/// [`zone_decide`]'s event acted on —
+/// * watch: the band is kept;
+/// * breakout: the lot's next scenario revision — `X' = max(X, ⌊band low × (1 − buffer)⌋)` (the
+///   broken resistance is the new support), `H' = X' − the entry's cushion`, the stop
+///   proposed at `H'` (raise-only stays the reducer's; `PM_ZONE_BREAKOUT`), the planned and
+///   resting ladder legs withdrawn (`LEGS_WITHDRAWN_ON_ZONE_BREAKOUT` — the machine starts
+///   here, legs filled or not; the swing trail is free once they are gone), and an add
+///   asked (`PM_ADD_ZONE_BREAKOUT`); `X'` becomes the lot's `entry_structure_lo`, so the
+///   §4-1 close judgement (EXIT_BY_AVG) reads the new support;
+/// * rejection (§19 ①, 정민님 2026-10-13: no fixed take-profit line — a zone decides): of a
+///   strong band ([`ZONE_TP_MIN_STRENGTH_MILLI`]) with the close over the lot's average, the
+///   whole lot takes its profit ([`ZoneOutcome::TakeProfit`], `PM_TP_ZONE_REJECT`); of a
+///   strong band under the average, nothing — the stop path has it; of a weak band (or one
+///   whose strength is not stated), the stop proposed at the latest confirmed M15 swing low
+///   since the fill (`PM_ZONE_REJECT`);
+/// * retest: an add asked (`PM_ADD_ZONE_RETEST`).
+///
+/// An asked add stands while no add was taken since and the price is over the broken band's
+/// low; the policy then sizes it under §7-1b (stop ≥ average, the size, the stop it brings)
+/// and the variant's add count. A stop proposal replaces the variant's when it is higher.
+fn zone_step(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    view: &TruthView,
+    bars: &BarStore,
+    (judge, account): (&Judge, &AccountGates),
+    inputs: &ZoneInputs<'_>,
+    playbook: &mut PlaybookStop,
+) -> Result<ZoneOutcome, ManageError> {
+    use stock_strategy::playbook::pm::{
+        ZONE_ADD_BREAKOUT_CODE, ZONE_ADD_RETEST_CODE, ZONE_BREAKOUT_CODE, ZONE_REJECT_CODE,
+    };
+    let scale = inputs.close.scale();
+    let instrument = lot.instrument().to_owned();
+    let m15 = readable_bars(bars, &instrument, Timeframe::M15, scale, inputs.now);
+    let m15_last = m15.last().map(|(bar, end)| (bar.close(), *end));
+    let m1: Vec<Bar> = readable_bars(bars, &instrument, Timeframe::M1, scale, inputs.now)
+        .into_iter()
+        .map(|(bar, _)| bar)
+        .collect();
+    let m5 = roll_minutes(&m1, 5);
+    let res1 = zone_res1(view, inputs.first, inputs.now, scale);
+    let zone = match &lot.memory.zone {
+        Some(zone) => zone.clone(),
+        None => {
+            let (Some(x), Some(h)) = (lot.memory.entry_structure_lo, lot.state.initial_stop())
+            else {
+                return Ok(ZoneOutcome::Held);
+            };
+            ZoneMemory {
+                rev: lot.state.pin().originating_scenario_revision(),
+                cushion: x.raw().saturating_sub(h.raw()).max(0),
+                ..ZoneMemory::default()
+            }
+        }
+    };
+    let event = zone_decide(
+        &zone,
+        res1.as_ref(),
+        inputs.close,
+        m15_last,
+        &m5,
+        inputs.atr.raw(),
+        inputs.rvol_ok,
+        inputs.buffer_bps,
+    );
+    let adds_taken = lot.state.pyramid_book().map_or(0, |book| book.adds_taken);
+    let mut next = zone;
+    if let Some((_, end)) = m15_last {
+        next.last_m15_end_ns = Some(next.last_m15_end_ns.map_or(end, |last| last.max(end)));
+    }
+    let mut raise: Option<(Price, &'static str)> = None;
+    let mut outcome = ZoneOutcome::Held;
+    match event {
+        Some(ZoneEvent::Watch(band)) => next.watch = Some(band),
+        Some(ZoneEvent::Breakout(band)) => {
+            let x_now = lot.memory.entry_structure_lo.map_or(i64::MIN, |x| x.raw());
+            let x_band = i64::try_from(
+                i128::from(band.lo.raw()) * (BP_I128 - i128::from(inputs.buffer_bps)) / BP_I128,
+            )
+            .map_err(|_| ManageError::Internal("a zone line overflows"))?;
+            let x_new = x_now.max(x_band);
+            let h_new = x_new.saturating_sub(next.cushion);
+            next.rev = next.rev.saturating_add(1);
+            next.watch = None;
+            next.retested = false;
+            next.m5_close_over_hi = m5.last().map(|bar| bar.close().raw() > band.hi.raw());
+            next.pending_add = Some(ZONE_ADD_BREAKOUT_CODE.to_owned());
+            next.adds_at_pending = adds_taken;
+            next.broken = Some(band.clone());
+            next.last = Some(band);
+            lot.memory.entry_structure_lo = Some(Price::new(x_new, scale)?);
+            if h_new > 0 {
+                raise = Some((Price::new(h_new, scale)?, ZONE_BREAKOUT_CODE));
+            }
+            let decision = Decision {
+                cause: Cause::LegsWithdrawnOnZoneBreakout,
+                actor: ActionActor::Auto,
+                facts: inputs.read.to_vec(),
+                class: PriorityClass::Position,
+                source_seq: inputs.source_seq,
+                at_ns: inputs.now,
+                account,
+                context: judge.context(),
+            };
+            withdraw_zone_legs(work, lot, &decision)?;
+        }
+        Some(ZoneEvent::Reject(band)) => {
+            next.watch = None;
+            let strong = band
+                .strength_milli
+                .is_some_and(|strength| strength >= ZONE_TP_MIN_STRENGTH_MILLI);
+            next.last = Some(band);
+            if strong {
+                if inputs.close.raw() > lot.state.avg_price().raw() {
+                    outcome = ZoneOutcome::TakeProfit;
+                }
+            } else {
+                let trail: Vec<Bar> = m15.iter().map(|(bar, _)| *bar).collect();
+                raise = fractal_pivots(&trail, inputs.pivot_bars)
+                    .into_iter()
+                    .rfind(|pivot| {
+                        pivot.kind == SwingKind::Low && trail[pivot.idx].ts_ns() >= inputs.first
+                    })
+                    .map(|pivot| (pivot.price, ZONE_REJECT_CODE));
+            }
+        }
+        Some(ZoneEvent::Retest(band)) => {
+            next.retested = true;
+            next.pending_add = Some(ZONE_ADD_RETEST_CODE.to_owned());
+            next.adds_at_pending = adds_taken;
+            next.last = Some(band);
+        }
+        None => {}
+    }
+    if let Some(code) = next.pending_add.clone() {
+        let standing = adds_taken == next.adds_at_pending
+            && next
+                .broken
+                .as_ref()
+                .is_some_and(|band| inputs.close.raw() > band.lo.raw());
+        if standing {
+            playbook.add_trigger = Some(if code == ZONE_ADD_RETEST_CODE {
+                ZONE_ADD_RETEST_CODE
+            } else {
+                ZONE_ADD_BREAKOUT_CODE
+            });
+        } else {
+            next.pending_add = None;
+        }
+    }
+    if let Some((level, code)) = raise
+        && playbook
+            .proposal
+            .is_none_or(|(_, held)| level.raw() > held.raw())
+    {
+        playbook.proposal = Some((Rule::StructureBreakeven, level));
+        playbook.reason = Some(code);
+    }
+    lot.memory.zone = Some(next);
+    Ok(outcome)
+}
+
+/// The planned ladder legs written off and the resting ones asked to cancel at a zone
+/// breakout (`LEGS_WITHDRAWN_ON_ZONE_BREAKOUT`, lead 46: as §7-1b withdraws them before the
+/// first add).
+fn withdraw_zone_legs(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    decision: &Decision<'_>,
+) -> Result<(), ManageError> {
+    let planned = planned(lot, &[RungKind::Ladder]);
+    discard_rungs(work, lot, decision, &planned)?;
+    let live: Vec<String> = lot
+        .state
+        .ladder()
+        .rungs()
+        .iter()
+        .filter(|rung| rung.kind() == RungKind::Ladder && rung.status().is_open())
+        .filter_map(|rung| {
+            rung.order()
+                .map(|order| order.order_id().as_str().to_owned())
+        })
+        .collect();
+    for intent in &live {
+        want_cancel(work, lot, intent, CancelReason::PyramidWithdrawsPlan)?;
+    }
+    Ok(())
+}
+
+/// The first M5 bar at or after `since_ns` whose low reaches `touch`, then the M5 reclaim over
+/// `band_low` (`confirm::reclaim`, its floor `band_low` less the buffer) confirmed on the
+/// latest bar.
+fn band_reclaim(touch: i128, band_low: Price, buffer_bps: u32, since_ns: i64, m5: &[Bar]) -> bool {
+    let since: Vec<Bar> = m5
+        .iter()
+        .filter(|bar| bar.ts_ns() >= since_ns)
+        .copied()
+        .collect();
+    let Some(at) = since
+        .iter()
+        .position(|bar| i128::from(bar.low().raw()) <= touch)
+    else {
+        return false;
+    };
+    match stock_data::confirm::reclaim(&since[at..], band_low, buffer_bps) {
+        Ok(stock_data::confirm::Decision::Confirmed(verdict)) => {
+            at + verdict.index + 1 == since.len()
+        }
+        _ => false,
+    }
+}
+
 /// PM-BRK's add ([`stock_strategy::playbook::pm::AddTrigger::BreakoutPullbackReclaim`],
 /// "돌파 뒤 첫 눌림(PB-BRK-PB) 성공 시 불타기"): after the first fill, the first M5 bar whose low
 /// reached the breakout band (`pivot + half`, the band `pivot ± 0.5 D1 ATR` the factory's
@@ -4739,26 +5185,16 @@ fn breakout_pullback_reclaim(
     first: i64,
     m5: &[Bar],
 ) -> bool {
-    let since: Vec<Bar> = m5
-        .iter()
-        .filter(|bar| bar.ts_ns() >= first)
-        .copied()
-        .collect();
-    let Some(touch) = since
-        .iter()
-        .position(|bar| i128::from(bar.low().raw()) <= i128::from(pivot.raw()) + i128::from(half))
-    else {
-        return false;
-    };
     let Ok(band_low) = Price::new(pivot.raw().saturating_sub(half), pivot.scale()) else {
         return false;
     };
-    match stock_data::confirm::reclaim(&since[touch..], band_low, buffer_bps) {
-        Ok(stock_data::confirm::Decision::Confirmed(verdict)) => {
-            touch + verdict.index + 1 == since.len()
-        }
-        _ => false,
-    }
+    band_reclaim(
+        i128::from(pivot.raw()) + i128::from(half),
+        band_low,
+        buffer_bps,
+        first,
+        m5,
+    )
 }
 
 /// The completed bars `(bar, end)` of `instrument`'s `tf` lane a decision at `now` may read,
@@ -6196,6 +6632,7 @@ fn open_lot(
                 pivot: coordinates.entry(),
                 bar: None,
             }),
+        zone: None,
     };
     work.book.intents.insert(intent_id, position_id.clone());
     work.put(ManagedLot {
@@ -8537,7 +8974,11 @@ fn bar_step(
         }
     }
     // `STRATEGY.md` §7-1 US 관리: the US book runs the grid with ⑥.5 off.
-    let pyramid = (lot.market() == MarketId::Kr).then_some(PyramidFacts { prior_high_water });
+    // A playbook lot adds in both markets (lead 46 C3 review 5, SB-75: 정민님 '국장·미장 둘
+    // 다'); every other US lot keeps ⑥.5 off.
+    let pyramid = (lot.market() == MarketId::Kr
+        || package.ladder.is_some_and(|spec| spec.playbooks.is_some()))
+    .then_some(PyramidFacts { prior_high_water });
     // `SWING_PM_V4`: the structure this decision reads (§7-1), from data a
     // decision may read only.
     let add_context = AddContext {
@@ -8559,6 +9000,57 @@ fn bar_step(
         )?),
         _ => None,
     };
+    // TRADING-PIPELINE §12-1 (SB-74 B): a held playbook lot's zone machine moves its
+    // scenario, its stop proposal and its add before the policy reads them.
+    let mut ladder = ladder;
+    if judge.session_ok
+        && actionable(quality)
+        && let Some(spec) = package.ladder
+        && let Some((facts, _)) = ladder.as_mut()
+        && let Some(atr) = facts.daily_atr
+        && let Some(playbook) = facts.playbook.as_mut()
+        && let (Some(first), Some(buffer_bps)) = (lot.memory.first_fill_ns, add_context.buffer_bps)
+    {
+        let inputs = ZoneInputs {
+            pivot_bars: spec.pivot_bars,
+            close,
+            now,
+            first,
+            atr,
+            buffer_bps,
+            rvol_ok: add_context
+                .rvol
+                .is_some_and(|rvol| rvol >= add_context.rvol_min),
+            read: &read,
+            source_seq: view.delivery_seq,
+        };
+        let outcome = zone_step(
+            work,
+            lot,
+            view,
+            input.bars,
+            (&judge, account),
+            &inputs,
+            playbook,
+        )?;
+        if outcome == ZoneOutcome::TakeProfit {
+            return early_exit(
+                work,
+                lot,
+                &judge,
+                account,
+                &EarlyExit {
+                    cause: Cause::ZoneRejectTakeProfit,
+                    reason: ExitReason::TakeProfit,
+                    price: close,
+                    swing_low,
+                    quality,
+                    facts: &read,
+                    source_seq: view.delivery_seq,
+                },
+            );
+        }
+    }
     let ladder_higher_low_end = ladder.and_then(|(_, end)| end);
     let policy = StrategyPolicy::with_facts(
         **params,
@@ -8821,6 +9313,28 @@ fn bar_step(
                 .map_err(tape_error)?,
         );
         raise_notes.push(observation("pm_level", level)?);
+        // The zone machine's raise names its scenario revision, the band and the new X
+        // (TRADING-PIPELINE §12-1: "어느 존·근거·사유 코드").
+        if code.starts_with("PM_ZONE")
+            && let Some(zone) = &lot.memory.zone
+        {
+            raise_notes.push(
+                NumericObservation::new("zone_rev", i128::from(zone.rev), 0).map_err(tape_error)?,
+            );
+            if let Some(band) = &zone.last {
+                raise_notes.push(observation("zone_lo", band.lo)?);
+                raise_notes.push(observation("zone_hi", band.hi)?);
+            }
+            if let Some(x) = lot.memory.entry_structure_lo {
+                raise_notes.push(observation("zone_x", x)?);
+            }
+            if let Some(over) = zone.m5_close_over_hi {
+                raise_notes.push(
+                    NumericObservation::new("zone_m5_close_over_hi", i128::from(over), 0)
+                        .map_err(tape_error)?,
+                );
+            }
+        }
     }
     let decision = Decision {
         cause,
@@ -12150,6 +12664,8 @@ mod tests {
             Cause::LadderRearm,
             Cause::InvalidationJudgement,
             Cause::FailedBreakout,
+            Cause::LegsWithdrawnOnZoneBreakout,
+            Cause::ZoneRejectTakeProfit,
         ]);
         for cause in causes {
             assert_eq!(Cause::from_code(cause.code()).expect("parse"), cause);
@@ -12174,6 +12690,132 @@ mod tests {
                 format!("\"{}\"", reason.code())
             );
         }
+    }
+
+    /// TRADING-PIPELINE §12-1 (SB-74 B): the zone decision. Resistance 10,500–10,600 (id
+    /// `D1:zone:r1`), D1 ATR 200 (approach 60), buffer 50 bp: a close of 10,450 watches it;
+    /// watched, a fresh M15 close of 10,620 with the RVOL breaks it (without the RVOL it waits),
+    /// a close of 10,400 (< 10,447.5) is its rejection, a bar already judged decides nothing;
+    /// broken, the first M5 bar reaching 10,660, then a higher low closing over its high (the
+    /// reclaim, floor 10,447.5) is its retest; the
+    /// broken band, refolded to other edges under the same id, is not watched again.
+    #[test]
+    fn the_zone_machine_decides_watch_breakout_reject_and_retest() {
+        let p = |raw: i64| Price::new(raw, 0).expect("price");
+        let minute = 60_000_000_000_i64;
+        let band = ZoneBand {
+            lo: p(10_500),
+            hi: p(10_600),
+            id: Some("D1:zone:r1".to_owned()),
+            strength_milli: Some(5_000),
+            at_ns: 0,
+        };
+        let idle = ZoneMemory::default();
+        assert_eq!(
+            zone_decide(&idle, Some(&band), p(10_450), None, &[], 200, true, 50),
+            Some(ZoneEvent::Watch(band.clone()))
+        );
+        assert_eq!(
+            zone_decide(&idle, Some(&band), p(10_430), None, &[], 200, true, 50),
+            None
+        );
+        let watching = ZoneMemory {
+            watch: Some(band.clone()),
+            last_m15_end_ns: Some(10 * minute),
+            ..ZoneMemory::default()
+        };
+        let fresh = Some((p(10_620), 25 * minute));
+        assert_eq!(
+            zone_decide(&watching, None, p(10_620), fresh, &[], 200, true, 50),
+            Some(ZoneEvent::Breakout(ZoneBand {
+                at_ns: 25 * minute,
+                ..band.clone()
+            }))
+        );
+        assert_eq!(
+            zone_decide(&watching, None, p(10_620), fresh, &[], 200, false, 50),
+            None,
+            "the RVOL is the one confirmation"
+        );
+        assert_eq!(
+            zone_decide(
+                &watching,
+                None,
+                p(10_400),
+                Some((p(10_400), 25 * minute)),
+                &[],
+                200,
+                true,
+                50
+            ),
+            Some(ZoneEvent::Reject(band.clone()))
+        );
+        assert_eq!(
+            zone_decide(
+                &watching,
+                None,
+                p(10_620),
+                Some((p(10_620), 10 * minute)),
+                &[],
+                200,
+                true,
+                50
+            ),
+            None,
+            "an M15 bar already judged"
+        );
+
+        let broken = ZoneMemory {
+            broken: Some(ZoneBand {
+                at_ns: 25 * minute,
+                ..band.clone()
+            }),
+            ..ZoneMemory::default()
+        };
+        let m5 = |k: i64, open: i64, high: i64, low: i64, close: i64| {
+            Bar::new(
+                30 * minute + 5 * minute * k,
+                p(open),
+                p(high),
+                p(low),
+                p(close),
+                1_000,
+            )
+            .expect("bar")
+        };
+        let pullback = [
+            m5(0, 10_700, 10_710, 10_640, 10_650),
+            m5(1, 10_650, 10_730, 10_645, 10_720),
+        ];
+        assert_eq!(
+            zone_decide(&broken, None, p(10_720), None, &pullback, 200, true, 50),
+            Some(ZoneEvent::Retest(ZoneBand {
+                at_ns: 25 * minute,
+                ..band.clone()
+            }))
+        );
+        let refolded = ZoneBand {
+            lo: p(10_510),
+            hi: p(10_590),
+            ..band.clone()
+        };
+        assert_eq!(
+            zone_decide(
+                &ZoneMemory {
+                    retested: true,
+                    ..broken.clone()
+                },
+                Some(&refolded),
+                p(10_520),
+                None,
+                &[],
+                200,
+                true,
+                50
+            ),
+            None,
+            "the broken band under its id is not watched again"
+        );
     }
 
     /// The playbook adds' bar readings (STR-32 WP6, lead 46 pre-install review 5).
