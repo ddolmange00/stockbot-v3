@@ -435,7 +435,7 @@ use stock_runtime::trial::PackagePin;
 use stock_strategy::accumulate::Grade;
 use stock_strategy::accumulate::tranche::{TRANCHES, TrancheSizing, size_tranche};
 use stock_strategy::ir::{CompiledPackage, NormalizedStrategyIr};
-use stock_strategy::lifecycle::CandidateRegistry;
+use stock_strategy::lifecycle::{CandidateRecord, CandidateRegistry};
 use stock_strategy::playbook::Playbook;
 use stock_strategy::playbook::score::{Grade as ScoreGrade, IndicatorStatus, ScoreCard};
 use stock_strategy::policy_params::{LadderProfile, position_policy_params};
@@ -2210,7 +2210,8 @@ fn prepare<'a>(
     );
     let suffix = account_suffix(input.account.account.account_id(), input.mode);
     let setup = setup_draft(candidate, &compiled.frozen.ir, &compiled.abi, input)?;
-    let playbook = draft_playbook(&compiled.frozen.ir, setup.as_ref());
+    let playbook = draft_playbook(&compiled.frozen.ir, setup.as_ref())
+        .map(|playbook| after_breakout(playbook, draft, input.candidates.get(candidate), facts));
     Ok(Prepared {
         draft,
         instrument: InstrumentId::new(candidate.instrument_id()).map_err(internal)?,
@@ -3437,6 +3438,35 @@ fn draft_playbook(ir: &NormalizedStrategyIr, setup: Option<&SetupDraft>) -> Opti
         .map(|_| Playbook::Mom)
 }
 
+/// The playbook the draft's trigger fired under (lead 46 pre-install review
+/// 2026-10-13): a `PB-BRK` pair whose breakout a D1 close confirmed fires by the
+/// `PB-BRK-PB` rule (`scan.rs` `playbook_verdict`), so it is scored on the
+/// `PB-BRK-PB` table and carded `PB_BRK_PB` — the same test on the same inputs:
+/// `playbook_entry::breakout_confirmed` over the scenario's `E`, the candidate's
+/// `ready_at_ns` and the runner's last [`super::score_geometry::BREAKOUT_LOOKBACK`]
+/// completed D1 bars (a breakout older than those is not seen here). Every other
+/// playbook, and a draft without its record or facts, keeps the pair's.
+fn after_breakout(
+    playbook: Playbook,
+    draft: &EntryIntentDraft,
+    record: Option<&CandidateRecord>,
+    facts: Option<&InstrumentFacts>,
+) -> Playbook {
+    if playbook != Playbook::Brk {
+        return playbook;
+    }
+    let (Some(ready_at_ns), Some(facts)) = (record.and_then(CandidateRecord::ready_at_ns), facts)
+    else {
+        return playbook;
+    };
+    let confirmed = stock_data::structure::playbook_entry::breakout_confirmed(
+        draft.scenario.coordinates().entry(),
+        ready_at_ns,
+        &facts.score_context.d1_recent,
+    );
+    if confirmed { Playbook::BrkPb } else { playbook }
+}
+
 /// The draft's playbook score card (STR-32 §0-2): its setup pair's playbook
 /// scored on the runner's indicator readings; `None` for a draft without a
 /// pair, or a playbook §0-2 has no table for (PB-RET, PB-EVT — the base risk).
@@ -4641,7 +4671,8 @@ fn prepare_starter<'a>(
     );
     let suffix = account_suffix(input.account.account.account_id(), input.mode);
     let setup = setup_draft(candidate, &compiled.frozen.ir, &compiled.abi, input)?;
-    let playbook = draft_playbook(&compiled.frozen.ir, setup.as_ref());
+    let playbook = draft_playbook(&compiled.frozen.ir, setup.as_ref())
+        .map(|playbook| after_breakout(playbook, draft, input.candidates.get(candidate), facts));
     Ok(Prepared {
         draft,
         instrument: InstrumentId::new(candidate.instrument_id()).map_err(internal)?,
