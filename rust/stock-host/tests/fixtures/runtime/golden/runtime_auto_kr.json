@@ -555,8 +555,8 @@
           ],
           "runtime": {
             "blank_reason": null,
-            "expected_generation": 21,
-            "generation": 21,
+            "expected_generation": 22,
+            "generation": 22,
             "status": "OK"
           },
           "state_dir": "<state>"
@@ -770,19 +770,19 @@
           "basis": "LEVEL_MINUS_MARK_BP_OF_MARK",
           "blank_reason": null,
           "entry": {
-            "distance": "69980",
-            "distance_bp": 686078,
-            "price": "71000"
+            "distance": "30",
+            "distance_bp": 294,
+            "price": "1050"
           },
           "stop": {
-            "distance": "67480",
-            "distance_bp": 661568,
-            "price": "68500"
+            "distance": "-40",
+            "distance_bp": -393,
+            "price": "980"
           },
           "target": {
-            "distance": "74980",
-            "distance_bp": 735098,
-            "price": "76000"
+            "distance": "130",
+            "distance_bp": 1274,
+            "price": "1150"
           }
         },
         "ended_at": null,
@@ -818,7 +818,7 @@
         "ready_at": "2023-11-14T18:13:20.000000Z",
         "revision": 2,
         "scenario": {
-          "entry": "71000",
+          "entry": "1050",
           "entry_opportunities": [
             "BREAKOUT_RETEST"
           ],
@@ -826,20 +826,20 @@
           "invalidation": [
             {
               "kind": "PRICE_STOP",
-              "spec": "close < 68500"
+              "spec": "close < 980"
             }
           ],
           "market_sentence": "돌파 뒤 눌림 확인",
           "policy_version": "S04.pm.v1",
           "revision": 1,
           "scenario_id": "scn-kr-1",
-          "stop": "68500",
+          "stop": "980",
           "structure_floor": null,
           "structure_floor_blank_reason": {
             "code": "NOT_APPLICABLE",
             "text": "이 시나리오는 구조 무효선 X 를 얼리지 않음 — 구조 시나리오(SWING_SCENARIO_FACTORY_V2) 아님"
           },
-          "target": "76000",
+          "target": "1150",
           "wait_label": "M15 종가 돌파"
         },
         "state": "SCENARIO_READY",

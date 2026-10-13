@@ -353,8 +353,8 @@
         "blank_reason": "이력 부족 — 판정 봉까지 260봉이 있어야 판정(레이크와 같은 기준), 이 차트 4봉",
         "items": null,
         "lookback": 60,
-        "overlay_rule": "chart-setups.2026-10-11.1",
-        "rule_version": "scan-setups.2026-10-12.5"
+        "overlay_rule": "chart-setups.2026-10-12.1",
+        "rule_version": "scan-setups.2026-10-13.7"
       },
       "structure": {
         "as_of": "2026-09-02",

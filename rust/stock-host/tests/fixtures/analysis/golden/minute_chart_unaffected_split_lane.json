@@ -5891,8 +5891,8 @@
         "blank_reason": "셋업은 일봉 차트에서만(판정 = 일봉 스캔 규칙)",
         "items": null,
         "lookback": 60,
-        "overlay_rule": "chart-setups.2026-10-11.1",
-        "rule_version": "scan-setups.2026-10-12.5"
+        "overlay_rule": "chart-setups.2026-10-12.1",
+        "rule_version": "scan-setups.2026-10-13.7"
       },
       "structure": {
         "as_of": "2026-06-15 09:29",
@@ -11924,8 +11924,8 @@
         "blank_reason": "셋업은 일봉 차트에서만(판정 = 일봉 스캔 규칙)",
         "items": null,
         "lookback": 60,
-        "overlay_rule": "chart-setups.2026-10-11.1",
-        "rule_version": "scan-setups.2026-10-12.5"
+        "overlay_rule": "chart-setups.2026-10-12.1",
+        "rule_version": "scan-setups.2026-10-13.7"
       },
       "structure": {
         "as_of": "2026-06-15 09:25",

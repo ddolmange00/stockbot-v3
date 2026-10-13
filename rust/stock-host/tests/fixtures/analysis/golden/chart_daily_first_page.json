@@ -2786,83 +2786,6 @@
         "blank_reason": null,
         "items": [
           {
-            "archetype": "BREAKOUT",
-            "atr": 1820.76,
-            "bars_since_formed": 33,
-            "boxes": [],
-            "bucket": "WATCH",
-            "eligibility": [],
-            "eligibility_blank_reason": null,
-            "entry": 77900.0,
-            "entry_dist_atr": 5.0254,
-            "fact_id": "a3_double_bottom_t2",
-            "fired": false,
-            "formed_at": "2026-02-17",
-            "hard_stop": 62089.62,
-            "invalidation": 63000.0,
-            "judged_at": "2026-04-03",
-            "lines": [
-              {
-                "extend": true,
-                "from": {
-                  "at": "2026-01-12",
-                  "level": 77900.0
-                },
-                "role": "ENTRY",
-                "to": {
-                  "at": "2026-04-03",
-                  "level": 77900.0
-                }
-              },
-              {
-                "extend": true,
-                "from": {
-                  "at": "2025-12-16",
-                  "level": 63000.0
-                },
-                "role": "INVALIDATION",
-                "to": {
-                  "at": "2026-04-03",
-                  "level": 63000.0
-                }
-              },
-              {
-                "extend": true,
-                "from": {
-                  "at": "2025-12-16",
-                  "level": 62089.62
-                },
-                "role": "HARD_STOP",
-                "to": {
-                  "at": "2026-04-03",
-                  "level": 62089.62
-                }
-              }
-            ],
-            "package": null,
-            "pivots": [
-              {
-                "at": "2026-01-12",
-                "label": "NECKLINE",
-                "price": 77900.0
-              },
-              {
-                "at": "2025-12-16",
-                "label": "SUPPORT",
-                "price": 63000.0
-              }
-            ],
-            "playbook": "S04",
-            "runner": null,
-            "scope": "D1_SETUP_A3_DOUBLE_BOTTOM_T2",
-            "setup": "A3_DOUBLE_BOTTOM",
-            "shaped": false,
-            "start_clipped": false,
-            "state": "READY",
-            "state_at": "2026-04-03",
-            "timing": "T2"
-          },
-          {
             "archetype": "RETEST",
             "atr": 1820.76,
             "bars_since_formed": 2,
@@ -2935,83 +2858,6 @@
             "state": "READY",
             "state_at": "2026-04-03",
             "timing": "T4"
-          },
-          {
-            "archetype": "BREAKOUT",
-            "atr": 1802.74,
-            "bars_since_formed": 5,
-            "boxes": [],
-            "bucket": "WATCH",
-            "eligibility": [],
-            "eligibility_blank_reason": null,
-            "entry": 79250.0,
-            "entry_dist_atr": 4.3545,
-            "fact_id": "a3_cup_handle_t2",
-            "fired": false,
-            "formed_at": "2026-03-27",
-            "hard_stop": 70348.63,
-            "invalidation": 71250.0,
-            "judged_at": "2026-03-27",
-            "lines": [
-              {
-                "extend": true,
-                "from": {
-                  "at": "2026-03-10",
-                  "level": 79250.0
-                },
-                "role": "ENTRY",
-                "to": {
-                  "at": "2026-03-27",
-                  "level": 79250.0
-                }
-              },
-              {
-                "extend": true,
-                "from": {
-                  "at": "2026-03-25",
-                  "level": 71250.0
-                },
-                "role": "INVALIDATION",
-                "to": {
-                  "at": "2026-03-27",
-                  "level": 71250.0
-                }
-              },
-              {
-                "extend": true,
-                "from": {
-                  "at": "2026-03-25",
-                  "level": 70348.63
-                },
-                "role": "HARD_STOP",
-                "to": {
-                  "at": "2026-03-27",
-                  "level": 70348.63
-                }
-              }
-            ],
-            "package": null,
-            "pivots": [
-              {
-                "at": "2026-03-10",
-                "label": "PIVOT",
-                "price": 79250.0
-              },
-              {
-                "at": "2026-03-25",
-                "label": "HANDLE_LOW",
-                "price": 71250.0
-              }
-            ],
-            "playbook": "S04",
-            "runner": null,
-            "scope": "D1_SETUP_A3_CUP_HANDLE_T2",
-            "setup": "A3_CUP_HANDLE",
-            "shaped": false,
-            "start_clipped": true,
-            "state": "INVALIDATED",
-            "state_at": "2026-03-30",
-            "timing": "T2"
           },
           {
             "archetype": "BREAKOUT",
@@ -3921,8 +3767,8 @@
         "lake_listing": "BELOW_LIQUIDITY_FLOOR",
         "lake_listing_blank_reason": null,
         "lookback": 60,
-        "overlay_rule": "chart-setups.2026-10-11.1",
-        "rule_version": "scan-setups.2026-10-12.5"
+        "overlay_rule": "chart-setups.2026-10-12.1",
+        "rule_version": "scan-setups.2026-10-13.7"
       },
       "structure": {
         "as_of": "2026-04-03",
@@ -8747,8 +8593,8 @@
         "blank_reason": "이력 부족 — 판정 봉까지 260봉이 있어야 판정(레이크와 같은 기준), 이 차트 33봉",
         "items": null,
         "lookback": 60,
-        "overlay_rule": "chart-setups.2026-10-11.1",
-        "rule_version": "scan-setups.2026-10-12.5"
+        "overlay_rule": "chart-setups.2026-10-12.1",
+        "rule_version": "scan-setups.2026-10-13.7"
       },
       "structure": {
         "as_of": "2026-04-03",
@@ -10541,8 +10387,8 @@
         "blank_reason": "셋업은 일봉 차트에서만(판정 = 일봉 스캔 규칙)",
         "items": null,
         "lookback": 60,
-        "overlay_rule": "chart-setups.2026-10-11.1",
-        "rule_version": "scan-setups.2026-10-12.5"
+        "overlay_rule": "chart-setups.2026-10-12.1",
+        "rule_version": "scan-setups.2026-10-13.7"
       },
       "structure": {
         "as_of": "2026-04-01",
@@ -11561,8 +11407,8 @@
         "blank_reason": "셋업은 일봉 차트에서만(판정 = 일봉 스캔 규칙)",
         "items": null,
         "lookback": 60,
-        "overlay_rule": "chart-setups.2026-10-11.1",
-        "rule_version": "scan-setups.2026-10-12.5"
+        "overlay_rule": "chart-setups.2026-10-12.1",
+        "rule_version": "scan-setups.2026-10-13.7"
       },
       "structure": {
         "as_of": "2026-03-30",

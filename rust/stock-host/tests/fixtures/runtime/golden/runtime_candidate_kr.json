@@ -21,19 +21,19 @@
         "basis": "LEVEL_MINUS_MARK_BP_OF_MARK",
         "blank_reason": null,
         "entry": {
-          "distance": "69980",
-          "distance_bp": 686078,
-          "price": "71000"
+          "distance": "30",
+          "distance_bp": 294,
+          "price": "1050"
         },
         "stop": {
-          "distance": "67480",
-          "distance_bp": 661568,
-          "price": "68500"
+          "distance": "-40",
+          "distance_bp": -393,
+          "price": "980"
         },
         "target": {
-          "distance": "74980",
-          "distance_bp": 735098,
-          "price": "76000"
+          "distance": "130",
+          "distance_bp": 1274,
+          "price": "1150"
         }
       },
       "ended_at": null,
@@ -50,7 +50,7 @@
       "ready_at": "2023-11-14T18:13:20.000000Z",
       "revision": 2,
       "scenario": {
-        "entry": "71000",
+        "entry": "1050",
         "entry_opportunities": [
           "BREAKOUT_RETEST"
         ],
@@ -58,16 +58,16 @@
         "invalidation": [
           {
             "kind": "PRICE_STOP",
-            "spec": "close < 68500"
+            "spec": "close < 980"
           }
         ],
         "market_sentence": "돌파 뒤 눌림 확인",
         "policy_version": "S04.pm.v1",
         "revision": 1,
         "scenario_id": "scn-kr-1",
-        "stop": "68500",
+        "stop": "980",
         "structure_floor": null,
-        "target": "76000",
+        "target": "1150",
         "wait_label": "M15 종가 돌파"
       },
       "state": "SCENARIO_READY",
@@ -166,12 +166,12 @@
                 {
                   "category": null,
                   "label": "limit",
-                  "raw": "71000",
+                  "raw": "1050",
                   "reason": null,
                   "scale": 0,
                   "state": null,
                   "subject": null,
-                  "value": "71000"
+                  "value": "1050"
                 },
                 {
                   "category": null,
@@ -211,32 +211,32 @@
                 {
                   "category": null,
                   "label": "limit",
-                  "raw": "71000",
+                  "raw": "1050",
                   "reason": null,
                   "scale": 0,
                   "state": null,
                   "subject": null,
-                  "value": "71000"
+                  "value": "1050"
                 },
                 {
                   "category": null,
                   "label": "requested",
-                  "raw": "2130000",
+                  "raw": "31500",
                   "reason": null,
                   "scale": 0,
                   "state": null,
                   "subject": null,
-                  "value": "2130000"
+                  "value": "31500"
                 },
                 {
                   "category": null,
                   "label": "granted",
-                  "raw": "2130000",
+                  "raw": "31500",
                   "reason": null,
                   "scale": 0,
                   "state": null,
                   "subject": null,
-                  "value": "2130000"
+                  "value": "31500"
                 },
                 {
                   "category": null,
