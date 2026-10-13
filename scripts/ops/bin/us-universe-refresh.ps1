@@ -8,7 +8,11 @@
 # 3 the build or the version lookup refused / 4 deploy init failed (deploy.toml restored and re-initialised) /
 # 5 the stack runs (built only). -SkipWait builds without waiting for today's atlas run - the monthly task
 # (us-universe-monthly.cmd, the 1st at 08:00, a day the atlas may not run). Log: C:\stock\logs\us-universe-refresh.log.
-param([int]$WaitMinutes = 60, [switch]$SkipWait)
+# -Additions (daily, the last step of us-daily-final.cmd with -SkipWait; lead 46 2026-10-13): builds with
+# us-universe.cmd additions - a version of the current members and each new listing the rule now admits, written only
+# when there is one to add - and, when deploy.toml already names the version valid on the next US session (nothing
+# was added), stops there with exit 0: no deploy init on a day without a new version.
+param([int]$WaitMinutes = 60, [switch]$SkipWait, [switch]$Additions)
 $ErrorActionPreference = 'Stop'
 $Log = 'C:\stock\logs\us-universe-refresh.log'
 $Toml = 'C:\stock\etc\deploy.toml'
@@ -28,7 +32,7 @@ function Invoke-Native([string]$FilePath, [string[]]$ArgumentList = @()) {
     }
     return [pscustomobject]@{ ExitCode = $code; Lines = $lines; Text = ($lines -join "`n") }
 }
-Log '==== us-universe refresh'
+Log ('==== us-universe refresh' + $(if ($Additions) { ' (daily additions)' } else { '' }))
 if (-not $SkipWait) {
     $atlas = 'STOCK Ingest D1 US atlas'
     $today = (Get-Date).Date
@@ -43,8 +47,10 @@ if (-not $SkipWait) {
     if ($i.LastTaskResult -ne 0) { Log "atlas last result $($i.LastTaskResult) at $($i.LastRunTime) - no build"; exit 2 }
     Log "atlas finished $($i.LastRunTime) result 0"
 }
-$r = Invoke-Native 'cmd.exe' @('/c', 'C:\stock\bin\us-universe.cmd')
-Log "us-universe.cmd exit $($r.ExitCode)"
+$buildArgs = @('/c', 'C:\stock\bin\us-universe.cmd')
+if ($Additions) { $buildArgs += 'additions' }
+$r = Invoke-Native 'cmd.exe' $buildArgs
+Log "us-universe.cmd $(if ($Additions) { 'additions ' } else { '' })exit $($r.ExitCode)"
 if ($r.ExitCode -ne 0) { exit 3 }
 # The version valid on the next US session: exit 0 = its path on stdout, 3 = none valid yet, else refused.
 $r = Invoke-Native 'C:\stock\bin\us-universe.exe' @('latest', '--dir', $Dir, '--next-session')
@@ -53,6 +59,11 @@ if ($r.ExitCode -ne 0) { Log "us-universe latest refused (exit $($r.ExitCode)): 
 $path = [string](@($r.Lines | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '\.json$' }) | Select-Object -Last 1)
 if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { Log "us-universe latest printed no version file: $($r.Text.Trim())"; exit 3 }
 $path = $path.Replace('\', '/')
+# A daily additions run that added nothing: the version deploy.toml names is still the one valid next - no deploy init.
+if ($Additions) {
+    $named = [regex]::Match([System.IO.File]::ReadAllText($Toml, [System.Text.Encoding]::UTF8), '(?m)^universe = \{ source = "FILE", path = ''([^'']*)'' \}')
+    if ($named.Success -and $named.Groups[1].Value -ceq $path) { Log "deploy.toml already names $path - no new version to deploy"; exit 0 }
+}
 # deploy init rewrites C:\stock\deploy\*, which a supervised runner restarts from: with the stack up, the version
 # is built and named in the log only - it reaches the deployment at the next deploy (step f resolves the same one).
 $stack = @(Get-CimInstance Win32_Process -Filter "Name='stockctl.exe' OR Name='stock-runtime.exe'" | ForEach-Object { "$($_.Name)#$($_.ProcessId)" })
