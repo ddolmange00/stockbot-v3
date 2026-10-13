@@ -740,7 +740,11 @@ async fn regular_closes<H, A: QuoteApi>(ctx: &mut DeskContext<H, A>, now: DateTi
         }
         if let Some(close) = close {
             if !verified && close.older_than(&expected) {
-                let held = close.close_date.as_deref().unwrap_or("날짜 미상");
+                // Python wrote '날짜 미상'; the owner's rule (SB-62) names what is missing instead.
+                let held = close
+                    .close_date
+                    .as_deref()
+                    .unwrap_or("날짜가 적히지 않은 종가");
                 closes.stale.insert(
                     symbol,
                     format!(

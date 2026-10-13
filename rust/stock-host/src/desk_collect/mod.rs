@@ -17,11 +17,16 @@
 //! # Status (2026-10-14, unbuilt)
 //!
 //! Ported: `us_futures`, `fx_live` ([`yahoo`]), `kr_night_live` ([`night`]),
-//! `tokenized_markets` ([`tokenized`]), the store writer ([`store`]), the TTL gate ([`clock`])
-//! and the CLI ([`cli`]). Not yet ported: `us_realtime`, `kr_index_live`,
-//! `external_position_consensus` — until they are, and every axis is green against the Python
+//! `tokenized_markets` ([`tokenized`]), `external_position_consensus` ([`whale`]), the store
+//! writer ([`store`]), the TTL gate ([`clock`]) and the CLI ([`cli`]). Not yet ported:
+//! `us_realtime`, `kr_index_live` — until they are, and every axis is green against the Python
 //! output on Windows, the Python job keeps fetching them and **must not** be switched to
 //! `--no-network`; this command is not scheduled. Handoff: `docs/research/handoff-20261014/02.md`.
+//!
+//! Deliberate differences from the Python job (each an honest blank where Python hid or lost a
+//! cause): a value that overflows to a non-finite number is named (`NON_FINITE` status or
+//! `errors` entry) — Python's store refused the whole publish; the whale axis' registration error
+//! (a damaged US watchlist) is in its `errors` — build.py dropped it.
 //!
 //! # The split with the Python job
 //!
@@ -44,6 +49,7 @@ pub mod store;
 #[cfg(test)]
 pub(crate) mod testing;
 pub mod tokenized;
+pub mod whale;
 pub mod yahoo;
 
 use std::collections::BTreeSet;
@@ -52,7 +58,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use serde_json::Value;
+use serde_json::{Value, json};
 use stock_data::calendar::UsRuleCalendar;
 use stock_stream::public_http::{PublicHttp, PublicHttpError};
 use stock_stream::tape::QuoteApi;
@@ -292,6 +298,33 @@ pub async fn collect_observations<H: PublicJson, A: QuoteApi>(
             "tokenized_markets",
             tokenized::tokenized_markets_live(ctx).await,
         );
+    }
+    if due.contains("external_position_consensus") {
+        // The registered stocks: the frozen `watchlist` section's KR rows + the US watchlist.
+        let watch = store
+            .read_section("watchlist")?
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({}));
+        let kr_rows: Vec<Value> = watch
+            .get("rows")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let (registration, registration_error) =
+            whale::ownership_registration_rows(&kr_rows, &ctx.state_dir, watch.get("error"));
+        let mut payload = whale::stock_whale_live(ctx, &registration).await;
+        // build.py dropped the registration error; a damaged US watchlist would shrink the
+        // registered set silently. Here the axis names it in its own errors (an OBSERVED value
+        // becomes PARTIAL, the axis' rule for an error).
+        if let Some(error) = registration_error
+            && let Some(errors) = payload.get_mut("errors").and_then(Value::as_array_mut)
+        {
+            errors.push(json!(format!("registration:{error}")));
+            if payload.get("status").and_then(Value::as_str) == Some("OBSERVED") {
+                payload["status"] = json!("PARTIAL");
+            }
+        }
+        push("external_position_consensus", payload);
     }
     Ok(DeskCollect {
         observations: observed,
