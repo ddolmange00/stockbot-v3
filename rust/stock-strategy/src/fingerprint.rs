@@ -215,8 +215,9 @@ fn pm_policy_version(ir: &NormalizedStrategyIr) -> Result<String, CompileError> 
     );
     // STR-32 WP6: a playbook package's lots are managed by the playbook PM
     // variants (`playbook::pm`), whose numbers are that rule's — a new rule
-    // version is a new trial (lead 46).
-    if pins_playbooks(ir) {
+    // version is a new trial (lead 46); PB-EVT's managed versions too
+    // (`playbook::playbook_pm`, lead 46 C3 review 3).
+    if crate::playbook::playbook_pm(ir) {
         token.push('+');
         token.push_str(crate::playbook::pm::PM_RULE);
     }

@@ -16,7 +16,8 @@
     "DECISION_C exclude (정민님 2026-10-12): pairs ['A4_TIGHT_AFTER_MOVE:T2', 'E2_FAILED_BREAKDOWN:T3'] leave discovery (their rules' V2); the rows of the packages that lost a pair moved to ['S04_SWING_BREAKOUT@1.5.1', 'S10_WYCKOFF_SPRING@1.0.1'] with their measurements as they were — the new versions differ only in the discovery rule (same cap_variant, pm and position body), so each measurement block still names the old version's candidate file.",
     "D1_BOX_BOTTOM:T4 stays in discovery, ranked ADVERSE before A6 (정민님 2026-10-12: confirm with the Shadow forward — its VAL is against DEV in both S1 (+0.040) and E1' (+0.030 R)).",
     "C3 ladder profile (정민님 2026-10-12, STR-31 v1.15): the S03S rows moved to S03S_SWING_PULLBACK_BUY@1.1.0 (SWING_PM_V5 = V4 + the C3 ladder profile) with ranks, values and measurements unchanged; cap_variant stays C8 — the table has no market key and C3 keeps 8 % in the US; the pm axis tells the profile package apart.",
-    "STR-32 WP3 (lead 46, 2026-10-13): the playbook versions (S03S 1.2.0, S04 1.6.0, S04R 1.1.0, S06 1.1.0, S09 1.1.0, S10 1.1.0) carry each pair's row from the version before, PREREGISTERED: no pair was measured under SETUP_SCENARIO_FACTORY_V2 or the playbook PM variants, so measurement = null and status MEASUREMENT_INSUFFICIENT (ladder pairs keep LADDER_UNMEASURABLE_V1); value_ppm, rank and max_concurrent are the prior order carried as is. Their pm is the new fingerprint PM axis (the old axis + '+playbook-pm.2026-10-13.3' since c2's SB-74 B (the zone machine, three adds); .2 = c2 4ff2f4a6d, the swing trail waiting for every leg; .1 before), its canonical text unchanged. Capital is now allocated by playbook grade then score (STR-32 §0-2); the rank breaks ties only, and max_concurrent is recorded only (decision 03:0x). S11 has no row: it ranks no setup pair."
+    "STR-32 WP3 (lead 46, 2026-10-13): the playbook versions (S03S 1.2.0, S04 1.6.0, S04R 1.1.0, S06 1.1.0, S09 1.1.0, S10 1.1.0) carry each pair's row from the version before, PREREGISTERED: no pair was measured under SETUP_SCENARIO_FACTORY_V2 or the playbook PM variants, so measurement = null and status MEASUREMENT_INSUFFICIENT (ladder pairs keep LADDER_UNMEASURABLE_V1); value_ppm, rank and max_concurrent are the prior order carried as is. Their pm is the new fingerprint PM axis (the old axis + '+playbook-pm.2026-10-13.3' since c2's SB-74 B (the zone machine, three adds); .2 = c2 4ff2f4a6d, the swing trail waiting for every leg; .1 before), its canonical text unchanged. Capital is now allocated by playbook grade then score (STR-32 §0-2); the rank breaks ties only, and max_concurrent is recorded only (decision 03:0x). S11 has no row: it ranks no setup pair.",
+    "lead 46 C3 review 3 (a), 2026-10-13: S07_EVENT_GAP_FILL@1.1.0 and S08_EVENT_CONTINUATION@1.1.0 (1.0.0's source, the version raised) manage their lots by the playbook PM (PM-BRK); their rows carry 1.0.0's order (value_ppm, rank, max_concurrent) PREREGISTERED - no pair was measured under the playbook PM - with the new PM axis (the old axis + '+playbook-pm.2026-10-13.3'). The 1.0.0 rows stay for the lots and replays of 1.0.0."
   ],
   "pm_axes": [
     {
@@ -1644,6 +1645,51 @@
       "value_ppm": -84791,
       "max_concurrent": 2,
       "ladder_dependent": true,
+      "measurement": null
+    },
+    {
+      "setup": "F3_GAPDOWN_RECLAIM",
+      "timing": "T6_AT_CLOSE",
+      "package": "S07_EVENT_GAP_FILL@1.1.0",
+      "cap_variant": "C8",
+      "pm": "4.0.0+SWING_PM_V4@1.0.0#1f1c5c0d99ba4ecd05bd1c25b603ce709bf758321d6867760d24676142173f10+playbook-pm.2026-10-13.3",
+      "source": "PREREGISTERED",
+      "status": "MEASUREMENT_INSUFFICIENT",
+      "prereg_rank": 33,
+      "rank": 23,
+      "value_ppm": -84791,
+      "max_concurrent": 2,
+      "ladder_dependent": false,
+      "measurement": null
+    },
+    {
+      "setup": "F2_POST_GAP_PULLBACK",
+      "timing": "T4_LIMIT_AT_LINE",
+      "package": "S08_EVENT_CONTINUATION@1.1.0",
+      "cap_variant": "C8",
+      "pm": "4.0.0+SWING_PM_V4@1.0.0#a4619b84231232eb99637b4454c1ca5dd923702d194e6492c3685c7a60891524+playbook-pm.2026-10-13.3",
+      "source": "PREREGISTERED",
+      "status": "MEASUREMENT_INSUFFICIENT",
+      "prereg_rank": 32,
+      "rank": 26,
+      "value_ppm": -133150,
+      "max_concurrent": 2,
+      "ladder_dependent": false,
+      "measurement": null
+    },
+    {
+      "setup": "F1_EPISODIC_PIVOT",
+      "timing": "T1_OPEN_RANGE",
+      "package": "S08_EVENT_CONTINUATION@1.1.0",
+      "cap_variant": "C8",
+      "pm": "4.0.0+SWING_PM_V4@1.0.0#a4619b84231232eb99637b4454c1ca5dd923702d194e6492c3685c7a60891524+playbook-pm.2026-10-13.3",
+      "source": "PREREGISTERED",
+      "status": "MEASUREMENT_INSUFFICIENT",
+      "prereg_rank": 31,
+      "rank": 29,
+      "value_ppm": -281918,
+      "max_concurrent": 2,
+      "ladder_dependent": false,
       "measurement": null
     }
   ]

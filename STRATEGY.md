@@ -131,8 +131,8 @@
 | S06 | `S06_SWING_TREND_FOLLOW@1.0.0` | C6 (T4), C1 (T5) | SUPPORT_WAIT | M15 | 1.0% |
 | S09 | `S09_VALUE_PULLBACK_BUY@1.0.0` | E3 (T3·T6), E4 (T6), D3 (T4) | REVERSAL_CONFIRM_WAIT | M15 | 1.0% |
 | S10 | `S10_WYCKOFF_SPRING@1.0.1` | E1 (T3) | REVERSAL_CONFIRM_WAIT | M15 | 1.5% |
-| S07 | `S07_EVENT_GAP_FILL@1.0.0` | F3 (T6) | REVERSAL_CONFIRM_WAIT | M15 | 1.5% |
-| S08 | `S08_EVENT_CONTINUATION@1.0.0` | F1 (T1), F2 (T4) | BREAKOUT_WAIT | M1 | 3.0% |
+| S07 | `S07_EVENT_GAP_FILL@1.1.0`(1.0.0 = V4 관리, 1.1.0 = 플레이북 PM-BRK, 2026-10-13) | F3 (T6) | REVERSAL_CONFIRM_WAIT | M15 | 1.5% |
+| S08 | `S08_EVENT_CONTINUATION@1.1.0`(1.0.0 = V4 관리, 1.1.0 = 플레이북 PM-BRK, 2026-10-13) | F1 (T1), F2 (T4) | BREAKOUT_WAIT | M1 | 3.0% |
 
 - **결정 c(정민님 2026-10-12, 계약 v1.14):** 러너 발굴 33쌍 → 31쌍. S1 선정층 감사(`docs/research/2026-10-12-selection-audit/`
   `RESULTS.md`·`DECISION-C.md`)에서 같은 날 같은 변동성의 무작위보다 확실히 못 고르고 VAL·민감도에서도 같은 방향인 A4(T2)·E2(T3)를

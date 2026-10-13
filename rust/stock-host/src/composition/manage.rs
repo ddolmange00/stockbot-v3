@@ -2144,10 +2144,11 @@ fn load(package: &VerifiedPackage) -> Result<PmPackage, ManageError> {
             intraday_tf: declared.intraday_tf(),
             profile_notional_cap_ppm: declared.profile().map(|profile| profile.notional_cap_ppm()),
             breakeven_cost_bps: declared.breakeven_cost_bps(),
-            playbooks: (stock_strategy::lifecycle::ScenarioFactory::of(ir)
-                == Ok(stock_strategy::lifecycle::ScenarioFactory::SetupV2))
-            .then(|| ir.discovery.policy_ref.as_ref().and_then(DiscoveryRule::of))
-            .flatten(),
+            // The playbook PM: a V2 playbook package, or a PB-EVT version it manages
+            // (`playbook::playbook_pm`, lead 46 C3 review 3).
+            playbooks: stock_strategy::playbook::playbook_pm(ir)
+                .then(|| ir.discovery.policy_ref.as_ref().and_then(DiscoveryRule::of))
+                .flatten(),
         }),
         _ => None,
     };

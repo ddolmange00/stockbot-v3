@@ -95,12 +95,15 @@ PACKAGES = {
         ("E3_CRR_RECLAIM", "T3"), ("E3_CRR_RECLAIM", "T6"), ("E4_RSI2_OVERSOLD", "T6"),
         ("D3_DOWNTREND_SUPPORT_LADDER", "T4")]),
     "S10_WYCKOFF_SPRING@1.0.1": (150, [("E1_SPRING", "T3")]),
-    "S07_EVENT_GAP_FILL@1.0.0": (150, [("F3_GAPDOWN_RECLAIM", "T6")]),
-    "S08_EVENT_CONTINUATION@1.0.0": (300, [("F1_EPISODIC_PIVOT", "T1"), ("F2_POST_GAP_PULLBACK", "T4")]),
+    "S07_EVENT_GAP_FILL@1.1.0": (150, [("F3_GAPDOWN_RECLAIM", "T6")]),
+    "S08_EVENT_CONTINUATION@1.1.0": (300, [("F1_EPISODIC_PIVOT", "T1"), ("F2_POST_GAP_PULLBACK", "T4")]),
 }
 # 대체된 판(결정 c) — 측정이 이 키로 표 행을 쓰면 배포된 새 판이 그 행을 읽지 못한다(priority_row_missing, 2026-10-12
 # E1' 표가 깨뜨린 것과 같은 모양). 어느 키든 여기 있으면 멈춘다.
-SUPERSEDED = {"S04_SWING_BREAKOUT@1.5.0": "S04_SWING_BREAKOUT@1.5.1", "S10_WYCKOFF_SPRING@1.0.0": "S10_WYCKOFF_SPRING@1.0.1"}
+SUPERSEDED = {"S04_SWING_BREAKOUT@1.5.0": "S04_SWING_BREAKOUT@1.5.1", "S10_WYCKOFF_SPRING@1.0.0": "S10_WYCKOFF_SPRING@1.0.1",
+              # lead 46 C3 review 3 (a): PB-EVT under the playbook PM
+              "S07_EVENT_GAP_FILL@1.0.0": "S07_EVENT_GAP_FILL@1.1.0",
+              "S08_EVENT_CONTINUATION@1.0.0": "S08_EVENT_CONTINUATION@1.1.0"}
 if SUPERSEDED.keys() & PACKAGES.keys():
     raise SystemExit(f"PACKAGES 가 대체된 판을 쓴다: {sorted(SUPERSEDED.keys() & PACKAGES.keys())} — 배포 판 {SUPERSEDED}")
 PAIR_PACKAGE = {pair: (pkg, chase) for pkg, (chase, pairs) in PACKAGES.items() for pair in pairs}

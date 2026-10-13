@@ -76,16 +76,17 @@ const PACKAGES: [(&str, &str, DiscoveryRule, Timeframe, &str); 8] = [
         Timeframe::M15,
         "REVERSAL_CONFIRM_WAIT",
     ),
+    // Lead 46 C3 review 3 (a): 1.1.0 = 1.0.0's source, managed by the playbook PM (PM-BRK).
     (
         "S07_EVENT_GAP_FILL",
-        "1.0.0",
+        "1.1.0",
         DiscoveryRule::D1SetupsGapFillV1,
         Timeframe::M15,
         "REVERSAL_CONFIRM_WAIT",
     ),
     (
         "S08_EVENT_CONTINUATION",
-        "1.0.0",
+        "1.1.0",
         DiscoveryRule::D1SetupsEventV1,
         Timeframe::M1,
         "BREAKOUT_WAIT",
@@ -95,7 +96,7 @@ const PACKAGES: [(&str, &str, DiscoveryRule, Timeframe, &str); 8] = [
 /// The versions decision c superseded (contract v1.14): still shipped and
 /// compiled — replays and what they opened keep them; a deployment hands them
 /// over (`stockctl packages handover`).
-const SUPERSEDED: [(&str, &str, DiscoveryRule, Timeframe, &str); 3] = [
+const SUPERSEDED: [(&str, &str, DiscoveryRule, Timeframe, &str); 5] = [
     (
         "S04_SWING_BREAKOUT",
         "1.5.0",
@@ -117,6 +118,21 @@ const SUPERSEDED: [(&str, &str, DiscoveryRule, Timeframe, &str); 3] = [
         DiscoveryRule::D1SetupsPullbackV1,
         Timeframe::M15,
         "SUPPORT_WAIT",
+    ),
+    // Lead 46 C3 review 3 (a): the V4-managed PB-EVT versions, kept for their lots.
+    (
+        "S07_EVENT_GAP_FILL",
+        "1.0.0",
+        DiscoveryRule::D1SetupsGapFillV1,
+        Timeframe::M15,
+        "REVERSAL_CONFIRM_WAIT",
+    ),
+    (
+        "S08_EVENT_CONTINUATION",
+        "1.0.0",
+        DiscoveryRule::D1SetupsEventV1,
+        Timeframe::M1,
+        "BREAKOUT_WAIT",
     ),
 ];
 
