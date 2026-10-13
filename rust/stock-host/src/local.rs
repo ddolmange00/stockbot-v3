@@ -480,6 +480,9 @@ fn detail(error: &HostError) -> String {
         // transition, a field of its own record); 2026-09-29 three boots died on the bare
         // code with nothing to tell them apart.
         HostError::Lifecycle(error) => error.to_string(),
+        // 2026-10-13 the driver failed EXECUTION_TRANSPORT_FAILED every tick for six
+        // hours and the line never said it was an oversized frame.
+        HostError::Ipc(error) => error.to_string(),
         other => code(other).to_owned(),
     }
 }
