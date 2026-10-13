@@ -299,6 +299,24 @@ pub struct BookedOrder {
     pub submitted_at_ns: Option<i64>,
 }
 
+/// What execd's own book says of one pair (`HostService::book_holding`, SB-48
+/// 3(b), lead 46 2026-10-13): the ground a broker balance is read against when
+/// no daily-order row says what a working paper order became.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookHolding {
+    /// The shares the account holds of the instrument by execd's book — each
+    /// order's signed cumulative fills across the share actions on file
+    /// (LIVE-12, the reconcile's rule); `None` when an action cannot be placed
+    /// or read, and the balance is then no evidence.
+    pub qty: Option<i64>,
+    /// The pair's orders still working at the broker (neither terminal nor
+    /// `INTENT`/`PREFLIGHT`), `UNKNOWN_RECOVERY` included.
+    pub working: Vec<String>,
+    /// The order asked about has a cancel attempt still open: a cancel was
+    /// sent and its answer never came.
+    pub cancel_open: bool,
+}
+
 /// Most intents one tick drives.
 ///
 /// The same bound the host's own loop puts on its transport events per tick
@@ -2057,9 +2075,19 @@ impl ExecdDriver {
         let Some(attempt) = host.broker_attempt(intent)? else {
             return Ok(());
         };
-        let verdict = self.papers[paper]
-            .venue
-            .match_unknown(&attempt, current, now.unix_ns);
+        // SB-48 3(b): execd's book of the pair, the ground the broker's
+        // balance is read against when no daily-order row comes.
+        let order = &current.handoff.order;
+        let holding = host.book_holding(
+            order.account_id(),
+            order.instrument_id().as_str(),
+            intent,
+            now,
+        )?;
+        let verdict =
+            self.papers[paper]
+                .venue
+                .match_unknown(&attempt, current, Some(&holding), now.unix_ns);
         match verdict {
             UnknownVerdict::Resolved(resolution) => {
                 match host.resolve_broker_unknown(intent, &resolution, now) {

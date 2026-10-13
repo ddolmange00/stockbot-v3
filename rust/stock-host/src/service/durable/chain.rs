@@ -1,5 +1,5 @@
 use super::*;
-use crate::execution::driver::BookedOrder;
+use crate::execution::driver::{BookHolding, BookedOrder};
 use crate::execution::{
     self as chain, ArmResults, AttemptResolution, BrokerAdapter, BrokerAttempt,
     BrokerCancelOutcome, BrokerResolution, BrokerSubmitOutcome, CrashPoint, ExecutionAdapter,
@@ -3002,6 +3002,79 @@ impl DurableExecution {
         })?)
     }
 
+    /// Execd (SB-48 3(b), lead 46 2026-10-13): what execd's book says
+    /// `account` holds of `instrument` — each order's signed cumulative fills,
+    /// across the share actions on file (LIVE-12, the reconcile's own rule) —
+    /// beside the pair's orders still working at the broker, and whether
+    /// `intent` has a cancel attempt still open. The holding is `None` when a
+    /// share action cannot be placed or read. Read-only (the share-action
+    /// ledger is cached).
+    pub fn book_holding(
+        &mut self,
+        account: &str,
+        instrument: &str,
+        intent: &str,
+        now: Time,
+    ) -> Result<BookHolding> {
+        self.owner(ServiceKind::Execd)?;
+        let rows: Vec<(String, Option<i64>)> = self.writer.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT i.intent_id, o.submitted_at_ns FROM execution_intents i \
+                 LEFT JOIN orders o ON o.order_id=i.intent_id \
+                 WHERE i.account_id=?1 AND i.instrument_id=?2 ORDER BY i.intent_id",
+            )?;
+            Ok(stmt
+                .query_map(params![account, instrument], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<std::result::Result<_, _>>()?)
+        })?;
+        let mut held = 0_i64;
+        let mut timed: Vec<(i64, i64)> = Vec::with_capacity(rows.len());
+        let mut working = Vec::new();
+        let mut market = None;
+        for (id, submitted) in &rows {
+            let (request, record) = self.writer.read(|conn| chain::load(conn, id))?;
+            let state = record.state();
+            if !state.is_terminal() && !matches!(state, OrderState::Intent | OrderState::Preflight)
+            {
+                working.push(id.clone());
+            }
+            let filled = record.cumulative_filled().raw();
+            let signed = if request.order.side() == stock_position::Side::Buy {
+                filled
+            } else {
+                -filled
+            };
+            held = held
+                .checked_add(signed)
+                .ok_or(HostError::Contract("position overflow"))?;
+            timed.push((submitted.unwrap_or(i64::MAX), signed));
+            market.get_or_insert(request.account().market());
+        }
+        let qty = match (self.share_actions.as_mut(), market) {
+            (Some(book), Some(market)) => {
+                match book.actions(account, market, instrument, now.unix_ns) {
+                    Ok(actions) if actions.is_empty() => Some(held),
+                    Ok(actions) => {
+                        let shares: Vec<_> = actions.iter().map(|action| action.share).collect();
+                        stock_execution::corporate::expected_holding(&timed, &shares).ok()
+                    }
+                    Err(_) => None,
+                }
+            }
+            _ => Some(held),
+        };
+        let cancel_open = self.writer.read(|conn| {
+            Ok(cancel_attempts(conn, intent)?
+                .into_iter()
+                .any(|attempt| attempt.open))
+        })?;
+        Ok(BookHolding {
+            qty,
+            working,
+            cancel_open,
+        })
+    }
+
     /// Execd: one order as [`Self::execution_book`] states it, when execd holds it.
     pub fn execution_order(&self, intent: &str) -> Result<Option<BookedOrder>> {
         self.owner(ServiceKind::Execd)?;
@@ -3262,6 +3335,19 @@ impl crate::service::HostService {
     /// Execd only: one order as `execution_book` states it. Read-only.
     pub fn execution_order(&self, intent_id: &str) -> Result<Option<BookedOrder>> {
         self.durable.execution_order(intent_id)
+    }
+
+    /// Execd only: what execd's book says `account` holds of `instrument`
+    /// (`DurableExecution::book_holding`, SB-48 3(b)). Read-only.
+    pub fn book_holding(
+        &mut self,
+        account: &str,
+        instrument: &str,
+        intent_id: &str,
+        now: Time,
+    ) -> Result<BookHolding> {
+        self.durable
+            .book_holding(account, instrument, intent_id, now)
     }
 
     /// Execd only: fills execd applied to each lot of `account`. Read-only.
