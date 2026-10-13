@@ -23,14 +23,19 @@
 //! | the window | the [`US_ADV_SESSIONS`] sessions ending at `L` on the boot calendar ([`session_window`]); each session's completed `D1` bar in the store, knowable at the decision ([`window_from_store`]) — the store holds no no-trade statement, so a session without a bar is not known and the average is not ready |
 //! | a session's official value | the bar's own; for a bar of a trade without one, the value observed beside it ([`DailyValueBook`], `daily_values.rs`) knowable at the decision (staged 15 minutes before it, the reference book's grace) — the bar's own statement wins, and where both state the session they are compared, not chosen between |
 //! | market cap | the NASDAQ screener's as of `L`, knowable at the decision ([`us_cap`], the reference book the §3-3 grade reads) |
+//! | the average | the mean over the sessions of a known official value, `n` of the window, judged when `n ≥ 5` ([`us_floors_min`] with [`US_GATE_ADV_MIN_SESSIONS`]: owner decision 2026-10-13 05:0x for both markets, the KR gate's rule — a new listing is often a mover); every verdict states `TURNOVER_MEAN_N:<n>` (an admission on `TickReport::universe_admitted`), `n < 5` is `NOT_READY` with `TURNOVER_HISTORY_SHORT:<n>` ([`detail`]) |
 //!
 //! The one difference from the producer's reading: the producer reads the
 //! lake's coverage beside the bars and counts a session the source stated
 //! without a trade as 0, where this gate has no statement and reads it as not
 //! known. The US daily lake states no such session (its lineage of 2026-06 to
 //! 2026-10 holds none), so the two read the same windows; were it to, a quiet
-//! session would hold a discovery `NOT_READY` here until it leaves the window
-//! — never a pass.
+//! session would be left out of the gate's mean (not counted 0) until it
+//! leaves the window. The producer still needs every one of the 20 sessions
+//! ([`us_floors`]): until it reads `n ≥ 5` too, a listing younger than the
+//! window is not in the universe file and never reaches this gate.
+//!
+//! [`us_floors`]: stock_strategy::us_universe::us_floors
 //!
 //! A floor failed or an input not known leaves the discovery out with the
 //! reason — never a pass; a discovery left out signals again at its next view.
@@ -44,8 +49,8 @@ use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
 use stock_strategy::us_universe::{
-    US_ADV_SESSIONS, US_MIN_ADV_USD, US_MIN_MARKET_CAP_USD, UsReading, UsVerdict, WindowSession,
-    session_window, us_floors,
+    US_ADV_SESSIONS, US_GATE_ADV_MIN_SESSIONS, US_MIN_ADV_USD, US_MIN_MARKET_CAP_USD, UsReading,
+    UsVerdict, WindowSession, session_window, us_floors_min,
 };
 
 use super::BarStore;
@@ -148,7 +153,8 @@ pub fn us_cap(
 }
 
 /// The floors' reading of `instrument` for a detection on the daily bar of
-/// `session`, decided at `cutoff_ns`.
+/// `session`, decided at `cutoff_ns`: the mean over the sessions of a known
+/// official value when [`US_GATE_ADV_MIN_SESSIONS`] are (module doc).
 pub fn judge(
     bars: &BarStore,
     refs: &ReferenceBook,
@@ -173,7 +179,7 @@ pub fn judge(
         })
         .unwrap_or_default();
     let cap = us_cap(refs, instrument, session, cutoff_ns).map(|(cap, _)| cap);
-    us_floors(&window, cap)
+    us_floors_min(&window, cap, US_GATE_ADV_MIN_SESSIONS)
 }
 
 /// The exclusion code of a reading (`universe_gate::UniverseExclusion`'s
@@ -190,18 +196,21 @@ pub const fn exclusion_code(verdict: UsVerdict) -> Option<&'static str> {
     }
 }
 
-/// What was read, for the exclusion's detail.
+/// What was read, for the exclusion's detail, with the sessions the average is
+/// the mean of — `TURNOVER_MEAN_N:<n>` when it was judged,
+/// `TURNOVER_HISTORY_SHORT:<n>` when too few were known (the KR gate's markers).
 pub fn detail(reading: &UsReading, session: NaiveDate) -> String {
     let known =
         |value: Option<f64>| value.map_or_else(|| "unknown".to_owned(), |v| format!("{v:.0}"));
-    match reading.verdict {
+    let n = reading.known_sessions();
+    let text = match reading.verdict {
         UsVerdict::BelowCap => format!(
             "MARKET_CAP {} < {US_MIN_MARKET_CAP_USD:.0} USD on {session}",
             known(reading.market_cap_usd)
         ),
         UsVerdict::BelowAdv => format!(
-            "ADV{US_ADV_SESSIONS} {} < {US_MIN_ADV_USD:.0} USD over the sessions ending {session} \
-             (no-trade sessions {})",
+            "ADV{n} {} < {US_MIN_ADV_USD:.0} USD over the sessions ending {session} \
+             (no-trade sessions {}) · TURNOVER_MEAN_N:{n}",
             known(reading.adv_usd),
             reading.no_trade_sessions
         ),
@@ -211,5 +220,13 @@ pub fn detail(reading: &UsReading, session: NaiveDate) -> String {
             known(reading.market_cap_usd),
             known(reading.adv_usd)
         ),
+    };
+    if reading.verdict == UsVerdict::NotReady && reading.adv_usd.is_none() {
+        format!(
+            "TURNOVER_HISTORY_SHORT:{n} — {US_ADV_SESSIONS}세션 중 공식 거래대금 {n}세션 \
+             (판정 하한 {US_GATE_ADV_MIN_SESSIONS}) · {text}"
+        )
+    } else {
+        text
     }
 }

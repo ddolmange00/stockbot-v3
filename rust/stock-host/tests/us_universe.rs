@@ -142,20 +142,31 @@ fn a_us_discovery_must_clear_the_floors_or_says_why_not() {
             store.admit(&d1, &fact, at).expect("admitted");
         }
     }
+    // New listings: bars of the last seven sessions, and of the last three.
+    let young: [(&str, usize); 2] = [("NEW7", 7), ("NEW3", 3)];
+    for (ticker, listed) in young {
+        for day in &window[window.len() - listed..] {
+            let fact = gate_bar(calendar.as_ref(), ticker, *day, Some(20_000_000.0));
+            let at = fact.ingested_at_ns;
+            store.admit(&d1, &fact, at).expect("admitted");
+        }
+    }
     let cap = |ticker: &str| if ticker == "SMALL" { 1.0e8 } else { 5.0e9 };
     let refs = ReferenceBook::from_rows(
         traded
             .iter()
-            .map(|(ticker, ..)| {
+            .map(|(ticker, ..)| *ticker)
+            .chain(young.iter().map(|(ticker, _)| *ticker))
+            .map(|ticker| {
                 (
                     MarketId::Us,
-                    (*ticker).to_string(),
+                    ticker.to_string(),
                     ReferenceFact {
                         source: ReferenceSource::NasdaqScreener,
                         as_of: detected,
                         revision: 0,
                         // LATECAP's row is admitted only after the decision.
-                        knowable_ns: if *ticker == "LATECAP" {
+                        knowable_ns: if ticker == "LATECAP" {
                             close + 6 * HOUR
                         } else {
                             close + HOUR
@@ -198,24 +209,52 @@ fn a_us_discovery_must_clear_the_floors_or_says_why_not() {
     let (code, text, _) = decide("THIN");
     assert_eq!(code, Some("BELOW_LIQUIDITY"));
     assert!(text.starts_with("ADV20 8000000 < 10000000 USD"), "{text}");
+    assert!(text.ends_with("· TURNOVER_MEAN_N:20"), "{text}");
 
     // A session the store holds no bar of is not known: the store has no
-    // no-trade statement to count it 0 by.
+    // no-trade statement to count it 0 by, so it is not one of the sessions
+    // the mean is of (owner 2026-10-13 05:0x, KR's rule) — 19 × 20M / 19.
     let (code, text, reading) = decide("HALTED");
-    assert_eq!(code, Some("NOT_READY"), "{text}");
-    assert_eq!((reading.missing_sessions, reading.adv_usd), (1, None));
-    assert!(text.contains("거래대금 미상"), "{text}");
-    // `close × volume` is a proxy, never the rule's figure.
+    assert_eq!(code, None, "{text}");
+    assert_eq!(
+        (
+            reading.missing_sessions,
+            reading.known_sessions(),
+            reading.adv_usd
+        ),
+        (1, 19, Some(20_000_000.0))
+    );
+    // `close × volume` is a proxy, never the rule's figure: not one of them
+    // either (the proxy would be (19 × 20M + 10.1M) / 20).
     let (code, _, reading) = decide("PROXY");
-    assert_eq!(code, Some("NOT_READY"));
-    assert_eq!(reading.unofficial_sessions, 1);
+    assert_eq!(code, None);
+    assert_eq!(
+        (
+            reading.unofficial_sessions,
+            reading.known_sessions(),
+            reading.adv_usd
+        ),
+        (1, 19, Some(20_000_000.0))
+    );
+    // A new listing: judged on its seven sessions; three are too few.
+    let (code, _, reading) = decide("NEW7");
+    assert_eq!(code, None, "{reading:?}");
+    assert_eq!(
+        (reading.known_sessions(), reading.adv_usd),
+        (7, Some(20_000_000.0))
+    );
+    let (code, text, reading) = decide("NEW3");
+    assert_eq!(code, Some("NOT_READY"), "{text}");
+    assert_eq!((reading.known_sessions(), reading.adv_usd), (3, None));
+    assert!(text.starts_with("TURNOVER_HISTORY_SHORT:3 — "), "{text}");
     // A cap admitted after the decision is not known at it.
     let (code, text, reading) = decide("LATECAP");
     assert_eq!(code, Some("NOT_READY"));
     assert_eq!(reading.market_cap_usd, None);
     assert!(text.starts_with("시총 미상"), "{text}");
     // So is a bar received after it: at the session's own close nothing of
-    // the detection's day has arrived.
+    // the detection's day has arrived — the mean is of the 19 before it —,
+    // nor the cap of it (knowable an hour after the close).
     let early = judge(
         &store,
         &refs,
@@ -225,8 +264,16 @@ fn a_us_discovery_must_clear_the_floors_or_says_why_not() {
         detected,
         close - 1,
     );
-    assert_eq!(early.verdict, UsVerdict::NotReady);
-    assert_eq!(early.missing_sessions, 1);
+    assert_eq!(
+        (
+            early.verdict,
+            early.missing_sessions,
+            early.known_sessions(),
+            early.adv_usd,
+            early.market_cap_usd
+        ),
+        (UsVerdict::NotReady, 1, 19, Some(20_000_000.0), None)
+    );
 }
 
 /// The day a deployment reads a versions folder on: the session it trades
@@ -962,24 +1009,29 @@ fn a_bar_without_its_official_value_takes_the_one_knowable_beside_it_at_the_deci
         (window[3], 30_000_000, fetched(at - 1), at - 1, 1)
     );
     // One nanosecond before it is knowable, it is not known: never 0, never
-    // the proxy.
+    // the proxy — the mean is of the other 19 (19 × 20M / 19).
     let early = reading(&values, "FILLED", at - 2);
     assert_eq!(
-        (early.verdict, early.adv_usd, early.unofficial_sessions),
-        (UsVerdict::NotReady, None, 1)
+        (
+            early.verdict,
+            early.adv_usd,
+            early.unofficial_sessions,
+            early.known_sessions()
+        ),
+        (UsVerdict::Member, Some(20_000_000.0), 1, 19)
     );
     // Without the book, the same.
     assert_eq!(
-        reading(&DailyValueBook::default(), "FILLED", at).verdict,
-        UsVerdict::NotReady
+        reading(&DailyValueBook::default(), "FILLED", at).adv_usd,
+        Some(20_000_000.0)
     );
     // Fetched before the decision, staged within the grace of it: not read
     // at it — by the live host, which had not read it, nor by a replay.
     let late = reading(&values, "LATE", at);
     assert!(fetched(at - MINUTE + GRACE) < at);
     assert_eq!(
-        (late.verdict, late.unofficial_sessions),
-        (UsVerdict::NotReady, 1)
+        (late.adv_usd, late.unofficial_sessions),
+        (Some(20_000_000.0), 1)
     );
     assert_eq!(
         reading(&values, "LATE", at - MINUTE + GRACE).adv_usd,

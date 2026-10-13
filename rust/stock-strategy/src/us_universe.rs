@@ -28,6 +28,17 @@
 //! a bar nor a no-trade statement, leaves the average **not ready** — never
 //! 0, never a pass.
 //!
+//! That is the monthly producer's reading ([`us_floors`], every one of the
+//! [`US_ADV_SESSIONS`] known). The runner's gate reads the KR gate's rule
+//! instead (owner decision 2026-10-13 05:0x, both markets; lead 46 — a new
+//! listing is often a mover): [`us_floors_min`] with
+//! [`US_GATE_ADV_MIN_SESSIONS`] — the sessions of a known official value (a
+//! no-trade session's 0 included) are the `n` the average is the mean of; a
+//! session without a bar or without an official value is not one of them and
+//! not 0; `n` below the minimum is not ready ([`UsReading::known_sessions`]).
+//! Until the producer reads it too, a listing younger than the window is not
+//! in the universe file the runner holds.
+//!
 //! # The verdict
 //!
 //! An instrument's [`UsReading`] carries every figure that could be read and
@@ -49,6 +60,10 @@ pub const US_MIN_MARKET_CAP_USD: f64 = 300_000_000.0;
 pub const US_MIN_ADV_USD: f64 = 10_000_000.0;
 /// Sessions the average traded value is taken over.
 pub const US_ADV_SESSIONS: usize = 20;
+/// The fewest sessions of a known official value the runner's gate judges the
+/// mean of (owner decision 2026-10-13 05:0x, KR's
+/// `universe::GATE_TURNOVER_MIN_SESSIONS`): fewer is not ready.
+pub const US_GATE_ADV_MIN_SESSIONS: usize = 5;
 /// The rule's name, carried by every file and reading made under it.
 pub const US_UNIVERSE_RULE: &str = "us_liquidity_floor.v1";
 /// The KIS overseas exchange codes an instrument must carry (`EXCD`).
@@ -130,6 +145,14 @@ pub struct UsReading {
     pub why: Option<String>,
 }
 
+impl UsReading {
+    /// The sessions of a known official value — a bar of a trade with one, and
+    /// a no-trade session (0): the `n` the average is the mean of.
+    pub const fn known_sessions(&self) -> usize {
+        self.traded_sessions - self.unofficial_sessions + self.no_trade_sessions
+    }
+}
+
 /// The `n` sessions ending at `last` (`last` included when it is a session),
 /// oldest first; `None` when the calendar cannot say whether a day in reach is
 /// open — a window the calendar cannot place is not guessed.
@@ -182,10 +205,23 @@ pub fn us_universe(
     reading
 }
 
-/// The §2 US floors of one instrument: `window` is the [`US_ADV_SESSIONS`]
-/// sessions ending at the as-of session ([`session_window`]), oldest first;
+/// The §2 US floors of one instrument as the monthly producer reads them:
+/// `window` is the [`US_ADV_SESSIONS`] sessions ending at the as-of session
+/// ([`session_window`]), oldest first, every one of them known;
 /// `market_cap_usd` its market cap as of that session when known.
 pub fn us_floors(window: &[WindowSession], market_cap_usd: Option<f64>) -> UsReading {
+    us_floors_min(window, market_cap_usd, US_ADV_SESSIONS)
+}
+
+/// [`us_floors`] judging the mean over the sessions of a known official value
+/// when at least `min_known` of the window are (module doc, "The traded
+/// value"; the runner's gate passes [`US_GATE_ADV_MIN_SESSIONS`]); at
+/// [`US_ADV_SESSIONS`] it is [`us_floors`].
+pub fn us_floors_min(
+    window: &[WindowSession],
+    market_cap_usd: Option<f64>,
+    min_known: usize,
+) -> UsReading {
     let mut reading = UsReading {
         verdict: UsVerdict::NotReady,
         adv_usd: None,
@@ -219,11 +255,11 @@ pub fn us_floors(window: &[WindowSession], market_cap_usd: Option<f64>) -> UsRea
             WindowSession::Missing => reading.missing_sessions += 1,
         }
     }
-    let adv_ready = window.len() == US_ADV_SESSIONS
-        && reading.unofficial_sessions == 0
-        && reading.missing_sessions == 0;
+    // At `min_known` = the window, every session known: no session missing, none unofficial.
+    let known = reading.known_sessions();
+    let adv_ready = window.len() <= US_ADV_SESSIONS && known >= min_known.max(1);
     if adv_ready {
-        let average = total / US_ADV_SESSIONS as f64;
+        let average = total / known as f64;
         reading.adv_usd = average.is_finite().then_some(average);
     }
 

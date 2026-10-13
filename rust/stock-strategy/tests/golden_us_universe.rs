@@ -12,8 +12,8 @@ use stock_data::bar::Bar;
 use stock_data::calendar::UsRuleCalendar;
 use stock_domain::numeric::Fixed;
 use stock_strategy::us_universe::{
-    US_ADV_SESSIONS, US_MIN_ADV_USD, US_MIN_MARKET_CAP_USD, UsListing, UsVerdict, WindowSession,
-    session_window, us_universe,
+    US_ADV_SESSIONS, US_GATE_ADV_MIN_SESSIONS, US_MIN_ADV_USD, US_MIN_MARKET_CAP_USD, UsListing,
+    UsVerdict, WindowSession, session_window, us_floors, us_floors_min, us_universe,
 };
 
 fn date(text: &str) -> NaiveDate {
@@ -149,6 +149,63 @@ fn a_session_not_received_or_without_an_official_value_leaves_it_not_ready() {
     assert_eq!(reading.verdict, UsVerdict::NotReady);
     assert_eq!(reading.why.as_deref(), Some("시총 미상"));
     assert_eq!(reading.adv_usd, Some(50_000_000.0));
+}
+
+/// The runner's gate (owner decision 2026-10-13 05:0x, KR's rule): the mean over
+/// the sessions of a known official value, judged from five of them — a new
+/// listing of seven sessions is judged on its seven, one of three is not; the
+/// producer still needs all twenty.
+#[test]
+fn the_gate_judges_the_mean_of_five_or_more_known_sessions() {
+    let young = |listed: usize| -> Vec<WindowSession> {
+        (0..US_ADV_SESSIONS)
+            .map(|index| {
+                if index < US_ADV_SESSIONS - listed {
+                    WindowSession::Missing
+                } else {
+                    traded(Some(12_000_000.0))
+                }
+            })
+            .collect()
+    };
+    let seven = us_floors_min(&young(7), Some(5.0e8), US_GATE_ADV_MIN_SESSIONS);
+    assert_eq!(
+        (
+            seven.verdict,
+            seven.adv_usd,
+            seven.known_sessions(),
+            seven.missing_sessions
+        ),
+        (UsVerdict::Member, Some(12_000_000.0), 7, 13)
+    );
+    assert_eq!(
+        us_floors(&young(7), Some(5.0e8)).verdict,
+        UsVerdict::NotReady,
+        "the producer reads all twenty"
+    );
+    let three = us_floors_min(&young(3), Some(5.0e8), US_GATE_ADV_MIN_SESSIONS);
+    assert_eq!(
+        (three.verdict, three.adv_usd, three.known_sessions()),
+        (UsVerdict::NotReady, None, 3)
+    );
+
+    // A session without an official value is not one of the `n`, and not 0:
+    // 19 × 20M / 19, never the proxy.
+    let mut proxy = window(20_000_000.0);
+    proxy[4] = traded(None);
+    let reading = us_floors_min(&proxy, Some(5.0e8), US_GATE_ADV_MIN_SESSIONS);
+    assert_eq!(
+        (reading.verdict, reading.adv_usd, reading.known_sessions()),
+        (UsVerdict::Member, Some(20_000_000.0), 19)
+    );
+    // A no-trade session is: its 0 is in the mean.
+    let mut quiet = young(7);
+    quiet[US_ADV_SESSIONS - 1] = WindowSession::NoTrade;
+    let reading = us_floors_min(&quiet, Some(5.0e8), US_GATE_ADV_MIN_SESSIONS);
+    assert_eq!(
+        (reading.verdict, reading.adv_usd, reading.known_sessions()),
+        (UsVerdict::Member, Some(6.0 * 12_000_000.0 / 7.0), 7)
+    );
 }
 
 #[test]
