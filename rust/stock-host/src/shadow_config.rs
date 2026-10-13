@@ -1366,7 +1366,8 @@ pub struct ShadowConfig {
     gate_preview_every_ns: Option<i64>,
     /// Per market, the session the deploy resolved the universe through (module doc, "The
     /// universe's session").
-    universe_as_of: BTreeMap<MarketId, NaiveDate>,
+    /// Keyed by market code (`MarketId` is not `Ord`).
+    universe_as_of: BTreeMap<&'static str, NaiveDate>,
     /// One per market, in market order.
     venues: Vec<VenueConfig>,
     /// The paper venues (module doc, "Paper venues"), as declared.
@@ -2091,7 +2092,7 @@ impl ShadowConfig {
                     ));
                 }
             };
-            universe_as_of.insert(market, *day);
+            universe_as_of.insert(market.code(), *day);
         }
         let gate_preview_every_ns = match runner.gate_preview_every_s {
             None => Some(PREVIEW_EVERY_NS),
@@ -2491,7 +2492,7 @@ impl ShadowConfig {
 
     /// Per market, the session the deploy resolved the universe through (module doc, "The
     /// universe's session"); empty when the file states none.
-    pub fn universe_as_of(&self) -> &BTreeMap<MarketId, NaiveDate> {
+    pub fn universe_as_of(&self) -> &BTreeMap<&'static str, NaiveDate> {
         &self.universe_as_of
     }
 

@@ -1396,7 +1396,8 @@ fn pending_refresh(
 pub struct UniverseRefresh {
     /// Per market, the session the deploy resolved its universe through (`shadow_config.v1`
     /// `runner.universe_as_of`).
-    pub as_of: BTreeMap<MarketId, NaiveDate>,
+    /// Keyed by market code (`MarketId` is not `Ord`).
+    pub as_of: BTreeMap<&'static str, NaiveDate>,
     /// The diff file of the latest `deploy init` beside the shadow config.
     pub diff_file: std::path::PathBuf,
     /// The digest of the shadow config this runner booted on.
@@ -8600,7 +8601,7 @@ impl Runner {
                             &feeds,
                             self.universe_refresh
                                 .as_ref()
-                                .and_then(|refresh| refresh.as_of.get(&market).copied()),
+                                .and_then(|refresh| refresh.as_of.get(market.code()).copied()),
                         )
                     })
                     .collect()
