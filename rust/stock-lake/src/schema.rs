@@ -705,6 +705,7 @@ pub const NO_ROW_RULES: [&str; 34] = [
     "decisions",
     "symbol_master",
     "quotes",
+    TRADE_FLOW_DATASET,
     VI_STATE_DATASET,
     RANK_SNAP_DATASET,
     SECTOR_INDEX_SNAP_DATASET,
