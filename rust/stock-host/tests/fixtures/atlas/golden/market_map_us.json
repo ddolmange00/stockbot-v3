@@ -217,6 +217,10 @@
         "basis": "연계 자산 등록 — 1차 근거로 활성화된 관계만",
         "blank_reason": null,
         "column": null,
+        "column_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "연계 자산은 지도 행의 열로 잇지 않음 — 관계 목록(links)의 양끝으로만 잇는다"
+        },
         "kind": "LINKED",
         "label": "연계 자산",
         "status": "OK"
@@ -398,7 +402,17 @@
         "id": "US:UNASSIGNED",
         "mcap_known": 0,
         "mcap_sum": null,
+        "mcap_sum_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "구성 종목 시총",
+          "quality": "값 없음",
+          "text": "구성 종목 2개 모두 시총이 없음 — 시총 합 없음"
+        },
         "name": null,
+        "name_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "NASDAQ 스크리너 섹터가 없는 종목을 모은 묶음(UNASSIGNED) — 묶음 이름 없음"
+        },
         "name_status": "UNASSIGNED",
         "r": 102,
         "x": 111,
@@ -416,6 +430,10 @@
         "as_of": "2026-09-25",
         "blank_reason": null,
         "fetched_at": null,
+        "fetched_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "NASDAQ 스크리너 파일은 받은 날짜(fetched_date)만 싣고 받은 시각은 싣지 않음 — 날짜는 as_of"
+        },
         "source": "nasdaq_screener"
       },
       {

@@ -101,6 +101,12 @@
                 }
               },
               "grade": null,
+              "grade_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "꿀종목 조건 판정(품질·소외·촉매·차트)",
+                "quality": "조건 미판정",
+                "text": "등급 미정 — 판정 안 된 조건 2개가 등급을 바꿀 수 있음"
+              },
               "met": 1,
               "name": "삼성전자",
               "unknown": 2
@@ -197,6 +203,12 @@
             {
               "axis_percentiles": {
                 "book_to_price": null,
+                "book_to_price_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "core 스크린 axis_values",
+                  "quality": "값 없음",
+                  "text": "core 스크린 생산자 사유 book_to_price_unavailable — 이 축 값이 없어 백분위 없음"
+                },
                 "earnings_yield_ttm": 95.8
               },
               "blank_reason": null,
@@ -230,6 +242,12 @@
               },
               "flags": [],
               "market_cap_usd": null,
+              "market_cap_usd_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "섹터 스크리너 행 market_cap_usd",
+                "quality": "값 없음",
+                "text": "섹터 스크리너 행에 시가총액(USD) 값 없음"
+              },
               "name": "Producer Only Co",
               "position": 2,
               "sector": "Health Care",

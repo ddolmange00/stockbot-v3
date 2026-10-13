@@ -9,11 +9,19 @@
           "CLOSE": {
             "blank_reason": "이 단계 브리핑 없음 — 생산 전",
             "brief": null,
+            "brief_blank_reason": {
+              "code": "NOT_READY",
+              "text": "이 단계 브리핑 없음 — 생산 전"
+            },
             "status": "MISSING"
           },
           "INTRADAY": {
             "blank_reason": "이 단계 브리핑 없음 — 생산 전",
             "brief": null,
+            "brief_blank_reason": {
+              "code": "NOT_READY",
+              "text": "이 단계 브리핑 없음 — 생산 전"
+            },
             "status": "MISSING"
           },
           "PRE": {
@@ -31,6 +39,10 @@
                 {
                   "as_of": "2026-09-22T20:00:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "input": "us_index",
                   "label": "미장 지수(ETF)·시장 폭",
                   "reason": "러셀2000(IWM) 원천 없음 — us_market_brief 수집 목록에 없음",
@@ -38,7 +50,19 @@
                 },
                 {
                   "as_of": null,
+                  "as_of_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "session_brief 입력 kr_runner",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "session_brief 입력 kr_runner",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "input": "kr_runner",
                   "label": "국장 러너(섀도)",
                   "reason": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
@@ -46,7 +70,19 @@
                 },
                 {
                   "as_of": null,
+                  "as_of_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "session_brief 입력 us_runner",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "session_brief 입력 us_runner",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "input": "us_runner",
                   "label": "미장 러너(섀도)",
                   "reason": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
@@ -72,6 +108,10 @@
                 "facts": [
                   {
                     "as_of": null,
+                    "as_of_blank_reason": {
+                      "code": "NOT_APPLICABLE",
+                      "text": "생산자가 날짜만 줌(일 단위 값) — 시각 칸 없음, 날짜는 as_of_date"
+                    },
                     "as_of_date": "2026-09-22",
                     "basis": "SESSION_CLOSE",
                     "fact_id": "kr_index.kr_mkt_kospi",
@@ -88,16 +128,28 @@
                 {
                   "as_of": "2026-09-22T00:00:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 5,
                   "input": "kr_index",
                   "label": "국장 지수·변동성·시장 폭",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "입력이 이 단계에 온전히 쓰임(OK) — 공백·부분 사유 없음"
+                  },
                   "role": "PRIMARY",
                   "status": "OK"
                 },
                 {
                   "as_of": "2026-09-22T20:00:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 9,
                   "input": "us_index",
                   "label": "미장 지수(ETF)·시장 폭",
@@ -108,56 +160,108 @@
                 {
                   "as_of": "2026-09-22T00:00:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 1,
                   "input": "us_sentiment",
                   "label": "미장 공포·탐욕",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "입력이 이 단계에 온전히 쓰임(OK) — 공백·부분 사유 없음"
+                  },
                   "role": "PRIMARY",
                   "status": "OK"
                 },
                 {
                   "as_of": "2026-09-22T23:40:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 3,
                   "input": "us_sectors",
                   "label": "미장 업종(섹터 ETF)",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "입력이 이 단계에 온전히 쓰임(OK) — 공백·부분 사유 없음"
+                  },
                   "role": "PRIMARY",
                   "status": "OK"
                 },
                 {
                   "as_of": "2026-09-22T07:30:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 6,
                   "input": "kr_sectors",
                   "label": "국장 업종 상대강도",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "입력이 이 단계에 온전히 쓰임(OK) — 공백·부분 사유 없음"
+                  },
                   "role": "PRIMARY",
                   "status": "OK"
                 },
                 {
                   "as_of": "2026-09-22T15:00:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 1,
                   "input": "kr_calendar",
                   "label": "국장 일정(경제지표·실적)",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "입력이 이 단계에 온전히 쓰임(OK) — 공백·부분 사유 없음"
+                  },
                   "role": "PRIMARY",
                   "status": "OK"
                 },
                 {
                   "as_of": "2026-09-22T23:40:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 2,
                   "input": "us_calendar",
                   "label": "미장 일정(경제지표·실적)",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "입력이 이 단계에 온전히 쓰임(OK) — 공백·부분 사유 없음"
+                  },
                   "role": "PRIMARY",
                   "status": "OK"
                 },
                 {
                   "as_of": null,
+                  "as_of_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "runtime.sqlite",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "runtime.sqlite",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "fact_count": 0,
                   "input": "kr_runner",
                   "label": "국장 러너(섀도)",
@@ -167,7 +271,19 @@
                 },
                 {
                   "as_of": null,
+                  "as_of_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "runtime.sqlite",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "runtime.sqlite",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "fact_count": 0,
                   "input": "us_runner",
                   "label": "미장 러너(섀도)",
@@ -181,6 +297,10 @@
                 "facts": [
                   {
                     "as_of": null,
+                    "as_of_blank_reason": {
+                      "code": "NOT_APPLICABLE",
+                      "text": "생산자가 날짜만 줌(일 단위 값) — 시각 칸 없음, 날짜는 as_of_date"
+                    },
                     "as_of_date": "2026-09-22",
                     "basis": "SESSION_CLOSE",
                     "fact_id": "kr_index.kr_mkt_kospi",
@@ -199,6 +319,10 @@
                   "facts": [
                     {
                       "as_of": null,
+                      "as_of_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 날짜만 줌(일 단위 값) — 시각 칸 없음, 날짜는 as_of_date"
+                      },
                       "as_of_date": "2026-09-22",
                       "basis": "SESSION_CLOSE",
                       "fact_id": "kr_index.kr_mkt_kospi",
@@ -210,6 +334,10 @@
                     },
                     {
                       "as_of": null,
+                      "as_of_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 날짜만 줌(일 단위 값) — 시각 칸 없음, 날짜는 as_of_date"
+                      },
                       "as_of_date": "2026-09-22",
                       "basis": "SESSION_CLOSE",
                       "fact_id": "kr_index.kr_mkt_kospi_change_pct",
@@ -229,6 +357,10 @@
                     {
                       "as_of": "2026-09-22T20:00:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "SESSION_CLOSE",
                       "fact_id": "us_index.spy_current",
                       "input": "us_index",
@@ -240,6 +372,10 @@
                     {
                       "as_of": "2026-09-22T20:00:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "SESSION_CLOSE",
                       "fact_id": "us_index.spy_change_pct",
                       "input": "us_index",
@@ -257,6 +393,10 @@
                   "facts": [
                     {
                       "as_of": null,
+                      "as_of_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 날짜만 줌(일 단위 값) — 시각 칸 없음, 날짜는 as_of_date"
+                      },
                       "as_of_date": "2026-09-22",
                       "basis": "SESSION_CLOSE",
                       "fact_id": "us_sentiment.us_mkt_fear_greed_cnn",
@@ -276,6 +416,10 @@
                     {
                       "as_of": "2026-09-22T23:40:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "SESSION_CLOSE",
                       "fact_id": "us_sectors.xlk",
                       "input": "us_sectors",
@@ -287,6 +431,10 @@
                     {
                       "as_of": "2026-09-22T23:40:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "SESSION_CLOSE",
                       "fact_id": "us_sectors.xlf",
                       "input": "us_sectors",
@@ -304,6 +452,10 @@
                   "facts": [
                     {
                       "as_of": null,
+                      "as_of_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 날짜만 줌(일 단위 값) — 시각 칸 없음, 날짜는 as_of_date"
+                      },
                       "as_of_date": "2026-09-22",
                       "basis": "SESSION_CLOSE",
                       "fact_id": "kr_sectors.1_rs_pct",
@@ -315,6 +467,10 @@
                     },
                     {
                       "as_of": null,
+                      "as_of_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 날짜만 줌(일 단위 값) — 시각 칸 없음, 날짜는 as_of_date"
+                      },
                       "as_of_date": "2026-09-22",
                       "basis": "SESSION_CLOSE",
                       "fact_id": "kr_sectors.1_cap_weighted_return_pct",
@@ -334,12 +490,20 @@
                     {
                       "as_of": "2026-09-23T03:00:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "SCHEDULED",
                       "fact_id": "kr_calendar.macro_1",
                       "input": "kr_calendar",
                       "label": "경제지표 발표 예정(관세청)",
                       "source": "data/state/kr_macro_calendar.json",
                       "unit": null,
+                      "unit_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "값이 글(제목·이름·종목 코드)인 사실 — 단위가 붙지 않음"
+                      },
                       "value": "9월 1~20일 수출입 현황"
                     }
                   ],
@@ -352,6 +516,10 @@
                     {
                       "as_of": "2026-09-23T12:30:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "SCHEDULED",
                       "fact_id": "us_calendar.macro_1",
                       "input": "us_calendar",
@@ -365,6 +533,10 @@
                     },
                     {
                       "as_of": null,
+                      "as_of_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 날짜만 줌(일 단위 값) — 시각 칸 없음, 날짜는 as_of_date"
+                      },
                       "as_of_date": "2026-09-23",
                       "basis": "SCHEDULED",
                       "fact_id": "us_calendar.earn_MU",
@@ -372,6 +544,10 @@
                       "label": "실적 발표(amc)",
                       "source": "data/state/us_market_brief.json",
                       "unit": null,
+                      "unit_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "값이 글(제목·이름·종목 코드)인 사실 — 단위가 붙지 않음"
+                      },
                       "value": "MU"
                     }
                   ],
@@ -387,6 +563,10 @@
               "status": "PRODUCED",
               "status_reason": null,
               "supersedes": null,
+              "supersedes_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "앞선 브리핑 없음 — 같은 세션의 앞 단계·직전 세션 장마감 브리핑을 생산자가 찾지 못함"
+              },
               "valid_until": "2026-09-23T00:00:00.000000Z"
             },
             "status": "OK"
@@ -402,6 +582,10 @@
           "CLOSE": {
             "blank_reason": "이 단계 브리핑 없음 — 생산 전",
             "brief": null,
+            "brief_blank_reason": {
+              "code": "NOT_READY",
+              "text": "이 단계 브리핑 없음 — 생산 전"
+            },
             "status": "MISSING"
           },
           "INTRADAY": {
@@ -419,6 +603,10 @@
                 {
                   "as_of": "2026-09-22T20:00:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "input": "us_index",
                   "label": "미장 지수(ETF)·시장 폭",
                   "reason": "러셀2000(IWM) 원천 없음 — us_market_brief 수집 목록에 없음",
@@ -427,6 +615,10 @@
                 {
                   "as_of": "2026-09-23T01:55:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "input": "kr_news",
                   "label": "국장 시장 뉴스(제목)",
                   "reason": "기사 본문 미수집 — 제목만",
@@ -435,6 +627,10 @@
                 {
                   "as_of": "2026-09-23T01:55:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "input": "kr_disclosures",
                   "label": "국장 공시(관심종목)",
                   "reason": "공시 본문 해석 없음 — 제목·분류만",
@@ -442,7 +638,19 @@
                 },
                 {
                   "as_of": null,
+                  "as_of_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "session_brief 입력 kr_runner",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "session_brief 입력 kr_runner",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "input": "kr_runner",
                   "label": "국장 러너(섀도)",
                   "reason": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
@@ -468,6 +676,10 @@
                   {
                     "as_of": "2026-09-23T01:55:00.000000Z",
                     "as_of_date": null,
+                    "as_of_date_blank_reason": {
+                      "code": "NOT_APPLICABLE",
+                      "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                    },
                     "basis": "LIVE",
                     "fact_id": "kr_index.kr_mkt_kospi_last",
                     "input": "kr_index",
@@ -483,6 +695,10 @@
                 {
                   "as_of": "2026-09-22T20:00:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 9,
                   "input": "us_index",
                   "label": "미장 지수(ETF)·시장 폭",
@@ -493,56 +709,100 @@
                 {
                   "as_of": "2026-09-22T00:00:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 1,
                   "input": "us_sentiment",
                   "label": "미장 공포·탐욕",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "입력이 이 단계에 온전히 쓰임(OK) — 공백·부분 사유 없음"
+                  },
                   "role": "INPUT",
                   "status": "OK"
                 },
                 {
                   "as_of": "2026-09-23T01:55:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 3,
                   "input": "us_sectors",
                   "label": "미장 업종(섹터 ETF)",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "입력이 이 단계에 온전히 쓰임(OK) — 공백·부분 사유 없음"
+                  },
                   "role": "INPUT",
                   "status": "OK"
                 },
                 {
                   "as_of": "2026-09-23T01:55:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 7,
                   "input": "kr_index",
                   "label": "국장 지수·변동성·시장 폭",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "입력이 이 단계에 온전히 쓰임(OK) — 공백·부분 사유 없음"
+                  },
                   "role": "PRIMARY",
                   "status": "OK"
                 },
                 {
                   "as_of": "2026-09-22T07:30:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 6,
                   "input": "kr_sectors",
                   "label": "국장 업종 상대강도",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "입력이 이 단계에 온전히 쓰임(OK) — 공백·부분 사유 없음"
+                  },
                   "role": "PRIMARY",
                   "status": "OK"
                 },
                 {
                   "as_of": "2026-09-22T06:40:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 4,
                   "input": "kr_flows",
                   "label": "국장 업종별 투자자 수급",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "입력이 이 단계에 온전히 쓰임(OK) — 공백·부분 사유 없음"
+                  },
                   "role": "PRIMARY",
                   "status": "OK"
                 },
                 {
                   "as_of": "2026-09-23T01:55:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 1,
                   "input": "kr_news",
                   "label": "국장 시장 뉴스(제목)",
@@ -553,6 +813,10 @@
                 {
                   "as_of": "2026-09-23T01:55:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 1,
                   "input": "kr_disclosures",
                   "label": "국장 공시(관심종목)",
@@ -563,16 +827,36 @@
                 {
                   "as_of": "2026-09-22T15:00:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 1,
                   "input": "kr_calendar",
                   "label": "국장 일정(경제지표·실적)",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "입력이 이 단계에 온전히 쓰임(OK) — 공백·부분 사유 없음"
+                  },
                   "role": "PRIMARY",
                   "status": "OK"
                 },
                 {
                   "as_of": null,
+                  "as_of_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "runtime.sqlite",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "runtime.sqlite",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "fact_count": 0,
                   "input": "kr_runner",
                   "label": "국장 러너(섀도)",
@@ -587,6 +871,10 @@
                   {
                     "as_of": "2026-09-23T01:55:00.000000Z",
                     "as_of_date": null,
+                    "as_of_date_blank_reason": {
+                      "code": "NOT_APPLICABLE",
+                      "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                    },
                     "basis": "LIVE",
                     "fact_id": "kr_index.kr_mkt_kospi_last",
                     "input": "kr_index",
@@ -605,6 +893,10 @@
                     {
                       "as_of": "2026-09-22T20:00:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "SESSION_CLOSE",
                       "fact_id": "us_index.spy_current",
                       "input": "us_index",
@@ -616,6 +908,10 @@
                     {
                       "as_of": "2026-09-22T20:00:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "SESSION_CLOSE",
                       "fact_id": "us_index.spy_change_pct",
                       "input": "us_index",
@@ -633,6 +929,10 @@
                   "facts": [
                     {
                       "as_of": null,
+                      "as_of_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 날짜만 줌(일 단위 값) — 시각 칸 없음, 날짜는 as_of_date"
+                      },
                       "as_of_date": "2026-09-22",
                       "basis": "SESSION_CLOSE",
                       "fact_id": "us_sentiment.us_mkt_fear_greed_cnn",
@@ -652,6 +952,10 @@
                     {
                       "as_of": "2026-09-23T01:55:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "SESSION_CLOSE",
                       "fact_id": "us_sectors.xlk",
                       "input": "us_sectors",
@@ -663,6 +967,10 @@
                     {
                       "as_of": "2026-09-23T01:55:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "SESSION_CLOSE",
                       "fact_id": "us_sectors.xlf",
                       "input": "us_sectors",
@@ -681,6 +989,10 @@
                     {
                       "as_of": "2026-09-23T01:55:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "LIVE",
                       "fact_id": "kr_index.kr_mkt_kospi_last",
                       "input": "kr_index",
@@ -692,6 +1004,10 @@
                     {
                       "as_of": "2026-09-23T01:55:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "LIVE",
                       "fact_id": "kr_index.kr_mkt_kosdaq_last",
                       "input": "kr_index",
@@ -709,6 +1025,10 @@
                   "facts": [
                     {
                       "as_of": null,
+                      "as_of_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 날짜만 줌(일 단위 값) — 시각 칸 없음, 날짜는 as_of_date"
+                      },
                       "as_of_date": "2026-09-22",
                       "basis": "PREV_CLOSE",
                       "fact_id": "kr_sectors.1_rs_pct",
@@ -720,6 +1040,10 @@
                     },
                     {
                       "as_of": null,
+                      "as_of_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 날짜만 줌(일 단위 값) — 시각 칸 없음, 날짜는 as_of_date"
+                      },
                       "as_of_date": "2026-09-22",
                       "basis": "PREV_CLOSE",
                       "fact_id": "kr_sectors.1_cap_weighted_return_pct",
@@ -738,6 +1062,10 @@
                   "facts": [
                     {
                       "as_of": null,
+                      "as_of_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 날짜만 줌(일 단위 값) — 시각 칸 없음, 날짜는 as_of_date"
+                      },
                       "as_of_date": "2026-09-22",
                       "basis": "PREV_CLOSE",
                       "fact_id": "kr_flows.0013_foreign_net",
@@ -749,6 +1077,10 @@
                     },
                     {
                       "as_of": null,
+                      "as_of_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 날짜만 줌(일 단위 값) — 시각 칸 없음, 날짜는 as_of_date"
+                      },
                       "as_of_date": "2026-09-22",
                       "basis": "PREV_CLOSE",
                       "fact_id": "kr_flows.0013_institution_net",
@@ -768,12 +1100,20 @@
                     {
                       "as_of": "2026-09-23T00:20:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "OBSERVED",
                       "fact_id": "kr_news.1",
                       "input": "kr_news",
                       "label": "기사 제목(뉴스1)",
                       "source": "data/state/kr_market_news.json",
                       "unit": null,
+                      "unit_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "값이 글(제목·이름·종목 코드)인 사실 — 단위가 붙지 않음"
+                      },
                       "value": "원/달러 환율 1,380원대 하락 출발"
                     }
                   ],
@@ -786,12 +1126,20 @@
                     {
                       "as_of": "2026-09-23T00:30:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "OBSERVED",
                       "fact_id": "kr_disclosures.1",
                       "input": "kr_disclosures",
                       "label": "삼성전자(005930) 자사주 · 중요도 HIGH",
                       "source": "data/observe/watchlist_disclosures.json",
                       "unit": null,
+                      "unit_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "값이 글(제목·이름·종목 코드)인 사실 — 단위가 붙지 않음"
+                      },
                       "value": "주요사항보고서(자기주식취득결정)"
                     }
                   ],
@@ -804,12 +1152,20 @@
                     {
                       "as_of": "2026-09-23T03:00:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "SCHEDULED",
                       "fact_id": "kr_calendar.macro_1",
                       "input": "kr_calendar",
                       "label": "경제지표 발표 예정(관세청)",
                       "source": "data/state/kr_macro_calendar.json",
                       "unit": null,
+                      "unit_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "값이 글(제목·이름·종목 코드)인 사실 — 단위가 붙지 않음"
+                      },
                       "value": "9월 1~20일 수출입 현황"
                     }
                   ],
@@ -837,13 +1193,31 @@
             "blank_reason": null,
             "brief": {
               "ai": null,
+              "ai_blank_reason": {
+                "at": "2026-09-22T23:40:00.000000Z",
+                "code": "ERROR",
+                "message": "AI 해설 생성 실패 — ConnectionError: ollama 연결 거부(생성기 — LLM 꺼짐 흉내)",
+                "source": "로컬 LLM(session_brief 생산자)",
+                "text": "AI 해설을 만들지 못함(LLM_UNAVAILABLE) — 사실·공백만 실림"
+              },
               "authority": "EXPLANATION_ONLY",
               "brief_id": "sb_f7d9ef06f378316fcde1f768",
               "caveats": null,
+              "caveats_blank_reason": {
+                "at": "2026-09-22T23:40:00.000000Z",
+                "code": "ERROR",
+                "message": "AI 해설 생성 실패 — ConnectionError: ollama 연결 거부(생성기 — LLM 꺼짐 흉내)",
+                "source": "로컬 LLM(session_brief 생산자)",
+                "text": "AI 해설을 만들지 못함(LLM_UNAVAILABLE) — 사실·공백만 실림"
+              },
               "gaps": [
                 {
                   "as_of": "2026-09-22T20:00:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "input": "us_index",
                   "label": "미장 지수(ETF)·시장 폭",
                   "reason": "러셀2000(IWM) 원천 없음 — us_market_brief 수집 목록에 없음",
@@ -852,6 +1226,10 @@
                 {
                   "as_of": "2026-09-22T23:35:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "input": "kr_news",
                   "label": "국장 시장 뉴스(제목)",
                   "reason": "기사 본문 미수집 — 제목만",
@@ -860,6 +1238,10 @@
                 {
                   "as_of": "2026-09-22T23:35:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "input": "kr_disclosures",
                   "label": "국장 공시(관심종목)",
                   "reason": "이 단계 창 안의 관심종목 공시 없음",
@@ -867,7 +1249,19 @@
                 },
                 {
                   "as_of": null,
+                  "as_of_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "session_brief 입력 kr_runner",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "session_brief 입력 kr_runner",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "input": "kr_runner",
                   "label": "국장 러너(섀도)",
                   "reason": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
@@ -890,10 +1284,21 @@
                 "timezone": "Asia/Seoul"
               },
               "headline": null,
+              "headline_blank_reason": {
+                "at": "2026-09-22T23:40:00.000000Z",
+                "code": "ERROR",
+                "message": "AI 해설 생성 실패 — ConnectionError: ollama 연결 거부(생성기 — LLM 꺼짐 흉내)",
+                "source": "로컬 LLM(session_brief 생산자)",
+                "text": "AI 해설을 만들지 못함(LLM_UNAVAILABLE) — 사실·공백만 실림"
+              },
               "inputs": [
                 {
                   "as_of": "2026-09-22T20:00:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 9,
                   "input": "us_index",
                   "label": "미장 지수(ETF)·시장 폭",
@@ -904,56 +1309,100 @@
                 {
                   "as_of": "2026-09-22T00:00:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 1,
                   "input": "us_sentiment",
                   "label": "미장 공포·탐욕",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "입력이 이 단계에 온전히 쓰임(OK) — 공백·부분 사유 없음"
+                  },
                   "role": "INPUT",
                   "status": "OK"
                 },
                 {
                   "as_of": "2026-09-22T23:35:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 3,
                   "input": "us_sectors",
                   "label": "미장 업종(섹터 ETF)",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "입력이 이 단계에 온전히 쓰임(OK) — 공백·부분 사유 없음"
+                  },
                   "role": "INPUT",
                   "status": "OK"
                 },
                 {
                   "as_of": "2026-09-22T00:00:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 5,
                   "input": "kr_index",
                   "label": "국장 지수·변동성·시장 폭",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "입력이 이 단계에 온전히 쓰임(OK) — 공백·부분 사유 없음"
+                  },
                   "role": "PRIMARY",
                   "status": "OK"
                 },
                 {
                   "as_of": "2026-09-22T07:30:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 6,
                   "input": "kr_sectors",
                   "label": "국장 업종 상대강도",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "입력이 이 단계에 온전히 쓰임(OK) — 공백·부분 사유 없음"
+                  },
                   "role": "PRIMARY",
                   "status": "OK"
                 },
                 {
                   "as_of": "2026-09-22T06:40:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 4,
                   "input": "kr_flows",
                   "label": "국장 업종별 투자자 수급",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "입력이 이 단계에 온전히 쓰임(OK) — 공백·부분 사유 없음"
+                  },
                   "role": "PRIMARY",
                   "status": "OK"
                 },
                 {
                   "as_of": "2026-09-22T23:35:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 1,
                   "input": "kr_news",
                   "label": "국장 시장 뉴스(제목)",
@@ -964,6 +1413,10 @@
                 {
                   "as_of": "2026-09-22T23:35:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 0,
                   "input": "kr_disclosures",
                   "label": "국장 공시(관심종목)",
@@ -974,16 +1427,36 @@
                 {
                   "as_of": "2026-09-22T15:00:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 1,
                   "input": "kr_calendar",
                   "label": "국장 일정(경제지표·실적)",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "입력이 이 단계에 온전히 쓰임(OK) — 공백·부분 사유 없음"
+                  },
                   "role": "PRIMARY",
                   "status": "OK"
                 },
                 {
                   "as_of": null,
+                  "as_of_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "runtime.sqlite",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "runtime.sqlite",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "fact_count": 0,
                   "input": "kr_runner",
                   "label": "국장 러너(섀도)",
@@ -994,6 +1467,13 @@
               ],
               "market": "KR",
               "next_watch": null,
+              "next_watch_blank_reason": {
+                "at": "2026-09-22T23:40:00.000000Z",
+                "code": "ERROR",
+                "message": "AI 해설 생성 실패 — ConnectionError: ollama 연결 거부(생성기 — LLM 꺼짐 흉내)",
+                "source": "로컬 LLM(session_brief 생산자)",
+                "text": "AI 해설을 만들지 못함(LLM_UNAVAILABLE) — 사실·공백만 실림"
+              },
               "phase": "PRE",
               "sections": [],
               "sequence": 1,
@@ -1003,6 +1483,10 @@
               "status": "LLM_UNAVAILABLE",
               "status_reason": "AI 해설 생성 실패 — ConnectionError: ollama 연결 거부(생성기 — LLM 꺼짐 흉내)",
               "supersedes": null,
+              "supersedes_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "앞선 브리핑 없음 — 같은 세션의 앞 단계·직전 세션 장마감 브리핑을 생산자가 찾지 못함"
+              },
               "valid_until": "2026-09-23T00:00:00.000000Z"
             },
             "status": "OK"
@@ -1030,6 +1514,10 @@
                 {
                   "as_of": "2026-09-22T20:00:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "input": "us_index",
                   "label": "미장 지수(ETF)·시장 폭",
                   "reason": "러셀2000(IWM) 원천 없음 — us_market_brief 수집 목록에 없음",
@@ -1038,6 +1526,10 @@
                 {
                   "as_of": "2026-09-21T00:00:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "input": "us_sentiment",
                   "label": "미장 공포·탐욕",
                   "reason": "2026-09-22 마감 값 미수집 — 전 세션 종가만 참고로 씀",
@@ -1046,6 +1538,10 @@
                 {
                   "as_of": "2026-09-22T21:05:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "input": "us_news",
                   "label": "미장 뉴스(제목)",
                   "reason": "기사 본문 미수집 — 제목만",
@@ -1054,6 +1550,10 @@
                 {
                   "as_of": "2026-09-22T21:05:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "input": "us_disclosures",
                   "label": "미장 SEC 제출(관심종목)",
                   "reason": "공시 본문 해석 없음 — 제목·분류만",
@@ -1061,7 +1561,19 @@
                 },
                 {
                   "as_of": null,
+                  "as_of_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "session_brief 입력 us_runner",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "session_brief 입력 us_runner",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "input": "us_runner",
                   "label": "미장 러너(섀도)",
                   "reason": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
@@ -1087,6 +1599,10 @@
                   {
                     "as_of": "2026-09-22T20:00:00.000000Z",
                     "as_of_date": null,
+                    "as_of_date_blank_reason": {
+                      "code": "NOT_APPLICABLE",
+                      "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                    },
                     "basis": "SESSION_CLOSE",
                     "fact_id": "us_index.spy_current",
                     "input": "us_index",
@@ -1102,6 +1618,10 @@
                 {
                   "as_of": "2026-09-22T20:00:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 9,
                   "input": "us_index",
                   "label": "미장 지수(ETF)·시장 폭",
@@ -1112,6 +1632,10 @@
                 {
                   "as_of": "2026-09-21T00:00:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 1,
                   "input": "us_sentiment",
                   "label": "미장 공포·탐욕",
@@ -1122,16 +1646,28 @@
                 {
                   "as_of": "2026-09-22T21:05:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 3,
                   "input": "us_sectors",
                   "label": "미장 업종(섹터 ETF)",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "입력이 이 단계에 온전히 쓰임(OK) — 공백·부분 사유 없음"
+                  },
                   "role": "PRIMARY",
                   "status": "OK"
                 },
                 {
                   "as_of": "2026-09-22T21:05:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 2,
                   "input": "us_news",
                   "label": "미장 뉴스(제목)",
@@ -1142,6 +1678,10 @@
                 {
                   "as_of": "2026-09-22T21:05:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 1,
                   "input": "us_disclosures",
                   "label": "미장 SEC 제출(관심종목)",
@@ -1152,16 +1692,36 @@
                 {
                   "as_of": "2026-09-22T21:05:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 4,
                   "input": "us_calendar",
                   "label": "미장 일정(경제지표·실적)",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "입력이 이 단계에 온전히 쓰임(OK) — 공백·부분 사유 없음"
+                  },
                   "role": "PRIMARY",
                   "status": "OK"
                 },
                 {
                   "as_of": null,
+                  "as_of_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "runtime.sqlite",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "runtime.sqlite",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "fact_count": 0,
                   "input": "us_runner",
                   "label": "미장 러너(섀도)",
@@ -1176,6 +1736,10 @@
                   {
                     "as_of": "2026-09-22T20:00:00.000000Z",
                     "as_of_date": null,
+                    "as_of_date_blank_reason": {
+                      "code": "NOT_APPLICABLE",
+                      "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                    },
                     "basis": "SESSION_CLOSE",
                     "fact_id": "us_index.spy_current",
                     "input": "us_index",
@@ -1194,6 +1758,10 @@
                     {
                       "as_of": "2026-09-22T20:00:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "SESSION_CLOSE",
                       "fact_id": "us_index.spy_current",
                       "input": "us_index",
@@ -1205,6 +1773,10 @@
                     {
                       "as_of": "2026-09-22T20:00:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "SESSION_CLOSE",
                       "fact_id": "us_index.spy_change_pct",
                       "input": "us_index",
@@ -1222,6 +1794,10 @@
                   "facts": [
                     {
                       "as_of": null,
+                      "as_of_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 날짜만 줌(일 단위 값) — 시각 칸 없음, 날짜는 as_of_date"
+                      },
                       "as_of_date": "2026-09-21",
                       "basis": "PREV_CLOSE",
                       "fact_id": "us_sentiment.us_mkt_fear_greed_cnn",
@@ -1241,6 +1817,10 @@
                     {
                       "as_of": "2026-09-22T21:05:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "SESSION_CLOSE",
                       "fact_id": "us_sectors.xlk",
                       "input": "us_sectors",
@@ -1252,6 +1832,10 @@
                     {
                       "as_of": "2026-09-22T21:05:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "SESSION_CLOSE",
                       "fact_id": "us_sectors.xlf",
                       "input": "us_sectors",
@@ -1270,23 +1854,39 @@
                     {
                       "as_of": "2026-09-22T18:40:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "OBSERVED",
                       "fact_id": "us_news.1",
                       "input": "us_news",
                       "label": "기사 제목(AP)",
                       "source": "data/state/us_market_brief.json",
                       "unit": null,
+                      "unit_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "값이 글(제목·이름·종목 코드)인 사실 — 단위가 붙지 않음"
+                      },
                       "value": "Oil slides as inventories build"
                     },
                     {
                       "as_of": "2026-09-22T15:10:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "OBSERVED",
                       "fact_id": "us_news.2",
                       "input": "us_news",
                       "label": "기사 제목(Reuters)",
                       "source": "data/state/us_market_brief.json",
                       "unit": null,
+                      "unit_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "값이 글(제목·이름·종목 코드)인 사실 — 단위가 붙지 않음"
+                      },
                       "value": "Chipmakers extend rally on data-center orders"
                     }
                   ],
@@ -1299,12 +1899,20 @@
                     {
                       "as_of": "2026-09-22T15:00:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "OBSERVED",
                       "fact_id": "us_disclosures.1",
                       "input": "us_disclosures",
                       "label": "NVIDIA(NVDA) 주요 사건 · 중요도 MEDIUM",
                       "source": "data/observe/watchlist_disclosures.json",
                       "unit": null,
+                      "unit_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "값이 글(제목·이름·종목 코드)인 사실 — 단위가 붙지 않음"
+                      },
                       "value": "8-K · NVDA"
                     }
                   ],
@@ -1317,6 +1925,10 @@
                     {
                       "as_of": "2026-09-22T14:00:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "RELEASED",
                       "fact_id": "us_calendar.macro_1",
                       "input": "us_calendar",
@@ -1333,6 +1945,10 @@
                     {
                       "as_of": "2026-09-23T12:30:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "SCHEDULED",
                       "fact_id": "us_calendar.macro_2",
                       "input": "us_calendar",
@@ -1380,6 +1996,10 @@
                 {
                   "as_of": "2026-09-22T15:59:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "input": "us_index",
                   "label": "미장 지수(ETF)·시장 폭",
                   "reason": "러셀2000(IWM) 원천 없음 — us_market_brief 수집 목록에 없음",
@@ -1388,6 +2008,10 @@
                 {
                   "as_of": "2026-09-21T00:00:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "input": "us_sentiment",
                   "label": "미장 공포·탐욕",
                   "reason": "장중 실시간 값 미수집 — 전 세션 종가만 참고로 씀",
@@ -1396,6 +2020,10 @@
                 {
                   "as_of": "2026-09-22T15:55:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "input": "us_news",
                   "label": "미장 뉴스(제목)",
                   "reason": "기사 본문 미수집 — 제목만",
@@ -1404,6 +2032,10 @@
                 {
                   "as_of": "2026-09-22T15:55:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "input": "us_disclosures",
                   "label": "미장 SEC 제출(관심종목)",
                   "reason": "공시 본문 해석 없음 — 제목·분류만",
@@ -1411,7 +2043,19 @@
                 },
                 {
                   "as_of": null,
+                  "as_of_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "session_brief 입력 us_runner",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "session_brief 입력 us_runner",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "input": "us_runner",
                   "label": "미장 러너(섀도)",
                   "reason": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
@@ -1437,6 +2081,10 @@
                   {
                     "as_of": "2026-09-22T15:59:00.000000Z",
                     "as_of_date": null,
+                    "as_of_date_blank_reason": {
+                      "code": "NOT_APPLICABLE",
+                      "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                    },
                     "basis": "LIVE",
                     "fact_id": "us_index.spy_current",
                     "input": "us_index",
@@ -1452,6 +2100,10 @@
                 {
                   "as_of": "2026-09-22T15:59:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 6,
                   "input": "us_index",
                   "label": "미장 지수(ETF)·시장 폭",
@@ -1462,6 +2114,10 @@
                 {
                   "as_of": "2026-09-21T00:00:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 1,
                   "input": "us_sentiment",
                   "label": "미장 공포·탐욕",
@@ -1472,16 +2128,28 @@
                 {
                   "as_of": "2026-09-22T15:55:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 3,
                   "input": "us_sectors",
                   "label": "미장 업종(섹터 ETF)",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "입력이 이 단계에 온전히 쓰임(OK) — 공백·부분 사유 없음"
+                  },
                   "role": "PRIMARY",
                   "status": "OK"
                 },
                 {
                   "as_of": "2026-09-22T15:55:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 1,
                   "input": "us_news",
                   "label": "미장 뉴스(제목)",
@@ -1492,6 +2160,10 @@
                 {
                   "as_of": "2026-09-22T15:55:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 1,
                   "input": "us_disclosures",
                   "label": "미장 SEC 제출(관심종목)",
@@ -1502,16 +2174,36 @@
                 {
                   "as_of": "2026-09-22T15:55:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 2,
                   "input": "us_calendar",
                   "label": "미장 일정(경제지표·실적)",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "입력이 이 단계에 온전히 쓰임(OK) — 공백·부분 사유 없음"
+                  },
                   "role": "PRIMARY",
                   "status": "OK"
                 },
                 {
                   "as_of": null,
+                  "as_of_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "runtime.sqlite",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "runtime.sqlite",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "fact_count": 0,
                   "input": "us_runner",
                   "label": "미장 러너(섀도)",
@@ -1526,6 +2218,10 @@
                   {
                     "as_of": "2026-09-22T15:59:00.000000Z",
                     "as_of_date": null,
+                    "as_of_date_blank_reason": {
+                      "code": "NOT_APPLICABLE",
+                      "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                    },
                     "basis": "LIVE",
                     "fact_id": "us_index.spy_current",
                     "input": "us_index",
@@ -1544,6 +2240,10 @@
                     {
                       "as_of": "2026-09-22T15:59:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "LIVE",
                       "fact_id": "us_index.spy_current",
                       "input": "us_index",
@@ -1555,6 +2255,10 @@
                     {
                       "as_of": "2026-09-22T15:59:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "LIVE",
                       "fact_id": "us_index.spy_change_pct",
                       "input": "us_index",
@@ -1572,6 +2276,10 @@
                   "facts": [
                     {
                       "as_of": null,
+                      "as_of_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 날짜만 줌(일 단위 값) — 시각 칸 없음, 날짜는 as_of_date"
+                      },
                       "as_of_date": "2026-09-21",
                       "basis": "PREV_CLOSE",
                       "fact_id": "us_sentiment.us_mkt_fear_greed_cnn",
@@ -1591,6 +2299,10 @@
                     {
                       "as_of": "2026-09-22T15:55:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "LIVE",
                       "fact_id": "us_sectors.xlk",
                       "input": "us_sectors",
@@ -1602,6 +2314,10 @@
                     {
                       "as_of": "2026-09-22T15:55:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "LIVE",
                       "fact_id": "us_sectors.xlf",
                       "input": "us_sectors",
@@ -1620,12 +2336,20 @@
                     {
                       "as_of": "2026-09-22T15:10:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "OBSERVED",
                       "fact_id": "us_news.1",
                       "input": "us_news",
                       "label": "기사 제목(Reuters)",
                       "source": "data/state/us_market_brief.json",
                       "unit": null,
+                      "unit_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "값이 글(제목·이름·종목 코드)인 사실 — 단위가 붙지 않음"
+                      },
                       "value": "Chipmakers extend rally on data-center orders"
                     }
                   ],
@@ -1638,12 +2362,20 @@
                     {
                       "as_of": "2026-09-22T15:00:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "OBSERVED",
                       "fact_id": "us_disclosures.1",
                       "input": "us_disclosures",
                       "label": "NVIDIA(NVDA) 주요 사건 · 중요도 MEDIUM",
                       "source": "data/observe/watchlist_disclosures.json",
                       "unit": null,
+                      "unit_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "값이 글(제목·이름·종목 코드)인 사실 — 단위가 붙지 않음"
+                      },
                       "value": "8-K · NVDA"
                     }
                   ],
@@ -1656,6 +2388,10 @@
                     {
                       "as_of": "2026-09-22T14:00:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "RELEASED",
                       "fact_id": "us_calendar.macro_1",
                       "input": "us_calendar",
@@ -1671,6 +2407,10 @@
                     },
                     {
                       "as_of": null,
+                      "as_of_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 날짜만 줌(일 단위 값) — 시각 칸 없음, 날짜는 as_of_date"
+                      },
                       "as_of_date": "2026-09-22",
                       "basis": "SCHEDULED",
                       "fact_id": "us_calendar.earn_FDX",
@@ -1678,6 +2418,10 @@
                       "label": "실적 발표(amc)",
                       "source": "data/state/us_market_brief.json",
                       "unit": null,
+                      "unit_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "값이 글(제목·이름·종목 코드)인 사실 — 단위가 붙지 않음"
+                      },
                       "value": "FDX"
                     }
                   ],
@@ -1716,6 +2460,10 @@
                 {
                   "as_of": "2026-09-21T00:00:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "input": "kr_index",
                   "label": "국장 지수·변동성·시장 폭",
                   "reason": "2026-09-22 마감 값 미수집 — 전 세션 종가만 참고로 씀",
@@ -1724,6 +2472,10 @@
                 {
                   "as_of": "2026-09-21T20:00:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "input": "us_index",
                   "label": "미장 지수(ETF)·시장 폭",
                   "reason": "러셀2000(IWM) 원천 없음 — us_market_brief 수집 목록에 없음",
@@ -1732,6 +2484,10 @@
                 {
                   "as_of": "2026-09-22T12:55:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "input": "us_news",
                   "label": "미장 뉴스(제목)",
                   "reason": "이 단계 창 안에 발행된 기사 없음",
@@ -1740,6 +2496,10 @@
                 {
                   "as_of": "2026-09-22T12:55:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "input": "us_disclosures",
                   "label": "미장 SEC 제출(관심종목)",
                   "reason": "이 단계 창 안의 관심종목 공시 없음",
@@ -1747,7 +2507,19 @@
                 },
                 {
                   "as_of": null,
+                  "as_of_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "session_brief 입력 us_runner",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "session_brief 입력 us_runner",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "input": "us_runner",
                   "label": "미장 러너(섀도)",
                   "reason": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
@@ -1775,6 +2547,10 @@
                   {
                     "as_of": "2026-09-21T20:00:00.000000Z",
                     "as_of_date": null,
+                    "as_of_date_blank_reason": {
+                      "code": "NOT_APPLICABLE",
+                      "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                    },
                     "basis": "SESSION_CLOSE",
                     "fact_id": "us_index.spy_current",
                     "input": "us_index",
@@ -1790,6 +2566,10 @@
                 {
                   "as_of": "2026-09-21T00:00:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 1,
                   "input": "kr_index",
                   "label": "국장 지수·변동성·시장 폭",
@@ -1800,6 +2580,10 @@
                 {
                   "as_of": "2026-09-21T20:00:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 6,
                   "input": "us_index",
                   "label": "미장 지수(ETF)·시장 폭",
@@ -1810,26 +2594,46 @@
                 {
                   "as_of": "2026-09-21T00:00:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 1,
                   "input": "us_sentiment",
                   "label": "미장 공포·탐욕",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "입력이 이 단계에 온전히 쓰임(OK) — 공백·부분 사유 없음"
+                  },
                   "role": "PRIMARY",
                   "status": "OK"
                 },
                 {
                   "as_of": "2026-09-22T12:55:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 3,
                   "input": "us_sectors",
                   "label": "미장 업종(섹터 ETF)",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "입력이 이 단계에 온전히 쓰임(OK) — 공백·부분 사유 없음"
+                  },
                   "role": "PRIMARY",
                   "status": "OK"
                 },
                 {
                   "as_of": "2026-09-22T12:55:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 0,
                   "input": "us_news",
                   "label": "미장 뉴스(제목)",
@@ -1840,6 +2644,10 @@
                 {
                   "as_of": "2026-09-22T12:55:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 0,
                   "input": "us_disclosures",
                   "label": "미장 SEC 제출(관심종목)",
@@ -1850,16 +2658,36 @@
                 {
                   "as_of": "2026-09-22T12:55:00.000000Z",
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                  },
                   "fact_count": 2,
                   "input": "us_calendar",
                   "label": "미장 일정(경제지표·실적)",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "입력이 이 단계에 온전히 쓰임(OK) — 공백·부분 사유 없음"
+                  },
                   "role": "PRIMARY",
                   "status": "OK"
                 },
                 {
                   "as_of": null,
+                  "as_of_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "runtime.sqlite",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "as_of_date": null,
+                  "as_of_date_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "runtime.sqlite",
+                    "quality": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                    "text": "입력 원천을 읽지 못함(MISSING) — 원천 시각 없음"
+                  },
                   "fact_count": 0,
                   "input": "us_runner",
                   "label": "미장 러너(섀도)",
@@ -1874,6 +2702,10 @@
                   {
                     "as_of": "2026-09-21T20:00:00.000000Z",
                     "as_of_date": null,
+                    "as_of_date_blank_reason": {
+                      "code": "NOT_APPLICABLE",
+                      "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                    },
                     "basis": "SESSION_CLOSE",
                     "fact_id": "us_index.spy_current",
                     "input": "us_index",
@@ -1891,6 +2723,10 @@
                   "facts": [
                     {
                       "as_of": null,
+                      "as_of_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 날짜만 줌(일 단위 값) — 시각 칸 없음, 날짜는 as_of_date"
+                      },
                       "as_of_date": "2026-09-21",
                       "basis": "PREV_CLOSE",
                       "fact_id": "kr_index.kr_mkt_kospi",
@@ -1910,6 +2746,10 @@
                     {
                       "as_of": "2026-09-21T20:00:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "SESSION_CLOSE",
                       "fact_id": "us_index.spy_current",
                       "input": "us_index",
@@ -1921,6 +2761,10 @@
                     {
                       "as_of": "2026-09-21T20:00:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "SESSION_CLOSE",
                       "fact_id": "us_index.spy_change_pct",
                       "input": "us_index",
@@ -1938,6 +2782,10 @@
                   "facts": [
                     {
                       "as_of": null,
+                      "as_of_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 날짜만 줌(일 단위 값) — 시각 칸 없음, 날짜는 as_of_date"
+                      },
                       "as_of_date": "2026-09-21",
                       "basis": "SESSION_CLOSE",
                       "fact_id": "us_sentiment.us_mkt_fear_greed_cnn",
@@ -1957,6 +2805,10 @@
                     {
                       "as_of": "2026-09-22T12:55:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "SESSION_CLOSE",
                       "fact_id": "us_sectors.xlk",
                       "input": "us_sectors",
@@ -1968,6 +2820,10 @@
                     {
                       "as_of": "2026-09-22T12:55:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "SESSION_CLOSE",
                       "fact_id": "us_sectors.xlf",
                       "input": "us_sectors",
@@ -1986,6 +2842,10 @@
                     {
                       "as_of": "2026-09-22T14:00:00.000000Z",
                       "as_of_date": null,
+                      "as_of_date_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용"
+                      },
                       "basis": "SCHEDULED",
                       "fact_id": "us_calendar.macro_1",
                       "input": "us_calendar",
@@ -1999,6 +2859,10 @@
                     },
                     {
                       "as_of": null,
+                      "as_of_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "생산자가 날짜만 줌(일 단위 값) — 시각 칸 없음, 날짜는 as_of_date"
+                      },
                       "as_of_date": "2026-09-22",
                       "basis": "SCHEDULED",
                       "fact_id": "us_calendar.earn_FDX",
@@ -2006,6 +2870,10 @@
                       "label": "실적 발표(amc)",
                       "source": "data/state/us_market_brief.json",
                       "unit": null,
+                      "unit_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "값이 글(제목·이름·종목 코드)인 사실 — 단위가 붙지 않음"
+                      },
                       "value": "FDX"
                     }
                   ],
@@ -2021,6 +2889,10 @@
               "status": "PRODUCED",
               "status_reason": null,
               "supersedes": null,
+              "supersedes_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "앞선 브리핑 없음 — 같은 세션의 앞 단계·직전 세션 장마감 브리핑을 생산자가 찾지 못함"
+              },
               "valid_until": "2026-09-22T13:30:00.000000Z"
             },
             "status": "OK"

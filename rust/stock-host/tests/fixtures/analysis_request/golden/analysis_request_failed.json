@@ -1,6 +1,10 @@
 {
   "data": {
     "answer": null,
+    "answer_blank_reason": {
+      "code": "NOT_APPLICABLE",
+      "text": "조회 응답 — 요청을 보낸 응답에만 접수 답(answer)이 있음"
+    },
     "blank_reason": null,
     "csrf_token": "<token>",
     "limits": {
@@ -18,15 +22,24 @@
     },
     "request": {
       "analysis_id": null,
+      "analysis_id_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "FAILED — 분석이 만들어지지 않아 분석 id 없음"
+      },
       "completed_at": "2026-09-26T00:00:00.000000Z",
       "expired_blank_reason": null,
       "failure_reason": "원천 조회·저장 중 멈춤(HTTPStatusError)",
       "queue_position": null,
+      "queue_position_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "대기 중이 아님(FAILED) — 대기 순번 없음"
+      },
       "request_id": "desk-analyze-us-INTC-20260926T000000000000Z",
       "requested_at": "2026-09-26T00:00:00.000000Z",
       "started_at": "2026-09-26T00:00:00.000000Z",
       "state": "FAILED"
     },
+    "request_blank_reason": null,
     "requestable": true,
     "stored": {
       "blank_reason": "아직 만들어진 종목분석 없음",
@@ -53,6 +66,10 @@
     {
       "blank_reason": null,
       "mtime": null,
+      "mtime_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "이 원천 항목은 수정 시각을 싣지 않음 — 데이터베이스·파티션 디렉터리·계산 원천처럼 표면이 시각을 따로 기록하지 않는 원천"
+      },
       "name": "analysis_requests",
       "path": "data/state/analysis_requests.sqlite",
       "status": "OK"

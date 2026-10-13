@@ -29,6 +29,12 @@
           "cash_krw": "1500000",
           "cash_usd": "250.75",
           "cash_usd_krw": null,
+          "cash_usd_krw_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "USD/KRW 환율",
+            "quality": "쓸 수 없음",
+            "text": "USD/KRW 환율이 없거나 6시간을 넘겨 USD 예수금을 원화로 환산하지 않습니다."
+          },
           "holdings_krw": "1882000"
         },
         "fx": {
@@ -39,8 +45,18 @@
         },
         "kst_date": "2026-09-25",
         "nav_krw": null,
+        "nav_krw_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "토스 자본 스냅샷",
+          "quality": "값 없음",
+          "text": "자본 스냅샷에 nav_krw 값이 없음"
+        },
         "observed_at": "2026-09-25T05:58:30.000000Z",
         "restated_from": null,
+        "restated_from_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "재산정되지 않은 날 — 기록 당시 판형 그대로"
+        },
         "schema_version": "capital_snapshot.v1",
         "status": "FX_UNUSABLE"
       },
@@ -71,6 +87,10 @@
               "basis": "MARKET_SAMPLE",
               "blank_reason": null,
               "change": null,
+              "change_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "값이 있는 첫 날 — 앞 날과 비교할 값 없음"
+              },
               "date": "2026-09-22",
               "value": "2000000"
             },
@@ -149,6 +169,10 @@
               "basis": "LIVE_SNAPSHOT",
               "blank_reason": null,
               "change": null,
+              "change_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "값이 있는 첫 날 — 앞 날과 비교할 값 없음"
+              },
               "date": "2026-09-25",
               "value": "1112.95"
             }
@@ -182,10 +206,18 @@
           "basis": "CAPITAL_SAMPLE",
           "blank_reason": null,
           "change": null,
+          "change_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "값이 있는 첫 날 — 앞 날과 비교할 값 없음"
+          },
           "date": "2026-09-24",
           "fx_status": "OK",
           "nav_krw": "3700000.50",
           "restated_from": null,
+          "restated_from_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "재산정되지 않은 날 — 기록 당시 판형 그대로"
+          },
           "schema_version": "capital_snapshot.v1",
           "status": "OK"
         },
@@ -197,6 +229,10 @@
           "fx_status": "STALE",
           "nav_krw": null,
           "restated_from": null,
+          "restated_from_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "재산정되지 않은 날 — 기록 당시 판형 그대로"
+          },
           "schema_version": "capital_snapshot.v1",
           "status": "FX_UNUSABLE"
         }
@@ -227,6 +263,12 @@
     "fills": [
       {
         "amount": null,
+        "amount_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "토스 주문 기록 toss_order.v1 execution",
+          "quality": "값 없음",
+          "text": "토스 주문 응답의 체결 정보(execution)에 체결 금액(filledAmount) 값이 없음"
+        },
         "commission": "0.06",
         "currency": "USD",
         "filled_at": "2026-09-25T05:00:00.000000Z",
@@ -241,6 +283,12 @@
         "realized_pnl": "38.906666666667",
         "realized_status": "REALIZED",
         "settlement_date": null,
+        "settlement_date_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "토스 주문 기록 toss_order.v1 execution",
+          "quality": "값 없음",
+          "text": "토스 주문 응답의 체결 정보(execution)에 결제일(settlementDate) — 결제일을 추정하지 않음 값이 없음"
+        },
         "side": "SELL",
         "status": "FILLED",
         "symbol": "NVDA",
@@ -248,6 +296,12 @@
       },
       {
         "amount": null,
+        "amount_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "토스 주문 기록 toss_order.v1 execution",
+          "quality": "값 없음",
+          "text": "토스 주문 응답의 체결 정보(execution)에 체결 금액(filledAmount) 값이 없음"
+        },
         "commission": "150",
         "currency": "KRW",
         "filled_at": "2026-09-25T05:00:00.000000Z",
@@ -262,6 +316,12 @@
         "realized_pnl": "64395",
         "realized_status": "REALIZED",
         "settlement_date": null,
+        "settlement_date_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "토스 주문 기록 toss_order.v1 execution",
+          "quality": "값 없음",
+          "text": "토스 주문 응답의 체결 정보(execution)에 결제일(settlementDate) — 결제일을 추정하지 않음 값이 없음"
+        },
         "side": "SELL",
         "status": "FILLED",
         "symbol": "005930",
@@ -269,6 +329,12 @@
       },
       {
         "amount": null,
+        "amount_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "토스 주문 기록 toss_order.v1 execution",
+          "quality": "값 없음",
+          "text": "토스 주문 응답의 체결 정보(execution)에 체결 금액(filledAmount) 값이 없음"
+        },
         "commission": "0.03",
         "currency": "USD",
         "filled_at": "2026-09-24T15:30:00.000000Z",
@@ -283,6 +349,12 @@
         "realized_pnl": "9.693333333333",
         "realized_status": "REALIZED",
         "settlement_date": null,
+        "settlement_date_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "토스 주문 기록 toss_order.v1 execution",
+          "quality": "값 없음",
+          "text": "토스 주문 응답의 체결 정보(execution)에 결제일(settlementDate) — 결제일을 추정하지 않음 값이 없음"
+        },
         "side": "SELL",
         "status": "FILLED",
         "symbol": "NVDA",
@@ -290,11 +362,25 @@
       },
       {
         "amount": null,
+        "amount_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "토스 주문 기록 toss_order.v1 execution",
+          "quality": "값 없음",
+          "text": "토스 주문 응답의 체결 정보(execution)에 체결 금액(filledAmount) 값이 없음"
+        },
         "commission": "0",
         "currency": "JPY",
         "filled_at": "2026-09-24T01:00:00.000000Z",
         "local_date": null,
+        "local_date_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "통화 JPY — 국장·미장 계좌 밖(시장을 정하지 않음)"
+        },
         "market": null,
+        "market_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "통화 JPY — 국장·미장 계좌 밖(시장을 정하지 않음)"
+        },
         "name": null,
         "name_blank_reason": "통화 JPY — 시장을 정하지 않음",
         "order_id": "x1",
@@ -302,8 +388,18 @@
         "price": "2500",
         "quantity": "100",
         "realized_pnl": null,
+        "realized_pnl_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "매수 체결 — 열린 로트에 쌓임(실현 손익 없음)"
+        },
         "realized_status": "OPEN_LOT",
         "settlement_date": null,
+        "settlement_date_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "토스 주문 기록 toss_order.v1 execution",
+          "quality": "값 없음",
+          "text": "토스 주문 응답의 체결 정보(execution)에 결제일(settlementDate) — 결제일을 추정하지 않음 값이 없음"
+        },
         "side": "BUY",
         "status": "FILLED",
         "symbol": "7203",
@@ -311,6 +407,12 @@
       },
       {
         "amount": null,
+        "amount_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "토스 주문 기록 toss_order.v1 execution",
+          "quality": "값 없음",
+          "text": "토스 주문 응답의 체결 정보(execution)에 체결 금액(filledAmount) 값이 없음"
+        },
         "commission": "200",
         "currency": "KRW",
         "filled_at": "2026-09-24T00:30:00.000000Z",
@@ -323,8 +425,18 @@
         "price": "150000",
         "quantity": "2",
         "realized_pnl": null,
+        "realized_pnl_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "매수 체결 — 열린 로트에 쌓임(실현 손익 없음)"
+        },
         "realized_status": "OPEN_LOT",
         "settlement_date": null,
+        "settlement_date_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "토스 주문 기록 toss_order.v1 execution",
+          "quality": "값 없음",
+          "text": "토스 주문 응답의 체결 정보(execution)에 결제일(settlementDate) — 결제일을 추정하지 않음 값이 없음"
+        },
         "side": "BUY",
         "status": "FILLED",
         "symbol": "000660",
@@ -332,6 +444,12 @@
       },
       {
         "amount": null,
+        "amount_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "토스 주문 기록 toss_order.v1 execution",
+          "quality": "값 없음",
+          "text": "토스 주문 응답의 체결 정보(execution)에 체결 금액(filledAmount) 값이 없음"
+        },
         "commission": "0.05",
         "currency": "USD",
         "filled_at": "2026-09-23T14:00:00.000000Z",
@@ -344,8 +462,18 @@
         "price": "120.50",
         "quantity": "3",
         "realized_pnl": null,
+        "realized_pnl_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "매수 체결 — 열린 로트에 쌓임(실현 손익 없음)"
+        },
         "realized_status": "OPEN_LOT",
         "settlement_date": null,
+        "settlement_date_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "토스 주문 기록 toss_order.v1 execution",
+          "quality": "값 없음",
+          "text": "토스 주문 응답의 체결 정보(execution)에 결제일(settlementDate) — 결제일을 추정하지 않음 값이 없음"
+        },
         "side": "BUY",
         "status": "FILLED",
         "symbol": "NVDA",
@@ -353,6 +481,12 @@
       },
       {
         "amount": null,
+        "amount_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "토스 주문 기록 toss_order.v1 execution",
+          "quality": "값 없음",
+          "text": "토스 주문 응답의 체결 정보(execution)에 체결 금액(filledAmount) 값이 없음"
+        },
         "commission": "110",
         "currency": "KRW",
         "filled_at": "2026-09-22T01:00:00.000000Z",
@@ -365,8 +499,18 @@
         "price": "72000",
         "quantity": "10",
         "realized_pnl": null,
+        "realized_pnl_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "매수 체결 — 열린 로트에 쌓임(실현 손익 없음)"
+        },
         "realized_status": "OPEN_LOT",
         "settlement_date": null,
+        "settlement_date_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "토스 주문 기록 toss_order.v1 execution",
+          "quality": "값 없음",
+          "text": "토스 주문 응답의 체결 정보(execution)에 결제일(settlementDate) — 결제일을 추정하지 않음 값이 없음"
+        },
         "side": "BUY",
         "status": "FILLED",
         "symbol": "005930",
@@ -374,6 +518,12 @@
       },
       {
         "amount": null,
+        "amount_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "토스 주문 기록 toss_order.v1 execution",
+          "quality": "값 없음",
+          "text": "토스 주문 응답의 체결 정보(execution)에 체결 금액(filledAmount) 값이 없음"
+        },
         "commission": "100",
         "currency": "KRW",
         "filled_at": "2026-09-21T01:00:00.000000Z",
@@ -386,8 +536,18 @@
         "price": "70000",
         "quantity": "10",
         "realized_pnl": null,
+        "realized_pnl_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "매수 체결 — 열린 로트에 쌓임(실현 손익 없음)"
+        },
         "realized_status": "OPEN_LOT",
         "settlement_date": null,
+        "settlement_date_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "토스 주문 기록 toss_order.v1 execution",
+          "quality": "값 없음",
+          "text": "토스 주문 응답의 체결 정보(execution)에 결제일(settlementDate) — 결제일을 추정하지 않음 값이 없음"
+        },
         "side": "BUY",
         "status": "FILLED",
         "symbol": "005930",
@@ -395,6 +555,12 @@
       },
       {
         "amount": null,
+        "amount_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "토스 주문 기록 toss_order.v1 execution",
+          "quality": "값 없음",
+          "text": "토스 주문 응답의 체결 정보(execution)에 체결 금액(filledAmount) 값이 없음"
+        },
         "commission": "50",
         "currency": "KRW",
         "filled_at": "2026-08-29T01:00:00.000000Z",
@@ -407,8 +573,20 @@
         "price": "71000",
         "quantity": "5",
         "realized_pnl": null,
+        "realized_pnl_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "토스 주문 기록(매수 체결)",
+          "quality": "짝 없음",
+          "text": "이 매도와 짝지을 앞선 매수 체결이 기록에 없음(UNMATCHED)"
+        },
         "realized_status": "UNMATCHED",
         "settlement_date": null,
+        "settlement_date_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "토스 주문 기록 toss_order.v1 execution",
+          "quality": "값 없음",
+          "text": "토스 주문 응답의 체결 정보(execution)에 결제일(settlementDate) — 결제일을 추정하지 않음 값이 없음"
+        },
         "side": "SELL",
         "status": "FILLED",
         "symbol": "005930",
@@ -468,6 +646,12 @@
             "quantity": "5",
             "symbol": "005930",
             "tax": null,
+            "tax_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "토스 보유 응답 cost",
+              "quality": "칸 없음",
+              "text": "토스 보유 응답의 비용(cost)에 tax 칸이 없음"
+            },
             "weight": "0.173683",
             "weight_basis": "MARKET_NAV",
             "weight_blank_reason": null
@@ -495,6 +679,12 @@
             "quantity": "2",
             "symbol": "000660",
             "tax": null,
+            "tax_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "토스 보유 응답 cost",
+              "quality": "칸 없음",
+              "text": "토스 보유 응답의 비용(cost)에 tax 칸이 없음"
+            },
             "weight": "0.136186",
             "weight_basis": "MARKET_NAV",
             "weight_blank_reason": null
@@ -690,7 +880,13 @@
         "purchase_amount": "250000",
         "quantity": "100",
         "symbol": "7203",
-        "tax": null
+        "tax": null,
+        "tax_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "토스 보유 응답 cost",
+          "quality": "칸 없음",
+          "text": "토스 보유 응답의 비용(cost)에 tax 칸이 없음"
+        }
       }
     ],
     "other_holdings_blank_reason": null,

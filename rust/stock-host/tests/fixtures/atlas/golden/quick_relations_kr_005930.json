@@ -19,6 +19,12 @@
           {
             "code": "042700",
             "mcap": null,
+            "mcap_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "data/state/kis_value_master.json",
+              "quality": "값 없음",
+              "text": "KIS 밸류 마스터(kis_value_master.json)에 종목 042700 의 시총(정수) 행이 없음"
+            },
             "name": "한미반도체"
           }
         ]

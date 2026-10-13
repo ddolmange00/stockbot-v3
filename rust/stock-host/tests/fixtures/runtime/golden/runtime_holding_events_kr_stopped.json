@@ -28,6 +28,7 @@
       }
     },
     "earnings_today": null,
+    "earnings_today_blank_reason": "러너 heartbeat 가 2023-11-14T22:13:20.000000Z 이후 멈춤(기준 30초) — 러너 미가동, 마지막 장부를 오늘의 보유로 쓰지 않음",
     "holdings": null,
     "holdings_blank_reason": "러너 heartbeat 가 2023-11-14T22:13:20.000000Z 이후 멈춤(기준 30초) — 러너 미가동, 마지막 장부를 오늘의 보유로 쓰지 않음",
     "holdings_source": {
@@ -47,8 +48,10 @@
     "market": "KR",
     "row_defects": [],
     "symbols": null,
+    "symbols_blank_reason": "러너 heartbeat 가 2023-11-14T22:13:20.000000Z 이후 멈춤(기준 30초) — 러너 미가동, 마지막 장부를 오늘의 보유로 쓰지 않음",
     "trading_date": "2023-11-15",
-    "unattributed": null
+    "unattributed": null,
+    "unattributed_blank_reason": "러너 heartbeat 가 2023-11-14T22:13:20.000000Z 이후 멈춤(기준 30초) — 러너 미가동, 마지막 장부를 오늘의 보유로 쓰지 않음"
   },
   "files": [
     {

@@ -42,6 +42,10 @@
         "instrument_id": "KR:005930",
         "name": "삼성전자",
         "paper_qty": null,
+        "paper_qty_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "모의 계좌에 이 종목 로트 없음 — Shadow 에만 있음(SHADOW_ONLY)"
+        },
         "presence": "SHADOW_ONLY",
         "qty_diff": "-30",
         "shadow_qty": "30",
@@ -106,7 +110,8 @@
       "venue_kind": "SHADOW"
     },
     "shadow_blank_reason": null,
-    "today": "2023-11-15"
+    "today": "2023-11-15",
+    "today_blank_reason": null
   },
   "files": [
     {

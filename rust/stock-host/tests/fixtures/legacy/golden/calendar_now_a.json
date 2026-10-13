@@ -8,16 +8,40 @@
         "code": "CPI",
         "date": "2026-09-11",
         "earnings": null,
+        "earnings_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "경제지표 일정 — 실적 칸 아님"
+        },
         "expected": {
           "consensus_captured_at": "2026-09-10T00:00:00.000000Z",
           "consensus_source": "investing",
           "model_nowcast": null,
           "model_nowcast_as_of": null,
+          "model_nowcast_as_of_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "발표된 일정 — 모델 예측 출처·시각은 발표 전 일정(macro_release_analysis upcoming)에만 실림"
+          },
+          "model_nowcast_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "us_market econ_calendar model_nowcast",
+            "quality": "값 없음",
+            "text": "원천 일정 행에 모델 예측치(model_nowcast) 없음"
+          },
           "model_nowcast_source": null,
+          "model_nowcast_source_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "발표된 일정 — 모델 예측 출처·시각은 발표 전 일정(macro_release_analysis upcoming)에만 실림"
+          },
           "survey_consensus": 0.2
         },
         "id": "US:BLS:CPI:2026-09-11",
         "importance": null,
+        "importance_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "us_market econ_calendar importance",
+          "quality": "등급 없음",
+          "text": "원천 일정 행에 중요도(importance) 없음 — 생산자가 등급을 매기지 않음"
+        },
         "interpretation": {
           "confirmation": "CONFIRMED",
           "policy_version": "macro_interp.v2",
@@ -28,6 +52,10 @@
         },
         "kind": "MACRO",
         "label": null,
+        "label_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "미장 경제지표 일정에는 한국어 이름표(label) 없음 — 지표 이름은 code·title"
+        },
         "market": "US",
         "previous": {
           "initial": 0.2,
@@ -54,6 +82,10 @@
         "released_at": "2026-09-11T12:30:02.000000Z",
         "source": {
           "attribution": null,
+          "attribution_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "미장 일정 원천은 출처 표기 문구(attribution)를 두지 않음 — 원문 URL 이 출처"
+          },
           "quality": "OFFICIAL",
           "status": "OK",
           "url": "https://www.bls.gov/cpi/"
@@ -63,45 +95,169 @@
       },
       {
         "actual": null,
+        "actual_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "at": null,
+        "at_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "us_market earnings.date",
+          "quality": "시각 없음",
+          "text": "실적 일정 원천이 날짜만 줌 — 발표 시각 없음"
+        },
         "blank_reason": "종목명 사전에 NOPE 없음 · 실적 발표 시각 없음(날짜만) · 생산자 중요도 미제공",
         "code": "NOPE",
         "date": "2026-09-23",
         "earnings": {
           "eps_estimate": null,
+          "eps_estimate_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "us_market earnings.eps_estimate",
+            "quality": "값 없음",
+            "text": "실적 일정 원천 행에 EPS 예상치 없음"
+          },
           "eps_prior_year_actual": null,
+          "eps_prior_year_actual_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "us_market earnings.eps_prior_year_actual",
+            "quality": "값 없음",
+            "text": "실적 일정 원천 행에 전년 동기 EPS 실적·기간 없음"
+          },
           "eps_prior_year_period": null,
+          "eps_prior_year_period_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "us_market earnings.eps_prior_year_period",
+            "quality": "값 없음",
+            "text": "실적 일정 원천 행에 전년 동기 EPS 실적·기간 없음"
+          },
           "eps_yoy_delta": null,
+          "eps_yoy_delta_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "us_market earnings.eps_yoy_status",
+            "quality": "비교 불가",
+            "text": "전년 동기 EPS 비교 불가(eps_yoy_status UNAVAILABLE) — 증감 없음"
+          },
           "eps_yoy_pct": null,
+          "eps_yoy_pct_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "us_market earnings.eps_yoy_status",
+            "quality": "비교 불가",
+            "text": "전년 동기 EPS 비교 불가(eps_yoy_status UNAVAILABLE) — 증감 없음"
+          },
           "eps_yoy_reason": null,
           "eps_yoy_status": "UNAVAILABLE",
           "hour": "bmo",
           "quarter": null,
+          "quarter_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "us_market earnings.quarter",
+            "quality": "값 없음",
+            "text": "실적 일정 원천 행에 대상 분기·연도 없음"
+          },
           "revenue_estimate": null,
-          "year": null
+          "revenue_estimate_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "us_market earnings.revenue_estimate",
+            "quality": "값 없음",
+            "text": "실적 일정 원천 행에 매출 예상치 없음"
+          },
+          "year": null,
+          "year_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "us_market earnings.year",
+            "quality": "값 없음",
+            "text": "실적 일정 원천 행에 대상 분기·연도 없음"
+          }
         },
         "expected": null,
+        "expected_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "id": "US:EARN:NOPE:2026-09-23",
         "importance": null,
+        "importance_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "us_market earnings",
+          "quality": "등급 없음",
+          "text": "실적 일정에 중요도 없음 — 생산자가 등급을 매기지 않음"
+        },
         "interpretation": null,
+        "interpretation_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "kind": "EARNINGS",
         "label": null,
+        "label_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 — 이름표(종목명은 title) 칸 없음"
+        },
         "market": "US",
         "previous": null,
+        "previous_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "reaction": null,
+        "reaction_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "released_at": null,
+        "released_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "source": {
           "attribution": null,
+          "attribution_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "실적 일정 원천은 행별 품질·수집 상태·원문 URL·출처 표기를 싣지 않음"
+          },
           "quality": null,
+          "quality_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "실적 일정 원천은 행별 품질·수집 상태·원문 URL·출처 표기를 싣지 않음"
+          },
           "status": null,
-          "url": null
+          "status_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "실적 일정 원천은 행별 품질·수집 상태·원문 URL·출처 표기를 싣지 않음"
+          },
+          "url": null,
+          "url_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "실적 일정 원천은 행별 품질·수집 상태·원문 URL·출처 표기를 싣지 않음"
+          }
         },
         "title": null,
-        "unit": null
+        "title_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "종목명 사전(유니버스 마스터·심볼 사전)",
+          "quality": "사전에 없음",
+          "text": "종목명 사전에 NOPE 없음"
+        },
+        "unit": null,
+        "unit_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        }
       },
       {
         "actual": null,
+        "actual_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "at": null,
+        "at_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "us_market earnings.date",
+          "quality": "시각 없음",
+          "text": "실적 일정 원천이 날짜만 줌 — 발표 시각 없음"
+        },
         "blank_reason": "실적 발표 시각 없음(날짜만) · 생산자 중요도 미제공",
         "code": "AAPL",
         "date": "2026-09-24",
@@ -119,56 +275,176 @@
           "year": 2026
         },
         "expected": null,
+        "expected_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "id": "US:EARN:AAPL:2026-09-24",
         "importance": null,
+        "importance_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "us_market earnings",
+          "quality": "등급 없음",
+          "text": "실적 일정에 중요도 없음 — 생산자가 등급을 매기지 않음"
+        },
         "interpretation": null,
+        "interpretation_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "kind": "EARNINGS",
         "label": null,
+        "label_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 — 이름표(종목명은 title) 칸 없음"
+        },
         "market": "US",
         "previous": null,
+        "previous_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "reaction": null,
+        "reaction_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "released_at": null,
+        "released_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "source": {
           "attribution": null,
+          "attribution_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "실적 일정 원천은 행별 품질·수집 상태·원문 URL·출처 표기를 싣지 않음"
+          },
           "quality": null,
+          "quality_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "실적 일정 원천은 행별 품질·수집 상태·원문 URL·출처 표기를 싣지 않음"
+          },
           "status": null,
-          "url": null
+          "status_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "실적 일정 원천은 행별 품질·수집 상태·원문 URL·출처 표기를 싣지 않음"
+          },
+          "url": null,
+          "url_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "실적 일정 원천은 행별 품질·수집 상태·원문 URL·출처 표기를 싣지 않음"
+          }
         },
         "title": "애플",
-        "unit": null
+        "unit": null,
+        "unit_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        }
       },
       {
         "actual": null,
+        "actual_blank_reason": {
+          "code": "NOT_READY",
+          "text": "발표 전 — 실제값·발표 시각 없음"
+        },
         "at": "2026-09-23T18:00:00.000000Z",
         "blank_reason": "생산자 중요도 미제공 · 발표 해석 없음(macro_release_analysis 에 이 일정의 해석 행 없음)",
         "code": "FOMC",
         "date": "2026-09-24",
         "earnings": null,
+        "earnings_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "경제지표 일정 — 실적 칸 아님"
+        },
         "expected": {
           "consensus_captured_at": "2026-09-22T12:00:00.000000Z",
           "consensus_source": "cme_fedwatch",
           "model_nowcast": null,
           "model_nowcast_as_of": "2026-09-22T12:00:00.000000Z",
+          "model_nowcast_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "us_market econ_calendar model_nowcast",
+            "quality": "값 없음",
+            "text": "원천 일정 행에 모델 예측치(model_nowcast) 없음"
+          },
           "model_nowcast_source": "fedwatch_implied",
-          "survey_consensus": null
+          "survey_consensus": null,
+          "survey_consensus_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "us_market econ_calendar survey_consensus",
+            "quality": "값 없음",
+            "text": "원천 일정 행에 설문 예상치(survey_consensus) 없음"
+          }
         },
         "id": "US:FED:FOMC:2026-09-23",
         "importance": null,
+        "importance_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "us_market econ_calendar importance",
+          "quality": "등급 없음",
+          "text": "원천 일정 행에 중요도(importance) 없음 — 생산자가 등급을 매기지 않음"
+        },
         "interpretation": null,
+        "interpretation_blank_reason": {
+          "code": "NOT_READY",
+          "text": "발표 전 일정 — 발표 해석·시장 반응은 발표 뒤(macro_release_analysis upcoming)"
+        },
         "kind": "MACRO",
         "label": null,
+        "label_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "미장 경제지표 일정에는 한국어 이름표(label) 없음 — 지표 이름은 code·title"
+        },
         "market": "US",
         "previous": {
           "initial": null,
+          "initial_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "us_market econ_calendar 최초 발표 이전값(previous_initial)",
+            "quality": "값 없음",
+            "text": "원천 일정 행에 최초 발표 이전값(previous_initial) 없음"
+          },
           "revised": null,
-          "value": null
+          "revised_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "us_market econ_calendar 수정 반영 이전값(previous_revised)",
+            "quality": "값 없음",
+            "text": "원천 일정 행에 수정 반영 이전값(previous_revised) 없음"
+          },
+          "value": null,
+          "value_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "us_market econ_calendar 이전값(previous)",
+            "quality": "값 없음",
+            "text": "원천 일정 행에 이전값(previous) 없음"
+          }
         },
         "reaction": null,
+        "reaction_blank_reason": {
+          "code": "NOT_READY",
+          "text": "발표 전 일정 — 발표 해석·시장 반응은 발표 뒤(macro_release_analysis upcoming)"
+        },
         "released_at": null,
+        "released_at_blank_reason": {
+          "code": "NOT_READY",
+          "text": "발표 전 — 실제값·발표 시각 없음"
+        },
         "source": {
           "attribution": null,
+          "attribution_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "미장 일정 원천은 출처 표기 문구(attribution)를 두지 않음 — 원문 URL 이 출처"
+          },
           "quality": "OFFICIAL",
           "status": null,
+          "status_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "us_market econ_calendar source_status",
+            "quality": "값 없음",
+            "text": "원천 일정 행에 수집 상태(source_status) 없음"
+          },
           "url": "https://www.federalreserve.gov/"
         },
         "title": "FOMC",
@@ -176,158 +452,510 @@
       },
       {
         "actual": null,
+        "actual_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "미국 밖 일정 — 예상·실제값·발표 해석 없이 일정만 실림"
+        },
         "at": "2026-09-24T12:15:00.000000Z",
         "blank_reason": "생산자 중요도 미제공 · 미국 밖 일정이라 예상 숫자 없음",
         "code": "ecb-rate",
         "date": "2026-09-24",
         "earnings": null,
+        "earnings_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "경제지표 일정 — 실적 칸 없음"
+        },
         "expected": null,
+        "expected_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "미국 밖 일정 — 예상·실제값·발표 해석 없이 일정만 실림"
+        },
         "id": "EUR:ECB:RATE:2026-09-24",
         "importance": null,
+        "importance_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "macro_release_analysis foreign_upcoming.importance_raw",
+          "quality": "등급 없음",
+          "text": "미국 밖 일정은 생산자 중요도 등급 없음 — 원천 등급 원문은 importance_raw"
+        },
         "importance_raw": "high",
         "interpretation": null,
+        "interpretation_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "미국 밖 일정 — 예상·실제값·발표 해석 없이 일정만 실림"
+        },
         "kind": "MACRO",
         "label": null,
+        "label_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "해외 일정 — 이름표(원문 제목은 title) 칸 없음"
+        },
         "market": "EUR",
         "previous": {
           "initial": null,
+          "initial_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "해외 일정은 이전값 원문만 — 최초 발표 이전값(previous_initial) 칸 없음"
+          },
           "revised": null,
+          "revised_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "해외 일정은 이전값 원문만 — 수정 반영 이전값(previous_revised) 칸 없음"
+          },
           "value": "2.15%"
         },
         "reaction": null,
+        "reaction_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "미국 밖 일정 — 예상·실제값·발표 해석 없이 일정만 실림"
+        },
         "released_at": null,
+        "released_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "미국 밖 일정 — 예상·실제값·발표 해석 없이 일정만 실림"
+        },
         "source": {
           "attribution": "investing",
           "quality": null,
+          "quality_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "해외 일정은 일정 출처(attribution)만 — 품질·수집 상태·원문 URL 칸 없음"
+          },
           "status": null,
-          "url": null
+          "status_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "해외 일정은 일정 출처(attribution)만 — 품질·수집 상태·원문 URL 칸 없음"
+          },
+          "url": null,
+          "url_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "해외 일정은 일정 출처(attribution)만 — 품질·수집 상태·원문 URL 칸 없음"
+          }
         },
         "title": "ECB Interest Rate Decision",
-        "unit": null
+        "unit": null,
+        "unit_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "미국 밖 일정 — 예상·실제값·발표 해석 없이 일정만 실림"
+        }
       },
       {
         "actual": null,
+        "actual_blank_reason": {
+          "code": "NOT_READY",
+          "text": "발표 예정 시각이 지났으나 수집기가 발표값을 아직 받지 않음"
+        },
         "at": null,
+        "at_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "us_market econ_calendar scheduled_at_utc",
+          "quality": "시각 없음",
+          "text": "원천 일정에 발표 시각(scheduled_at_utc) 없음 — 날짜만"
+        },
         "blank_reason": "생산자 중요도 미제공 · 발표 해석 없음(macro_release_analysis 에 이 일정의 해석 행 없음)",
         "code": "PCE",
         "date": "2026-09-25",
         "earnings": null,
+        "earnings_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "경제지표 일정 — 실적 칸 아님"
+        },
         "expected": {
           "consensus_captured_at": null,
+          "consensus_captured_at_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "macro_release_analysis rows·upcoming",
+            "quality": "행 없음",
+            "text": "macro_release_analysis 에 이 일정 행 없음 — 예상치 출처·수집 시각 없음"
+          },
           "consensus_source": null,
+          "consensus_source_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "macro_release_analysis rows·upcoming",
+            "quality": "행 없음",
+            "text": "macro_release_analysis 에 이 일정 행 없음 — 예상치 출처·수집 시각 없음"
+          },
           "model_nowcast": null,
           "model_nowcast_as_of": null,
+          "model_nowcast_as_of_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "macro_release_analysis upcoming",
+            "quality": "행 없음",
+            "text": "macro_release_analysis upcoming 에 이 일정 없음 — 모델 예측 출처·시각 없음"
+          },
+          "model_nowcast_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "us_market econ_calendar model_nowcast",
+            "quality": "값 없음",
+            "text": "원천 일정 행에 모델 예측치(model_nowcast) 없음"
+          },
           "model_nowcast_source": null,
-          "survey_consensus": null
+          "model_nowcast_source_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "macro_release_analysis upcoming",
+            "quality": "행 없음",
+            "text": "macro_release_analysis upcoming 에 이 일정 없음 — 모델 예측 출처·시각 없음"
+          },
+          "survey_consensus": null,
+          "survey_consensus_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "us_market econ_calendar survey_consensus",
+            "quality": "값 없음",
+            "text": "원천 일정 행에 설문 예상치(survey_consensus) 없음"
+          }
         },
         "id": "US:ECON:PCE:2026-09-25",
         "importance": null,
+        "importance_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "us_market econ_calendar importance",
+          "quality": "등급 없음",
+          "text": "원천 일정 행에 중요도(importance) 없음 — 생산자가 등급을 매기지 않음"
+        },
         "interpretation": null,
+        "interpretation_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "macro_release_analysis rows",
+          "quality": "해석 행 없음",
+          "text": "macro_release_analysis 에 이 일정의 해석 행 없음"
+        },
         "kind": "MACRO",
         "label": null,
+        "label_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "미장 경제지표 일정에는 한국어 이름표(label) 없음 — 지표 이름은 code·title"
+        },
         "market": "US",
         "previous": {
           "initial": null,
+          "initial_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "us_market econ_calendar 최초 발표 이전값(previous_initial)",
+            "quality": "값 없음",
+            "text": "원천 일정 행에 최초 발표 이전값(previous_initial) 없음"
+          },
           "revised": null,
-          "value": null
+          "revised_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "us_market econ_calendar 수정 반영 이전값(previous_revised)",
+            "quality": "값 없음",
+            "text": "원천 일정 행에 수정 반영 이전값(previous_revised) 없음"
+          },
+          "value": null,
+          "value_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "us_market econ_calendar 이전값(previous)",
+            "quality": "값 없음",
+            "text": "원천 일정 행에 이전값(previous) 없음"
+          }
         },
         "reaction": null,
+        "reaction_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "macro_release_analysis rows",
+          "quality": "해석 행 없음",
+          "text": "macro_release_analysis 에 이 일정의 해석 행 없음"
+        },
         "released_at": null,
+        "released_at_blank_reason": {
+          "code": "NOT_READY",
+          "text": "발표 예정 시각이 지났으나 수집기가 발표값을 아직 받지 않음"
+        },
         "source": {
           "attribution": null,
+          "attribution_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "미장 일정 원천은 출처 표기 문구(attribution)를 두지 않음 — 원문 URL 이 출처"
+          },
           "quality": null,
+          "quality_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "us_market econ_calendar quality",
+            "quality": "값 없음",
+            "text": "원천 일정 행에 품질(quality) 없음"
+          },
           "status": null,
-          "url": null
+          "status_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "us_market econ_calendar source_status",
+            "quality": "값 없음",
+            "text": "원천 일정 행에 수집 상태(source_status) 없음"
+          },
+          "url": null,
+          "url_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "us_market econ_calendar source_url",
+            "quality": "URL 없음",
+            "text": "원천 행에 원문 URL 없음"
+          }
         },
         "title": "PCE",
-        "unit": null
+        "unit": null,
+        "unit_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "us_market econ_calendar unit",
+          "quality": "값 없음",
+          "text": "원천 일정 행에 단위 없음"
+        }
       },
       {
         "actual": null,
+        "actual_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "국장 경제지표 일정 원천은 공식 발표 일정만 실음 — 예상·실제값·이전값·발표 해석 없음"
+        },
         "at": "2026-10-01T23:00:00.000000Z",
         "blank_reason": "생산자 중요도 미제공 · 예상치 없음(공식 일정만)",
         "code": "CPI",
         "date": "2026-10-02",
         "earnings": null,
+        "earnings_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "경제지표 일정 — 실적 칸 없음"
+        },
         "expected": null,
+        "expected_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "국장 경제지표 일정 원천은 공식 발표 일정만 실음 — 예상·실제값·이전값·발표 해석 없음"
+        },
         "id": "KR:KOSTAT:CPI:2026-10-02",
         "importance": null,
+        "importance_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "kr_macro_calendar rows[].importance",
+          "quality": "등급 없음",
+          "text": "국장 경제지표 일정 원천은 공식 발표 일정만 실음 — 중요도 등급을 매기지 않음"
+        },
         "interpretation": null,
+        "interpretation_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "국장 경제지표 일정 원천은 공식 발표 일정만 실음 — 예상·실제값·이전값·발표 해석 없음"
+        },
         "kind": "MACRO",
         "label": "소비자물가",
         "market": "KR",
         "previous": null,
+        "previous_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "국장 경제지표 일정 원천은 공식 발표 일정만 실음 — 예상·실제값·이전값·발표 해석 없음"
+        },
         "reaction": null,
+        "reaction_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "국장 경제지표 일정 원천은 공식 발표 일정만 실음 — 예상·실제값·이전값·발표 해석 없음"
+        },
         "released_at": null,
+        "released_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "국장 경제지표 일정 원천은 공식 발표 일정만 실음 — 예상·실제값·이전값·발표 해석 없음"
+        },
         "source": {
           "attribution": "출처: 통계청 국가통계포털(KOSIS) 발표일정",
           "quality": "OFFICIAL",
           "status": null,
+          "status_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "국장 일정 원천은 행별 수집 상태(source_status)를 싣지 않음"
+          },
           "url": "https://kostat.go.kr/"
         },
         "title": "9월 소비자물가동향",
-        "unit": null
+        "unit": null,
+        "unit_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "국장 경제지표 일정 원천은 공식 발표 일정만 실음 — 예상·실제값·이전값·발표 해석 없음"
+        }
       },
       {
         "actual": null,
+        "actual_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "at": null,
+        "at_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "kr_earnings_calendar.json rows[].date",
+          "quality": "시각 없음",
+          "text": "실적 일정 원천이 날짜만 줌 — 발표 시각 없음"
+        },
         "blank_reason": "실적 발표 시각 없음(날짜만) · 생산자 중요도 미제공",
         "code": "005930",
         "date": "2026-10-08",
         "earnings": {
           "basis": "statutory",
           "deadline": null,
+          "deadline_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "kr_earnings_calendar.json rows[].deadline",
+            "quality": "값 없음",
+            "text": "실적 일정 원천 행에 법정 공시 기한(deadline) 없음"
+          },
           "estimated": null,
-          "n_samples": null
+          "estimated_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "kr_earnings_calendar.json rows[].estimated",
+            "quality": "값 없음",
+            "text": "실적 일정 원천 행에 추정일 여부(estimated) 없음"
+          },
+          "n_samples": null,
+          "n_samples_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "kr_earnings_calendar.json rows[].n_samples",
+            "quality": "값 없음",
+            "text": "실적 일정 원천 행에 패턴 추정 표본 수(n_samples) 없음"
+          }
         },
         "expected": null,
+        "expected_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "id": "KR:EARN:005930:2026-10-08",
         "importance": null,
+        "importance_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "kr_earnings_calendar.json rows[]",
+          "quality": "등급 없음",
+          "text": "실적 일정에 중요도 없음 — 생산자가 등급을 매기지 않음"
+        },
         "interpretation": null,
+        "interpretation_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "kind": "EARNINGS",
         "label": null,
+        "label_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 — 이름표(종목명은 title) 칸 없음"
+        },
         "market": "KR",
         "previous": null,
+        "previous_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "reaction": null,
+        "reaction_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "released_at": null,
+        "released_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "source": {
           "attribution": null,
+          "attribution_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "실적 일정 원천은 행별 품질·수집 상태·원문 URL·출처 표기를 싣지 않음"
+          },
           "quality": null,
+          "quality_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "실적 일정 원천은 행별 품질·수집 상태·원문 URL·출처 표기를 싣지 않음"
+          },
           "status": null,
-          "url": null
+          "status_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "실적 일정 원천은 행별 품질·수집 상태·원문 URL·출처 표기를 싣지 않음"
+          },
+          "url": null,
+          "url_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "실적 일정 원천은 행별 품질·수집 상태·원문 URL·출처 표기를 싣지 않음"
+          }
         },
         "title": "삼성전자",
-        "unit": null
+        "unit": null,
+        "unit_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        }
       },
       {
         "actual": null,
+        "actual_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "국장 경제지표 일정 원천은 공식 발표 일정만 실음 — 예상·실제값·이전값·발표 해석 없음"
+        },
         "at": "2026-10-15T01:00:00.000000Z",
         "blank_reason": "생산자 중요도 미제공 · 예상치 없음(공식 일정만)",
         "code": "BOK_RATE",
         "date": "2026-10-15",
         "earnings": null,
+        "earnings_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "경제지표 일정 — 실적 칸 없음"
+        },
         "expected": null,
+        "expected_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "국장 경제지표 일정 원천은 공식 발표 일정만 실음 — 예상·실제값·이전값·발표 해석 없음"
+        },
         "id": "KR:BOK:RATE:2026-10-15",
         "importance": null,
+        "importance_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "kr_macro_calendar rows[].importance",
+          "quality": "등급 없음",
+          "text": "국장 경제지표 일정 원천은 공식 발표 일정만 실음 — 중요도 등급을 매기지 않음"
+        },
         "interpretation": null,
+        "interpretation_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "국장 경제지표 일정 원천은 공식 발표 일정만 실음 — 예상·실제값·이전값·발표 해석 없음"
+        },
         "kind": "MACRO",
         "label": "기준금리",
         "market": "KR",
         "previous": null,
+        "previous_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "국장 경제지표 일정 원천은 공식 발표 일정만 실음 — 예상·실제값·이전값·발표 해석 없음"
+        },
         "reaction": null,
+        "reaction_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "국장 경제지표 일정 원천은 공식 발표 일정만 실음 — 예상·실제값·이전값·발표 해석 없음"
+        },
         "released_at": null,
+        "released_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "국장 경제지표 일정 원천은 공식 발표 일정만 실음 — 예상·실제값·이전값·발표 해석 없음"
+        },
         "source": {
           "attribution": "출처: 통계청 국가통계포털(KOSIS) 발표일정",
           "quality": "OFFICIAL",
           "status": null,
+          "status_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "국장 일정 원천은 행별 수집 상태(source_status)를 싣지 않음"
+          },
           "url": "https://www.bok.or.kr/"
         },
         "title": "한국은행 기준금리 결정",
-        "unit": null
+        "unit": null,
+        "unit_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "국장 경제지표 일정 원천은 공식 발표 일정만 실음 — 예상·실제값·이전값·발표 해석 없음"
+        }
       },
       {
         "actual": null,
+        "actual_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "at": null,
+        "at_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "kr_earnings_calendar.json rows[].date",
+          "quality": "시각 없음",
+          "text": "실적 일정 원천이 날짜만 줌 — 발표 시각 없음"
+        },
         "blank_reason": "실적 발표 시각 없음(날짜만) · 생산자 중요도 미제공",
         "code": "000660",
         "date": "2026-10-23",
@@ -338,54 +966,188 @@
           "n_samples": 8
         },
         "expected": null,
+        "expected_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "id": "KR:EARN:000660:2026-10-23",
         "importance": null,
+        "importance_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "kr_earnings_calendar.json rows[]",
+          "quality": "등급 없음",
+          "text": "실적 일정에 중요도 없음 — 생산자가 등급을 매기지 않음"
+        },
         "interpretation": null,
+        "interpretation_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "kind": "EARNINGS",
         "label": null,
+        "label_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 — 이름표(종목명은 title) 칸 없음"
+        },
         "market": "KR",
         "previous": null,
+        "previous_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "reaction": null,
+        "reaction_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "released_at": null,
+        "released_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "source": {
           "attribution": null,
+          "attribution_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "실적 일정 원천은 행별 품질·수집 상태·원문 URL·출처 표기를 싣지 않음"
+          },
           "quality": null,
+          "quality_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "실적 일정 원천은 행별 품질·수집 상태·원문 URL·출처 표기를 싣지 않음"
+          },
           "status": null,
-          "url": null
+          "status_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "실적 일정 원천은 행별 품질·수집 상태·원문 URL·출처 표기를 싣지 않음"
+          },
+          "url": null,
+          "url_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "실적 일정 원천은 행별 품질·수집 상태·원문 URL·출처 표기를 싣지 않음"
+          }
         },
         "title": "SK하이닉스",
-        "unit": null
+        "unit": null,
+        "unit_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        }
       },
       {
         "actual": null,
+        "actual_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "at": null,
+        "at_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "kr_earnings_calendar.json rows[].date",
+          "quality": "시각 없음",
+          "text": "실적 일정 원천이 날짜만 줌 — 발표 시각 없음"
+        },
         "blank_reason": "실적 발표 시각 없음(날짜만) · 생산자 중요도 미제공",
         "code": "035720",
         "date": "2026-11-06",
         "earnings": {
           "basis": null,
+          "basis_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "kr_earnings_calendar.json rows[].basis",
+            "quality": "값 없음",
+            "text": "실적 일정 원천 행에 발표일 추정 근거(basis — 패턴·법정 기한) 없음"
+          },
           "deadline": null,
+          "deadline_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "kr_earnings_calendar.json rows[].deadline",
+            "quality": "값 없음",
+            "text": "실적 일정 원천 행에 법정 공시 기한(deadline) 없음"
+          },
           "estimated": null,
-          "n_samples": null
+          "estimated_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "kr_earnings_calendar.json rows[].estimated",
+            "quality": "값 없음",
+            "text": "실적 일정 원천 행에 추정일 여부(estimated) 없음"
+          },
+          "n_samples": null,
+          "n_samples_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "kr_earnings_calendar.json rows[].n_samples",
+            "quality": "값 없음",
+            "text": "실적 일정 원천 행에 패턴 추정 표본 수(n_samples) 없음"
+          }
         },
         "expected": null,
+        "expected_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "id": "KR:EARN:035720:2026-11-06",
         "importance": null,
+        "importance_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "kr_earnings_calendar.json rows[]",
+          "quality": "등급 없음",
+          "text": "실적 일정에 중요도 없음 — 생산자가 등급을 매기지 않음"
+        },
         "interpretation": null,
+        "interpretation_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "kind": "EARNINGS",
         "label": null,
+        "label_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 — 이름표(종목명은 title) 칸 없음"
+        },
         "market": "KR",
         "previous": null,
+        "previous_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "reaction": null,
+        "reaction_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "released_at": null,
+        "released_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        },
         "source": {
           "attribution": null,
+          "attribution_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "실적 일정 원천은 행별 품질·수집 상태·원문 URL·출처 표기를 싣지 않음"
+          },
           "quality": null,
+          "quality_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "실적 일정 원천은 행별 품질·수집 상태·원문 URL·출처 표기를 싣지 않음"
+          },
           "status": null,
-          "url": null
+          "status_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "실적 일정 원천은 행별 품질·수집 상태·원문 URL·출처 표기를 싣지 않음"
+          },
+          "url": null,
+          "url_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "실적 일정 원천은 행별 품질·수집 상태·원문 URL·출처 표기를 싣지 않음"
+          }
         },
         "title": "카카오",
-        "unit": null
+        "unit": null,
+        "unit_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "실적 일정 행 — 경제지표(예상·실제·이전값·발표 해석) 칸 없음"
+        }
       }
     ],
     "sources": {
@@ -396,10 +1158,24 @@
           "as_of": "2026-09-23T03:00:00.250000Z",
           "as_of_basis": "EXPORT_CUTOFF",
           "as_of_date": null,
+          "as_of_date_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "구획 시각이 일시(as_of)로 실림 — 날짜 칸은 날짜만 쓰는 구획용"
+          },
           "blank_reason": null,
           "error_code": null,
+          "error_code_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "구획 오류 없음 — 오류 코드 없음"
+          },
           "health": "LIVE",
-          "status": null
+          "status": null,
+          "status_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "표면 export 구획",
+            "quality": "값 없음",
+            "text": "export 가 이 구획에 status 를 싣지 않음"
+          }
         }
       },
       "kr_macro": {
@@ -408,8 +1184,16 @@
           "as_of": "2026-09-23T03:00:00.250000Z",
           "as_of_basis": "EXPORT_CUTOFF",
           "as_of_date": null,
+          "as_of_date_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "구획 시각이 일시(as_of)로 실림 — 날짜 칸은 날짜만 쓰는 구획용"
+          },
           "blank_reason": null,
           "error_code": null,
+          "error_code_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "구획 오류 없음 — 오류 코드 없음"
+          },
           "health": "LIVE",
           "status": "OK"
         }
@@ -435,8 +1219,16 @@
           "as_of": "2026-09-11T12:31:00.000000Z",
           "as_of_basis": "SECTION",
           "as_of_date": null,
+          "as_of_date_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "구획 시각이 일시(as_of)로 실림 — 날짜 칸은 날짜만 쓰는 구획용"
+          },
           "blank_reason": null,
           "error_code": null,
+          "error_code_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "구획 오류 없음 — 오류 코드 없음"
+          },
           "health": "LIVE",
           "status": "OBSERVED"
         },
@@ -450,10 +1242,24 @@
           "as_of": "2026-09-23T02:59:00.000000Z",
           "as_of_basis": "SECTION",
           "as_of_date": null,
+          "as_of_date_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "구획 시각이 일시(as_of)로 실림 — 날짜 칸은 날짜만 쓰는 구획용"
+          },
           "blank_reason": null,
           "error_code": null,
+          "error_code_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "구획 오류 없음 — 오류 코드 없음"
+          },
           "health": "LIVE",
-          "status": null
+          "status": null,
+          "status_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "표면 export 구획",
+            "quality": "값 없음",
+            "text": "export 가 이 구획에 status 를 싣지 않음"
+          }
         }
       }
     },

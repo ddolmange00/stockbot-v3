@@ -150,8 +150,17 @@
         "initial_stop": "950",
         "instrument_id": "KR:005930",
         "kill": "CLEAR",
+        "last_raise": null,
+        "last_raise_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 로트의 결정 트리에 플레이북 손절 상향(pm_reason) 링크 없음 — 아직 상향 전이거나 플레이북 관리 로트가 아님"
+        },
         "lot_id": "lot-kr-2",
         "mark": null,
+        "mark_blank_reason": {
+          "code": "NOT_READY",
+          "text": "이 로트에 시세 반영 전 — 러너가 아직 기준가를 받지 않음"
+        },
         "name": "삼성전자",
         "not_held_reason": null,
         "package_version": "1.0.0",
@@ -159,10 +168,28 @@
         "phase": "OPEN",
         "position_id": "KR-ACCT-1:lot-kr-2",
         "protection_due_at": null,
+        "protection_due_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "무장된 보호 행동 없음 — 보호 기한 없음"
+        },
         "qty": "20",
         "row_version": 1,
         "scenario_id": "scn-W01",
         "scenario_revision": 3,
+        "scenario_revision_now": null,
+        "scenario_revision_now_basis": null,
+        "scenario_revision_now_basis_blank_reason": {
+          "code": "ERROR",
+          "message": "invalid type: integer `0`, expected string or map",
+          "source": "runtime.sqlite position_state sidecar_json",
+          "text": "러너 관리 기록(sidecar)을 ManageMemory 로 읽지 못함 — 현재 시나리오 개정과 존 기계를 읽지 못함"
+        },
+        "scenario_revision_now_blank_reason": {
+          "code": "ERROR",
+          "message": "invalid type: integer `0`, expected string or map",
+          "source": "runtime.sqlite position_state sidecar_json",
+          "text": "러너 관리 기록(sidecar)을 ManageMemory 로 읽지 못함 — 현재 시나리오 개정과 존 기계를 읽지 못함"
+        },
         "share_bp": 19,
         "sidecar": {
           "stage": 0
@@ -200,7 +227,18 @@
           "unrealized_net": null,
           "unrealized_net_bp_of_cost": null
         },
-        "x": null
+        "x": null,
+        "x_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 로트는 진입 때 구조 무효선 X 를 얼리지 않음"
+        },
+        "zone": null,
+        "zone_blank_reason": {
+          "code": "ERROR",
+          "message": "invalid type: integer `0`, expected string or map",
+          "source": "runtime.sqlite position_state sidecar_json",
+          "text": "러너 관리 기록(sidecar)을 ManageMemory 로 읽지 못함 — 현재 시나리오 개정과 존 기계를 읽지 못함"
+        }
       }
     ],
     "market": "KR",
@@ -229,7 +267,8 @@
           "recorded_at": "2023-11-14T22:13:20.000000Z",
           "session_date": "2023-11-15",
           "valuation_blank_reason": null,
-          "valuation_nav": "10002890"
+          "valuation_nav": "10002890",
+          "valuation_nav_blank_reason": null
         },
         {
           "book_at_cost": "10002890",
@@ -241,7 +280,8 @@
           "recorded_at": "2023-11-14T22:13:20.000000Z",
           "session_date": "2023-11-16",
           "valuation_blank_reason": "1 lot(s) without a mark at the close",
-          "valuation_nav": null
+          "valuation_nav": null,
+          "valuation_nav_blank_reason": "1 lot(s) without a mark at the close"
         }
       ],
       "rule": "runtime_nav_point.v1",
@@ -262,7 +302,7 @@
       "at_stop_risk": "1000",
       "at_stop_risk_bp": 0,
       "basis": "FROZEN_INITIAL_1R",
-      "blank_reason": null,
+      "blank_reason": "러너가 평가액 기준 자본을 게시하지 않음 — 원장 원가 기준(현금+예약+투입)으로 표시",
       "by_position": [
         {
           "at_stop_risk": "1000",
@@ -274,6 +314,7 @@
         }
       ],
       "capital_base": "10002840",
+      "capital_base_at_cost": null,
       "capital_base_basis": "CASH_RESERVED_DEPLOYED_AT_COST",
       "committed_risk": "1000",
       "committed_risk_bp": 0,

@@ -71,6 +71,10 @@
     {
       "blank_reason": null,
       "code": null,
+      "code_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "섹터 자식 — 종목 코드는 종목(INSTRUMENT) 자식에만"
+      },
       "gaps": [],
       "id": "TECH",
       "kind": "SECTOR",
@@ -412,6 +416,10 @@
     {
       "blank_reason": "구성 종목 중 시총·종가가 있는 종목이 어느 세션에도 3 미만 — 묶음 지수 없음",
       "code": null,
+      "code_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "섹터 자식 — 종목 코드는 종목(INSTRUMENT) 자식에만"
+      },
       "gaps": [],
       "id": "FIN",
       "kind": "SECTOR",
@@ -753,6 +761,10 @@
     {
       "blank_reason": "구성 종목 중 시총·종가가 있는 종목이 어느 세션에도 3 미만 — 묶음 지수 없음",
       "code": null,
+      "code_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "섹터 자식 — 종목 코드는 종목(INSTRUMENT) 자식에만"
+      },
       "gaps": [],
       "id": "INDUSTRIALS",
       "kind": "SECTOR",
@@ -1094,6 +1106,10 @@
     {
       "blank_reason": "구성 종목 중 시총·종가가 있는 종목이 어느 세션에도 3 미만 — 묶음 지수 없음",
       "code": null,
+      "code_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "섹터 자식 — 종목 코드는 종목(INSTRUMENT) 자식에만"
+      },
       "gaps": [],
       "id": "DISCRETIONARY",
       "kind": "SECTOR",
@@ -1160,6 +1176,10 @@
         null
       ],
       "mcap": null,
+      "mcap_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "이 시장(KR)에 이 섹터의 분야·구성 종목 없음 — 시총 합 없음"
+      },
       "momentum": [
         null,
         null,
@@ -1411,6 +1431,10 @@
       ],
       "share_blank_reason": "구성 분야 시총을 몰라 비중 없음(분모에서 뺌)",
       "share_of_parent_bp": null,
+      "share_of_parent_bp_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "이 시장 부분에 구성원이 없음 — 부모 안 비중 없음"
+      },
       "windows": [
         {
           "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
@@ -1593,8 +1617,18 @@
       "blank_reason": "축의 330세션에 KRX 보드 시총이 없음",
       "dataset": "analysis/instrument_reference",
       "first_date": null,
+      "first_date_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "analysis/instrument_reference",
+        "quality": "없음",
+        "text": "분석 lake(instrument_reference)에 KRX 보드 시총이 아직 없음 — 첫 날짜 없음"
+      },
       "missing_sessions": 330,
       "not_yet_available_sessions": null,
+      "not_yet_available_sessions_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "아직 못 받은 세션 수는 PIT 시총이 그 시점에 아직 없었을(NOT_YET_AVAILABLE) 때만"
+      },
       "note": "일별 시총이 축의 모든 세션을 덮지 못함 — 덮을 때(국장 = KRX 보드 소급 채움 뒤) PIT_CAP 으로 바꾼다. 한 계열 안에서 기준을 섞지 않는다",
       "source_id": "krx_openapi_daily",
       "status": "INSUFFICIENT_HISTORY"
