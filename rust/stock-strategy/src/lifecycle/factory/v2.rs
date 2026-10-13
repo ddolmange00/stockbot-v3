@@ -48,6 +48,12 @@ const BP: i128 = 10_000;
 /// 구간(피벗 ± 0.5 ATR)").
 pub const BRK_PB_BAND_ATR_PPM: u32 = 500_000;
 
+/// 정민님 §19 ⑥ (2026-10-13): the width cap of a breakout-family scenario (PB-BRK, PB-BRK-PB,
+/// PB-MOM) whose `X` sits inside its breakout structure — at or over the breakout band's low
+/// less the cushion (`E − 0.5 ATR − cushion × ATR`): 12 % of `E` [U]. A deeper `X` keeps the
+/// package's cap (8 %): it is no breakout scenario. Every other playbook keeps the package's.
+pub const BREAKOUT_STOP_WIDTH_CAP_PPM: u32 = 120_000;
+
 /// The narrowest gap between two legs, and between a leg and `E`, in D1 ATR
 /// (STR-32 §2 `min_leg_gap_atr`; the C3 profile's 0.5, design 15891514 §1:
 /// legs closer than this fill together).
@@ -404,11 +410,40 @@ fn v2_facts(
         V2Source::Momentum(anchor) => anchor.stop_atr,
         V2Source::Setup { .. } => inputs.atr_14,
     };
+    // §19 ⑥: a breakout-family `X` inside the breakout structure takes the wider cap.
+    let breakout_family = matches!(lines.variant, Variant::Brk | Variant::BrkPb | Variant::Mom);
+    let structure_atr = match lines.variant {
+        Variant::Mom => stop_atr,
+        _ => inputs.atr_14,
+    };
+    let structure_floor = if breakout_family {
+        let half = AtrValue::new(
+            f64::from(BRK_PB_BAND_ATR_PPM) / f64::from(PPM) * structure_atr.stat(),
+            lane,
+        )?
+        .to_price_delta(RoundMode::Up)?;
+        let cushion = AtrValue::new(
+            f64::from(cushion_ppm) / f64::from(PPM) * structure_atr.stat(),
+            lane,
+        )?
+        .to_price_delta(RoundMode::Up)?;
+        Some(i128::from(entry.raw()) - i128::from(half.raw()) - i128::from(cushion.raw()))
+    } else {
+        None
+    };
+    let cap_for = |x: Price| -> u32 {
+        match structure_floor {
+            Some(floor) if i128::from(x.raw()) >= floor => {
+                cap_ppm.max(BREAKOUT_STOP_WIDTH_CAP_PPM)
+            }
+            _ => cap_ppm,
+        }
+    };
     let within_cap = |x: Price| -> Result<Option<(Price, Price)>, FactoryRefusal> {
         let (stop, cushion) = hard_stop(inputs.market, x, stop_atr, cushion_ppm)?;
         let width = i128::from(entry.raw()) - i128::from(stop.raw());
         Ok(
-            (width * i128::from(PPM) <= i128::from(cap_ppm) * i128::from(entry.raw()))
+            (width * i128::from(PPM) <= i128::from(cap_for(x)) * i128::from(entry.raw()))
                 .then_some((stop, cushion)),
         )
     };
@@ -462,6 +497,7 @@ fn v2_facts(
     }
     let (stop, cushion) = hard_stop(inputs.market, x, stop_atr, cushion_ppm)?;
     let width = i128::from(entry.raw()) - i128::from(stop.raw());
+    let cap_ppm = cap_for(x);
     if width * i128::from(PPM) > i128::from(cap_ppm) * i128::from(entry.raw()) {
         return Err(FactoryRefusal::StopTooWide {
             entry,

@@ -8645,6 +8645,22 @@ impl Runner {
                 continue;
             }
             report.skipped.extend(batch.skipped);
+            // 정민님 §19 ④ (2026-10-13): a card refused under the threshold, or with no
+            // score, stays on the watch list for its scenario's life — its trigger
+            // released under WATCH_BELOW_THRESHOLD (the why_not marker), rescored at every
+            // later trigger, promoted when it clears (the planner's
+            // `watch_promoted_on_rescore`), dropped with its scenario (`watch:DROPPED`).
+            let watching: BTreeSet<String> = batch
+                .no_trades
+                .iter()
+                .filter(|row| {
+                    row.missing_condition().is_some_and(|condition| {
+                        condition.starts_with("SCORE_BELOW_THRESHOLD")
+                            || condition.starts_with("SCORE_COVERAGE_LOW")
+                    })
+                })
+                .map(|row| row.candidate_id().as_str().to_owned())
+                .collect();
             gathered.no_trades.extend(batch.no_trades);
             let planned: BTreeSet<String> = batch
                 .plans
@@ -8664,8 +8680,12 @@ impl Runner {
                     }
                     CandidateDirective::MarkOrdered { .. } => {}
                     CandidateDirective::ReleaseTrigger { candidate, reason } => {
-                        if let Err(error) = self.scan.release_trigger(&candidate, reason.code(), at)
-                        {
+                        let code = if watching.contains(candidate.as_str()) {
+                            super::plan::WATCH_BELOW_THRESHOLD
+                        } else {
+                            reason.code()
+                        };
+                        if let Err(error) = self.scan.release_trigger(&candidate, code, at) {
                             report.refuse("scan.release_trigger", error.code(), &error);
                         }
                     }

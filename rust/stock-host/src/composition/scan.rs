@@ -1126,11 +1126,17 @@ impl ScanRuntime {
         why: CandidateTerminalReason,
         at: Pit4,
     ) -> Result<ScanOutput, ScanError> {
+        let evidence_refs = self
+            .candidates
+            .get(candidate)
+            .and_then(watch_dropped)
+            .into_iter()
+            .collect();
         self.candidates.close(candidate, why, at.decision_at_ns())?;
         Ok(ScanOutput::CandidateClosed {
             id: candidate.clone(),
             why,
-            evidence_refs: Vec::new(),
+            evidence_refs,
         })
     }
 
@@ -1355,7 +1361,7 @@ impl ScanRuntime {
                 continue;
             }
             let package = self.package_of(record.id())?;
-            let evidence = vec![
+            let mut evidence = vec![
                 format!("timer:{now}"),
                 format!(
                     "scenario:{}@{}",
@@ -1363,6 +1369,7 @@ impl ScanRuntime {
                     scenario.revision()
                 ),
             ];
+            evidence.extend(watch_dropped(record));
             let row = expiry_row(package, record, &at, evidence.clone(), Quality::Missing)?;
             plans.push((record.id().clone(), CandidatePlan::Expire { row, evidence }));
         }
@@ -1524,6 +1531,14 @@ fn check_instant(view: &TruthView, at: &Pit4) -> Result<(), ScanError> {
 
 /// Whether `facts` would build exactly the stored scenario (the rest of the
 /// envelope comes from the same IR).
+/// `watch:DROPPED` for a candidate that leaves the watch list with its scenario (정민님 §19 ④:
+/// refused under the threshold, never cleared — its why_not marker is still
+/// `WATCH_BELOW_THRESHOLD`).
+fn watch_dropped(record: &CandidateRecord) -> Option<String> {
+    (record.last_why_not() == Some(super::plan::WATCH_BELOW_THRESHOLD))
+        .then(|| "watch:DROPPED".to_owned())
+}
+
 fn same_facts(stored: &ScenarioEnvelope, facts: &ScenarioFacts) -> bool {
     let coordinates = stored.coordinates();
     stored.scenario_id() == facts.scenario_id
