@@ -66,6 +66,7 @@ use self::sources::{
 };
 use self::taxonomy::{Benchmarks, Taxonomy};
 use self::tree::Tree;
+use super::blank;
 use super::briefing::NameIndex;
 use super::envelope::SourceFile;
 use super::models::ModelOutput;
@@ -113,6 +114,79 @@ fn gaps() -> Vec<Value> {
     .collect()
 }
 
+// ── SB-52: why a cell is blank ──────────────────────────────────────────────
+//
+// Every builder puts `<field>_blank_reason` beside each null it writes, from what left it
+// blank: a member source not there yet (NOT_READY), unreadable (ERROR) or read without the row
+// (UNJUDGEABLE); a classification the producer did not give (NOT_APPLICABLE); a return the
+// cap-weighted kernel could not measure ([`tree::Tree::rs_blank`]). A reason already given is
+// kept.
+
+/// Why a value a member source gives is blank: the file not there yet (NOT_READY), not readable
+/// (ERROR), or read without a value for this row (`row_missing`, UNJUDGEABLE).
+fn source_blank<T>(source: &Watched<T>, missing: &str, row_missing: String) -> Value {
+    match &source.outcome {
+        crate::legacy_import::Outcome::Missing => blank::not_ready(missing, None, None, ""),
+        crate::legacy_import::Outcome::Unreadable(reason) => blank::error(
+            format!("{} 을 읽지 못함 — {reason}", source.rel),
+            source.rel,
+            reason,
+            None,
+        ),
+        crate::legacy_import::Outcome::Loaded(_) => {
+            blank::unjudgeable(row_missing, source.rel, "값 없음")
+        }
+    }
+}
+
+/// The defensive line for a blank cell no arm names: its source and its field.
+fn missing_value(key: &str, source: &str) -> Value {
+    blank::unjudgeable(
+        format!("{source} 의 {key} 값이 비어 있음"),
+        source,
+        "값 없음",
+    )
+}
+
+/// Why an instrument's cap is blank ([`Node::cap_blank`], set where the cap source is read).
+fn cap_reason(node: &Node) -> Value {
+    node.cap_blank
+        .clone()
+        .unwrap_or_else(|| missing_value("cap", "아틀라스 종목 노드"))
+}
+
+/// Why a group's name is blank ([`Group::name_blank`], set where the group is made).
+fn name_reason(group: &Group) -> Value {
+    group
+        .name_blank
+        .clone()
+        .unwrap_or_else(|| missing_value("name", "아틀라스 묶음"))
+}
+
+/// Why a group's known-cap sum is blank: none of its members has a cap.
+fn cap_sum_reason(count: usize) -> Value {
+    blank::unjudgeable(
+        format!("구성 종목 {count}개 모두 시총이 없음 — 시총 합 없음"),
+        "구성 종목 시총",
+        "값 없음",
+    )
+}
+
+/// Why a group's `as_of` is blank: only a sector fund's holdings carry their own date — a KIS or
+/// screener group is as of its source file (`sources_as_of`); a fund without one names it.
+fn group_as_of_reason(kind: GroupKind) -> Value {
+    match kind {
+        GroupKind::Fund => blank::unjudgeable(
+            "섹터 ETF 편입 자료에 이 펀드의 기준일(as_of)이 없음",
+            "섹터 ETF 편입 자료 as_of",
+            "값 없음",
+        ),
+        _ => blank::not_applicable(
+            "업종·섹터 묶음은 원천 파일의 기준일(sources_as_of)을 따름 — 묶음별 기준일 없음",
+        ),
+    }
+}
+
 /// Which group a membership is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GroupKind {
@@ -152,6 +226,8 @@ pub struct Group {
     pub members: Vec<usize>,
     /// The fund's own as-of date.
     pub as_of: Option<String>,
+    /// Why `name` is blank (SB-52 reason; `None` = named).
+    pub name_blank: Option<Value>,
 }
 
 /// One instrument of a market.
@@ -165,6 +241,9 @@ pub struct Node {
     pub board: String,
     /// Market cap (KR 억원, US whole USD).
     pub cap: Option<i64>,
+    /// Why `cap` is blank (SB-52 reason; `None` = known): the cap source missing,
+    /// unreadable, or without this instrument's value.
+    pub cap_blank: Option<Value>,
     /// Sector group index.
     pub sector: usize,
     /// Industry group index.
@@ -225,13 +304,35 @@ impl MarketGraph {
     }
 }
 
-fn stamp_json(source: &str, stamp: Option<&Stamp>, blank: Option<String>) -> Value {
-    json!({
+/// One `sources_as_of` row; `why` = why the source is not loaded (then the row says it). A
+/// loaded file without a date or a fetch instant says which (the NASDAQ screener file carries
+/// its fetch date only — `parse_screener`).
+fn stamp_json(source: &str, stamp: Option<&Stamp>, why: Option<String>) -> Value {
+    let mut out = json!({
         "source": source,
         "as_of": stamp.and_then(|s| s.as_of.clone()),
         "fetched_at": stamp.and_then(|s| s.fetched_at.clone()),
-        "blank_reason": blank,
-    })
+        "blank_reason": why,
+    });
+    if stamp.is_some() {
+        blank::reason_nulls(&mut out, |key: &str| match (key, source) {
+            ("fetched_at", "nasdaq_screener") => blank::not_applicable(
+                "NASDAQ 스크리너 파일은 받은 날짜(fetched_date)만 싣고 받은 시각은 싣지 않음 — 날짜는 as_of",
+            ),
+            ("fetched_at", _) => blank::unjudgeable(
+                format!("{source} 파일에 받은 시각(fetched_at_utc·generated_at_utc) 칸이 없음"),
+                source,
+                "칸 없음",
+            ),
+            ("as_of", _) => blank::unjudgeable(
+                format!("{source} 파일에 기준일 칸이 없거나 YYYYMMDD 날짜가 아님"),
+                source,
+                "칸 없음·형식 오류",
+            ),
+            _ => missing_value(key, "원천 기준일"),
+        });
+    }
+    out
 }
 
 /// Sorts member indices cap descending (unknown last), then code.
@@ -277,15 +378,24 @@ fn order_groups(nodes: &[Node], groups: &mut Vec<Group>) -> Vec<usize> {
     remap
 }
 
+/// One `link_kinds` row; `column` = the map row column a member shares (`None` = the kind is a
+/// list of its own, `links`, never a column).
 fn link_kind(
     kind: &str,
     column: Option<&str>,
     label: &str,
     status: &str,
     basis: &str,
-    blank: Option<String>,
+    why: Option<String>,
 ) -> Value {
-    json!({"kind": kind, "column": column, "label": label, "status": status, "basis": basis, "blank_reason": blank})
+    let mut out = json!({"kind": kind, "column": column, "label": label, "status": status, "basis": basis, "blank_reason": why});
+    blank::reason_nulls(&mut out, |key: &str| match key {
+        "column" => blank::not_applicable(
+            "연계 자산은 지도 행의 열로 잇지 않음 — 관계 목록(links)의 양끝으로만 잇는다",
+        ),
+        _ => missing_value(key, "연결 종류"),
+    });
+    out
 }
 
 /// One fund group per published fund (ticker order, as the file lists them).
@@ -305,6 +415,16 @@ fn fund_groups(held: Option<&Holdings>) -> Vec<Group> {
                 connects: true,
                 members: Vec::new(),
                 as_of: f.as_of.clone(),
+                name_blank: f.name.is_empty().then(|| {
+                    blank::unjudgeable(
+                        format!(
+                            "섹터 ETF 편입 자료에 펀드 {} 의 이름(fund_name)이 비어 있음",
+                            f.ticker
+                        ),
+                        "섹터 ETF 편입 자료 fund_name",
+                        "값 없음",
+                    )
+                }),
             })
             .collect()
     })
@@ -345,6 +465,19 @@ fn kr_graph(
                 },
             };
             let index = *sector_index.entry(key.clone()).or_insert_with(|| {
+                let name_blank = match status {
+                    "OK" => None,
+                    "UNRESOLVED" => Some(source_blank(
+                        names,
+                        names_missing,
+                        format!(
+                            "KIS 업종명 캐시(kis_sector_names.json)에 업종 코드 {key} 의 이름이 없음 — 코드로만 보임"
+                        ),
+                    )),
+                    _ => Some(blank::not_applicable(
+                        "KIS 업종 분류가 없는 종목을 모은 묶음(UNASSIGNED) — 묶음 이름 없음",
+                    )),
+                };
                 sectors.push(Group {
                     id: format!("KR:{key}"),
                     code: key.clone(),
@@ -353,6 +486,7 @@ fn kr_graph(
                     connects,
                     members: Vec::new(),
                     as_of: None,
+                    name_blank,
                 });
                 sectors.len() - 1
             });
@@ -361,11 +495,22 @@ fn kr_graph(
                 funds[f].members.push(nodes.len());
             }
             sectors[index].members.push(nodes.len());
+            let cap = caps.and_then(|c| c.get(&member.code)).copied();
             nodes.push(Node {
                 code: member.code.clone(),
                 name: member.name.clone(),
                 board: member.board.clone(),
-                cap: caps.and_then(|c| c.get(&member.code)).copied(),
+                cap,
+                cap_blank: cap.is_none().then(|| {
+                    source_blank(
+                        values,
+                        values_missing,
+                        format!(
+                            "KIS 밸류 마스터(kis_value_master.json)에 종목 {} 의 시총(정수) 행이 없음",
+                            member.code
+                        ),
+                    )
+                }),
                 sector: index,
                 industry: None,
                 fund,
@@ -517,6 +662,11 @@ fn us_graph(
                     connects: sector_label.is_some(),
                     members: Vec::new(),
                     as_of: None,
+                    name_blank: sector_label.is_none().then(|| {
+                        blank::not_applicable(
+                            "NASDAQ 스크리너 섹터가 없는 종목을 모은 묶음(UNASSIGNED) — 묶음 이름 없음",
+                        )
+                    }),
                 });
                 sectors.len() - 1
             });
@@ -530,6 +680,7 @@ fn us_graph(
                         connects: true,
                         members: Vec::new(),
                         as_of: None,
+                        name_blank: None,
                     });
                     industries.len() - 1
                 })
@@ -543,11 +694,32 @@ fn us_graph(
             if let Some(f) = fund {
                 funds[f].members.push(index);
             }
+            let cap = row.and_then(|r| r.market_cap_usd);
+            let cap_blank = match (cap, row) {
+                (Some(_), _) => None,
+                (None, Some(_)) => Some(blank::unjudgeable(
+                    format!(
+                        "NASDAQ 스크리너 행의 {} 시가총액(marketCap)이 비었거나 0 이하",
+                        member.code
+                    ),
+                    "NASDAQ 스크리너 marketCap",
+                    "값 없음",
+                )),
+                (None, None) => Some(source_blank(
+                    screener,
+                    screener_missing,
+                    format!(
+                        "NASDAQ 스크리너(nasdaq_screener.json)에 {} 행이 없음",
+                        member.code
+                    ),
+                )),
+            };
             nodes.push(Node {
                 code: member.code.clone(),
                 name: member.name.clone(),
                 board: member.board.clone(),
-                cap: row.and_then(|r| r.market_cap_usd),
+                cap,
+                cap_blank,
                 sector,
                 industry,
                 fund,
@@ -949,7 +1121,7 @@ impl AtlasIndex {
                 Ok(m) => json!({"market": m, "code": code, "blank_reason": null}),
                 Err(reason) => json!({"market": null, "code": code, "blank_reason": reason}),
             };
-            out.push(json!({
+            let mut row = json!({
                 "relation_id": link.relation_id,
                 "relation_type": link.relation_type,
                 "label": link.label,
@@ -957,7 +1129,21 @@ impl AtlasIndex {
                 "evidence_url": link.evidence_url,
                 "a": end(&link.kr_symbol, &a),
                 "b": end(&link.linked_symbol, &b),
-            }));
+            });
+            // `sources::parse_links` keeps an https evidence only; the other cells as written.
+            blank::reason_nulls(&mut row, |key: &str| match key {
+                "evidence_url" => blank::unjudgeable(
+                    "연계 자산 행에 https 1차 근거 주소(evidence_url)가 없음 — https 가 아닌 주소는 근거로 싣지 않음",
+                    "linked_ideas.json evidence_url",
+                    "https 주소 없음",
+                ),
+                _ => blank::unjudgeable(
+                    format!("연계 자산 행(linked_ideas.json)에 {key} 가 비어 있음"),
+                    "linked_ideas.json",
+                    "칸 없음",
+                ),
+            });
+            out.push(row);
         }
         out
     }
@@ -1319,17 +1505,38 @@ fn taxonomy_json(slot: &Watched<Taxonomy>) -> Value {
         crate::legacy_import::Outcome::Missing => "MISSING",
         crate::legacy_import::Outcome::Unreadable(_) => "UNREADABLE",
     };
-    json!({
-        "schema": taxonomy::TAXONOMY_SCHEMA,
-        "version": loaded.map(|t| t.version.clone()),
-        "review": loaded.map(|t| json!({
+    // A loaded mapping's review (`taxonomy::parse_taxonomy`: a REVIEWED state requires its
+    // reviewer and date; while PROPOSED they are not filled).
+    let review = loaded.map(|t| {
+        let mut review = json!({
             "state": t.review.state,
             "proposed_by": t.review.proposed_by,
             "proposed_at": t.review.proposed_at,
             "reviewed_by": t.review.reviewed_by,
             "reviewed_at": t.review.reviewed_at,
             "note": t.review.note,
-        })),
+        });
+        let state = t.review.state.clone();
+        blank::reason_nulls(&mut review, |key: &str| match key {
+            "reviewed_by" | "reviewed_at" => blank::not_ready(
+                format!("검토 전({state}) — 검토자·검토일은 검토(REVIEWED) 때 채워짐"),
+                None,
+                None,
+                "",
+            ),
+            "note" => blank::not_applicable("선언 매핑 파일이 검토 메모(note)를 싣지 않음"),
+            _ => blank::unjudgeable(
+                format!("선언 매핑 파일의 review 에 {key} 칸이 없음"),
+                slot.rel,
+                "칸 없음",
+            ),
+        });
+        review
+    });
+    json!({
+        "schema": taxonomy::TAXONOMY_SCHEMA,
+        "version": loaded.map(|t| t.version.clone()),
+        "review": review,
         "rule": loaded.map(|t| t.rule.clone()),
         "path": slot.rel,
         "status": status,
@@ -1357,6 +1564,11 @@ fn group_json(nodes: &[Node], group: &Group, placed: Option<layout::Placed>) -> 
     if group.as_of.is_some() {
         out["as_of"] = json!(group.as_of);
     }
+    blank::reason_nulls(&mut out, |key: &str| match key {
+        "name" => name_reason(group),
+        "mcap_sum" => cap_sum_reason(group.members.len()),
+        _ => missing_value(key, "지도 묶음"),
+    });
     out
 }
 
@@ -1438,7 +1650,7 @@ fn map_model(index: &AtlasIndex, market: &str) -> ModelOutput {
         "READY"
     };
     let links = index.links_json(market);
-    let data = json!({
+    let mut data = json!({
         "market": market,
         "status": status,
         "blank_reason": graph.blank_reason,
@@ -1479,6 +1691,23 @@ fn map_model(index: &AtlasIndex, market: &str) -> ModelOutput {
         "row_defects": graph.defects,
         "gaps": gaps(),
     });
+    if let Some(lake) = data.pointer_mut("/bot/lake") {
+        blank::reason_nulls(lake, |key: &str| match key {
+            "partitions" | "instruments" => lake_blank(index, market),
+            _ => missing_value(key, "지도 레이크 범위"),
+        });
+    }
+    if let Some(block) = data.get_mut("bot") {
+        blank::reason_nulls(block, |key: &str| match key {
+            "runtime_source" => blank::not_ready(
+                "임포터가 아직 러너 원천을 읽지 않음 — 첫 틱 전",
+                None,
+                None,
+                "",
+            ),
+            _ => missing_value(key, "지도 러너 사실"),
+        });
+    }
     let mut files = graph.files.clone();
     files.push(index.lake_file.clone());
     files.extend(bot.files.iter().cloned());
@@ -1486,6 +1715,41 @@ fn map_model(index: &AtlasIndex, market: &str) -> ModelOutput {
         data,
         files,
         volatile: &[],
+    }
+}
+
+/// Why a cell the relations graph's facts give (weights, standing) is blank: no facts for the
+/// market yet (they are built with the tree, [`graph::build`]).
+fn no_facts() -> Value {
+    blank::unjudgeable(
+        "관계망 사실(비중·섹터 안 자리)이 이 시장에 아직 없음 — 분류 계층을 만든 뒤 함께 만들어짐",
+        "관계망 사실(graph facts)",
+        "없음",
+    )
+}
+
+/// Why a runner cell of an instrument is blank: no runner deployment is configured
+/// (`NOT_CONFIGURED`), so neither a binding nor a holding is stated.
+fn runner_unset(bot: &BotFacts, key: &str) -> Value {
+    match key {
+        "bound" | "held" if bot.status == "NOT_CONFIGURED" => blank::not_applicable(
+            "러너 배포 설정 없음(NOT_CONFIGURED) — 러너 바인딩·보유 판정 없음",
+        ),
+        _ => missing_value(key, "러너 사실"),
+    }
+}
+
+/// Why the lake coverage of `market` is blank: the lake's own reason when it is missing or not
+/// readable, else no `D1` partition of the market was recorded.
+fn lake_blank(index: &AtlasIndex, market: &str) -> Value {
+    match &index.lake_file.blank_reason {
+        Some(why) => blank::unjudgeable(why.clone(), "lake D1", "없음·읽지 못함"),
+        None => blank::not_ready(
+            format!("레이크에 {market} 일봉 파티션 기록 없음"),
+            None,
+            None,
+            "",
+        ),
     }
 }
 
@@ -1689,7 +1953,7 @@ fn sectors_model(index: &AtlasIndex) -> ModelOutput {
         .map(|m| {
             let graph = graph_of(index, m.market);
             let fields = t.fields.iter().filter(|f| f.market == m.market).count();
-            json!({
+            let mut row = json!({
                 "market": m.market,
                 "status": if fields > 0 { "READY" } else { "NOT_READY" },
                 "blank_reason": if fields > 0 { None } else { m.blank.clone().or_else(|| Some("분야를 만들 분류가 없음".to_string())) },
@@ -1711,7 +1975,21 @@ fn sectors_model(index: &AtlasIndex) -> ModelOutput {
                     "blank_reason": w.blank,
                 })).collect::<Vec<_>>(),
                 "sector_rs_map": m.sector_rs_map,
-            })
+            });
+            blank::reason_nulls(&mut row, |key: &str| match key {
+                "as_of" => blank::unjudgeable(
+                    format!(
+                        "기준 종목 일봉 없음 — {}",
+                        m.benchmark["blank_reason"]
+                            .as_str()
+                            .unwrap_or("세션 축이 비어 있음")
+                    ),
+                    "기준 종목 일봉",
+                    "값 없음",
+                ),
+                _ => missing_value(key, "분류 계층 시장"),
+            });
+            row
         })
         .collect();
     let sectors: Vec<Value> = t
@@ -1728,13 +2006,26 @@ fn sectors_model(index: &AtlasIndex) -> ModelOutput {
                         "us_sector": decl.us_sector,
                         "markets": t.markets.iter().map(|m| {
                             let (fields, count, sum) = m.sector_counts.get(s).copied().unwrap_or((0, 0, None));
-                            json!({
+                            let mut part = json!({
                                 "market": m.market,
                                 "fields": fields,
                                 "count": count,
                                 "mcap_sum": sum,
-                                "rs": m.sector_rs.get(s).map_or(json!([]), |rs| tree::group_rs_json(rs, false)),
-                            })
+                                "rs": t.sector_rs_json(m, s),
+                            });
+                            blank::reason_nulls(&mut part, |key: &str| match key {
+                                "mcap_sum" if count == 0 => blank::not_applicable(format!(
+                                    "이 시장({})에 이 섹터의 분야·구성 종목 없음 — 시총 합 없음",
+                                    m.market
+                                )),
+                                "mcap_sum" => blank::unjudgeable(
+                                    format!("구성 분야 {fields}개 모두 시총 합이 없음 — 시총 합 없음"),
+                                    "구성 분야 시총",
+                                    "값 없음",
+                                ),
+                                _ => missing_value(key, "섹터의 시장 부분"),
+                            });
+                            part
                         }).collect::<Vec<_>>(),
                     })
                 })
@@ -1753,34 +2044,62 @@ fn sectors_model(index: &AtlasIndex) -> ModelOutput {
                     (Value::Null, json!(sector), json!(industry), "NASDAQ")
                 }
             };
-            json!({
+            // A field is one producer's class: KIS codes (KR) or a screener sector and
+            // industry (US) — never both.
+            let mut source = json!({"kind": kind, "codes": codes, "us_sector": us_sector, "industry": industry});
+            blank::reason_nulls(&mut source, |key: &str| match (kind, key) {
+                ("KIS", "us_sector" | "industry") => blank::not_applicable(
+                    "국장 분야는 KIS 업종 코드로 정함 — 미장 스크리너 섹터·세부 업종 없음",
+                ),
+                ("NASDAQ", "codes") => blank::not_applicable(
+                    "미장 분야는 NASDAQ 스크리너 섹터·세부 업종으로 정함 — KIS 업종 코드 없음",
+                ),
+                ("NASDAQ", "industry") => blank::unjudgeable(
+                    "NASDAQ 스크리너 행에 세부 업종(industry)이 비어 있음 — 섹터만으로 묶은 분야",
+                    "NASDAQ 스크리너 industry",
+                    "값 없음",
+                ),
+                _ => missing_value(key, "분야 원천"),
+            });
+            let mut row = json!({
                 "id": field.id,
                 "market": field.market,
                 "name": field.name,
                 "name_status": field.name_status,
                 "sector": field.sector.and_then(|s| t.taxonomy.as_deref().map(|tax| tax.sectors[s].id.clone())),
                 "sector_blank_reason": field.sector_blank,
-                "source": {"kind": kind, "codes": codes, "us_sector": us_sector, "industry": industry},
+                "source": source,
                 "count": field.members.len(),
                 "mcap_known": field.mcap_known,
                 "mcap_sum": field.mcap_sum,
                 "with_bars": field.with_bars,
-                "rs": tree::group_rs_json(&field.rs, true),
+                "rs": t.field_rs_json(f),
                 "leaders": t.leaders(f, graph).into_iter().map(|m| t.peer_json(graph, m, None)).collect::<Vec<_>>(),
-            })
+            });
+            blank::reason_nulls(&mut row, |key: &str| match key {
+                "sector" => t.field_sector_blank(f),
+                "mcap_sum" => cap_sum_reason(field.members.len()),
+                _ => missing_value(key, "분류 계층 분야"),
+            });
+            row
         })
         .collect();
     let edges: Vec<Value> = t
         .edges
         .iter()
         .map(|e| {
-            json!({
+            let mut edge = json!({
                 "kind": "CROSS_MARKET_FIELD",
                 "a": t.fields[e.kr].id,
                 "b": t.fields[e.us].id,
                 "basis": e.basis,
                 "review_state": t.review_state(),
-            })
+            });
+            blank::reason_nulls(&mut edge, |key: &str| match key {
+                "review_state" => t.review_state_blank(),
+                _ => missing_value(key, "국장·미장 대응 분야 선"),
+            });
+            edge
         })
         .collect();
     let ready = !t.fields.is_empty();
@@ -1917,32 +2236,55 @@ pub fn field_members(
         .map(|&m| {
             let node = &graph.nodes[m];
             let state = bot.per_code.get(&node.code);
-            let last = coverage.and_then(|c| c.instruments.get(&node.code)).map(|c| c.last.clone());
-            json!({
+            let last = coverage
+                .and_then(|c| c.instruments.get(&node.code))
+                .map(|c| c.last.clone());
+            let mut lake_cell =
+                json!({"status": if last.is_some() { "OK" } else { "NO_BARS" }, "last_date": last});
+            blank::reason_nulls(&mut lake_cell, |key: &str| match key {
+                "last_date" if coverage.is_none() => lake_blank(index, market),
+                "last_date" => {
+                    blank::unjudgeable("레이크에 이 종목의 일봉이 없음", "lake D1", "봉 없음")
+                }
+                _ => missing_value(key, "분야 종목 레이크 범위"),
+            });
+            let mut bot_cell = json!({
+                "bound": (bot.status != "NOT_CONFIGURED").then(|| state.is_some_and(|s| s.bound)),
+                "candidates": state.map_or(0, |s| s.candidates.len()),
+                "held": (bot.status != "NOT_CONFIGURED").then(|| state.map_or(0, |s| s.held)),
+            });
+            blank::reason_nulls(&mut bot_cell, |key: &str| runner_unset(bot, key));
+            let mut row = json!({
                 "code": node.code,
                 "name": node.name,
                 "board": node.board,
                 "mcap": node.cap,
                 "leader": leaders.contains(&m),
-                "rs": rs.and_then(|r| r.node_rs.get(m)).map_or(json!([]), |r| tree::inst_rs_json(r, true)),
-                "lake": {"status": if last.is_some() { "OK" } else { "NO_BARS" }, "last_date": last},
-                "bot": {
-                    "bound": (bot.status != "NOT_CONFIGURED").then(|| state.is_some_and(|s| s.bound)),
-                    "candidates": state.map_or(0, |s| s.candidates.len()),
-                    "held": (bot.status != "NOT_CONFIGURED").then(|| state.map_or(0, |s| s.held)),
-                },
-            })
+                "rs": rs.map_or(json!([]), |r| t.node_rs_json(r, m, true)),
+                "lake": lake_cell,
+                "bot": bot_cell,
+            });
+            blank::reason_nulls(&mut row, |key: &str| match key {
+                "mcap" => cap_reason(node),
+                _ => missing_value(key, "분야 종목"),
+            });
+            row
         })
         .collect();
     let next = offset.saturating_add(limit);
-    let data = json!({
+    let mut field_cell = json!({
+        "id": field.id,
+        "name": field.name,
+        "sector": t.sector_ref(field.sector),
+        "count": total,
+    });
+    blank::reason_nulls(&mut field_cell, |key: &str| match key {
+        "sector" => t.field_sector_blank(f),
+        _ => missing_value(key, "분야"),
+    });
+    let mut data = json!({
         "market": market,
-        "field": {
-            "id": field.id,
-            "name": field.name,
-            "sector": t.sector_ref(field.sector),
-            "count": total,
-        },
+        "field": field_cell,
         "mcap_unit": graph.mcap_unit,
         "leaders_rule": tree::LEADERS_RULE,
         "rs_desk": tree::RS_DESK,
@@ -1952,6 +2294,12 @@ pub fn field_members(
         "total": total,
         "next_offset": (next < total).then_some(next),
         "members": members,
+    });
+    blank::reason_nulls(&mut data, |key: &str| match key {
+        "next_offset" => blank::not_applicable(format!(
+            "마지막 쪽 — 구성 종목 {total}개를 이 쪽까지 모두 실음, 다음 쪽 없음"
+        )),
+        _ => missing_value(key, "분야 구성 종목 쪽"),
     });
     let mut files = graph.files.clone();
     files.push(index.lake_file.clone());
@@ -1991,17 +2339,29 @@ fn relation_extras(
     // Memberships and the sectors they span.
     let mut memberships = Vec::new();
     let mut spanned: BTreeSet<usize> = BTreeSet::new();
+    // A producer class carries no date of its own (its source file's is `sources_as_of`).
+    let class_as_of = || {
+        blank::not_applicable(
+            "분야·세부 업종 소속은 생산자 분류 — 소속별 기준일 없음(원천 파일 기준일은 지도의 sources_as_of)",
+        )
+    };
     if let Some(f) = field {
         let fl = &t.fields[f];
         if let Some(s) = fl.sector {
             spanned.insert(s);
         }
-        memberships.push(json!({
+        let mut row = json!({
             "kind": "FIELD", "id": fl.id, "name": fl.name,
             "sector": fl.sector.and_then(|s| tax.map(|x| x.sectors[s].id.clone())),
             "source": if market == "KR" { "KIS 지수업종" } else { "NASDAQ 스크리너" },
             "as_of": null,
-        }));
+        });
+        blank::reason_nulls(&mut row, |key: &str| match key {
+            "sector" => t.field_sector_blank(f),
+            "as_of" => class_as_of(),
+            _ => missing_value(key, "분야 소속"),
+        });
+        memberships.push(row);
     }
     if let Some(fi) = node.fund {
         let fund = &graph.funds[fi];
@@ -2009,21 +2369,53 @@ fn relation_extras(
         if let Some(s) = sector {
             spanned.insert(s);
         }
-        memberships.push(json!({
+        let mut row = json!({
             "kind": "SECTOR_ETF", "id": fund.id, "name": fund.name,
             "sector": sector.and_then(|s| tax.map(|x| x.sectors[s].id.clone())),
             "source": if market == "KR" { "TIGER 200 섹터 ETF 편입(관측 전용)" } else { "SPDR 섹터 ETF 편입(관측 전용)" },
             "as_of": fund.as_of,
-        }));
+        });
+        blank::reason_nulls(&mut row, |key: &str| match key {
+            "sector" if tax.is_none() => blank::unjudgeable(
+                format!(
+                    "선언 매핑(atlas_taxonomy)이 읽히지 않아 펀드의 섹터를 정하지 못함 — {}",
+                    t.taxonomy_json["blank_reason"]
+                        .as_str()
+                        .unwrap_or("선언 매핑 없음")
+                ),
+                "config/atlas_taxonomy.v1.json",
+                "없음·읽지 못함",
+            ),
+            "sector" => blank::unjudgeable(
+                format!(
+                    "선언 매핑(fund_sectors)에 펀드 {} 의 섹터가 없음",
+                    fund.code
+                ),
+                "config/atlas_taxonomy.v1.json fund_sectors",
+                "선언 없음",
+            ),
+            "name" => name_reason(fund),
+            "as_of" => group_as_of_reason(GroupKind::Fund),
+            _ => missing_value(key, "섹터 ETF 소속"),
+        });
+        memberships.push(row);
     }
     if let Some(ii) = node.industry {
         let industry = &graph.industries[ii];
-        memberships.push(json!({
+        let mut row = json!({
             "kind": "US_INDUSTRY", "id": industry.id, "name": industry.name,
             "sector": null,
             "source": "NASDAQ 스크리너 세부 업종(섹터를 가로지르는 같은 라벨)",
             "as_of": null,
-        }));
+        });
+        blank::reason_nulls(&mut row, |key: &str| match key {
+            "sector" => blank::not_applicable(
+                "세부 업종은 섹터를 가로지르는 같은 라벨 — 한 섹터에 속하지 않음",
+            ),
+            "as_of" => class_as_of(),
+            _ => missing_value(key, "세부 업종 소속"),
+        });
+        memberships.push(row);
     }
     out.insert("memberships".into(), Value::Array(memberships));
     out.insert(
@@ -2043,7 +2435,7 @@ fn relation_extras(
                     .and_then(|s| m.sector_rs.get(s))
                     .map(|s| &s[w]);
                 let p = |v: Option<f64>| v.map(tree::round3);
-                json!({
+                let mut row = json!({
                     "window": window,
                     "base_date": m.windows[w].base_date.map(lake::date_text),
                     "return_pct": p(r.ret),
@@ -2057,18 +2449,43 @@ fn relation_extras(
                     "sector_vs_market_pct": p(sr.and_then(|x| x.vs_market)),
                     "rank_in_field": r.rank.map_or(Value::Null, |(rank, of)| json!({"rank": rank, "of": of})),
                     "blank_reason": r.blank.clone().or_else(|| m.windows[w].blank.clone()),
-                })
+                });
+                // Without its own return the window says why (`blank_reason`); a measured one
+                // names the return it is compared with that is missing.
+                if r.ret.is_some() {
+                    blank::reason_nulls(&mut row, |key: &str| t.rs_blank(m, field, w, key));
+                }
+                row
             })
             .collect();
-        json!({
+        let bench_why = || {
+            blank::unjudgeable(
+                format!(
+                    "기준 종목 없음 — {}",
+                    m.benchmark["blank_reason"]
+                        .as_str()
+                        .unwrap_or("기준 종목 등록부에 이 시장 없음")
+                ),
+                "python/stockbot_io/universe/benchmarks.v1.json",
+                "없음·읽지 못함",
+            )
+        };
+        let mut benchmark = json!({"instrument_id": m.benchmark["instrument_id"], "name": m.benchmark["name"]});
+        blank::reason_nulls(&mut benchmark, |_key: &str| bench_why());
+        let mut block = json!({
             "as_of": m.as_of.map(lake::date_text),
-            "benchmark": {"instrument_id": m.benchmark["instrument_id"], "name": m.benchmark["name"]},
+            "benchmark": benchmark,
             "weight_basis": m.weight_basis,
             "windows": windows,
             "desk": tree::RS_DESK,
             "runner": tree::rs_member_json(index.bot(market), &node.code),
             "blank_reason": m.benchmark["blank_reason"],
-        })
+        });
+        blank::reason_nulls(&mut block, |key: &str| match key {
+            "as_of" => bench_why(),
+            _ => missing_value(key, "상대강도"),
+        });
+        block
     });
     out.insert("rs".into(), rs.unwrap_or(Value::Null));
     // §21.2: standing in the sector, weights, 52-week position, verdicts, same issuer, logo.
@@ -2080,61 +2497,115 @@ fn relation_extras(
         }),
     );
     let weights = facts.and_then(|f| f.weights.get(at).copied());
-    out.insert(
-        "weights".into(),
-        json!({
-            "field_bp": weights.and_then(|w| w.0),
-            "sector_bp": weights.and_then(|w| w.1),
-            "basis": "시총 ÷ 분야(섹터의 이 시장 부분) 시총 합, 만분율 — 현재 시총 원천",
-            "blank_reason": weights.is_none_or(|w| w.0.is_none()).then_some(if node.cap.is_none() { "시총 없음" } else { "분야 시총 합 없음" }),
-        }),
-    );
+    let mut weights_cell = json!({
+        "field_bp": weights.and_then(|w| w.0),
+        "sector_bp": weights.and_then(|w| w.1),
+        "basis": "시총 ÷ 분야(섹터의 이 시장 부분) 시총 합, 만분율 — 현재 시총 원천",
+        "blank_reason": weights.is_none_or(|w| w.0.is_none()).then_some(if node.cap.is_none() { "시총 없음" } else { "분야 시총 합 없음" }),
+    });
+    // `graph::share_bp`: a part has a share exactly when its own cap is known and it has a
+    // parent (a field; a field with a declared sector).
+    blank::reason_nulls(&mut weights_cell, |key: &str| match key {
+        _ if weights.is_none() => no_facts(),
+        _ if node.cap.is_none() => cap_reason(node),
+        _ if field.is_none() => blank::not_applicable(unassigned_reason),
+        "sector_bp" => match field {
+            Some(f) if t.fields[f].sector.is_none() => t.field_sector_blank(f),
+            _ => missing_value(key, "종목 비중"),
+        },
+        _ => missing_value(key, "종목 비중"),
+    });
+    out.insert("weights".into(), weights_cell);
     let snapshot = index.analysis_of(market);
     let position = facts.and_then(|f| f.positions.get(&node.code));
-    out.insert(
-        "position52".into(),
-        json!({
-            "pct": position.and_then(|p| p.week52_pct).map(|v| (v * 10.0).round() / 10.0),
-            "high_252": position.and_then(|p| p.high_252),
-            "low_252": position.and_then(|p| p.low_252),
-            "close": position.and_then(|p| p.close),
-            "close_date": position.and_then(|p| p.close_date.clone()),
-            "source": "analysis_universe.v1",
-            "date": snapshot.map(|s| s.date.clone()),
-            "blank_reason": match (snapshot, position.and_then(|p| p.week52_pct)) {
-                (None, _) => facts.and_then(|f| f.analysis["blank_reason"].as_str().map(str::to_string)),
-                (Some(_), None) => Some("1단 분석에 이 종목의 52주 위치 없음(일봉 252세션 미만 또는 분석 밖)".to_string()),
-                _ => None,
-            },
-        }),
-    );
+    // Why stage 1 says nothing of the instrument: no partition for the market (its reason).
+    let analysis_absent = || {
+        blank::unjudgeable(
+            format!(
+                "1단 전 종목 분석 없음 — {}",
+                facts
+                    .and_then(|f| f.analysis["blank_reason"].as_str())
+                    .unwrap_or("이 시장의 analysis_universe 파티션 없음")
+            ),
+            "data/lake/analysis/analysis_universe",
+            "없음",
+        )
+    };
+    let mut position_cell = json!({
+        "pct": position.and_then(|p| p.week52_pct).map(|v| (v * 10.0).round() / 10.0),
+        "high_252": position.and_then(|p| p.high_252),
+        "low_252": position.and_then(|p| p.low_252),
+        "close": position.and_then(|p| p.close),
+        "close_date": position.and_then(|p| p.close_date.clone()),
+        "source": "analysis_universe.v1",
+        "date": snapshot.map(|s| s.date.clone()),
+        "blank_reason": match (snapshot, position.and_then(|p| p.week52_pct)) {
+            (None, _) => facts.and_then(|f| f.analysis["blank_reason"].as_str().map(str::to_string)),
+            (Some(_), None) => Some("1단 분석에 이 종목의 52주 위치 없음(일봉 252세션 미만 또는 분석 밖)".to_string()),
+            _ => None,
+        },
+    });
+    blank::reason_nulls(&mut position_cell, |key: &str| match (snapshot, position) {
+        (None, _) => analysis_absent(),
+        (Some(_), None) => blank::unjudgeable(
+            "1단 분석 파티션에 이 종목 행이 없음",
+            "analysis_universe.v1",
+            "행 없음",
+        ),
+        (Some(_), Some(_)) => blank::unjudgeable(
+            format!(
+                "1단 분석 행에 {key} 값이 비어 있음 — 일봉 252세션 미만이면 52주 값을 내지 않음"
+            ),
+            "analysis_universe.v1",
+            "값 없음",
+        ),
+    });
+    out.insert("position52".into(), position_cell);
     let verdicts: Vec<Value> = snapshot
         .map(|s| s.verdicts(&node.code))
         .unwrap_or_default()
         .into_iter()
         .map(|v| {
-            json!({
+            let mut row = json!({
                 "metric": v.metric, "unit": v.unit, "value": v.value, "status": v.status,
                 "group": v.group, "sample": v.sample, "percentile": v.percentile,
                 "position": v.position, "verdict": v.verdict, "blank_reason": v.blank_reason,
-            })
+            });
+            // The producer's row reason covers a comparison it could not make; a compared
+            // metric without a direction has no verdict.
+            if v.blank_reason.is_none() {
+                blank::reason_nulls(&mut row, |key: &str| match key {
+                    "verdict" => {
+                        blank::not_applicable("방향(유리·불리)이 정해지지 않은 지표 — 판정 없음")
+                    }
+                    "unit" => blank::not_applicable("단위 없는 지표(비율·배수)"),
+                    _ => blank::unjudgeable(
+                        format!("1단 판정 행(analysis_evaluations)에 {key} 값이 비어 있음"),
+                        "analysis_evaluations.v1",
+                        "값 없음",
+                    ),
+                });
+            }
+            row
         })
         .collect();
-    out.insert(
-        "verdicts".into(),
-        json!({
-            "source": "analysis_evaluations.v1(같은 시장 · 같은 섹터 비교 — 생산자 판정 그대로)",
-            "date": snapshot.map(|s| s.date.clone()),
-            "metrics": verdicts,
-            "blank_reason": if snapshot.is_none() {
-                facts.and_then(|f| f.analysis["blank_reason"].as_str().map(str::to_string))
-            } else if verdicts.is_empty() {
-                Some("1단 판정에 이 종목 행 없음".to_string())
-            } else {
-                None
-            },
-        }),
-    );
+    let mut verdicts_cell = json!({
+        "source": "analysis_evaluations.v1(같은 시장 · 같은 섹터 비교 — 생산자 판정 그대로)",
+        "date": snapshot.map(|s| s.date.clone()),
+        "metrics": verdicts,
+        "blank_reason": if snapshot.is_none() {
+            facts.and_then(|f| f.analysis["blank_reason"].as_str().map(str::to_string))
+        } else if verdicts.is_empty() {
+            Some("1단 판정에 이 종목 행 없음".to_string())
+        } else {
+            None
+        },
+    });
+    blank::reason_nulls(&mut verdicts_cell, |key: &str| match key {
+        "date" => analysis_absent(),
+        _ => missing_value(key, "1단 판정"),
+    });
+    out.insert("verdicts".into(), verdicts_cell);
     let issuers: Vec<Value> = graph::instrument_edges(index, market)
         .into_iter()
         .filter(|e| e["kind"] == "SAME_ISSUER")
@@ -2147,10 +2618,21 @@ fn relation_extras(
             } else {
                 return None;
             };
-            Some(json!({
+            let mut row = json!({
                 "market": other["market"], "code": other["code"], "name": other["name"],
                 "basis": e["basis"], "evidence_url": e["evidence_url"], "review_state": e["review_state"],
-            }))
+            });
+            // The edge's own reasons (`graph::instrument_edges`) travel with its cells.
+            for key in ["basis", "evidence_url", "review_state"] {
+                let own = &e[format!("{key}_blank_reason").as_str()];
+                if !own.is_null() {
+                    row[format!("{key}_blank_reason")] = own.clone();
+                }
+            }
+            blank::reason_nulls(&mut row, |key: &str| {
+                missing_value(key, "동일 발행사 상대 종목")
+            });
+            Some(row)
         })
         .collect();
     out.insert("issuers".into(), Value::Array(issuers));
@@ -2196,14 +2678,19 @@ fn relation_extras(
             .map(|(o, basis)| {
                 let other = &t.fields[o];
                 let og = graph_of(index, other.market);
-                json!({
+                let mut row = json!({
                     "field": t.field_ref(o),
                     "basis": basis,
                     "review_state": t.review_state(),
                     "count": other.members.len(),
-                    "rs": tree::group_rs_json(&other.rs, true),
+                    "rs": t.field_rs_json(o),
                     "leaders": t.leaders(o, og).into_iter().map(|m| t.peer_json(og, m, None)).collect::<Vec<_>>(),
-                })
+                });
+                blank::reason_nulls(&mut row, |key: &str| match key {
+                    "review_state" => t.review_state_blank(),
+                    _ => missing_value(key, "다른 시장 대응 분야"),
+                });
+                row
             })
             .collect(),
         _ => Vec::new(),
@@ -2222,9 +2709,16 @@ pub enum Refused {
     NotFound(String),
 }
 
+/// One member of a group as the relations model lists it (and `ui.symbol_quick.v1` copies),
+/// its cap's blank with the cap source's cause ([`cap_reason`]).
 fn member_json(graph: &MarketGraph, index: usize) -> Value {
     let node = &graph.nodes[index];
-    json!({"code": node.code, "name": node.name, "mcap": node.cap})
+    let mut out = json!({"code": node.code, "name": node.name, "mcap": node.cap});
+    blank::reason_nulls(&mut out, |key: &str| match key {
+        "mcap" => cap_reason(node),
+        _ => missing_value(key, "묶음 구성 종목"),
+    });
+    out
 }
 
 fn basis_of(graph: &MarketGraph, kind: GroupKind) -> Value {
@@ -2275,7 +2769,12 @@ pub fn relations(
     let node = &graph.nodes[at];
     let group_ref = |kind: GroupKind, i: usize| {
         let g = graph.group(kind, i);
-        json!({"kind": kind.code(), "id": g.id, "code": g.code, "name": g.name, "name_status": g.name_status, "connects": g.connects})
+        let mut out = json!({"kind": kind.code(), "id": g.id, "code": g.code, "name": g.name, "name_status": g.name_status, "connects": g.connects});
+        blank::reason_nulls(&mut out, |key: &str| match key {
+            "name" => name_reason(g),
+            _ => missing_value(key, "종목의 묶음"),
+        });
+        out
     };
     let groups: Vec<Value> = graph
         .groups_of(node)
@@ -2292,7 +2791,7 @@ pub fn relations(
             } else {
                 Vec::new()
             };
-            json!({
+            let mut row = json!({
                 "kind": kind.code(),
                 "id": g.id,
                 "code": g.code,
@@ -2305,7 +2804,13 @@ pub fn relations(
                 "members": shown,
                 "members_truncated": depth == 2 && g.connects && peers.len() > PEER_CAP,
                 "blank_reason": (!g.connects).then_some("분류가 없는 종목끼리는 잇지 않음"),
-            })
+            });
+            blank::reason_nulls(&mut row, |key: &str| match key {
+                "name" => name_reason(g),
+                "as_of" => group_as_of_reason(kind),
+                _ => missing_value(key, "종목의 묶음"),
+            });
+            row
         })
         .collect();
     let links: Vec<Value> = index
@@ -2330,7 +2835,13 @@ pub fn relations(
                 if depth == 2 {
                     end["sector"] = {
                         let s = &g.sectors[g.nodes[i].sector];
-                        json!({"id": s.id, "name": s.name, "name_status": s.name_status})
+                        let mut sector =
+                            json!({"id": s.id, "name": s.name, "name_status": s.name_status});
+                        blank::reason_nulls(&mut sector, |key: &str| match key {
+                            "name" => name_reason(s),
+                            _ => missing_value(key, "연계 상대의 섹터"),
+                        });
+                        sector
                     };
                 }
             }
@@ -2357,15 +2868,44 @@ pub fn relations(
             json!({"status": status.code(), "first_date": null, "last_date": null, "sessions": null, "blank_reason": index.lake_file.blank_reason})
         }
     };
-    let runtime = json!({
+    let mut runtime = json!({
         "status": bot.status,
         "blank_reason": bot.source.get("blank_reason").cloned().unwrap_or(Value::Null),
         "as_of": bot.source.get("as_of").cloned().unwrap_or(Value::Null),
         "bound": (bot.status != "NOT_CONFIGURED").then(|| state.is_some_and(|s| s.bound)),
-        "candidates": state.map(|s| s.candidates.iter().map(|(id, st, entry, strategy)| json!({
-            "candidate_id": id, "state": st, "entry_state": entry, "strategy_id": strategy,
-        })).collect::<Vec<_>>()).unwrap_or_default(),
+        "candidates": state.map(|s| s.candidates.iter().map(|(id, st, entry, strategy)| {
+            let mut row = json!({
+                "candidate_id": id, "state": st, "entry_state": entry, "strategy_id": strategy,
+            });
+            blank::reason_nulls(&mut row, |key: &str| match key {
+                "entry_state" => blank::not_applicable(
+                    "시나리오 준비(SCENARIO_READY) 전 — 진입 상태 없음",
+                ),
+                _ => missing_value(key, "러너 열린 후보"),
+            });
+            row
+        }).collect::<Vec<_>>()).unwrap_or_default(),
         "held": (bot.status != "NOT_CONFIGURED").then(|| state.map_or(0, |s| s.held)),
+    });
+    // The runner header's own `as_of` reason (`runtime::source_block`), else why it was not read.
+    let as_of_own = bot
+        .source
+        .get("as_of_blank_reason")
+        .filter(|why| !why.is_null())
+        .cloned();
+    blank::reason_nulls(&mut runtime, |key: &str| match key {
+        "as_of" => as_of_own.clone().unwrap_or_else(|| match bot.status {
+            "NOT_CONFIGURED" => blank::not_applicable(
+                "러너 배포 설정 없음(NOT_CONFIGURED) — 러너 틱 기록 시각 없음",
+            ),
+            _ => blank::not_ready(
+                "임포터가 아직 러너 원천을 읽지 않음 — 첫 틱 전",
+                None,
+                None,
+                "",
+            ),
+        }),
+        _ => runner_unset(bot, key),
     });
     let links_blank = links.is_empty().then(|| {
         index
@@ -2375,22 +2915,27 @@ pub fn relations(
             .unwrap_or_else(|| "이 종목에 닿는 활성 연계 관계 없음".to_string())
     });
     let extras = relation_extras(index, market, at, depth);
+    let mut center = json!({
+        "code": node.code,
+        "name": node.name,
+        "board": node.board,
+        "mcap": node.cap,
+        "mcap_unit": graph.mcap_unit,
+        "sector": group_ref(GroupKind::Sector, node.sector),
+        "industry": node.industry.map(|i| group_ref(GroupKind::Industry, i)),
+        "industry_blank_reason": node.industry.is_none().then(|| graph.industries_blank_reason.clone().unwrap_or_else(|| "이 종목의 세부 업종 없음".to_string())),
+        "fund": node.fund.map(|i| group_ref(GroupKind::Fund, i)),
+        "fund_blank_reason": node.fund.is_none().then(|| graph.funds_blank_reason.clone().unwrap_or_else(|| "어느 섹터 ETF 에도 (단독으로) 편입되지 않음".to_string())),
+    });
+    blank::reason_nulls(&mut center, |key: &str| match key {
+        "mcap" => cap_reason(node),
+        _ => missing_value(key, "관계 중심 종목"),
+    });
     let mut data = json!({
         "market": market,
         "code": code,
         "depth": depth,
-        "center": {
-            "code": node.code,
-            "name": node.name,
-            "board": node.board,
-            "mcap": node.cap,
-            "mcap_unit": graph.mcap_unit,
-            "sector": group_ref(GroupKind::Sector, node.sector),
-            "industry": node.industry.map(|i| group_ref(GroupKind::Industry, i)),
-            "industry_blank_reason": node.industry.is_none().then(|| graph.industries_blank_reason.clone().unwrap_or_else(|| "이 종목의 세부 업종 없음".to_string())),
-            "fund": node.fund.map(|i| group_ref(GroupKind::Fund, i)),
-            "fund_blank_reason": node.fund.is_none().then(|| graph.funds_blank_reason.clone().unwrap_or_else(|| "어느 섹터 ETF 에도 (단독으로) 편입되지 않음".to_string())),
-        },
+        "center": center,
         "bot": {"lake": lake, "runtime": runtime},
         "groups": groups,
         "links": links,
@@ -2401,6 +2946,15 @@ pub fn relations(
     if let Some(object) = data.as_object_mut() {
         object.extend(extras);
     }
+    // The relative-strength block hangs on the tree's part for the market.
+    blank::reason_nulls(&mut data, |key: &str| match key {
+        "rs" => blank::unjudgeable(
+            "이 시장의 상대강도 표가 없음 — 아틀라스 분류 계층이 아직 만들어지지 않음",
+            "아틀라스 분류 계층(atlas tree)",
+            "없음",
+        ),
+        _ => missing_value(key, "관계 그래프"),
+    });
     let mut files = graph.files.clone();
     files.push(index.lake_file.clone());
     files.extend(index.tree_files.iter().cloned());

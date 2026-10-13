@@ -16,6 +16,14 @@
 //! `text` is always a sentence; a detail the producer does not know is left out, never `null`.
 //! [`reasonless_nulls`] is the contract check a surface's golden runs once its blanks are
 //! reasoned: no `null` without a reason beside it, no malformed reason.
+//!
+//! A model may say a repeated reason once: [`intern_reasons`] moves every reason object that
+//! occurs more than once into the data's [`REASON_DICT`] (`{"r1": {code, text, …}, …}`) and leaves
+//! `{"ref": "r1"}` in each cell (lead 46 2026-10-13: the P-01 drawer's size). A `ref` names an
+//! entry of the nearest enclosing object's dictionary (the data's root, also when the data sits in
+//! an envelope), or it is malformed.
+
+use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 
@@ -117,14 +125,98 @@ pub fn reason_nulls(row: &mut Value, why: impl Fn(&str) -> Value) {
     }
 }
 
+/// The key of a model's reason dictionary ([`intern_reasons`]).
+pub const REASON_DICT: &str = "reason_dict";
+
+/// Whether `key` holds a blank reason (a row's `blank_reason`, a cell's `<field>_blank_reason`).
+fn is_reason_key(key: &str) -> bool {
+    key == "blank_reason" || key.ends_with("_blank_reason")
+}
+
+/// Says each repeated reason of `data` (a model's data object) once: every reason object that
+/// occurs more than once moves into `data[REASON_DICT]` under `r1`, `r2`, … (in the order of
+/// first appearance — the data's own key order) and each cell keeps `{"ref": "rN"}`. A sentence
+/// reason, and an object reason that occurs once, stay whole. Nothing happens to anything but an
+/// object, or to data that already has its dictionary.
+pub fn intern_reasons(data: &mut Value) {
+    if !data.is_object() || data.get(REASON_DICT).is_some() {
+        return;
+    }
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    count_reasons(data, &mut counts);
+    let mut ids: BTreeMap<String, String> = BTreeMap::new();
+    let mut dict = Map::new();
+    intern_into(data, &counts, &mut ids, &mut dict);
+    if let (Value::Object(map), false) = (data, dict.is_empty()) {
+        map.insert(REASON_DICT.into(), Value::Object(dict));
+    }
+}
+
+fn count_reasons(value: &Value, counts: &mut BTreeMap<String, usize>) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                if is_reason_key(key) {
+                    if child.is_object() {
+                        *counts.entry(child.to_string()).or_default() += 1;
+                    }
+                } else {
+                    count_reasons(child, counts);
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| count_reasons(item, counts)),
+        _ => {}
+    }
+}
+
+fn intern_into(
+    value: &mut Value,
+    counts: &BTreeMap<String, usize>,
+    ids: &mut BTreeMap<String, String>,
+    dict: &mut Map<String, Value>,
+) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map.iter_mut() {
+                if !is_reason_key(key) {
+                    intern_into(child, counts, ids, dict);
+                    continue;
+                }
+                if !child.is_object() {
+                    continue;
+                }
+                let text = child.to_string();
+                if counts.get(&text).copied().unwrap_or(0) < 2 {
+                    continue;
+                }
+                let next = ids.len() + 1;
+                let id = ids
+                    .entry(text)
+                    .or_insert_with(|| format!("r{next}"))
+                    .clone();
+                dict.entry(id.clone()).or_insert_with(|| child.clone());
+                *child = json!({ "ref": id });
+            }
+        }
+        Value::Array(items) => {
+            for item in items.iter_mut() {
+                intern_into(item, counts, ids, dict);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The paths (`$.a.b[]`) of `null` values with no reason beside them, and of malformed reasons
 /// (`…: malformed reason`). A `null` at `k` is explained by a `k_blank_reason` or a row
-/// `blank_reason` in the same object: a non-empty sentence or an object with a closed `code` and a
-/// `text`. Reason keys (`blank_reason`, `*_reason`) are not values; blank reasons are checked, not
-/// walked.
+/// `blank_reason` in the same object: a non-empty sentence, an object with a closed `code` and a
+/// `text`, or a `{"ref"}` to an entry of the nearest enclosing [`REASON_DICT`] that is one. Reason
+/// keys (`blank_reason`, `*_reason`) are not values; blank reasons and dictionary entries are
+/// checked, not walked.
 pub fn reasonless_nulls(value: &Value) -> Vec<String> {
     let mut out = Vec::new();
-    walk(value, "$", &mut out);
+    walk(value, "$", None, &mut out);
     out
 }
 
@@ -134,11 +226,22 @@ enum Given {
     Malformed,
 }
 
-fn given(value: Option<&Value>) -> Given {
+fn given(value: Option<&Value>, dict: Option<&Map<String, Value>>) -> Given {
     match value {
         None | Some(Value::Null) => Given::Absent,
         Some(Value::String(text)) if text.trim().is_empty() => Given::Absent,
         Some(Value::String(_)) => Given::Present,
+        // A dictionary entry is a reason object itself, never another ref.
+        Some(Value::Object(map)) if map.len() == 1 && map.contains_key("ref") => {
+            match map
+                .get("ref")
+                .and_then(Value::as_str)
+                .and_then(|id| dict?.get(id))
+            {
+                Some(entry) if entry.get("ref").is_none() => given(Some(entry), None),
+                _ => Given::Malformed,
+            }
+        }
         Some(Value::Object(map))
             if map
                 .get("code")
@@ -155,20 +258,34 @@ fn given(value: Option<&Value>) -> Given {
     }
 }
 
-fn walk(value: &Value, path: &str, out: &mut Vec<String>) {
+fn walk(value: &Value, path: &str, dict: Option<&Map<String, Value>>, out: &mut Vec<String>) {
     match value {
         Value::Object(map) => {
-            let row = given(map.get("blank_reason"));
+            let dict = map.get(REASON_DICT).and_then(Value::as_object).or(dict);
+            let row = given(map.get("blank_reason"), dict);
             for (key, child) in map {
                 let here = format!("{path}.{key}");
-                if key == "blank_reason" || key.ends_with("_blank_reason") {
-                    if matches!(given(Some(child)), Given::Malformed) {
+                if key == REASON_DICT {
+                    match child.as_object() {
+                        Some(entries) => {
+                            for (id, entry) in entries {
+                                if !matches!(given(Some(entry), None), Given::Present) {
+                                    out.push(format!("{here}.{id}: malformed reason"));
+                                }
+                            }
+                        }
+                        None => out.push(format!("{here}: malformed reason")),
+                    }
+                    continue;
+                }
+                if is_reason_key(key) {
+                    if matches!(given(Some(child), dict), Given::Malformed) {
                         out.push(format!("{here}: malformed reason"));
                     }
                     continue;
                 }
                 if child.is_null() {
-                    let own = given(map.get(&format!("{key}_blank_reason")));
+                    let own = given(map.get(&format!("{key}_blank_reason")), dict);
                     if !key.ends_with("_reason")
                         && !matches!(own, Given::Present)
                         && !matches!(row, Given::Present)
@@ -177,13 +294,13 @@ fn walk(value: &Value, path: &str, out: &mut Vec<String>) {
                     }
                     continue;
                 }
-                walk(child, &here, out);
+                walk(child, &here, dict, out);
             }
         }
         Value::Array(items) => {
             let here = format!("{path}[]");
             for item in items {
-                walk(item, &here, out);
+                walk(item, &here, dict, out);
             }
         }
         _ => {}
@@ -220,6 +337,46 @@ mod tests {
         assert_eq!(
             error("읽기 오류", "runtime.sqlite", "locked", None),
             json!({"code": "ERROR", "text": "읽기 오류", "source": "runtime.sqlite", "message": "locked"})
+        );
+        // The dictionary: a repeated reason is said once, each cell keeps a ref; a ref to no
+        // entry is malformed.
+        let gone = not_applicable("한 번만 말할 사유");
+        let mut model = json!({
+            "a": null, "a_blank_reason": gone,
+            "rows": [{"b": null, "b_blank_reason": gone}, {"c": null, "c_blank_reason": "문장 사유"}],
+            "d": null, "d_blank_reason": not_applicable("한 번 나온 사유"),
+        });
+        intern_reasons(&mut model);
+        assert_eq!(model["a_blank_reason"], json!({"ref": "r1"}));
+        assert_eq!(model["rows"][0]["b_blank_reason"], json!({"ref": "r1"}));
+        assert_eq!(model[REASON_DICT]["r1"], gone);
+        assert_eq!(model["d_blank_reason"]["code"], "NOT_APPLICABLE");
+        assert_eq!(model["rows"][1]["c_blank_reason"], "문장 사유");
+        assert!(reasonless_nulls(&model).is_empty(), "{model}");
+        let mut again = model.clone();
+        intern_reasons(&mut again);
+        assert_eq!(again, model);
+        let envelope = json!({"data": model.clone(), "x": null, "x_blank_reason": {"ref": "r1"}});
+        assert_eq!(
+            reasonless_nulls(&envelope),
+            ["$.x", "$.x_blank_reason: malformed reason"]
+        );
+        let mut bad = model.clone();
+        bad[REASON_DICT]["r1"] = json!({"ref": "r1"});
+        assert_eq!(
+            reasonless_nulls(&bad),
+            [
+                "$.a",
+                "$.a_blank_reason: malformed reason",
+                "$.reason_dict.r1: malformed reason",
+                "$.rows[].b",
+                "$.rows[].b_blank_reason: malformed reason",
+            ]
+        );
+        model["a_blank_reason"] = json!({"ref": "r9"});
+        assert_eq!(
+            reasonless_nulls(&model),
+            ["$.a", "$.a_blank_reason: malformed reason"]
         );
         // A later pass keeps the reason the builder gave and fills only the new blank.
         let mut row = json!({"a": null, "b": null, "b_blank_reason": "빌더 사유"});

@@ -337,7 +337,17 @@ fn files_json(files: &[stock_host::surface_http::envelope::SourceFile]) -> Value
     )
 }
 
+/// SB-52: every blank of an atlas model carries its reason (`blank::reasonless_nulls`).
+fn assert_reasoned(name: &str, data: &Value) {
+    let unreasoned = stock_host::surface_http::blank::reasonless_nulls(data);
+    assert!(
+        unreasoned.is_empty(),
+        "{name}: null without a reason at {unreasoned:?}"
+    );
+}
+
 fn output_golden(name: &str, output: &ModelOutput, root: &Path) {
+    assert_reasoned(name, &output.data);
     golden(
         name,
         &portable(
@@ -415,6 +425,7 @@ fn golden_atlas_models_for_both_markets() {
     ] {
         let (data, files) =
             atlas::relations(&index, Some(market), Some(code), Some(depth)).unwrap();
+        assert_reasoned(name, &data);
         golden(
             name,
             &portable(
@@ -429,6 +440,7 @@ fn golden_atlas_models_for_both_markets() {
     ] {
         let (data, files) =
             atlas::field_members(&index, Some(market), Some(id), None, None).unwrap();
+        assert_reasoned(name, &data);
         golden(
             name,
             &portable(
@@ -1618,6 +1630,7 @@ fn a_kept_rotation_is_served_until_a_part_it_read_is_rebuilt() {
 }
 
 fn output_golden_value(name: &str, value: &Value, root: &Path) {
+    assert_reasoned(name, value);
     golden(name, &portable(value, root));
 }
 

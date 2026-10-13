@@ -44,8 +44,9 @@ use stock_strategy::runner_facts::{MemberReading, SectionStatus, SectorMemberRow
 
 use super::lake::{Series, date_text, usable_closes};
 use super::taxonomy::{Benchmarks, Taxonomy};
-use super::{BotFacts, MarketGraph, sort_members};
+use super::{BotFacts, MarketGraph, cap_reason, sort_members};
 use crate::legacy_import::py::rfc3339_micros;
+use crate::surface_http::blank;
 use crate::surface_http::runtime::session_date;
 
 /// Relative-strength windows, sessions (§21.3 E: 5 added 2026-10-08). Readers
@@ -91,25 +92,29 @@ fn runner_absent(bot: &BotFacts) -> String {
 /// grade reads it; NOT_READY with why when there is none.
 pub fn rs_runner_json(bot: &BotFacts, market: &str) -> Value {
     match &bot.runner {
-        Some(doc) => json!({
-            "used": true,
-            "status": "READY",
-            "blank_reason": null,
-            "text": RS_RUNNER,
-            "market": market,
-            "section": doc.status,
-            "basis": doc.basis,
-            "why": doc.why,
-            "as_of": session_date(doc.as_of_ns),
-            "computed_at": at_text(doc.computed_at_ns),
-            "published_at": at_text(doc.published_at_ns),
-            "horizon_sessions": doc.params.horizon_sessions,
-            "universe": doc.universe,
-            "with_bar": doc.with_bar,
-            "members": doc.members,
-            "left_out": doc.left_out,
-            "sectors": doc.sectors,
-        }),
+        Some(doc) => {
+            let mut out = json!({
+                "used": true,
+                "status": "READY",
+                "blank_reason": null,
+                "text": RS_RUNNER,
+                "market": market,
+                "section": doc.status,
+                "basis": doc.basis,
+                "why": doc.why,
+                "as_of": session_date(doc.as_of_ns),
+                "computed_at": at_text(doc.computed_at_ns),
+                "published_at": at_text(doc.published_at_ns),
+                "horizon_sessions": doc.params.horizon_sessions,
+                "universe": doc.universe,
+                "with_bar": doc.with_bar,
+                "members": doc.members,
+                "left_out": doc.left_out,
+                "sectors": doc.sectors,
+            });
+            blank::reason_nulls(&mut out, |key: &str| section_blank(doc.status, key));
+            out
+        }
         None => json!({
             "used": false,
             "status": "NOT_READY",
@@ -154,7 +159,7 @@ pub fn rs_member_json(bot: &BotFacts, code: &str) -> Value {
         .per_code
         .get(code)
         .and_then(|state| state.runner.as_ref());
-    let (reading, blank) = match (doc.status, member) {
+    let (reading, why) = match (doc.status, member) {
         (SectionStatus::NoMap, _) => (Value::Null, doc.why.clone()),
         (SectionStatus::Built, None) => (Value::Null, Some(RS_MEMBER_ABSENT.to_string())),
         (SectionStatus::Built, Some(member)) => {
@@ -181,17 +186,69 @@ pub fn rs_member_json(bot: &BotFacts, code: &str) -> Value {
             (reading, None)
         }
     };
-    json!({
+    let mut out = json!({
         "used": true,
         "status": "READY",
-        "blank_reason": blank,
+        "blank_reason": why,
         "text": RS_RUNNER,
         "sector": member.and_then(|m| m.sector.clone()),
         "reading": reading,
         "as_of": session_date(doc.as_of_ns),
         "computed_at": at_text(doc.computed_at_ns),
         "published_at": at_text(doc.published_at_ns),
-    })
+    });
+    blank::reason_nulls(&mut out, |key: &str| match (key, member) {
+        ("sector" | "reading", _) if doc.status == SectionStatus::NoMap => blank::unjudgeable(
+            doc.why.clone().map_or_else(
+                || {
+                    "러너가 이 시장 섹터 단면을 만들지 못함(NO_MAP) — 단면이 사유를 싣지 않음"
+                        .to_string()
+                },
+                |why| format!("러너가 이 시장 섹터 단면을 만들지 못함(NO_MAP) — {why}"),
+            ),
+            "러너 섹터 단면(runner_sector_rs)",
+            "단면 없음",
+        ),
+        ("sector" | "reading", None) => blank::not_applicable(RS_MEMBER_ABSENT),
+        ("sector", Some(row)) => match &row.left_out {
+            Some(left_out) => {
+                blank::not_applicable(format!("러너 단면이 이 종목을 뺌 — {left_out}"))
+            }
+            None => blank::unjudgeable(
+                "러너 섹터 단면 행에 이 종목의 섹터가 없음",
+                "러너 섹터 단면 구성 행(runner_sector_member)",
+                "값 없음",
+            ),
+        },
+        _ => section_blank(doc.status, key),
+    });
+    out
+}
+
+/// Why a cell of the runner's published section ([`rs_runner_json`], [`rs_member_json`]) is
+/// blank: a built section states no "why not built"; a time the record holds out of the range
+/// RFC 3339 writes.
+fn section_blank(status: SectionStatus, key: &str) -> Value {
+    match key {
+        "why" if status == SectionStatus::Built => {
+            blank::not_applicable("단면이 만들어짐(BUILT) — 만들지 못한 사유 없음")
+        }
+        "why" => blank::unjudgeable(
+            "러너가 단면을 만들지 못한(NO_MAP) 사유를 싣지 않음",
+            "러너 섹터 단면(runner_sector_rs) why",
+            "값 없음",
+        ),
+        "computed_at" | "published_at" => blank::unjudgeable(
+            "기록된 시각(ns)이 RFC 3339 로 쓸 수 있는 범위 밖",
+            "러너 섹터 단면(runner_sector_rs)",
+            "범위 밖",
+        ),
+        _ => blank::unjudgeable(
+            format!("러너 섹터 단면 의 {key} 값이 비어 있음"),
+            "러너 섹터 단면(runner_sector_rs)",
+            "값 없음",
+        ),
+    }
 }
 
 /// The leaders rule, as published.
@@ -641,6 +698,29 @@ fn stamp_of(graph: &MarketGraph, source: &str) -> Value {
         .map_or(Value::Null, |s| s["as_of"].clone())
 }
 
+/// Why `source`'s `as_of` is blank: its `sources_as_of` row's own reason (a loaded file without
+/// a date), else why the file is not loaded.
+fn stamp_blank(graph: &MarketGraph, source: &str) -> Value {
+    match graph.sources_as_of.iter().find(|s| s["source"] == source) {
+        Some(row) if row["as_of_blank_reason"].is_object() => row["as_of_blank_reason"].clone(),
+        Some(row) => blank::unjudgeable(
+            format!(
+                "{source} 기준일 없음 — {}",
+                row["blank_reason"]
+                    .as_str()
+                    .unwrap_or("원천 파일이 읽히지 않음")
+            ),
+            source,
+            "없음·읽지 못함",
+        ),
+        None => blank::unjudgeable(
+            format!("{source} 원천이 지도 원천 목록(sources_as_of)에 없음"),
+            source,
+            "원천 없음",
+        ),
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 fn market_rs(
     inputs: &Inputs<'_>,
@@ -657,10 +737,18 @@ fn market_rs(
     } else {
         "nasdaq_screener"
     };
-    let weight_basis = json!({
+    let mut weight_basis = json!({
         "source": weight_source,
         "as_of": stamp_of(graph, weight_source),
         "note": "현재 시총 원천을 가중치로 씀 — 기준일 시점 시총이 아님",
+    });
+    blank::reason_nulls(&mut weight_basis, |key: &str| match key {
+        "as_of" => stamp_blank(graph, weight_source),
+        _ => blank::unjudgeable(
+            format!("가중치 기준 의 {key} 값이 비어 있음"),
+            weight_source,
+            "값 없음",
+        ),
     });
     let empty = Series::new();
     let series: &Series = inputs.series.get(market).map_or(&empty, |s| s.as_ref());
@@ -961,18 +1049,16 @@ fn sector_rs_capability(
     }
     out["members"] = json!(members.len());
     let map = compute_sector_rs_map(&members, params);
-    let names: BTreeMap<&str, Option<&str>> = graph
-        .sectors
-        .iter()
-        .map(|g| (g.code.as_str(), g.name.as_deref()))
-        .collect();
+    let groups: BTreeMap<&str, &super::Group> =
+        graph.sectors.iter().map(|g| (g.code.as_str(), g)).collect();
     out["rows"] = Value::Array(
         map.signals()
             .iter()
             .map(|s| {
-                json!({
+                let group = groups.get(s.sector.as_str()).copied();
+                let mut row = json!({
                     "sector": s.sector,
-                    "name": names.get(s.sector.as_str()).copied().flatten(),
+                    "name": group.and_then(|g| g.name.as_deref()),
                     "cap_weighted_return_pct": pct(Some(s.cap_weighted_return_pct)),
                     "market_return_pct": pct(Some(s.market_return_pct)),
                     "rs_pct": pct(Some(s.rs_pct)),
@@ -981,7 +1067,17 @@ fn sector_rs_capability(
                     "member_count": s.member_count,
                     "is_leading": s.is_leading,
                     "is_lagging": s.is_lagging,
-                })
+                });
+                // A kernel number that is not finite has no cell (`pct`).
+                blank::reason_nulls(&mut row, |key: &str| match (key, group) {
+                    ("name", Some(g)) => super::name_reason(g),
+                    _ => blank::unjudgeable(
+                        format!("SECTOR_RS.MAP 행 의 {key} 값이 비어 있거나 유한한 수가 아님"),
+                        "stock_data::sector_rs::compute_sector_rs_map",
+                        "값 없음",
+                    ),
+                });
+                row
             })
             .collect(),
     );
@@ -996,6 +1092,20 @@ fn sector_rs_capability(
 }
 
 // ───────────────────────────── JSON ─────────────────────────────
+
+/// Why the market's (the benchmark's) return over window `w` is blank: the window's own reason.
+fn market_blank(mt: &MarketTree, w: usize) -> Value {
+    let why = mt
+        .windows
+        .get(w)
+        .and_then(|m| m.blank.as_deref())
+        .unwrap_or("값 없음");
+    blank::unjudgeable(
+        format!("시장(기준 종목) 수익률 없음 — {why}"),
+        "기준 종목 일봉",
+        "값 없음",
+    )
+}
 
 /// `rs[]` of a group (sector or field).
 pub fn group_rs_json(rs: &[GroupRs; NW], field: bool) -> Value {
@@ -1047,6 +1157,139 @@ pub fn inst_rs_json(rs: &[InstRs; NW], full: bool) -> Value {
 }
 
 impl Tree {
+    /// Why a window's difference `key` of a member of `mt`'s market is blank while its own
+    /// return is measured (`field` = its field, `None` = unclassified): what it is measured
+    /// against has no return — its field's (fewer than three members with bars and caps), its
+    /// declared sector's (none declared, or too few), the market's (the benchmark's window) —
+    /// with that return's own reason ([`market_rs`]).
+    pub fn rs_blank(&self, mt: &MarketTree, field: Option<usize>, w: usize, key: &str) -> Value {
+        let Some(f) = field else {
+            return match key {
+                "vs_market_pct" | "market_return_pct" | "base_date" => market_blank(mt, w),
+                _ => blank::not_applicable(
+                    "생산자가 분류하지 않은 종목 — 분야·섹터가 없어 그 수익률·차이 없음",
+                ),
+            };
+        };
+        let field_ret = self.fields[f].rs[w].ret;
+        let sector_ret = self.fields[f]
+            .sector
+            .and_then(|s| mt.sector_rs.get(s))
+            .and_then(|r| r[w].ret);
+        match key {
+            "vs_field_pct" | "field_return_pct" => self.field_ret_blank(f, w),
+            "vs_sector_pct" | "sector_return_pct" => self.sector_ret_blank(mt, f, w),
+            "field_vs_sector_pct" if field_ret.is_none() => self.field_ret_blank(f, w),
+            "field_vs_sector_pct" => self.sector_ret_blank(mt, f, w),
+            "sector_vs_market_pct" if sector_ret.is_none() => self.sector_ret_blank(mt, f, w),
+            "vs_market_pct" | "market_return_pct" | "base_date" | "sector_vs_market_pct" => {
+                market_blank(mt, w)
+            }
+            _ => blank::unjudgeable(
+                format!("상대강도 창 의 {key} 값이 비어 있음"),
+                "아틀라스 상대강도(atlas tree)",
+                "값 없음",
+            ),
+        }
+    }
+
+    /// Why field `f`'s window return is blank: its own reason (too few members, or the window).
+    fn field_ret_blank(&self, f: usize, w: usize) -> Value {
+        let why = self.fields[f].rs[w].blank.as_deref().unwrap_or("값 없음");
+        blank::unjudgeable(
+            format!("분야 수익률 없음 — {why}"),
+            "분야 상대강도(시총 가중)",
+            "값 없음",
+        )
+    }
+
+    /// Why the sector return of field `f` is blank: no declared sector (the field's reason), or
+    /// the sector part's own reason.
+    fn sector_ret_blank(&self, mt: &MarketTree, f: usize, w: usize) -> Value {
+        let field = &self.fields[f];
+        match field.sector {
+            None => blank::not_applicable(format!(
+                "분야에 선언 섹터 없음 — {}",
+                field
+                    .sector_blank
+                    .as_deref()
+                    .unwrap_or("선언 매핑에 이 분야의 섹터가 없음")
+            )),
+            Some(s) => {
+                let why = mt
+                    .sector_rs
+                    .get(s)
+                    .and_then(|r| r[w].blank.as_deref())
+                    .unwrap_or("값 없음");
+                blank::unjudgeable(
+                    format!("섹터 수익률 없음 — {why}"),
+                    "섹터 상대강도(이 시장 부분, 시총 가중)",
+                    "값 없음",
+                )
+            }
+        }
+    }
+
+    /// `rs[]` of instrument `node` of `mt`'s market ([`inst_rs_json`]) with each blank's cause:
+    /// a window without its own return says why in its `blank_reason`; a measured one names
+    /// the missing return it is compared with ([`Tree::rs_blank`]).
+    pub fn node_rs_json(&self, mt: &MarketTree, node: usize, full: bool) -> Value {
+        let Some(rs) = mt.node_rs.get(node) else {
+            return json!([]);
+        };
+        let field = mt.node_field.get(node).copied().flatten();
+        let mut out = inst_rs_json(rs, full);
+        if let Value::Array(rows) = &mut out {
+            for (w, row) in rows.iter_mut().enumerate() {
+                if rs[w].ret.is_some() {
+                    blank::reason_nulls(row, |key: &str| self.rs_blank(mt, field, w, key));
+                }
+            }
+        }
+        out
+    }
+
+    /// `rs[]` of field `f` ([`group_rs_json`]) with each blank's cause (as [`Tree::node_rs_json`]).
+    pub fn field_rs_json(&self, f: usize) -> Value {
+        let field = &self.fields[f];
+        let mut out = group_rs_json(&field.rs, true);
+        if let (Some(mt), Value::Array(rows)) = (self.market(field.market), &mut out) {
+            for (w, row) in rows.iter_mut().enumerate() {
+                if field.rs[w].ret.is_some() {
+                    blank::reason_nulls(row, |key: &str| match key {
+                        "vs_sector_pct" => self.sector_ret_blank(mt, f, w),
+                        _ => self.rs_blank(mt, Some(f), w, key),
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// `rs[]` of declared sector `s`'s part of `mt`'s market ([`group_rs_json`]) with each
+    /// blank's cause: a measured return without its market difference names the benchmark's.
+    pub fn sector_rs_json(&self, mt: &MarketTree, s: usize) -> Value {
+        let Some(rs) = mt.sector_rs.get(s) else {
+            return json!([]);
+        };
+        let mut out = group_rs_json(rs, false);
+        if let Value::Array(rows) = &mut out {
+            for (w, row) in rows.iter_mut().enumerate() {
+                if rs[w].ret.is_some() {
+                    blank::reason_nulls(row, |key: &str| match key {
+                        "vs_market_pct" => market_blank(mt, w),
+                        _ => blank::unjudgeable(
+                            format!("섹터 상대강도 창 의 {key} 값이 비어 있음"),
+                            "섹터 상대강도(이 시장 부분, 시총 가중)",
+                            "값 없음",
+                        ),
+                    });
+                }
+            }
+        }
+        out
+    }
+
     /// The sector of `field` as `{id, name}`.
     pub fn sector_ref(&self, sector: Option<usize>) -> Value {
         match (sector, self.taxonomy.as_deref()) {
@@ -1055,15 +1298,34 @@ impl Tree {
         }
     }
 
+    /// Why a field's sector is blank: none declared for it (the field's own reason).
+    pub fn field_sector_blank(&self, f: usize) -> Value {
+        blank::not_applicable(
+            self.fields[f]
+                .sector_blank
+                .clone()
+                .unwrap_or_else(|| "선언 매핑에 이 분야의 섹터가 없음".to_string()),
+        )
+    }
+
     /// `{id, market, name, sector}` of a field.
     pub fn field_ref(&self, f: usize) -> Value {
         let field = &self.fields[f];
-        json!({
+        let mut out = json!({
             "id": field.id,
             "market": field.market,
             "name": field.name,
             "sector": self.sector_ref(field.sector),
-        })
+        });
+        blank::reason_nulls(&mut out, |key: &str| match key {
+            "sector" => self.field_sector_blank(f),
+            _ => blank::unjudgeable(
+                format!("분야 참조 의 {key} 값이 비어 있음"),
+                "아틀라스 분야",
+                "값 없음",
+            ),
+        });
+        out
     }
 
     /// The leaders of a field: the first [`LEADERS`] members with a known cap.
@@ -1082,12 +1344,19 @@ impl Tree {
         let n = &graph.nodes[node];
         let rs = self
             .market(graph.market)
-            .and_then(|m| m.node_rs.get(node))
-            .map_or_else(|| json!([]), |r| inst_rs_json(r, false));
+            .map_or_else(|| json!([]), |m| self.node_rs_json(m, node, false));
         let mut v = json!({"code": n.code, "name": n.name, "mcap": n.cap, "rs": rs});
         if let Some(c) = center {
             v["is_center"] = json!(c == node);
         }
+        blank::reason_nulls(&mut v, |key: &str| match key {
+            "mcap" => cap_reason(n),
+            _ => blank::unjudgeable(
+                format!("분야 종목 항목 의 {key} 값이 비어 있음"),
+                "아틀라스 종목 노드",
+                "값 없음",
+            ),
+        });
         v
     }
 
@@ -1096,6 +1365,18 @@ impl Tree {
         self.taxonomy
             .as_deref()
             .map_or(Value::Null, |t| json!(t.review.state))
+    }
+
+    /// Why the mapping's review state is blank: the declared taxonomy did not load.
+    pub fn review_state_blank(&self) -> Value {
+        let why = self.taxonomy_json["blank_reason"]
+            .as_str()
+            .unwrap_or("선언 매핑(atlas_taxonomy)이 읽히지 않음");
+        blank::unjudgeable(
+            format!("선언 매핑의 검토 상태 없음 — {why}"),
+            "config/atlas_taxonomy.v1.json",
+            "없음·읽지 못함",
+        )
     }
 
     /// Fields paired with `f` (the other market's side).

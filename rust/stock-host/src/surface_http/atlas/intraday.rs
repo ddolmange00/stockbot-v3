@@ -55,6 +55,7 @@ use super::tree::FieldSource;
 use super::{AtlasIndex, MarketGraph};
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::rfc3339_micros;
+use crate::surface_http::blank;
 use crate::surface_http::envelope::SourceFile;
 use crate::surface_http::models::ModelOutput;
 
@@ -368,7 +369,7 @@ fn at(ns: i64) -> Value {
 
 fn cycle_json(cycle: Option<&CycleRecord>) -> Value {
     cycle.map_or(Value::Null, |c| {
-        json!({
+        let mut out = json!({
             "id": c.id,
             "started_at": at(c.started_ns),
             "finished_at": at(c.finished_ns),
@@ -379,8 +380,46 @@ fn cycle_json(cycle: Option<&CycleRecord>) -> Value {
             "quiet": c.quiet,
             "basis": c.basis,
             "note": c.note,
-        })
+        });
+        // `CycleRecord::note` = why something was skipped or refused, if anything was.
+        blank::reason_nulls(&mut out, |key: &str| match key {
+            "note" => blank::not_applicable("이 주기에 건너뛰거나 거절된 요청 없음 — 메모 없음"),
+            _ => blank::unjudgeable(
+                "기록된 시각(ns)이 RFC 3339 로 쓸 수 있는 범위 밖",
+                "live_sweep cycle",
+                "범위 밖",
+            ),
+        });
+        out
     })
+}
+
+/// Why a US group's advancing or declining count is blank: no swept member moved that way (a
+/// count is kept only once one did).
+fn breadth_blank(key: &str) -> Value {
+    blank::not_applicable(format!(
+        "스윕된 구성 종목 중 {} 종목 없음 — 셈을 내지 않음",
+        if key == "adv" { "오른" } else { "내린" }
+    ))
+}
+
+/// Why a stock or index tier has no cycle to show: none has finished in the store yet.
+fn no_cycle(tier: &str) -> Value {
+    blank::not_ready(
+        format!("스윕 저장소에 끝난 {tier} 주기가 아직 없음"),
+        None,
+        None,
+        "",
+    )
+}
+
+/// The defensive line for a blank cell no arm names.
+fn missing_value(key: &str, source: &str) -> Value {
+    blank::unjudgeable(
+        format!("{source} 의 {key} 값이 비어 있음"),
+        source,
+        "값 없음",
+    )
 }
 
 /// A weighted mean of `(weight, change_bp)`, with the covered weight.
@@ -517,7 +556,7 @@ pub fn model(
                         let weight = if codes.len() == 1 { 1.0 } else { board_cap };
                         parts.push((weight, c as f64));
                     }
-                    codes_json.push(json!({
+                    let mut row = json!({
                         "code": code,
                         "board": board,
                         "value": reading.and_then(|r| r.value).map(|v| v as f64 / 100.0),
@@ -525,7 +564,23 @@ pub fn model(
                         "adv": reading.and_then(|r| r.adv),
                         "dec": reading.and_then(|r| r.dec),
                         "missing": reading.map_or_else(|| vec!["(행 없음)".to_string()], |r| r.missing.clone()),
-                    }));
+                    });
+                    blank::reason_nulls(&mut row, |key: &str| match reading {
+                        None => blank::not_ready(
+                            format!("업종 코드 {code} 의 스윕 행이 아직 없음"),
+                            None,
+                            None,
+                            "",
+                        ),
+                        Some(_) => blank::unjudgeable(
+                            format!(
+                                "KIS 업종지수 응답에 {key} 칸이 없거나 숫자가 아님(missing 참고)"
+                            ),
+                            "KIS 업종지수 스윕(FHPUP02100000)",
+                            "칸 없음",
+                        ),
+                    });
+                    codes_json.push(row);
                 }
                 let all = if codes.len() == 1 {
                     1.0
@@ -593,7 +648,7 @@ pub fn model(
         if let Some(c) = change {
             field_change.insert(f, (c, covered));
         }
-        fields_json.push(json!({
+        let mut row = json!({
             "id": field.id,
             "name": field.name,
             "sector": tree.sector_ref(field.sector),
@@ -609,7 +664,31 @@ pub fn model(
             "codes": codes_json,
             "movers": movers(rows, graph, &field.members),
             "blank_reason": field_blank,
-        }));
+        });
+        let kis = matches!(field.source, FieldSource::Kis(_));
+        blank::reason_nulls(&mut row, |key: &str| match key {
+            "sector" => tree.field_sector_blank(f),
+            "change_pct" => blank::unjudgeable(
+                field_blank.unwrap_or("분야 등락률 값 없음"),
+                if kis {
+                    "KIS 업종지수 스윕"
+                } else {
+                    "종목 스윕 표본"
+                },
+                "값 없음",
+            ),
+            "adv" | "dec" | "limit_up" | "limit_down" if kis => blank::unjudgeable(
+                format!("구성 업종지수 스윕 행에 {key} 값이 없음(행 없음·칸 빠짐)"),
+                "KIS 업종지수 스윕(FHPUP02100000)",
+                "값 없음",
+            ),
+            "limit_up" | "limit_down" => {
+                blank::not_applicable("미장은 상·하한가 제도가 없음 — 상한·하한 종목 수 없음")
+            }
+            "adv" | "dec" => breadth_blank(key),
+            _ => missing_value(key, "장중 분야"),
+        });
+        fields_json.push(row);
     }
 
     // Sectors.
@@ -688,7 +767,16 @@ pub fn model(
             } else {
                 Value::Null
             };
-            sectors_json.push(json!({
+            let mut source = source;
+            blank::reason_nulls(&mut source, |key: &str| match key {
+                "fund" => blank::unjudgeable(
+                    "선언 매핑(fund_sectors)에 이 섹터의 SPDR 섹터 ETF 가 없음",
+                    "config/atlas_taxonomy.v1.json fund_sectors",
+                    "선언 없음",
+                ),
+                _ => missing_value(key, "장중 섹터 원천"),
+            });
+            let mut row = json!({
                 "id": decl.id,
                 "name": decl.name,
                 "change_pct": change.map(pct),
@@ -702,7 +790,33 @@ pub fn model(
                 "limit_down": sum(|v| v["limit_down"].as_i64()),
                 "tail": tail,
                 "blank_reason": sector_blank,
-            }));
+            });
+            let us = market == "US";
+            blank::reason_nulls(&mut row, |key: &str| match key {
+                "change_pct" => blank::unjudgeable(
+                    sector_blank.unwrap_or("섹터 등락률 값 없음"),
+                    if us {
+                        "SPDR 섹터 ETF 스윕"
+                    } else {
+                        "구성 분야 업종지수"
+                    },
+                    "값 없음",
+                ),
+                "tail" => blank::not_applicable(
+                    "미장 섹터 장중 꼬리 없음 — 스윕은 종목·ETF 의 최신 값만 저장(분 단위 이력 없음)",
+                ),
+                "limit_up" | "limit_down" if us => {
+                    blank::not_applicable("미장은 상·하한가 제도가 없음 — 상한·하한 종목 수 없음")
+                }
+                "adv" | "dec" if us => breadth_blank(key),
+                "adv" | "dec" | "limit_up" | "limit_down" => blank::unjudgeable(
+                    format!("구성 분야 업종지수 스윕 행에 {key} 값이 없음"),
+                    "KIS 업종지수 스윕(FHPUP02100000)",
+                    "값 없음",
+                ),
+                _ => missing_value(key, "장중 섹터"),
+            });
+            sectors_json.push(row);
         }
     }
 
@@ -723,7 +837,7 @@ pub fn model(
         .collect();
     stocks.sort_by(|a, b| a[0].as_str().cmp(&b[0].as_str()));
 
-    let data = json!({
+    let mut data = json!({
         "market": market,
         "status": status,
         "blank_reason": blank,
@@ -764,6 +878,40 @@ pub fn model(
         } else {
             json!([])
         },
+    });
+    let no_index = || blank::not_applicable("미장은 업종지수 스윕 없음 — 섹터는 SPDR 섹터 ETF");
+    if let Some(stock) = data.pointer_mut("/source/stock") {
+        blank::reason_nulls(stock, |key: &str| match key {
+            "basis" | "last_cycle" => no_cycle("종목"),
+            _ => missing_value(key, "장중 종목 스윕 원천"),
+        });
+    }
+    if let Some(index_tier) = data
+        .pointer_mut("/source/index")
+        .filter(|tier| tier.is_object())
+    {
+        blank::reason_nulls(index_tier, |key: &str| match key {
+            "last_cycle" => no_cycle("업종지수"),
+            _ => missing_value(key, "장중 업종지수 스윕 원천"),
+        });
+    }
+    if let Some(source) = data.get_mut("source") {
+        blank::reason_nulls(source, |key: &str| match key {
+            "index" => no_index(),
+            _ => missing_value(key, "장중 스윕 원천"),
+        });
+    }
+    blank::reason_nulls(&mut data, |key: &str| match key {
+        "session_state" => blank::unjudgeable(
+            "거래일 달력이 지금 이 시장의 세션 상태를 말하지 못함",
+            "시장 세션 판정",
+            "판정 못 함",
+        ),
+        "as_of" => no_cycle("종목"),
+        "index_as_of" if market == "US" => no_index(),
+        "index_as_of" => no_cycle("업종지수"),
+        "taxonomy_review" => tree.review_state_blank(),
+        _ => missing_value(key, "장중 지도"),
     });
     ModelOutput {
         data,

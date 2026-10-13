@@ -233,7 +233,12 @@ fn untracked() -> RunnerView {
     }
 }
 
+/// The answer's identity as `scenario::identity` states it; `tracked = None` is a deployment
+/// with no config to read the universe from, with that producer's reason.
 fn identity(market: MarketId, symbol: &str, tracked: Option<bool>) -> Map<String, Value> {
+    let tracked_blank_reason = tracked
+        .is_none()
+        .then_some("배포 설정 미지정 — 러너 유니버스를 읽을 곳이 없음");
     let Value::Object(map) = json!({
         "market": market.code(),
         "instrument": symbol,
@@ -241,7 +246,7 @@ fn identity(market: MarketId, symbol: &str, tracked: Option<bool>) -> Map<String
         "name": null,
         "name_blank_reason": "골든 — 종목 사전 없음",
         "read_only": scenario::read_only(),
-        "runner": {"tracked": tracked, "tracked_blank_reason": null},
+        "runner": {"tracked": tracked, "tracked_blank_reason": tracked_blank_reason},
     }) else {
         unreachable!()
     };
@@ -278,7 +283,8 @@ fn golden_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/symbol_plan/golden")
 }
 
-/// The golden for `name`: the `data` (with a fixed identity) and no files.
+/// The golden for `name`: the `data` (with a fixed identity) and no files. Every blank of every
+/// plan golden carries its reason (SB-52, `blank::reasonless_nulls`).
 fn golden(name: &str, identity: Map<String, Value>, data: &Value) {
     let mut data = data.clone();
     if let Value::Object(map) = &mut data {
@@ -286,6 +292,11 @@ fn golden(name: &str, identity: Map<String, Value>, data: &Value) {
             map.insert(k, v);
         }
     }
+    let unreasoned = crate::surface_http::blank::reasonless_nulls(&data);
+    assert!(
+        unreasoned.is_empty(),
+        "{name}: null without a reason at {unreasoned:?}"
+    );
     let doc = json!({"data": data, "files": []});
     let path = golden_dir().join(format!("{name}.json"));
     let text = format!("{}\n", serde_json::to_string_pretty(&doc).unwrap());
