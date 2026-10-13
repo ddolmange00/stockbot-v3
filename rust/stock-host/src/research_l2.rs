@@ -2767,6 +2767,8 @@ mod tests {
             slippage: plan.slippage,
             path: &refs,
             market_newest_ns: None,
+            playbook: None,
+            sessions: &refs,
         });
         let SimOutcome::Done(arm) = outcome else {
             panic!("{outcome:?}");
