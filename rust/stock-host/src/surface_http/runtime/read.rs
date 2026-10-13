@@ -538,6 +538,9 @@ pub struct Account {
 pub struct Control {
     pub kill: Option<(bool, String, String, i64)>,
     pub human: Option<(i64, bool, bool, i64)>,
+    /// The engaged scoped kills (`kill_scopes`, lead 46 2026-10-13):
+    /// `(<kind>:<id>, reason, actor, engaged_at_unix_s)`, by scope.
+    pub scopes: Vec<(String, String, String, i64)>,
 }
 
 /// One account's controls as the runtime itself reads them
@@ -1426,6 +1429,27 @@ pub fn runtime_facts(conn: &Connection, now_ns: i64) -> Sql<RuntimeFacts> {
             let (account, revision, paused, reconcile, at) = row?;
             facts.controls.entry(account).or_default().human =
                 Some((revision, paused == 1, reconcile == 1, at));
+        }
+        let mut stmt = tx.prepare(
+            "SELECT account_id, scope_kind, scope_id, reason, actor, engaged_at_unix_s \
+             FROM kill_scopes WHERE engaged=1 ORDER BY account_id, scope_kind, scope_id",
+        )?;
+        for row in stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                format!("{}:{}", r.get::<_, String>(1)?, r.get::<_, String>(2)?),
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, i64>(5)?,
+            ))
+        })? {
+            let (account, scope, reason, actor, at) = row?;
+            facts
+                .controls
+                .entry(account)
+                .or_default()
+                .scopes
+                .push((scope, reason, actor, at));
         }
         // What those rows mean, per the runtime's own reader — every opened
         // account and every account a row names.
