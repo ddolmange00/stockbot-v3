@@ -13,7 +13,7 @@ stock-domain   (기존)
 stock-strategy (기존 + 가드 언어 평가 Lane: 스칼라 폭·열 폭)   ← de 가 바꿈, 8f 는 소비
 stock-position (기존 reducer — 원장·불변식 그대로, 단 사건 하나 추가: `LadderRevised`(D3, §6-1))
 stock-judge    → domain · strategy · position · reasons          ← 판단 층(표·해석기·규칙 행렬·효과기 출력)
-특징 층        → domain · strategy(Lane) · reasons (위치는 8f 설계에서 확정: stock-data/stock-analysis 안 모듈 또는 새 crate)
+stock-features → domain · data(커널) · strategy(Lane) · reasons   ← 특징 층 새 crate(8f 10-14: stock-data 안은 strategy→data 순환, stock-analysis 는 lake·리포트를 러너 경로로 끌어와 무거움)
 stock-host     → 위 전부 (스케줄러·입출력·영속만)
 ```
 - 금지: judge·특징 층이 host·stream 을 import. 단계끼리 서로 import(지금의 plan↔manage 상호 의존 같은 것).
@@ -35,7 +35,9 @@ stock-host     → 위 전부 (스케줄러·입출력·영속만)
 
 ## 3. 특징 층 → 판단 층: 술어 표
 
-판단 표의 원자 = (술어 이름, 매개변수 참조). 특징 층이 아래 표의 모든 술어를 공급한다(8f 가 채움 — de 설계 §6·§6-6 목록 기준).
+판단 표의 원자 = (술어 이름, 매개변수 참조). 술어 표 정본 = 8f `docs/research/2026-10-14-feature-predicates.md`(wk/5a-report 4f194d848 — 정의식·값 타입·TF·창·warmup·지식 시각·U 의미·제공·지금 file:line).
+- 제공 종류 다섯: **F**(특징 텐서 열) · **F·닻**(host 가 개체마다 판단 층 값의 복사본 SubjectAnchors 를 넘김 — 두 층 서로 import 없음) · **F·커널**(순서 패턴만) · **S**(판단 층 내부 상태) · **P/L**(축 매개변수 능력·수준 함수).
+- **보호 행의 U**(리드 결정 10-14): 보호 청산 원자(실패 돌파·악재 공시·연장 이탈)가 U 면 그 행은 **발화하지 않고 원인을 기록(skip+note)** 하되, 다른 보호 행을 막지 않는다 — 보호 행은 서로 독립 하위 기계로 평가(하나의 U 가 아래 보호 행을 UNJUDGED 로 막는 일 없음). 손절선 이탈 ③ 은 reducer 기계 부분이 따로 보장. 지금 동작('모름 = 발화 안 함')을 지키면서 보호끼리 막히는 구멍을 없앰.
 
 | 열 | 뜻 |
 |---|---|
@@ -88,6 +90,7 @@ stock-host     → 위 전부 (스케줄러·입출력·영속만)
 | K3 | V1–V3 판 퇴역, 그 판 전용 단 제거(옛 ③ CLOSE_CONFIRM_BREAK 포함 — K2 흡수) | 정민님 10-06 TP·시간 청산·giveback 폐지 + 미배포 |
 | D4·D6·S7-7·A7(한 종목 한 요청·한 중재) | 태그에 없음 → 재생에서 차이로 보임 | owner-decisions 10-14 · 6e-lead.md |
 | 관문 합침(M1–M19) | 두 관문이 동시에 막을 때 **남는 보류 코드만** 바뀜(보류/통과는 같음) | de 대응표 §I |
+| F-K1·K4·K6·K7·K10 | 특징 층 중복 구현 정본화로 값이 달라지는 곳: INV 버퍼선 1 raw · 스캔 RVOL 거름 · CA 의심 제한폭 정수화 · 연장 세션 M3 격자 · 조기 폐장 세션 창 | 8f 술어 표 §5(K1–K11 정본·차이) |
 | 기록만 늘어남 | ZONE_TP_GIVEN_UP · 불타기 거절 11 · Accumulate·ladder 보류 기록 · EXT_BREACH_RECOVERED_AT_OPEN · STARTER_SUPERSEDED_BY_TRIGGER · `<코드>_SUPERSEDED` | 결정 행동은 같음 |
 
 - 이미 태그 96f3731d4 에 들어 있어 차이를 만들지 않는 것: A5·A6·A8·A9·A10·A11·A12·D7/NXT ⑦·D8·D9 (de 가 merge-base 로 확인). US 사다리(프로필 시장 목록)의 태그 포함 여부는 재생 준비 때 확인.
