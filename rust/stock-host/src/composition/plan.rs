@@ -808,6 +808,12 @@ pub struct InstrumentFacts {
     /// [`REFERENCE_INVALID`] — stamped `upper_limit_unknown` and
     /// `price_band_unknown:<cause>` on a KR draft; nothing is refused for it.
     pub price_band: Result<PriceBand, &'static str>,
+    /// KRX: the broker's own daily limits of the instrument today, from the
+    /// collector's VI poll (`vi.rs` `LakeVi::broker_limits`, D-5-BAND-VI) —
+    /// evidence only: when both are known and differ, the draft states
+    /// `PRICE_BAND_MISMATCH:<lower>-<upper>/<llam>-<mxpr>` (the rule's, then
+    /// the broker's); nothing is decided on it. `None` = not stated.
+    pub broker_band: Option<PriceBand>,
     /// The playbook score's indicator readings the runner states (STR-32
     /// §0-2, `stock_strategy::playbook::score`), by indicator id: the value, or
     /// why its producer cannot state one: a cause code — `D1_HISTORY_SHORT`,
@@ -3040,6 +3046,7 @@ fn size_tiered(
         limit,
         &mut context.evidence,
     );
+    band_mismatch_record(facts.price_band, facts.broker_band, &mut context.evidence);
     let adv_cap_qty = match facts.adv_turnover {
         None => None,
         Some(adv) => {
@@ -4146,6 +4153,33 @@ fn upper_limit_record(
         }
         Ok(band) if band.upper == limit => evidence.push(("limit_at_upper".into(), 1, 0)),
         Ok(_) => {}
+    }
+}
+
+/// D-5-BAND-VI: `PRICE_BAND_MISMATCH:<lower>-<upper>/<llam>-<mxpr>` = 1
+/// when the rule's daily limits and the broker's are both known and differ
+/// (raw prices on their own scales) — evidence for the rule, never a gate.
+fn band_mismatch_record(
+    band: Result<PriceBand, &'static str>,
+    broker: Option<PriceBand>,
+    evidence: &mut Vec<(Cow<'static, str>, i128, u8)>,
+) {
+    let (Ok(band), Some(broker)) = (band, broker) else {
+        return;
+    };
+    if band != broker {
+        evidence.push((
+            format!(
+                "PRICE_BAND_MISMATCH:{}-{}/{}-{}",
+                band.lower.raw(),
+                band.upper.raw(),
+                broker.lower.raw(),
+                broker.upper.raw()
+            )
+            .into(),
+            1,
+            0,
+        ));
     }
 }
 

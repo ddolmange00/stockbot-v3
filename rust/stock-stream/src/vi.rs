@@ -1,5 +1,6 @@
 //! The KRX volatility-interruption (VI) state of the runner's KR instruments,
-//! polled over REST — the `vi_state` dataset (`vi_state.v1`).
+//! polled over REST — the `vi_state` dataset (`vi_state.v2`; `vi_state.v1`
+//! generations are read as they are).
 //!
 //! ```text
 //!  hot_demand.v1 (runtime) ─▶ collector: vi_targets ── KR OPEN_POSITION · PENDING_ORDER ·
@@ -131,8 +132,8 @@ use stock_lake::commit::{CommitRequest, commit_partition};
 use stock_lake::layout;
 use stock_lake::manifest::GenerationManifest;
 use stock_lake::reader::{Verify, read_manifest_at, read_partition};
-use stock_lake::schema::vi_state_schema_v1;
-pub use stock_lake::schema::{VI_STATE_DATASET, VI_STATE_V1};
+use stock_lake::schema::vi_state_schema_v2;
+pub use stock_lake::schema::{VI_STATE_DATASET, VI_STATE_V1, VI_STATE_V2};
 use tokio::sync::{mpsc, watch};
 
 use crate::config::SessionSpec;
@@ -297,7 +298,7 @@ pub fn vi_state_of(
     }
 }
 
-/// One committed VI row, in the exact column order of `vi_state.v1`.
+/// One committed VI row, in the exact column order of `vi_state.v2`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ViRow {
@@ -318,6 +319,17 @@ pub struct ViRow {
     /// trimmed; `None` when absent, blank or not a string. Read by nothing
     /// here — kept so a VI's direction can be read from the rows later.
     pub stck_prpr: Option<String>,
+    /// `output.stck_sdpr` (the day's 기준가), verbatim but trimmed; `None`
+    /// when absent, blank, not a string, or a `vi_state.v1` row
+    /// (D-5-BAND-VI: the broker's own daily limits, evidence only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stck_sdpr: Option<String>,
+    /// `output.stck_mxpr` (the day's 상한가), as `stck_sdpr`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stck_mxpr: Option<String>,
+    /// `output.stck_llam` (the day's 하한가), as `stck_sdpr`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stck_llam: Option<String>,
     /// What the codes say in `session_phase` ([`vi_state_of`]).
     pub state: ViObserved,
     /// When the state became knowable: the receipt.
@@ -336,7 +348,7 @@ impl ViRow {
         (self.instrument_id.clone(), self.ts_ns, self.revision)
     }
 
-    /// The `vi_state.v1` row contract: a named KR instrument and source; the
+    /// The `vi_state.v2` row contract: a named KR instrument and source; the
     /// PIT order `ts <= available <= ingested`; each code absent or a
     /// non-blank trimmed string; and the state the codes say.
     ///
@@ -367,9 +379,16 @@ impl ViRow {
                 self.ts_ns, self.pit_available_at_ns, self.ingested_at_ns
             ));
         }
-        for code in [&self.vi_cls_code, &self.ovtm_vi_cls_code, &self.stck_prpr]
-            .into_iter()
-            .flatten()
+        for code in [
+            &self.vi_cls_code,
+            &self.ovtm_vi_cls_code,
+            &self.stck_prpr,
+            &self.stck_sdpr,
+            &self.stck_mxpr,
+            &self.stck_llam,
+        ]
+        .into_iter()
+        .flatten()
         {
             if code.trim() != code || code.is_empty() {
                 return refuse(format!("field {code:?} is not trimmed and non-blank"));
@@ -403,6 +422,9 @@ impl ViRow {
             vi_cls_code,
             ovtm_vi_cls_code,
             stck_prpr,
+            stck_sdpr,
+            stck_mxpr,
+            stck_llam,
             state,
             pit_available_at_ns: _,
             ingested_at_ns: _,
@@ -416,6 +438,9 @@ impl ViRow {
             && vi_cls_code == &other.vi_cls_code
             && ovtm_vi_cls_code == &other.ovtm_vi_cls_code
             && stck_prpr == &other.stck_prpr
+            && stck_sdpr == &other.stck_sdpr
+            && stck_mxpr == &other.stck_mxpr
+            && stck_llam == &other.stck_llam
             && state == &other.state
             && source_id == &other.source_id
             && revision == &other.revision
@@ -475,6 +500,9 @@ pub fn parse_kr_vi_in(
         vi_cls_code,
         ovtm_vi_cls_code,
         stck_prpr: code_of(output, "stck_prpr"),
+        stck_sdpr: code_of(output, "stck_sdpr"),
+        stck_mxpr: code_of(output, "stck_mxpr"),
+        stck_llam: code_of(output, "stck_llam"),
         pit_available_at_ns: received_ns,
         ingested_at_ns: received_ns,
         source_id: VI_SOURCE_ID.to_string(),
@@ -610,6 +638,9 @@ fn rows_to_batch<'a>(
     let mut vi = Vec::with_capacity(count);
     let mut ovtm = Vec::with_capacity(count);
     let mut price = Vec::with_capacity(count);
+    let mut reference = Vec::with_capacity(count);
+    let mut upper = Vec::with_capacity(count);
+    let mut lower = Vec::with_capacity(count);
     let mut state = Vec::with_capacity(count);
     let mut available = Vec::with_capacity(count);
     let mut ingested = Vec::with_capacity(count);
@@ -624,6 +655,9 @@ fn rows_to_batch<'a>(
         vi.push(row.vi_cls_code.clone());
         ovtm.push(row.ovtm_vi_cls_code.clone());
         price.push(row.stck_prpr.clone());
+        reference.push(row.stck_sdpr.clone());
+        upper.push(row.stck_mxpr.clone());
+        lower.push(row.stck_llam.clone());
         state.push(row.state.code());
         available.push(row.pit_available_at_ns);
         ingested.push(row.ingested_at_ns);
@@ -643,9 +677,12 @@ fn rows_to_batch<'a>(
         Arc::new(Int64Array::from(ingested)),
         Arc::new(StringArray::from(source)),
         Arc::new(UInt32Array::from(revision)),
+        Arc::new(StringArray::from(reference)),
+        Arc::new(StringArray::from(upper)),
+        Arc::new(StringArray::from(lower)),
     ];
     Ok(RecordBatch::try_new(
-        Arc::new(vi_state_schema_v1()),
+        Arc::new(vi_state_schema_v2()),
         columns,
     )?)
 }
@@ -678,6 +715,21 @@ fn batch_to_rows(batch: &RecordBatch) -> Result<Vec<ViRow>, StreamError> {
     let ingested = column::<Int64Array>(batch, "ingested_at_ns", "Int64")?;
     let source = column::<StringArray>(batch, "source_id", "Utf8")?;
     let revision = column::<UInt32Array>(batch, "revision", "UInt32")?;
+    // `vi_state.v2`'s three limit columns; a `v1` batch has none (`None`).
+    fn optional<'a>(
+        batch: &'a RecordBatch,
+        name: &str,
+    ) -> Result<Option<&'a StringArray>, StreamError> {
+        batch
+            .column_by_name(name)
+            .map(|_| column::<StringArray>(batch, name, "Utf8"))
+            .transpose()
+    }
+    let (reference, upper, lower) = (
+        optional(batch, "stck_sdpr")?,
+        optional(batch, "stck_mxpr")?,
+        optional(batch, "stck_llam")?,
+    );
     let mut rows = Vec::with_capacity(batch.num_rows());
     for index in 0..batch.num_rows() {
         let row = ViRow {
@@ -688,6 +740,9 @@ fn batch_to_rows(batch: &RecordBatch) -> Result<Vec<ViRow>, StreamError> {
             vi_cls_code: text(vi, index),
             ovtm_vi_cls_code: text(ovtm, index),
             stck_prpr: text(price, index),
+            stck_sdpr: reference.and_then(|array| text(array, index)),
+            stck_mxpr: upper.and_then(|array| text(array, index)),
+            stck_llam: lower.and_then(|array| text(array, index)),
             state: ViObserved::from_code(state.value(index))?,
             pit_available_at_ns: available.value(index),
             ingested_at_ns: ingested.value(index),
@@ -716,8 +771,9 @@ pub struct CommittedVi {
 }
 
 /// Reads the committed generation of a `vi_state` partition. `Ok(None)` =
-/// nothing committed there (no `CURRENT`). A generation under another schema
-/// is refused and every row is checked against the row contract.
+/// nothing committed there (no `CURRENT`). A `vi_state.v1` generation reads
+/// with no daily limits; any other schema is refused, and every row is
+/// checked against the row contract.
 ///
 /// # Errors
 ///
@@ -729,10 +785,11 @@ pub fn read_committed_vi(root: &Path, partition: &str) -> Result<Option<Committe
     }
     let outcome = read_partition(root, VI_STATE_DATASET, partition, Verify::Sha256)?;
     let manifest = read_manifest_at(root, VI_STATE_DATASET, partition, outcome.generation)?;
-    if manifest.schema_version() != VI_STATE_V1 {
+    if ![VI_STATE_V1, VI_STATE_V2].contains(&manifest.schema_version()) {
         return Err(StreamError::ViRow {
             reason: format!(
-                "partition {partition} generation {} is {}; this decoder reads {VI_STATE_V1}",
+                "partition {partition} generation {} is {}; this decoder reads {VI_STATE_V1} \
+                 and {VI_STATE_V2}",
                 outcome.generation,
                 manifest.schema_version()
             ),
@@ -841,7 +898,7 @@ impl ViWriter {
             dataset: VI_STATE_DATASET,
             partition: &unit.partition,
             batches: &batches,
-            schema_version: VI_STATE_V1,
+            schema_version: VI_STATE_V2,
             key_columns: &VI_COMMIT_KEY,
             expected_prev: state.generation,
             writer_id: &self.writer_id,

@@ -268,3 +268,56 @@ fn an_unreadable_partition_is_unknown_and_lake_quotes_reads_the_same_state() {
         "an instrument the poll never answered for"
     );
 }
+
+/// D-5-BAND-VI: the broker's own daily limits are today's newest knowable
+/// row that states both (`vi_state.v2`) — a row without them is passed
+/// over, the US has none — and the lake quote source answers the same.
+#[test]
+fn the_brokers_daily_limits_are_the_newest_row_that_states_them() {
+    use stock_domain::numeric::Price;
+    use stock_execution::PriceBand;
+
+    let lake = Temp::new("limits");
+    let priced = |at: i64, upper: &str| {
+        parse_kr_vi(
+            &json!({"rt_cd": "0", "output": {
+                "vi_cls_code": "N", "ovtm_vi_cls_code": "N",
+                "stck_sdpr": "71000", "stck_mxpr": upper, "stck_llam": "49700"
+            }}),
+            SAMSUNG,
+            at,
+        )
+        .expect("row")
+    };
+    commit(
+        &lake.0,
+        vec![
+            priced(T0, "92300"),
+            answer(SAMSUNG, T0 + 10 * NS, Some("N")),
+            priced(T0 + 20 * NS, "92200"),
+        ],
+    );
+    let band = |upper: i64| {
+        Some(PriceBand {
+            lower: Price::new(49_700, 0).expect("price"),
+            upper: Price::new(upper, 0).expect("price"),
+        })
+    };
+    let mut vi = LakeVi::new(&lake.0);
+    assert_eq!(vi.broker_limits(MarketId::Kr, SAMSUNG, T0 - 1), None);
+    assert_eq!(
+        vi.broker_limits(MarketId::Kr, SAMSUNG, T0 + 10 * NS),
+        band(92_300),
+        "the newer row without them is passed over"
+    );
+    assert_eq!(
+        vi.broker_limits(MarketId::Kr, SAMSUNG, T0 + 20 * NS),
+        band(92_200)
+    );
+    assert_eq!(vi.broker_limits(MarketId::Us, SAMSUNG, T0 + 20 * NS), None);
+    let mut quotes = LakeQuotes::with_buckets(&lake.0, 16).expect("reader");
+    assert_eq!(
+        quotes.broker_limits(MarketId::Kr, SAMSUNG, T0 + 20 * NS),
+        band(92_200)
+    );
+}

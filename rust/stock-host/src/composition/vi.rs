@@ -59,6 +59,8 @@ use std::path::{Path, PathBuf};
 use stock_data::calendar::{local_datetime, market_tz};
 use stock_domain::lake::{INTRADAY_DEFAULT_BUCKETS, MAX_BUCKETS};
 use stock_domain::market::MarketId;
+use stock_domain::numeric::Price;
+use stock_execution::PriceBand;
 use stock_lake::layout;
 pub use stock_stream::vi::VI_MAX_AGE_NS;
 use stock_stream::vi::{VI_STATE_DATASET, ViObserved, ViRow, read_committed_vi, vi_partition};
@@ -280,14 +282,56 @@ impl LakeVi {
         if market != MarketId::Kr {
             return ViState::NotApplicable;
         }
+        match self.rows_at(market, instrument, at_ns) {
+            Some(rows) => vi_state_at(rows, at_ns),
+            None => ViState::Unknown {
+                why: ViUnknown::LakeUnreadable,
+            },
+        }
+    }
+
+    /// The broker's own daily limits of `instrument` (KR) at `at_ns`
+    /// (D-5-BAND-VI, evidence only): the 하한가 `stck_llam` and 상한가
+    /// `stck_mxpr` of today's newest knowable row that states both as whole
+    /// won (`vi_state.v2`). `None` = no such row (a `v1` day, an answer
+    /// without them), a market without fixed limits, or a partition that
+    /// cannot be read.
+    pub fn broker_limits(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        at_ns: i64,
+    ) -> Option<PriceBand> {
+        if market != MarketId::Kr {
+            return None;
+        }
+        let won = |text: &Option<String>| {
+            text.as_deref()
+                .and_then(|text| text.parse::<i64>().ok())
+                .and_then(|raw| Price::new(raw, 0).ok())
+        };
+        self.rows_at(market, instrument, at_ns)?
+            .iter()
+            .filter(|row| row.pit_available_at_ns <= at_ns)
+            .filter_map(|row| {
+                let band = PriceBand {
+                    lower: won(&row.stck_llam)?,
+                    upper: won(&row.stck_mxpr)?,
+                };
+                Some(((row.ts_ns, row.revision), band))
+            })
+            .max_by_key(|(at, _)| *at)
+            .map(|(_, band)| band)
+    }
+
+    /// Today's held rows of `instrument`, the partition refreshed for
+    /// `at_ns`; `None` = the partition cannot be read (it is read again at the
+    /// next instant asked).
+    fn rows_at(&mut self, market: MarketId, instrument: &str, at_ns: i64) -> Option<&[ViRow]> {
         let date = local_datetime(at_ns, market_tz(market))
             .date_naive()
             .to_string();
-        let Ok(partition) = vi_partition(market, &date, instrument, self.buckets) else {
-            return ViState::Unknown {
-                why: ViUnknown::LakeUnreadable,
-            };
-        };
+        let partition = vi_partition(market, &date, instrument, self.buckets).ok()?;
         let day = self.days.entry(market.code()).or_insert_with(|| Day {
             date: date.clone(),
             partitions: BTreeMap::new(),
@@ -299,19 +343,11 @@ impl LakeVi {
             };
         }
         let held = day.partitions.entry(partition.clone()).or_default();
-        match held.refresh(&self.root, &partition, at_ns) {
-            Ok(()) => vi_state_at(
-                held.rows.get(instrument).map_or(&[][..], Vec::as_slice),
-                at_ns,
-            ),
-            Err(_) => {
-                // Read again at the next instant asked.
-                *held = Partition::default();
-                ViState::Unknown {
-                    why: ViUnknown::LakeUnreadable,
-                }
-            }
+        if held.refresh(&self.root, &partition, at_ns).is_err() {
+            *held = Partition::default();
+            return None;
         }
+        Some(held.rows.get(instrument).map_or(&[][..], Vec::as_slice))
     }
 }
 

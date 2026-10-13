@@ -446,6 +446,7 @@ fn facts(at: i64) -> InstrumentFacts {
         sizing: SizingContext::default(),
         macro_window: MacroDial::Inactive,
         price_band: Err(stock_host::composition::plan::NO_REFERENCE_CLOSE),
+        broker_band: None,
         // One known row so a playbook card has a score (rule .8: no known row = no entry):
         // RS 11 %p on the 0..20 line = f 0.55, grade B — the base risk the cases size by.
         score_inputs: vec![(
@@ -3948,6 +3949,47 @@ fn the_chase_limit_is_capped_at_the_upper_limit() {
     assert_eq!(limit, 10_300);
     assert!(!capital.contains_key("limit_at_upper"));
     assert!(!capital.contains_key("upper_limit_unknown"));
+}
+
+/// D-5-BAND-VI: the broker's daily limits beside the rule's — when both are
+/// known and differ the draft states `PRICE_BAND_MISMATCH:<rule>/<broker>`;
+/// the same limits, or none from the broker, state nothing. Evidence only:
+/// the limit and the quantity do not move.
+#[test]
+fn a_brokers_daily_limits_that_differ_from_the_rules_are_stated_not_used() {
+    use stock_execution::PriceBand;
+    let at = at_default();
+    let band = |upper: i64| PriceBand {
+        lower: price(7_000),
+        upper: price(upper),
+    };
+    let run = |broker: Option<PriceBand>| {
+        let mut case = Case::new(at);
+        case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+        case.facts("KRX:005930").price_band = Ok(band(13_000));
+        case.facts("KRX:005930").broker_band = broker;
+        let batch = case.ok();
+        let intent = &batch.plans[0].intents[0];
+        let capital = numbers(capital_links(&batch)[0]);
+        (
+            intent.limit().expect("a limit").raw(),
+            intent.qty().raw(),
+            capital,
+        )
+    };
+    let (limit, qty, capital) = run(Some(band(12_900)));
+    assert_eq!((limit, qty), (10_300, 62));
+    assert_eq!(capital["PRICE_BAND_MISMATCH:7000-13000/7000-12900"], (1, 0));
+    for broker in [Some(band(13_000)), None] {
+        let (limit, qty, capital) = run(broker);
+        assert_eq!((limit, qty), (10_300, 62));
+        assert!(
+            !capital
+                .keys()
+                .any(|key| key.starts_with("PRICE_BAND_MISMATCH")),
+            "{broker:?}"
+        );
+    }
 }
 
 /// STR-32 §0-2 (정민님 2026-10-13 03:2x): a setup draft's playbook grade picks

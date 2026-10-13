@@ -20,7 +20,7 @@
 //! | [`quotes`] | [`stock_provider::quote`] · [`stock_lake`] | (end-of-second book rows, this crate) |
 //! | [`hot`] | [`stock_feed::alloc`] | which instruments may hold a scarce subscription |
 //! | [`hot_demand`] | [`stock_feed::alloc`] | (the runtime's HOT demand document, read here, written by `stock-host`) |
-//! | [`vi`] | [`stock_lake`] | (the polled KRX VI state of the runner's KR instruments, `vi_state.v1`) |
+//! | [`vi`] | [`stock_lake`] | (the polled KRX VI state of the runner's KR instruments, `vi_state.v2`) |
 //! | [`pending_book`] | [`tape`] · [`quotes`] | (REST books of the runner's pending entries the socket does not carry) |
 //! | [`schedule`] | [`stock_data::calendar`] | which market session is live, in its own zone |
 //! | [`live`] | [`stock_data::calendar`] · [`tape`] | (the desk's live view: `ui_demand.v1` in, `live_view.v2` cache out) |

@@ -246,6 +246,15 @@ impl QuoteSource for LakeQuotes {
         self.vi.vi(market, instrument, at_ns)
     }
 
+    fn broker_limits(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        at_ns: i64,
+    ) -> Option<stock_execution::PriceBand> {
+        self.vi.broker_limits(market, instrument, at_ns)
+    }
+
     fn ranks(&mut self, market: MarketId, at_ns: i64) -> RankBook {
         self.ranks.book(market, at_ns)
     }
