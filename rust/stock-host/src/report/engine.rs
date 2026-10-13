@@ -566,10 +566,15 @@ impl Engine {
                 ));
             }
             Some("refusal") => {
-                let category = stream.stop_category.as_deref().unwrap_or("미상");
+                let category = match stream.stop_category.as_deref() {
+                    Some(category) => format!("분류 {category}"),
+                    None => {
+                        "거절 분류 없음 — 응답 stop_details 에 category 가 비어 있음".to_owned()
+                    }
+                };
                 let detail = match stream.fallback_to.last() {
-                    Some(to) => format!("대체 모델 {to} 도 응답을 거절함 (분류 {category})"),
-                    None => format!("모델이 응답을 거절함 (분류 {category})"),
+                    Some(to) => format!("대체 모델 {to} 도 응답을 거절함 ({category})"),
+                    None => format!("모델이 응답을 거절함 ({category})"),
                 };
                 return Err(fail("REPORT_OUTPUT_REFUSED", detail));
             }
