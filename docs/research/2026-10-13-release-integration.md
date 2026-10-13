@@ -784,3 +784,18 @@ $d='C:\t\33-int\scripts\ops\deploy\deploy-20261006.ps1'; $a=@('-Repo','C:\t\33-i
   - 33 실수: 22:4x SB-63 리베이스에서 upstream을 브랜치 자신의 끝으로 줘서 SB-63 커밋 2개가 브랜치에서 빠졌다. 23:1x에 되살렸다(4ade33e3d·40d97c06f). 22:20 Windows 검사는 SB-63이 있던 985cd86f2에서 돌아 유효하다.
 - **설치 체크리스트 추가(리드 23:1x, af 12ab561af)**: `scripts/ops/bin/minute-kr-recheck.cmd`(`--recheck-incomplete`, 결손 장부의 종목·날만)를 KR 세션일 09:35 예약 작업으로 등록한다. 등록은 46이 한다. 가벼워서 장중에 돌아도 된다. 측정치: 크레온 로더 피크 1,373 → 444 MB(af). bars_snapshot_commit 피크는 Windows 회차 휠로 af가 잰다.
 - **미리보기 = be115b5b7(23:2x)**: 33 driver_stall 리터럴 수정 + 02 91c863f46·cd0b686a9(+B v1 2·3부) + c2 dd36968f3·019b13105(pm_axes 채움) + 5a 516331443 + af b150e86b8 + c2-rev 6b9ea534b(지지 개정). 대기: 02 b445d5267(재배치), b6 07285e283(⑦, 재배치), c2 문서 aaf78ff69·45c99b698.
+- **설치 체크리스트 추가(리드 00:0x, 5a 8534b4b6e)**:
+  - 설치 뒤 설치본에서 `market_context.py --phase ecos --history-sessions 725`를 1회 돈다. 일일 작업과 같은 방식이고 env도 일일 작업과 같은 파일이다. 46이 1회성 작업으로 돌린다.
+  - 새로 들어오는 것은 국고채 10년(`kr_rate_ktb_10y`) 이력뿐이다. 기존 3년물 등은 재관측이라 버려진다.
+  - available_at은 실행 시각이다(PIT).
+- **밤 맥 사전 확인 경과(23:3x~00:0x)**:
+  - n5·n6·n7·n9: stock-host 컴파일 오류로 무산됐다. 33이 통합 수정한 것:
+    - ea6460483: kr_flow E0382, ⑦ MarketId 키
+    - d7c104204: ⑦ calendar 차용
+    - 66a23e0dd: truth hold 차용
+    - 8141d92f6: support 중복 3줄. 원인은 c2의 삽입 스크립트였다(c2 정정).
+  - 작성자들이 고친 것: c2 3cdcc3fc7(E0596), ec 6f3b5de0a(news_late E0308).
+  - n8: lib 컴파일 첫 통과.
+  - **n10(66829a857): 골든 재생성 20단계 전부 통과.** 결과는 `wk/33-goldens` 07691ddfe(85파일)다. 02 OK, ec·b6 검토 중이다.
+  - n11: 골든 반영 상태에서 전체 test를 돌리는 중이다.
+- **미리보기 = cdfb26617**: b6 182391dd0(capital_base)·5e2ef19cd(D-6 첫 1시간)·7f7036f6a, 02 4ee272ef0, ec c4f3d5e18·6f3b5de0a, 5a d643f3024, c2 19efc0c4b·3cdcc3fc7, 33 통합 수정 4건. crypto는 23:36에 반납했고, ec Windows 슬롯이 23:42부터 돈다.
