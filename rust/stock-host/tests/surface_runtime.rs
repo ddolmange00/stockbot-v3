@@ -2255,6 +2255,7 @@ fn the_paper_models_read_execds_status_the_fills_and_the_shadow_book() {
     assert_eq!(cmp["paper"]["account_id"], PAPER_ACCOUNT);
     assert_eq!(cmp["shadow"]["account_id"], ACCOUNT_KR, "{cmp}");
     assert_eq!(cmp["shadow_blank_reason"], Value::Null);
+    reasoned("runtime_venue_compare_kr", &cmp);
     let entries = cmp["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 1, "{}", cmp["entries"]);
     assert_eq!(entries[0]["scenario_id"], shadow_scenario.as_str());
@@ -2412,6 +2413,7 @@ fn the_paper_accounts_model_reads_the_runners_status_file() {
             .iter()
             .any(|f| f.name == "paper_account_status" && f.status.code() == "MISSING")
     );
+    reasoned("runtime_paper_accounts_none", &data);
     answer_golden("runtime_paper_accounts_none", alone, &state);
 
     // A file an earlier deployment's runner restated with no account.
@@ -2431,6 +2433,7 @@ fn the_paper_accounts_model_reads_the_runners_status_file() {
     assert_eq!(data["files"][1]["status"], "LOADED");
     assert_eq!(data["files"][1]["accounts"], 0);
     assert_eq!(data["files"][1]["freshness"], "FRESH");
+    reasoned("runtime_paper_accounts_restated", &data);
     paper_golden(
         "runtime_paper_accounts_restated",
         runtime::paper::paper_accounts_for(&both, NOW_US),
@@ -2492,6 +2495,7 @@ fn the_paper_accounts_model_reads_the_runners_status_file() {
         &state,
         &paper.dir.0,
     );
+    reasoned("runtime_paper_accounts_kr", &out["data"]);
     let row = runner_row(&out["data"], PAPER_ACCOUNT);
     assert_eq!(row["state"], "OPEN");
     assert_eq!(row["reason_code"], Value::Null);
@@ -2564,6 +2568,8 @@ fn the_paper_accounts_model_reads_the_runners_status_file() {
     );
     let (data, _) = runtime::paper::paper_accounts_for(&config, NOW_US).unwrap();
     assert_eq!(runner_row(&data, "KR-PAPER-2")["declared"], false);
+    // An excluded account the deployment does not declare: no contest, no opening record.
+    reasoned("runtime_paper_accounts excluded", &data);
     let row = runner_row(&data, PAPER_ACCOUNT);
     assert_eq!(row["status"], "NOT_REPORTED");
     assert_eq!(row["state"], Value::Null);

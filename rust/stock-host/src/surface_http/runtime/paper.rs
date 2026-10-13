@@ -1562,17 +1562,35 @@ fn side_json(
         }
     };
     let venue = read.venue(side.index, side.account);
+    let mut nav = json!({
+        "value": shown.get("nav_mark").cloned().unwrap_or(Value::Null),
+        "status": shown.get("status").cloned().unwrap_or(Value::Null),
+        "published_at": shown.get("published_at").cloned().unwrap_or(Value::Null),
+        "blank_reason": shown.get("blank_reason").cloned().unwrap_or(Value::Null),
+    });
+    if nav["blank_reason"].is_null() {
+        // A published ACCOUNT valuation that names no `missing` cause and no staleness.
+        reason_nulls(&mut nav, |key| {
+            unjudgeable(
+                format!(
+                    "러너 계좌 평가(ACCOUNT)에 {} 칸이 없음",
+                    match key {
+                        "value" => "nav_mark",
+                        "published_at" => "published_at_ns",
+                        other => other,
+                    }
+                ),
+                "runtime.sqlite runtime_valuation ACCOUNT",
+                "칸 없음",
+            )
+        });
+    }
     Ok(json!({
         "account_id": side.account.account_id,
         "venue_kind": venue.kind,
         "currency": side.account.currency,
         "opening": read::decimal(side.account.opening, side.account.scale),
-        "nav": {
-            "value": shown.get("nav_mark").cloned().unwrap_or(Value::Null),
-            "status": shown.get("status").cloned().unwrap_or(Value::Null),
-            "published_at": shown.get("published_at").cloned().unwrap_or(Value::Null),
-            "blank_reason": shown.get("blank_reason").cloned().unwrap_or(Value::Null),
-        },
+        "nav": nav,
         "cash": {
             "value": read::decimal(side.account.cash, side.account.scale),
             "reserved": read::decimal(side.account.reserved, side.account.scale),
@@ -1610,6 +1628,29 @@ fn diff(a: &Value, b: &Value) -> Option<String> {
     let a = Exact::parse(a.as_str()?)?;
     let b = Exact::parse(b.as_str()?)?;
     a.sub(b).map(Exact::text)
+}
+
+/// Why one side's held quantity of a compared instrument is blank ([`holdings_of`]): the side
+/// holds no lot of it, or its lots' quantity is no number (or their sum overflows).
+fn held_qty_blank(held: Option<Option<Exact>>, side: &str, absent: &str) -> Value {
+    match held {
+        None => not_applicable(format!("{side} 계좌에 이 종목 로트 없음 — {absent}")),
+        Some(_) => unjudgeable(
+            format!("{side} 계좌 로트 수량을 숫자로 읽지 못함(또는 합이 표기 범위 밖)"),
+            "runtime.sqlite open_positions qty",
+            "형식 오류",
+        ),
+    }
+}
+
+/// Why an entry side's weighted price is blank ([`vwap`]): its bought quantity is not
+/// positive, or the division leaves the fixed-point range.
+fn entry_vwap_blank() -> Value {
+    unjudgeable(
+        "매수 체결 합계 수량이 0 이하이거나 가중평균가 계산이 표기 범위 밖",
+        "execution.sqlite fills qty · price",
+        "계산 불가",
+    )
 }
 
 /// `ui.runtime_venue_compare.v1`: the market's Shadow account beside the
@@ -1653,10 +1694,19 @@ pub fn venue_compare_for(
     let mut data = Map::new();
     data.insert("market".into(), json!(market));
     data.insert("account_id".into(), json!(account_id));
+    data.insert(
+        "today_blank_reason".into(),
+        json!(today.is_none().then(|| unjudgeable(
+            "시장 시간대로 오늘 날짜를 정하지 못함 — 당일 체결 수도 비교하지 않음",
+            "시장 시간대 · 현재 시각",
+            "날짜 없음",
+        ))),
+    );
     data.insert("today".into(), json!(today));
     data.insert("paper".into(), paper_json.clone());
     match shadow {
         Err(reason) => {
+            // No Shadow account to compare against: every comparison cell says why.
             for key in [
                 "shadow",
                 "nav_diff",
@@ -1666,9 +1716,8 @@ pub fn venue_compare_for(
                 "entries",
             ] {
                 data.insert(key.into(), Value::Null);
+                data.insert(format!("{key}_blank_reason"), json!(reason));
             }
-            data.insert("shadow_blank_reason".into(), json!(reason));
-            data.insert("entries_blank_reason".into(), json!(reason));
         }
         Ok(shadow) => {
             let shadow_exec = if shadow.index == paper.index {
@@ -1711,10 +1760,10 @@ pub fn venue_compare_for(
                 .map(|instrument| {
                     let p = p_hold.get(instrument).copied();
                     let s = s_hold.get(instrument).copied();
-                    let (symbol, name, _) = instrument_cells(Some(instrument), &read.instruments, names);
+                    let (symbol, name, name_why) = instrument_cells(Some(instrument), &read.instruments, names);
                     let qty = |v: Option<Option<Exact>>| v.flatten().map(Exact::text);
                     let both = p.flatten().zip(s.flatten()).and_then(|(p, s)| p.sub(s));
-                    json!({
+                    let mut row = json!({
                         "instrument_id": instrument, "symbol": symbol, "name": name,
                         "paper_qty": qty(p), "shadow_qty": qty(s),
                         "presence": match (p.is_some(), s.is_some()) {
@@ -1728,7 +1777,20 @@ pub fn venue_compare_for(
                             (None, Some(s)) => s.and_then(|s| Exact::default().sub(s)).map(Exact::text),
                             (None, None) => None,
                         },
-                    })
+                    });
+                    reason_nulls(&mut row, |key| match key {
+                        "symbol" | "name" => {
+                            unknown_cell_blank("HOLDINGS", key, true, name_why.as_deref())
+                        }
+                        "paper_qty" => held_qty_blank(p, "모의", "Shadow 에만 있음(SHADOW_ONLY)"),
+                        "shadow_qty" => held_qty_blank(s, "Shadow", "모의에만 있음(PAPER_ONLY)"),
+                        _ => unjudgeable(
+                            "한쪽 수량을 숫자로 읽지 못했거나 차이가 표기 범위 밖 — 수량 칸 참조",
+                            "runtime.sqlite open_positions qty",
+                            "계산 불가",
+                        ),
+                    });
+                    row
                 })
                 .collect();
             let fills_diff = match (
@@ -1748,17 +1810,49 @@ pub fn venue_compare_for(
                         .iter()
                         .filter_map(|(key, p)| s_entries.get(key).map(|s| (key, p, s)))
                         .map(|((scenario, instrument), p, s)| {
-                            let (symbol, name, _) = instrument_cells(Some(instrument), &read.instruments, names);
+                            let (symbol, name, name_why) = instrument_cells(Some(instrument), &read.instruments, names);
                             let p_vwap = vwap(p.0, p.1);
                             let s_vwap = vwap(s.0, s.1);
                             let delta = p_vwap.zip(s_vwap).and_then(|(p, s)| p.sub(s));
-                            json!({
+                            let mut row = json!({
                                 "scenario_id": scenario, "instrument_id": instrument, "symbol": symbol, "name": name,
                                 "paper": {"vwap": p_vwap.map(Exact::text), "qty": p.0.text(), "fills": p.3, "first_at": at_value(Some(p.2))},
                                 "shadow": {"vwap": s_vwap.map(Exact::text), "qty": s.0.text(), "fills": s.3, "first_at": at_value(Some(s.2))},
                                 "price_diff": delta.map(Exact::text),
                                 "price_diff_bp": delta.zip(s_vwap).and_then(|(d, s)| d.ratio_bp(s)).and_then(|bp| i64::try_from(bp).ok()),
-                            })
+                            });
+                            for side in ["paper", "shadow"] {
+                                if let Some(cells) = row.get_mut(side) {
+                                    reason_nulls(cells, |key| match key {
+                                        "vwap" => entry_vwap_blank(),
+                                        _ => unjudgeable(
+                                            "첫 매수 체결 시각(ns)이 RFC 3339 로 쓸 수 있는 범위 밖",
+                                            "execution.sqlite fills occurred_at_ns",
+                                            "범위 밖",
+                                        ),
+                                    });
+                                }
+                            }
+                            let no_vwap = p_vwap.is_none() || s_vwap.is_none();
+                            reason_nulls(&mut row, |key| match key {
+                                "symbol" | "name" => {
+                                    unknown_cell_blank("ENTRIES", key, true, name_why.as_deref())
+                                }
+                                _ if no_vwap => not_applicable(
+                                    "한쪽 가중평균가가 없음 — 그쪽 vwap 사유 참조",
+                                ),
+                                "price_diff_bp" => unjudgeable(
+                                    "Shadow 가중평균가로 나눈 bp 를 계산하지 못함(0 또는 범위 밖)",
+                                    "execution.sqlite fills price",
+                                    "계산 불가",
+                                ),
+                                _ => unjudgeable(
+                                    "두 가중평균가의 차이가 표기 범위 밖",
+                                    "execution.sqlite fills price",
+                                    "계산 불가",
+                                ),
+                            });
+                            row
                         })
                         .collect();
                     let mut reasons = Vec::new();
@@ -1915,14 +2009,30 @@ fn runner_file(deployment: &super::Deployment, now_ns: i64) -> RunnerFile {
             let (freshness, why) = runner_provenance(producer.as_deref(), heartbeat);
             let reason = (dropped > 0).then(|| format!("account_id 없는 항목 {dropped}건 제외"));
             let stale = (freshness == Freshness::Stale).then(|| why.clone());
+            let mut json = json!({
+                "path": path.display().to_string(), "status": "LOADED",
+                "produced_at": at_value(produced_at_ns), "producer": producer,
+                "age_sec": produced_at_ns.map(|at| now_ns.saturating_sub(at) / 1_000_000_000),
+                "freshness": freshness.code(), "stale_after_sec": null,
+                "freshness_reason": why, "accounts": entries.len(), "blank_reason": reason,
+            });
+            reason_nulls(&mut json, |key| match key {
+                "stale_after_sec" => not_applicable(
+                    "러너는 기동 직후와 상태가 바뀔 때만 이 파일을 씀 — 시계 주기가 없어 낡음 기준 없음(기록자 pid 대조로 판정)",
+                ),
+                "producer" => unjudgeable(
+                    "러너 모의 계좌 상태 파일에 기록자(producer) 없음",
+                    "paper_account_status.json producer",
+                    "기록자 없음",
+                ),
+                _ => unjudgeable(
+                    "러너 모의 계좌 상태 파일에 기록 시각(produced_at_ns) 없음",
+                    "paper_account_status.json produced_at_ns",
+                    "시각 없음",
+                ),
+            });
             RunnerFile {
-                json: json!({
-                    "path": path.display().to_string(), "status": "LOADED",
-                    "produced_at": at_value(produced_at_ns), "producer": producer,
-                    "age_sec": produced_at_ns.map(|at| now_ns.saturating_sub(at) / 1_000_000_000),
-                    "freshness": freshness.code(), "stale_after_sec": null,
-                    "freshness_reason": why, "accounts": entries.len(), "blank_reason": reason,
-                }),
+                json,
                 entries,
                 status: "LOADED",
                 reason,
@@ -1967,7 +2077,7 @@ fn opening_json(opening: Option<&Value>) -> Value {
 /// deployment declares of it.
 fn reported_row(entry: &Value, file: &RunnerFile, decl: Option<&PaperDecl>) -> Value {
     let field = |key: &str| entry.get(key).cloned().unwrap_or(Value::Null);
-    json!({
+    let mut row = json!({
         "account_id": field("account_id"),
         "market": field("market"),
         "declared": decl.is_some(),
@@ -1982,7 +2092,89 @@ fn reported_row(entry: &Value, file: &RunnerFile, decl: Option<&PaperDecl>) -> V
         "tradable_not_ready": field("tradable_not_ready"),
         "file": file.json.clone(),
         "blank_reason": (file.freshness == Freshness::Stale).then(|| file.json["freshness_reason"].clone()),
-    })
+    });
+    reason_reported(&mut row, entry, decl);
+    row
+}
+
+/// Why each blank cell of a [`reported_row`] is blank: what the runner's status
+/// (`shadow_config::PaperAccountStatus`) leaves out for an open (`OPEN`) or excluded
+/// (`EXCLUDED`) account, and what the deployment does not declare.
+fn reason_reported(row: &mut Value, entry: &Value, decl: Option<&PaperDecl>) {
+    let open = entry.get("state").and_then(Value::as_str) == Some("OPEN");
+    let code = entry
+        .get("reason_code")
+        .and_then(Value::as_str)
+        .unwrap_or("사유 코드 없음")
+        .to_string();
+    let not_ready_why = entry
+        .get("tradable_not_ready")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let tradable_read = entry
+        .get("tradable_instruments")
+        .is_some_and(Value::is_number);
+    if let Some(opening) = row.get_mut("opening").filter(|o| o.is_object()) {
+        reason_nulls(opening, |key| {
+            unjudgeable(
+                format!(
+                    "원장 개설 기록의 {key} 를 읽지 못함 — 개설 기록 형식(paper_account_opening.v1)은 이 칸을 요구함"
+                ),
+                "paper_account_status.json accounts[].opening",
+                "칸 없음·형식 오류",
+            )
+        });
+    }
+    let from_file = |key: &str| match entry.get(key) {
+        None => unjudgeable(
+            format!("러너 모의 계좌 상태 파일 항목에 {key} 칸 없음 — 이 칸을 싣기 전 러너 빌드"),
+            "paper_account_status.json accounts[]",
+            "키 없음",
+        ),
+        Some(_) => unjudgeable(
+            format!(
+                "러너가 {} 계좌의 {key} 를 비워 씀(null)",
+                if open {
+                    "개설(OPEN)"
+                } else {
+                    "제외(EXCLUDED)"
+                }
+            ),
+            "paper_account_status.json accounts[]",
+            "값 없음",
+        ),
+    };
+    reason_nulls(row, |key| match key {
+        "contest" if decl.is_none() => not_applicable(
+            "배포 설정에 이 계좌의 paper 선언 없음 — 대회 지정 없음(러너 상태 파일에만 있는 계좌)",
+        ),
+        "contest" => not_applicable("배포 설정이 이 계좌를 대회에 지정하지 않음"),
+        "reason_code" if open => not_applicable("계좌 개설(OPEN) — 제외 사유 코드 없음"),
+        "detail" if open => {
+            not_applicable("계좌 개설(OPEN)·원장 개설 기록 있음 — 덧붙일 설명 없음")
+        }
+        "opening" if open => unjudgeable(
+            "계좌 개설(OPEN)인데 러너가 원장 개설 기록을 싣지 않음",
+            "paper_account_status.json accounts[].opening",
+            "기록 없음",
+        ),
+        "opening" => not_applicable(format!(
+            "계좌 제외({code}) — 러너에 이 계좌의 원장 개설 기록 없음(제외 설명 = detail)"
+        )),
+        "tradable_instruments" => match &not_ready_why {
+            Some(why) => not_ready(
+                format!("대회 종목 목록을 읽지 못함 — {why}"),
+                None,
+                None,
+                "",
+            ),
+            None => from_file(key),
+        },
+        "tradable_not_ready" if tradable_read => {
+            not_applicable("대회 종목 목록을 읽음 — 준비 안 됨 사유 없음")
+        }
+        _ => from_file(key),
+    });
 }
 
 /// A declared account no runner file states, and why.
