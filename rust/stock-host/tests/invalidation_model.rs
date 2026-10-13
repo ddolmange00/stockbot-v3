@@ -730,6 +730,7 @@ impl Lot {
                     exposure_by_instrument: BTreeMap::new(),
                     unquoted_adds: false,
                     order_capable: true,
+                    extended_orders: true,
                 },
             )]),
         };

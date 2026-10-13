@@ -6,7 +6,7 @@
 
 use chrono::NaiveDate;
 use stock_data::bar::Bar;
-use stock_data::calendar::{MarketCalendar, UsRuleCalendar};
+use stock_data::calendar::UsRuleCalendar;
 use stock_data::resample::session_interval;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;

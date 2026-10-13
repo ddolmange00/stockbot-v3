@@ -1097,7 +1097,7 @@ pub struct DisplayPublisher {
     /// only when it changes.
     zones_shown: Option<Vec<(String, i64, u32, i64)>>,
     /// The confluence set last published (generation 23, SB-55), by each fact's identity.
-    confluences_shown: Option<Vec<(String, i64, u32, i64, String)>>,
+    confluences_shown: Option<Vec<super::runner_facts::ConfluenceIdentity>>,
     /// The session floors last published, by identity
     /// ([`floor_identity`](super::runner_facts::floor_identity)): the set is
     /// written again only when it changes.

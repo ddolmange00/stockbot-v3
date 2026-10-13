@@ -16,11 +16,17 @@
 //!
 //! # Status (2026-10-14, unbuilt)
 //!
-//! Ported: `us_futures`, `fx_live` ([`yahoo`]), the store writer ([`store`]), the TTL gate
-//! ([`clock`]) and the CLI ([`cli`]). Not yet ported: `us_realtime`, `kr_index_live`,
-//! `kr_night_live`, `tokenized_markets`, `external_position_consensus` — until they are, the
-//! Python job keeps fetching them and **must not** be switched to `--no-network`; this command is
-//! not scheduled. Handoff: `docs/research/handoff-20261014/02.md`.
+//! Ported: `us_futures`, `fx_live` ([`yahoo`]), `kr_night_live` ([`night`]),
+//! `tokenized_markets` ([`tokenized`]), `external_position_consensus` ([`whale`]), the store
+//! writer ([`store`]), the TTL gate ([`clock`]) and the CLI ([`cli`]). Not yet ported:
+//! `us_realtime`, `kr_index_live` — until they are, and every axis is green against the Python
+//! output on Windows, the Python job keeps fetching them and **must not** be switched to
+//! `--no-network`; this command is not scheduled. Handoff: `docs/research/handoff-20261014/02.md`.
+//!
+//! Deliberate differences from the Python job (each an honest blank where Python hid or lost a
+//! cause): a value that overflows to a non-finite number is named (`NON_FINITE` status or
+//! `errors` entry) — Python's store refused the whole publish; the whale axis' registration error
+//! (a damaged US watchlist) is in its `errors` — build.py dropped it.
 //!
 //! # The split with the Python job
 //!
@@ -38,9 +44,12 @@
 
 pub mod cli;
 pub mod clock;
+pub mod night;
 pub mod store;
 #[cfg(test)]
 pub(crate) mod testing;
+pub mod tokenized;
+pub mod whale;
 pub mod yahoo;
 
 use std::collections::BTreeSet;
@@ -49,7 +58,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use serde_json::Value;
+use serde_json::{Value, json};
 use stock_data::calendar::UsRuleCalendar;
 use stock_stream::public_http::{PublicHttp, PublicHttpError};
 use stock_stream::tape::QuoteApi;
@@ -122,6 +131,9 @@ pub struct DeskContext<H, A> {
     /// The Python job's state directory (`data/state`): the files some axes read beside the
     /// network (the KR index history cache, the ownership registry).
     pub state_dir: PathBuf,
+    /// The observe directory (`data/observe`): the stored chart and analysis documents the night
+    /// axis reads a GDR's regular-session close from (`night_market.resolve_regular_close`).
+    pub observe_dir: PathBuf,
     /// The NYSE rule calendar the US gate reads; `None` = the weekday rule.
     pub us_calendar: Option<UsRuleCalendar>,
     clock: Clock,
@@ -132,7 +144,7 @@ impl<H, A> DeskContext<H, A> {
     pub fn new(
         http: H,
         kis: Result<A, String>,
-        state_dir: PathBuf,
+        (state_dir, observe_dir): (PathBuf, PathBuf),
         us_calendar: Option<UsRuleCalendar>,
         clock: Clock,
     ) -> DeskContext<H, A> {
@@ -145,6 +157,7 @@ impl<H, A> DeskContext<H, A> {
             kis,
             kis_missing,
             state_dir,
+            observe_dir,
             us_calendar,
             clock,
         }
@@ -260,11 +273,58 @@ pub async fn collect_observations<H: PublicJson, A: QuoteApi>(
             },
         ));
     };
-    if due.contains("us_futures") {
-        push("us_futures", yahoo::us_futures_live(ctx).await);
+    // build.py's order: us_futures, us_realtime, kr_index_live, kr_night_live, fx_live,
+    // tokenized_markets, external_position_consensus. The night axis reads the US futures' change
+    // marks: this run's value when it was fetched, else the stored one.
+    let futures = if due.contains("us_futures") {
+        let futures = yahoo::us_futures_live(ctx).await;
+        push("us_futures", futures.clone());
+        Some(futures)
+    } else {
+        prior.get("us_futures").map(|(payload, _)| payload.clone())
+    };
+    if due.contains("kr_night_live") {
+        let (pcts, observed_at) = night::us_futures_change_marks(futures.as_ref());
+        push(
+            "kr_night_live",
+            night::kr_night_live(ctx, &pcts, observed_at.as_deref()).await,
+        );
     }
     if due.contains("fx_live") {
         push("fx_live", yahoo::fx_live(ctx).await);
+    }
+    if due.contains("tokenized_markets") {
+        push(
+            "tokenized_markets",
+            tokenized::tokenized_markets_live(ctx).await,
+        );
+    }
+    if due.contains("external_position_consensus") {
+        // The registered stocks: the frozen `watchlist` section's KR rows + the US watchlist.
+        let watch = store
+            .read_section("watchlist")?
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({}));
+        let kr_rows: Vec<Value> = watch
+            .get("rows")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let (registration, registration_error) =
+            whale::ownership_registration_rows(&kr_rows, &ctx.state_dir, watch.get("error"));
+        let mut payload = whale::stock_whale_live(ctx, &registration).await;
+        // build.py dropped the registration error; a damaged US watchlist would shrink the
+        // registered set silently. Here the axis names it in its own errors (an OBSERVED value
+        // becomes PARTIAL, the axis' rule for an error).
+        if let Some(error) = registration_error
+            && let Some(errors) = payload.get_mut("errors").and_then(Value::as_array_mut)
+        {
+            errors.push(json!(format!("registration:{error}")));
+            if payload.get("status").and_then(Value::as_str) == Some("OBSERVED") {
+                payload["status"] = json!("PARTIAL");
+            }
+        }
+        push("external_position_consensus", payload);
     }
     Ok(DeskCollect {
         observations: observed,

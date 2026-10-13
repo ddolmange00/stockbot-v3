@@ -1071,7 +1071,7 @@ fn reason_factor_row(row: &mut Value, market: &str) {
     };
     for key in ["axis_percentiles", "family_scores"] {
         if let Some(map) = row.get_mut(key).filter(|map| map.is_object()) {
-            blank::reason_nulls(map, &axis_why);
+            blank::reason_nulls(map, axis_why);
         }
     }
     let row_missing = codes.iter().any(|code| code == "screener_row_missing");

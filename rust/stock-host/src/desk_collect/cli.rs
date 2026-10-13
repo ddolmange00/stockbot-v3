@@ -138,7 +138,7 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
         let mut ctx = DeskContext::new(
             http,
             quote_client(&args),
-            args.state_dir.clone(),
+            (args.state_dir.clone(), args.observe_dir.clone()),
             calendar,
             Arc::new(chrono::Utc::now),
         );

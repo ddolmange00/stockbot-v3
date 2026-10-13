@@ -132,7 +132,12 @@ def _number(value: object) -> float | None:
 
 
 def lake_recent_instruments(lake_root: Path, market: str, today: date) -> set[str]:
-    """최근 두 달 D1 파티션에 봉이 있는 종목(기준지수 행 포함 — 호출부가 거른다)."""
+    """최근 두 달 D1 파티션에 봉이 있는 종목(기준지수 행 포함 — 호출부가 거른다).
+
+    종목 열만 Rust 에서 읽는다(``stockcore.bars_instruments`` — 두 달치 행을 dict 로 만들지 않는다, 리드 46 2026-10-13
+    메모리 인벤토리 #8a). 커밋이 없는 달은 빈 집합이다. 옛 읽기(``lake_read_bars``)와 다른 점 하나: 격리된 파일이 있는 달은
+    통째로 건너뛴다(옛 읽기는 검증된 파일의 행만 셌다 — ``bars_instruments`` 는 격리를 거부하고, 그 거부를 여기서 건너뛴다).
+    """
     try:
         import stockcore
     except ImportError:
@@ -140,10 +145,9 @@ def lake_recent_instruments(lake_root: Path, market: str, today: date) -> set[st
     found: set[str] = set()
     for first in (today.replace(day=1), (today.replace(day=1) - timedelta(days=1)).replace(day=1)):
         try:
-            outcome = stockcore.lake_read_bars(str(lake_root), market, "D1", first.isoformat())
+            found |= stockcore.bars_instruments(str(lake_root), market, "D1", first.isoformat())
         except (RuntimeError, ValueError, OSError):
             continue
-        found.update(str(row["instrument_id"]) for row in outcome["rows"])
     return found
 
 

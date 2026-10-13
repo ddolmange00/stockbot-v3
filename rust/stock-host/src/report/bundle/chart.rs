@@ -16,8 +16,9 @@ use crate::surface_http::{desk_pattern, outlook, scenario};
 use stock_analysis::report::contract::Cause;
 use stock_domain::sqlite::RUNTIME_SCHEMA_VERSION;
 
-/// Scenario fields the bundle keeps (pattern facts only — no runner status).
-pub const SCENARIO_FIELDS: [&str; 8] = [
+/// Scenario fields the bundle keeps (pattern facts only — no runner status); `cause` = why a pair
+/// drew no scenario (`NO_V2_PACKAGE_FOR_PAIR`, the factory's refusal, …).
+pub const SCENARIO_FIELDS: [&str; 9] = [
     "setup",
     "timing",
     "playbook",
@@ -26,6 +27,7 @@ pub const SCENARIO_FIELDS: [&str; 8] = [
     "invalidation",
     "target",
     "variant",
+    "cause",
 ];
 
 /// The desk pattern of `market:symbol` as of `now_ns`, or why none.

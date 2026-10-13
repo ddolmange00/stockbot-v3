@@ -192,6 +192,7 @@ pub(crate) fn block_for(runner_first: bool, compute: impl FnOnce() -> Value) -> 
 /// The block (module doc): `scan` the chart's last-bar verdict or why none, `newer` the prices
 /// newer than its close by basis in order, given the judged day (module doc, "Last price"),
 /// `packages` the active set's scenario packages, `calendar` the market's, `now_ns` the request.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn desk_patterns(
     scan: Result<&LastBarScan, &(&'static str, i64, String)>,
     newer: impl FnOnce(chrono::NaiveDate) -> Vec<(&'static str, PriceRead)>,

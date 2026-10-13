@@ -373,6 +373,10 @@ pub enum ReconcileTier {
     Rest,
 }
 
+/// One market's due reconcile pairs (account, instrument), each with its
+/// [`ReconcileTier`].
+type MarketReconcileQueue = Vec<(ReconcileTier, (String, String))>;
+
 /// Most due pairs one tick reconciles before driving; the rest are taken
 /// round-robin next tick. The restatements that follow a venue answer are not
 /// counted against it — they are bounded by the drives.
@@ -1775,8 +1779,7 @@ impl ExecdDriver {
         report.reconcile_out_of_session = out_of_session;
         // Each market its own budget and cursor (lead 46 2026-10-13 B (2)): a
         // board of one market never starves another's pairs.
-        let mut markets: BTreeMap<&'static str, Vec<(ReconcileTier, (String, String))>> =
-            BTreeMap::new();
+        let mut markets: BTreeMap<&'static str, MarketReconcileQueue> = BTreeMap::new();
         for (key, tier) in scope {
             let code = self.market_of(&key.0).map_or("", MarketId::code);
             markets.entry(code).or_default().push((tier, key));

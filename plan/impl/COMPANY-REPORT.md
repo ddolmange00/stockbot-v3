@@ -75,8 +75,8 @@
 | `statements` | N1 `statements.v1` (KR 전 라인) · ✓ US FSDS/companyfacts |
 | `consensus` | N3 `consensus.v1` (KR kr_est·KIS 의견·목표가, US Alpha Vantage·Finnhub; as-of 이력 = 수정 추이, 서프라이즈) |
 | `valuation` | valuation.rs: 배수·DCF(FCFF)·RIM·bull/base/bear (가정 D, 베타 = lake D1 대 지수) |
-| `valuation_history` | N2 `valuation_history.v1` (일별 PER·PBR·EV/EBITDA·PSR, PIT 재무 × 상장주식수 이력) |
-| `peers` | 아틀라스 같은 분야 × valuation_history 최신행 |
+| `valuation_history` | **요청 때 종목 하나만 계산**(리드 6e 10-14: 유니버스 일괄 N2 는 만들지 않음): 창 안의 매 거래일 원주가(수정주가 아님) ÷ 그날까지 공시된 연간 EPS · BPS(자본 ÷ 그날 상장주식수) · SPS(매출 ÷ 그날 상장주식수) — 상장주식수 이력 = `instrument_reference.listed_shares`(그 종목 행만 `read_partition_where`, 격리 파일 있으면 거부), 없으면 `SHARES_HISTORY_MISSING`. 요청 지연이 수 초를 넘으면 다시 본다 |
+| `peers` | 같은 업종 1단 분석 스냅샷의 현재 배수 — 피어 밴드가 아니라 현재값 비교(스냅샷 as-of 표기) |
 | `segments` | N8 `segments.v1` (KR DART 부문) · ✓ US XBRL 부문 사실 |
 | `relations` | N8 `relations.v1` KR CUSTOMER/SUPPLIER · ✓ US |
 | `ownership` | N5 `ownership.v1` (최대주주·특수관계인·임원·5 %·자사주 소각, US Form 4 전체 이력) · ✓ 13F |
@@ -140,7 +140,7 @@
 | # | 데이터셋 | 내용 |
 |---|---|---|
 | N1 | `statements.v1` | KR 재무 전 라인(매출채권·재고·매입채무·D&A·이자비용·배당지급·capex…): provider_cache 의 fnlttSinglAcntAll 원본 + 빠진 것 호출 |
-| N2 | `valuation_history.v1` | 유니버스 일괄, 일별 PER·PBR·EV/EBITDA·PSR (D1 × PIT 재무 available_at × 상장주식수 이력), 열 지향 |
+| ~~N2~~ | ~~`valuation_history.v1`~~ | **만들지 않음**(리드 6e 10-14) — 자기 밴드는 요청 때 계산(위 `valuation_history` 행), 피어는 1단 스냅샷 현재값 |
 | N3 | `consensus.v1` | 전망치 as-of 이력(수정 추이), 의견·목표가, 서프라이즈(발표 직전 컨센서스 대비 실적·잠정실적) |
 | N4 | `dilution.v1` | 발행 결정 + 전환가액 조정 + 전환청구 → 잔액·현 전환가·하한·전환 가능일; 유증; KSD 의무예치 해석 → 보호예수 해제일·수량 |
 | N5 | `ownership.v1` | 최대주주·특수관계인, 임원·5 % 전체 이력(지금 30일 창 JSON 대체), 자사주 소각, US Form 4 전체 이력 |
@@ -219,4 +219,4 @@
 
 ## 8. 단계 (결정 d·개정, 전부 이번 최종형)
 
-R1 엔진·검사기·큐·저장·라우트·워커 + 묶음(있는 데이터) + valuation.rs + N2 → §16 B → R2 (N3·N4·N5) → R3 (N1·N6·N7·N8).
+R1 엔진·검사기·큐·저장·라우트·워커 + 묶음(있는 데이터·차트 사실·요청 때 밴드) + valuation.rs → §16 B → R2 (N3·N4·N5) → R3 (N1·N6·N7·N8).

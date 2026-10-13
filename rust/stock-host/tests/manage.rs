@@ -461,6 +461,7 @@ impl Harness {
                         exposure_by_instrument: BTreeMap::new(),
                         unquoted_adds: false,
                         order_capable: true,
+                        extended_orders: true,
                     },
                 )]),
             },
@@ -2309,6 +2310,49 @@ fn an_after_hours_breach_without_a_window_arms_the_deadline_and_nxt_waits() {
         h.state(&lot).protection_due_ns().is_some(),
         "the breach armed it"
     );
+}
+
+/// ⑦ on a KIS paper account (lead 6e 2026-10-14): KIS 모의투자 takes no
+/// after-hours order ("모의투자에서는 시간외매매는 불가"), so a paper lot's
+/// breach inside the after-market's open window sends nothing — it is held
+/// `EXT_SESSION_ORDER_UNSUPPORTED`, its detail naming the venue as the cause —
+/// and arms the protection deadline, which the next regular open answers. The
+/// Shadow account's lot in the same window sells there, as before.
+#[test]
+fn a_paper_accounts_after_hours_breach_waits_for_the_regular_open() {
+    let (mut h, lot) = parity();
+    h.account().extended_orders = false;
+    let at = h.at(0, "16:30:00");
+    let breach = h.extended(at, 1_390, true);
+    assert!(plans(&breach).is_empty(), "{:?}", breach.outputs);
+    let found = details(&breach);
+    assert!(
+        found.len() == 1
+            && found[0].0 == HoldReason::ExtSessionOrderUnsupported
+            && found[0]
+                .1
+                .contains("the account's venue takes no KRX_AFTER_MARKET order"),
+        "{found:?}"
+    );
+    assert!(
+        h.state(&lot).protection_due_ns().is_some(),
+        "the breach armed the deadline"
+    );
+    assert!(
+        plans(&h.clock(h.at(0, "19:59:00"))).is_empty(),
+        "nothing matches before the regular open"
+    );
+    let open = h.clock(h.at(1, "09:00:01"));
+    let (cause, plan) = only_plan(&open);
+    assert_eq!(cause, Cause::ProtectionDeadline);
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+    assert_eq!(plan.session, stock_execution::OrderSession::Regular);
+
+    let (mut h, _) = parity();
+    let at = h.at(0, "16:30:00");
+    let (cause, plan) = only_plan(&h.extended(at, 1_390, true));
+    assert_eq!(cause, Cause::AfterHoursBreach);
+    assert_eq!(plan.session, stock_execution::OrderSession::KrxAfterMarket);
 }
 
 // ── 13. human protection ────────────────────────────────────────────────────

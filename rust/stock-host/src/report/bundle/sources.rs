@@ -9,12 +9,15 @@ use chrono::{Datelike, Duration, NaiveDate};
 use serde_json::{Map, Value, json};
 use stock_analysis::daily_view::{ViewSeries, read_daily_panel, view_series};
 use stock_analysis::report::contract::Cause;
-use stock_analysis::staging::{PeriodRow, ReferenceRow};
+use stock_analysis::staging::{PeriodRow, ReferenceRow, reference_rows};
 use stock_domain::market::MarketId;
+use stock_lake::analysis_schema::INSTRUMENT_REFERENCE_DATASET;
+use stock_lake::{LakeError, StringEq, Verify, read_partition_where};
 
 use super::cause;
 use crate::composition::derive_reference::ReferenceBook;
 use crate::composition::regime_basis::{REGIME_BASIS_FILE, RegimeBasisTable, SectorIndexPick};
+use crate::surface_http::runtime::RuntimeConfig;
 
 /// Days of D1 history the bundle reads (five years of bands, two of weekly beta).
 pub const HISTORY_DAYS: i64 = 5 * 366 + 31;
@@ -58,12 +61,25 @@ pub struct Sources {
     pub market_index: String,
     /// The D1 view of the instrument, its market index and its sector index.
     pub series: Result<BTreeMap<String, ViewSeries>, Cause>,
+    /// The instrument's raw (as traded) D1 closes by session — what a historical multiple pairs
+    /// with that day's share count and filed figures (the view series is split-adjusted); empty
+    /// when the bars are unreadable.
+    pub raw_close: BTreeMap<NaiveDate, f64>,
+    /// The instrument's listed shares by as-of date (`instrument_reference.listed_shares`, PIT),
+    /// or why none.
+    pub shares: Result<Vec<(NaiveDate, f64)>, Cause>,
     /// The risk-free rate: (percent, its date label ns, available ns).
     pub risk_free: Result<(f64, i64, i64), Cause>,
     /// The peers (same sector key), nearest market cap first.
     pub peers: Result<Vec<Peer>, Cause>,
+    /// The stage-1 snapshot's date the peers' figures are from (their current values — no peer
+    /// band is drawn).
+    pub peers_as_of: Option<String>,
     /// The cash dividends known at the instant, and the ones read but left out.
     pub dividends: Result<Dividends, Cause>,
+    /// The desk pattern's facts on the last completed D1 bar ([`super::chart::desk_pattern`]),
+    /// or why none (`DESK_PATTERN_NOT_CONFIGURED`: the worker was given no deployment).
+    pub pattern: Result<Value, Cause>,
 }
 
 /// The date a market's dividends are keyed by — the key `stock_data::adjust::dividend_events`
@@ -152,8 +168,15 @@ fn date_of_ns(ns: i64) -> NaiveDate {
 }
 
 impl Sources {
-    /// Reads every source of `market:symbol` as of `as_of_ns`.
-    pub fn read(root: &Path, market: &str, symbol: &str, as_of_ns: i64) -> Result<Sources, String> {
+    /// Reads every source of `market:symbol` as of `as_of_ns`; `runtime` = the deployment the desk
+    /// pattern reads its packages, calendar and bands from.
+    pub fn read(
+        root: &Path,
+        market: &str,
+        symbol: &str,
+        as_of_ns: i64,
+        runtime: Option<&RuntimeConfig>,
+    ) -> Result<Sources, String> {
         let market_id = MarketId::from_code(market).map_err(|e| e.to_string())?;
         let lake = analysis_lake(root);
         let (doc, doc_cutoff_ns, periods, snapshot) = read_document(&lake, market, symbol);
@@ -180,8 +203,14 @@ impl Sources {
         if let Ok(index) = &sector_index {
             wanted.insert(index.clone());
         }
-        let series = read_series(&canonical_lake(root), market_id, wanted, as_of_ns);
+        let (series, raw_close) =
+            match read_series(&canonical_lake(root), market_id, wanted, as_of_ns, symbol) {
+                Ok((series, raw_close)) => (Ok(series), raw_close),
+                Err(c) => (Err(c), BTreeMap::new()),
+            };
+        let shares = read_shares(&lake, market, symbol, as_of_ns);
         let risk_free = read_risk_free(root, market_id, as_of_ns);
+        let peers_as_of = snapshot.as_ref().map(|snapshot| snapshot.date.clone());
         let peers = match (&snapshot, &sector_key) {
             (Some(snapshot), Some(key)) => {
                 read_peers(&lake, market, symbol, key, snapshot, as_of_ns)
@@ -193,6 +222,15 @@ impl Sources {
             )),
         };
         let dividends = read_dividends(&canonical_lake(root), market_id, symbol, as_of_ns);
+        let pattern = match runtime {
+            Some(config) if config.configured() => {
+                super::chart::desk_pattern(root, config, market_id, symbol, as_of_ns)
+            }
+            _ => Err(cause(
+                "DESK_PATTERN_NOT_CONFIGURED",
+                "리포트 워커에 러너 배포(--runtime-state)·배포 설정(--shadow-config) 경로가 없음",
+            )),
+        };
         Ok(Sources {
             market: market_id,
             symbol: symbol.to_owned(),
@@ -204,9 +242,13 @@ impl Sources {
             sector_index,
             market_index,
             series,
+            raw_close,
+            shares,
             risk_free,
             peers,
+            peers_as_of,
             dividends,
+            pattern,
         })
     }
 }
@@ -303,16 +345,32 @@ fn pick_sector_index(root: &Path, market: MarketId, key: Option<&str>) -> Result
     }
 }
 
+/// The views of `wanted` and `symbol`'s raw closes by session.
+type SeriesRead = (BTreeMap<String, ViewSeries>, BTreeMap<NaiveDate, f64>);
+
 fn read_series(
     canonical: &Path,
     market: MarketId,
     wanted: HashSet<String>,
     as_of_ns: i64,
-) -> Result<BTreeMap<String, ViewSeries>, Cause> {
+    symbol: &str,
+) -> Result<SeriesRead, Cause> {
     let end = date_of_ns(as_of_ns);
     let start = end - Duration::days(HISTORY_DAYS);
     let read = read_daily_panel(canonical, market, start, end, Some(wanted), Some(as_of_ns))
         .map_err(|e| cause("BARS_UNREADABLE", format!("일봉 lake 를 읽지 못함 — {e}")))?;
+    let raw_close: BTreeMap<NaiveDate, f64> = read
+        .panel
+        .bars
+        .get(symbol)
+        .into_iter()
+        .flatten()
+        .map(|bar| {
+            let close = bar.close as f64 / 10f64.powi(i32::from(bar.price_scale));
+            (bar.day, close)
+        })
+        .filter(|(_, close)| close.is_finite() && *close > 0.0)
+        .collect();
     let (series, refused) = view_series(canonical, market, &read, as_of_ns).map_err(|e| {
         cause(
             "BARS_UNREADABLE",
@@ -323,7 +381,104 @@ fn read_series(
         let why = refused.values().cloned().collect::<Vec<_>>().join("; ");
         return Err(cause("BARS_MISSING", format!("일봉이 없음 {why}")));
     }
-    Ok(series)
+    Ok((series, raw_close))
+}
+
+/// `symbol`'s listed shares by as-of date over the bars' window, as known at `as_of_ns`: every
+/// `instrument_reference` month partition of the window, only this instrument's rows decoded
+/// (`stock_lake::read_partition_where`), per date the latest-taken row stating `listed_shares`.
+/// A month never committed is skipped and counted; a partition with quarantined files refuses
+/// (a partial history read as whole would be a false fact).
+fn read_shares(
+    lake: &Path,
+    market: &str,
+    symbol: &str,
+    as_of_ns: i64,
+) -> Result<Vec<(NaiveDate, f64)>, Cause> {
+    let today = date_of_ns(as_of_ns);
+    let mut month = (today - Duration::days(HISTORY_DAYS))
+        .with_day(1)
+        .ok_or_else(|| cause("SHARES_HISTORY_UNREADABLE", "기간의 첫 달을 셀 수 없음"))?;
+    let mut by_day: BTreeMap<NaiveDate, (i64, f64)> = BTreeMap::new();
+    let (mut read, mut absent) = (0usize, 0usize);
+    while month <= today {
+        let partition = format!("market={market}/period={}", month.format("%Y-%m"));
+        let only = StringEq {
+            column: "instrument_id",
+            value: symbol,
+        };
+        match read_partition_where(
+            lake,
+            INSTRUMENT_REFERENCE_DATASET,
+            &partition,
+            Verify::Sha256,
+            only,
+        ) {
+            Ok(outcome) if !outcome.quarantined.is_empty() => {
+                return Err(cause(
+                    "SHARES_HISTORY_QUARANTINED",
+                    format!(
+                        "{partition} 세대 {} 에 격리 파일 {}개 — 일부만 읽은 이력은 쓰지 않음",
+                        outcome.generation,
+                        outcome.quarantined.len()
+                    ),
+                ));
+            }
+            Ok(outcome) => {
+                read += 1;
+                for batch in &outcome.batches {
+                    let rows = reference_rows(batch).map_err(|e| {
+                        cause("SHARES_HISTORY_UNREADABLE", format!("{partition}: {e}"))
+                    })?;
+                    for row in rows {
+                        if row.available_at_ns.unwrap_or(row.ingested_at_ns) > as_of_ns {
+                            continue;
+                        }
+                        let Some(shares) = row
+                            .number("listed_shares")
+                            .filter(|v| v.is_finite() && *v > 0.0)
+                        else {
+                            continue;
+                        };
+                        let Some(day) =
+                            NaiveDate::from_num_days_from_ce_opt(row.as_of_date + 719_163)
+                        else {
+                            continue;
+                        };
+                        if by_day
+                            .get(&day)
+                            .is_none_or(|(taken, _)| row.ingested_at_ns > *taken)
+                        {
+                            by_day.insert(day, (row.ingested_at_ns, shares));
+                        }
+                    }
+                }
+            }
+            Err(LakeError::NotCommitted { .. }) => absent += 1,
+            Err(e) => {
+                return Err(cause(
+                    "SHARES_HISTORY_UNREADABLE",
+                    format!("{partition}: {e}"),
+                ));
+            }
+        }
+        month = match month.checked_add_months(chrono::Months::new(1)) {
+            Some(next) => next,
+            None => break,
+        };
+    }
+    if by_day.is_empty() {
+        return Err(cause(
+            "SHARES_HISTORY_MISSING",
+            format!(
+                "기준 정보에 이 종목의 상장주식수 이력이 없음 (월 파티션 {read}개 읽음, {absent}개 없음)"
+            ),
+        ));
+    }
+    Ok(by_day
+        .into_iter()
+        .map(|(day, (_, shares))| (day, shares))
+        .collect())
 }
 
 /// The risk-free series' last value as of `as_of_ns` (`features.v1` market scope, the

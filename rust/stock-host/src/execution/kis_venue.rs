@@ -2222,8 +2222,15 @@ impl KisPaperVenue {
                     self.escalate(&attempt.intent_id, &reason);
                     UnknownVerdict::ManualIntervention(reason)
                 }
-                BalanceVerdict::Unproven(_) | BalanceVerdict::NotEvidence(_) => {
-                    self.wait_or_escalate(attempt, asked_from, now_ns, window_ns, why)
+                // Not yet an operator's: it waits as before, what the balance said
+                // stated with it (the pending reason, the escalation's).
+                BalanceVerdict::Unproven(reason) => {
+                    let why = format!("{why}; the balance cannot say what it became: {reason}");
+                    self.wait_or_escalate(attempt, asked_from, now_ns, window_ns, &why)
+                }
+                BalanceVerdict::NotEvidence(reason) => {
+                    let why = format!("{why}; the balance is no evidence: {reason}");
+                    self.wait_or_escalate(attempt, asked_from, now_ns, window_ns, &why)
                 }
             };
         }

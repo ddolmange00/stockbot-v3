@@ -36,6 +36,7 @@ use super::engine::{
 };
 use super::prompt::{Failure, report_revision, rewrite_instruction};
 use super::queue::{self, Outcome, Request, State, UsageRow, WorkerRow};
+use crate::surface_http::runtime::RuntimeConfig;
 
 /// The worker's arguments.
 #[derive(Clone, Debug)]
@@ -44,9 +45,13 @@ pub struct WorkerArgs {
     pub repo_root: PathBuf,
     /// One pass, then exit.
     pub once: bool,
+    /// The deployment the bundle's chart facts read (`--runtime-state`, `--shadow-config`, as the
+    /// desk's `serve` is given them); empty = the `chart` input is `DESK_PATTERN_NOT_CONFIGURED`.
+    pub runtime: RuntimeConfig,
 }
 
-const USAGE: &str = "stock-surface report-worker --repo-root <repo> [--once]";
+const USAGE: &str = "stock-surface report-worker --repo-root <repo> [--once] \
+                     [--runtime-state <dir>]... [--shadow-config <file>]...";
 
 /// Seconds between beats while a request runs.
 pub const HEARTBEAT_S: u64 = 30;
@@ -71,6 +76,7 @@ pub async fn with_heartbeat<T>(
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<WorkerArgs, String> {
     let mut repo_root = None;
     let mut once = false;
+    let mut runtime = RuntimeConfig::default();
     let mut args = args.into_iter();
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -80,12 +86,21 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<WorkerArgs, 
                 ));
             }
             "--once" => once = true,
+            "--runtime-state" => runtime.state_dirs.push(PathBuf::from(
+                args.next()
+                    .ok_or(format!("--runtime-state 값 없음; {USAGE}"))?,
+            )),
+            "--shadow-config" => runtime.shadow_configs.push(PathBuf::from(
+                args.next()
+                    .ok_or(format!("--shadow-config 값 없음; {USAGE}"))?,
+            )),
             other => return Err(format!("알 수 없는 인자 {other}; {USAGE}")),
         }
     }
     Ok(WorkerArgs {
         repo_root: repo_root.ok_or(format!("--repo-root 필요; {USAGE}"))?,
         once,
+        runtime,
     })
 }
 
@@ -172,7 +187,14 @@ async fn run(args: WorkerArgs) -> ExitCode {
                 beat(&conn, &config, &engine_status, Some(&request.request_id));
                 let current = engine_status.clone();
                 let outcome = with_heartbeat(
-                    process(&root, &conn, &config, &request, &mut engine_status),
+                    process(
+                        &root,
+                        &conn,
+                        &config,
+                        &args.runtime,
+                        &request,
+                        &mut engine_status,
+                    ),
                     Duration::from_secs(HEARTBEAT_S),
                     || beat(&conn, &config, &current, Some(&request.request_id)),
                 )
@@ -232,6 +254,7 @@ async fn process(
     root: &Path,
     conn: &rusqlite::Connection,
     config: &ReportConfig,
+    runtime: &RuntimeConfig,
     request: &Request,
     engine_status: &mut (String, Option<String>),
 ) -> Outcome {
@@ -240,7 +263,13 @@ async fn process(
     if !advance(State::Bundling).unwrap_or(false) {
         return failed("REPORT_EXPIRED", "요청이 만료됨");
     }
-    let bundle = match bundle::build(root, &request.market, &request.symbol, now_us()) {
+    let bundle = match bundle::build(
+        root,
+        &request.market,
+        &request.symbol,
+        now_us(),
+        Some(runtime),
+    ) {
         Ok(bundle) => bundle,
         Err(cause) => return failed("REPORT_BUNDLE_FAILED", cause),
     };

@@ -787,6 +787,7 @@ impl Lot {
                     exposure_by_instrument: BTreeMap::new(),
                     unquoted_adds: false,
                     order_capable: true,
+                    extended_orders: true,
                 },
             )]),
         };
@@ -2118,6 +2119,7 @@ fn the_starter_and_its_main_entry_commit_through_the_host() {
                 exposure_by_instrument: BTreeMap::new(),
                 unquoted_adds: false,
                 order_capable: true,
+                extended_orders: true,
             },
         )]),
     };

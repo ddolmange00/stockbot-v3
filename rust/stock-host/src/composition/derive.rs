@@ -3011,6 +3011,7 @@ impl Derivation {
     /// The bands around `anchor` of the held daily evidence and `extra` (an
     /// hour's zones), on the daily evidence's scale. `None` without a route or
     /// without a market tick at `anchor`.
+    #[allow(clippy::too_many_arguments)]
     fn confluence(
         &self,
         instrument: &str,
@@ -4368,6 +4369,10 @@ struct TiersAt {
     label: &'static str,
 }
 
+/// A [`lower_tier`] read: the tier, and the window's inputs and identity
+/// (digest) when it had bars.
+type LowerTierRead = (Lower, Option<(BarInputWindow, [u8; 32])>);
+
 /// The lower tier `pivot` of `instrument` from the store's `timeframe` lane:
 /// its bars that ended by `through_ns`, from `from_ns` on (the daily lane's
 /// first bar), with the window's inputs and identity; [`Lower::NoLane`]
@@ -4378,7 +4383,7 @@ fn lower_tier(
     (timeframe, pivot): (Timeframe, PivotTimeframe),
     through_ns: i64,
     from_ns: i64,
-) -> Result<(Lower, Option<(BarInputWindow, [u8; 32])>)> {
+) -> Result<LowerTierRead> {
     let lane = held_bars(bars, instrument, timeframe)?;
     let end = bars
         .completed(instrument, timeframe)
