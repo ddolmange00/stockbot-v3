@@ -435,6 +435,24 @@ fn the_book_reads_each_sector_its_basis_from_the_lake() {
     assert_eq!(xlk.bars.len(), 40);
     assert_eq!(xlk.refused, None);
     assert_eq!(book.lane(MarketId::Us, "SPY", settled).bars.len(), 270);
+    // Built once per span (lead 46: no judging latency): the same lanes until a bar becomes
+    // knowable — XLK's, 15 min after the commit — then built again.
+    let early = book.sector_lanes(MarketId::Us, now).expect("a table");
+    assert_eq!(early.len(), 12, "eleven SPDRs and SPY");
+    assert!(early["XLK"].bars.is_empty());
+    let again = book.sector_lanes(MarketId::Us, now + NS).expect("a table");
+    assert!(
+        std::sync::Arc::ptr_eq(&early, &again),
+        "nothing became knowable"
+    );
+    let built = book.sector_lanes(MarketId::Us, settled).expect("a table");
+    assert!(!std::sync::Arc::ptr_eq(&early, &built));
+    assert_eq!(built["XLK"].bars.len(), 40);
+    assert_eq!(
+        built["XLF"].bars.len(),
+        0,
+        "a lane the lake holds nothing of"
+    );
     // Not approved: the book reads no sector lane.
     let mut value: Value = serde_json::from_slice(TABLE).expect("json");
     value["sector_indexes_approved"] = json!(false);

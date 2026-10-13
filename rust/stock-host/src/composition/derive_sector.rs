@@ -64,8 +64,9 @@ pub struct SectorInputs<'a> {
     pub pick: Option<SectorIndexPick>,
     /// The instrument's continuous adjusted `D1`, oldest first.
     pub own: &'a [Bar],
-    /// Every sector index of the market and its lane (the picked one among them).
-    pub indexes: &'a [(String, LaneRead)],
+    /// Every sector index of the market and its lane (the picked one among them), borrowed
+    /// from the basis book's lanes (`RegimeBasisBook::sector_lanes`).
+    pub indexes: Vec<(&'a str, &'a LaneRead)>,
     /// The market basis's id and lane.
     pub basis: (&'a str, &'a LaneRead),
     /// The decision's local date.
@@ -191,7 +192,7 @@ pub fn sector_context(inputs: &SectorInputs<'_>) -> SectorContext {
         .indexes
         .iter()
         .find(|(id, _)| *id == index)
-        .map_or(&empty, |(_, lane)| lane);
+        .map_or(&empty, |(_, lane)| *lane);
     let (basis_id, basis) = inputs.basis;
 
     let rs_3m_vs_sector_pp = usable(lane, &index, RS_SESSIONS + 1, false).and_then(|bars| {
@@ -331,8 +332,8 @@ fn sector_strength(inputs: &SectorInputs<'_>, index: &str, basis: (&str, &LaneRe
     let own_lane = inputs
         .indexes
         .iter()
-        .find(|(id, _)| id == index)
-        .map(|(_, lane)| lane);
+        .find(|(id, _)| *id == index)
+        .map(|(_, lane)| *lane);
     let own = match own_lane {
         None => {
             return Err(cause(
@@ -355,8 +356,8 @@ fn sector_strength(inputs: &SectorInputs<'_>, index: &str, basis: (&str, &LaneRe
     let others: Vec<f64> = inputs
         .indexes
         .iter()
-        .filter(|(id, _)| id != index)
-        .filter_map(|(_, lane)| relative(lane))
+        .filter(|(id, _)| *id != index)
+        .filter_map(|(_, lane)| relative(*lane))
         .collect();
     let n = others.len() + 1;
     let rank = 1 + others.iter().filter(|other| **other > own).count();
