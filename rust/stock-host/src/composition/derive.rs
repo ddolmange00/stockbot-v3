@@ -23,7 +23,7 @@
 //! | `STRUCTURE.BREAKOUT` | values `breakout_level`, `base_low` (only when the detection has one), `detected_at_ns`; code `breakout_detector`; flag `breakout_detected` | each completed `D1` bar, once the lane holds [`BREAKOUT_WARMUP`] bars |
 //! | `STRUCTURE.SETUPS` | flag `setups_judged`, value `setups_as_of`; judged: per candidate-shaped pair `<id>` (`setups::fact_id`) values `<id>__entry`, `<id>__invalidation`, `<id>__detected_at_ns`, flags `<id>__fired`, `<id>__bucket_ready`, `<id>__proximity_ok`; not judged: code `setups_unjudged` (`PRICE_BREAK_OR_GAP_IN_WINDOW` · `REGULAR_VOLUME_UNKNOWN`) | each completed `D1` bar, once the store holds [`SETUPS_WARMUP`] of the instrument's daily bars |
 //! | `STRUCTURE.ZONES` | values `zone_anchor`, `zone_lo`, `zone_hi`; code `zone_role` | each completed `D1` bar, and again on each completed `H1` bar |
-//! | `STRUCTURE.CONFLUENCE` | value `conf_anchor`; per band below the anchor, nearest first, `sup<k>_lo`, `sup<k>_hi`, `sup<k>_strength`, `sup<k>_evidence_n`, codes `sup<k>_state`, `sup<k>_tfs`, `sup<k>_kinds` (k = 1..[`CONF_BANDS_PER_SIDE`]); the same `res<k>_*` above it and `in_*` for the strongest band holding it; codes `conf_width`, `conf_rule`, `conf_sources`, `vp_evidence` (`READY` | `NOT_READY`), `vp_evidence_cause` (not ready), `vp_bar_source`, `vp_m5` (with an `M5` session); values `vp_sessions`, `vp_window_sessions`, `vp_off_basis` (when any) | each completed `D1` bar, and again with the `H1` and `M15` zones on each completed `M15` or `H1` bar |
+//! | `STRUCTURE.CONFLUENCE` | value `conf_anchor`; per band below the anchor, nearest first, `sup<k>_lo`, `sup<k>_hi`, `sup<k>_strength`, `sup<k>_evidence_n`, codes `sup<k>_state`, `sup<k>_tfs`, `sup<k>_kinds` (k = 1..[`CONF_BANDS_PER_SIDE`]); the same `res<k>_*` above it and `in_*` for the strongest band holding it; codes `conf_width`, `conf_rule`, `conf_sources`, `vp_evidence` (`READY` | `NOT_READY`), `vp_evidence_cause` (not ready), `vp_bar_source`, `vp_m5` (with an `M5` session); values `vp_sessions`, `vp_window_sessions`, `vp_off_basis` (when any); codes `avwap_anchors`, `avwap_missing` (when any); on a refold codes `intra_resolution`, `intra_sources`, `intra_missing` (when any) | each completed `D1` bar, and again with the `H1` and `M15` zones on each completed `M15` or `H1` bar |
 //! | `STRUCTURE.TIERS` | see `derive_tiers.rs` (per tier `w1`, `d1`, `h1`, `m15`: `<p>_structure`, `<p>_pivot_run`, `<p>_slope_ppm`, `<p>_s1_atr`, `<p>_r1_atr`, `<p>_last_break`; `tiers_alignment`, `tiers_basis`, `tiers_rule`) | each completed `D1` bar (the lower lanes through the day's close), and again on each completed `M15` or `H1` bar |
 //! | `SESSION.ACTIVITY` | values `tick_rvol`, `session_turnover`, `turnover_floor`, `session_volume`, `session_start_ns`; codes `rvol_band`, `rvol_baseline_basis`, `turnover_floor_basis` | each admitted `S1` bar of the regular session, and each `M15` boundary of the session |
 //! | `BENCHMARK.MA50_MA200` | see `derive_acc.rs` (the ACCUMULATE market-direction gate over the market benchmark's `D1` bars) | each new benchmark bar, for every instrument of its market; a benchmark's own views derive none of the rows above |
@@ -152,7 +152,23 @@
 //!   none folded `vp_evidence` = `NOT_READY` and `vp_evidence_cause` names
 //!   the exact cause: no lake named, a read failure, no knowable row in the
 //!   window, every one off the basis. The windows since the last major swing
-//!   and of the setup's base, and the anchored VWAP, are not built yet. The same fact carries the day's trend
+//!   and of the setup's base are not built yet. The anchored VWAPs (E3,
+//!   `stock_data::structure::intraday_bands`) are summed at each completed day
+//!   from their anchor session's open — the latest confirmed `D1` and `W1`
+//!   swing low and high, the latest unfilled gap day, the live breakout's day
+//!   and the latest knowable disclosure's session
+//!   ([`Derivation::set_event_anchors`]: a disclosure during a session from
+//!   that session, one after the close or before the open from the next) —
+//!   each session from its stored profile's sums when one is knowable and on
+//!   the lane's basis, else from its daily bar (counted in `avwap_anchors`);
+//!   without a lake none is read (`avwap_missing`). On an `M15`/`H1` refold
+//!   the anchored VWAPs add the session's bars, and the intraday evidence
+//!   joins the fold: the session VWAP and ±1σ/±2σ, the developing profile's
+//!   POC/VAH/VAL, the completed 5/15/30-minute opening ranges, the latest
+//!   live `M15` swing break of each direction and (US) the premarket high and
+//!   low — read from the finest lane the store keeps for the session (`M1`,
+//!   else `M5`, else `M15`, stated in `intra_resolution`), what could not be
+//!   read named in `intra_missing`. The same fact carries the day's trend
 //!   quality (STR-32 §0-2 PB-PULL): the D1 and W1 swing structures
 //!   (`trend_d1`, `trend_w1`, or how many pivots short), each moving
 //!   average's slope (`trend_slope_*`, ppm) and their preregistered mean
@@ -333,6 +349,9 @@ use stock_data::screen::setups::{self, Bucket};
 use stock_data::structure::breakout::{
     Detection, Detector, MOMENTUM_52W_MIN_BARS, RECTANGLE_MIN_BARS, momentum_52w, rectangle,
 };
+use stock_data::structure::intraday_bands::{
+    IntradayInput, VwapAnchor, VwapSums, intraday_evidence, vwap_anchors,
+};
 use stock_data::structure::key_levels::{
     KeyLevelInputs, MA_LEVEL_PERIODS, WEEKLY_MIN_WEEKS, build_key_levels,
 };
@@ -353,7 +372,7 @@ use stock_domain::quality::Quality;
 use stock_lake::regular_session_values::{
     RegularSessionDay, RegularSessionValueBook, krx_after_market_first_session,
 };
-use stock_lake::volume_profiles::{BookSession, VolumeProfileBook};
+use stock_lake::volume_profiles::{BookSession, BookSum, VolumeProfileBook};
 use stock_provider::orchestrator::health::worse_of;
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_strategy::accumulate::tranche::AccPlan;
@@ -505,6 +524,26 @@ pub const VP_M5_LINE: &str = "[U] M5 기원 POC·VA 를 띠가 아니라 선으�
 pub const VP_WINDOW_SESSIONS: usize = 60;
 /// The evidence label of the [`VP_WINDOW_SESSIONS`] window.
 const VP_WINDOW_LABEL: &str = "60s";
+/// `STRUCTURE.CONFLUENCE`: each anchored VWAP read, `label:anchor session`
+/// with how many of its sessions came from the daily bar (no stored profile
+/// knowable, or one off the lane's basis), `,`-joined.
+pub const AVWAP_ANCHORS: &str = "avwap_anchors";
+/// `STRUCTURE.CONFLUENCE`: each anchor not read and why (`CODE: detail`),
+/// `; `-joined; absent when every anchor read.
+pub const AVWAP_MISSING: &str = "avwap_missing";
+/// `STRUCTURE.CONFLUENCE` (an `M15`/`H1` refold): the lane the intraday
+/// evidence was read from (`M1`, `INTRA_FROM_M5`, `INTRA_FROM_M15`).
+pub const INTRA_RESOLUTION: &str = "intra_resolution";
+/// `STRUCTURE.CONFLUENCE` (refold): the intraday evidence kinds folded,
+/// `+`-joined (`NONE` without any).
+pub const INTRA_SOURCES: &str = "intra_sources";
+/// `STRUCTURE.CONFLUENCE` (refold): each intraday item not read and why
+/// (`CODE: detail`), `; `-joined; absent when none.
+pub const INTRA_MISSING: &str = "intra_missing";
+/// A regular session's length (KR 09:00–15:30, US 09:30–16:00): a disclosure
+/// before an open's session end belongs to that session (an early close
+/// shortens it; the day is then read as full).
+const REGULAR_SESSION_NS: i64 = 23_400 * 1_000_000_000;
 /// `STRUCTURE.CONFLUENCE`: why `vp_evidence` is not ready (owner 2026-10-13
 /// 04:1x: no blanket "unknown", the exact cause).
 pub const VP_EVIDENCE_CAUSE: &str = "vp_evidence_cause";
@@ -808,6 +847,10 @@ pub struct Derivation {
     /// The last [`Derivation::refresh_volume_profiles`] failure, `None` once
     /// one succeeds.
     vp_error: Option<String>,
+    /// Per instrument, the `available_at_ns` of its earnings and material
+    /// disclosures ([`Derivation::set_event_anchors`]): the anchored VWAP's
+    /// `disclosure` anchor.
+    event_anchors: BTreeMap<String, Vec<i64>>,
 }
 
 impl core::fmt::Debug for Derivation {
@@ -875,6 +918,26 @@ struct Confluence {
     hold: HoldInputs,
     /// What the stored session profiles gave (their evidence is in `evidence`).
     vp: VpStatus,
+    /// The anchored VWAPs' sums through the day (an intraday refold adds the
+    /// session's bars) — their evidence is made at each fold, not held.
+    anchors: Vec<AnchorVwap>,
+    /// Each anchor not read and why (`avwap_missing`).
+    anchors_missing: Vec<String>,
+}
+
+/// One anchored VWAP held through the day (module doc, "Confluence").
+#[derive(Clone, Debug)]
+struct AnchorVwap {
+    /// `swing_low_d1`, …, `breakout_day`, `disclosure`.
+    label: &'static str,
+    /// The anchor session.
+    session: chrono::NaiveDate,
+    /// The sums from the anchor session's open through the day, on the
+    /// lane's scale.
+    sums: VwapSums,
+    /// Sessions summed, and of them those read from the daily bar.
+    sessions: usize,
+    proxied: usize,
 }
 
 /// What the stored session profiles gave one completed day
@@ -1152,6 +1215,7 @@ impl Derivation {
             regular: RegularSessionValueBook::default(),
             vp: VolumeProfileBook::default(),
             vp_error: None,
+            event_anchors: BTreeMap::new(),
         })
     }
 
@@ -1195,6 +1259,23 @@ impl Derivation {
         let read = self.vp.refresh(&markets);
         self.vp_error = read.as_ref().err().cloned();
         read
+    }
+
+    /// Sets `instrument`'s earnings and material disclosures by when each was
+    /// knowable (`available_at_ns`) — the anchored VWAP's `disclosure` anchor
+    /// is the latest knowable at the view, from the session it falls in (one
+    /// during a regular session) or the next (one after the close or before
+    /// the open), never from its calendar date. The same list again is
+    /// nothing; another re-derives the instrument's day.
+    pub fn set_event_anchors(&mut self, instrument: &str, mut available_at_ns: Vec<i64>) {
+        available_at_ns.sort_unstable();
+        available_at_ns.dedup();
+        if available_at_ns.is_empty() {
+            self.event_anchors.remove(instrument);
+        } else {
+            self.event_anchors
+                .insert(instrument.to_owned(), available_at_ns);
+        }
     }
 
     /// Sets what `instrument`'s `session` of `market` is measured against
@@ -1857,6 +1938,7 @@ impl Derivation {
             },
             if self.route(market, CONFLUENCE).is_some() {
                 self.vp.stamp(market, view.decision_at_ns)
+                    ^ event_stamp(self.event_anchors.get(instrument), view.decision_at_ns)
             } else {
                 0
             },
@@ -2129,6 +2211,16 @@ impl Derivation {
                         self.session_profiles(instrument, market, lane, atr, view.decision_at_ns);
                     evidence.extend(profiles);
                     let hold = level_engine::hold_inputs(lane, atr, trend.quality)?;
+                    let breakout_ns =
+                        live_detection(lane, &today, calendar)?.map(|live| live.detected_at_ns);
+                    let (anchors, anchors_missing) = self.vwap_anchors_of(
+                        instrument,
+                        market,
+                        (lane, &weeks[..]),
+                        breakout_ns,
+                        view.decision_at_ns,
+                    );
+                    let avwap = anchored_vwap_evidence(&anchors, atr, &[])?;
                     let held = Confluence {
                         evidence,
                         atr,
@@ -2147,11 +2239,14 @@ impl Derivation {
                         trend,
                         vp,
                         hold,
+                        anchors,
+                        anchors_missing,
                     };
                     if let Some(fact) = self.confluence(
                         instrument,
                         market,
-                        (&held, &[], &held.degraded),
+                        (&held, &avwap, &held.degraded),
+                        &[],
                         close,
                         (clocks.0, zones_available, clocks.2),
                         zones_quality,
@@ -2193,6 +2288,105 @@ impl Derivation {
             next_rebase: daily.next_rebase,
         });
         Ok(())
+    }
+
+    /// The anchored VWAPs of `instrument` on `lane` as knowable at `cutoff_ns`
+    /// (module doc, "Confluence"): the swing and gap anchors of the daily and
+    /// weekly lanes (`intraday_bands::vwap_anchors`), the live breakout's day
+    /// and the latest knowable disclosure's session; each summed from its
+    /// session's open through the day — a session from its stored profile's
+    /// sums when one is knowable and on the lane's basis, else from its daily
+    /// bar (counted). Without a lake none is read: the profiles are the
+    /// minutes' record.
+    fn vwap_anchors_of(
+        &self,
+        instrument: &str,
+        market: MarketId,
+        lanes: (&[Bar], &[Bar]),
+        breakout_ns: Option<i64>,
+        cutoff_ns: i64,
+    ) -> (Vec<AnchorVwap>, Vec<String>) {
+        let (lane, weeks) = lanes;
+        if !self.vp.has_lake() {
+            return (
+                Vec::new(),
+                vec![format!("AVWAP_NO_LAKE: {VP_NO_LAKE_CAUSE}")],
+            );
+        }
+        let (mut picked, gaps) = match vwap_anchors(lane, weeks) {
+            Ok(found) => found,
+            Err(error) => return (Vec::new(), vec![format!("AVWAP_ERROR: {error}")]),
+        };
+        let mut missing: Vec<String> = gaps
+            .into_iter()
+            .map(|(code, detail)| format!("{code}: {detail}"))
+            .collect();
+        match breakout_ns.and_then(|ns| lane.iter().rposition(|bar| bar.ts_ns() <= ns)) {
+            Some(idx) => picked.push(VwapAnchor {
+                label: "breakout_day",
+                idx,
+            }),
+            None => missing.push("AVWAP_NO_BREAKOUT: no live breakout".to_owned()),
+        }
+        let disclosure = self
+            .event_anchors
+            .get(instrument)
+            .and_then(|list| list.iter().rev().find(|at| **at <= cutoff_ns))
+            .and_then(|at| {
+                lane.iter()
+                    .position(|bar| bar.ts_ns().saturating_add(REGULAR_SESSION_NS) > *at)
+            });
+        match disclosure {
+            Some(idx) => picked.push(VwapAnchor {
+                label: "disclosure",
+                idx,
+            }),
+            None => missing.push(
+                "AVWAP_NO_DISCLOSURE: no knowable earnings or material disclosure in the lane"
+                    .to_owned(),
+            ),
+        }
+        let Some(scale) = lane.first().map(Bar::price_scale) else {
+            return (Vec::new(), missing);
+        };
+        let mut anchors = Vec::new();
+        for anchor in picked {
+            let Some(session) = lane.get(anchor.idx).and_then(|bar| session_of(market, bar)) else {
+                continue;
+            };
+            let mut sums = VwapSums::default();
+            let (mut sessions, mut proxied) = (0usize, 0usize);
+            let mut failed = None;
+            for bar in &lane[anchor.idx..] {
+                let stored = session_of(market, bar)
+                    .and_then(|day| self.vp.session_sum(market, instrument, day, cutoff_ns))
+                    .and_then(|sum| sum_on_lane(&sum, bar, scale));
+                let step = match stored {
+                    Some(part) => sums.add(part),
+                    None => {
+                        proxied += 1;
+                        sums.add_bar(bar)
+                    }
+                };
+                if let Err(error) = step {
+                    failed = Some(error);
+                    break;
+                }
+                sessions += 1;
+            }
+            if let Some(error) = failed {
+                missing.push(format!("AVWAP_ERROR: {}: {error}", anchor.label));
+                continue;
+            }
+            anchors.push(AnchorVwap {
+                label: anchor.label,
+                session,
+                sums,
+                sessions,
+                proxied,
+            });
+        }
+        (anchors, missing)
     }
 
     /// The level engine's recent session-profile window (STR-32 §1-1 E2 ③) of
@@ -2325,6 +2519,7 @@ impl Derivation {
         instrument: &str,
         market: MarketId,
         evidence: (&Confluence, &[Evidence], &[String]),
+        codes: &[(&'static str, String)],
         anchor: Price,
         clocks: (i64, i64, i64),
         quality: Quality,
@@ -2342,6 +2537,25 @@ impl Derivation {
         }
         if !degraded.is_empty() {
             datum = datum.code(CONF_DEGRADED, &degraded.join("; "));
+        }
+        if !held.anchors.is_empty() {
+            let read: Vec<String> = held
+                .anchors
+                .iter()
+                .map(|a| {
+                    format!(
+                        "{}:{} (일봉 대리 {}/{})",
+                        a.label, a.session, a.proxied, a.sessions
+                    )
+                })
+                .collect();
+            datum = datum.code(AVWAP_ANCHORS, &read.join(","));
+        }
+        if !held.anchors_missing.is_empty() {
+            datum = datum.code(AVWAP_MISSING, &held.anchors_missing.join("; "));
+        }
+        for (key, value) in codes {
+            datum = datum.code(key, value);
         }
         datum = datum
             .code(TREND_D1, &trend_structure_code(&held.trend.d1))
@@ -2645,11 +2859,51 @@ impl Derivation {
                 from..end,
             ));
         }
+        // The intraday evidence and the anchored VWAPs through this bar
+        // (module doc, "Confluence").
+        let intraday = intraday_inputs(
+            bars,
+            &view.instrument,
+            view.market,
+            bar.occurred_at_ns,
+            held,
+        )?;
+        let mut codes = vec![(
+            INTRA_RESOLUTION,
+            intraday.resolution.unwrap_or("M1").to_owned(),
+        )];
+        let mut kinds = BTreeSet::new();
+        for evidence in &intraday.evidence {
+            kinds.insert(evidence.kind.code());
+            extra.push(on_scale_outward(evidence.clone(), scale)?);
+        }
+        codes.push((
+            INTRA_SOURCES,
+            if kinds.is_empty() {
+                "NONE".to_owned()
+            } else {
+                kinds.into_iter().collect::<Vec<_>>().join("+")
+            },
+        ));
+        if !intraday.missing.is_empty() {
+            let missing: Vec<String> = intraday
+                .missing
+                .iter()
+                .map(|(code, detail)| format!("{code}: {detail}"))
+                .collect();
+            codes.push((INTRA_MISSING, missing.join("; ")));
+        }
+        extra.extend(anchored_vwap_evidence(
+            &held.anchors,
+            held.atr,
+            &intraday.session,
+        )?);
         let read_set = super::identity::input_digest("CONFLUENCE.INTRADAY", lineage);
         let Some(fact) = self.confluence(
             &view.instrument,
             view.market,
             (held, &extra, &degraded),
+            &codes,
             close,
             clocks,
             quality,
@@ -2818,6 +3072,217 @@ fn fold_session_profiles(
         sources.insert(row.bar_source);
     }
     Ok((merged, sources, off_basis))
+}
+
+/// A stored session's anchored-VWAP sums on the lane's scale `scale`, when
+/// its prices sit inside `bar` (the lane's bar of the session), one bin of
+/// slack either side ([`stored_on_lane`]'s basis test); `None` otherwise.
+fn sum_on_lane(sum: &BookSum, bar: &Bar, scale: u8) -> Option<VwapSums> {
+    let (num2, low, high, bin) = if sum.price_scale <= scale {
+        let factor = 10i64.checked_pow(u32::from(scale - sum.price_scale))?;
+        (
+            sum.num2.checked_mul(i128::from(factor))?,
+            sum.low_raw.checked_mul(factor)?,
+            sum.high_raw.checked_mul(factor)?,
+            sum.bin_width.checked_mul(factor)?,
+        )
+    } else {
+        let factor = 10i64.checked_pow(u32::from(sum.price_scale - scale))?;
+        if sum.bin_width % factor != 0 {
+            return None;
+        }
+        (
+            sum.num2 / i128::from(factor),
+            sum.low_raw / factor,
+            sum.high_raw / factor,
+            sum.bin_width / factor,
+        )
+    };
+    if sum.volume > 0 && (low < bar.low().raw() - bin || high > bar.high().raw() + bin) {
+        return None;
+    }
+    Some(VwapSums {
+        num2,
+        volume: sum.volume,
+    })
+}
+
+/// The anchored VWAPs as `D1` evidence points (`avwap:<label>`), each through
+/// the day and then `session` (an intraday refold's bars of the session).
+fn anchored_vwap_evidence(
+    anchors: &[AnchorVwap],
+    atr: AtrValue,
+    session: &[Bar],
+) -> Result<Vec<Evidence>> {
+    let mut out = Vec::new();
+    // A session on another scale than the day's adds nothing: the through-day sums stand.
+    let same_scale = session
+        .iter()
+        .all(|bar| bar.price_scale() == atr.price_scale());
+    for anchor in anchors {
+        let mut sums = anchor.sums;
+        if same_scale {
+            for bar in session {
+                sums.add_bar(bar)?;
+            }
+        }
+        if let Some(price) = sums.price(atr.price_scale())? {
+            out.push(Evidence::point(
+                PivotTimeframe::D1,
+                EvidenceKind::AnchoredVwap,
+                price,
+                Some(atr),
+                None,
+                format!("avwap:{}", anchor.label),
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// What a disclosure list says at `now_ns` for the daily key: the count
+/// knowable then, mixed with the latest knowable instant.
+fn event_stamp(anchors: Option<&Vec<i64>>, now_ns: i64) -> u64 {
+    let Some(anchors) = anchors else {
+        return 0;
+    };
+    let known = anchors.partition_point(|at| *at <= now_ns);
+    let latest = known
+        .checked_sub(1)
+        .and_then(|k| anchors.get(k))
+        .copied()
+        .unwrap_or(0);
+    (known as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F) ^ latest as u64
+}
+
+/// The regular open of `market`'s session on `day` (KR 09:00, US 09:30 local).
+fn regular_open_ns(market: MarketId, day: chrono::NaiveDate) -> Option<i64> {
+    use chrono::TimeZone;
+    let (hour, minute) = match market {
+        MarketId::Kr => (9, 0),
+        MarketId::Us => (9, 30),
+    };
+    market_tz(market)
+        .from_local_datetime(&day.and_hms_opt(hour, minute, 0)?)
+        .single()?
+        .timestamp_nanos_opt()
+}
+
+/// What [`intraday_inputs`] read.
+struct Intraday {
+    evidence: Vec<Evidence>,
+    resolution: Option<&'static str>,
+    missing: Vec<(&'static str, String)>,
+    session: Vec<Bar>,
+}
+
+/// The intraday evidence of the session the bar ending at `through_ns` is in
+/// (module doc, "Confluence"), from the finest lane the store keeps for it
+/// (`M1`, else `M5`, else `M15` — stated), the `M15` lane from the daily
+/// lane's first bar through `through_ns` for the structure, and (US) the
+/// premarket bars of the finest lane; plus that session's bars for the
+/// anchored VWAPs. A kernel error is named, never a refused view.
+fn intraday_inputs(
+    bars: &BarStore,
+    instrument: &str,
+    market: MarketId,
+    through_ns: i64,
+    held: &Confluence,
+) -> Result<Intraday> {
+    let day = local_date(market, through_ns.saturating_sub(1));
+    let Some(open_ns) = regular_open_ns(market, day) else {
+        return Ok(Intraday {
+            evidence: Vec::new(),
+            resolution: None,
+            missing: vec![("NO_SESSION_OPEN", format!("{day} has no regular open"))],
+            session: Vec::new(),
+        });
+    };
+    let mut chosen = (VpSource::M15, Timeframe::M15, 15 * 60_000_000_000i64);
+    let mut session: Vec<Bar> = Vec::new();
+    let mut premarket = None;
+    for (src, timeframe, bar_ns) in [
+        (VpSource::M1, Timeframe::M1, 60_000_000_000i64),
+        (VpSource::M5, Timeframe::M5, 5 * 60_000_000_000),
+        (VpSource::M15, Timeframe::M15, 15 * 60_000_000_000),
+    ] {
+        let lane = held_bars(bars, instrument, timeframe)?;
+        let read: Vec<Bar> = lane
+            .iter()
+            .filter(|b| b.ts_ns() >= open_ns && b.ts_ns().saturating_add(bar_ns) <= through_ns)
+            .copied()
+            .collect();
+        if read.is_empty() {
+            continue;
+        }
+        if market == MarketId::Us && timeframe != Timeframe::M15 {
+            let pre = lane.iter().filter(|b| {
+                b.ts_ns() < open_ns
+                    && b.ts_ns() >= open_ns - 5 * 3_600_000_000_000 - 1_800_000_000_000
+            });
+            premarket = pre.fold(None, |acc: Option<(Price, Price)>, b| {
+                Some(match acc {
+                    None => (b.high(), b.low()),
+                    Some((h, l)) => (
+                        if b.high().raw() > h.raw() {
+                            b.high()
+                        } else {
+                            h
+                        },
+                        if b.low().raw() < l.raw() { b.low() } else { l },
+                    ),
+                })
+            });
+        }
+        chosen = (src, timeframe, bar_ns);
+        session = read;
+        break;
+    }
+    let m15_lane = held_bars(bars, instrument, Timeframe::M15)?;
+    let m15: Vec<Bar> = m15_lane
+        .iter()
+        .filter(|b| {
+            b.ts_ns() >= held.lane_from_ns
+                && b.ts_ns().saturating_add(15 * 60_000_000_000) <= through_ns
+        })
+        .copied()
+        .collect();
+    let tf_atr = wilder_atr(&m15, ATR_PERIOD)?;
+    let input = IntradayInput {
+        market,
+        src: chosen.0,
+        bar_ns: chosen.2,
+        session: &session,
+        session_start_ns: open_ns,
+        through_ns,
+        m15: &m15,
+        premarket,
+        premarket_expected: market == MarketId::Us,
+        tf_atr,
+    };
+    Ok(match intraday_evidence(&input) {
+        Ok(levels) => Intraday {
+            evidence: levels.evidence,
+            resolution: levels.resolution,
+            missing: levels.missing,
+            session,
+        },
+        Err(error) => Intraday {
+            evidence: Vec::new(),
+            resolution: levels_resolution(chosen.0),
+            missing: vec![("INTRA_ERROR", error.to_string())],
+            session,
+        },
+    })
+}
+
+/// The resolution label of a lane (`intraday_bands`' own).
+fn levels_resolution(src: VpSource) -> Option<&'static str> {
+    match src {
+        VpSource::M5 => Some("INTRA_FROM_M5"),
+        VpSource::M15 => Some("INTRA_FROM_M15"),
+        VpSource::M1 | VpSource::D1Proxy => None,
+    }
 }
 
 /// The session of a daily bar (`stock_analysis::price_basis::bar_date`).
@@ -3130,7 +3595,9 @@ fn quality_cause(
 }
 
 /// The evidence families folded, in a fixed order (`NONE` for none).
-fn conf_sources(evidence: &[Evidence]) -> String {
+/// The `conf_sources` code of `evidence`: the families present, in the
+/// order `ZONE`, `PERIOD`, `MA`, `VP`, `AVWAP`, `INTRADAY` (`NONE` without any).
+pub fn conf_sources(evidence: &[Evidence]) -> String {
     let family = |kind: EvidenceKind| match kind {
         EvidenceKind::Zone => "ZONE",
         EvidenceKind::PriorHigh
@@ -3146,9 +3613,13 @@ fn conf_sources(evidence: &[Evidence]) -> String {
         | EvidenceKind::Hvn
         | EvidenceKind::Lvn => "VP",
         EvidenceKind::AnchoredVwap => "AVWAP",
+        EvidenceKind::SessionVwap
+        | EvidenceKind::VwapBand
+        | EvidenceKind::OpeningRange
+        | EvidenceKind::StructureBreak => "INTRADAY",
     };
     let present: BTreeSet<&str> = evidence.iter().map(|e| family(e.kind)).collect();
-    let sources: Vec<&str> = ["ZONE", "PERIOD", "MA", "VP", "AVWAP"]
+    let sources: Vec<&str> = ["ZONE", "PERIOD", "MA", "VP", "AVWAP", "INTRADAY"]
         .into_iter()
         .filter(|name| present.contains(name))
         .collect();

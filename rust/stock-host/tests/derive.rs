@@ -64,8 +64,10 @@ use stock_data::regime::{
 use stock_data::resample::{SessionPolicy, session_interval};
 use stock_data::screen::setups::{self, Bucket};
 use stock_data::structure::breakout::{Detector, momentum_52w, rectangle};
+use stock_data::structure::intraday_bands::{IntradayInput, intraday_evidence};
 use stock_data::structure::key_levels::{KeyLevelInputs, build_key_levels};
 use stock_data::structure::level_engine::{self, Band, BandSet, BandWidth};
+use stock_data::structure::volume_profile::VpSource;
 use stock_data::structure::{LevelZone, PivotTimeframe, nearest_support_zone};
 use stock_data::tick::tick_size;
 use stock_domain::arrow_schema::Timeframe;
@@ -2057,12 +2059,19 @@ fn day_keys(
     }
 }
 
-/// `fact` is `set`'s datum with the day's keys, its `conf_sources` naming
-/// `sources`, every input healthy (no `conf_degraded`).
-fn assert_confluence(fact: &NormalizedFact, set: &BandSet, sources: &str, day: &DayKeys) {
+/// `fact` is `set`'s datum with the day's keys and `more` codes, its
+/// `conf_sources` naming `sources`, every input healthy (no `conf_degraded`).
+fn assert_confluence(
+    fact: &NormalizedFact,
+    set: &BandSet,
+    sources: &str,
+    day: &DayKeys,
+    more: &[(&str, String)],
+) {
     let (mut values, mut codes) = expected_confluence(set, &day.hold);
     values.extend(day.values.clone());
     codes.extend(day.codes.clone());
+    codes.extend(more.iter().map(|(k, v)| ((*k).to_string(), v.clone())));
     assert_eq!(fact.values, values);
     let mut held = fact.codes.clone();
     assert_eq!(held.remove(derived::CONF_SOURCES).as_deref(), Some(sources));
@@ -2157,6 +2166,30 @@ fn confluence_is_the_level_engine_over_the_lanes_and_refolds_each_hour() {
         "every hold term in the fixture"
     );
     let keys_of_day = day_keys(Some(short.join(" · ")), &trend, hold);
+    // No lake in this world: no anchored VWAP, named (and no session profile).
+    let no_avwap = (
+        derived::AVWAP_MISSING,
+        format!("AVWAP_NO_LAKE: {}", derived::VP_NO_LAKE_CAUSE),
+    );
+    // A refold whose session the store holds no intraday bar of.
+    let no_intraday = |m15: usize| {
+        vec![
+            no_avwap.clone(),
+            (derived::INTRA_RESOLUTION, "INTRA_FROM_M15".to_string()),
+            (derived::INTRA_SOURCES, "NONE".to_string()),
+            (
+                derived::INTRA_MISSING,
+                format!(
+                    "NO_SESSION_BARS: no completed M15 bar of the session yet; \
+                     M15_NO_LIVE_BREAK: {m15} M15 bars: no swing break whose level still holds"
+                ),
+            ),
+        ]
+    };
+    let sources_of = |extra: &[level_engine::Evidence]| {
+        let all: Vec<level_engine::Evidence> = daily.iter().chain(extra).cloned().collect();
+        derived::conf_sources(&all)
+    };
     let fold = |anchor: Fixed, extra: &[level_engine::Evidence]| -> BandSet {
         let evidence: Vec<level_engine::Evidence> = daily.iter().chain(extra).cloned().collect();
         let tick = tick_size(MarketId::Kr, anchor).expect("a tick");
@@ -2182,15 +2215,14 @@ fn confluence_is_the_level_engine_over_the_lanes_and_refolds_each_hour() {
             .iter()
             .all(|band| band.tfs.iter().all(|tf| *tf != PivotTimeframe::H1))
     );
-    let daily_sources = if daily
-        .iter()
-        .any(|e| e.kind == level_engine::EvidenceKind::Zone)
-    {
-        "ZONE,PERIOD,MA"
-    } else {
-        "PERIOD,MA"
-    };
-    assert_confluence(day, &set, daily_sources, &keys_of_day);
+    let daily_sources = sources_of(&[]);
+    assert_confluence(
+        day,
+        &set,
+        &daily_sources,
+        &keys_of_day,
+        std::slice::from_ref(&no_avwap),
+    );
     // The zones' own fact is unchanged beside it.
     assert_eq!(one(&out, "kr-zones").values[derived::ZONE_ANCHOR], close);
 
@@ -2242,12 +2274,7 @@ fn confluence_is_the_level_engine_over_the_lanes_and_refolds_each_hour() {
         let h1 = level_engine::tf_zone_evidence(PivotTimeframe::H1, &lane_h1).expect("H1 zones");
         let anchor = hour.values["close"];
         let set = fold(anchor, &h1);
-        let sources = if h1.is_empty() {
-            daily_sources
-        } else {
-            "ZONE,PERIOD,MA"
-        };
-        assert_confluence(&fact, &set, sources, &keys_of_day);
+        assert_confluence(&fact, &set, &sources_of(&h1), &keys_of_day, &no_intraday(0));
         last = Some((fact, h1));
     }
     let (fact, h1) = last.expect("hours");
@@ -2319,7 +2346,76 @@ fn confluence_is_the_level_engine_over_the_lanes_and_refolds_each_hour() {
             PivotTimeframe::M15,
             end,
         ));
-        assert_confluence(fact, &fold(anchor, &extra), "ZONE,PERIOD,MA", &keys_of_day);
+        // The intraday evidence: the store keeps no M1/M5 lane here, so the
+        // session's quarters (from 09:00 through the bar) and the M15 lane
+        // from the daily lane's first bar, through the same kernel.
+        let quarters: Vec<Bar> = world
+            .bars
+            .completed(RECT, Timeframe::M15)
+            .take_while(|done| done.provenance.occurred_at_ns <= end)
+            .map(|done| *done.bar)
+            .collect();
+        let lane_from = lane.first().expect("a day").ts_ns();
+        let m15: Vec<Bar> = quarters
+            .iter()
+            .filter(|bar| bar.ts_ns() >= lane_from)
+            .copied()
+            .collect();
+        let open = kst(quarter_day, 9, 0);
+        let session: Vec<Bar> = m15
+            .iter()
+            .filter(|bar| bar.ts_ns() >= open)
+            .copied()
+            .collect();
+        let intraday = intraday_evidence(&IntradayInput {
+            market: MarketId::Kr,
+            src: VpSource::M15,
+            bar_ns: 15 * MINUTE,
+            session: &session,
+            session_start_ns: open,
+            through_ns: end,
+            m15: &m15,
+            premarket: None,
+            premarket_expected: false,
+            tf_atr: wilder_atr(&m15, 14).expect("kernel"),
+        })
+        .expect("intraday");
+        extra.extend(intraday.evidence.iter().cloned());
+        let kinds: BTreeSet<&str> = intraday.evidence.iter().map(|e| e.kind.code()).collect();
+        let mut more = vec![
+            no_avwap.clone(),
+            (derived::INTRA_RESOLUTION, "INTRA_FROM_M15".to_string()),
+            (
+                derived::INTRA_SOURCES,
+                if kinds.is_empty() {
+                    "NONE".to_string()
+                } else {
+                    kinds.into_iter().collect::<Vec<_>>().join("+")
+                },
+            ),
+        ];
+        if !intraday.missing.is_empty() {
+            let missing: Vec<String> = intraday
+                .missing
+                .iter()
+                .map(|(code, detail)| format!("{code}: {detail}"))
+                .collect();
+            more.push((derived::INTRA_MISSING, missing.join("; ")));
+        }
+        assert!(
+            intraday
+                .evidence
+                .iter()
+                .any(|e| e.kind == level_engine::EvidenceKind::SessionVwap),
+            "the session's quarters give a VWAP"
+        );
+        assert_confluence(
+            fact,
+            &fold(anchor, &extra),
+            &sources_of(&extra),
+            &keys_of_day,
+            &more,
+        );
     }
     assert_eq!(world.bars.completed_len(RECT, Timeframe::M15), 12);
 
