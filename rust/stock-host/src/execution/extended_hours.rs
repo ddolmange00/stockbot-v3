@@ -182,7 +182,10 @@ mod tests {
             (kst(monday, 15, 40), kst(monday, 20, 0))
         );
         assert_eq!(window_at(&calendar, kst(monday, 15, 59)), Some(nxt_after));
-        assert!(nxt_after.contains(kst(monday, 16, 30)), "both open at 16:30");
+        assert!(
+            nxt_after.contains(kst(monday, 16, 30)),
+            "both open at 16:30"
+        );
         let nxt_pre = super::window(&calendar, OrderSession::NxtPre, monday).unwrap();
         assert_eq!(
             (nxt_pre.open_ns, nxt_pre.close_ns),

@@ -1169,7 +1169,9 @@ pub enum TreeAnchor<'a> {
     /// `ENTRY_PM_INTENT:<entry_decision_id>`), every link above it and every
     /// link below it — the entry with its capital decision, order, fill,
     /// mutations and outcome, and the lot's PM decisions, whose parent is the
-    /// entry's scenario link (`composition/manage.rs` "Tape links").
+    /// entry's scenario link (`composition/manage.rs` "Tape links") — and the
+    /// lot's zone revisions, each a `SCENARIO_REVISION` following the one
+    /// before it (`after`, `composition/manage.rs` `zone_revision_link`).
     Entry {
         entry_decision_id: &'a str,
         account_id: &'a str,
@@ -1239,7 +1241,11 @@ pub fn decision_tree(conn: &Connection, anchor: TreeAnchor<'_>) -> Sql<(Vec<Tape
                    SELECT run_id, anchor FROM entry \
                    UNION \
                    SELECT l.run_id, l.link_id FROM decision_tape_link l \
-                     JOIN down d ON l.run_id = d.run_id AND l.parent_link_id = d.link_id), \
+                     JOIN down d ON l.run_id = d.run_id AND l.parent_link_id = d.link_id \
+                   UNION \
+                   SELECT l.run_id, l.link_id FROM decision_tape_link l \
+                     JOIN down d ON l.run_id = d.run_id AND l.after_link_id = d.link_id \
+                    WHERE l.kind = 'SCENARIO_REVISION'), \
                  up(run_id, link_id) AS ( \
                    SELECT run_id, anchor FROM entry \
                    UNION \

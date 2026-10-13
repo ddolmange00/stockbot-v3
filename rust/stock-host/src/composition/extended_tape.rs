@@ -11,9 +11,8 @@
 //! session at the day's close, not read — b6 2026-10-13; the tape asks `J`, KRX only), US the
 //! pre-market from 04:00 ET and the after-market to 20:00 ET; and NXT's own minutes ([`NXT_DATASET`]
 //! = `bars_nxt`, the same layout and schema, 84's collector asking `NX`; 정민님 2026-10-14 D7): its
-//! pre-market 08:00–08:50 and after-market from 15:40 KST (the collector writes the pre-market's
-//! rows only once its KR window opens at 08:50: before that a pre-market breach has no row — no
-//! data, never a price). Every bucket of the dates asked is read,
+//! pre-market 08:00–08:50 and after-market from 15:40 KST (a minute the collector has not written
+//! yet is no row — no data, never a price). Every bucket of the dates asked is read,
 //! again only when its `CURRENT` moved; of each minute the highest revision, and only a row
 //! received by the instant asked (`ingested_at_ns`, else the generation's commit) and whose minute
 //! had ended then.
@@ -144,8 +143,9 @@ impl ExtendedTapeBook {
         let Some(root) = self.root.clone() else {
             return Ok(());
         };
-        self.buckets
-            .retain(|(_, code, date, _), _| days.iter().any(|(m, d)| m.code() == *code && d == date));
+        self.buckets.retain(|(_, code, date, _), _| {
+            days.iter().any(|(m, d)| m.code() == *code && d == date)
+        });
         self.nxt_collected = root.join(NXT_DATASET).is_dir();
         let mut problems = Vec::new();
         let sets: Vec<(&'static str, MarketId, NaiveDate)> = days
@@ -276,7 +276,15 @@ impl ExtendedTapeBook {
         match market {
             MarketId::Kr if minutes >= 16 * 60 => [
                 at(16, 0).map(|from| {
-                    self.read(TAPE_EXT_DATASET, market, instrument, KRX_AFTER, date, from, at_ns)
+                    self.read(
+                        TAPE_EXT_DATASET,
+                        market,
+                        instrument,
+                        KRX_AFTER,
+                        date,
+                        from,
+                        at_ns,
+                    )
                 }),
                 nxt(NXT_AFTER, 15, 40),
             ],
@@ -284,13 +292,29 @@ impl ExtendedTapeBook {
             MarketId::Kr if minutes < 9 * 60 => [nxt(NXT_PRE, 8, 0), None],
             MarketId::Us if (4 * 60..9 * 60 + 30).contains(&minutes) => [
                 at(4, 0).map(|from| {
-                    self.read(TAPE_EXT_DATASET, market, instrument, US_PRE, date, from, at_ns)
+                    self.read(
+                        TAPE_EXT_DATASET,
+                        market,
+                        instrument,
+                        US_PRE,
+                        date,
+                        from,
+                        at_ns,
+                    )
                 }),
                 None,
             ],
             MarketId::Us if minutes >= 16 * 60 => [
                 at(16, 0).map(|from| {
-                    self.read(TAPE_EXT_DATASET, market, instrument, US_AFTER, date, from, at_ns)
+                    self.read(
+                        TAPE_EXT_DATASET,
+                        market,
+                        instrument,
+                        US_AFTER,
+                        date,
+                        from,
+                        at_ns,
+                    )
                 }),
                 None,
             ],
@@ -477,14 +501,7 @@ mod tests {
                 nxt.ext_minutes,
                 nxt.ext_generation
             ),
-            (
-                NXT_AFTER,
-                None,
-                Some(9_900),
-                Some(kst(15, 45)),
-                3,
-                Some(3)
-            ),
+            (NXT_AFTER, None, Some(9_900), Some(kst(15, 45)), 3, Some(3)),
             "16:31 has not ended: the low is 15:45's"
         );
         assert_eq!(

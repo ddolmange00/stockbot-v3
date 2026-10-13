@@ -39,8 +39,9 @@ pub(crate) use runtime::*;
 pub(crate) use shadow_adapter::fee_at_scale;
 pub use shadow_adapter::{
     AccountObservation, ArmResults, BookReconcile, KIS_ORD_DVSN_LIMIT, KIS_ORD_DVSN_MARKET,
-    KIS_ORDER_CASH_PATH, KIS_US_ORDER_PATH, KrOrderRouting, MarketSnapshot, OrderRouting,
-    ShadowExecutionAdapter, ShadowVenue, US_MARKET_SELL_AGGRESSION_BP, UsExchange, UsOrderRouting,
+    KIS_ORDER_CASH_PATH, KIS_US_ORDER_PATH, KrOrderRouting, MarketSnapshot,
+    NXT_MARKET_SELL_AGGRESSION_BP, OrderRouting, ShadowExecutionAdapter, ShadowVenue,
+    US_MARKET_SELL_AGGRESSION_BP, UsExchange, UsOrderRouting, nxt_marketable_sell_limit,
 };
 pub(crate) use storage::*;
 pub use storage::{BrokerAttempt, mask_digit_runs};

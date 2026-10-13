@@ -92,6 +92,12 @@
 //!   `MARKET` it is: the payload is the live body, the fill is the Shadow
 //!   model's, and a live limit that a gap runs through can miss where the
 //!   Shadow fill does not (`[U]`, `plan/LIVE.md` LIVE-12).
+//! * **NXT market sells.** NXT's pre- and after-market take limit orders
+//!   only: an NXT-session `MARKET` `SELL` is stated as its marketable limit
+//!   ([`NXT_MARKET_SELL_AGGRESSION_BP`], `EXCG_ID_DVSN_CD` `NXT`), an NXT
+//!   `MARKET` `BUY` refused; as for the US, the fill is the Shadow model's
+//!   `MARKET` on NXT's tape (`[U]`). KIS 모의투자 takes no NXT order at all —
+//!   the runner holds it before it comes here.
 //! * **TIF.** Neither the KR `order-cash` nor the US `order` body has a
 //!   time-in-force field, and the official sources reachable here state no
 //!   code for one (the portal's full code list renders only in a browser), so
@@ -171,12 +177,26 @@ pub const KIS_ORD_DVSN_MARKET: &str = "01";
 /// (`domestic_stock_functions.py:4057, 10440`).
 const KIS_MARKET_PRICE: &str = "0";
 
-/// `EXCG_ID_DVSN_CD` of every order this venue routes: `KRX`
-/// (`order_cash.py:62`). The Shadow book prices against the KRX tape, so its
-/// orders go to KRX; `SOR` (`chk_order_cash.py:54`) and `NXT` (named for the
-/// sibling order APIs, `domestic_stock_functions.py:10230, 10782`) are a live
-/// router's choice, not this venue's.
+/// `EXCG_ID_DVSN_CD` of every order this venue routes but an NXT-session one:
+/// `KRX` (`order_cash.py:62`). The Shadow book prices those against the KRX
+/// tape, so they go to KRX; `SOR` (`chk_order_cash.py:54`) is a live router's
+/// choice, not this venue's.
 const KIS_EXCG_ID_KRX: &str = "KRX";
+
+/// `EXCG_ID_DVSN_CD` of an NXT-session order (`OrderSession::is_nxt`, 정민님
+/// 결정 ⑦ D7): `NXT` (named for the sibling order APIs,
+/// `domestic_stock_functions.py:10230, 10782`) — the order is priced on NXT's
+/// own tape ([`tape_key`]), so it goes to NXT.
+const KIS_EXCG_ID_NXT: &str = "NXT";
+
+/// How far below the decision's price an NXT-session `MARKET` `SELL`'s
+/// marketable limit sits, in basis points: NXT's pre- and after-market take
+/// limit orders only (넥스트레이드: "시장가호가를 제한하고 지정가호가만 허용",
+/// 2025-08 프리마켓 상·하한가 주문 금지 공지 기사; 다올투자증권 NXT 안내), so the
+/// protective sell is stated as a limit under the price the decision read — the
+/// US rule's 30 bp ([`US_MARKET_SELL_AGGRESSION_BP`]) [U], rounded up onto the
+/// KRX tick grid NXT shares.
+pub const NXT_MARKET_SELL_AGGRESSION_BP: i64 = 30;
 
 /// `SLL_TYPE` of a sell: `01` 일반매도 — "매도유형 (매도주문 시)
 /// (01:일반매도,02:임의매매,05:대차매도)" (`order_cash.py:63`). A buy sends the
@@ -988,7 +1008,8 @@ impl ShadowExecutionAdapter {
         self.venue.market()
     }
 
-    /// Appends one market observation for `instrument`.
+    /// Appends one market observation for `instrument`, on its own tape — every order but an
+    /// NXT-session one is priced there ([`ShadowExecutionAdapter::observe_nxt_market`]).
     ///
     /// # Errors
     ///
@@ -1000,10 +1021,29 @@ impl ShadowExecutionAdapter {
         instrument: &InstrumentId,
         snapshot: MarketSnapshot,
     ) -> Result<(), DomainError> {
-        let tape = self
-            .tapes
-            .entry(instrument.as_str().to_string())
-            .or_default();
+        self.observe_on(tape_key(instrument, OrderSession::Regular), snapshot)
+    }
+
+    /// Appends one observation of NXT's own prints for `instrument` (정민님 결정 ⑦ D7): its
+    /// pre- and after-market minutes, on a tape of their own beside the instrument's KRX one —
+    /// KRX's after-market overlaps NXT's, and a tape only moves forward, so one tape could not
+    /// hold both. An NXT-session order is priced on this tape alone
+    /// (`OrderSession::is_nxt`), every other order never sees it.
+    ///
+    /// # Errors
+    ///
+    /// As [`ShadowExecutionAdapter::observe_market`], on the NXT tape.
+    pub fn observe_nxt_market(
+        &mut self,
+        instrument: &InstrumentId,
+        snapshot: MarketSnapshot,
+    ) -> Result<(), DomainError> {
+        self.observe_on(tape_key(instrument, OrderSession::NxtAfter), snapshot)
+    }
+
+    /// Appends `snapshot` to the venue's tape `key` ([`tape_key`]).
+    fn observe_on(&mut self, key: String, snapshot: MarketSnapshot) -> Result<(), DomainError> {
+        let tape = self.tapes.entry(key).or_default();
         if let Some(last) = tape.last()
             && last.at_ns() >= snapshot.at_ns()
         {
@@ -1475,9 +1515,10 @@ impl ShadowExecutionAdapter {
         Ok(report)
     }
 
-    /// The latest observation at or before `now_ns`, or a refusal.
     /// The market half of a preflight of `account_id`'s order at `now_ns`,
-    /// from the tape's last point at or before it: the session and instrument
+    /// from the last point at or before it of the tape the order's `session`
+    /// is priced on ([`tape_key`]: an NXT session's is NXT's own, so its first
+    /// order of a day waits until one NXT minute is on it): the session and instrument
     /// status the point's phase states, the market state (the lane's quality,
     /// the account's own kill switch, the venue's stale tiers) and the quote
     /// dated at its book's own observation, so check 13 judges its age. The
@@ -1504,7 +1545,7 @@ impl ShadowExecutionAdapter {
             .kill_scoped(account_id, strategy, instrument.as_str())
             .for_order(risk_increasing)?;
         let snapshot = self
-            .snapshot_at(instrument, now_ns)
+            .snapshot_at(instrument, session, now_ns)
             .map_err(|error| error.to_string())?;
         let (mut session_open, instrument_status) =
             broker_view(snapshot.point().session(), session);
@@ -1541,13 +1582,17 @@ impl ShadowExecutionAdapter {
         })
     }
 
+    /// The latest observation at or before `now_ns` on the tape an order of
+    /// `session` is priced on ([`tape_key`]), or a refusal.
     fn snapshot_at(
         &self,
         instrument: &InstrumentId,
+        session: OrderSession,
         now_ns: i64,
     ) -> Result<MarketSnapshot, DomainError> {
+        let key = tape_key(instrument, session);
         self.tapes
-            .get(instrument.as_str())
+            .get(&key)
             .and_then(|tape| {
                 tape.iter()
                     .rev()
@@ -1557,27 +1602,26 @@ impl ShadowExecutionAdapter {
             .ok_or_else(|| {
                 refuse(
                     "market_snapshot",
-                    format!(
-                        "no observation at or before {now_ns} for {}",
-                        instrument.as_str()
-                    ),
+                    format!("no observation at or before {now_ns} for {key}"),
                 )
             })
     }
 
-    /// The tape of `instrument` an order submitted at `submitted_at_ns` is
-    /// priced on up to `until_ns`: the last point before the submission — the
-    /// last touch the order could have seen — and every point after it up to
-    /// and including `until_ns`. No point after `until_ns` is read.
+    /// The tape of `instrument` an order of `session` ([`tape_key`]) submitted
+    /// at `submitted_at_ns` is priced on up to `until_ns`: the last point
+    /// before the submission — the last touch the order could have seen — and
+    /// every point after it up to and including `until_ns`. No point after
+    /// `until_ns` is read.
     fn path_through(
         &self,
         instrument: &InstrumentId,
+        session: OrderSession,
         submitted_at_ns: i64,
         until_ns: i64,
     ) -> Result<MarketPath, DomainError> {
         let tape = self
             .tapes
-            .get(instrument.as_str())
+            .get(&tape_key(instrument, session))
             .map_or(&[][..], Vec::as_slice);
         let end = tape.partition_point(|snapshot| snapshot.at_ns() <= until_ns);
         let start = tape[..end]
@@ -1623,6 +1667,22 @@ impl ShadowExecutionAdapter {
     /// at each advance (`market_feed`, `extended_hours`), replacing the last.
     pub fn note_extended_windows(&mut self, windows: Vec<super::extended_hours::ExtendedWindow>) {
         self.extended = windows;
+    }
+}
+
+/// The suffix of an instrument's NXT tape key ([`tape_key`]): an internal key of the venue's
+/// tapes, never an [`InstrumentId`].
+const NXT_TAPE_SUFFIX: &str = "#NXT";
+
+/// The key of the venue's tape an order of `session` on `instrument` is priced on (정민님 결정
+/// ⑦ D7): an NXT session's on NXT's own prints (`<instrument>#NXT`,
+/// [`ShadowExecutionAdapter::observe_nxt_market`]), every other session's on the instrument's
+/// own tape — the regular session and the KRX/US extended sessions alike.
+fn tape_key(instrument: &InstrumentId, session: OrderSession) -> String {
+    if session.is_nxt() {
+        format!("{}{NXT_TAPE_SUFFIX}", instrument.as_str())
+    } else {
+        instrument.as_str().to_string()
     }
 }
 
@@ -1883,6 +1943,35 @@ fn us_marketable_sell_limit(reference: Price) -> Result<Price, DomainError> {
         .map_err(|error| refuse("payload.OVRS_ORD_UNPR", error.to_string()))
 }
 
+/// The marketable limit an NXT-session `MARKET` `SELL` is stated at
+/// ([`NXT_MARKET_SELL_AGGRESSION_BP`]): `reference × (1 − 30 bp)` in whole
+/// 원, floored, then up onto the KRX tick grid.
+///
+/// # Errors
+///
+/// A reference that is not a positive whole-원 price, or one off the tick
+/// table.
+pub fn nxt_marketable_sell_limit(reference: Price) -> Result<Price, DomainError> {
+    if reference.raw() <= 0 || reference.scale() != 0 {
+        return Err(refuse(
+            "payload.ORD_UNPR",
+            format!(
+                "an NXT market sell's reference must be a positive whole-원 price, got {} at scale {}",
+                reference.raw(),
+                reference.scale()
+            ),
+        ));
+    }
+    let raw =
+        i128::from(reference.raw()) * i128::from(10_000 - NXT_MARKET_SELL_AGGRESSION_BP) / 10_000;
+    let below = Price::new(
+        i64::try_from(raw).map_err(|_| DomainError::NumericOverflow)?,
+        0,
+    )?;
+    stock_data::tick::round_to_market_tick(MarketId::Kr, below, RoundMode::Up)
+        .map_err(|error| refuse("payload.ORD_UNPR", error.to_string()))
+}
+
 impl ShadowExecutionAdapter {
     /// The KIS overseas `order` body of `order` (the constants' block, "the
     /// KIS overseas order request"), for `symbol`.
@@ -1991,7 +2080,8 @@ impl ShadowExecutionAdapter {
             (cancel_requested && order.state() == OrderState::Cancelled).then_some(acted_at_ns);
         let ctx = self.fill_context(intent, submitted_at_ns, expiry)?;
 
-        let reached = self.path_through(instrument, submitted_at_ns, acted_at_ns)?;
+        let reached =
+            self.path_through(instrument, intent.session(), submitted_at_ns, acted_at_ns)?;
         let walked = RealisticFillModel::new()
             .evaluate(&fill_intent, &reached, &ctx)
             .map_err(|error| refuse("fill_model", error.to_string()))?;
@@ -2005,12 +2095,12 @@ impl ShadowExecutionAdapter {
                 .map_or(acted_at_ns, |fill| fill.at_ns()),
             _ => acted_at_ns,
         };
-        let life = self.path_through(instrument, submitted_at_ns, ended_at_ns)?;
+        let life = self.path_through(instrument, intent.session(), submitted_at_ns, ended_at_ns)?;
 
         let evidence = vec![
             format!(
                 "market_path:{}:{}..{}:{}",
-                instrument.as_str(),
+                tape_key(instrument, intent.session()),
                 life.points().first().map_or(0, |point| point.at_ns()),
                 life.last_at_ns(),
                 life.points().len()
@@ -2240,7 +2330,12 @@ impl ShadowExecutionAdapter {
         now_ns: i64,
     ) -> Result<FillOutcome, DomainError> {
         let intent = order.intent();
-        let path = self.path_through(intent.instrument_id(), submitted_at_ns, now_ns)?;
+        let path = self.path_through(
+            intent.instrument_id(),
+            intent.session(),
+            submitted_at_ns,
+            now_ns,
+        )?;
         RealisticFillModel::new()
             .evaluate(
                 &FillIntent::from((intent, submitted_at_ns)),
@@ -2546,6 +2641,22 @@ impl ExecutionAdapter for ShadowExecutionAdapter {
                         "a LIMIT order has no limit price",
                     ));
                 }
+                // NXT's pre- and after-market take limit orders only (D7): a market sell is
+                // stated as its marketable limit, a market buy has no code there.
+                (OrderKind::Market, _) if order.session().is_nxt() => match order.side() {
+                    Side::Sell => (
+                        KIS_ORD_DVSN_LIMIT,
+                        kis_price(nxt_marketable_sell_limit(
+                            self.plan(order.intent_id())?.reservation_price,
+                        )?)?,
+                    ),
+                    Side::Buy => {
+                        return Err(refuse(
+                            "payload.ORD_DVSN",
+                            "NXT's pre- and after-market take limit orders only",
+                        ));
+                    }
+                },
                 (OrderKind::Market, _) if order.session() == OrderSession::KrxAfterMarket => {
                     // The KRX after-market takes no market order: a protective
                     // sell there is its 최유리지정가 (정민님 결정 ⑦).
@@ -2566,7 +2677,11 @@ impl ExecutionAdapter for ShadowExecutionAdapter {
                     "ORD_DVSN": division,
                     "ORD_QTY": order.qty().raw().to_string(),
                     "ORD_UNPR": price,
-                    "EXCG_ID_DVSN_CD": KIS_EXCG_ID_KRX,
+                    "EXCG_ID_DVSN_CD": if order.session().is_nxt() {
+                        KIS_EXCG_ID_NXT
+                    } else {
+                        KIS_EXCG_ID_KRX
+                    },
                     "SLL_TYPE": match order.side() {
                         Side::Sell => KIS_SLL_TYPE_ORDINARY,
                         Side::Buy => "",
@@ -2601,9 +2716,10 @@ impl ExecutionAdapter for ShadowExecutionAdapter {
                 }
             };
             self.pending.remove(intent_id);
+            let key = tape_key(order.intent().instrument_id(), order.intent().session());
             let acted_at_ns = self
                 .tapes
-                .get(order.intent().instrument_id().as_str())
+                .get(&key)
                 .and_then(|tape| tape.last())
                 .map_or(submitted_at_ns, |last| submitted_at_ns.max(last.at_ns()));
             let headline = self.headline_through(order, submitted_at_ns, acted_at_ns)?;
