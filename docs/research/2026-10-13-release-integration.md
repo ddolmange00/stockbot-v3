@@ -759,3 +759,15 @@ $d='C:\t\33-int\scripts\ops\deploy\deploy-20261006.ps1'; $a=@('-Repo','C:\t\33-i
 - **runtime 세대 25 = c2 SB-74 A 영속 결함 수정(리드 22:2x)**: candidate_record 불변 트리거가 시나리오 개정 UPDATE를 거부한다. 25는 b6의 24 위에 미리보기 머리에서 만든다.
   - 리허설은 live 사본과 체인 경로 둘 다 **25까지** 올린다(23 SB-55 → 24 kill_scopes → 25).
   - **릴리스 노트 롤백 주의**: 세대 25(그리고 24·23)로 올린 runtime.sqlite는 옛 바이너리가 열지 않는다. 롤백은 설치 단계 d의 백업 DB로 되돌리는 것이다. Part A의 InjectedWire.revisions 저널 줄도 옛 바이너리가 거부한다(위 주의).
+- **33 밤샘 1회차 (22:20~22:26, 985cd86f2)**: workspace check 실패. 02 C1-1의 `stock-analysis/src/scan_setups.rs:182`가 모듈 Result 별칭(인자 1개)에 인자 2개를 넣었다(E0107). 여기서 lib 5건, lib test 17건이 이어 터졌다. stock-host와 그 의존(SB-63, deploy, 골든, liquidity_floor)은 검사되지 않았다. 02가 고친다.
+  - SB-70 메모리 실측(live lake 읽기 전용):
+    - KR 2023~26(옛): held 153.6 MiB, peak 210.6 MiB
+    - **데스크 2026만**: held 39.2 MiB, peak 96.2 MiB
+    - **러너 창(04-17~, KR+US)**: held 24.1 MiB, peak 80.1 MiB
+  - crypto-8c 한 칸 GO 22:27. 최대 2 h, 00:30을 넘기면 반환한다. 다음은 33 재회차(02 수정 포함)와 작업자 회차다.
+- **미리보기 = b2907c0ea**:
+  - 들어간 것: c2 e55cff98e(SB-64 book/flow 판독), 02 dc230940e(RANK_OUTSIDE_UNIVERSE, B v1 SETUPS_M15), 5a d3f2a7133(§16 측정 A, c2 스탬프로 정리).
+  - 33 package-set.ps1 수정: SETUPS_M15는 operator가 적었을 때 bound다(deploy plan과 같은 규칙). 이 수정이 없으면 step o가 손으로 적은 표를 매 설치마다 지운다.
+- **설치 체크리스트 추가**:
+  - **STRUCTURE.SETUPS_M15 표(02 B v1)**: live `C:\stock\etc\deploy.toml`에 `[capabilities."STRUCTURE.SETUPS_M15"]`를 손으로 적는다. 모양은 SESSION.ACTIVITY와 같다(provider KIS_WS, freshness 60분). 없으면 장중 셋업이 꺼지고 deploy init이 경고한다. step o는 적힌 표를 유지한다(b2907c0ea).
+  - **LLM 키(리드 22:3x)**: 설치 직전에 리드가 정민님께 묻는다. env 폴더의 LLM 키 파일(ANTHROPIC_API_KEY)을 직접 넣으셨는지 확인한다. 없어도 설치는 진행하고, 종목분석 분석 탭은 `REPORT_ENGINE_NOT_CONFIGURED`로 표시한다. 우리 쪽은 env 폴더를 읽지도 쓰지도 않는다(보안 훅).
