@@ -40,7 +40,7 @@
   7. 모의 전송
 
 ## 정민님께 남은 것
-- `env/llm.env` 에 `ANTHROPIC_API_KEY` 를 직접 넣는다. 보안 훅 때문에 우리는 쓰지 않는다. 붙여 준 키가 `sk-ant-usr-` 형식이라 API 키가 아닐 수 있다.
+- ~~LLM 키~~ → 10-14 01:4x 정민님이 `env/llm.env` 를 만들어 넣음. 정민님 요청으로 리드가 값 없이 확인: 줄 1개·다른 이름 0·형식 `sk-ant-usr-`(길이 106)이지만 `x-api-key` 로 GET /v1/models = HTTP 200(리포트 엔진과 같은 헤더) → 동작함. trade.env 에는 없음. (옛 문장:) `env/llm.env` 에 `ANTHROPIC_API_KEY` 를 직접 넣는다. 보안 훅 때문에 우리는 쓰지 않는다. 붙여 준 키가 `sk-ant-usr-` 형식이라 API 키가 아닐 수 있다.
 - ~~해석 확인 4건~~ → 10-14 01:3x 정민님 위임, 리드 6e 확정(owner-decisions 맨 위).
 - 143 MB `surface_snapshot.json` 삭제 여부.
 
