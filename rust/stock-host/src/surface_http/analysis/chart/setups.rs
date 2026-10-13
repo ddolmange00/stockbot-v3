@@ -760,8 +760,15 @@ pub(crate) fn setups_overlay(
         "lookback": SETUP_LOOKBACK,
         "items": items,
         "last_unjudged": last_unjudged,
+        // SB-52: a judged last bar has no cause to name.
+        "last_unjudged_blank_reason": last_unjudged.is_none().then(last_bar_judged),
         "blank_reason": null,
     })
+}
+
+/// Why `last_unjudged` is blank when the last bar was judged (SB-52).
+fn last_bar_judged() -> Value {
+    not_applicable("마지막 봉이 판정됨 — 판정하지 못한 까닭 없음")
 }
 
 /// The mini chart's `setups` (`ui.symbol_quick.v1` `mini_chart.overlays.setups`, contract §6):
@@ -822,6 +829,7 @@ pub(crate) fn last_bar_overlay(
         "lookback": 1,
         "items": items,
         "last_unjudged": null,
+        "last_unjudged_blank_reason": last_bar_judged(),
         "blank_reason": null,
     })
 }
