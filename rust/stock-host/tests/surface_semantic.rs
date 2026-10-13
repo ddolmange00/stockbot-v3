@@ -304,6 +304,14 @@ fn golden_semantic_joins_for_both_markets() {
             &format!("instrument_news_semantic_{tag}"),
             &recorded(&data, &files),
         );
+        // SB-52, as the briefing joins above: the instrument page's news model with the overlays
+        // joined says why every blank is blank (asserted after the golden so a regeneration
+        // still writes it).
+        let unreasoned = stock_host::surface_http::blank::reasonless_nulls(&data);
+        assert!(
+            unreasoned.is_empty(),
+            "instrument news {tag} (semantic): null without a reason at {unreasoned:?}"
+        );
     }
 }
 
