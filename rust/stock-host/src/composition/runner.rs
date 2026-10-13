@@ -3250,12 +3250,17 @@ impl Runner {
                     derivation.with_acc_inputs(config.derivations.acc_inputs.clone())
                 })
                 .map(|derivation| derivation.with_regular_session_values(config.lake_root.clone()))
+                .map(|derivation| derivation.with_volume_profiles(config.lake_root.clone()))
                 .map_err(composition)?;
             // The KR setups' regular-session days (`derive.rs`, "Setups"), read before the
             // journal replay re-derives: each recorded instant reads the days knowable then. A
             // lake that cannot be read is every day unknown (no KR window that reads one is
             // judged), reported by the first probe (`REGULAR_SESSION_VALUES_NOT_READ`).
             let _reported_by_the_first_probe = derived.refresh_regular_session_values();
+            // The stored session profiles (`derive.rs`, "Confluence"), likewise before the replay;
+            // a failure is the confluence's `vp_evidence_cause` and the first probe's
+            // `VOLUME_PROFILES_NOT_READ`.
+            let _reported_by_the_first_probe = derived.refresh_volume_profiles();
             // Every snapshot on disk now: the journal replay re-derives today's
             // grades at their recorded instants, each against the snapshot
             // admissible then (`acc_inputs.rs`). A directory that cannot be
@@ -5481,6 +5486,12 @@ impl Runner {
                 "REGULAR_SESSION_VALUES_NOT_READ",
                 error,
             );
+        }
+        // Reads only the partitions whose generation moved (`VolumeProfileBook::refresh`).
+        if let Some(derivation) = self.derivation.as_mut()
+            && let Err(error) = derivation.refresh_volume_profiles()
+        {
+            report.refuse("volume_profiles", "VOLUME_PROFILES_NOT_READ", error);
         }
         let markets = self.markets_traded();
         if let Err(error) = self.grades.references_mut().refresh(&markets, now.unix_ns) {

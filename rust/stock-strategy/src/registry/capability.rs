@@ -395,10 +395,12 @@ pub fn builtin() -> CapabilityRegistry {
     // `sup<k>_kinds` (`ZONE+MA+PRIOR_LOW`, the evidence kinds); the same
     // `res<k>_*` above it, nearest first (`lo` ascending); `in_*` the
     // strongest band holding the anchor. A band that does not exist has no
-    // keys — never a zero. Codes `conf_width` (`SINGLE`), `conf_rule`,
-    // `conf_sources` (the evidence families present: `ZONE`, `PERIOD`, `MA`;
-    // later `VP`, `AVWAP`) and `vp_evidence` (`NOT_READY` until the stored
-    // session profiles are read). Kernel `structure/level_engine.rs` over the
+    // keys — never a zero. Codes `conf_width` (`PER_TF`: each item within
+    // half its own timeframe's ATR, capped at one D1-ATR, STR-32 §6-1), `conf_rule`,
+    // `conf_sources` (the evidence families present: `ZONE`, `PERIOD`, `MA`,
+    // `VP`; later `AVWAP`) and `vp_evidence` (`READY` with `vp_bar_source` once
+    // the stored session profiles of the last 60 sessions fold, else
+    // `NOT_READY` with `vp_evidence_cause`). Kernel `structure/level_engine.rs` over the
     // W1/D1 zones, prior-period levels and moving averages, re-folded with
     // the H1 zones on each completed hour, published by `stock-host`
     // `composition/derive.rs`. v0: the H1 zones read the hour bars from the

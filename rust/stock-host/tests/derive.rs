@@ -1930,7 +1930,7 @@ fn ranged_hour(instrument: &str, end_ns: i64, close: i64, wick: i64) -> Normaliz
 fn expected_confluence(set: &BandSet) -> (BTreeMap<String, Fixed>, BTreeMap<String, String>) {
     let mut values = BTreeMap::from([(derived::CONF_ANCHOR.to_string(), set.price)]);
     let mut codes = BTreeMap::from([
-        (derived::CONF_WIDTH.to_string(), "SINGLE".to_string()),
+        (derived::CONF_WIDTH.to_string(), "PER_TF".to_string()),
         (
             derived::CONF_RULE.to_string(),
             level_engine::LEVEL_ENGINE_RULE.to_string(),
@@ -1938,7 +1938,7 @@ fn expected_confluence(set: &BandSet) -> (BTreeMap<String, Fixed>, BTreeMap<Stri
         (derived::VP_EVIDENCE.to_string(), "NOT_READY".to_string()),
         (
             derived::VP_EVIDENCE_CAUSE.to_string(),
-            derived::VP_NOT_READY_CAUSE.to_string(),
+            derived::VP_NO_LAKE_CAUSE.to_string(),
         ),
     ]);
     let mut below: Vec<&Band> = set.below.iter().collect();
@@ -2113,7 +2113,7 @@ fn confluence_is_the_level_engine_over_the_lanes_and_refolds_each_hour() {
     let fold = |anchor: Fixed, extra: &[level_engine::Evidence]| -> BandSet {
         let evidence: Vec<level_engine::Evidence> = daily.iter().chain(extra).cloned().collect();
         let tick = tick_size(MarketId::Kr, anchor).expect("a tick");
-        level_engine::build_bands(anchor, atr, tick, &evidence, BandWidth::SINGLE).expect("bands")
+        level_engine::build_bands(anchor, atr, tick, &evidence, BandWidth::PER_TF).expect("bands")
     };
 
     // The day's close.
