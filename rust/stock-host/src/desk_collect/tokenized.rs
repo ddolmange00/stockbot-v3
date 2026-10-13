@@ -350,8 +350,8 @@ mod tests {
                 .map_or("", |(_, value)| *value);
             let answer = match self.answers.get(&(url.to_owned(), category.to_owned())) {
                 Some(Ok(body)) => Ok(body.clone()),
-                Some(Err(kind)) => Err(PublicHttpError {
-                    kind: *kind,
+                Some(&Err(kind)) => Err(PublicHttpError {
+                    kind,
                     detail: format!("{url} {category}"),
                 }),
                 None => Err(PublicHttpError {
