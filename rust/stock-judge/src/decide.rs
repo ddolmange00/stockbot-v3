@@ -63,6 +63,8 @@ pub struct Decision<M: Machine> {
     pub code: Option<String>,
     /// Its atoms.
     pub explanation: Explanation,
+    /// Whether the row is a protective trigger (compose reads protective rows first).
+    pub protective: bool,
 }
 
 /// What the chain did for a subject.
@@ -184,6 +186,7 @@ fn decide_row<M: Machine>(
         actions: row.actions.clone(),
         code: row.code.clone(),
         explanation: explain(row, index, atoms),
+        protective: row.protective,
     }
 }
 

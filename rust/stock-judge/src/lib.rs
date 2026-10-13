@@ -23,16 +23,20 @@
 //!   → Decisions { chain: Decided(Decision) | Unjudged, independent: [Decision] }
 //! ```
 //!
+//! A lot's machines are then composed ([`compose`]): one sell by the compose order (protective
+//! triggers first), the highest raise, at most one add after it, the scenario revisions derived
+//! from the zone transitions.
+//!
 //! # What is not here
 //!
-//! No I/O, no clock, no import of stock-host or stock-stream (STAGE-BOUNDARIES §1). Composing
-//! the machines of one lot (protective first, one sell, the highest raise, one add after it)
-//! and the effector that turns actions into reducer events are the next layer.
+//! No I/O, no clock, no import of stock-host or stock-stream (STAGE-BOUNDARIES §1). The
+//! effector that turns a lot's plan into reducer events, tape links and records is the host's.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 pub mod action;
 pub mod catalogue;
+pub mod compose;
 pub mod decide;
 pub mod error;
 pub mod matrix;
@@ -41,6 +45,10 @@ pub mod table;
 
 pub use action::{Action, Verb};
 pub use catalogue::{Catalogue, CatalogueBuilder, CodeCatalogue, NameKind, UnknownMeaning};
+pub use compose::{
+    ComposeOrder, Decided, LotPlan, MachineDecisions, PlannedAdd, PlannedRaise, PlannedSell,
+    RaiseContext, RevisionKind, RowRef, Settled, compose_add, settle,
+};
 pub use decide::{AtomTruth, Decision, Decisions, Explanation, Outcome, Subject, decide_batch};
 pub use error::JudgeError;
 pub use matrix::{AtomMatrix, MatrixInput};
