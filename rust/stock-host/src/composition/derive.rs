@@ -379,6 +379,7 @@ use stock_provider::orchestrator::registry::ProviderId;
 use stock_strategy::accumulate::tranche::AccPlan;
 use stock_strategy::candidate_tags::SetupFired;
 use stock_strategy::lifecycle::QUEUE_TTL_TRADING_DAYS;
+use stock_strategy::lifecycle::{BandState as LevelBandState, LevelBand, LevelInput};
 use stock_strategy::registry::capability::CapabilityId;
 use stock_strategy::x1_floor::{X1_NOT_READY, X1Basis, X1Floor};
 use stock_stream::facts::NormalizedFact;
@@ -1012,9 +1013,76 @@ struct Confluence {
     anchors_missing: Vec<String>,
 }
 
+/// What [`Derivation::daily_levels`] reads besides the lanes.
+pub(crate) struct LevelSources<'a> {
+    /// The stored session profiles.
+    pub(crate) vp: &'a VolumeProfileBook,
+    /// The book's last refresh failure.
+    pub(crate) vp_error: Option<&'a str>,
+    /// The instrument's disclosure anchors (`available_at_ns`, ascending).
+    pub(crate) event_anchors: Option<&'a Vec<i64>>,
+    /// Why no disclosure reaches the market's anchored VWAPs, when so.
+    pub(crate) event_unfed: Option<&'a str>,
+}
+
+/// The daily confluence's evidence ([`Derivation::daily_levels`]).
+pub(crate) struct DailyLevels {
+    /// The level engine's daily evidence and the session profiles' window.
+    pub(crate) evidence: Vec<Evidence>,
+    /// The day's trend quality.
+    pub(crate) trend: TrendQuality,
+    /// What presses on the bands.
+    pub(crate) hold: HoldInputs,
+    /// What the session profiles gave.
+    pub(crate) vp: VpStatus,
+    /// The anchored VWAPs through the day.
+    pub(crate) anchors: Vec<AnchorVwap>,
+    /// Each anchor not read and why.
+    pub(crate) anchors_missing: Vec<String>,
+    /// The anchored VWAPs as evidence through the day.
+    pub(crate) avwap: Vec<Evidence>,
+}
+
+/// The factory's level input of a band set (`lifecycle::factory::v2`): the
+/// support bands `sup1`…`sup5`, nearest first, with the strength at scale 3 as
+/// the fact publishes it — what `discovery.rs` reads back from the runner's
+/// `STRUCTURE.CONFLUENCE`, made from the set itself for a reader that holds no
+/// fact (the desk).
+pub fn level_input_of(set: &BandSet) -> Result<LevelInput> {
+    let mut bands = Vec::new();
+    for (k, band) in set
+        .supports_nearest()
+        .into_iter()
+        .take(CONF_BANDS_PER_SIDE)
+        .enumerate()
+    {
+        let strength =
+            (band.strength * 10f64.powi(i32::from(CONF_STRENGTH_SCALE))).round_ties_even();
+        if !strength.is_finite() || strength.abs() >= i64::MAX as f64 {
+            return Err(contract(format!(
+                "a confluence band's strength {} is not a number",
+                band.strength
+            )));
+        }
+        let tfs: Vec<&str> = band.tfs.iter().map(|tf| tf.code()).collect();
+        bands.push(LevelBand {
+            k: u8::try_from(k + 1).map_err(|_| contract("five bands a side"))?,
+            lo: band.lo,
+            hi: band.hi,
+            strength: strength as i64,
+            evidence_n: u32::try_from(band.evidence.len())
+                .map_err(|_| contract("a confluence band's evidence count overflows"))?,
+            state: LevelBandState::parse(band.state.code())
+                .ok_or_else(|| contract(format!("band state {}", band.state.code())))?,
+            tfs: tfs.join("+"),
+        });
+    }
+    Ok(LevelInput::Bands(bands))
+}
+
 /// One anchored VWAP held through the day (module doc, "Confluence").
 #[derive(Clone, Debug)]
-struct AnchorVwap {
+pub(crate) struct AnchorVwap {
     /// `swing_low_d1`, …, `breakout_day`, `disclosure`.
     label: &'static str,
     /// The anchor session.
@@ -1030,7 +1098,7 @@ struct AnchorVwap {
 /// What the stored session profiles gave one completed day
 /// (`STRUCTURE.CONFLUENCE`, module doc "Confluence").
 #[derive(Clone, Debug, Default)]
-struct VpStatus {
+pub(crate) struct VpStatus {
     /// `None` when the window folded at least one session; else the exact cause.
     cause: Option<String>,
     /// `M1`, `M5` or `M1+M5` of the sessions folded.
@@ -2322,22 +2390,25 @@ impl Derivation {
                     if weeks.len() < CONF_W1_FULL {
                         short.push(format!("주봉 {}/{CONF_W1_FULL}", weeks.len()));
                     }
-                    let mut evidence = level_engine::daily_evidence(market, lane, &weeks, atr)?;
-                    let trend = level_engine::trend_quality(lane, &weeks, &evidence)?;
-                    let (profiles, vp) =
-                        self.session_profiles(instrument, market, lane, atr, view.decision_at_ns);
-                    evidence.extend(profiles);
-                    let hold = level_engine::hold_inputs(lane, atr, trend.quality)?;
                     let breakout_ns =
                         live_detection(lane, &today, calendar)?.map(|live| live.detected_at_ns);
-                    let (anchors, anchors_missing) = self.vwap_anchors_of(
+                    let DailyLevels {
+                        evidence,
+                        trend,
+                        hold,
+                        vp,
+                        anchors,
+                        anchors_missing,
+                        avwap,
+                    } = Self::daily_levels(
+                        &self.level_sources(market, instrument),
                         instrument,
                         market,
                         (lane, &weeks[..]),
+                        atr,
                         breakout_ns,
                         view.decision_at_ns,
-                    );
-                    let avwap = anchored_vwap_evidence(&anchors, atr, &[])?;
+                    )?;
                     let held = Confluence {
                         evidence,
                         atr,
@@ -2410,6 +2481,63 @@ impl Derivation {
         Ok(())
     }
 
+    /// What the daily confluence reads besides the lanes: the stored session
+    /// profiles and `instrument`'s disclosure anchors ([`LevelSources`]).
+    pub(crate) fn level_sources<'a>(
+        &'a self,
+        market: MarketId,
+        instrument: &str,
+    ) -> LevelSources<'a> {
+        LevelSources {
+            vp: &self.vp,
+            vp_error: self.vp_error.as_deref(),
+            event_anchors: self.event_anchors.get(instrument),
+            event_unfed: self.event_unfed.get(market.code()).map(String::as_str),
+        }
+    }
+
+    /// The daily confluence's evidence of `instrument` (module doc,
+    /// "Confluence"): the level engine's daily evidence over `lanes` (the
+    /// daily lane and the completed weeks before its last day's week), the
+    /// trend and hold inputs, the stored session profiles' window evidence and
+    /// the anchored VWAPs through the day — the one function the runner's
+    /// daily `STRUCTURE.CONFLUENCE` and the desk's pattern scenarios both read
+    /// (lead 46 2026-10-13: the desk draws on the bands the runner holds).
+    pub(crate) fn daily_levels(
+        src: &LevelSources<'_>,
+        instrument: &str,
+        market: MarketId,
+        lanes: (&[Bar], &[Bar]),
+        atr: AtrValue,
+        breakout_ns: Option<i64>,
+        cutoff_ns: i64,
+    ) -> Result<DailyLevels> {
+        let (lane, weeks) = lanes;
+        let mut evidence = level_engine::daily_evidence(market, lane, weeks, atr)?;
+        let trend = level_engine::trend_quality(lane, weeks, &evidence)?;
+        let (profiles, vp) = Self::session_profiles(src, instrument, market, lane, atr, cutoff_ns);
+        evidence.extend(profiles);
+        let hold = level_engine::hold_inputs(lane, atr, trend.quality)?;
+        let (anchors, anchors_missing) = Self::vwap_anchors_of(
+            src,
+            instrument,
+            market,
+            (lane, weeks),
+            breakout_ns,
+            cutoff_ns,
+        );
+        let avwap = anchored_vwap_evidence(&anchors, atr, &[])?;
+        Ok(DailyLevels {
+            evidence,
+            trend,
+            hold,
+            vp,
+            anchors,
+            anchors_missing,
+            avwap,
+        })
+    }
+
     /// The anchored VWAPs of `instrument` on `lane` as knowable at `cutoff_ns`
     /// (module doc, "Confluence"): the swing and gap anchors of the daily and
     /// weekly lanes (`intraday_bands::vwap_anchors`), the live breakout's day
@@ -2418,8 +2546,8 @@ impl Derivation {
     /// sums when one is knowable and on the lane's basis, else from its daily
     /// bar (counted). Without a lake none is read: the profiles are the
     /// minutes' record.
-    fn vwap_anchors_of(
-        &self,
+    pub(crate) fn vwap_anchors_of(
+        src: &LevelSources<'_>,
         instrument: &str,
         market: MarketId,
         lanes: (&[Bar], &[Bar]),
@@ -2427,7 +2555,7 @@ impl Derivation {
         cutoff_ns: i64,
     ) -> (Vec<AnchorVwap>, Vec<String>) {
         let (lane, weeks) = lanes;
-        if !self.vp.has_lake() {
+        if !src.vp.has_lake() {
             return (
                 Vec::new(),
                 vec![format!("AVWAP_NO_LAKE: {VP_NO_LAKE_CAUSE}")],
@@ -2448,9 +2576,8 @@ impl Derivation {
             }),
             None => missing.push("AVWAP_NO_BREAKOUT: no live breakout".to_owned()),
         }
-        let disclosure = self
+        let disclosure = src
             .event_anchors
-            .get(instrument)
             .and_then(|list| list.iter().rev().find(|at| **at <= cutoff_ns))
             .and_then(|at| {
                 lane.iter()
@@ -2461,7 +2588,7 @@ impl Derivation {
                 label: "disclosure",
                 idx,
             }),
-            None => missing.push(match self.event_unfed.get(market.code()) {
+            None => missing.push(match src.event_unfed {
                 Some(cause) => format!("AVWAP_DISCLOSURE_SOURCE: {cause}"),
                 None => {
                     "AVWAP_NO_DISCLOSURE: no knowable earnings or material disclosure in the lane"
@@ -2482,7 +2609,7 @@ impl Derivation {
             let mut failed = None;
             for bar in &lane[anchor.idx..] {
                 let stored = session_of(market, bar)
-                    .and_then(|day| self.vp.session_sum(market, instrument, day, cutoff_ns))
+                    .and_then(|day| src.vp.session_sum(market, instrument, day, cutoff_ns))
                     .and_then(|sum| sum_on_lane(&sum, bar, scale));
                 let step = match stored {
                     Some(part) => sums.add(part),
@@ -2520,8 +2647,8 @@ impl Derivation {
     /// (`ProfileGrid::for_window` of the window's high and `atr`), folded; their
     /// POC, value area and nodes as `D1` evidence. Never refuses the view: what
     /// does not fold is the status's cause.
-    fn session_profiles(
-        &self,
+    pub(crate) fn session_profiles(
+        src: &LevelSources<'_>,
         instrument: &str,
         market: MarketId,
         lane: &[Bar],
@@ -2533,11 +2660,11 @@ impl Derivation {
             window: window.len(),
             ..VpStatus::default()
         };
-        if !self.vp.has_lake() {
+        if !src.vp.has_lake() {
             status.cause = Some(VP_NO_LAKE_CAUSE.to_owned());
             return (Vec::new(), status);
         }
-        if let Some(error) = &self.vp_error {
+        if let Some(error) = src.vp_error {
             status.cause = Some(format!("세션 매물대 읽기 실패 — {error}"));
             return (Vec::new(), status);
         }
@@ -2549,14 +2676,11 @@ impl Derivation {
             .iter()
             .filter_map(|bar| {
                 let session = session_of(market, bar)?;
-                Some((
-                    bar,
-                    self.vp.session(market, instrument, session, cutoff_ns)?,
-                ))
+                Some((bar, src.vp.session(market, instrument, session, cutoff_ns)?))
             })
             .collect();
         if picked.is_empty() {
-            let held = self.vp.held_from(market).map_or_else(
+            let held = src.vp.held_from(market).map_or_else(
                 || "보관한 월 없음".to_owned(),
                 |from| format!("{from} 이후 월 보관"),
             );

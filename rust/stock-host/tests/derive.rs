@@ -2102,6 +2102,38 @@ fn assert_confluence(
     assert!(fact.flags.is_empty());
 }
 
+/// `STRUCTURE.CONFLUENCE`'s support bands as the factory reads them
+/// (`discovery.rs` `confluence_bands`): `sup1..5`, strength raw at scale 3.
+fn fact_level_input(fact: &NormalizedFact) -> stock_strategy::lifecycle::LevelInput {
+    use stock_strategy::lifecycle::{BandState, LevelBand, LevelInput};
+    let mut bands = Vec::new();
+    for k in 1_u8..=5 {
+        let value = |field: &str| fact.values.get(&format!("sup{k}_{field}")).copied();
+        let (Some(lo), Some(hi), Some(strength), Some(evidence_n)) = (
+            value("lo"),
+            value("hi"),
+            value("strength"),
+            value("evidence_n"),
+        ) else {
+            continue;
+        };
+        bands.push(LevelBand {
+            k,
+            lo,
+            hi,
+            strength: strength.normalize_to(3).expect("scale 3").raw(),
+            evidence_n: u32::try_from(evidence_n.raw()).expect("count"),
+            state: BandState::parse(&fact.codes[&format!("sup{k}_state")]).expect("state"),
+            tfs: fact
+                .codes
+                .get(&format!("sup{k}_tfs"))
+                .cloned()
+                .unwrap_or_default(),
+        });
+    }
+    LevelInput::Bands(bands)
+}
+
 /// The confluence bands are the level engine over the store's lanes: at the
 /// day's close the W1 zones of the completed weeks before the day's own, the
 /// D1 zones, the prior-period levels and the moving averages, folded around
@@ -2236,6 +2268,13 @@ fn confluence_is_the_level_engine_over_the_lanes_and_refolds_each_hour() {
         &daily_sources,
         &keys_of_day,
         std::slice::from_ref(&no_avwap),
+    );
+    // The desk draws on the bands the runner publishes (lead 46): the factory's
+    // level input made from the set equals the one read back from the fact.
+    assert_eq!(
+        derived::level_input_of(&set).expect("level input"),
+        fact_level_input(day),
+        "desk and runner read the same support bands"
     );
     // The zones' own fact is unchanged beside it.
     assert_eq!(one(&out, "kr-zones").values[derived::ZONE_ANCHOR], close);
