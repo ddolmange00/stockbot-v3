@@ -59,12 +59,16 @@
   import { deskPatternLevels, mergeLevels, planBoxes, planLevels, runnerZoneBox } from './planView';
   import { InstrumentQuery } from './query.svelte';
   import AnalysisRail from './rail/AnalysisRail.svelte';
+  import ReportCover from './report/ReportCover.svelte';
+  import ReportLine from './report/ReportLine.svelte';
+  import ReportStatus from './report/ReportStatus.svelte';
+  import { ReportTracker } from './report/report.svelte';
   import { requestLine } from './request';
   import { AnalysisRequestTracker } from './requestTracker.svelte';
   import BotSection from './sections/BotSection.svelte';
   import LazySection from './sections/LazySection.svelte';
   import SectionIndex from './sections/SectionIndex.svelte';
-  import { isSectionId, sectionDef, sectionDomId, type SectionId, type SectionNeed } from './sections/sections';
+  import { isSectionId, LIVE_TABLES, sectionDef, sectionDomId, type SectionId, type SectionNeed } from './sections/sections';
   import { setupFocus } from './setupFocus.svelte';
   import SummaryPanel from './SummaryPanel.svelte';
   import { ANALYSIS_KEY_LABELS, field, levelsOf, numberText, priceText, signedPct, slotOfLevel } from './view';
@@ -90,6 +94,8 @@
   const rel = new InstrumentQuery<SectionReq>();
   const evid = new InstrumentQuery<SectionReq>();
   const plan = new PlanTracker();
+  // 기업 리포트(`ui.company_report.v1`, D1 가) — 리포트 줄이 있는 절이 화면 가까이 올 때 받는다. 요청(POST)은 [리포트 받기]로만.
+  const report = new ReportTracker();
 
   // ── 어떤 본문을 받을지 — 종목이 바뀌면 처음부터. 국장은 첫 화면 핵심 수치 띠가 투자자 금액을 읽어 수급 본문을 바로 받는다.
   const NONE: Record<SectionNeed, boolean> = { financials: false, news: false, flow: false, consensus: false, relations: false, evidence: false, report: false };
@@ -127,6 +133,11 @@
   $effect(() => {
     plan.set(mkt, symbol);
   });
+  $effect(() => {
+    report.set(need.report ? mkt : null, need.report ? symbol : null);
+  });
+  $effect(() => () => report.dispose());
+  const rep = $derived(report.data?.report ?? null);
 
   // 머리의 종가·등락도 일봉 겹침 값을 쓰므로 일봉은 늘 받는다(ETag 로 대부분 304).
   const chartReq = $derived(mkt && symbol ? { kind: 'chart' as const, market: mkt, symbol } : null);
@@ -486,7 +497,12 @@
 
         <div class="sections">
           <LazySection id="cover" {onneed}>
-            <p class="dim">기업 리포트(LLM 의견 — 봇 판단과 무관)는 받은 뒤 이 절과 아래 절마다 붙는다. 지금 값은 각 절에.</p>
+            <ReportStatus tracker={report} />
+            {#if rep}
+              <ReportCover report={rep} market={mkt} liveTables={LIVE_TABLES.cover ?? []} />
+            {:else if report.data}
+              <p class="dim">리포트를 받으면 이 절에 의견 · 핵심 포인트 · 적정가가, 아래 절마다 그 절의 리포트 줄이 붙는다. 지금 값은 각 절에.</p>
+            {/if}
           </LazySection>
 
           <LazySection id="bot" {onneed}>
@@ -519,6 +535,7 @@
             {:else}
               {@render bodyState(cons.state, cons.state.env?.data.content ? null : (cons.state.env?.data.blank_reason ?? null), '컨센서스', () => consReq && cons.reload(consReq))}
             {/if}
+            {#if rep}<ReportLine report={rep} sectionId="earnings" market={mkt} liveTables={LIVE_TABLES.earnings ?? []} />{/if}
           </LazySection>
 
           <LazySection id="statements" {onneed}>
@@ -533,6 +550,7 @@
               <h3 class="sub">피오트로스키 9항목</h3>
               <PiotroskiBlock body={finBody} />
             {/if}
+            {#if rep}<ReportLine report={rep} sectionId="statements" market={mkt} liveTables={LIVE_TABLES.statements ?? []} />{/if}
           </LazySection>
 
           <LazySection id="business" {onneed}>
@@ -545,6 +563,7 @@
               </p>
             {/if}
             {#if consBody}<UsResearchBlock body={consBody} market={mkt} />{/if}
+            {#if rep}<ReportLine report={rep} sectionId="business" market={mkt} liveTables={LIVE_TABLES.business ?? []} />{/if}
           </LazySection>
 
           <LazySection id="valuation" {onneed}>
@@ -554,6 +573,7 @@
             {:else}
               {@render bodyState(fin.state, fin.state.env?.data.content ? null : (fin.state.env?.data.blank_reason ?? null), '밸류에이션', () => finReq && fin.reload(finReq))}
             {/if}
+            {#if rep}<ReportLine report={rep} sectionId="valuation" market={mkt} liveTables={LIVE_TABLES.valuation ?? []} />{/if}
           </LazySection>
 
           <LazySection id="shareholder" {onneed}>
@@ -562,6 +582,7 @@
             {:else}
               {@render bodyState(flow.state, flow.state.env?.data.content ? null : (flow.state.env?.data.blank_reason ?? null), '지분 공시', () => flowReq && flow.reload(flowReq))}
             {/if}
+            {#if rep}<ReportLine report={rep} sectionId="shareholder" market={mkt} liveTables={LIVE_TABLES.shareholder ?? []} />{/if}
           </LazySection>
 
           <LazySection id="dilution" {onneed}>
@@ -570,6 +591,7 @@
             {:else}
               {@render bodyState(flow.state, flow.state.env?.data.content ? null : (flow.state.env?.data.blank_reason ?? null), '희석 공시', () => flowReq && flow.reload(flowReq))}
             {/if}
+            {#if rep}<ReportLine report={rep} sectionId="dilution" market={mkt} liveTables={LIVE_TABLES.dilution ?? []} />{/if}
           </LazySection>
 
           <LazySection id="market" {onneed}>
@@ -587,6 +609,7 @@
             {/if}
             <h3 class="sub">섹터 안 자리 · 상대강도</h3>
             <SectorPlace market={mkt} {symbol} />
+            {#if rep}<ReportLine report={rep} sectionId="market" market={mkt} liveTables={LIVE_TABLES.market ?? []} />{/if}
           </LazySection>
 
           <LazySection id="calendar" {onneed}>
@@ -595,10 +618,12 @@
             {:else}
               {@render bodyState(cons.state, cons.state.env?.data.content ? null : (cons.state.env?.data.blank_reason ?? null), '일정', () => consReq && cons.reload(consReq))}
             {/if}
+            {#if rep}<ReportLine report={rep} sectionId="calendar" market={mkt} liveTables={LIVE_TABLES.calendar ?? []} />{/if}
           </LazySection>
 
           <LazySection id="risks" {onneed}>
-            <p class="dim">공시 위험 분류(차단 · 청산 · 동결 · 경고)와 위험 요인 원문은 기업 리포트의 리스크 표로 붙는다 — 지금 받은 공시 목록은 아래 공시·뉴스 절.</p>
+            {#if !rep}<p class="dim">공시 위험 분류(차단 · 청산 · 동결 · 경고)와 위험 요인 원문은 기업 리포트의 리스크 표로 붙는다 — 지금 받은 공시 목록은 아래 공시·뉴스 절.</p>{/if}
+            {#if rep}<ReportLine report={rep} sectionId="risks" market={mkt} liveTables={LIVE_TABLES.risks ?? []} />{/if}
           </LazySection>
 
           <LazySection id="news" {onneed}>

@@ -1,0 +1,2429 @@
+{
+  "blank": "a cell {\"blank\": {code, detail}}; a table the builder could not make has blank = its first missing input's cause and every cell blank",
+  "cell_address": "<table>.<row>.<column>",
+  "cell_kind": "the column's kind, else the row's, else the table's",
+  "cell_kind_units": {
+    "bp": "bp",
+    "count": "count",
+    "date": "date",
+    "days": "days",
+    "money": "KRW (KR) / USD (US)",
+    "multiple": "multiple",
+    "pct": "pct",
+    "per_share": "KRW (KR) / USD (US)",
+    "pp": "pp",
+    "shares": "shares",
+    "text": "text"
+  },
+  "evidence_id": "the builder's per-fact id (FIN-2025A-REVENUE): one fact, one id, cited by every table that shows it and by the sentences",
+  "grid_ids": {
+    "columns": "c-2 … c0 … c+2",
+    "labels": "the axis value at each step, stated by the bundle; r0 / c0 = the base",
+    "rows": "r-2 … r0 … r+2"
+  },
+  "keyed_row_id": "the item's own identity (ticker, receipt number, holder), else its ordinal in the order the bundle states",
+  "layout_revision": "report-layout.2026-10-14.1",
+  "period_columns": {
+    "ANNUAL": "<YYYY>A reported, then <YYYY>E consensus; oldest first",
+    "QUARTERS": "<YYYY>Q<n> reported, then <YYYY>Q<n>E consensus; oldest first"
+  },
+  "schema": "report_layout.v1",
+  "sections": [
+    {
+      "id": "cover",
+      "tables": [
+        {
+          "columns": {
+            "columns": [
+              {
+                "id": "value",
+                "kind": null,
+                "label": "값",
+                "markets": "BOTH"
+              }
+            ],
+            "kind": "FIXED"
+          },
+          "id": "cover_snapshot",
+          "inputs": [
+            "quote",
+            "valuation",
+            "dividends",
+            "shorting"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "STATS",
+          "rows": {
+            "kind": "FIXED",
+            "rows": [
+              {
+                "id": "price",
+                "kind": "per_share",
+                "label": "현재가",
+                "markets": "BOTH"
+              },
+              {
+                "id": "market_cap",
+                "kind": "money",
+                "label": "시가총액",
+                "markets": "BOTH"
+              },
+              {
+                "id": "shares_outstanding",
+                "kind": "shares",
+                "label": "상장주식수",
+                "markets": "BOTH"
+              },
+              {
+                "id": "high_52w",
+                "kind": "per_share",
+                "label": "52주 최고",
+                "markets": "BOTH"
+              },
+              {
+                "id": "low_52w",
+                "kind": "per_share",
+                "label": "52주 최저",
+                "markets": "BOTH"
+              },
+              {
+                "id": "position_52w",
+                "kind": "pct",
+                "label": "52주 위치",
+                "markets": "BOTH"
+              },
+              {
+                "id": "value_traded_20d",
+                "kind": "money",
+                "label": "20일 평균 거래대금",
+                "markets": "BOTH"
+              },
+              {
+                "id": "per",
+                "kind": "multiple",
+                "label": "PER",
+                "markets": "BOTH"
+              },
+              {
+                "id": "pbr",
+                "kind": "multiple",
+                "label": "PBR",
+                "markets": "BOTH"
+              },
+              {
+                "id": "dividend_yield",
+                "kind": "pct",
+                "label": "배당수익률",
+                "markets": "BOTH"
+              },
+              {
+                "id": "foreign_ownership",
+                "kind": "pct",
+                "label": "외국인 지분율",
+                "markets": "KR"
+              }
+            ]
+          },
+          "section": "cover",
+          "title": "주가 정보"
+        },
+        {
+          "columns": {
+            "kind": "SCENARIOS"
+          },
+          "id": "cover_fair_value",
+          "inputs": [
+            "quote",
+            "valuation"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "SCENARIO",
+          "rows": {
+            "kind": "FIXED",
+            "rows": [
+              {
+                "id": "fair",
+                "kind": "per_share",
+                "label": "적정가 (방법별 값의 중앙값)",
+                "markets": "BOTH"
+              },
+              {
+                "id": "gap",
+                "kind": "pct",
+                "label": "현재가 대비 괴리",
+                "markets": "BOTH"
+              }
+            ]
+          },
+          "section": "cover",
+          "title": "시나리오별 적정가"
+        },
+        {
+          "columns": {
+            "columns": [
+              {
+                "id": "value",
+                "kind": null,
+                "label": "값",
+                "markets": "BOTH"
+              }
+            ],
+            "kind": "FIXED"
+          },
+          "id": "valuation_assumptions",
+          "inputs": [
+            "valuation"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "STATS",
+          "rows": {
+            "kind": "FIXED",
+            "rows": [
+              {
+                "id": "rf",
+                "kind": "pct",
+                "label": "무위험금리",
+                "markets": "BOTH"
+              },
+              {
+                "id": "erp",
+                "kind": "pct",
+                "label": "주식 위험 프리미엄 (ERP)",
+                "markets": "BOTH"
+              },
+              {
+                "id": "beta",
+                "kind": "multiple",
+                "label": "베타 (지수 대비)",
+                "markets": "BOTH"
+              },
+              {
+                "id": "ke",
+                "kind": "pct",
+                "label": "자기자본비용 (CAPM)",
+                "markets": "BOTH"
+              },
+              {
+                "id": "tax",
+                "kind": "pct",
+                "label": "법정 세율",
+                "markets": "BOTH"
+              },
+              {
+                "id": "kd",
+                "kind": "pct",
+                "label": "세전 타인자본비용",
+                "markets": "BOTH"
+              },
+              {
+                "id": "wacc",
+                "kind": "pct",
+                "label": "가중평균자본비용 (WACC)",
+                "markets": "BOTH"
+              },
+              {
+                "id": "g",
+                "kind": "pct",
+                "label": "영구성장률",
+                "markets": "BOTH"
+              },
+              {
+                "id": "growth",
+                "kind": "pct",
+                "label": "명시 기간 성장률",
+                "markets": "BOTH"
+              }
+            ]
+          },
+          "section": "cover",
+          "title": "가정 (값 · 출처 · 시점)"
+        }
+      ],
+      "title": "투자 요약"
+    },
+    {
+      "id": "earnings",
+      "tables": [
+        {
+          "columns": {
+            "actual": 5,
+            "estimate": 2,
+            "kind": "ANNUAL"
+          },
+          "id": "earnings_annual",
+          "inputs": [
+            "financials_annual",
+            "consensus"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "PERIOD_GRID",
+          "rows": {
+            "kind": "FIXED",
+            "rows": [
+              {
+                "id": "revenue",
+                "kind": "money",
+                "label": "매출",
+                "markets": "BOTH"
+              },
+              {
+                "id": "operating_profit",
+                "kind": "money",
+                "label": "영업이익",
+                "markets": "BOTH"
+              },
+              {
+                "id": "net_income",
+                "kind": "money",
+                "label": "순이익 (지배)",
+                "markets": "BOTH"
+              },
+              {
+                "id": "eps",
+                "kind": "per_share",
+                "label": "EPS",
+                "markets": "BOTH"
+              },
+              {
+                "id": "opm",
+                "kind": "pct",
+                "label": "영업이익률",
+                "markets": "BOTH"
+              },
+              {
+                "id": "npm",
+                "kind": "pct",
+                "label": "순이익률",
+                "markets": "BOTH"
+              },
+              {
+                "id": "revenue_yoy",
+                "kind": "pct",
+                "label": "매출 YoY",
+                "markets": "BOTH"
+              },
+              {
+                "id": "operating_profit_yoy",
+                "kind": "pct",
+                "label": "영업이익 YoY",
+                "markets": "BOTH"
+              },
+              {
+                "id": "eps_yoy",
+                "kind": "pct",
+                "label": "EPS YoY",
+                "markets": "BOTH"
+              }
+            ]
+          },
+          "section": "earnings",
+          "title": "연간 실적과 전망"
+        },
+        {
+          "columns": {
+            "actual": 8,
+            "estimate": 1,
+            "kind": "QUARTERS"
+          },
+          "id": "earnings_quarterly",
+          "inputs": [
+            "financials_quarterly",
+            "consensus"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "PERIOD_GRID",
+          "rows": {
+            "kind": "FIXED",
+            "rows": [
+              {
+                "id": "revenue",
+                "kind": "money",
+                "label": "매출",
+                "markets": "BOTH"
+              },
+              {
+                "id": "operating_profit",
+                "kind": "money",
+                "label": "영업이익",
+                "markets": "BOTH"
+              },
+              {
+                "id": "net_income",
+                "kind": "money",
+                "label": "순이익 (지배)",
+                "markets": "BOTH"
+              },
+              {
+                "id": "eps",
+                "kind": "per_share",
+                "label": "EPS",
+                "markets": "BOTH"
+              },
+              {
+                "id": "opm",
+                "kind": "pct",
+                "label": "영업이익률",
+                "markets": "BOTH"
+              },
+              {
+                "id": "npm",
+                "kind": "pct",
+                "label": "순이익률",
+                "markets": "BOTH"
+              },
+              {
+                "id": "revenue_yoy",
+                "kind": "pct",
+                "label": "매출 YoY",
+                "markets": "BOTH"
+              },
+              {
+                "id": "operating_profit_yoy",
+                "kind": "pct",
+                "label": "영업이익 YoY",
+                "markets": "BOTH"
+              },
+              {
+                "id": "eps_yoy",
+                "kind": "pct",
+                "label": "EPS YoY",
+                "markets": "BOTH"
+              }
+            ]
+          },
+          "section": "earnings",
+          "title": "분기 실적"
+        },
+        {
+          "columns": {
+            "columns": [
+              {
+                "id": "now",
+                "kind": null,
+                "label": "현재",
+                "markets": "BOTH"
+              },
+              {
+                "id": "w1",
+                "kind": null,
+                "label": "1주 전",
+                "markets": "BOTH"
+              },
+              {
+                "id": "m1",
+                "kind": null,
+                "label": "1개월 전",
+                "markets": "BOTH"
+              },
+              {
+                "id": "m3",
+                "kind": null,
+                "label": "3개월 전",
+                "markets": "BOTH"
+              },
+              {
+                "id": "change_m1",
+                "kind": "pct",
+                "label": "1개월 변화율",
+                "markets": "BOTH"
+              }
+            ],
+            "kind": "FIXED"
+          },
+          "id": "consensus_revisions",
+          "inputs": [
+            "consensus"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "STATS",
+          "rows": {
+            "kind": "FIXED",
+            "rows": [
+              {
+                "id": "revenue_fy1",
+                "kind": "money",
+                "label": "올해 매출 전망",
+                "markets": "BOTH"
+              },
+              {
+                "id": "operating_profit_fy1",
+                "kind": "money",
+                "label": "올해 영업이익 전망",
+                "markets": "BOTH"
+              },
+              {
+                "id": "eps_fy1",
+                "kind": "per_share",
+                "label": "올해 EPS 전망",
+                "markets": "BOTH"
+              },
+              {
+                "id": "eps_fy2",
+                "kind": "per_share",
+                "label": "내년 EPS 전망",
+                "markets": "BOTH"
+              },
+              {
+                "id": "target_price_avg",
+                "kind": "per_share",
+                "label": "목표가 평균",
+                "markets": "BOTH"
+              },
+              {
+                "id": "target_price_high",
+                "kind": "per_share",
+                "label": "목표가 최고",
+                "markets": "BOTH"
+              },
+              {
+                "id": "target_price_low",
+                "kind": "per_share",
+                "label": "목표가 최저",
+                "markets": "BOTH"
+              },
+              {
+                "id": "firms",
+                "kind": "count",
+                "label": "증권사 수",
+                "markets": "BOTH"
+              },
+              {
+                "id": "buy",
+                "kind": "count",
+                "label": "매수 의견",
+                "markets": "BOTH"
+              },
+              {
+                "id": "hold",
+                "kind": "count",
+                "label": "중립 의견",
+                "markets": "BOTH"
+              },
+              {
+                "id": "sell",
+                "kind": "count",
+                "label": "매도 의견",
+                "markets": "BOTH"
+              }
+            ]
+          },
+          "section": "earnings",
+          "title": "컨센서스와 수정 추이"
+        },
+        {
+          "columns": {
+            "columns": [
+              {
+                "id": "announced_on",
+                "kind": "date",
+                "label": "발표일",
+                "markets": "BOTH"
+              },
+              {
+                "id": "operating_profit",
+                "kind": "money",
+                "label": "영업이익 실적",
+                "markets": "BOTH"
+              },
+              {
+                "id": "operating_profit_consensus",
+                "kind": "money",
+                "label": "영업이익 컨센서스",
+                "markets": "BOTH"
+              },
+              {
+                "id": "operating_profit_surprise",
+                "kind": "pct",
+                "label": "영업이익 서프라이즈",
+                "markets": "BOTH"
+              },
+              {
+                "id": "eps",
+                "kind": "per_share",
+                "label": "EPS 실적",
+                "markets": "BOTH"
+              },
+              {
+                "id": "eps_consensus",
+                "kind": "per_share",
+                "label": "EPS 컨센서스",
+                "markets": "BOTH"
+              },
+              {
+                "id": "eps_surprise",
+                "kind": "pct",
+                "label": "EPS 서프라이즈",
+                "markets": "BOTH"
+              }
+            ],
+            "kind": "FIXED"
+          },
+          "id": "earnings_surprises",
+          "inputs": [
+            "consensus",
+            "financials_quarterly"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "LIST",
+          "rows": {
+            "key": "period",
+            "kind": "KEYED",
+            "max": 8
+          },
+          "section": "earnings",
+          "title": "실적 서프라이즈 (분기)"
+        }
+      ],
+      "title": "실적"
+    },
+    {
+      "id": "statements",
+      "tables": [
+        {
+          "columns": {
+            "actual": 5,
+            "estimate": 0,
+            "kind": "ANNUAL"
+          },
+          "id": "income_statement",
+          "inputs": [
+            "statements",
+            "financials_annual"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "PERIOD_GRID",
+          "rows": {
+            "kind": "FIXED",
+            "rows": [
+              {
+                "id": "revenue",
+                "kind": "money",
+                "label": "매출",
+                "markets": "BOTH"
+              },
+              {
+                "id": "cost_of_sales",
+                "kind": "money",
+                "label": "매출원가",
+                "markets": "BOTH"
+              },
+              {
+                "id": "gross_profit",
+                "kind": "money",
+                "label": "매출총이익",
+                "markets": "BOTH"
+              },
+              {
+                "id": "sga",
+                "kind": "money",
+                "label": "판매비와관리비",
+                "markets": "BOTH"
+              },
+              {
+                "id": "operating_profit",
+                "kind": "money",
+                "label": "영업이익",
+                "markets": "BOTH"
+              },
+              {
+                "id": "interest_expense",
+                "kind": "money",
+                "label": "이자비용",
+                "markets": "BOTH"
+              },
+              {
+                "id": "pretax_income",
+                "kind": "money",
+                "label": "법인세차감전이익",
+                "markets": "BOTH"
+              },
+              {
+                "id": "income_tax",
+                "kind": "money",
+                "label": "법인세",
+                "markets": "BOTH"
+              },
+              {
+                "id": "net_income",
+                "kind": "money",
+                "label": "당기순이익",
+                "markets": "BOTH"
+              },
+              {
+                "id": "net_income_controlling",
+                "kind": "money",
+                "label": "지배주주 순이익",
+                "markets": "BOTH"
+              },
+              {
+                "id": "depreciation",
+                "kind": "money",
+                "label": "감가상각비",
+                "markets": "BOTH"
+              },
+              {
+                "id": "ebitda",
+                "kind": "money",
+                "label": "EBITDA",
+                "markets": "BOTH"
+              }
+            ]
+          },
+          "section": "statements",
+          "title": "손익계산서"
+        },
+        {
+          "columns": {
+            "actual": 5,
+            "estimate": 0,
+            "kind": "ANNUAL"
+          },
+          "id": "balance_sheet",
+          "inputs": [
+            "statements",
+            "financials_annual"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "PERIOD_GRID",
+          "rows": {
+            "kind": "FIXED",
+            "rows": [
+              {
+                "id": "cash_and_equivalents",
+                "kind": "money",
+                "label": "현금성자산",
+                "markets": "BOTH"
+              },
+              {
+                "id": "receivables",
+                "kind": "money",
+                "label": "매출채권",
+                "markets": "BOTH"
+              },
+              {
+                "id": "inventory",
+                "kind": "money",
+                "label": "재고자산",
+                "markets": "BOTH"
+              },
+              {
+                "id": "current_assets",
+                "kind": "money",
+                "label": "유동자산",
+                "markets": "BOTH"
+              },
+              {
+                "id": "ppe",
+                "kind": "money",
+                "label": "유형자산",
+                "markets": "BOTH"
+              },
+              {
+                "id": "intangibles",
+                "kind": "money",
+                "label": "무형자산",
+                "markets": "BOTH"
+              },
+              {
+                "id": "total_assets",
+                "kind": "money",
+                "label": "자산총계",
+                "markets": "BOTH"
+              },
+              {
+                "id": "payables",
+                "kind": "money",
+                "label": "매입채무",
+                "markets": "BOTH"
+              },
+              {
+                "id": "short_term_debt",
+                "kind": "money",
+                "label": "단기 차입",
+                "markets": "BOTH"
+              },
+              {
+                "id": "long_term_debt",
+                "kind": "money",
+                "label": "장기 차입",
+                "markets": "BOTH"
+              },
+              {
+                "id": "debt",
+                "kind": "money",
+                "label": "이자부 차입금",
+                "markets": "BOTH"
+              },
+              {
+                "id": "total_liabilities",
+                "kind": "money",
+                "label": "부채총계",
+                "markets": "BOTH"
+              },
+              {
+                "id": "total_equity",
+                "kind": "money",
+                "label": "자본총계",
+                "markets": "BOTH"
+              },
+              {
+                "id": "equity_controlling",
+                "kind": "money",
+                "label": "지배주주 자본",
+                "markets": "BOTH"
+              },
+              {
+                "id": "net_debt",
+                "kind": "money",
+                "label": "순차입금",
+                "markets": "BOTH"
+              }
+            ]
+          },
+          "section": "statements",
+          "title": "재무상태표"
+        },
+        {
+          "columns": {
+            "actual": 5,
+            "estimate": 0,
+            "kind": "ANNUAL"
+          },
+          "id": "cash_flow",
+          "inputs": [
+            "statements",
+            "financials_annual"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "PERIOD_GRID",
+          "rows": {
+            "kind": "FIXED",
+            "rows": [
+              {
+                "id": "operating_cash_flow",
+                "kind": "money",
+                "label": "영업활동 현금흐름",
+                "markets": "BOTH"
+              },
+              {
+                "id": "capex",
+                "kind": "money",
+                "label": "설비투자",
+                "markets": "BOTH"
+              },
+              {
+                "id": "free_cash_flow",
+                "kind": "money",
+                "label": "잉여현금흐름 (FCF)",
+                "markets": "BOTH"
+              },
+              {
+                "id": "investing_cash_flow",
+                "kind": "money",
+                "label": "투자활동 현금흐름",
+                "markets": "BOTH"
+              },
+              {
+                "id": "financing_cash_flow",
+                "kind": "money",
+                "label": "재무활동 현금흐름",
+                "markets": "BOTH"
+              },
+              {
+                "id": "dividends_paid",
+                "kind": "money",
+                "label": "배당금 지급",
+                "markets": "BOTH"
+              },
+              {
+                "id": "buybacks",
+                "kind": "money",
+                "label": "자기주식 취득",
+                "markets": "BOTH"
+              },
+              {
+                "id": "net_borrowing",
+                "kind": "money",
+                "label": "차입 순증감",
+                "markets": "BOTH"
+              }
+            ]
+          },
+          "section": "statements",
+          "title": "현금흐름표"
+        },
+        {
+          "columns": {
+            "actual": 5,
+            "estimate": 0,
+            "kind": "ANNUAL"
+          },
+          "id": "earnings_quality",
+          "inputs": [
+            "statements",
+            "financials_annual"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "PERIOD_GRID",
+          "rows": {
+            "kind": "FIXED",
+            "rows": [
+              {
+                "id": "ocf_to_ni",
+                "kind": "multiple",
+                "label": "영업현금흐름 / 순이익",
+                "markets": "BOTH"
+              },
+              {
+                "id": "accruals",
+                "kind": "pct",
+                "label": "발생액 비율",
+                "markets": "BOTH"
+              },
+              {
+                "id": "fcf_conversion",
+                "kind": "pct",
+                "label": "FCF 전환율",
+                "markets": "BOTH"
+              },
+              {
+                "id": "dso",
+                "kind": "days",
+                "label": "매출채권 회전일수",
+                "markets": "BOTH"
+              },
+              {
+                "id": "dio",
+                "kind": "days",
+                "label": "재고 회전일수",
+                "markets": "BOTH"
+              },
+              {
+                "id": "dpo",
+                "kind": "days",
+                "label": "매입채무 회전일수",
+                "markets": "BOTH"
+              },
+              {
+                "id": "working_capital_days",
+                "kind": "days",
+                "label": "운전자본 회전일수",
+                "markets": "BOTH"
+              },
+              {
+                "id": "capex_to_depreciation",
+                "kind": "multiple",
+                "label": "설비투자 / 감가상각",
+                "markets": "BOTH"
+              },
+              {
+                "id": "interest_coverage",
+                "kind": "multiple",
+                "label": "이자보상배율",
+                "markets": "BOTH"
+              },
+              {
+                "id": "net_debt_to_ebitda",
+                "kind": "multiple",
+                "label": "순차입금 / EBITDA",
+                "markets": "BOTH"
+              },
+              {
+                "id": "roe",
+                "kind": "pct",
+                "label": "ROE",
+                "markets": "BOTH"
+              },
+              {
+                "id": "roic",
+                "kind": "pct",
+                "label": "ROIC",
+                "markets": "BOTH"
+              }
+            ]
+          },
+          "section": "statements",
+          "title": "이익의 질 · 재무 체력"
+        }
+      ],
+      "title": "재무제표 요약"
+    },
+    {
+      "id": "business",
+      "tables": [
+        {
+          "columns": {
+            "columns": [
+              {
+                "id": "value",
+                "kind": null,
+                "label": "값",
+                "markets": "BOTH"
+              }
+            ],
+            "kind": "FIXED"
+          },
+          "id": "profile",
+          "inputs": [
+            "profile"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "STATS",
+          "rows": {
+            "kind": "FIXED",
+            "rows": [
+              {
+                "id": "exchange",
+                "kind": "text",
+                "label": "시장",
+                "markets": "BOTH"
+              },
+              {
+                "id": "sector",
+                "kind": "text",
+                "label": "업종",
+                "markets": "BOTH"
+              },
+              {
+                "id": "industry",
+                "kind": "text",
+                "label": "산업",
+                "markets": "BOTH"
+              },
+              {
+                "id": "listed_on",
+                "kind": "date",
+                "label": "상장일",
+                "markets": "BOTH"
+              },
+              {
+                "id": "fiscal_year_end",
+                "kind": "text",
+                "label": "결산월",
+                "markets": "BOTH"
+              },
+              {
+                "id": "employees",
+                "kind": "count",
+                "label": "임직원 수",
+                "markets": "BOTH"
+              },
+              {
+                "id": "description",
+                "kind": "text",
+                "label": "사업 개요",
+                "markets": "BOTH"
+              }
+            ]
+          },
+          "section": "business",
+          "title": "기업 개요"
+        },
+        {
+          "columns": {
+            "columns": [
+              {
+                "id": "revenue",
+                "kind": "money",
+                "label": "매출 (최근 연도)",
+                "markets": "BOTH"
+              },
+              {
+                "id": "revenue_share",
+                "kind": "pct",
+                "label": "매출 비중",
+                "markets": "BOTH"
+              },
+              {
+                "id": "revenue_yoy",
+                "kind": "pct",
+                "label": "매출 YoY",
+                "markets": "BOTH"
+              },
+              {
+                "id": "operating_profit",
+                "kind": "money",
+                "label": "영업이익",
+                "markets": "BOTH"
+              },
+              {
+                "id": "operating_margin",
+                "kind": "pct",
+                "label": "영업이익률",
+                "markets": "BOTH"
+              }
+            ],
+            "kind": "FIXED"
+          },
+          "id": "segments",
+          "inputs": [
+            "segments"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "LIST",
+          "rows": {
+            "key": "segment",
+            "kind": "KEYED",
+            "max": 12
+          },
+          "section": "business",
+          "title": "부문별 실적"
+        },
+        {
+          "columns": {
+            "columns": [
+              {
+                "id": "relation",
+                "kind": "text",
+                "label": "관계 (고객 / 공급사)",
+                "markets": "BOTH"
+              },
+              {
+                "id": "share",
+                "kind": "pct",
+                "label": "비중",
+                "markets": "BOTH"
+              },
+              {
+                "id": "stated_on",
+                "kind": "date",
+                "label": "공시일",
+                "markets": "BOTH"
+              }
+            ],
+            "kind": "FIXED"
+          },
+          "id": "relations",
+          "inputs": [
+            "relations"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "LIST",
+          "rows": {
+            "key": "counterparty",
+            "kind": "KEYED",
+            "max": 12
+          },
+          "section": "business",
+          "title": "주요 고객 · 공급사"
+        }
+      ],
+      "title": "사업"
+    },
+    {
+      "id": "valuation",
+      "tables": [
+        {
+          "columns": {
+            "columns": [
+              {
+                "id": "value",
+                "kind": null,
+                "label": "값",
+                "markets": "BOTH"
+              }
+            ],
+            "kind": "FIXED"
+          },
+          "id": "valuation_basis",
+          "inputs": [
+            "quote",
+            "valuation",
+            "financials_annual",
+            "financials_quarterly"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "STATS",
+          "rows": {
+            "kind": "FIXED",
+            "rows": [
+              {
+                "id": "price",
+                "kind": "per_share",
+                "label": "기준 가격",
+                "markets": "BOTH"
+              },
+              {
+                "id": "price_on",
+                "kind": "date",
+                "label": "기준 가격 날짜",
+                "markets": "BOTH"
+              },
+              {
+                "id": "eps",
+                "kind": "per_share",
+                "label": "기준 EPS (지배)",
+                "markets": "BOTH"
+              },
+              {
+                "id": "eps_period",
+                "kind": "text",
+                "label": "EPS 기간 (TTM / 회계연도)",
+                "markets": "BOTH"
+              },
+              {
+                "id": "bps",
+                "kind": "per_share",
+                "label": "기준 BPS (지배)",
+                "markets": "BOTH"
+              },
+              {
+                "id": "bps_on",
+                "kind": "date",
+                "label": "BPS 기준일",
+                "markets": "BOTH"
+              },
+              {
+                "id": "sps",
+                "kind": "per_share",
+                "label": "기준 주당 매출",
+                "markets": "BOTH"
+              },
+              {
+                "id": "sps_period",
+                "kind": "text",
+                "label": "매출 기간 (TTM / 회계연도)",
+                "markets": "BOTH"
+              }
+            ]
+          },
+          "section": "valuation",
+          "title": "배수의 기준 (가격 · 주당 값 · 기간)"
+        },
+        {
+          "columns": {
+            "columns": [
+              {
+                "id": "current",
+                "kind": null,
+                "label": "현재",
+                "markets": "BOTH"
+              },
+              {
+                "id": "min",
+                "kind": null,
+                "label": "밴드 최저",
+                "markets": "BOTH"
+              },
+              {
+                "id": "p25",
+                "kind": null,
+                "label": "밴드 25%",
+                "markets": "BOTH"
+              },
+              {
+                "id": "median",
+                "kind": null,
+                "label": "밴드 중앙",
+                "markets": "BOTH"
+              },
+              {
+                "id": "p75",
+                "kind": null,
+                "label": "밴드 75%",
+                "markets": "BOTH"
+              },
+              {
+                "id": "max",
+                "kind": null,
+                "label": "밴드 최고",
+                "markets": "BOTH"
+              },
+              {
+                "id": "percentile",
+                "kind": "pct",
+                "label": "현재 분위",
+                "markets": "BOTH"
+              }
+            ],
+            "kind": "FIXED"
+          },
+          "id": "multiples",
+          "inputs": [
+            "valuation",
+            "valuation_history"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "STATS",
+          "rows": {
+            "kind": "FIXED",
+            "rows": [
+              {
+                "id": "per",
+                "kind": "multiple",
+                "label": "PER",
+                "markets": "BOTH"
+              },
+              {
+                "id": "pbr",
+                "kind": "multiple",
+                "label": "PBR",
+                "markets": "BOTH"
+              },
+              {
+                "id": "psr",
+                "kind": "multiple",
+                "label": "PSR",
+                "markets": "BOTH"
+              },
+              {
+                "id": "ev_ebitda",
+                "kind": "multiple",
+                "label": "EV/EBITDA",
+                "markets": "BOTH"
+              }
+            ]
+          },
+          "section": "valuation",
+          "title": "배수 — 현재와 밴드"
+        },
+        {
+          "columns": {
+            "columns": [
+              {
+                "id": "market_cap",
+                "kind": "money",
+                "label": "시가총액",
+                "markets": "BOTH"
+              },
+              {
+                "id": "per",
+                "kind": "multiple",
+                "label": "PER",
+                "markets": "BOTH"
+              },
+              {
+                "id": "pbr",
+                "kind": "multiple",
+                "label": "PBR",
+                "markets": "BOTH"
+              },
+              {
+                "id": "psr",
+                "kind": "multiple",
+                "label": "PSR",
+                "markets": "BOTH"
+              },
+              {
+                "id": "roe",
+                "kind": "pct",
+                "label": "ROE",
+                "markets": "BOTH"
+              },
+              {
+                "id": "operating_margin",
+                "kind": "pct",
+                "label": "영업이익률",
+                "markets": "BOTH"
+              },
+              {
+                "id": "revenue_yoy",
+                "kind": "pct",
+                "label": "매출 YoY",
+                "markets": "BOTH"
+              }
+            ],
+            "kind": "FIXED"
+          },
+          "id": "peers",
+          "inputs": [
+            "peers",
+            "valuation"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "LIST",
+          "rows": {
+            "key": "ticker",
+            "kind": "KEYED",
+            "max": 11
+          },
+          "section": "valuation",
+          "title": "피어 비교 (첫 행 = 이 종목)"
+        },
+        {
+          "columns": {
+            "kind": "SCENARIOS"
+          },
+          "id": "valuation_methods",
+          "inputs": [
+            "valuation",
+            "valuation_history"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "SCENARIO",
+          "rows": {
+            "kind": "FIXED",
+            "rows": [
+              {
+                "id": "dcf",
+                "kind": "per_share",
+                "label": "DCF (FCF 2단계)",
+                "markets": "BOTH"
+              },
+              {
+                "id": "srim",
+                "kind": "per_share",
+                "label": "S-RIM (잔여이익)",
+                "markets": "BOTH"
+              },
+              {
+                "id": "per_band",
+                "kind": "per_share",
+                "label": "PER 밴드 × EPS",
+                "markets": "BOTH"
+              },
+              {
+                "id": "pbr_band",
+                "kind": "per_share",
+                "label": "PBR 밴드 × BPS",
+                "markets": "BOTH"
+              }
+            ]
+          },
+          "section": "valuation",
+          "title": "내재가치 — 방법별 주당가치"
+        },
+        {
+          "columns": {
+            "axis": "g",
+            "kind": "GRID",
+            "steps": 5
+          },
+          "id": "dcf_sensitivity",
+          "inputs": [
+            "valuation"
+          ],
+          "kind": "per_share",
+          "markets": "BOTH",
+          "render": "MATRIX",
+          "rows": {
+            "axis": "wacc",
+            "kind": "GRID",
+            "steps": 5
+          },
+          "section": "valuation",
+          "title": "DCF 민감도 — WACC × 영구성장률 (주당가치)"
+        },
+        {
+          "columns": {
+            "axis": "persistence",
+            "kind": "GRID",
+            "steps": 5
+          },
+          "id": "rim_sensitivity",
+          "inputs": [
+            "valuation"
+          ],
+          "kind": "per_share",
+          "markets": "BOTH",
+          "render": "MATRIX",
+          "rows": {
+            "axis": "ke",
+            "kind": "GRID",
+            "steps": 5
+          },
+          "section": "valuation",
+          "title": "S-RIM 민감도 — 자기자본비용 × 초과이익 지속계수 (주당가치)"
+        }
+      ],
+      "title": "밸류에이션"
+    },
+    {
+      "id": "shareholder",
+      "tables": [
+        {
+          "columns": {
+            "actual": 5,
+            "estimate": 0,
+            "kind": "ANNUAL"
+          },
+          "id": "dividends",
+          "inputs": [
+            "dividends",
+            "ownership"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "PERIOD_GRID",
+          "rows": {
+            "kind": "FIXED",
+            "rows": [
+              {
+                "id": "dps",
+                "kind": "per_share",
+                "label": "주당 배당",
+                "markets": "BOTH"
+              },
+              {
+                "id": "payout",
+                "kind": "pct",
+                "label": "배당성향",
+                "markets": "BOTH"
+              },
+              {
+                "id": "dividend_yield",
+                "kind": "pct",
+                "label": "배당수익률",
+                "markets": "BOTH"
+              },
+              {
+                "id": "dividends_total",
+                "kind": "money",
+                "label": "배당 총액",
+                "markets": "BOTH"
+              },
+              {
+                "id": "buyback_amount",
+                "kind": "money",
+                "label": "자기주식 취득",
+                "markets": "BOTH"
+              },
+              {
+                "id": "buyback_cancelled",
+                "kind": "money",
+                "label": "자기주식 소각",
+                "markets": "BOTH"
+              },
+              {
+                "id": "shareholder_yield",
+                "kind": "pct",
+                "label": "주주환원 수익률",
+                "markets": "BOTH"
+              }
+            ]
+          },
+          "section": "shareholder",
+          "title": "배당 · 자기주식"
+        },
+        {
+          "columns": {
+            "columns": [
+              {
+                "id": "relation",
+                "kind": "text",
+                "label": "관계",
+                "markets": "BOTH"
+              },
+              {
+                "id": "shares",
+                "kind": "shares",
+                "label": "주식 수",
+                "markets": "BOTH"
+              },
+              {
+                "id": "stake",
+                "kind": "pct",
+                "label": "지분율",
+                "markets": "BOTH"
+              },
+              {
+                "id": "change",
+                "kind": "pp",
+                "label": "직전 보고 대비",
+                "markets": "BOTH"
+              },
+              {
+                "id": "as_of",
+                "kind": "date",
+                "label": "기준일",
+                "markets": "BOTH"
+              }
+            ],
+            "kind": "FIXED"
+          },
+          "id": "major_holders",
+          "inputs": [
+            "ownership"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "LIST",
+          "rows": {
+            "key": "holder",
+            "kind": "KEYED",
+            "max": 15
+          },
+          "section": "shareholder",
+          "title": "주요 주주 (최대주주 · 특수관계인 · 5% 이상)"
+        },
+        {
+          "columns": {
+            "columns": [
+              {
+                "id": "traded_on",
+                "kind": "date",
+                "label": "거래일",
+                "markets": "BOTH"
+              },
+              {
+                "id": "person",
+                "kind": "text",
+                "label": "보고자",
+                "markets": "BOTH"
+              },
+              {
+                "id": "role",
+                "kind": "text",
+                "label": "지위",
+                "markets": "BOTH"
+              },
+              {
+                "id": "transaction",
+                "kind": "text",
+                "label": "거래 (매수 / 매도 / 부여 / 행사)",
+                "markets": "BOTH"
+              },
+              {
+                "id": "shares",
+                "kind": "shares",
+                "label": "주식 수",
+                "markets": "BOTH"
+              },
+              {
+                "id": "price",
+                "kind": "per_share",
+                "label": "단가",
+                "markets": "BOTH"
+              },
+              {
+                "id": "value",
+                "kind": "money",
+                "label": "금액",
+                "markets": "BOTH"
+              },
+              {
+                "id": "holding_after",
+                "kind": "shares",
+                "label": "거래 후 보유",
+                "markets": "BOTH"
+              }
+            ],
+            "kind": "FIXED"
+          },
+          "id": "insider_trades",
+          "inputs": [
+            "ownership"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "LIST",
+          "rows": {
+            "key": "filing",
+            "kind": "KEYED",
+            "max": 20
+          },
+          "section": "shareholder",
+          "title": "임원 · 주요주주 거래 (KR 소유상황 보고 / US Form 4)"
+        },
+        {
+          "columns": {
+            "columns": [
+              {
+                "id": "shares",
+                "kind": "shares",
+                "label": "보유 주식 수",
+                "markets": "BOTH"
+              },
+              {
+                "id": "stake",
+                "kind": "pct",
+                "label": "지분율",
+                "markets": "BOTH"
+              },
+              {
+                "id": "change_shares",
+                "kind": "shares",
+                "label": "직전 분기 대비",
+                "markets": "BOTH"
+              },
+              {
+                "id": "value",
+                "kind": "money",
+                "label": "평가액",
+                "markets": "BOTH"
+              },
+              {
+                "id": "reported_for",
+                "kind": "date",
+                "label": "보고 분기말",
+                "markets": "BOTH"
+              }
+            ],
+            "kind": "FIXED"
+          },
+          "id": "institutional_holders",
+          "inputs": [
+            "ownership"
+          ],
+          "kind": null,
+          "markets": "US",
+          "render": "LIST",
+          "rows": {
+            "key": "holder",
+            "kind": "KEYED",
+            "max": 15
+          },
+          "section": "shareholder",
+          "title": "기관 보유 (13F)"
+        }
+      ],
+      "title": "주주환원·지배구조"
+    },
+    {
+      "id": "dilution",
+      "tables": [
+        {
+          "columns": {
+            "columns": [
+              {
+                "id": "value",
+                "kind": null,
+                "label": "값",
+                "markets": "BOTH"
+              }
+            ],
+            "kind": "FIXED"
+          },
+          "id": "overhang",
+          "inputs": [
+            "dilution"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "STATS",
+          "rows": {
+            "kind": "FIXED",
+            "rows": [
+              {
+                "id": "potential_shares",
+                "kind": "shares",
+                "label": "잠재 주식 수 합계",
+                "markets": "BOTH"
+              },
+              {
+                "id": "potential_dilution",
+                "kind": "pct",
+                "label": "잠재 희석률",
+                "markets": "BOTH"
+              },
+              {
+                "id": "next_conversion_on",
+                "kind": "date",
+                "label": "다음 전환 가능일",
+                "markets": "BOTH"
+              },
+              {
+                "id": "next_lockup_on",
+                "kind": "date",
+                "label": "다음 보호예수 해제일",
+                "markets": "BOTH"
+              }
+            ]
+          },
+          "section": "dilution",
+          "title": "오버행 요약"
+        },
+        {
+          "columns": {
+            "columns": [
+              {
+                "id": "instrument",
+                "kind": "text",
+                "label": "종류 (CB / BW / EB)",
+                "markets": "BOTH"
+              },
+              {
+                "id": "issued_on",
+                "kind": "date",
+                "label": "발행일",
+                "markets": "BOTH"
+              },
+              {
+                "id": "outstanding",
+                "kind": "money",
+                "label": "미전환 잔액",
+                "markets": "BOTH"
+              },
+              {
+                "id": "conversion_price",
+                "kind": "per_share",
+                "label": "현 전환가",
+                "markets": "BOTH"
+              },
+              {
+                "id": "refix_floor",
+                "kind": "per_share",
+                "label": "리픽싱 하한",
+                "markets": "BOTH"
+              },
+              {
+                "id": "convertible_from",
+                "kind": "date",
+                "label": "전환 가능일",
+                "markets": "BOTH"
+              },
+              {
+                "id": "matures_on",
+                "kind": "date",
+                "label": "만기",
+                "markets": "BOTH"
+              },
+              {
+                "id": "shares_if_converted",
+                "kind": "shares",
+                "label": "전환 시 주식 수",
+                "markets": "BOTH"
+              },
+              {
+                "id": "dilution",
+                "kind": "pct",
+                "label": "희석률",
+                "markets": "BOTH"
+              }
+            ],
+            "kind": "FIXED"
+          },
+          "id": "convertibles",
+          "inputs": [
+            "dilution"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "LIST",
+          "rows": {
+            "key": "filing",
+            "kind": "KEYED",
+            "max": 12
+          },
+          "section": "dilution",
+          "title": "전환사채 · 신주인수권부사채 · 교환사채"
+        },
+        {
+          "columns": {
+            "columns": [
+              {
+                "id": "decided_on",
+                "kind": "date",
+                "label": "결정일",
+                "markets": "BOTH"
+              },
+              {
+                "id": "method",
+                "kind": "text",
+                "label": "방식",
+                "markets": "BOTH"
+              },
+              {
+                "id": "shares",
+                "kind": "shares",
+                "label": "주식 수",
+                "markets": "BOTH"
+              },
+              {
+                "id": "price",
+                "kind": "per_share",
+                "label": "발행가",
+                "markets": "BOTH"
+              },
+              {
+                "id": "amount",
+                "kind": "money",
+                "label": "금액",
+                "markets": "BOTH"
+              },
+              {
+                "id": "dilution",
+                "kind": "pct",
+                "label": "희석률",
+                "markets": "BOTH"
+              }
+            ],
+            "kind": "FIXED"
+          },
+          "id": "equity_issues",
+          "inputs": [
+            "dilution"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "LIST",
+          "rows": {
+            "key": "filing",
+            "kind": "KEYED",
+            "max": 10
+          },
+          "section": "dilution",
+          "title": "유상증자"
+        },
+        {
+          "columns": {
+            "columns": [
+              {
+                "id": "released_on",
+                "kind": "date",
+                "label": "해제일",
+                "markets": "BOTH"
+              },
+              {
+                "id": "holder_kind",
+                "kind": "text",
+                "label": "대상",
+                "markets": "BOTH"
+              },
+              {
+                "id": "shares",
+                "kind": "shares",
+                "label": "주식 수",
+                "markets": "BOTH"
+              },
+              {
+                "id": "share_of_listed",
+                "kind": "pct",
+                "label": "상장주식 대비",
+                "markets": "BOTH"
+              }
+            ],
+            "kind": "FIXED"
+          },
+          "id": "lockups",
+          "inputs": [
+            "dilution",
+            "calendar"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "LIST",
+          "rows": {
+            "key": "release",
+            "kind": "KEYED",
+            "max": 12
+          },
+          "section": "dilution",
+          "title": "보호예수 해제 일정"
+        }
+      ],
+      "title": "희석·오버행"
+    },
+    {
+      "id": "market",
+      "tables": [
+        {
+          "columns": {
+            "columns": [
+              {
+                "id": "absolute",
+                "kind": "pct",
+                "label": "주가",
+                "markets": "BOTH"
+              },
+              {
+                "id": "vs_index",
+                "kind": "pp",
+                "label": "지수 대비",
+                "markets": "BOTH"
+              },
+              {
+                "id": "vs_sector",
+                "kind": "pp",
+                "label": "업종 대비",
+                "markets": "BOTH"
+              }
+            ],
+            "kind": "FIXED"
+          },
+          "id": "price_performance",
+          "inputs": [
+            "quote",
+            "sector"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "STATS",
+          "rows": {
+            "kind": "FIXED",
+            "rows": [
+              {
+                "id": "w1",
+                "kind": null,
+                "label": "1주",
+                "markets": "BOTH"
+              },
+              {
+                "id": "m1",
+                "kind": null,
+                "label": "1개월",
+                "markets": "BOTH"
+              },
+              {
+                "id": "m3",
+                "kind": null,
+                "label": "3개월",
+                "markets": "BOTH"
+              },
+              {
+                "id": "m6",
+                "kind": null,
+                "label": "6개월",
+                "markets": "BOTH"
+              },
+              {
+                "id": "y1",
+                "kind": null,
+                "label": "1년",
+                "markets": "BOTH"
+              },
+              {
+                "id": "ytd",
+                "kind": null,
+                "label": "연초 이후",
+                "markets": "BOTH"
+              }
+            ]
+          },
+          "section": "market",
+          "title": "주가 수익률"
+        },
+        {
+          "columns": {
+            "columns": [
+              {
+                "id": "d5",
+                "kind": "money",
+                "label": "5거래일 순매수",
+                "markets": "BOTH"
+              },
+              {
+                "id": "d20",
+                "kind": "money",
+                "label": "20거래일 순매수",
+                "markets": "BOTH"
+              },
+              {
+                "id": "d60",
+                "kind": "money",
+                "label": "60거래일 순매수",
+                "markets": "BOTH"
+              }
+            ],
+            "kind": "FIXED"
+          },
+          "id": "flows",
+          "inputs": [
+            "flows"
+          ],
+          "kind": null,
+          "markets": "KR",
+          "render": "STATS",
+          "rows": {
+            "kind": "FIXED",
+            "rows": [
+              {
+                "id": "foreign",
+                "kind": null,
+                "label": "외국인",
+                "markets": "BOTH"
+              },
+              {
+                "id": "institution",
+                "kind": null,
+                "label": "기관",
+                "markets": "BOTH"
+              },
+              {
+                "id": "individual",
+                "kind": null,
+                "label": "개인",
+                "markets": "BOTH"
+              },
+              {
+                "id": "pension",
+                "kind": null,
+                "label": "연기금",
+                "markets": "BOTH"
+              },
+              {
+                "id": "investment_trust",
+                "kind": null,
+                "label": "투신",
+                "markets": "BOTH"
+              }
+            ]
+          },
+          "section": "market",
+          "title": "투자자별 순매수"
+        },
+        {
+          "columns": {
+            "columns": [
+              {
+                "id": "value",
+                "kind": null,
+                "label": "값",
+                "markets": "BOTH"
+              }
+            ],
+            "kind": "FIXED"
+          },
+          "id": "positioning",
+          "inputs": [
+            "shorting"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "STATS",
+          "rows": {
+            "kind": "FIXED",
+            "rows": [
+              {
+                "id": "foreign_limit_used",
+                "kind": "pct",
+                "label": "외국인 한도 소진율",
+                "markets": "KR"
+              },
+              {
+                "id": "short_balance",
+                "kind": "shares",
+                "label": "공매도 잔고",
+                "markets": "KR"
+              },
+              {
+                "id": "short_balance_ratio",
+                "kind": "pct",
+                "label": "공매도 잔고 비율",
+                "markets": "KR"
+              },
+              {
+                "id": "loan_balance",
+                "kind": "shares",
+                "label": "대차 잔고",
+                "markets": "KR"
+              },
+              {
+                "id": "credit_ratio",
+                "kind": "pct",
+                "label": "신용 잔고율",
+                "markets": "KR"
+              },
+              {
+                "id": "short_interest",
+                "kind": "shares",
+                "label": "공매도 잔고 (FINRA)",
+                "markets": "US"
+              },
+              {
+                "id": "days_to_cover",
+                "kind": "days",
+                "label": "상환 일수",
+                "markets": "US"
+              },
+              {
+                "id": "short_volume_ratio",
+                "kind": "pct",
+                "label": "공매도 거래 비중",
+                "markets": "US"
+              }
+            ]
+          },
+          "section": "market",
+          "title": "공매도 · 대차 · 신용"
+        },
+        {
+          "columns": {
+            "columns": [
+              {
+                "id": "setup",
+                "kind": "text",
+                "label": "셋업 · 타이밍 · 플레이북",
+                "markets": "BOTH"
+              },
+              {
+                "id": "entry",
+                "kind": "per_share",
+                "label": "진입",
+                "markets": "BOTH"
+              },
+              {
+                "id": "hard_stop",
+                "kind": "per_share",
+                "label": "손절",
+                "markets": "BOTH"
+              },
+              {
+                "id": "invalidation",
+                "kind": "per_share",
+                "label": "구조 무효",
+                "markets": "BOTH"
+              },
+              {
+                "id": "target",
+                "kind": "per_share",
+                "label": "목표",
+                "markets": "BOTH"
+              }
+            ],
+            "kind": "FIXED"
+          },
+          "id": "chart",
+          "inputs": [
+            "chart"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "LIST",
+          "rows": {
+            "key": "scenario",
+            "kind": "KEYED",
+            "max": 9
+          },
+          "section": "market",
+          "title": "차트 시나리오 (데스크 DESK_PATTERN, 표시 전용)"
+        },
+        {
+          "columns": {
+            "columns": [
+              {
+                "id": "value",
+                "kind": null,
+                "label": "값",
+                "markets": "BOTH"
+              }
+            ],
+            "kind": "FIXED"
+          },
+          "id": "chart_levels",
+          "inputs": [
+            "chart"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "STATS",
+          "rows": {
+            "kind": "FIXED",
+            "rows": [
+              {
+                "id": "judged_on",
+                "kind": "date",
+                "label": "판정 봉",
+                "markets": "BOTH"
+              },
+              {
+                "id": "last_close",
+                "kind": "per_share",
+                "label": "판정 가격",
+                "markets": "BOTH"
+              },
+              {
+                "id": "support_bands",
+                "kind": "count",
+                "label": "지지 띠 수 (러너 CONFLUENCE)",
+                "markets": "BOTH"
+              },
+              {
+                "id": "support_hi",
+                "kind": "per_share",
+                "label": "가까운 지지 띠 상단",
+                "markets": "BOTH"
+              },
+              {
+                "id": "support_lo",
+                "kind": "per_share",
+                "label": "가까운 지지 띠 하단",
+                "markets": "BOTH"
+              },
+              {
+                "id": "nearest_distance",
+                "kind": "multiple",
+                "label": "가장 가까운 셋업 진입선까지 (ATR 배)",
+                "markets": "BOTH"
+              },
+              {
+                "id": "absent_setups",
+                "kind": "count",
+                "label": "구조가 서지 않은 셋업 수",
+                "markets": "BOTH"
+              }
+            ]
+          },
+          "section": "market",
+          "title": "차트 레벨"
+        }
+      ],
+      "title": "수급·시장"
+    },
+    {
+      "id": "calendar",
+      "tables": [
+        {
+          "columns": {
+            "columns": [
+              {
+                "id": "date",
+                "kind": "date",
+                "label": "날짜",
+                "markets": "BOTH"
+              },
+              {
+                "id": "event",
+                "kind": "text",
+                "label": "이벤트",
+                "markets": "BOTH"
+              },
+              {
+                "id": "detail",
+                "kind": "text",
+                "label": "내용",
+                "markets": "BOTH"
+              },
+              {
+                "id": "basis",
+                "kind": "text",
+                "label": "확정 / 추정",
+                "markets": "BOTH"
+              }
+            ],
+            "kind": "FIXED"
+          },
+          "id": "calendar",
+          "inputs": [
+            "calendar"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "LIST",
+          "rows": {
+            "key": "event",
+            "kind": "KEYED",
+            "max": 20
+          },
+          "section": "calendar",
+          "title": "이벤트 달력"
+        }
+      ],
+      "title": "이벤트 달력"
+    },
+    {
+      "id": "risks",
+      "tables": [
+        {
+          "columns": {
+            "columns": [
+              {
+                "id": "title",
+                "kind": "text",
+                "label": "위험 요인",
+                "markets": "BOTH"
+              },
+              {
+                "id": "excerpt",
+                "kind": "text",
+                "label": "원문 발췌",
+                "markets": "BOTH"
+              },
+              {
+                "id": "source",
+                "kind": "text",
+                "label": "출처 문서",
+                "markets": "BOTH"
+              }
+            ],
+            "kind": "FIXED"
+          },
+          "id": "risk_factors",
+          "inputs": [
+            "risk_factors"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "LIST",
+          "rows": {
+            "key": "factor",
+            "kind": "KEYED",
+            "max": 15
+          },
+          "section": "risks",
+          "title": "위험 요인 (사업보고서 / 10-K Item 1A)"
+        },
+        {
+          "columns": {
+            "columns": [
+              {
+                "id": "filed_on",
+                "kind": "date",
+                "label": "날짜",
+                "markets": "BOTH"
+              },
+              {
+                "id": "title",
+                "kind": "text",
+                "label": "제목",
+                "markets": "BOTH"
+              },
+              {
+                "id": "category",
+                "kind": "text",
+                "label": "분류",
+                "markets": "BOTH"
+              },
+              {
+                "id": "effect",
+                "kind": "text",
+                "label": "규칙 효과 (차단 · 청산 · 동결 · 경고 · 촉매 · 제외)",
+                "markets": "BOTH"
+              },
+              {
+                "id": "digest",
+                "kind": "text",
+                "label": "요지 상태",
+                "markets": "BOTH"
+              }
+            ],
+            "kind": "FIXED"
+          },
+          "id": "risk_disclosures",
+          "inputs": [
+            "disclosures",
+            "news"
+          ],
+          "kind": null,
+          "markets": "BOTH",
+          "render": "LIST",
+          "rows": {
+            "key": "filing",
+            "kind": "KEYED",
+            "max": 20
+          },
+          "section": "risks",
+          "title": "공시 · 뉴스"
+        }
+      ],
+      "title": "리스크"
+    }
+  ],
+  "stance": {
+    "label": "LLM 의견 — 봇 판단과 무관",
+    "on": "the cover's VIEW sentences, one per horizon",
+    "values": {
+      "NEGATIVE": "비중 축소 관점",
+      "NEUTRAL": "관망",
+      "POSITIVE": "매수 관점"
+    }
+  }
+}
