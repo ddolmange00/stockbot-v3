@@ -1012,11 +1012,15 @@ fn published_sidecar(sidecar: &Value, held: bool) -> Value {
 /// * `scenario_revision_now` — the zone machine's revision, else the entry's (`scenario_revision`,
 ///   the pin's) while the machine holds no record of the lot; `scenario_revision_now_basis` says
 ///   which (`ZONE_MACHINE` · `ENTRY_PIN`);
-/// * `zone{rev, x, h, support, watch, last, retested, pending_add, m5_close_over_hi}` — `x` the
-///   lot's invalidation line now (`entry_structure_lo`: after a breakout the broken band's low
-///   less the buffer), `h` = `x` less the entry's cushion (the hard stop the revision plans; the
-///   stop in force is the row's `stop`), `support` the band last broken, `watch` the band the
-///   price came near, `last` the band of the last event (breakout, rejection or retest).
+/// * `zone{rev, x, h, support, watch, last, retested, pending_add, m5_close_over_hi, touched,
+///   take_profit, noted, revision_link}` — `x` the lot's invalidation line now
+///   (`entry_structure_lo`: after a breakout the broken band's low less the buffer), `h` = `x`
+///   less the entry's cushion (the hard stop the revision plans; the stop in force is the row's
+///   `stop`), `support` the band last broken, `watch` the band the price came near, `last` the
+///   band of the last event (breakout, rejection or retest), `touched` whether the watched band
+///   was touched (a rejection needs it), `take_profit` a strong rejection's take-profit not out
+///   yet, `noted` the last event recorded only, `revision_link` the lot's latest zone revision
+///   on the tape (CODEMAP A5).
 fn scenario_now(map: &mut Map<String, Value>, position: &Position, held: bool) {
     let memory = match serde_json::from_value::<ManageMemory>(position.sidecar.clone()) {
         Ok(memory) => memory,
@@ -1077,6 +1081,10 @@ fn scenario_now(map: &mut Map<String, Value>, position: &Position, held: bool) {
         "retested": zone.retested,
         "pending_add": zone.pending_add,
         "m5_close_over_hi": zone.m5_close_over_hi,
+        "touched": zone.touched,
+        "take_profit": zone.take_profit,
+        "noted": zone.noted,
+        "revision_link": zone.revision_link,
     });
     blank::reason_nulls(&mut block, |key| match key {
         "x" => blank::unjudgeable(
@@ -1106,6 +1114,12 @@ fn scenario_now(map: &mut Map<String, Value>, position: &Position, held: bool) {
             blank::not_applicable("돌파 전 — 돌파 때의 M5 종가만 기록(판정에 쓰지 않음)")
         }
         "m5_close_over_hi" => blank::not_applicable("돌파 때 읽을 M5 봉이 없어 기록하지 않음"),
+        "noted" => blank::not_applicable(
+            "기록만 한 존 사건 없음 — 존 기계 시작 전(다리 남음·돌파 전)의 거부만 기록만 함",
+        ),
+        "revision_link" => blank::not_applicable(
+            "보유 중 개정 없음 — 진입 시나리오 그대로(돌파·작동한 거부 때 개정)",
+        ),
         other => column_blank(other, "runtime.sqlite position_state sidecar_json zone"),
     });
     map.insert("zone".into(), block);
