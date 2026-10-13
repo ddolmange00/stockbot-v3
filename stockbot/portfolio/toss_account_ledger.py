@@ -6,6 +6,7 @@ receipts after a successful GET-only sync.
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -90,7 +91,9 @@ def _open_review(
     existing = read_json_or_none(path)
     if isinstance(existing, dict) and existing.get("first_seen_at"):
         return existing
-    market = "US" if any(ch.isalpha() for ch in symbol) and not symbol.isdigit() else "KR"
+    # A KRX short code is six digits and uppercase letters, a digit first (letters since 2024:
+    # 0009K0); "any letter -> US" put such a KR holding under US.
+    market = "KR" if re.fullmatch(r"[0-9][0-9A-Z]{5}", symbol) else "US"
     after_qty = (
         event.after_quantity if hasattr(event, "after_quantity") else event.get("after_quantity")
     )

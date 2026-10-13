@@ -204,12 +204,18 @@ pub fn order_stamp(row: &Value) -> Option<i64> {
 
 // ── entry reviews ───────────────────────────────────────────────────────────
 
-/// `_open_review`'s market rule: `US` when the symbol has a letter and is not
-/// all digits, else `KR`.
+/// `_open_review`'s market rule: `KR` for a KRX short code — six digits and
+/// uppercase letters, a digit first (letters mixed in since 2024: `0009K0`) —
+/// else `US` (a US ticker starts with a letter). The rule was "a letter → `US`",
+/// which put an alphanumeric KR holding under US and refused its analysis job.
 pub fn review_market(symbol: &str) -> &'static str {
-    let has_alpha = symbol.chars().any(char::is_alphabetic);
-    let all_digits = !symbol.is_empty() && symbol.chars().all(|c| c.is_numeric());
-    if has_alpha && !all_digits { "US" } else { "KR" }
+    let bytes = symbol.as_bytes();
+    let krx = bytes.len() == 6
+        && bytes[0].is_ascii_digit()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase());
+    if krx { "KR" } else { "US" }
 }
 
 /// The review `_open_review` writes for a first-seen position.
@@ -255,7 +261,13 @@ pub fn analysis_symbol(market: &str, symbol: &str) -> Result<String, String> {
         symbol.trim().to_string()
     };
     let valid = match market {
-        "KR" => normalized.len() == 6 && normalized.bytes().all(|b| b.is_ascii_digit()),
+        // `_KR_SYMBOL_RE` `[0-9A-Z]{6}` (`analyze_symbol_jobs.py`, 75d2fb642).
+        "KR" => {
+            normalized.len() == 6
+                && normalized
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+        }
         "US" => {
             let bytes = normalized.as_bytes();
             (1..=6).contains(&bytes.len())
@@ -1154,9 +1166,14 @@ mod tests {
     fn market_rule_and_symbol_grammar() {
         assert_eq!(review_market("005930"), "KR");
         assert_eq!(review_market("AAPL"), "US");
-        assert_eq!(review_market("0091C0"), "US", "the Python rule, kept");
+        assert_eq!(
+            review_market("0091C0"),
+            "KR",
+            "a KRX short code with a letter"
+        );
         assert_eq!(analysis_symbol("US", "brk.a").unwrap(), "BRK.A");
-        assert!(analysis_symbol("KR", "0091C0").is_err());
+        assert_eq!(analysis_symbol("KR", "0091C0").unwrap(), "0091C0");
+        assert!(analysis_symbol("KR", "0091c0").is_err());
     }
 
     #[test]
