@@ -786,6 +786,30 @@ async fn us_turnover_outside_the_bar_is_dropped_and_degraded() {
     );
 }
 
+/// KIS's US `eamt` is whole dollars (lead 46 2026-10-13, the 10-12 session: 36 % of the US
+/// minutes `DEGRADED`, 96.6 % of them flat): a flat 12.3456 × 7 = 86.4192 USD minute stated as
+/// `86` keeps its turnover and is `HEALTHY`; two dollars off is not rounding.
+#[tokio::test]
+async fn a_flat_us_minute_with_whole_dollar_turnover_is_healthy() {
+    let session = us_session();
+    let rows = vec![
+        us_row("20260928", "093000", "12.3456", "7", "86"),
+        us_row("20260928", "093100", "12.3456", "7", "84"),
+    ];
+    let written = us_first_contact(&session, at(&session, 9, 32, 2), rows).await;
+    let shape: Vec<(String, Option<i64>)> = written
+        .iter()
+        .map(|row| (row.quality.clone(), row.turnover))
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            ("HEALTHY".to_string(), Some(860_000)),
+            ("DEGRADED".to_string(), None)
+        ]
+    );
+}
+
 /// The tape's rows commit into `bars_rest`, never `bars`, and a restarted
 /// writer continues the partition instead of replacing it.
 #[tokio::test(flavor = "multi_thread")]
