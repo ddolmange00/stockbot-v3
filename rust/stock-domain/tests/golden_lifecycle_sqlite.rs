@@ -882,7 +882,7 @@ fn the_lifecycle_tables_are_part_of_the_runtime_file_and_reopen_unchanged() {
     // still applied whole, in place, right before them.
     assert!(
         sqlite::RUNTIME_DDL.ends_with(&format!(
-            "{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
+            "{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
             sqlite::LIFECYCLE_DDL,
             sqlite::VALUATION_DDL,
             sqlite::IPC_RETENTION_DDL,
@@ -896,14 +896,16 @@ fn the_lifecycle_tables_are_part_of_the_runtime_file_and_reopen_unchanged() {
             sqlite::MANAGE_HOLD_DDL,
             sqlite::NAV_POINT_DDL,
             sqlite::LOT_ACTIONS_DDL,
-            sqlite::RUNNER_CONFLUENCE_DDL
+            sqlite::RUNNER_CONFLUENCE_DDL,
+            sqlite::KILL_SCOPES_DDL
         )),
         "the lifecycle DDL is followed only by the generation-10 valuation, \
          generation-11 IPC retention, generation-12 truth checkpoint, \
          generation-13 receipt retention, generation-14 counterfactual, \
          generation-15 candidate tag and generation-17 runner fact and \
          candidate supersession, generation-18 research attempt and \
-         generation-19 management hold, generation-20 NAV point, generation-21 lot action and generation-23 runner confluence DDL"
+         generation-19 management hold, generation-20 NAV point, generation-21 lot action, generation-23 runner confluence and generation-24 \
+         scoped kill DDL"
     );
     let scratch = Scratch::new("schema");
     let objects = |writer: &WriterConnection| -> Vec<(String, String)> {

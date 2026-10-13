@@ -39,9 +39,18 @@
 //! it before stays. [`DailyValueBook::stamp`] says when what the book answers
 //! at an instant may have changed — a partition read again, or a row becoming
 //! knowable — for a reader that caches what it computed from it.
+//!
+//! **A window** ([`DailyValueBook::refresh_since`], lead 46 2026-10-13 after
+//! SB-70's measurement — KR 2023–2026 held 153.6 MiB): a reader whose oldest
+//! read is known holds the sessions from a first one per market only, cut by
+//! date (a year boundary would leave January's windows short). A read of a
+//! session before it is no value and is counted
+//! ([`DailyValueBook::before_window_reads`]), so a reader that reaches further
+//! than its window shows it, never a silent miss.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{Datelike, NaiveDate};
 use stock_domain::canonical::{DAILY_VALUES_DATASET, visit_daily_value_rows};
@@ -90,6 +99,8 @@ struct Partition {
     values: HashMap<String, BTreeMap<NaiveDate, Vec<DailyValue>>>,
     /// Every value's `knowable_ns`, ascending ([`DailyValueBook::stamp`]).
     instants: Vec<i64>,
+    /// The first session read into it (module doc, "A window"); `None` = every session.
+    since: Option<NaiveDate>,
 }
 
 /// The values of the partitions read (module doc).
@@ -101,6 +112,10 @@ pub struct DailyValueBook {
     partitions: BTreeMap<(&'static str, i32), Partition>,
     /// Bumped at every partition read ([`DailyValueBook::stamp`]).
     reads: u64,
+    /// Per market code, the first session held ([`DailyValueBook::refresh_since`]).
+    since: BTreeMap<&'static str, NaiveDate>,
+    /// Reads of a session before its market's first ([`DailyValueBook::before_window_reads`]).
+    before_window: AtomicU64,
 }
 
 impl core::fmt::Debug for DailyValueBook {
@@ -154,6 +169,8 @@ impl DailyValueBook {
             root,
             partitions: BTreeMap::new(),
             reads: 0,
+            since: BTreeMap::new(),
+            before_window: AtomicU64::new(0),
         }
     }
 
@@ -162,6 +179,65 @@ impl DailyValueBook {
     /// each with its generation. `Err` names what could not be read; what was
     /// read stays.
     pub fn refresh(&mut self, markets: &[MarketId]) -> Result<Vec<(String, u64)>, String> {
+        for market in markets {
+            self.since.remove(market.code());
+        }
+        self.refresh_with(markets, |_, _| true, |_| None)
+    }
+
+    /// [`DailyValueBook::refresh`] holding each market's sessions from `since(market)` on (module
+    /// doc, "A window"; `None` = every session): the partitions of earlier years are dropped, a
+    /// partition read is kept from that session, and one read before from a later session is read
+    /// again. A [`DailyValueBook::value`] of an earlier session is no value, counted.
+    pub fn refresh_since(
+        &mut self,
+        markets: &[MarketId],
+        since: impl Fn(MarketId) -> Option<NaiveDate>,
+    ) -> Result<Vec<(String, u64)>, String> {
+        for market in markets {
+            match since(*market) {
+                Some(first) => {
+                    self.since.insert(market.code(), first);
+                    self.partitions
+                        .retain(|(code, year), _| *code != market.code() || *year >= first.year());
+                }
+                None => {
+                    self.since.remove(market.code());
+                }
+            }
+        }
+        let firsts = self.since.clone();
+        self.refresh_with(
+            markets,
+            |market, year| {
+                firsts
+                    .get(market.code())
+                    .is_none_or(|first| year >= first.year())
+            },
+            |market| firsts.get(market.code()).copied(),
+        )
+    }
+
+    /// [`DailyValueBook::refresh`] of the period years in `years` only — a reader that needs a
+    /// few sessions (the desk's 20-session floor reading, SB-70) holds those years' partitions,
+    /// not the market's history (measured 2026-10-13 on the live lake: KR 2023–2026 held
+    /// 153.6 MiB, peak 210.6 MiB while read). A partition read before and outside `years` stays.
+    pub fn refresh_years(
+        &mut self,
+        markets: &[MarketId],
+        years: std::ops::RangeInclusive<i32>,
+    ) -> Result<Vec<(String, u64)>, String> {
+        self.refresh_with(markets, |_, year| years.contains(&year), |_| None)
+    }
+
+    /// [`DailyValueBook::refresh`] of the period years `wanted` keeps, each from the session
+    /// `since` gives (`None` = every session).
+    fn refresh_with(
+        &mut self,
+        markets: &[MarketId],
+        wanted: impl Fn(MarketId, i32) -> bool,
+        since: impl Fn(MarketId) -> Option<NaiveDate>,
+    ) -> Result<Vec<(String, u64)>, String> {
         let Some(root) = self.root.clone() else {
             return Ok(Vec::new());
         };
@@ -175,8 +251,9 @@ impl DailyValueBook {
                     continue;
                 }
             };
-            for year in years {
-                match self.read_period(&root, *market, year) {
+            let first = since(*market);
+            for year in years.into_iter().filter(|year| wanted(*market, *year)) {
+                match self.read_period(&root, *market, year, first) {
                     Ok(Some(generation)) => {
                         read.push((partition_name(market.code(), year), generation));
                     }
@@ -192,13 +269,15 @@ impl DailyValueBook {
         }
     }
 
-    /// One partition, when its committed generation moved: the generation
-    /// read; `None` when it did not, or nothing is committed.
+    /// One partition, when its committed generation moved or it was read from a later session
+    /// than `since` (`None` = every session): the generation read; `None` when neither, or
+    /// nothing is committed. Its rows before `since` are not kept.
     fn read_period(
         &mut self,
         root: &Path,
         market: MarketId,
         year: i32,
+        since: Option<NaiveDate>,
     ) -> Result<Option<u64>, String> {
         let partition = partition_name(market.code(), year);
         let what = |error: String| format!("{DAILY_VALUES_DATASET}/{partition}: {error}");
@@ -209,11 +288,15 @@ impl DailyValueBook {
             return Ok(None);
         };
         let key = (market.code(), year);
-        if self
-            .partitions
-            .get(&key)
-            .is_some_and(|held| held.generation == current)
-        {
+        // Held at this generation from the same session or an earlier one: it holds what is asked.
+        if self.partitions.get(&key).is_some_and(|held| {
+            held.generation == current
+                && match (held.since, since) {
+                    (None, _) => true,
+                    (Some(_), None) => false,
+                    (Some(held), Some(asked)) => held <= asked,
+                }
+        }) {
             return Ok(None);
         }
         let outcome = read_partition(root, DAILY_VALUES_DATASET, &partition, Verify::Sha256)
@@ -247,6 +330,9 @@ impl DailyValueBook {
                     stray.get_or_insert_with(|| row.value_id.to_owned());
                     return Ok(());
                 };
+                if since.is_some_and(|first| session < first) {
+                    return Ok(());
+                }
                 let knowable_ns = row
                     .ingested_at_ns
                     .saturating_add(DAILY_VALUE_ADMISSION_DELAY_NS);
@@ -286,6 +372,7 @@ impl DailyValueBook {
                 generation: current,
                 values,
                 instants,
+                since,
             },
         );
         self.reads = self.reads.wrapping_add(1);
@@ -302,6 +389,14 @@ impl DailyValueBook {
         session: NaiveDate,
         cutoff_ns: i64,
     ) -> Option<DailyValue> {
+        if self
+            .since
+            .get(market.code())
+            .is_some_and(|first| session < *first)
+        {
+            self.before_window.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
         self.partitions
             .get(&(market.code(), session.year()))?
             .values
@@ -324,6 +419,18 @@ impl DailyValueBook {
             .map(|(_, partition)| partition.instants.partition_point(|at| *at <= now_ns))
             .sum();
         self.reads.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ known as u64
+    }
+
+    /// The first session of `market` the book holds ([`DailyValueBook::refresh_since`]); `None` =
+    /// every session.
+    pub fn since(&self, market: MarketId) -> Option<NaiveDate> {
+        self.since.get(market.code()).copied()
+    }
+
+    /// How many [`DailyValueBook::value`] calls asked for a session before its market's first
+    /// held (module doc, "A window") since the book was made — each answered no value.
+    pub fn before_window_reads(&self) -> u64 {
+        self.before_window.load(Ordering::Relaxed)
     }
 
     /// Every partition held, with the generation it was read at, in partition

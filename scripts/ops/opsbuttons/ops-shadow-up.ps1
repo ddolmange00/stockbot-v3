@@ -8,7 +8,8 @@
   restart = a serving runner stopped (audited) and started again - for a change only a start reads, e.g. execd
             reading an env file again (the paper runbook S5).
 
-  Order: precheck (nothing touched) -> [restart: watchdog off -> audited stop, waited for] -> the deploy script's
+  Order: precheck (nothing touched) -> [restart: watchdog off -> audited stop, waited for -> the staged deployment
+  promoted (deploy init --stage, all or nothing; stockctl deploy promote)] -> the deploy script's
   steps b,c,g,h (watchdog and desk_sections off, no process - the standalone collector and Toss reader stopped and
   started again at the end, the desk serve stopped -, warm, the runner started until SERVING) -> j (desk) -> k
   (watchdog on) -> m,n,l (runner inputs on, logon runner line, summary - each a no-op when already so) -> settle
@@ -21,10 +22,19 @@
   Every deploy step runs from the pinned copy of the deploy folder in the admin-only ops folder, with the
   installed release's stamp and commit (from host_deployment.json, never typed), appending to that release's
   deploy log and state. The precheck stops before anything changes: the installed release found, the runner
-  serving (restart) or down (start), no repository python (the runtime would refuse to boot), physical free memory
-  at least -MinFreeMB (a runner boot took the host down by up to 5.6 GB; readiness table 5.1-9), and for restart
-  no paper holding or working order (REFUSED, no force option - the boot leaves them without a protective exit for
-  minutes: kill first; Get-PaperHoldingReason, fail-closed, review F-2 2026-10-13).
+  serving (restart) or down (start), no repository python (the runtime would refuse to boot), enough physical
+  memory for the boot, and for restart no paper holding or working order (REFUSED, no force option - the boot
+  leaves them without a protective exit for minutes: kill first; Get-PaperHoldingReason, fail-closed, review F-2
+  2026-10-13).
+
+  Memory (lead 46 2026-10-13): the boot needs -BootPeakMB (the measured boot peak: a runner boot took the host down
+  by up to 5.6 GB, readiness table 5.1-9, until the release rehearsal measures it) plus -HeadroomMB. start: free
+  memory now >= that. restart: judged once, before anything stops - free memory now + what the stop gives back
+  (Get-StackReleaseMB: the working sets, read at that instant, of stockctl, the runtime, execd, the processes
+  stockctl started and the desk serve step c takes down) >= that; every part is logged. Never judged after the stop:
+  a stopped runner that then would not boot stays down with its protective exits. After the stop the free memory
+  is measured again and only recorded (an ALARM line when short; the boot goes on - the same binaries ran in that
+  memory a moment ago).
 
   Status C:\stock\state\ops\shadow-<mode>.json (stock_ops_status.v1), log C:\stock\logs\ops\shadow-<mode>-<run_id>.log.
   Exit 0 = OK; 1 = FAILED. With -WhatIf every change is logged and none is made.
@@ -50,7 +60,8 @@ param(
     [string[]]$CoreNames = @('stockctl', 'stock-runtime', 'stock-execd'),
     [string]$RuntimeName = 'stock-runtime',
     [string]$DeployScript = '',
-    [int]$MinFreeMB = 6600,
+    [int]$BootPeakMB = 5600,
+    [int]$HeadroomMB = 1000,
     [int]$SettleSeconds = 600
 )
 $ErrorActionPreference = 'Stop'
@@ -60,7 +71,7 @@ if (-not $OpsDir) { $OpsDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
 if (-not $DeployScript) { $DeployScript = Join-Path $OpsDir 'deploy\deploy-20261006.ps1' }
 $action = "shadow-$Mode"
 $Steps = @('precheck')
-if ($Mode -eq 'restart') { $Steps += @('watchdog-off', 'runner-stop') }
+if ($Mode -eq 'restart') { $Steps += @('watchdog-off', 'runner-stop', 'promote') }
 $Steps += @('runner-start', 'desk-start', 'watchdog-on', 'inputs-and-logon', 'settle')
 $run = New-OpsRun $action "\STOCK\STOCK Ops shadow $Mode" $Steps $StateRoot $LogRoot 'stack'
 $busy = Enter-OpsLock $run
@@ -96,7 +107,16 @@ try {
     $repoPy = Get-RepoInterpreters $Repo
     if ($repoPy.Count -gt 0) { throw ("repository python running (the runtime would refuse to boot): " + ($repoPy -join '; ')) }
     $free = Get-FreeMB
-    if ($free -lt $MinFreeMB) { throw "memory: free now $free MB / needed $MinFreeMB MB (a runner boot took the host down by up to 5.6 GB) - nothing was touched; close what can be closed and press again" }
+    $needed = $BootPeakMB + $HeadroomMB
+    if ($Mode -eq 'restart') {
+        $release = Get-StackReleaseMB $CoreNames
+        Write-OpsLog $run ("memory: free now {0} MB + the stop gives back {1} MB ({2}) = {3} MB / needed {4} MB (boot peak {5} + headroom {6})" -f
+            $free, $release.TotalMB, ($release.Parts -join ', '), ($free + $release.TotalMB), $needed, $BootPeakMB, $HeadroomMB)
+        if (($free + $release.TotalMB) -lt $needed) { throw ("memory: free now {0} MB + the stop gives back {1} MB = {2} MB / needed {3} MB (boot peak {4} + headroom {5}) - nothing was touched; close what can be closed and press again" -f $free, $release.TotalMB, ($free + $release.TotalMB), $needed, $BootPeakMB, $HeadroomMB) }
+    } else {
+        Write-OpsLog $run ("memory: free now {0} MB / needed {1} MB (boot peak {2} + headroom {3})" -f $free, $needed, $BootPeakMB, $HeadroomMB)
+        if ($free -lt $needed) { throw "memory: free now $free MB / needed $needed MB (boot peak $BootPeakMB + headroom $HeadroomMB) - nothing was touched; close what can be closed and press again" }
+    }
     $held = Test-Path -LiteralPath (Get-DeskHoldPath $StateRoot)
     Set-OpsStep $run 'precheck' 'done' ("release {0} stamp {1}; stockctl {2}; free {3} MB{4}" -f $rel.Commit.Substring(0, 8), $rel.Stamp, $(if ($phase) { $phase } else { 'down' }), $free, $(if ($held) { '; desk held (stays down)' } else { '' }))
     $deployArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $DeployScript, '-Stamp', $rel.Stamp, '-Commit', $rel.Commit, '-Repo', $Repo, '-StopDesk', '-ShadowStart')
@@ -119,7 +139,42 @@ try {
             $ok = Stop-ShadowStack $run @{ CoreNames = $CoreNames; RuntimeName = $RuntimeName; Ctl = $Ctl; CtlConfig = $CtlConfig; StateDir = $StateDir; Namespace = $Namespace; RuntimeSid = $sid; Account = $Account }
             if (-not $ok) { throw 'the stack did not stop within twice its stop timeout + 60 s - nothing was started; the watchdog stays off; see the log' }
         }
-        Set-OpsStep $run $current 'done'
+        # Recorded, never judged (lead 46): the desk serve still up here goes down in step c, before the boot.
+        $after = Get-FreeMB
+        $deskMB = [int64]0
+        foreach ($d in @(Get-DeskServe)) { $deskMB += [int64]([int64]$d.WorkingSetSize / 1MB) }
+        $line = "memory after the stop: free {0} MB + the desk serve step c takes down {1} MB = {2} MB / boot needs {3} MB" -f $after, $deskMB, ($after + $deskMB), $needed
+        if (($after + $deskMB) -lt $needed) { $line = "ALARM $line - short; the boot goes on (the same binaries ran in this memory a moment ago)" }
+        Write-OpsLog $run $line
+        Set-OpsStep $run $current 'done' $line
+
+        # The staged deployment (deploy init --stage, the morning universe refresh) promoted all or nothing while the
+        # stack is down, by the installed release's own tested command (02: `stockctl deploy promote`, deploy_stage.v1):
+        # NO_STAGE, STAGE_MISMATCH and BASE_MISMATCH change nothing; PROMOTE_FAILED restored the backup. Anything but a
+        # promotion = the boot runs on the set in place and the runner keeps saying UNIVERSE_REFRESH_PENDING; the boot
+        # goes on either way.
+        $current = 'promote'
+        Set-OpsStep $run $current 'running'
+        $outputDir = Split-Path -Parent $HostDeployment
+        if ($PSCmdlet.ShouldProcess("stockctl deploy promote $outputDir --run-id $($run.Doc.run_id)", 'promote the staged deployment')) {
+            # Its refusals are on stderr: under 'Stop' Windows PowerShell 5.1 would throw them (NativeCommandError) and
+            # this run would end with the stack down. Nothing here may keep the boot from going on.
+            $previous = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                $promoted = @(& $Ctl deploy promote $outputDir --run-id $run.Doc.run_id 2>&1 | ForEach-Object { "$_" })
+                $code = $LASTEXITCODE
+            } catch {
+                $promoted = @("promote could not run: $($_.Exception.Message)")
+                $code = -1
+            } finally {
+                $ErrorActionPreference = $previous
+            }
+            foreach ($l in $promoted) { Write-OpsLog $run ("  " + $l) }
+            Set-OpsStep $run $current 'done' ("exit {0}: {1} - the boot goes on" -f $code, $(if ($promoted.Count) { $promoted[-1] } else { 'no output' }))
+        } else {
+            Set-OpsStep $run $current 'done' 'WhatIf: not promoted'
+        }
     }
     $offset = if (Test-Path -LiteralPath $StackLog) { (Get-Item -LiteralPath $StackLog).Length } else { 0 }
 

@@ -1146,7 +1146,13 @@ fn daily_features_are_the_kernels_over_the_store_lane() {
             .iter()
             .map(|fact| fact.route.as_str())
             .collect::<Vec<_>>(),
-        ["kr-atr", "kr-avgvol", "kr-breakout", "kr-zones"]
+        [
+            "kr-atr",
+            "kr-avgvol",
+            "kr-breakout",
+            "kr-setups",
+            "kr-zones"
+        ]
     );
     for updated in &corrected {
         let first = one(&out, &updated.route);
@@ -1271,6 +1277,8 @@ fn a_degraded_day_degrades_what_is_derived_from_it() {
         BTreeMap::from([
             ("kr-atr".to_string(), Quality::Degraded),
             ("kr-avgvol".to_string(), Quality::Degraded),
+            // 20 bars: not judged, the shortfall stated (lead 46 #2-5), on the same window.
+            ("kr-setups".to_string(), Quality::Degraded),
             ("kr-zones".to_string(), Quality::Degraded),
         ])
     );
@@ -1292,7 +1300,7 @@ fn a_degraded_day_degrades_what_is_derived_from_it() {
     let out = derivation
         .on_view(&view(MarketId::Kr, FLOW, healthy_day, vec![]), &world.bars)
         .expect("derived");
-    assert_eq!(qualities(&out).len(), 3);
+    assert_eq!(qualities(&out).len(), 4);
     assert!(
         out.iter().all(|fact| fact.quality == Quality::Degraded),
         "{out:?}"
@@ -1317,7 +1325,7 @@ fn a_degraded_day_degrades_what_is_derived_from_it() {
     let restored = derivation
         .on_view(&view(MarketId::Kr, FLOW, corrected_at, vec![]), &world.bars)
         .expect("corrected inputs");
-    assert_eq!(restored.len(), 3);
+    assert_eq!(restored.len(), 4);
     assert!(
         restored.iter().all(|fact| fact.quality == Quality::Healthy),
         "{restored:?}"
@@ -2148,7 +2156,7 @@ fn confluence_is_the_level_engine_over_the_lanes_and_refolds_each_hour() {
         DERIVED_CAPABILITIES.to_vec(),
         DECLARED
             .into_iter()
-            .chain([derived::CONFLUENCE, derived::TIERS])
+            .chain([derived::CONFLUENCE, derived::TIERS, derived::SETUPS_M15])
             .collect::<Vec<_>>(),
         "every derived capability is declared here or bound by a golden of its own"
     );
@@ -4391,7 +4399,13 @@ fn a_split_inside_the_atr_window_derives_the_adjusted_series() {
     assert_eq!(datum(&out, SPLIT), twin, "the split lane derives its twin");
     assert_eq!(
         twin.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["kr-atr", "kr-avgvol", "kr-breakout", "kr-zones"]
+        [
+            "kr-atr",
+            "kr-avgvol",
+            "kr-breakout",
+            "kr-setups",
+            "kr-zones"
+        ]
     );
     let adjusted = wilder_atr(&bars_of(&split.twin), 14)
         .expect("kernel")
@@ -4421,7 +4435,8 @@ fn a_split_inside_the_atr_window_derives_the_adjusted_series() {
         fixed_from_stat(raw.stat()).expect("finite")
     );
 
-    // The row received after the decision: cut at the ex-date, no fact.
+    // The row received after the decision: cut at the ex-date, no fact but the
+    // setups' stated shortfall (lead 46 #2-5).
     let late = split.book(CorporateActionKind::Split, (2, 1), evening + HOUR);
     let lane = split
         .world
@@ -4472,7 +4487,16 @@ fn a_split_inside_the_atr_window_derives_the_adjusted_series() {
         Some((split.ex, CutReason::UnexplainedBreak))
     );
     let early = split.derive(&late, evening);
-    assert!(datum(&early, SPLIT).is_empty(), "{early:?}");
+    let early = datum(&early, SPLIT);
+    assert_eq!(
+        early.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["kr-setups"],
+        "{early:?}"
+    );
+    assert_eq!(
+        early["kr-setups"].2[derived::SETUPS_UNJUDGED],
+        "PRICE_BREAK_UNADJUSTED:5/60"
+    );
 }
 
 /// (b) The 52-week detector after a 2:1 split 140 sessions back: as stored,
@@ -4777,6 +4801,8 @@ fn the_ex_session_carries_the_daily_facts_onto_the_new_basis() {
 const HALT_BEFORE: &str = "KRX:000100";
 /// The same lane halted inside its last 310 bars.
 const HALT_INSIDE: &str = "KRX:000101";
+/// A lane whose halt leaves 40 sessions after it.
+const HALT_LATE: &str = "KRX:000104";
 
 /// Local (KST) date of a KR daily bar labelled `ts_ns`.
 fn kst_day(ts_ns: i64) -> NaiveDate {
@@ -4810,10 +4836,29 @@ fn kernel_setups(window: &[Bar], detected_at_ns: i64) -> SetupsDatum {
             proximity_ok: hit.proximity_ok(),
             observe_only: hit.observe_only(),
         };
+        let id = setups::fact_id(hit.setup, hit.timing);
+        // The WATCH list, apart (`derive.rs` "Setups").
+        if let Some(d_atr) = derived::setup_watch_d_atr(&hit) {
+            let key = |field: &str| {
+                format!(
+                    "{}{}",
+                    derived::SETUP_WATCH_PREFIX,
+                    derived::setup_key(&id, field)
+                )
+            };
+            values.insert(
+                key(derived::SETUP_ENTRY),
+                fixed_from_stat(hit.entry).expect("a finite line"),
+            );
+            values.insert(
+                key(derived::SETUP_WATCH_D_ATR),
+                fixed_from_stat(d_atr).expect("a finite distance"),
+            );
+            continue;
+        }
         if !fired.candidate_shaped() {
             continue;
         }
-        let id = setups::fact_id(hit.setup, hit.timing);
         let key = |field: &str| derived::setup_key(&id, field);
         values.insert(
             key(derived::SETUP_ENTRY),
@@ -4837,8 +4882,9 @@ fn setups_datum(fact: &NormalizedFact) -> SetupsDatum {
 }
 
 /// `fact` is the setups fact of a window the lake does not judge, of the
-/// session `as_of` (`YYYYMMDD`): no pair, which decides nothing.
-fn assert_unjudged(fact: &NormalizedFact, as_of: i64) {
+/// session `as_of` (`YYYYMMDD`), for `why` (`setups_unjudged`): no pair,
+/// which decides nothing.
+fn assert_unjudged(fact: &NormalizedFact, as_of: i64, why: &str) {
     assert_eq!(
         setups_datum(fact),
         (
@@ -4849,10 +4895,7 @@ fn assert_unjudged(fact: &NormalizedFact, as_of: i64) {
         fact.instrument,
         fact.route
     );
-    assert_eq!(
-        fact.codes[derived::SETUPS_UNJUDGED],
-        derived::PRICE_BREAK_OR_GAP_IN_WINDOW
-    );
+    assert_eq!(fact.codes[derived::SETUPS_UNJUDGED], why);
 }
 
 /// The end of `day`'s regular session in `world`'s KR calendar — a setups
@@ -4866,12 +4909,14 @@ fn session_end(world: &World, day: NaiveDate) -> i64 {
 }
 
 /// The unreached lanes, read as stored and on a ledger that reaches MOM
-/// without moving a bar: no setups fact before a lane holds 260 bars, then one
-/// on MOM's and on CLIFF's 260th (BASIS_END), clocked as the breakout. MOM is
-/// one segment: judged, and the fact is exactly the kernel's candidate-shaped
-/// pairs over the bars the store holds. CLIFF's closes double over its last
-/// five sessions — outside the KR price limit, a window the lake does not
-/// judge (STR-31 §1 v1.3.1): the fact says so, with no pair.
+/// without moving a bar: every lane has its setups fact on each evening
+/// (lead 46 #2-5), the last on BASIS_END, MOM's clocked as the breakout. MOM
+/// and RECT are one segment: judged, and each fact is exactly the kernel's
+/// candidate-shaped pairs over the bars the store holds (RECT's 135 — under
+/// the 252-bar setups' need, judged all the same: lead 46 C1-1). CLIFF's
+/// closes double over its last five sessions — outside the KR price limit, a
+/// cut the ledger does not explain, five bars after it: the fact says so,
+/// with no pair.
 #[test]
 fn setups_are_the_kernels_on_the_lakes_windows_only() {
     let mut world = unaffected_world();
@@ -4886,6 +4931,13 @@ fn setups_are_the_kernels_on_the_lakes_windows_only() {
         expected.1.len() > 1,
         "the fixture names a candidate-shaped pair: {expected:?}"
     );
+    let rect_held = world
+        .bars
+        .bars(RECT, Timeframe::D1, 400)
+        .expect("RECT's lane")
+        .to_vec();
+    assert_eq!(rect_held.len(), 135);
+    let rect_expected = kernel_setups(&rect_held, session_end(&world, date(BASIS_END)));
     let book = unaffected_book(mom_split("2025-10-16"));
     let runs = [
         unaffected_run(&mut |derivation, view, bars| {
@@ -4897,16 +4949,10 @@ fn setups_are_the_kernels_on_the_lakes_windows_only() {
     ];
     for facts in &runs {
         let setups = on(facts, "kr-setups");
-        assert_eq!(
-            setups
-                .iter()
-                .map(|fact| fact.instrument.as_str())
-                .collect::<Vec<_>>(),
-            [MOM, CLIFF],
-            "one fact per lane, on its 260th bar"
-        );
-        let mom = setups[0];
+        let last = |instrument: &str| last_of(&setups, instrument);
+        let mom = last(MOM);
         assert_eq!(setups_datum(mom), expected);
+        assert_eq!(setups_datum(last(RECT)), rect_expected);
         assert!(!mom.codes.contains_key(derived::SETUPS_UNJUDGED));
         // MOM's last breakout fact is BASIS_END evening's: the hour views of the
         // next session carry no new daily bar, so no daily fact is derived again.
@@ -4923,16 +4969,199 @@ fn setups_are_the_kernels_on_the_lakes_windows_only() {
             ),
             "the setups read the breakout's whole lane here: its clocks"
         );
-        assert_unjudged(setups[1], 20_251_014);
+        assert_unjudged(last(CLIFF), 20_251_014, "PRICE_BREAK_UNADJUSTED:5/60");
     }
+}
+
+/// The last of `setups` of `instrument`.
+fn last_of<'f>(setups: &[&'f NormalizedFact], instrument: &str) -> &'f NormalizedFact {
+    setups
+        .iter()
+        .rfind(|fact| fact.instrument == instrument)
+        .copied()
+        .unwrap_or_else(|| panic!("{instrument}: no setups fact"))
+}
+
+/// The intraday setups (`derive.rs`, "Intraday setups"; B v1): the 52-week fixture judged on
+/// BASIS_END's close, then each completed M15 bar of the next session judges that window with
+/// the session's bar so far — open, range and close of its quarters, its volume the time-of-day
+/// RVOL × the window's mean volume — keeping the T2/T4 candidate-shaped pairs, detected at the
+/// quarter's end. Without the past sessions' profiles it says why, never a guessed volume.
+#[test]
+fn intraday_setups_judge_the_window_with_the_sessions_bar_so_far() {
+    const M15_ROUTE: (&str, &str, &str) = ("kr-setups-m15", derived::SETUPS_M15, KRX);
+    let mut routes = ROUTES.to_vec();
+    routes.push(M15_ROUTE);
+    let facts: Vec<&str> = DECLARED.into_iter().chain([derived::SETUPS_M15]).collect();
+    let rows = rows(MOM, &days_ending(BASIS_END, 260), &momentum_base());
+    let mut world = World::holding_on(&rows, derived::SETUPS_WINDOW, &routes, &facts);
+    world.bars = std::mem::take(&mut world.bars)
+        .with_capacity(Timeframe::M15, 64)
+        .expect("an M15 lane");
+    let evening = kst(BASIS_END, 20, 0);
+    world.until(evening);
+    let held = world
+        .bars
+        .bars(MOM, Timeframe::D1, 260)
+        .expect("MOM's lane")
+        .to_vec();
+    let mut derivation = world.derivation(0);
+    let out = derivation
+        .on_view(&view(MarketId::Kr, MOM, evening, vec![]), &world.bars)
+        .expect("derived");
+    assert_eq!(
+        one(&out, "kr-setups").flags[derived::SETUPS_JUDGED],
+        true,
+        "the window an intraday judgment extends"
+    );
+    let next = "2025-10-15";
+    let close = held.last().expect("a day").close().raw();
+    let quarter = |k: i64, world: &mut World, derivation: &mut Derivation| -> NormalizedFact {
+        let end = kst(next, 9, 15) + k * 15 * MINUTE;
+        let mut bar = ranged_hour(MOM, end, close + 10 * k, 20);
+        bar.route = "kr-m15".into();
+        let mut quarter_view = view(MarketId::Kr, MOM, end + 2 * NS, vec![]);
+        quarter_view
+            .facts
+            .insert(CapabilityId("OHLCV.M15".into()), bar);
+        assert!(
+            world
+                .bars
+                .observe(&quarter_view)
+                .iter()
+                .all(|(_, admitted)| admitted.is_ok()),
+            "the store takes quarter {k}"
+        );
+        let out = derivation
+            .on_view(&quarter_view, &world.bars)
+            .expect("derived");
+        one(&out, "kr-setups-m15").clone()
+    };
+    // No profiles set: not judged, and why.
+    let first = quarter(0, &mut world, &mut derivation);
+    assert_eq!(first.flags[derived::SETUPS_JUDGED], false);
+    assert_eq!(
+        first.codes[derived::SETUPS_UNJUDGED],
+        "INTRADAY_VOLUME_PARTIAL:TOD_PROFILES_NOT_SET"
+    );
+    // Twenty past sessions of 200 shares through each 30-minute step: at 09:30 the two quarters'
+    // 200 (100 each) are an RVOL of exactly 1.
+    let profile: derived::TodProfile = std::array::from_fn(|step| 200 * (step as i64 + 1));
+    derivation.set_tod_profiles(MOM, date(next), Ok(vec![profile; 20]));
+    let second = quarter(1, &mut world, &mut derivation);
+    assert_eq!(second.flags[derived::SETUPS_JUDGED], true, "{second:?}");
+    assert_eq!(
+        second.values[derived::SETUPS_M15_TOD_RVOL],
+        fixed(10_000, 4)
+    );
+    assert_eq!(
+        second.codes[derived::VOLUME_BASIS],
+        derived::VOLUME_BASIS_TOD_RVOL
+    );
+    // The kernel over the same window and bar.
+    let quarters: Vec<Bar> = world
+        .bars
+        .completed(MOM, Timeframe::M15)
+        .map(|done| *done.bar)
+        .collect();
+    assert_eq!(quarters.len(), 2);
+    let open_ns = kst(next, 9, 0);
+    let recent = &held[held.len() - 20..];
+    let mean = recent.iter().map(|bar| bar.volume() as f64).sum::<f64>() / 20.0;
+    let partial = Bar::new(
+        open_ns,
+        quarters[0].open(),
+        quarters
+            .iter()
+            .map(Bar::high)
+            .max_by(|a, b| a.raw().cmp(&b.raw()))
+            .expect("a quarter"),
+        quarters
+            .iter()
+            .map(Bar::low)
+            .min_by(|a, b| a.raw().cmp(&b.raw()))
+            .expect("a quarter"),
+        quarters[1].close(),
+        mean.round() as i64,
+    )
+    .expect("a bar");
+    let mut window = held.clone();
+    window.push(partial);
+    let days: Vec<i32> = window
+        .iter()
+        .map(|bar| stock_analysis::time::date32(kst_day(bar.ts_ns())))
+        .collect();
+    let end = kst(next, 9, 30);
+    let mut expected = BTreeMap::new();
+    for hit in setups::scan(
+        &window,
+        &days,
+        Some(stock_data::screen::patterns::daily::KRW_MONEY_FLOOR),
+    ) {
+        let shaped = SetupFired {
+            setup: hit.setup,
+            timing: hit.timing,
+            ready: hit.bucket == Bucket::Ready,
+            proximity_ok: hit.proximity_ok(),
+            observe_only: hit.observe_only(),
+        }
+        .candidate_shaped();
+        if !shaped || !derived::INTRADAY_TIMINGS.contains(&hit.timing) {
+            continue;
+        }
+        let id = setups::fact_id(hit.setup, hit.timing);
+        expected.insert(
+            derived::setup_key(&id, derived::SETUP_ENTRY),
+            fixed_from_stat(hit.entry).expect("a line"),
+        );
+        expected.insert(
+            derived::setup_key(&id, derived::SETUP_INVALIDATION),
+            fixed_from_stat(hit.invalidation).expect("a line"),
+        );
+        expected.insert(
+            derived::setup_key(&id, derived::SETUP_DETECTED_AT_NS),
+            fixed(end, 0),
+        );
+    }
+    let pairs: BTreeMap<String, Fixed> = second
+        .values
+        .iter()
+        .filter(|(key, _)| key.contains("__"))
+        .map(|(key, value)| (key.clone(), *value))
+        .collect();
+    assert_eq!(pairs, expected);
+    assert_eq!(second.occurred_at_ns, end);
+}
+
+/// A new listing: 30 sessions — the §2 gates admit it from 5, the setups
+/// judge from 60. Its fact states the shortfall (lead 46 #2-5, C1-1): not
+/// judged, `BARS_SHORT_FOR_SETUP:30/60`, no pair.
+#[test]
+fn a_lane_short_of_the_judges_minimum_states_it() {
+    const NEW: &str = "KRX:000105";
+    let rows = rows(NEW, &days_ending(BASIS_END, 30), &half_wave(30));
+    let mut world = World::holding(&rows, 400);
+    let evening = kst(BASIS_END, 20, 0);
+    world.until(evening);
+    let out = world
+        .derivation(0)
+        .on_view(&view(MarketId::Kr, NEW, evening, vec![]), &world.bars)
+        .expect("derived");
+    assert_unjudged(
+        one(&out, "kr-setups"),
+        20_251_014,
+        "BARS_SHORT_FOR_SETUP:30/60",
+    );
 }
 
 /// A lane of 330 sessions in a store keeping 400: the setups read its last 310
 /// (`SETUPS_WINDOW`) — a 17-session halt (over 20 calendar days) before them
 /// is outside the window and the fact is the kernel's over those 310; the same
-/// halt inside them is a window the lake does not judge, read as stored and on
-/// a ledger that reaches the lane alike (a lane the ledger reaches is cut by
-/// its view only; the gaps of its bars after the last cut are still checked).
+/// halt inside them leaves 230 bars after it, which the fact reads — never
+/// across the halt (lead 46 C1-1) — read as stored and on a ledger that
+/// reaches the lane alike (a lane the ledger reaches is cut by its view only;
+/// the gaps of its bars after the last cut are still cut); a halt 40 sessions
+/// before the end leaves too few: `SESSION_GAP_OVER_20D:40/60`.
 #[test]
 fn setups_read_their_window_and_never_across_a_halt() {
     let halted = |at: usize| -> Vec<NaiveDate> {
@@ -4943,12 +5172,14 @@ fn setups_read_their_window_and_never_across_a_halt() {
     let series = half_wave(330);
     let before = halted(10);
     let inside = halted(100);
+    let late = halted(290);
     assert!(
         (before[10] - before[9]).num_days() > 20,
         "a halt, not a holiday"
     );
     let mut all = rows(HALT_BEFORE, &before, &series);
     all.extend(rows(HALT_INSIDE, &inside, &series));
+    all.extend(rows(HALT_LATE, &late, &series));
     let mut world = World::holding(&all, 400);
     let evening = kst(BASIS_END, 20, 0);
     world.until(evening);
@@ -4961,6 +5192,12 @@ fn setups_read_their_window_and_never_across_a_halt() {
         &held[330 - derived::SETUPS_WINDOW..],
         session_end(&world, date(BASIS_END)),
     );
+    let inside_held = world
+        .bars
+        .bars(HALT_INSIDE, Timeframe::D1, 330)
+        .expect("the whole lane is held")
+        .to_vec();
+    let after_halt = kernel_setups(&inside_held[100..], session_end(&world, date(BASIS_END)));
     let derive = |instrument: &str, book: &PriceBasisBook| {
         world
             .derivation(0)
@@ -4976,7 +5213,15 @@ fn setups_read_their_window_and_never_across_a_halt() {
         setups_datum(one(&derive(HALT_BEFORE, &stored), "kr-setups")),
         expected
     );
-    assert_unjudged(one(&derive(HALT_INSIDE, &stored), "kr-setups"), 20_251_014);
+    assert_eq!(
+        setups_datum(one(&derive(HALT_INSIDE, &stored), "kr-setups")),
+        after_halt
+    );
+    assert_unjudged(
+        one(&derive(HALT_LATE, &stored), "kr-setups"),
+        20_251_014,
+        "SESSION_GAP_OVER_20D:40/60",
+    );
     let ledger = basis_book(
         vec![(
             HALT_INSIDE,
@@ -4990,13 +5235,17 @@ fn setups_read_their_window_and_never_across_a_halt() {
         )],
         &all,
     );
-    assert_unjudged(one(&derive(HALT_INSIDE, &ledger), "kr-setups"), 20_251_014);
+    assert_eq!(
+        setups_datum(one(&derive(HALT_INSIDE, &ledger), "kr-setups")),
+        after_halt
+    );
 }
 
 /// The 52-week fixture in half its unit, split 2:1 140 sessions back (a ×½
-/// close, outside the KR limit). Read as stored, the window holds that break
-/// and the fact is unjudged; on the ledger that states the split the lane is
-/// its never-split twin, and both facts are the kernel's over the twin's bars.
+/// close, outside the KR limit). Read as stored, that break is a cut and the
+/// fact reads the 140 bars after it (lead 46 C1-1); on the ledger that states
+/// the split the lane is its never-split twin, and both facts are the
+/// kernel's over the twin's bars.
 #[test]
 fn setups_fact_equals_kernel_on_basis_lane() {
     let twin: Vec<Row> = momentum_base()
@@ -5027,7 +5276,21 @@ fn setups_fact_equals_kernel_on_basis_lane() {
         expected,
         "the split lane on its basis"
     );
-    assert_unjudged(one(&split.stored(evening), "kr-setups"), 20_251_014);
+    let stored_held = split
+        .world
+        .bars
+        .bars(SPLIT, Timeframe::D1, split.days.len())
+        .expect("the split lane")
+        .to_vec();
+    assert_eq!(split.days.len() - split.ex, 140);
+    assert_eq!(
+        setups_datum(one(&split.stored(evening), "kr-setups")),
+        kernel_setups(
+            &stored_held[split.ex..],
+            session_end(&split.world, date(BASIS_END))
+        ),
+        "read as stored: the bars after the break"
+    );
 }
 
 /// A lane of `n` sessions to [`BASIS_END`] whose prices double from its bar
@@ -5066,12 +5329,11 @@ fn cut_lane(id: &str, row_id: &str, n: usize, after: usize) -> (World, PriceBasi
     (World::holding(&rows, 400), book)
 }
 
-/// The view's last cut 285 bars back, inside the lake's 310-bar window, with
-/// 285 bars after it — over the scan's 260-bar lookback: the lake reads the
-/// window across the cut and does not judge it, and neither does the runner
-/// (STR-31 §1 v1.11) — not a 285-bar history.
+/// The view's last cut 285 bars back, inside the lake's 310-bar window: the
+/// fact reads the 285 bars after it (lead 46 C1-1, the lake's
+/// `judge_window`), never across it.
 #[test]
-fn setups_with_a_view_cut_inside_the_window_are_unjudged() {
+fn setups_with_a_view_cut_inside_the_window_read_the_bars_after_it() {
     let (mut world, book) = cut_lane("KRX:000102", "KR-000000102", 330, 285);
     let evening = kst(BASIS_END, 20, 0);
     world.until(evening);
@@ -5091,7 +5353,37 @@ fn setups_with_a_view_cut_inside_the_window_are_unjudged() {
             &book,
         )
         .expect("derived");
-    assert_unjudged(one(&out, "kr-setups"), 20_251_014);
+    let held = world
+        .bars
+        .bars("KRX:000102", Timeframe::D1, 330)
+        .expect("the whole lane is held")
+        .to_vec();
+    assert_eq!(
+        setups_datum(one(&out, "kr-setups")),
+        kernel_setups(&held[45..], session_end(&world, date(BASIS_END)))
+    );
+}
+
+/// The view's last cut 40 bars back: under the judge's 60 after it — the fact
+/// says so (`PRICE_BREAK_UNADJUSTED:40/60`), no pair.
+#[test]
+fn setups_with_too_few_bars_after_a_view_cut_state_it() {
+    let (mut world, book) = cut_lane("KRX:000106", "KR-000000106", 330, 40);
+    let evening = kst(BASIS_END, 20, 0);
+    world.until(evening);
+    let out = world
+        .derivation(0)
+        .on_view_on(
+            &view(MarketId::Kr, "KRX:000106", evening, vec![]),
+            &world.bars,
+            &book,
+        )
+        .expect("derived");
+    assert_unjudged(
+        one(&out, "kr-setups"),
+        20_251_014,
+        "PRICE_BREAK_UNADJUSTED:40/60",
+    );
 }
 
 /// The view's last cut 325 bars back, before the lake's 310-bar window: the

@@ -138,14 +138,12 @@
 //! (`plan/impl/STR-31-setups.md` §5; [`SetupCapital`], the deployment's pinned
 //! `stockbot_setup_priority.v1` table and the account's lots by pair scope).
 //! Within one tick — across ticks the earlier trigger still wins — drafts are
-//! judged and arbitrated in the capital order — first by the playbook card's
-//! grade and score across every draft (`grade_order`), then: setup pairs with a row measured
-//! under their package's own stop-width cap and PM axis, by `rank`; setup
-//! pairs without one, in catalog order (`SETUP_TIMINGS`); then every other
-//! draft — each class in entry-key order, so a batch without a setup draft is
-//! the batch it always was. `arbitrate` orders by key alone, so a batch with a
-//! setup draft is arbitrated under keys minted from the cursor in that order;
-//! any other keeps its entry keys. There is no per-pair concurrency cap
+//! judged and arbitrated in the capital order — by the playbook card's grade and score across
+//! every draft (`grade_order`), then the entry key (lead 46 L5: no setup-first class and no
+//! table rank in the order; the row is stated on the capital link). `arbitrate` orders by key
+//! alone, so a batch with a setup draft, or one the grade put out of entry-key order, is
+//! arbitrated under keys minted from the cursor in that order; any other keeps its entry keys
+//! (the batch it always was). There is no per-pair concurrency cap
 //! (정민님 2026-10-13 03:0x, `plan/impl/STR-32-playbooks.md` §0-1): the account
 //! limits alone arbitrate. The capital link states `capital_rank`,
 //! `capital_value_ppm`, `capital_source_<source>`, `measurement_insufficient`
@@ -436,7 +434,7 @@ use stock_runtime::trial::PackagePin;
 use stock_strategy::accumulate::Grade;
 use stock_strategy::accumulate::tranche::{TRANCHES, TrancheSizing, size_tranche};
 use stock_strategy::ir::{CompiledPackage, NormalizedStrategyIr};
-use stock_strategy::lifecycle::{CandidateRecord, CandidateRegistry};
+use stock_strategy::lifecycle::{CandidateRecord, CandidateRegistry, ScenarioFactory};
 use stock_strategy::playbook::Playbook;
 use stock_strategy::playbook::score::{Grade as ScoreGrade, IndicatorStatus, ScoreCard};
 use stock_strategy::policy_params::{LadderProfile, position_policy_params};
@@ -532,6 +530,13 @@ pub const MAX_SPREAD_BP: u32 = 50;
 /// hands it to arbitration as `per_instrument_ppm`; the sizing reads the
 /// policy's value.
 pub const NOTIONAL_CAP_PPM: u32 = 300_000;
+
+/// The why_not marker of a candidate whose card was refused under the threshold or with no
+/// score (정민님 §19 ④): it stays on the watch list, rescored at its next trigger. The trigger
+/// clears the marker, so the scan notes a watched candidate's fire on its draft
+/// (`scan::WATCH_PROMOTED_ON_RESCORE`), and [`capital_link`] states it — on a card that
+/// cleared the score only, a refused one writing its policy row instead.
+pub const WATCH_BELOW_THRESHOLD: &str = "WATCH_BELOW_THRESHOLD";
 
 /// The sector used for an instrument whose facts name none.
 pub const UNCLASSIFIED_SECTOR: &str = "UNCLASSIFIED";
@@ -648,6 +653,9 @@ pub struct PlanAccount {
     pub snapshot: AccountSnapshot,
     /// Kill switch: absent = inactive, unreadable = active (`STRATEGY.md` §8).
     pub kill: KillView,
+    /// The engaged scoped kills ([`CapitalView::kill_scopes`]): a draft of a
+    /// killed strategy or instrument is refused `KILL_SCOPE_ENGAGED`.
+    pub kill_scopes: BTreeSet<String>,
     /// New risk paused by a durable control.
     pub paused: bool,
     /// Clock health refuses new risk (OPS-17).
@@ -706,6 +714,7 @@ impl PlanAccount {
             account,
             snapshot,
             kill: view.kill,
+            kill_scopes: view.kill_scopes.clone(),
             paused: view.paused,
             clock_blocks_new_risk: view.clock_blocks_new_risk,
             draining: view.draining,
@@ -714,6 +723,18 @@ impl PlanAccount {
             occupied_instruments: view.occupied_instruments.clone(),
             registered_intents: view.registered_intents.clone(),
         })
+    }
+
+    /// The engaged scoped kill a draft of `strategy` on `instrument` falls
+    /// under, as a refusal's condition (lead 46 2026-10-13).
+    fn scope_block(&self, strategy: &str, instrument: &str) -> Option<String> {
+        [
+            format!("STRATEGY:{strategy}"),
+            format!("INSTRUMENT:{instrument}"),
+        ]
+        .into_iter()
+        .find(|scope| self.kill_scopes.contains(scope))
+        .map(|scope| format!("KILL_SCOPE_ENGAGED: {scope} — new risk of the scope is refused"))
     }
 
     /// Which gate of the account refuses new risk, if one does.
@@ -841,6 +862,9 @@ pub struct InstrumentFacts {
 /// The runner's facts behind the planner's own score readings (STR-32 weight priors §4-3).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScoreContext {
+    /// SB-64: the instrument's book depth as the runner read it beside the quote (af's
+    /// `quotes.rs`), for the PB-BRK pivot's sell depth (a record row); `None` = no book.
+    pub book: Option<super::quotes::BookDepth>,
     /// The last completed D1 bars, oldest first (at most
     /// `score_geometry::BREAKOUT_CONTEXT`) — `pullback_holds_breakout_low` and
     /// `breakout_volume_multiple` at the draft's `E`.
@@ -1702,8 +1726,9 @@ pub fn takes_starter(ir: &NormalizedStrategyIr, candidate: &CandidateId) -> bool
 /// behind a C-grade setup (lead 46 pre-install review 8, decision h: one order,
 /// no class gate) — a draft without a card (PB-RET, PB-EVT, a package with no
 /// playbook, a draft whose facts are not usable) being the base grade B, then
-/// the higher score (none last). [`capital_order`] breaks what is left (setup
-/// drafts before the others there).
+/// the higher score (none last). The entry key breaks what is left (lead 46 L5: no setup-first
+/// class and no table rank in the order — the table's row is stated on the capital link, its
+/// value and cap read, but it orders nothing).
 fn grade_order(entry: &Prepared<'_>) -> (u8, std::cmp::Reverse<u32>, bool) {
     let card = entry
         .usable
@@ -1724,18 +1749,6 @@ fn grade_order(entry: &Prepared<'_>) -> (u8, std::cmp::Reverse<u32>, bool) {
     )
 }
 
-/// A draft's place in the batch's capital order (module doc, "Capital
-/// priority"): the setup pairs the table ranks, by rank; then the setup pairs
-/// it does not, in catalog order; then every other draft. Ties — and every
-/// draft of a batch without a setup draft — fall to the entry key.
-fn capital_order(entry: &Prepared<'_>) -> (u8, u64) {
-    match &entry.setup {
-        Some(SetupDraft { row: Some(row), .. }) => (0, u64::from(row.rank)),
-        Some(setup) => (1, setup.catalog as u64),
-        None => (2, 0),
-    }
-}
-
 /// A draft whose package is sized by this planner and whose facts are the
 /// account's.
 struct Usable<'a> {
@@ -1751,6 +1764,10 @@ struct Usable<'a> {
 struct XModel {
     /// `STOP_TOO_WIDE`: the widest `anchor − H`, ppm of the anchor.
     cap_ppm: u32,
+    /// The package's scenarios come from the playbook factory
+    /// (`SETUP_SCENARIO_FACTORY_V2`), which holds a breakout-family `X` to its structure
+    /// test (§19 ⑥, [`draft_x_model`]).
+    playbook_factory: bool,
 }
 
 /// The §4-1 model a package declares, if it does.
@@ -1758,6 +1775,7 @@ fn x_model_of(ir: &NormalizedStrategyIr) -> Option<XModel> {
     match position_policy_params(ir) {
         Ok(params) => params.invalidation_model().map(|v3| XModel {
             cap_ppm: v3.stop_width_cap_ppm(),
+            playbook_factory: ScenarioFactory::of(ir) == Ok(ScenarioFactory::SetupV2),
         }),
         Err(_) => None,
     }
@@ -1943,12 +1961,11 @@ pub fn plan(input: &PlanInput<'_>, seq: &mut u64) -> Result<PlanBatch, PlanError
         }
         prepared.push(prepare(draft, input, *seq)?);
     }
-    // The capital order (module doc, "Capital priority"); a batch without a
-    // setup draft is in entry-key order, as it always was.
+    // The capital order (module doc, "Capital priority"): grade, score, then the entry key
+    // (lead 46 L5).
     prepared.sort_by(|left, right| {
         grade_order(left)
             .cmp(&grade_order(right))
-            .then_with(|| capital_order(left).cmp(&capital_order(right)))
             .then_with(|| left.entry_key.cmp(&right.entry_key))
     });
     let mut keys = BTreeSet::new();
@@ -1981,10 +1998,14 @@ pub fn plan(input: &PlanInput<'_>, seq: &mut u64) -> Result<PlanBatch, PlanError
     // Gate 6: one arbitration over every sized request, in the capital
     // order, held to the setup pairs' concurrency caps and to the outbox's
     // frame budget. `arbitrate` orders by key alone, so a batch with a setup
-    // draft is arbitrated under keys minted in the capital order; any other
-    // keeps its entry keys.
+    // draft — or one the grade put out of entry-key order (decision h: the grade
+    // orders every draft) — is arbitrated under keys minted in the capital
+    // order; any other keeps its entry keys.
     let mut cursor = *seq;
-    let minting = prepared.iter().any(|entry| entry.setup.is_some());
+    let minting = prepared.iter().any(|entry| entry.setup.is_some())
+        || prepared
+            .windows(2)
+            .any(|pair| pair[0].entry_key > pair[1].entry_key);
     let mut sized_at = Vec::new();
     let mut requests = Vec::new();
     for (index, (entry, outcome)) in prepared.iter().zip(&outcomes).enumerate() {
@@ -2663,7 +2684,12 @@ fn judge(
     base: i64,
     claimed: &BTreeMap<String, CandidateId>,
 ) -> Judged {
-    if let Some(condition) = input.account.block() {
+    if let Some(condition) = input.account.block().or_else(|| {
+        input.account.scope_block(
+            entry.draft.pin.management_owner_strategy(),
+            entry.instrument.as_str(),
+        )
+    }) {
         return Ok(Err(entry.refusal(
             Gate::Account,
             NoTradeReason::SafetyDeny,
@@ -3034,7 +3060,9 @@ fn size_tiered(
     let risk = limit_raw - i128::from(stop.raw());
     if let Some(x_model) = usable.x_model {
         // §4-1: the width is the anchor's distance to H, capped by the package.
-        if let Some(condition) = x_width_refusal(coordinates.entry(), stop, x_model) {
+        if let Some(condition) =
+            x_width_refusal(coordinates.entry(), stop, draft_x_model(entry, x_model))
+        {
             return refuse(NoTradeReason::SafetyDeny, condition);
         }
     } else if risk * BP > i128::from(MAX_STOP_WIDTH_BP) * limit_raw {
@@ -3383,6 +3411,7 @@ fn size_profile_ladder(
     };
     let pair_cap = XModel {
         cap_ppm: profile.stop_width_cap_ppm(),
+        playbook_factory: false,
     };
     if let Some(condition) = x_width_refusal(line, stop, pair_cap) {
         return refuse(NoTradeReason::SafetyDeny, condition);
@@ -3730,6 +3759,26 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
             super::score_geometry::breakout_volume_multiple(&facts.score_context.d1_recent, e),
         ));
     }
+    // SB-64: PB-BRK's sell depth over its pivot (a record row, weight 0).
+    own.push((
+        "book_pivot_sell_depth",
+        if playbook == stock_strategy::playbook::Playbook::Brk {
+            super::score_inputs::pivot_sell_depth(
+                facts.score_context.book.as_ref(),
+                e,
+                stock_data::indicators::wilder_atr(&facts.score_context.d1_recent, 14)
+                    .ok()
+                    .flatten()
+                    .map(|atr| atr.stat()),
+            )
+        } else {
+            Err(super::score_inputs::Missing {
+                code: "NOT_PB_BRK",
+                value: 1,
+                detail: "the pivot's sell depth is PB-BRK's".to_owned(),
+            })
+        },
+    ));
     let own_room = match resistance {
         Ok(Some(r)) => Some(Ok(r)),
         Ok(None) => None,
@@ -3770,6 +3819,17 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
         .regime_bucket
         .ok()
         .and_then(stock_strategy::playbook::score::RegimeBucket::parse);
+    // SB-64: every record row, the runner's reading or `NO_PRODUCER` (weight 0, never scored).
+    let records = stock_strategy::playbook::score::RECORD_ROWS
+        .iter()
+        .map(|&(id, scale)| {
+            let reading = stated
+                .iter()
+                .find(|(stated, _)| *stated == id)
+                .map_or(Err(("NO_PRODUCER", 1)), |(_, reading)| *reading);
+            (id, scale, reading)
+        })
+        .collect();
     stock_strategy::playbook::score::score_in(playbook, regime, &inputs, &states).map(|card| {
         PlaybookCard {
             card,
@@ -3779,6 +3839,7 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
             rs_benchmark: facts.score_context.rs_benchmark.clone(),
             hold_basis,
             sector_stamps: facts.score_context.sector_stamps.clone(),
+            records,
         }
     })
 }
@@ -3839,7 +3900,13 @@ struct PlaybookCard {
     hold_basis: Option<&'static str>,
     /// The sector index context's link rows (`ScoreContext::sector_stamps`).
     sector_stamps: Vec<(String, i128, u8)>,
+    /// Every record row (`score::RECORD_ROWS`, SB-64), in its order: the runner's reading, or
+    /// why there is none (`NO_PRODUCER` when nobody stated it).
+    records: Vec<(&'static str, u8, StatedRecord)>,
 }
+
+/// A record row's reading: the value, or `(cause, number)`.
+type StatedRecord = Result<f64, (&'static str, i64)>;
 
 /// `base` stepped by the card's grade ([`ScoreCard::apply_tier`]); the base
 /// without a card. Rounds down, as the kernel.
@@ -3879,10 +3946,31 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
         rs_benchmark,
         hold_basis,
         sector_stamps,
+        records,
     } = card;
     // Lead 46 (owner decision 12): what the sector rows read and the sector's regime, recorded.
     for (label, value, scale) in sector_stamps {
         evidence.push((label.clone().into(), *value, *scale));
+    }
+    // SB-64 record rows (weight 0): the value at the row's scale, or why there is none.
+    for (id, scale, reading) in records {
+        let scaled = (*reading).and_then(|value| {
+            let raw = (value * 10f64.powi(i32::from(*scale))).round();
+            if raw.is_finite() && raw.abs() < 9.0e15 {
+                #[allow(clippy::cast_possible_truncation)]
+                Ok(raw as i128)
+            } else {
+                Err(("NON_FINITE", 1))
+            }
+        });
+        match scaled {
+            Ok(raw) => evidence.push((format!("score_rec_{id}").into(), raw, *scale)),
+            Err((cause, number)) => evidence.push((
+                format!("score_rec_missing_{id}__{cause}").into(),
+                i128::from(number),
+                0,
+            )),
+        }
     }
     // Lead 46 (rule .7): where the hold at E came from, so Shadow tallies in-band and side
     // bands apart — a category of `zone_hold_at_e_basis` (`surface_http/runtime/evidence.rs`).
@@ -3939,6 +4027,21 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
         ScoreGrade::D => "score_grade_d",
     };
     evidence.push((grade.into(), 1, 0));
+    // ec (the desk's §15 card): the table that scored the card — one-hot, the playbook's code
+    // lower-cased (`score_playbook_pb_pull`) — and each of its rows' weight, in table order
+    // (`score_w_<id>`, ppm; the group is `score::group_of(id)`).
+    evidence.push((
+        format!("score_playbook_{}", card.playbook.code().to_ascii_lowercase()).into(),
+        1,
+        0,
+    ));
+    for reading in &card.per_indicator {
+        evidence.push((
+            format!("score_w_{}", reading.id).into(),
+            i128::from(reading.weight_ppm),
+            6,
+        ));
+    }
     evidence.push(("risk_tier_ppm".into(), i128::from(card.risk_tier_ppm), 6));
     if let Some(score) = card.score_ppm {
         evidence.push(("score_ppm".into(), i128::from(score), 6));
@@ -4598,7 +4701,6 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
     prepared.sort_by(|left, right| {
         grade_order(&left.1)
             .cmp(&grade_order(&right.1))
-            .then_with(|| capital_order(&left.1).cmp(&capital_order(&right.1)))
             .then_with(|| left.1.entry_key.cmp(&right.1.entry_key))
     });
 
@@ -4646,7 +4748,12 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
             );
             continue;
         }
-        if let Some(condition) = account.block() {
+        if let Some(condition) = account.block().or_else(|| {
+            account.scope_block(
+                entry.draft.pin.management_owner_strategy(),
+                entry.instrument.as_str(),
+            )
+        }) {
             skip(
                 &mut batch,
                 entry,
@@ -4696,9 +4803,13 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
     }
 
     // Arbitrated in the capital order under minted keys when a setup starter
-    // is in the batch, and held to the pairs' concurrency caps, as `plan`'s.
+    // is in the batch or the grade reordered it, and held to the pairs' concurrency caps, as
+    // `plan`'s.
     let mut cursor = *seq;
-    let minting = prepared.iter().any(|(_, entry)| entry.setup.is_some());
+    let minting = prepared.iter().any(|(_, entry)| entry.setup.is_some())
+        || prepared
+            .windows(2)
+            .any(|pair| pair[0].1.entry_key > pair[1].1.entry_key);
     let mut requests = Vec::with_capacity(sized.len());
     for (index, result) in &sized {
         let entry = &prepared[*index].1;
@@ -5320,6 +5431,26 @@ fn size_starter_tiered(
     }))
 }
 
+/// The width cap a draft's gate 4 holds it to (정민님 §19 ⑥): a breakout-family playbook's
+/// (PB-BRK, PB-BRK-PB, PB-MOM) under the playbook factory is the factory's breakout cap
+/// (`BREAKOUT_STOP_WIDTH_CAP_PPM`, 12 %) — that factory let a width over the package's cap
+/// through only with `X` inside the breakout structure (its structure ATR is the scenario's
+/// stop ATR), so the two agree. A V1 scenario was never held to that test, so its draft —
+/// whatever its playbook — and every other draft keep the package's cap.
+fn draft_x_model(entry: &Prepared<'_>, x_model: XModel) -> XModel {
+    match entry.playbook {
+        Some(Playbook::Brk | Playbook::BrkPb | Playbook::Mom) if x_model.playbook_factory => {
+            XModel {
+                cap_ppm: x_model
+                    .cap_ppm
+                    .max(stock_strategy::lifecycle::BREAKOUT_STOP_WIDTH_CAP_PPM),
+                ..x_model
+            }
+        }
+        _ => x_model,
+    }
+}
+
 /// §4-1 `STOP_TOO_WIDE` (`STRATEGY.md` §4-1 "손절 폭 상한"): the anchor's
 /// distance to `H` wider than the package's cap of the anchor —
 /// `(anchor − H) × 10⁶ > cap_ppm × anchor`, exact. `None` = within it.
@@ -5410,7 +5541,7 @@ fn size_starter_x(
             ),
         );
     }
-    if let Some(condition) = x_width_refusal(trigger, stop, x_model) {
+    if let Some(condition) = x_width_refusal(trigger, stop, draft_x_model(entry, x_model)) {
         return refuse(NoTradeReason::SafetyDeny, condition);
     }
     let limit_raw = i128::from(limit.raw());

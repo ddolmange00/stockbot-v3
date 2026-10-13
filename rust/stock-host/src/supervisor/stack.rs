@@ -315,14 +315,30 @@ pub fn child_row(state_dir: &Path, child: Child, now_ns: i64) -> (Row, Option<Va
             .unwrap_or_default(),
         age_ms(&body, now_ns).map_or_else(|| "?".to_string(), |age| age.to_string()),
     );
-    let serving = body
-        .get("snapshot")
-        .is_some_and(|snapshot| health::child_serving(child, snapshot));
+    // Execd's driver failing tick after tick (lead 46 2026-10-13): red
+    // whatever the lifecycle says.
+    let stall = body
+        .pointer("/snapshot/driver_stall")
+        .filter(|stall| stall["stalled"] == Value::Bool(true));
+    let detail = match stall {
+        Some(stall) => format!(
+            "{detail} driver_stalled={} failed_ticks={} since_ns={}",
+            stall["code"].as_str().unwrap_or("?"),
+            stall["failed_ticks"].as_u64().unwrap_or_default(),
+            stall["since_unix_ns"].as_i64().unwrap_or_default(),
+        ),
+        None => detail,
+    };
+    let serving = stall.is_none()
+        && body
+            .get("snapshot")
+            .is_some_and(|snapshot| health::child_serving(child, snapshot));
     let status: String = match declared {
         None if lifecycle.is_none() => "NO_SNAPSHOT".to_string(),
         None => "UNKNOWN_STATE".to_string(),
         Some(_) if !running => "EXITED".to_string(),
         Some(_) if stale => "STALE".to_string(),
+        Some(_) if stall.is_some() => "DRIVER_STALLED".to_string(),
         // The collector answers with its feed's state while it is up; once it
         // is leaving, its lifecycle says so.
         Some(ServiceState::Starting) if child == Child::Collector => {

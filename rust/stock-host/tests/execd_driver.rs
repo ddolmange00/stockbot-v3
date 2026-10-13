@@ -39,8 +39,9 @@ use stock_execution::{
 use stock_host::clock_sync::{ClockSyncPolicy, ClockSyncVerdict};
 use stock_host::composition::quotes::LakeQuotes;
 use stock_host::execution::driver::{
-    DriverReport, EXECD_OUTSTANDING_FRAMES, ExecdDriver, MAX_DRIVES_PER_TICK, OUTBOX_BUDGET,
-    RECONCILE_INTERVAL_NS, RECONCILE_VALIDITY_NS, ShadowAccountConfig, reconcile_frames,
+    DriverReport, EXECD_OUTSTANDING_FRAMES, ExecdDriver, MAX_DRIVES_PER_TICK,
+    MAX_RECONCILES_PER_TICK, OUTBOX_BUDGET, RECONCILE_INTERVAL_NS, RECONCILE_PRE_OPEN_NS,
+    RECONCILE_VALIDITY_NS, ReconcileTier, ShadowAccountConfig, reconcile_frames,
 };
 use stock_host::execution::market_feed::{
     HINT_SESSIONS, ImpactHint, ImpactHints, LakeDailyHints, NoImpactHints, POINT_OFFSETS_NS,
@@ -907,8 +908,9 @@ fn a_bar_becomes_four_points_in_bar_path_order_at_the_quarter_marks() {
 /// A KIS US minute-history / REST-tape row is priced at the quality its values
 /// earn, not at its label (`stock_data::volume_basis::effective_bar_quality`,
 /// the readers' rule): written under the old blanket `DEGRADED` with its
-/// turnover inside the bar it is `HEALTHY`, without turnover `DEGRADED`; an S1
-/// bar's `DEGRADED` (an outage overlapped its second) stands.
+/// turnover inside the bar it is `HEALTHY`, without turnover `HEALTHY` too (the
+/// prices' quality, lead 46 2026-10-13), with one that contradicts the bar
+/// `DEGRADED`; an S1 bar's `DEGRADED` (an outage overlapped its second) stands.
 #[test]
 fn a_us_kis_minute_row_is_taken_at_the_quality_its_values_earn() {
     let mut us = bar(
@@ -929,7 +931,7 @@ fn a_us_kis_minute_row_is_taken_at_the_quality_its_values_earn() {
     };
     assert_eq!(quality(&us), Quality::Healthy);
     // `kis_overseas_minute` states whole dollars: within one dollar (10,000 raw)
-    // of the bar is tolerated, a tick beyond that is not; the REST tape is exact.
+    // of the bar is tolerated, a tick beyond that is not; the REST tape alike (2026-10-13).
     let mut within = us.clone();
     within.turnover = Some(2_510_000 * 400 + 10_000);
     assert_eq!(quality(&within), Quality::Healthy, "within a dollar");
@@ -940,16 +942,21 @@ fn a_us_kis_minute_row_is_taken_at_the_quality_its_values_earn() {
         Quality::Degraded,
         "average price above the high by more than a dollar"
     );
+    // The US REST tape reads the same whole-dollar `eamt` (lead 46 2026-10-13): the same dollar.
     let mut rest_within = within.clone();
     rest_within.source_id = "kis-rest".to_string();
     assert_eq!(
         quality(&rest_within),
-        Quality::Degraded,
-        "the REST tape is exact"
+        Quality::Healthy,
+        "the REST tape tolerates the same dollar"
     );
+    let mut rest_outside = outside.clone();
+    rest_outside.source_id = "kis-rest".to_string();
+    assert_eq!(quality(&rest_outside), Quality::Degraded);
+    // No turnover is the traded value's gap, not the prices' (lead 46 2026-10-13).
     let mut no_turnover = us.clone();
     no_turnover.turnover = None;
-    assert_eq!(quality(&no_turnover), Quality::Degraded);
+    assert_eq!(quality(&no_turnover), Quality::Healthy);
     let mut rest = us.clone();
     rest.source_id = "kis-rest".to_string();
     assert_eq!(quality(&rest), Quality::Healthy);
@@ -2114,6 +2121,76 @@ fn only_the_reconcile_scope_is_restated_and_new_risk_needs_it() {
     assert!(!admissible(&mut rig, INSTRUMENT), "lapsed: refused again");
 }
 
+/// Lead 46 2026-10-13 B: with more due pairs than one tick's budget, a
+/// candidate the runner is deciding now (`PENDING_ENTRY`) is answered first
+/// whatever its place in pair order, then positions, orders and ready
+/// candidates, and the rest round-robin from the market's cursor — the rest
+/// all get their turn. A demand-only pair of a market out of session leaves
+/// the scope (a pair watched outright stays), from `RECONCILE_PRE_OPEN_NS`
+/// before the open it is back. Each pair answered again states how long it
+/// waited.
+#[test]
+fn the_reconcile_order_puts_the_deciding_candidate_first_and_skips_closed_markets() {
+    let rig = Rig::new();
+    let mut rig = rig;
+    let mut driver = registered_driver(&rig.lake);
+    let rest: Vec<String> = (0..20).map(|i| format!("KR:{:06}", 100_000 + i)).collect();
+    let deciding = "KR:999990";
+    let mut demand: Vec<(String, InstrumentId, ReconcileTier)> = rest
+        .iter()
+        .map(|id| {
+            (
+                ACCOUNT.to_string(),
+                InstrumentId::new(id).unwrap(),
+                ReconcileTier::Rest,
+            )
+        })
+        .collect();
+    demand.push((
+        ACCOUNT.to_string(),
+        InstrumentId::new(deciding).unwrap(),
+        ReconcileTier::Entry,
+    ));
+    assert_eq!(driver.set_demand_tiered(demand), 21);
+    let first = rig.tick(&mut driver, sec(2));
+    let answered: Vec<&str> = first
+        .reconciled
+        .iter()
+        .map(|reconciled| reconciled.instrument_id.as_str())
+        .collect();
+    assert_eq!(answered.len(), MAX_RECONCILES_PER_TICK, "{answered:?}");
+    assert_eq!(answered[0], deciding, "the deciding candidate first");
+    assert!(first.reconcile_deferred > 0);
+    // The rest take turns: every pair is answered within two ticks.
+    let second = rig.tick(&mut driver, sec(3));
+    let mut seen: BTreeSet<&str> = answered.iter().copied().collect();
+    seen.extend(second.reconciled.iter().map(|r| r.instrument_id.as_str()));
+    assert_eq!(seen.len(), 21, "{seen:?}");
+    // An interval on, the deciding pair again first, its wait measured.
+    let third = rig.tick(&mut driver, sec(8));
+    assert_eq!(third.reconciled[0].instrument_id, deciding);
+    assert!(
+        third
+            .revisits
+            .iter()
+            .any(|&(market, waited)| market == MarketId::Kr && waited == 6 * SECOND),
+        "{:?}",
+        third.revisits
+    );
+
+    // The market's session opens an hour on: the demand-only pairs leave the
+    // scope; a pair watched outright stays.
+    driver.watch(ACCOUNT, instrument());
+    let open = sec(20) + 3_600 * SECOND;
+    driver.set_session(MarketId::Kr, open, open + 6 * 3_600 * SECOND);
+    let closed = rig.tick(&mut driver, sec(20));
+    assert_eq!(closed.reconcile_out_of_session, 21);
+    assert_eq!(closed.reconcile_scope, 1, "the watched pair only");
+    let warm = rig.tick(&mut driver, open - RECONCILE_PRE_OPEN_NS);
+    assert_eq!(warm.reconcile_out_of_session, 0);
+    assert_eq!(warm.reconcile_scope, 22);
+}
+
 /// An intent that reaches execd on a pair whose truth lapsed after the
 /// runtime admitted it has its pair answered on its request before it is
 /// driven, so its preflight judges truth made for it — instead of refusing
@@ -2776,6 +2853,72 @@ fn a_protective_market_sell_waits_for_the_hints_and_then_trades_against_the_prin
     );
     assert_eq!(fills[0].2 % 100, 0, "on the KRX grid");
     assert_eq!(rig.held(), 0, "the lot is closed");
+}
+
+/// 2026-10-13: one truth renewal frame execd could not send failed its every
+/// tick for six hours — no restatement and no drive, a protective exit's
+/// included. Renewal frames that cannot go are split, then dropped and
+/// reported; the tick goes on and a held lot's protective SELL is sent while
+/// every renewal frame is refused.
+#[test]
+fn a_renewal_that_cannot_be_sent_never_holds_up_a_protective_exit() {
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        (0..60).map(|s| flat(INSTRUMENT, s)).collect(),
+    );
+    commit_daily(&rig.lake, history(INSTRUMENT, 21));
+    let mut driver = driver(&rig.lake);
+    rig.tick(&mut driver, sec(2));
+    rig.enter(&instrument(), &["int-lot"], LIMIT);
+    for second in 5..=9 {
+        rig.tick(&mut driver, sec(second) + 500_000_000);
+    }
+    assert_eq!(rig.order_state("int-lot"), "FILLED");
+
+    // From here on every renewal frame is refused as unsendable.
+    rig.execd().inject_renewal_faults(u32::MAX);
+    let mut dropped = Vec::new();
+    for second in 10..=25 {
+        let report = rig.tick(&mut driver, sec(second) + 500_000_000);
+        dropped.extend(
+            report
+                .reconcile_refused
+                .into_iter()
+                .filter(|refusal| refusal.reason.starts_with("TRUTH_RENEWAL_DROPPED")),
+        );
+        if !dropped.is_empty() {
+            break;
+        }
+    }
+    assert!(
+        dropped
+            .iter()
+            .all(|refusal| refusal.instrument_id == INSTRUMENT),
+        "{dropped:?}"
+    );
+    assert!(
+        !dropped.is_empty(),
+        "a repeated answer was renewed and dropped"
+    );
+
+    let revision = rig.account_revision();
+    let lot = rig.lot_revision("lot-int-lot");
+    rig.commit(
+        vec![exit("int-exit", "lot-int-lot", SHARES, None, revision, lot)],
+        Vec::new(),
+    );
+    let mut submitted = 0;
+    for second in 26..=40 {
+        submitted += rig.tick(&mut driver, sec(second) + 500_000_000).submissions;
+        if submitted > 0 {
+            break;
+        }
+    }
+    assert_eq!(submitted, 1, "the protective exit went to the venue");
+    assert_ne!(rig.order_state("int-exit"), "INTENT");
+    assert!(!rig.execd().snapshot().fenced && !rig.runtime().snapshot().fenced);
 }
 
 /// A resting DAY order expires at the session close the tape states, and only
@@ -3825,6 +3968,35 @@ fn a_repeated_answer_reaches_the_runtime_as_a_renewal_with_the_full_frames_truth
     assert_eq!(rig.execd().snapshot().unacked_frames, 0);
 }
 
+/// A renewal frame that cannot go is split and its halves sent apart: one
+/// refused frame of two renewals leaves two frames of one, and the runtime
+/// holds what the full frame would have left — nothing dropped, nothing
+/// fenced.
+#[test]
+fn a_refused_renewal_frame_is_split_and_its_halves_still_reach_the_runtime() {
+    let (mut rig, mut venue) = flat_rig(&[INSTRUMENT, OTHER]);
+    rig.tick(&mut venue, sec(2));
+    rig.tick(&mut venue, sec(7));
+    rig.execd().inject_renewal_faults(1);
+    let report = rig.tick(&mut venue, sec(8));
+    assert!(report.reconcile_refused.is_empty(), "{report:?}");
+    let frames = truth_frames(&rig);
+    assert_eq!(
+        frames[2..],
+        [
+            ("EXECUTION_TRUTH_RENEWAL".to_string(), 1),
+            ("EXECUTION_TRUTH_RENEWAL".to_string(), 1)
+        ],
+        "the refused frame of two went as two frames of one"
+    );
+    for instrument in [INSTRUMENT, OTHER] {
+        let runtime = truth_row(&rig.db(K::Runtime), instrument);
+        assert_eq!(runtime, truth_row(&rig.db(K::Execd), instrument));
+        assert_eq!((runtime.1.as_str(), runtime.2), ("MATCHED", sec(7)));
+    }
+    assert!(!rig.runtime().snapshot().fenced && !rig.execd().snapshot().fenced);
+}
+
 /// Recovery is the full frames' recovery. After a handshake — a restarted
 /// runtime holds its last answers as `RECOVERING` — execd answers each pair in
 /// full first, at once, and renews from there; a restarted execd has lost what
@@ -4399,6 +4571,57 @@ fn the_runtime_kill_reader_reads_the_runtimes_rows_and_fails_closed() {
     assert!(
         !rig.dir.0.join("no-such-runtime.sqlite").exists(),
         "never created"
+    );
+}
+
+/// Lead 46 2026-10-13: the reader answers a scoped kill — the order's
+/// strategy or instrument engaged under its account — as the account's kill
+/// for that order alone; a released scope, another strategy or instrument, and
+/// another account read clear.
+#[test]
+fn the_runtime_kill_reader_answers_a_scoped_kill_for_its_scope_only() {
+    use stock_host::execution::{KillRead, KillSource, RuntimeKillReader};
+
+    let mut rig = Rig::new();
+    let now = rig.step();
+    rig.runtime()
+        .initialize_execution_account(&paper_kr(), money(OPENING), now)
+        .unwrap();
+    let reader = RuntimeKillReader::new(rig.dir.0.join("runtime.sqlite"));
+    let scope = |kind: &str, id: &str, engaged: i64| {
+        rig.db(K::Runtime)
+            .execute(
+                "INSERT INTO kill_scopes (account_id, scope_kind, scope_id, engaged, reason,                  engaged_at_unix_s, actor, updated_at_ns) VALUES (?1, ?2, ?3, ?4, 'golden', 0,                  'golden', 1)",
+                rusqlite::params![PAPER, kind, id, engaged],
+            )
+            .unwrap();
+    };
+    scope("STRATEGY", "S04", 1);
+    scope("INSTRUMENT", "005930", 1);
+    scope("INSTRUMENT", "000660", 0);
+    assert_eq!(
+        reader.kill_scoped(PAPER, Some("S04"), "035420"),
+        KillRead::Engaged
+    );
+    assert_eq!(
+        reader.kill_scoped(PAPER, Some("S11"), "005930"),
+        KillRead::Engaged
+    );
+    assert_eq!(
+        reader.kill_scoped(PAPER, Some("S11"), "000660"),
+        KillRead::Clear,
+        "a released scope"
+    );
+    assert_eq!(reader.kill_scoped(PAPER, None, "035420"), KillRead::Clear);
+    assert_eq!(
+        reader.kill_scoped(ACCOUNT, Some("S04"), "005930"),
+        KillRead::Clear,
+        "another account"
+    );
+    assert_eq!(
+        reader.kill(PAPER),
+        KillRead::Clear,
+        "the account itself is not killed"
     );
 }
 

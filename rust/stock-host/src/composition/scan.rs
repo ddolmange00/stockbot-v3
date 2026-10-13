@@ -415,6 +415,11 @@ const SETUP_HOLD: &str = "setup_hold";
 /// The note a T4 fire carries when the hold's bar half and RVOL pressed
 /// (whatever the profile — observe only outside one).
 pub(crate) const SETUP_PRESS: &str = "setup_press";
+
+/// 정민님 §19 ④: the note of a fire whose candidate waited on the watch list (its why_not
+/// marker `WATCH_BELOW_THRESHOLD`, which the trigger clears): the planner states it on the
+/// capital link of a card that cleared the score on this rescore.
+pub(crate) const WATCH_PROMOTED_ON_RESCORE: &str = "watch_promoted_on_rescore";
 /// The note a T4 fire carries when the session RVOL was undecided: the hold
 /// was not judged, which is not "no pressure" (AGENTS.md §3).
 pub(crate) const SETUP_HOLD_UNJUDGED: &str = "setup_hold_unjudged";
@@ -1126,11 +1131,17 @@ impl ScanRuntime {
         why: CandidateTerminalReason,
         at: Pit4,
     ) -> Result<ScanOutput, ScanError> {
+        let evidence_refs = self
+            .candidates
+            .get(candidate)
+            .and_then(watch_dropped)
+            .into_iter()
+            .collect();
         self.candidates.close(candidate, why, at.decision_at_ns())?;
         Ok(ScanOutput::CandidateClosed {
             id: candidate.clone(),
             why,
-            evidence_refs: Vec::new(),
+            evidence_refs,
         })
     }
 
@@ -1355,7 +1366,7 @@ impl ScanRuntime {
                 continue;
             }
             let package = self.package_of(record.id())?;
-            let evidence = vec![
+            let mut evidence = vec![
                 format!("timer:{now}"),
                 format!(
                     "scenario:{}@{}",
@@ -1363,6 +1374,7 @@ impl ScanRuntime {
                     scenario.revision()
                 ),
             ];
+            evidence.extend(watch_dropped(record));
             let row = expiry_row(package, record, &at, evidence.clone(), Quality::Missing)?;
             plans.push((record.id().clone(), CandidatePlan::Expire { row, evidence }));
         }
@@ -1524,6 +1536,14 @@ fn check_instant(view: &TruthView, at: &Pit4) -> Result<(), ScanError> {
 
 /// Whether `facts` would build exactly the stored scenario (the rest of the
 /// envelope comes from the same IR).
+/// `watch:DROPPED` for a candidate that leaves the watch list with its scenario (정민님 §19 ④:
+/// refused under the threshold, never cleared — its why_not marker is still
+/// `WATCH_BELOW_THRESHOLD`).
+fn watch_dropped(record: &CandidateRecord) -> Option<String> {
+    (record.last_why_not() == Some(super::plan::WATCH_BELOW_THRESHOLD))
+        .then(|| "watch:DROPPED".to_owned())
+}
+
 fn same_facts(stored: &ScenarioEnvelope, facts: &ScenarioFacts) -> bool {
     let coordinates = stored.coordinates();
     stored.scenario_id() == facts.scenario_id
@@ -3647,6 +3667,10 @@ fn entry_intent(
     };
     let (mut draft, last) = draft_for(record, scenario, &source, *cursor)?;
     *cursor = last;
+    // §19 ④: read before the trigger clears the marker.
+    if record.last_why_not() == Some(super::plan::WATCH_BELOW_THRESHOLD) {
+        draft.notes.push((WATCH_PROMOTED_ON_RESCORE, 1));
+    }
     if let Some(verdict) = hold_of(package, record, scenario, context)? {
         if verdict.press {
             draft.notes.push((SETUP_PRESS, 1));

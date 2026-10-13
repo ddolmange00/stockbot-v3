@@ -115,6 +115,27 @@ function Complete-OpsRun($Run, [int]$ExitCode, [string]$Reason = '') {
 
 function Get-FreeMB { [int]((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1KB) }
 
+# What a restart's stop gives back, read at this instant (lead 46 2026-10-13: never a fixed number): the working set
+# of the stack's own processes (stockctl, the runtime, execd) and of every process stockctl started (its collector
+# and Toss reader), plus the desk serve that deploy step c takes down (-StopDesk; none when the desk is held). Each
+# part is named with its pid and MB so the log shows the arithmetic.
+function Get-StackReleaseMB([string[]]$CoreNames) {
+    $all = @(Get-CimInstance Win32_Process)
+    $core = @($all | Where-Object { $CoreNames -contains ([System.IO.Path]::GetFileNameWithoutExtension($_.Name)) })
+    $coreIds = @($core | ForEach-Object { [int]$_.ProcessId })
+    $ctlIds = @($core | Where-Object { $_.Name -eq 'stockctl.exe' } | ForEach-Object { [int]$_.ProcessId })
+    $kids = @($all | Where-Object { $ctlIds -contains [int]$_.ParentProcessId -and $coreIds -notcontains [int]$_.ProcessId })
+    $desk = @(Get-DeskServe | Where-Object { $coreIds -notcontains [int]$_.ProcessId })
+    $parts = @()
+    $total = [int64]0
+    foreach ($p in @($core + $kids + $desk)) {
+        $mb = [int64]([int64]$p.WorkingSetSize / 1MB)
+        $total += $mb
+        $parts += ("{0}#{1} {2} MB" -f $p.Name, $p.ProcessId, $mb)
+    }
+    return [pscustomobject]@{ TotalMB = $total; Parts = $parts }
+}
+
 # A native command, its output appended to the run's log line by line; the exit code back.
 function Invoke-Logged($Run, [string]$Exe, [string[]]$ArgList) {
     Write-OpsLog $Run ("> {0} {1}" -f $Exe, ($ArgList -join ' '))

@@ -65,7 +65,8 @@ use stock_host::composition::manage::HoldReason;
 use stock_host::composition::runner::{
     DailyBackfill, DailyFeed, Derivations, JsonlDecisionInputs, LakeFeed, LaneDeclaration,
     NamedSource, NoDecisionInputs, NoQuotes, PinnedBoot, QuoteSource, Runner, RunnerAccount,
-    RunnerConfig, RunnerPaperAccount, TailFeed, TickBudget, TickReport, TrialProvenance,
+    RunnerConfig, RunnerPaperAccount, TRUTH_HOLD_NS, TailFeed, TickBudget, TickReport,
+    TrialProvenance,
 };
 use stock_host::composition::valuation::DisplayPublisher;
 use stock_host::composition::vi::{LakeVi, ViState};
@@ -2490,10 +2491,33 @@ fn an_adverse_filing_or_no_disclosure_list_refuses_the_entry() {
 
 // ── broker truth at the decision ────────────────────────────────────────────
 
+/// The broker's one answer for the instrument, observed at `observed` and
+/// valid for `validity`, handed to the runtime.
+fn answer_truth(rig: &mut Rig, observed: i64, validity: i64) {
+    let observation = ReconcileObservation {
+        observation_id: format!("obs-{observed}"),
+        account_id: ACCOUNT.to_string(),
+        instrument_id: InstrumentId::new(INSTRUMENT).unwrap(),
+        observed_at_ns: observed,
+        valid_until_ns: observed + validity,
+        position_qty: Some(qty(0)),
+        orders: Vec::new(),
+        scope: ObservationScope::AllOrders,
+    };
+    rig.execd()
+        .reconcile_execution(observation, time(observed))
+        .expect("reconciled");
+    rig.pump(observed);
+}
+
 /// The morning up to the trigger with the broker's one answer for the
-/// instrument — observed at `.0`, valid for `.1` — or none: the trigger tick's
-/// report and every no-trade row naming `code`.
-fn trigger_on_truth(answer: Option<(i64, i64)>, code: &str) -> (TickReport, Vec<String>) {
+/// instrument — observed at `.0`, valid for `.1` — or none: the lake and the
+/// rig (to go on), the trigger tick's report and every no-trade row naming
+/// `code`.
+fn trigger_on_truth(
+    answer: Option<(i64, i64)>,
+    code: &str,
+) -> (Temp, Rig, TickReport, Vec<String>) {
     let lake = lake();
     let mut rig = Rig::new(&lake.0);
     rig.boot(day(8, 55, 0));
@@ -2501,63 +2525,91 @@ fn trigger_on_truth(answer: Option<(i64, i64)>, code: &str) -> (TickReport, Vec<
         rig.tick(at);
     }
     if let Some((observed, validity)) = answer {
-        let observation = ReconcileObservation {
-            observation_id: format!("obs-{observed}"),
-            account_id: ACCOUNT.to_string(),
-            instrument_id: InstrumentId::new(INSTRUMENT).unwrap(),
-            observed_at_ns: observed,
-            valid_until_ns: observed + validity,
-            position_qty: Some(qty(0)),
-            orders: Vec::new(),
-            scope: ObservationScope::AllOrders,
-        };
-        rig.execd()
-            .reconcile_execution(observation, time(observed))
-            .expect("reconciled");
-        rig.pump(observed);
+        answer_truth(&mut rig, observed, validity);
     }
     let trigger = rig
         .tick_with(day(9, 15, 1), BUDGET)
         .expect("the trigger tick");
-    let rows = rig.strings(&format!(
+    let rows = no_trade_rows(&rig, code);
+    (lake, rig, trigger, rows)
+}
+
+fn no_trade_rows(rig: &Rig, code: &str) -> Vec<String> {
+    rig.strings(&format!(
         "SELECT record_json FROM no_trade_record WHERE record_json LIKE '%{code}%'"
-    ));
-    (trigger, rows)
+    ))
 }
 
 /// The boundary a slow tick reaches: execd restates a quiet pair every
 /// `RECONCILE_INTERVAL_NS` (5 s) and the answer counts for
 /// `RECONCILE_VALIDITY_NS` (15 s), so a decision that reads it a slow tick
 /// late (Shadow's `runner_tick` measured at p95 4 s, max 10.2 s) can read one
-/// that lapsed. Such a trigger is refused `SAFETY_DENY` as `TRUTH_LAPSED`,
-/// the row stating the answer's own `observed_at` and `valid_until` and the
-/// decision's `now` as stamped; with no answer on record it is
-/// `TRUTH_MISSING`; an answer valid at the decision enters.
+/// that lapsed. Such a trigger is held `TRIGGERED` and judged again each tick
+/// (lead 46 2026-10-13, `TRUTH_HOLD_NS`) — no row while it waits; when no
+/// fresh answer comes within the hold it is refused `SAFETY_DENY` as
+/// `TRUTH_LAPSED`, the row stating the answer's own `observed_at` and
+/// `valid_until` and the decision's `now` as stamped; with no answer on
+/// record it is `TRUTH_MISSING`; an answer valid at the decision enters.
 #[test]
-fn lapsed_or_missing_broker_truth_refuses_the_entry_and_says_which() {
+fn lapsed_or_missing_broker_truth_holds_the_trigger_then_refuses_it_and_says_which() {
     let observed = day(9, 14, 40);
-    let (trigger, rows) = trigger_on_truth(Some((observed, RECONCILE_VALIDITY_NS)), "TRUTH_LAPSED");
+    let (_lake, mut rig, trigger, rows) =
+        trigger_on_truth(Some((observed, RECONCILE_VALIDITY_NS)), "TRUTH_LAPSED");
     assert_eq!(trigger.entries, 0, "a lapsed answer admits no new risk");
+    assert_eq!(trigger.truth_holds, 1, "held for fresh truth");
+    assert!(rows.is_empty(), "no row while it waits: {rows:#?}");
+    let late = day(9, 15, 1) + TRUTH_HOLD_NS;
+    let last = rig.tick_with(late, BUDGET).expect("the hold's last tick");
+    assert_eq!((last.entries, last.truth_holds), (0, 0));
+    let rows = no_trade_rows(&rig, "TRUTH_LAPSED");
     assert!(
         rows.iter().any(|row| {
             row.contains("SAFETY_DENY")
                 && row.contains("state=MATCHED")
                 && row.contains(&format!("observed_at={observed}"))
                 && row.contains(&format!("valid_until={}", observed + RECONCILE_VALIDITY_NS))
-                && row.contains(&format!("now={}", day(9, 15, 1)))
+                && row.contains(&format!("now={late}"))
         }),
         "{rows:#?}"
     );
 
-    let (trigger, rows) = trigger_on_truth(None, "TRUTH_MISSING");
+    let (_lake, mut rig, trigger, rows) = trigger_on_truth(None, "TRUTH_MISSING");
     assert_eq!(trigger.entries, 0, "no answer admits no new risk");
+    assert!(rows.is_empty(), "{rows:#?}");
+    rig.tick_with(day(9, 15, 1) + TRUTH_HOLD_NS, BUDGET)
+        .expect("the hold's last tick");
+    let rows = no_trade_rows(&rig, "TRUTH_MISSING");
     assert!(
         rows.iter().any(|row| row.contains("SAFETY_DENY")),
         "{rows:#?}"
     );
 
-    let (trigger, _) = trigger_on_truth(Some((day(9, 15, 0), RECONCILE_VALIDITY_NS)), "TRUTH_");
+    let (_lake, _rig, trigger, _) =
+        trigger_on_truth(Some((day(9, 15, 0), RECONCILE_VALIDITY_NS)), "TRUTH_");
     assert_eq!(trigger.entries, 1, "an answer valid at the decision enters");
+    assert_eq!(trigger.truth_holds, 0);
+}
+
+/// Lead 46 2026-10-13: a trigger refused for lapsed truth does not wait for
+/// its next trigger — the same trigger is judged again the tick after a fresh
+/// answer arrives and enters, and no refusal row is left behind.
+#[test]
+fn a_trigger_held_for_truth_enters_once_a_fresh_answer_arrives() {
+    let (_lake, mut rig, trigger, _) = trigger_on_truth(
+        Some((day(9, 14, 40), RECONCILE_VALIDITY_NS)),
+        "TRUTH_LAPSED",
+    );
+    assert_eq!((trigger.entries, trigger.truth_holds), (0, 1));
+    answer_truth(&mut rig, day(9, 15, 2), RECONCILE_VALIDITY_NS);
+    let next = rig
+        .tick_with(day(9, 15, 3), BUDGET)
+        .expect("the tick after the answer");
+    assert_eq!(next.entries, 1, "the held trigger entered");
+    assert_eq!(next.truth_holds, 0);
+    assert!(
+        no_trade_rows(&rig, "TRUTH_").is_empty(),
+        "no refusal row for a trigger that entered"
+    );
 }
 
 // ── X-3 VI 보류 ──────────────────────────────────────────────────────────────

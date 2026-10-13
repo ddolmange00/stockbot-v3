@@ -1170,6 +1170,39 @@ impl DecisionInputs for JsonlDecisionInputs {
 /// that keeps none answers KR `Unknown { NoSource }` — every new-risk order on
 /// a KR instrument then holds `VI_UNKNOWN` (`STRATEGY.md` §5-1 X-3), exits do
 /// not read it — and the US `NotApplicable`.
+/// SB-64: the book's depth and the session's flow of `instrument` at `now_ns`, read beside its
+/// quote — the depth for the planner's PB-BRK pivot row, and the weight-0 record rows
+/// (`score_inputs::book_flow_readings`). A reader's error is a missing reading, never a refusal:
+/// a record row decides nothing.
+fn book_and_flow(
+    quotes: &mut dyn QuoteSource,
+    market: MarketId,
+    instrument: &str,
+    now_ns: i64,
+) -> (
+    Option<super::quotes::BookDepth>,
+    Vec<super::plan::ScoreReading>,
+) {
+    let book = quotes
+        .book_depth(market, instrument, now_ns)
+        .map_err(|error| error.to_string());
+    let flow = quotes
+        .session_flow(market, instrument, now_ns)
+        .map_err(|error| error.to_string());
+    let readings = super::score_inputs::book_flow_readings(&book, &flow, now_ns)
+        .into_iter()
+        .map(|(id, reading)| {
+            (
+                id,
+                reading
+                    .map(Statistic)
+                    .map_err(|missing| (missing.code, missing.value)),
+            )
+        })
+        .collect();
+    (book.ok().flatten(), readings)
+}
+
 pub trait QuoteSource {
     /// The book of `instrument` as of `at_ns`, when there is one.
     fn quote(
@@ -1238,6 +1271,18 @@ pub trait QuoteSource {
     fn ranks(&mut self, market: MarketId, at_ns: i64) -> super::ranks::RankBook {
         let _ = at_ns;
         super::ranks::RankBook::no_source(market)
+    }
+
+    /// The sector indexes of `market` as of `at_ns` (`sector_index.rs`, "The answer": KR the
+    /// industry indexes, US the index ETFs), the intraday sector readings' source (SB-64). Never
+    /// an error: what cannot be read says why. A source that keeps none answers `NoSource`.
+    fn sector_indexes(
+        &mut self,
+        market: MarketId,
+        at_ns: i64,
+    ) -> super::sector_index::SectorIndexBook {
+        let _ = (market, at_ns);
+        super::sector_index::SectorIndexBook::no_source()
     }
 }
 
@@ -1364,6 +1409,42 @@ pub struct TrialRecord {
     pub recorded: Recorded,
 }
 
+/// What a deploy's universe diff file (`bytes`) says to a runner booted on the shadow config
+/// `booted_sha256` (`Runner::universe_refresh_pending`): `None` when it pins that config;
+/// otherwise the pending refresh — when deployed and how many instruments it adds and removes;
+/// `Err` when the file is not a diff.
+fn pending_refresh(bytes: &[u8], booted_sha256: &str) -> Result<Option<String>, String> {
+    let diff: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    let pinned = diff["shadow_config_sha256"]
+        .as_str()
+        .ok_or("no shadow_config_sha256")?;
+    if pinned == booted_sha256 {
+        return Ok(None);
+    }
+    let count = |key: &str| diff[key].as_array().map_or(0, Vec::len);
+    Ok(Some(format!(
+        "deployed {} resolves +{} -{} instrument(s) into shadow config {pinned}; this runner          booted on {booted_sha256} and trades the previous list until a restart takes it",
+        diff["deployed_at"].as_str().unwrap_or("?"),
+        count("added"),
+        count("removed"),
+    )))
+}
+
+/// The deployment's universe as the runner booted on it, and where a morning refresh leaves its
+/// diff (C1-4, lead 46 2026-10-13, option (B): `deploy init` re-resolved before the morning
+/// restart, `deploy::UNIVERSE_DIFF_FILE` beside the shadow config).
+#[derive(Clone, Debug)]
+pub struct UniverseRefresh {
+    /// Per market, the session the deploy resolved its universe through (`shadow_config.v1`
+    /// `runner.universe_as_of`).
+    pub as_of: BTreeMap<MarketId, NaiveDate>,
+    /// The diff file of the latest `deploy init` beside the shadow config.
+    pub diff_file: std::path::PathBuf,
+    /// The digest of the shadow config this runner booted on.
+    pub booted_sha256: String,
+}
+
 /// The ranking lists a tick read (`ranks.rs`), as reported.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct RankReading {
@@ -1377,6 +1458,32 @@ pub struct RankReading {
     /// is what its daily feeds, views and benchmarks say.
     pub outside_universe: Vec<super::ranks::OutsideUniverse>,
 }
+
+/// How long a trigger refused only for stale broker truth is held
+/// `TRIGGERED` and judged again (lead 46 2026-10-13, [`Runner::hold_for_truth`]):
+/// execd reads the runner's demand within a second, answers a `PENDING_ENTRY`
+/// pair first and its answer reaches the runtime within the renewal flush;
+/// `[U]` prior: two answer validities.
+pub const TRUTH_HOLD_NS: i64 = 30_000_000_000;
+
+/// The refusal conditions a trigger is held for ([`TRUTH_HOLD_NS`]): truth
+/// that is old, absent or being restated — never `TRUTH_DIVERGED`, a broker
+/// answer that disagrees.
+const TRUTH_HOLD_CODES: [&str; 3] = ["TRUTH_LAPSED:", "TRUTH_MISSING:", "TRUTH_RECOVERING:"];
+
+/// One trigger held for fresh broker truth ([`Runner::hold_for_truth`]).
+#[derive(Clone, Debug)]
+struct TruthHold {
+    /// The draft as the scan made it.
+    draft: EntryIntentDraft,
+    /// The decision instant of the first refusal held.
+    since_ns: i64,
+}
+
+/// Why a held trigger went back to `WATCH` without a refusal row of its own
+/// ([`Runner::hold_for_truth`], [`Runner::end_unjudged_holds`]): the planner
+/// skipped it as no longer that trigger, or no Shadow batch judged it.
+pub const TRUTH_HOLD_ENDED: &str = "TRUTH_HOLD_ENDED";
 
 /// What one tick did.
 #[derive(Clone, Debug)]
@@ -1399,6 +1506,9 @@ pub struct TickReport {
     /// The scenario follow-up's views handed to the discovery planner only
     /// (module doc, "Scenario follow-up").
     pub followup_views: usize,
+    /// Triggers held `TRIGGERED` after the tick, waiting for fresh broker
+    /// truth ([`TRUTH_HOLD_NS`]): judged again next tick, no row yet.
+    pub truth_holds: usize,
     /// A restated daily feed still held facts due at the boot's instant after
     /// this tick's inputs: the tick decided nothing (module doc, "Boot" step
     /// 6).
@@ -1578,6 +1688,7 @@ impl TickReport {
             views: 0,
             boot_views: 0,
             followup_views: 0,
+            truth_holds: 0,
             catching_up: false,
             bar_refusals: 0,
             scan_outputs: 0,
@@ -2384,6 +2495,8 @@ pub struct Runner {
     /// Where a US name's missing socket lane is explained (SB-47 part 2,
     /// `lane_cause.rs`); `None` = not set (tests, replays without a collector).
     lane_causes: Option<super::lane_cause::LaneCauseSources>,
+    /// The deployment's universe and the refresh beside it ([`Runner::set_universe_refresh`]).
+    universe_refresh: Option<UniverseRefresh>,
     /// The latest `HEALTHY` `FEATURE.atr_14` of each instrument a view showed
     /// (`discovery::view_hints`): the HOT demand's band yardstick
     /// ([`Runner::demand_hints`]). A cache: not carried, refilled by the
@@ -2397,6 +2510,13 @@ pub struct Runner {
     /// their view found pressed (`Scan::entry_hold_pressed`) — the next
     /// management step's `InstrumentGates::entry_hold`.
     entry_holds: BTreeSet<String>,
+    /// Lead 46 2026-10-13: candidate id → a trigger the Shadow account's
+    /// planner refused only because the instrument's broker truth was not
+    /// fresh (`TRUTH_LAPSED` / `TRUTH_MISSING` / `TRUTH_RECOVERING`), held
+    /// `TRIGGERED` and judged again each tick until the truth is fresh or
+    /// [`TRUTH_HOLD_NS`] passed ([`Runner::hold_for_truth`]). Not restored: a
+    /// restart releases every unplanned trigger (`release_unplanned`).
+    truth_holds: BTreeMap<String, TruthHold>,
     /// Review C X2: candidate id → the market-local date its entry was
     /// refused (`CandidateMove::EntryRefused`). That day its triggers go back
     /// to `WATCH` unplanned and it takes no starter (STR-31 §4 "fires again
@@ -2511,6 +2631,11 @@ pub struct Runner {
     rank_book: super::ranks::RankBook,
     /// The US has no lists: its book is always `NotApplicable`.
     us_rank_book: super::ranks::RankBook,
+    /// The KR industry indexes the last tick read (`sector_index.rs`, SB-64): the intraday
+    /// sector readings' source.
+    sector_index_book: super::sector_index::SectorIndexBook,
+    /// The US index ETFs the last tick read (`sector_index.rs`, lead 46 2026-10-13).
+    us_sector_index_book: super::sector_index::SectorIndexBook,
     /// The intraday lanes' lake seeds (`lake_intraday.rs`): one per daily
     /// feed — its market and instruments, the lake root's minute history.
     /// Empty without a lake root.
@@ -2579,6 +2704,39 @@ fn consolidated_volume(
         .map(|volume| volume as f64)
 }
 
+/// The sector index an instrument's sector readings read, or why none: the sector context's pick
+/// (`derive_sector.rs`); without a context (no table), `SECTOR_BASIS_NOT_DECLARED`.
+fn sector_pick(
+    context: Option<&super::derive_sector::SectorContext>,
+) -> std::result::Result<&str, super::score_inputs::Missing> {
+    let undeclared = |detail: &str| super::score_inputs::Missing {
+        code: "SECTOR_BASIS_NOT_DECLARED",
+        value: 1,
+        detail: detail.to_owned(),
+    };
+    match context {
+        Some(context) => match (&context.index, &context.sector_rs_strength) {
+            (Some(index), _) => Ok(index.as_str()),
+            // No index: the pick's cause, which every sector context reading carries.
+            (None, Err(cause)) => Err(cause.clone()),
+            (None, Ok(_)) => Err(undeclared("no sector index picked")),
+        },
+        None => Err(undeclared("the deployment names no sector index table")),
+    }
+}
+
+/// The change of a daily lane's last close over the one before, %; `None` without two positive
+/// closes.
+fn last_return_pct(lane: &super::regime_basis::LaneRead) -> Option<f64> {
+    use stock_data::bar::to_f64;
+    match lane.bars.as_slice() {
+        [.., before, last] if to_f64(before.close()) > 0.0 => {
+            Some((to_f64(last.close()) / to_f64(before.close()) - 1.0) * 100.0)
+        }
+        _ => None,
+    }
+}
+
 /// The decision link's sector stamps (`derive_sector.rs`, recorded only): what the two sector
 /// rows read — `sector_rows_basis_index` with the context's own stamps (`sector_index_<id>`,
 /// `sector_trend_*` …), or `sector_rows_basis_members` when they read the members (no approval,
@@ -2622,6 +2780,12 @@ fn universe_of<'a>(
         .collect::<BTreeSet<&str>>()
         .into_iter()
         .collect()
+}
+
+/// The market-local date of `at_ns`.
+fn local_date_of(market: MarketId, at_ns: i64) -> NaiveDate {
+    stock_data::calendar::local_datetime(at_ns, stock_data::calendar::market_tz(market))
+        .date_naive()
 }
 
 /// Common truth's time: the wall instant on both axes (module doc, "The
@@ -3698,8 +3862,14 @@ impl Runner {
         // (`daily_values.rs`): a lake that cannot be read is no value — a bar
         // without its own stays unofficial — reported by the first probe
         // (`DAILY_VALUES_NOT_READ`).
+        // The runner's window (`daily_values.rs`, "The runner's window").
         let mut daily_values = DailyValueBook::from_lake(config.lake_root.clone());
-        let _reported_by_the_first_probe = daily_values.refresh(&markets);
+        let _reported_by_the_first_probe = daily_values.refresh_since(&markets, |market| {
+            super::daily_values::runner_values_since(
+                truth.boot.calendar(market),
+                local_date_of(market, now.unix_ns),
+            )
+        });
         grades = grades.with_daily_values(daily_values);
         // The US regime bases' bars (`regime_basis.rs`), which only the
         // planner's sizing reads (no derivation the journal replay re-runs):
@@ -3794,9 +3964,11 @@ impl Runner {
             market_events: BTreeMap::new(),
             rs_member_returns: std::sync::Mutex::new(BTreeMap::new()),
             lane_causes: None,
+            universe_refresh: None,
             view_atr: BTreeMap::new(),
             setup_lines: BTreeMap::new(),
             entry_holds: BTreeSet::new(),
+            truth_holds: BTreeMap::new(),
             entry_refusals: BTreeMap::new(),
             disclosure_exits: disclosure::ExitMemo::default(),
             critical,
@@ -3841,6 +4013,8 @@ impl Runner {
             discovery_faults_seen: (None, BTreeSet::new()),
             rank_book: super::ranks::RankBook::no_source(MarketId::Kr),
             us_rank_book: super::ranks::RankBook::no_source(MarketId::Us),
+            sector_index_book: super::sector_index::SectorIndexBook::no_source(),
+            us_sector_index_book: super::sector_index::SectorIndexBook::no_source(),
             intraday_seeds,
             intraday_seeded: BTreeMap::new(),
             intraday_drain_due: false,
@@ -4094,6 +4268,150 @@ impl Runner {
         Ok(())
     }
 
+    /// Lead 46 2026-10-13: the Shadow batch's triggers refused only because
+    /// their instrument's broker truth was not fresh — one `SAFETY_DENY` whose
+    /// condition is `TRUTH_LAPSED`, `TRUTH_MISSING` or `TRUTH_RECOVERING` —
+    /// are held `TRIGGERED` instead of going back to `WATCH`: their row and
+    /// their release are taken out of the batch and the draft is judged again
+    /// next tick ([`Runner::reinject_truth_holds`]). The runner's HOT demand
+    /// states a triggered candidate `PENDING_ENTRY`, which execd answers first
+    /// (`ReconcileTier::Entry`), so the truth the next judgement reads was
+    /// made for it. Past [`TRUTH_HOLD_NS`] since the first hold the refusal
+    /// stands as it always did — row and release.
+    ///
+    /// Every hold ends in exactly one of: a plan, a row and its release, or a
+    /// release by name — a held draft the planner skipped (its record moved, the
+    /// draft expired) goes back to `WATCH` as [`TRUTH_HOLD_ENDED`], and one no
+    /// Shadow batch judged at a deciding tick as well
+    /// ([`Runner::end_unjudged_holds`]). Returns the candidates of `drafts`
+    /// this batch judged that were or are held.
+    fn hold_for_truth(
+        &mut self,
+        batch: &mut PlanBatch,
+        drafts: &[EntryIntentDraft],
+        at: Pit4,
+        report: &mut TickReport,
+    ) -> BTreeSet<String> {
+        let now_ns = at.decision_at_ns();
+        let before: BTreeSet<String> = drafts
+            .iter()
+            .map(|draft| draft.candidate_id.as_str().to_owned())
+            .filter(|candidate| self.truth_holds.contains_key(candidate))
+            .collect();
+        let mut held = BTreeSet::new();
+        let holds = &mut self.truth_holds;
+        batch.no_trades.retain(|row| {
+            let candidate = row.candidate_id().as_str();
+            let stale = row.reasons() == [stock_runtime::no_trade::NoTradeReason::SafetyDeny]
+                && row.missing_condition().is_some_and(|condition| {
+                    TRUTH_HOLD_CODES
+                        .iter()
+                        .any(|code| condition.starts_with(code))
+                });
+            if !stale {
+                return true;
+            }
+            let Some(draft) = drafts
+                .iter()
+                .find(|draft| draft.candidate_id.as_str() == candidate)
+            else {
+                return true;
+            };
+            let since_ns = holds.get(candidate).map_or(now_ns, |hold| hold.since_ns);
+            if now_ns.saturating_sub(since_ns) >= TRUTH_HOLD_NS {
+                return true;
+            }
+            holds.insert(
+                candidate.to_owned(),
+                TruthHold {
+                    draft: draft.clone(),
+                    since_ns,
+                },
+            );
+            held.insert(candidate.to_owned());
+            false
+        });
+        batch.directives.retain(|directive| {
+            !matches!(directive, CandidateDirective::ReleaseTrigger { candidate, .. }
+                if held.contains(candidate.as_str()))
+        });
+        // A held draft the planner left alone is no longer the trigger it was
+        // held as: nothing else would move it out of TRIGGERED.
+        let skipped: Vec<CandidateId> = batch
+            .skipped
+            .iter()
+            .filter(|skipped| before.contains(skipped.candidate.as_str()))
+            .map(|skipped| skipped.candidate.clone())
+            .collect();
+        for candidate in skipped {
+            if let Err(error) = self.scan.release_trigger(&candidate, TRUTH_HOLD_ENDED, at) {
+                report.refuse("scan.release_trigger", error.code(), &error);
+            }
+        }
+        for draft in drafts {
+            if !held.contains(draft.candidate_id.as_str()) {
+                self.truth_holds.remove(draft.candidate_id.as_str());
+            }
+        }
+        before.into_iter().chain(held).collect()
+    }
+
+    /// The holds no Shadow batch judged at this deciding tick
+    /// ([`Runner::hold_for_truth`] did not see their draft — the account's
+    /// new risk was not ready, the candidate's entry was refused this
+    /// session, it became a starter's main entry): released by name
+    /// ([`TRUTH_HOLD_ENDED`]) while still `TRIGGERED`, never left waiting.
+    fn end_unjudged_holds(&mut self, judged: &BTreeSet<String>, at: Pit4, report: &mut TickReport) {
+        let unjudged: Vec<TruthHold> = self
+            .truth_holds
+            .iter()
+            .filter(|(candidate, _)| !judged.contains(*candidate))
+            .map(|(_, hold)| hold.clone())
+            .collect();
+        for hold in unjudged {
+            self.truth_holds.remove(hold.draft.candidate_id.as_str());
+            let triggered = self
+                .scan
+                .candidates()
+                .get(&hold.draft.candidate_id)
+                .is_some_and(|record| {
+                    record.is_open() && record.entry() == Some(EntryState::Triggered)
+                });
+            if triggered
+                && let Err(error) =
+                    self.scan
+                        .release_trigger(&hold.draft.candidate_id, TRUTH_HOLD_ENDED, at)
+            {
+                report.refuse("scan.release_trigger", error.code(), &error);
+            }
+        }
+        report.truth_holds = self.truth_holds.len();
+    }
+
+    /// The held triggers ([`Runner::hold_for_truth`]) whose candidate is still
+    /// `TRIGGERED` and open join the tick's drafts as they were drafted,
+    /// unless the scan drafted it again — the planner judges whether the
+    /// record is still that trigger; a hold whose candidate left `TRIGGERED`
+    /// (closed, released) is let go, nothing left to release.
+    fn reinject_truth_holds(&mut self, drafts: &mut Vec<EntryIntentDraft>) {
+        let registry = self.scan.candidates();
+        self.truth_holds.retain(|_, hold| {
+            registry
+                .get(&hold.draft.candidate_id)
+                .is_some_and(|record| {
+                    record.is_open() && record.entry() == Some(EntryState::Triggered)
+                })
+        });
+        for hold in self.truth_holds.values() {
+            if !drafts
+                .iter()
+                .any(|draft| draft.candidate_id == hold.draft.candidate_id)
+            {
+                drafts.push(hold.draft.clone());
+            }
+        }
+    }
+
     /// `TRIGGERED` without its intent registered goes back to `WATCH`
     /// (`WAVE2_CONTRACT` §6); the move commits with the first tick.
     fn release_unplanned(
@@ -4232,6 +4550,41 @@ impl Runner {
     /// socket-fed lane is missing (`lane_cause.rs`).
     pub fn set_lane_causes(&mut self, sources: super::lane_cause::LaneCauseSources) {
         self.lane_causes = Some(sources);
+    }
+
+    /// The deployment's universe as of its session per market and the morning refresh's diff
+    /// file beside the shadow config ([`UniverseRefresh`]).
+    pub fn set_universe_refresh(&mut self, refresh: UniverseRefresh) {
+        self.universe_refresh = Some(refresh);
+    }
+
+    /// `UNIVERSE_REFRESH_PENDING` (C1-4, lead 46 2026-10-13): the deploy's diff file pins a
+    /// shadow config other than the one this runner booted on — a morning refresh resolved a
+    /// new universe and the restart that takes it did not happen (refused, e.g. by the memory
+    /// pre-check), so the runner trades the previous list; never silent. A diff file absent is
+    /// nothing to say; one unreadable is said.
+    fn universe_refresh_pending(&self, report: &mut TickReport) {
+        let Some(refresh) = &self.universe_refresh else {
+            return;
+        };
+        let read = match std::fs::read(&refresh.diff_file) {
+            Ok(bytes) => pending_refresh(&bytes, &refresh.booted_sha256),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => Err(error.to_string()),
+        };
+        match read {
+            Ok(None) => {}
+            Ok(Some(pending)) => report.refuse(
+                "universe",
+                "UNIVERSE_REFRESH_PENDING",
+                format!("{}: {pending}", refresh.diff_file.display()),
+            ),
+            Err(why) => report.refuse(
+                "universe",
+                "UNIVERSE_DIFF_UNREADABLE",
+                format!("{}: {why}", refresh.diff_file.display()),
+            ),
+        }
     }
 
     /// `JUDGE_LAG` rows (`latency.rs`): every open `OBSERVING` / `SCENARIO_READY` candidate
@@ -5210,6 +5563,23 @@ impl Runner {
                 })
                 .collect();
             let written_arms = written.get(record.id.as_str()).unwrap_or(&none);
+            // Lead 46 L6: a playbook-PM package's candidate is followed by its playbook's PM
+            // variant (the manage pass's rule: the pair's playbook, PB-MOM for an intraday
+            // momentum rule).
+            let playbook = member.and_then(|m| {
+                let ir = &m.verified.compiled.frozen.ir;
+                if !stock_strategy::playbook::playbook_pm(ir) {
+                    return None;
+                }
+                let rule = ir.discovery.policy_ref.as_ref().and_then(DiscoveryRule::of)?;
+                match rule.pair_of_scope(record.id.structural_scope()) {
+                    Some((setup, timing)) => stock_strategy::playbook::of_pair(setup, timing),
+                    None if rule.kind() == DiscoveryKind::IntradayMomentum => {
+                        Some(stock_strategy::playbook::Playbook::Mom)
+                    }
+                    None => None,
+                }
+            });
             let input = CandidateArms {
                 candidate_id: record.id.as_str(),
                 instrument_id: instrument,
@@ -5228,6 +5598,7 @@ impl Runner {
                 market_newest_ns: newest.get(market.code()).copied(),
                 runner: &runner,
                 written: written_arms,
+                playbook,
             };
             pass.take(label_arms(&input, now_ns));
         }
@@ -5589,6 +5960,12 @@ impl Runner {
             }
         }
 
+        // The triggers held for fresh broker truth are judged again, as they
+        // were drafted (lead 46 2026-10-13).
+        if decides {
+            self.reinject_truth_holds(&mut drafts);
+        }
+
         // The candidates as the scan left them, before any account's planning
         // moved one: what a paper account's planner judges its drafts and
         // starters against, so the Shadow account's answer to a trigger
@@ -5909,11 +6286,44 @@ impl Runner {
                 derivation.set_event_source(MarketId::Us, None);
             }
         }
-        // Reads only the partitions whose generation moved
-        // (`DailyValueBook::refresh`).
-        if let Err(error) = self.grades.daily_values_mut().refresh(&markets) {
+        // Reads only the partitions whose generation moved, from the runner's
+        // window (`daily_values.rs`, "The runner's window").
+        let composition = &self.composition;
+        if let Err(error) = self
+            .grades
+            .daily_values_mut()
+            .refresh_since(&markets, |market| {
+                super::daily_values::runner_values_since(
+                    composition.boot.calendar(market),
+                    local_date_of(market, now.unix_ns),
+                )
+            })
+        {
             report.refuse("daily_values", "DAILY_VALUES_NOT_READ", error);
         }
+        // A reader reaching before the window (module doc there): no value, shown.
+        let before = self.grades.daily_values().before_window_reads();
+        if before > 0 {
+            let since: Vec<String> = markets
+                .iter()
+                .filter_map(|market| {
+                    self.grades
+                        .daily_values()
+                        .since(*market)
+                        .map(|since| format!("{} {since}", market.code()))
+                })
+                .collect();
+            report.refuse(
+                "daily_values",
+                "DAILY_VALUES_BEFORE_WINDOW",
+                format!(
+                    "{before} reads of a session before the window ({}) since boot",
+                    since.join(", ")
+                ),
+            );
+        }
+        // A morning universe refresh the restart has not taken (C1-4).
+        self.universe_refresh_pending(report);
         // Reads only the bases' partitions whose generation moved
         // (`RegimeBasisBook::refresh`).
         if markets.contains(&MarketId::Us)
@@ -6182,6 +6592,26 @@ impl Runner {
                 return;
             }
         };
+        // The past sessions' profiles the intraday setups read (`derive.rs`, "Intraday
+        // setups"): on the session's share count, as the baseline.
+        let profiles = match self.price_basis().share_actions(market, instrument, cutoff) {
+            Some(Err(why)) => Err((
+                "RVOL_TOD_SHARE_ACTIONS_UNREADABLE",
+                1,
+                format!("the share actions of {instrument} cannot be read: {why}"),
+            )),
+            actions => self.regular.tod_profiles_on(
+                market,
+                calendar,
+                instrument,
+                session,
+                cutoff,
+                actions.and_then(|read| read.ok()).as_ref(),
+            ),
+        };
+        if let Some(derivation) = self.derivation.as_mut() {
+            derivation.set_tod_profiles(&view.instrument, session, profiles);
+        }
         if let Some(derivation) = self.derivation.as_mut()
             && let Err(error) =
                 derivation.set_session_inputs(&view.instrument, market, session, inputs)
@@ -6895,8 +7325,11 @@ impl Runner {
         let quote = self.quotes.quote(view.market, instrument, now_ns)?;
         let vi = self.quotes.vi(view.market, instrument, now_ns);
         let broker_band = self.quotes.broker_limits(view.market, instrument, now_ns);
+        let (book, flow) = book_and_flow(self.quotes.as_mut(), view.market, instrument, now_ns);
         let mut facts = self.facts_with(view, instrument, scale, family, now_ns, quote, vi);
         facts.broker_band = broker_band;
+        facts.score_context.book = book;
+        facts.score_inputs.extend(flow);
         Ok(facts)
     }
 
@@ -6975,6 +7408,8 @@ impl Runner {
                 },
                 news_window: news.1,
                 rs_benchmark: self.rs_index(market, instrument, now_ns).ok(),
+                // Set by the caller that reads the book (`instrument_facts`).
+                book: None,
                 sector_stamps: sector_stamps(sector_context.as_ref()),
             },
         }
@@ -7243,15 +7678,44 @@ impl Runner {
         // The 3-month relative strength over the market and the sector (lead 46: the
         // producers the weight priors' strongest axis lacked).
         readings.extend(self.rs_readings(market, instrument, now_ns));
-        // Where the table names the instrument's sector index (approved), the two sector rows
-        // read it instead of the members (`derive_sector.rs`, lead 46 decision A).
+        // SB-64: the instrument's sector index today, weight-0 record rows (`sector_index.rs`) —
+        // from the book the tick read, through the sector context's pick.
+        let index_book = match market {
+            MarketId::Kr => &self.sector_index_book,
+            MarketId::Us => &self.us_sector_index_book,
+        };
+        let picked = sector_pick(sector_context);
+        readings.extend(super::sector_index::intraday_readings(
+            picked.clone(),
+            index_book,
+            now_ns,
+        ));
+        // Where the table names the instrument's sector index (approved), the sector rows read
+        // it instead of the members (`derive_sector.rs`, lead 46 decision A; the sector heat's
+        // today too, lead 46 2026-10-13): the RS rows on its daily lane, today on its intraday
+        // row (`sector_index::sector_today_reading`).
         if let Some(context) = sector_context.filter(|context| context.index.is_some()) {
             use stock_strategy::playbook::score::RS_3M_VS_SECTOR_PP;
+            let today = picked.as_ref().ok().map(|index| {
+                super::sector_index::sector_today_reading(
+                    index,
+                    index_book,
+                    self.today_phase(market, now_ns),
+                    self.regime_basis
+                        .sector_lanes(market, now_ns)
+                        .and_then(|lanes| lanes.get(*index).and_then(last_return_pct)),
+                    now_ns,
+                )
+            });
             for (id, reading) in &mut readings {
                 if *id == RS_3M_VS_SECTOR_PP {
                     *reading = context.rs_3m_vs_sector_pp.clone();
                 } else if *id == super::score_inputs::SECTOR_RS_STRENGTH {
                     *reading = context.sector_rs_strength.clone();
+                } else if *id == super::score_inputs::SECTOR_RETURN_TODAY_PCT
+                    && let Some(today) = &today
+                {
+                    *reading = today.clone();
                 }
             }
         }
@@ -7476,6 +7940,34 @@ impl Runner {
                 value: 1,
                 detail: format!("{instrument}: board {board} names no benchmark"),
             })
+    }
+
+    /// Where `now_ns` stands to `market`'s regular session of its local date
+    /// (`sector_index::TodayPhase`): the session's `[open, completion)` as `sector_heat` reads
+    /// it; a day without a session is before the open.
+    fn today_phase(&self, market: MarketId, now_ns: i64) -> super::sector_index::TodayPhase {
+        use super::sector_index::TodayPhase;
+        use chrono::TimeZone;
+        let calendar = self.composition.boot.calendar(market);
+        let tz = market_tz(market);
+        let date = local_datetime(now_ns, tz).date_naive();
+        let bounds = calendar.session_hours(date).ok().and_then(|hours| {
+            let midnight = tz
+                .from_local_datetime(&date.and_hms_opt(0, 0, 0)?)
+                .single()?
+                .timestamp_nanos_opt()?;
+            let at =
+                |minute: u16| midnight.checked_add(i64::from(minute).checked_mul(60_000_000_000)?);
+            Some((
+                at(hours.regular_open.minutes_since_midnight())?,
+                at(hours.session_complete.minutes_since_midnight())?,
+            ))
+        });
+        match bounds {
+            Some((open, close)) if open <= now_ns && now_ns < close => TodayPhase::InSession,
+            Some((_, close)) if now_ns >= close => TodayPhase::AfterClose,
+            _ => TodayPhase::BeforeOpen,
+        }
     }
 
     /// The sector index context of `instrument` at `now_ns` (`derive_sector.rs`): its sector key
@@ -8389,6 +8881,9 @@ impl Runner {
                             self.is_benchmark(instrument),
                             markets.get(instrument.as_str()).copied(),
                             &feeds,
+                            self.universe_refresh
+                                .as_ref()
+                                .and_then(|refresh| refresh.as_of.get(&market).copied()),
                         )
                     })
                     .collect()
@@ -8420,6 +8915,14 @@ impl Runner {
                 MarketId::Us => self.us_rank_book = book,
             }
         }
+        // The sector indexes (SB-64; KR industry indexes, US index ETFs), read at the same
+        // instant as the lists.
+        self.sector_index_book = self
+            .quotes
+            .sector_indexes(MarketId::Kr, at.decision_at_ns());
+        self.us_sector_index_book = self
+            .quotes
+            .sector_indexes(MarketId::Us, at.decision_at_ns());
         match injected_ranks {
             Ok(mut fresh) => {
                 let faults = std::mem::take(&mut fresh.discovery_faults);
@@ -8838,6 +9341,8 @@ impl Runner {
                 report.refuse("scan.release_trigger", error.code(), &error);
             }
         }
+        // The held triggers a Shadow batch judged this tick (`hold_for_truth`).
+        let mut judged_holds: BTreeSet<String> = BTreeSet::new();
         for read in reads {
             let account = read.key.account_id().to_owned();
             let market = read.key.market();
@@ -8850,6 +9355,17 @@ impl Runner {
                     || entries
                         .mains
                         .contains(&(account.clone(), candidate.as_str().to_owned()))
+                {
+                    continue;
+                }
+                // A trigger held for the Shadow account's broker truth since an
+                // earlier tick (`hold_for_truth`) was a paper account's draft
+                // at that tick already: judged once, never again.
+                if !shadow
+                    && self
+                        .truth_holds
+                        .get(candidate.as_str())
+                        .is_some_and(|hold| hold.since_ns < now_ns)
                 {
                     continue;
                 }
@@ -8985,7 +9501,25 @@ impl Runner {
                 )?;
                 continue;
             }
+            let mut batch = batch;
+            judged_holds.extend(self.hold_for_truth(&mut batch, &mine, at, report));
             report.skipped.extend(batch.skipped);
+            // 정민님 §19 ④ (2026-10-13): a card refused under the threshold, or with no
+            // score, stays on the watch list for its scenario's life — its trigger
+            // released under WATCH_BELOW_THRESHOLD (the why_not marker), rescored at every
+            // later trigger, promoted when it clears (the planner's
+            // `watch_promoted_on_rescore`), dropped with its scenario (`watch:DROPPED`).
+            let watching: BTreeSet<String> = batch
+                .no_trades
+                .iter()
+                .filter(|row| {
+                    row.missing_condition().is_some_and(|condition| {
+                        condition.starts_with("SCORE_BELOW_THRESHOLD")
+                            || condition.starts_with("SCORE_COVERAGE_LOW")
+                    })
+                })
+                .map(|row| row.candidate_id().as_str().to_owned())
+                .collect();
             gathered.no_trades.extend(batch.no_trades);
             let planned: BTreeSet<String> = batch
                 .plans
@@ -9005,8 +9539,12 @@ impl Runner {
                     }
                     CandidateDirective::MarkOrdered { .. } => {}
                     CandidateDirective::ReleaseTrigger { candidate, reason } => {
-                        if let Err(error) = self.scan.release_trigger(&candidate, reason.code(), at)
-                        {
+                        let code = if watching.contains(candidate.as_str()) {
+                            super::plan::WATCH_BELOW_THRESHOLD
+                        } else {
+                            reason.code()
+                        };
+                        if let Err(error) = self.scan.release_trigger(&candidate, code, at) {
                             report.refuse("scan.release_trigger", error.code(), &error);
                         }
                     }
@@ -9100,6 +9638,7 @@ impl Runner {
                 report,
             )?;
         }
+        self.end_unjudged_holds(&judged_holds, at, report);
         Ok(())
     }
 
@@ -9360,8 +9899,16 @@ impl Runner {
             .get(instrument)
             .filter(|fact| fact.at.decision_at_ns() <= now_ns)
             .map(|fact| fact.family);
+        let (book, flow) = book_and_flow(
+            &mut *run.quotes,
+            preview_account.market,
+            instrument,
+            now_ns,
+        );
         let mut facts = self.facts_with(truth, instrument, scale, family, now_ns, quote, vi);
         facts.broker_band = broker_band;
+        facts.score_context.book = book;
+        facts.score_inputs.extend(flow);
         let drafted = draft_for(
             record,
             scenario,
@@ -10274,9 +10821,13 @@ impl Runner {
                 report,
             );
             let mut seq = self.seq;
-            let result =
-                self.manage
-                    .on_kill(&account, read.view.kill.blocks_new_risk(), &mut seq, at);
+            let result = self.manage.on_kill_scoped(
+                &account,
+                read.view.kill.blocks_new_risk(),
+                &read.view.kill_scopes,
+                &mut seq,
+                at,
+            );
             self.manage_result(
                 "manage.on_kill",
                 result,
@@ -12456,5 +13007,28 @@ mod intraday_seed_timing {
             None,
             OPEN
         ));
+    }
+}
+
+#[cfg(test)]
+mod universe_refresh {
+    use super::pending_refresh;
+
+    /// C1-4's marker: a diff pinning another shadow config is a pending refresh, never silent;
+    /// the booted one is nothing to say; a file that is not a diff is said.
+    #[test]
+    fn a_universe_diff_pinning_another_config_is_a_pending_refresh() {
+        let diff = br#"{"schema": "universe_diff.v1", "deployed_at": "2026-10-14T07:30:00+09:00",
+            "shadow_config_sha256": "new", "added": [{}, {}], "removed": [{}]}"#;
+        assert_eq!(pending_refresh(diff, "new"), Ok(None));
+        let pending = pending_refresh(diff, "old")
+            .expect("a diff")
+            .expect("pending");
+        assert!(
+            pending.starts_with("deployed 2026-10-14T07:30:00+09:00 resolves +2 -1"),
+            "{pending}"
+        );
+        assert!(pending_refresh(b"{}", "old").is_err());
+        assert!(pending_refresh(b"not json", "old").is_err());
     }
 }

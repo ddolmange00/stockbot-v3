@@ -125,6 +125,47 @@ impl HumanHandoff {
     }
 }
 
+/// What a scoped kill covers (lead 46 2026-10-13): one strategy or one
+/// instrument of the command's account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum KillScopeKind {
+    /// Every position and entry of one strategy (`StrategyId`).
+    #[serde(rename = "STRATEGY")]
+    Strategy,
+    /// Every position and entry of one instrument.
+    #[serde(rename = "INSTRUMENT")]
+    Instrument,
+}
+
+impl KillScopeKind {
+    /// Stable contract string (`kill_scopes.scope_kind`).
+    pub const fn code(self) -> &'static str {
+        match self {
+            KillScopeKind::Strategy => "STRATEGY",
+            KillScopeKind::Instrument => "INSTRUMENT",
+        }
+    }
+
+    /// The kind named by `code`.
+    pub fn from_code(code: &str) -> Option<KillScopeKind> {
+        match code {
+            "STRATEGY" => Some(KillScopeKind::Strategy),
+            "INSTRUMENT" => Some(KillScopeKind::Instrument),
+            _ => None,
+        }
+    }
+}
+
+/// One scoped kill's scope: its kind and the strategy or instrument id.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KillScope {
+    /// Strategy or instrument.
+    pub kind: KillScopeKind,
+    /// The strategy id or the instrument id, verbatim.
+    pub id: String,
+}
+
 /// Effect of an accepted command. Account controls are applied by the host in
 /// the same transaction as the receipt; handoffs travel to execd as evidence;
 /// lifecycle effects are carried out by the host after that receipt is durable.
@@ -146,6 +187,18 @@ pub enum HumanEffect {
     /// Lift the account's new-risk pause. The host refuses it while the kill
     /// switch is engaged or when no pause is in force.
     ResumeNewRisk,
+    /// Engage a scoped kill (lead 46 2026-10-13): new risk of the scope
+    /// refused, its resting buys withdrawn, exits never held.
+    KillScopeActivate {
+        /// The scope.
+        scope: KillScope,
+    },
+    /// Release an engaged scoped kill (manual, as [`HumanEffect::KillRelease`]).
+    /// The host refuses it when the scope is not engaged.
+    KillScopeRelease {
+        /// The scope.
+        scope: KillScope,
+    },
     /// Take this runtime out of service through its own shutdown plan. Not a
     /// handoff: the host that persisted this receipt is the process that drains.
     Drain,
@@ -240,12 +293,44 @@ fn account_target(request: &HumanRequest) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// The scope a scoped-kill command names: a SYSTEM target equal to the
+/// account, and exactly the payload `scope_kind` (`STRATEGY` | `INSTRUMENT`)
+/// and a non-blank `scope_id`.
+fn scope_target(request: &HumanRequest) -> Result<KillScope, &'static str> {
+    let command = &request.command;
+    if command.target().kind() != EntityKind::System
+        || command.target().id().as_str() != request.account.as_str()
+        || command.payload().iter().count() != 2
+    {
+        return Err(
+            "scoped kills require SYSTEM target equal to account and a payload of scope_kind and scope_id",
+        );
+    }
+    let text = |key: &str| match command.payload().get(key) {
+        Some(PayloadValue::Text(text)) => Some(text.trim().to_owned()),
+        _ => None,
+    };
+    let kind = text("scope_kind")
+        .as_deref()
+        .and_then(KillScopeKind::from_code)
+        .ok_or("scope_kind must be STRATEGY or INSTRUMENT")?;
+    let id = text("scope_id")
+        .filter(|id| !id.is_empty() && id.len() <= 256)
+        .ok_or("scope_id must be a non-blank id of at most 256 bytes")?;
+    Ok(KillScope { kind, id })
+}
+
 fn effect(
     request: &HumanRequest,
     position: Option<&PositionControl>,
 ) -> Result<HumanEffect, &'static str> {
     let command = &request.command;
     let kind = match command.kind() {
+        HumanCommandKind::RiskReducing(RiskReducing::KillScopeActivate) => {
+            return Ok(HumanEffect::KillScopeActivate {
+                scope: scope_target(request)?,
+            });
+        }
         HumanCommandKind::RiskReducing(kind) => kind,
         // The two manual brake releases `STRATEGY.md` §8 asks for. They reach
         // this point only with all five `IMP-60` §4 axes bound to this command
@@ -257,6 +342,11 @@ fn effect(
         HumanCommandKind::RiskIncreasing(RiskIncreasing::ResumeNewRisk) => {
             account_target(request)?;
             return Ok(HumanEffect::ResumeNewRisk);
+        }
+        HumanCommandKind::RiskIncreasing(RiskIncreasing::KillScopeRelease) => {
+            return Ok(HumanEffect::KillScopeRelease {
+                scope: scope_target(request)?,
+            });
         }
         HumanCommandKind::RiskIncreasing(
             RiskIncreasing::Add | RiskIncreasing::NewEntry | RiskIncreasing::LiveEnable,
@@ -279,6 +369,10 @@ fn effect(
             account: request.account.clone(),
         })),
         RiskReducing::Reduce | RiskReducing::Exit => None,
+        // Answered above, with its scope.
+        RiskReducing::KillScopeActivate => {
+            return Err("scoped kill reached the account arm");
+        }
     };
     if let Some(effect) = account_scoped {
         account_target(request)?;

@@ -3040,6 +3040,11 @@ impl ExecutionAdapter for PaperPreflight<'_> {
         let inputs = self.tape.market_inputs(
             handoff.order.instrument_id(),
             handoff.order.account_id(),
+            handoff
+                .plan
+                .intents
+                .first()
+                .map(|intent| intent.strategy_id().as_str()),
             handoff.order.side() == Side::Buy,
             now_ns,
         )?;

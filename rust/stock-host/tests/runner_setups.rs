@@ -1958,14 +1958,14 @@ fn link_seq(rig: &Rig, kind: &str, id: &str) -> i64 {
         .expect("seq")
 }
 
-/// STR-31 §5 (IN-0035): two setup pairs trigger in one tick, D1's entry key
-/// the earlier (the tape's `ENTRY_PM_INTENT` links say so), and the planner
-/// arbitrates them in the capital order all the same: C3 before D1, the
-/// repository's table ranking C3 first. Both are granted, and the tape states
-/// the order — C3's capital decision takes the earlier delivery sequence —
-/// each link stating its pair's rank and cap as the table gives them.
+/// Lead 46 L5 (was STR-31 §5's rank order): two setup pairs trigger in one tick, D1's entry
+/// key the earlier (the tape's `ENTRY_PM_INTENT` links say so), and the planner arbitrates them
+/// by the cards' grade, then score, then the entry key — the table's rank (C3 first) orders
+/// nothing. Both are granted, the tape states the order (the capital decision first arbitrated
+/// takes the earlier delivery sequence), and each link still states its pair's rank and cap as
+/// the table gives them.
 #[test]
-fn capital_rank_orders_same_tick_requests() {
+fn the_cards_then_the_entry_key_order_same_tick_requests() {
     let (c3_rank, c3_cap) = s03s_t4("C3_SMA50_FIRST_TOUCH");
     let (d1_rank, _) = s03s_t4("D1_BOX_BOTTOM");
     assert!(
@@ -1989,7 +1989,23 @@ fn capital_rank_orders_same_tick_requests() {
     );
     let (c3_seq, c3_numbers) = capital_link(&rig, &c3.candidate(), at);
     let (d1_seq, d1_numbers) = capital_link(&rig, &d1.candidate(), at);
-    assert!(c3_seq < d1_seq, "C3 is arbitrated first: {c3_seq} {d1_seq}");
+    // Grade A → D (none stated: the base B), then the higher score; equal → D1's earlier key.
+    let place = |numbers: &BTreeMap<String, i64>| {
+        let grade = ["a", "b", "c", "d"]
+            .iter()
+            .position(|grade| numbers.get(&format!("score_grade_{grade}")) == Some(&1))
+            .unwrap_or(1);
+        (
+            grade,
+            std::cmp::Reverse(numbers.get("score_ppm").copied().unwrap_or(0)),
+        )
+    };
+    let c3_first = place(&c3_numbers) < place(&d1_numbers);
+    assert_eq!(
+        c3_seq < d1_seq,
+        c3_first,
+        "grade, score, then the entry key: C3 {c3_numbers:?} D1 {d1_numbers:?}"
+    );
     assert_eq!(c3_numbers["capital_rank"], c3_rank);
     assert_eq!(d1_numbers["capital_rank"], d1_rank);
     assert_eq!(c3_numbers["setup_cap"], c3_cap);
@@ -1999,7 +2015,7 @@ fn capital_rank_orders_same_tick_requests() {
 /// No per-pair concurrency cap (정민님 2026-10-13 03:0x, the account limits
 /// alone arbitrate) — here a table whose C4 row says `max_concurrent` 1. Two
 /// C4 candidates trigger in one tick and both are ordered: the first in the
-/// capital order (the same rank, so the earlier entry key) finds the pair
+/// capital order (the same card's grade and score, so the earlier entry key) finds the pair
 /// empty, `setup_open` 0; the second finds the first's grant, `setup_open` 1,
 /// and its capital link records `setup_cap_reached` — a record, no
 /// `CAPITAL_DENY` row.
@@ -2281,7 +2297,8 @@ fn d3_ladder_fixed_at_discovery_never_adds_below() {
 /// planned rising-quantity ladder — the setup ladder's prices E 9 900, 9 700,
 /// 9 600 with the scenario's ATR read back from its cushion (X 9 500 − H
 /// 9 300 = 0.5 ATR → ATR 400): 9 600 is 100 under 9 700, nearer than 0.5 ATR,
-/// so it goes; money 1:2 on the two left, sized by L = 4 % of the base, under
+/// so it goes; money 1:2 on the two left, sized by L = 4 % of the base × the card's grade
+/// step (score rule .8: the fixture's readings score C, × 0.75 = 3 %), under
 /// the profile's 30 % notional cap (which binds at this narrow stop); the plan
 /// is frozen DECLARED_RISING, the deeper leg buys more, and nothing is added
 /// beyond it.
@@ -2303,10 +2320,13 @@ fn c3_ladder_1_2_2_fixed_at_discovery() {
         numbers["planned_rungs_ladder"], 1,
         "the leg at 9 600 is nearer than 0.5 ATR"
     );
+    // Score rule .8 (lead 46 C2 review 4): the grade is the score's — this fixture's readings
+    // score C, so L = 4 % × 0.75 of the base (was the forced B under half coverage).
+    assert_eq!(numbers["score_grade_c"], 1, "the fixture's card grades C");
     assert_eq!(
         numbers["ladder_profile_loss"],
-        OPENING * 4 / 100,
-        "L = 4 % of the base"
+        OPENING * 3 / 100,
+        "L = 4 % × C 0.75 of the base"
     );
     assert_eq!(numbers["ladder_notional_capped"], 1);
     assert_eq!(numbers["final_mult"], 1_000_000, "no axis scales L");
@@ -3094,8 +3114,9 @@ fn breakout_run(lake: &Path, fixture: Fixture) -> (Rig, CandidateTrace) {
 /// 09:30 close of 9,850 in it) triggers in the same tick. S04's admitted
 /// intents, candidate record, no-trade rows and tape links — its capital
 /// decision's numbers among them — are the same, and its order the same
-/// limit and size; in the shared tick the planner arbitrates the setup pair
-/// first (setup pairs, then every other draft).
+/// limit and size; in the shared tick the planner arbitrates by the playbook card's grade
+/// across every draft (lead 46 pre-install review 8, decision h): C4's card grades C (score
+/// rule .8), S04 1.4.0's draft has no card (the base B), so S04's decision comes first.
 #[test]
 fn s04_1_4_0_decisions_unchanged() {
     // The other instrument prints too before 09:30: new risk stops on a
@@ -3156,11 +3177,12 @@ fn s04_1_4_0_decisions_unchanged() {
         "C4 decides in the shared tick\n{}",
         explain(&beside_rig)
     );
-    let (c4_seq, _) = capital_link(&beside_rig, &c4.candidate(), at);
+    let (c4_seq, c4_numbers) = capital_link(&beside_rig, &c4.candidate(), at);
     let (s04_seq, _) = capital_link(&beside_rig, &S04_BREAKOUT.candidate(), at);
+    assert_eq!(c4_numbers["score_grade_c"], 1, "C4's card grades C");
     assert!(
-        c4_seq < s04_seq,
-        "the setup pair is arbitrated first: {c4_seq} {s04_seq}"
+        s04_seq < c4_seq,
+        "grade B (S04, no card) before C4's C: {s04_seq} {c4_seq}"
     );
     assert_eq!(
         beside_rig.order(&shared).intent().limit_price(),

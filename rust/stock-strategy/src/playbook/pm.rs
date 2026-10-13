@@ -29,6 +29,30 @@
 //! the close its lot is managed as a swing, the day's structure low as its hard stop and the M15
 //! swing low as its trail ([`PmParams::after_close`]).
 //!
+//! **Core invalidation per playbook** (정민님 §19 ⑨, lead 46 approved 2026-10-13 17:3x; rule .4,
+//! [`Invalidation`]): where the scenario's reason to be held is gone before `X` breaks, judged on
+//! completed bars only (no wick), one definition and at most one confirmation (decision h). It
+//! replaces `ANTICIPATORY_STOP` and `REVERSE_SIGNAL` for playbook lots; a lot of any other
+//! package keeps them. `X`'s close confirmation (§4-1 `EXIT_BY_AVG`), `H`, the failed breakout
+//! (PB-BRK B1) and an adverse filing stay the exits; these conditions only raise the stop, withdraw
+//! the legs not yet filled, or are recorded:
+//!
+//! | code | playbook | definition (confirmation) | action |
+//! |---|---|---|---|
+//! | `PM_INVALID_BRK_B2` | PB-BRK | within [`B2_WINDOW_SESSIONS`] D1 bars after the breakout bar, none closed over `pivot + 1 ATR` ([`B2_FOLLOW_THROUGH_ATR_PPM`]) and one closed under the pivot | raise to the breakout band's floor `pivot − 0.5 ATR − (X − H)` |
+//! | `PM_INVALID_BRKPB_P2` · `PM_INVALID_RET_P2` | PB-BRK-PB · PB-RET | the pullback's volume — the score row `pullback_volume_ratio`, one definition — over [`P2_PULLBACK_VOLUME_RATIO_PPM`] | withdraw the legs |
+//! | `PM_INVALID_RET_P3` | PB-RET | [`P3_CLOSES`] completed M15 closes in a row under `level × (1 − b)`, `X` unbroken | withdraw the legs |
+//! | `PM_INVALID_PULL_L1` | PB-PULL | a confirmed D1 lower low after the fill (confirmation: the latest D1 close under the D1 SMA [`L1_TREND_SMA`]) | withdraw the legs |
+//! | `PM_INVALID_PULL_L2` | PB-PULL | the pullback deeper than [`L2_DEPTH_ATR_PPM`] D1 ATR under the highest D1 high of the pullback window, legs open | recorded only |
+//! | `PM_INVALID_REV_R2` | PB-REV | [`R2_WINDOW_SESSIONS`] D1 bars after the fill, none closed over the range's low (`E`) | raise to the spring's low (`X`) |
+//! | `PM_INVALID_MOM_M2` | PB-MOM | the latest completed M15 close under the session VWAP ∧ the session RVOL under [`M2_RVOL_MIN_PPM`] | raise to the entry bar's low |
+//! | `PM_INVALID_EVT_E2` | PB-EVT F2 | a D1 close under the gap's midpoint `(prior close + gap open) / 2` | withdraw the legs |
+//!
+//! PB-EVT F1's "D1 close under the gap day's low" is `X` itself (the pair's `X` is that low, a band
+//! only moves it up): §4-1's close confirmation. PB-BRK B3 ("the breakout day's volume multiple
+//! under 1.0") is the card's `breakout_volume_multiple` row, recorded at the entry. A withdrawal
+//! names [`NEXT_SUPPORT_LINK`] (the support revision's cause). Each condition acts once a lot.
+//!
 //! A variant applies to a lot whose package pins `SETUP_SCENARIO_FACTORY_V2` (the STR-32 package
 //! versions); every other lot keeps its package's position policy. Every number is `[U]`,
 //! preregistered here; changing one bumps [`PM_RULE`] (a new trial, STRATEGY §11).
@@ -38,7 +62,7 @@ use stock_domain::numeric::Price;
 use super::Playbook;
 
 /// Rule version of this module (bump on any change of a variant's numbers).
-pub const PM_RULE: &str = "playbook-pm.2026-10-13.3";
+pub const PM_RULE: &str = "playbook-pm.2026-10-13.4";
 
 /// A management variant (module doc table).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -243,10 +267,132 @@ pub const ZONE_ADD_BREAKOUT_CODE: &str = "PM_ADD_ZONE_BREAKOUT";
 /// The zone machine's add on the first pullback into a broken band, reclaimed.
 pub const ZONE_ADD_RETEST_CODE: &str = "PM_ADD_ZONE_RETEST";
 
+/// PB-BRK B2: the D1 bars after the breakout bar the follow-through is waited for [U].
+pub const B2_WINDOW_SESSIONS: usize = 3;
+/// PB-BRK B2: the follow-through, a D1 close over `pivot +` this many D1 ATR (ppm) [U].
+pub const B2_FOLLOW_THROUGH_ATR_PPM: i64 = 1_000_000;
+/// PB-BRK-PB / PB-RET P2: the pullback's volume ratio (ppm) over which it falls on heavy volume
+/// [U].
+pub const P2_PULLBACK_VOLUME_RATIO_PPM: i64 = 1_500_000;
+/// PB-RET P3: completed M15 closes in a row under the level [U].
+pub const P3_CLOSES: usize = 2;
+/// PB-PULL L1: the trend average the lower low is confirmed under, a D1 SMA of this period [U]
+/// (lead 46: the PULL trend's average).
+pub const L1_TREND_SMA: usize = 50;
+/// PB-PULL L2: the pullback depth recorded past this many D1 ATR (ppm) [U].
+pub const L2_DEPTH_ATR_PPM: i64 = 3_000_000;
+/// PB-REV R2: the D1 bars after the fill a close back over the range's low is waited for [U].
+pub const R2_WINDOW_SESSIONS: usize = 3;
+/// PB-MOM M2: the session RVOL (ppm) under which the momentum is lost [U].
+pub const M2_RVOL_MIN_PPM: i64 = 1_000_000;
+/// PB-EVT E2: the gap day — an open at least this multiple (ppm) of the prior close (F1's
+/// episodic pivot's gap) — among the D1 bars ending at or before the fill [U].
+pub const E2_GAP_OPEN_PPM: i64 = 1_100_000;
+/// PB-EVT E2: how many D1 bars back from the fill the gap day is looked for (F2's window).
+pub const E2_GAP_LOOKBACK: usize = 20;
+
+/// What a core invalidation does (module doc).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InvalidAction {
+    /// The stop rises to the condition's level (raise-only, the reducer's).
+    Raise,
+    /// The legs not yet filled are withdrawn ([`NEXT_SUPPORT_LINK`]).
+    Wait,
+    /// Recorded only.
+    Record,
+}
+
+/// A core invalidation condition (module doc table).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Invalidation {
+    /// PB-BRK B2: no follow-through.
+    BrkB2,
+    /// PB-BRK-PB P2: the pullback on heavy volume.
+    BrkPbP2,
+    /// PB-RET P2: the pullback on heavy volume.
+    RetP2,
+    /// PB-RET P3: closes under the level.
+    RetP3,
+    /// PB-PULL L1: the trend broke.
+    PullL1,
+    /// PB-PULL L2: the pullback too deep.
+    PullL2,
+    /// PB-REV R2: the test failed.
+    RevR2,
+    /// PB-MOM M2: the momentum lost.
+    MomM2,
+    /// PB-EVT E2: under the gap's midpoint.
+    EvtE2,
+}
+
+impl Invalidation {
+    /// Every condition, in the table's order.
+    pub const ALL: [Invalidation; 9] = [
+        Invalidation::BrkB2,
+        Invalidation::BrkPbP2,
+        Invalidation::RetP2,
+        Invalidation::RetP3,
+        Invalidation::PullL1,
+        Invalidation::PullL2,
+        Invalidation::RevR2,
+        Invalidation::MomM2,
+        Invalidation::EvtE2,
+    ];
+
+    /// Stable code (`PM_INVALID_<playbook>_<n>`).
+    pub const fn code(self) -> &'static str {
+        match self {
+            Invalidation::BrkB2 => "PM_INVALID_BRK_B2",
+            Invalidation::BrkPbP2 => "PM_INVALID_BRKPB_P2",
+            Invalidation::RetP2 => "PM_INVALID_RET_P2",
+            Invalidation::RetP3 => "PM_INVALID_RET_P3",
+            Invalidation::PullL1 => "PM_INVALID_PULL_L1",
+            Invalidation::PullL2 => "PM_INVALID_PULL_L2",
+            Invalidation::RevR2 => "PM_INVALID_REV_R2",
+            Invalidation::MomM2 => "PM_INVALID_MOM_M2",
+            Invalidation::EvtE2 => "PM_INVALID_EVT_E2",
+        }
+    }
+
+    /// Parses [`Invalidation::code`].
+    pub fn from_code(code: &str) -> Option<Invalidation> {
+        Invalidation::ALL.into_iter().find(|it| it.code() == code)
+    }
+
+    /// What it does (module doc table).
+    pub const fn action(self) -> InvalidAction {
+        match self {
+            Invalidation::BrkB2 | Invalidation::RevR2 | Invalidation::MomM2 => InvalidAction::Raise,
+            Invalidation::BrkPbP2
+            | Invalidation::RetP2
+            | Invalidation::RetP3
+            | Invalidation::PullL1
+            | Invalidation::EvtE2 => InvalidAction::Wait,
+            Invalidation::PullL2 => InvalidAction::Record,
+        }
+    }
+
+    /// The conditions a lot of `playbook` is judged by (module doc table).
+    pub const fn of(playbook: Playbook) -> &'static [Invalidation] {
+        match playbook {
+            Playbook::Brk => &[Invalidation::BrkB2],
+            Playbook::BrkPb => &[Invalidation::BrkPbP2],
+            Playbook::Ret => &[Invalidation::RetP2, Invalidation::RetP3],
+            Playbook::Pull => &[Invalidation::PullL1, Invalidation::PullL2],
+            Playbook::Rev => &[Invalidation::RevR2],
+            Playbook::Mom => &[Invalidation::MomM2],
+            Playbook::Evt => &[Invalidation::EvtE2],
+        }
+    }
+}
+
+/// The link a withdrawal of the legs names (module doc): the support revision's cause.
+pub const NEXT_SUPPORT_LINK: &str = "SCENARIO_NEXT_SUPPORT";
+
 /// Every code a playbook raise records: [`record_code`]'s and the zone machine's (the desk's
 /// evidence reader lists them as the categories of `pm_reason`, `stock-host`
 /// `surface_http/runtime/evidence.rs`).
-pub const RECORD_CODES: [&str; 9] = [
+pub const RECORD_CODES: [&str; 12] = [
     "PM_BREAKEVEN_1R",
     "PM_BREAKEVEN",
     "PM_SWING_LOW_M3",
@@ -256,6 +402,9 @@ pub const RECORD_CODES: [&str; 9] = [
     "PM_MOVING_AVERAGE",
     ZONE_BREAKOUT_CODE,
     ZONE_REJECT_CODE,
+    Invalidation::BrkB2.code(),
+    Invalidation::RevR2.code(),
+    Invalidation::MomM2.code(),
 ];
 
 /// The decision record's code for a raise of `params` for `reason` (lead 46, 2026-10-13: the desk
@@ -437,6 +586,22 @@ mod tests {
             raise(&brk, &facts(11_500, false)),
             Some((p(10_600), RaiseReason::MovingAverage))
         );
+    }
+
+    /// ⑨: every condition's code parses back, each playbook is judged by its own, and the raise
+    /// codes are the recorded raise categories.
+    #[test]
+    fn the_invalidation_table() {
+        for it in Invalidation::ALL {
+            assert_eq!(Invalidation::from_code(it.code()), Some(it));
+            assert!(it.code().starts_with("PM_INVALID_"));
+            if it.action() == InvalidAction::Raise {
+                assert!(RECORD_CODES.contains(&it.code()), "{it:?}");
+            }
+        }
+        assert_eq!(Invalidation::of(Playbook::Brk), &[Invalidation::BrkB2]);
+        assert_eq!(Invalidation::PullL2.action(), InvalidAction::Record);
+        assert_eq!(Invalidation::of(Playbook::Mom), &[Invalidation::MomM2]);
     }
 
     /// PM-MOM: only the M3 swing low, no break-even step.

@@ -9,7 +9,7 @@ use std::cmp::Ordering;
 use stock_strategy::playbook::Playbook;
 use stock_strategy::playbook::score::{
     self, BRK, BRK_PB, COVERAGE_CAP_PPM, Grade, IndicatorStatus, MOM, Norm, PULL, REV,
-    RegimeBucket, SCORE_RULE, ScoreCard, all_tables, allocation_order, table, table_in,
+    RegimeBucket, SCORE_RULE, ScoreCard, all_tables, allocation_order, group_of, table, table_in,
 };
 
 const PPM: u32 = 1_000_000;
@@ -364,7 +364,11 @@ fn grade_boundaries() {
 
     // 0.79999 → t = 0.899995, f 899_995 (× 100_000 = 89_999.5k): Σ = 749_999.5k → ⌊⌋
     // 749_999 → B.
-    inputs[12] = ("sector_rs_strength", Some(0.799_99));
+    let at_sector = inputs
+        .iter()
+        .position(|(id, _)| *id == "sector_rs_strength")
+        .expect("the sector RS row");
+    inputs[at_sector] = ("sector_rs_strength", Some(0.799_99));
     let below = card(Playbook::Brk, &inputs);
     assert_eq!(f_of(&below, "sector_rs_strength"), Some(899_995));
     assert_eq!(below.score_ppm, Some(749_999));
@@ -543,8 +547,11 @@ fn band_is_a_tent_with_a_plateau() {
     for (playbook, _, rows) in all_tables() {
         for row in rows {
             let banded = matches!(row.norm, Norm::Band { .. });
+            // Rule .7: the tiers rank is a band on PB-PULL and PB-BRK-PB (PULLBACK_IN_UPTREND
+            // full, ALIGNED_UP half), linear on PB-BRK.
             let expected = row.id == "rvol_tod"
-                || (playbook == Playbook::Mom && row.id == "intraday_change_pct");
+                || (playbook == Playbook::Mom && row.id == "intraday_change_pct")
+                || (row.id == "tiers_alignment_rank" && playbook != Playbook::Brk);
             assert_eq!(banded, expected, "{} {}", playbook.code(), row.id);
         }
     }
@@ -770,4 +777,52 @@ fn worked_pb_mom() {
     assert_eq!(c.coverage, 1.0);
     assert_eq!(c.grade, Grade::B);
     assert!(c.unrecognized.is_empty());
+}
+
+/// ec's §15 card reads a row's group from its id alone (`score::group_of`): every table states
+/// one group per id, and `group_of` gives it; an id no table reads has none.
+#[test]
+fn every_id_has_one_group() {
+    let mut seen: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
+    for (playbook, bucket, rows) in all_tables() {
+        for row in rows {
+            let group = *seen.entry(row.id).or_insert(row.group);
+            assert_eq!(
+                group, row.group,
+                "{} is {group} in one table and {} in {playbook:?} {bucket:?}",
+                row.id, row.group
+            );
+            assert_eq!(group_of(row.id), Some(row.group));
+        }
+    }
+    assert_eq!(group_of("no_such_row"), None);
+}
+
+/// SB-64: a record row is no table's row, is never reported unrecognized, and leaves the score
+/// and the coverage as they are (weight 0).
+#[test]
+fn record_rows_are_never_scored() {
+    for (playbook, bucket, rows) in all_tables() {
+        for (id, _) in score::RECORD_ROWS {
+            assert!(
+                !rows.iter().any(|row| row.id == id),
+                "{id} is a row of {playbook:?} {bucket:?}"
+            );
+        }
+    }
+    let base = score::score(Playbook::Pull, &[("trend_d1_hh_hl", Some(1.0))]).expect("a table");
+    let with = score::score(
+        Playbook::Pull,
+        &[
+            ("trend_d1_hh_hl", Some(1.0)),
+            ("sector_index_intraday_pct", Some(2.5)),
+            ("book_age_ms", None),
+        ],
+    )
+    .expect("a table");
+    assert_eq!(with.score_ppm, base.score_ppm);
+    assert_eq!(with.coverage_ppm, base.coverage_ppm);
+    assert!(with.unrecognized.is_empty(), "{:?}", with.unrecognized);
+    assert_eq!(score::record_scale("short_volume_ratio"), Some(6));
+    assert_eq!(score::record_scale("trend_d1_hh_hl"), None);
 }

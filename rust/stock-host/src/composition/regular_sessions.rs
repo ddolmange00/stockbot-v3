@@ -377,6 +377,69 @@ impl RegularSessionBook {
         Ok(rebased)
     }
 
+    /// The cumulative regular profiles ([`RegularDay::profile`]) of `instrument`'s newest
+    /// [`BASELINE_SESSIONS`] known sessions before `session`, as knowable at `cutoff_ns`, on
+    /// `session`'s share count as [`Self::tod_baseline_on`] puts them — what the derivation's
+    /// intraday setups read the time-of-day RVOL against at any offset (`derive.rs`,
+    /// "Intraday setups"). The same refusals: `RVOL_TOD_BASELINE_SHORT` with how many,
+    /// `RVOL_TOD_SPLIT_UNRESOLVED`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tod_profiles_on(
+        &self,
+        market: MarketId,
+        calendar: &dyn MarketCalendar,
+        instrument: &str,
+        session: NaiveDate,
+        cutoff_ns: i64,
+        actions: Option<&ShareActions>,
+    ) -> std::result::Result<Vec<[i64; PROFILE_STEPS]>, (&'static str, i64, String)> {
+        let mut past: Vec<(NaiveDate, [i64; PROFILE_STEPS])> =
+            Vec::with_capacity(BASELINE_SESSIONS);
+        let mut day = session;
+        for _ in 0..BASELINE_LOOKBACK_SESSIONS {
+            let Some(before) = previous_session(calendar, day) else {
+                break;
+            };
+            day = before;
+            if let Some(held) = self.day(market, day, instrument, cutoff_ns) {
+                past.push((day, held.profile));
+            }
+            if past.len() == BASELINE_SESSIONS {
+                break;
+            }
+        }
+        if past.len() < BASELINE_SESSIONS {
+            return Err((
+                "RVOL_TOD_BASELINE_SHORT",
+                i64::try_from(past.len()).unwrap_or(i64::MAX),
+                format!(
+                    "{} known sessions of {instrument} before {session}, fewer than {BASELINE_SESSIONS}",
+                    past.len()
+                ),
+            ));
+        }
+        let first = past.last().map_or(session, |(day, _)| *day);
+        if let Some(action) = unresolved_share_action(actions, first, session) {
+            return Err((
+                "RVOL_TOD_SPLIT_UNRESOLVED",
+                1,
+                format!(
+                    "a share action of {instrument} on {} inside the baseline window                      {first}..{session} states no factor ({})",
+                    action.date, action.status
+                ),
+            ));
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+        let rebased = past
+            .into_iter()
+            .map(|(day, profile)| {
+                let factor = share_rebase(actions, day, session);
+                profile.map(|volume| (volume as f64 * factor).round() as i64)
+            })
+            .collect();
+        Ok(rebased)
+    }
+
     /// The RVOL baseline of `instrument` for `session`, as knowable at
     /// `cutoff_ns` (module doc), with no share-count ledger read: the
     /// sessions' volumes as stored.

@@ -203,6 +203,11 @@ pub const RUNNER_FACTS_DDL: &str = include_str!("../migrations/runner_facts.sql"
 /// the runner's scenario factory reads, for the desk's pattern scenario.
 pub const RUNNER_CONFLUENCE_DDL: &str =
     include_str!("../migrations/runner_structure_confluence.sql");
+/// The scoped kill switches (`migrations/kill_scopes.sql`, generation 24, lead 46
+/// 2026-10-13): a strategy's or an instrument's kill under an account — the account
+/// kill's contract on that scope, moved by the operator's human command with the
+/// account's control revision.
+pub const KILL_SCOPES_DDL: &str = include_str!("../migrations/kill_scopes.sql");
 
 /// The research attempts (`migrations/research_attempt.sql`, generation 18):
 /// each execution of a registered trial, its `RUNNING` start committed before
@@ -258,6 +263,7 @@ pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/runtime_nav_point.sql"),
     include_str!("../migrations/runtime_lot_actions.sql"),
     include_str!("../migrations/runner_structure_confluence.sql"),
+    include_str!("../migrations/kill_scopes.sql"),
 );
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
@@ -370,7 +376,11 @@ pub const RUNTIME_DDL: &str = concat!(
 /// Generation 23 adds [`RUNNER_CONFLUENCE_DDL`] (`runner_structure_confluence`, SB-55 — the
 /// runner's confluence bands for the desk's pattern scenario): additive, empty at migration (the
 /// next display pass publishes the set), read by no decision — no existing table changes.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 23;
+/// Generation 24 adds [`KILL_SCOPES_DDL`] (`kill_scopes`, the scoped kill switches, lead 46
+/// 2026-10-13): additive, empty at migration (no scope is engaged before an operator engages
+/// it), no existing table or row changes. A generation-23 build refuses the file afterwards, so
+/// a binary rollback across it needs the pre-migration copy of `runtime.sqlite`.
+pub const RUNTIME_SCHEMA_VERSION: i64 = 24;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = concat!(

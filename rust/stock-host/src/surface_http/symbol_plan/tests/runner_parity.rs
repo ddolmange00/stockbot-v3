@@ -253,6 +253,7 @@ fn runner_plan(source: &str, version: &str, data: &Value, nav: i64) -> StarterBa
         )
         .expect("snapshot"),
         kill: KillView::Absent,
+        kill_scopes: Default::default(),
         paused: false,
         clock_blocks_new_risk: false,
         draining: false,

@@ -349,6 +349,7 @@ impl World {
             capability("THESIS.INVALIDATION", "LAKE_D1", 35_100_000_000_000),
             capability("ACCUMULATION.TRANCHE_DUE", "LAKE_D1", 35_100_000_000_000),
             capability("STRUCTURE.SETUPS", "LAKE_D1", 35_100_000_000_000),
+            capability("STRUCTURE.SETUPS_M15", "KIS_WS", 60 * minute),
         ]
         .into_iter()
         .filter(|block| {
@@ -359,7 +360,9 @@ impl World {
         })
         // The setup packages' capability: stated only when one is deployed.
         .filter(|block| {
-            self.with_setups || !block.starts_with("[capabilities.\"STRUCTURE.SETUPS\"]")
+            self.with_setups
+                || !(block.starts_with("[capabilities.\"STRUCTURE.SETUPS\"]")
+                    || block.starts_with("[capabilities.\"STRUCTURE.SETUPS_M15\"]"))
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -2444,4 +2447,210 @@ fn the_setup_priority_table_is_pinned_only_with_a_setup_package() {
             .contains("there is no capital priority table"),
         "{error}"
     );
+}
+
+/// The morning refresh (C1-4, lead 46 2026-10-13, option (B)): the same inputs render the same
+/// pinned files — at another instant of the same day too — each market's session written as
+/// `runner.universe_as_of`, and the diff against the shadow config in place is empty; a
+/// universe file naming another member is `+MSFT −AAPL`, each with its cause, in the diff file
+/// beside the documents stamped with the shadow config it describes.
+#[test]
+fn deploy_init_is_idempotent_and_diffs_the_universe_it_replaces() {
+    use stock_host::deploy::UniverseChange;
+    let world = World::new();
+    let at = wall_ns() + NS;
+    let first = world
+        .init_at(&world.us_universe, world.start, at)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    // Against an empty output directory: every member added, nothing removed.
+    assert_eq!(first.universe_diff.previous_shadow_config_sha256, None);
+    assert!(first.universe_diff.removed.is_empty());
+    assert!(
+        first
+            .universe_diff
+            .added
+            .iter()
+            .any(|change| change.instrument_id == "AAPL"
+                && change.cause.starts_with("NEW_IN_SOURCE:")),
+        "{:?}",
+        first.universe_diff
+    );
+    let again = world
+        .init_at(&world.us_universe, world.start, at + 60 * NS)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    assert_eq!(again.boot_sha256, first.boot_sha256);
+    assert_eq!(again.shadow_config_sha256, first.shadow_config_sha256);
+    assert_eq!(again.files, first.files, "same inputs, same files");
+    assert_eq!(
+        again.universe_diff.previous_shadow_config_sha256.as_deref(),
+        Some(first.shadow_config_sha256.as_str())
+    );
+    assert!(again.universe_diff.added.is_empty() && again.universe_diff.removed.is_empty());
+    let shadow = read_json(&world.out().join(deploy::SHADOW_CONFIG_FILE));
+    for market in ["KR", "US"] {
+        assert!(
+            shadow["runner"]["universe_as_of"][market].is_string(),
+            "{market}: {}",
+            shadow["runner"]
+        );
+    }
+    let config = ShadowConfig::load(
+        &world.out().join(deploy::SHADOW_CONFIG_FILE),
+        &again.shadow_config_sha256,
+    )
+    .expect("the loader takes it");
+    assert_eq!(config.universe_as_of().len(), 2);
+    // Another member: MSFT in, AAPL out.
+    let msft = world.root.0.join("us-universe-msft.json");
+    std::fs::write(
+        &msft,
+        serde_json::to_vec(&json!({
+            "schema": "stockbot_universe.v1", "universe_id": "GOLDEN", "version": "1.0.1",
+            "market": "US", "id_scheme": "raw",
+            "members": [{"instrument_id": "MSFT", "symbol": "MSFT", "kis_excd": "NAS",
+                         "listing_exchange": "NASDAQ", "name": "Microsoft Corp."}]
+        }))
+        .expect("json"),
+    )
+    .expect("universe written");
+    let next = world
+        .init_at(&msft, world.start, at + 120 * NS)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    let source = msft.display().to_string();
+    assert_eq!(
+        next.universe_diff.added,
+        [UniverseChange {
+            market: "US".to_owned(),
+            instrument_id: "MSFT".to_owned(),
+            cause: format!("NEW_IN_SOURCE:{source}"),
+        }]
+    );
+    assert_eq!(
+        next.universe_diff.removed,
+        [UniverseChange {
+            market: "US".to_owned(),
+            instrument_id: "AAPL".to_owned(),
+            cause: format!("NOT_IN_SOURCE:{source}"),
+        }]
+    );
+    let diff = read_json(&world.out().join(deploy::UNIVERSE_DIFF_FILE));
+    assert_eq!(diff["schema"], deploy::UNIVERSE_DIFF_SCHEMA);
+    assert_eq!(diff["shadow_config_sha256"], next.shadow_config_sha256);
+    assert_eq!(
+        diff["previous_shadow_config_sha256"],
+        first.shadow_config_sha256
+    );
+    assert_eq!(diff["added"][0]["instrument_id"], "MSFT");
+    assert_eq!(diff["removed"][0]["instrument_id"], "AAPL");
+}
+
+/// `deploy init --stage` and `deploy promote` (lead 46 ↔ 33 2026-10-13, option (a)): a staged
+/// set is the files `init` writes, byte for byte, in `<output_dir>/staged` — the same on a rerun
+/// the same day — and changes nothing in place but the diff, which pins the staged shadow config;
+/// a promotion stopped half way restores every file; a live file edited since staging refuses
+/// the promotion; a good one swaps the set in and spends the stage.
+#[test]
+fn a_staged_deployment_is_promoted_whole_or_not_at_all() {
+    let world = World::new();
+    let at = wall_ns() + NS;
+    let out = world.out();
+    let live = world
+        .init_at(&world.us_universe, world.start, at)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    let shadow = out.join(deploy::SHADOW_CONFIG_FILE);
+    let live_bytes = std::fs::read(&shadow).expect("the live shadow config");
+    let msft = world.root.0.join("us-universe-msft.json");
+    std::fs::write(
+        &msft,
+        serde_json::to_vec(&json!({
+            "schema": "stockbot_universe.v1", "universe_id": "GOLDEN", "version": "1.0.1",
+            "market": "US", "id_scheme": "raw",
+            "members": [{"instrument_id": "MSFT", "symbol": "MSFT", "kis_excd": "NAS",
+                         "listing_exchange": "NASDAQ", "name": "Microsoft Corp."}]
+        }))
+        .expect("json"),
+    )
+    .expect("universe written");
+    let operator = world.operator(&msft, world.start);
+    let staged = deploy::init_staged(&operator, at + 60 * NS, true)
+        .unwrap_or_else(|error| panic!("deploy init --stage: {error}"));
+    let again = deploy::init_staged(&operator, at + 120 * NS, true)
+        .unwrap_or_else(|error| panic!("deploy init --stage: {error}"));
+    assert_eq!(again.shadow_config_sha256, staged.shadow_config_sha256);
+    assert_eq!(
+        again.files.iter().map(|(_, sha)| sha).collect::<Vec<_>>(),
+        staged.files.iter().map(|(_, sha)| sha).collect::<Vec<_>>(),
+        "the same inputs stage the same files"
+    );
+    assert_ne!(staged.shadow_config_sha256, live.shadow_config_sha256);
+    let stage = out.join(deploy::STAGE_DIR);
+    assert!(!out.join(deploy::STAGE_TMP_DIR).exists());
+    assert_eq!(
+        std::fs::read(&shadow).expect("live"),
+        live_bytes,
+        "nothing in place moved"
+    );
+    let diff = read_json(&out.join(deploy::UNIVERSE_DIFF_FILE));
+    assert_eq!(diff["shadow_config_sha256"], staged.shadow_config_sha256);
+    let manifest = read_json(&stage.join(deploy::STAGE_MANIFEST_FILE));
+    assert_eq!(manifest["schema"], deploy::STAGE_MANIFEST_SCHEMA);
+    let base_shadow = manifest["base"]
+        .as_array()
+        .expect("base")
+        .iter()
+        .find(|file| file["name"] == deploy::SHADOW_CONFIG_FILE)
+        .expect("the shadow config's base");
+    assert_eq!(base_shadow["sha256"], live.shadow_config_sha256);
+    // The staged shadow config names the boot document where it will run from.
+    let staged_shadow = read_json(&stage.join(deploy::SHADOW_CONFIG_FILE));
+    assert_eq!(
+        staged_shadow["boot"]["path"],
+        json!(out.join(deploy::BOOT_FILE))
+    );
+
+    // Stopped half way: every file as it was, the stage kept.
+    let error = deploy::promote_failing_after(&out, "run-1", Some(2)).expect_err("stopped");
+    assert!(error.to_string().contains("PROMOTE_FAILED"), "{error}");
+    assert_eq!(std::fs::read(&shadow).expect("live"), live_bytes);
+    assert_eq!(
+        digest(&std::fs::read(out.join(deploy::BOOT_FILE)).expect("boot")),
+        live.files
+            .iter()
+            .find(|(path, _)| path.ends_with(deploy::BOOT_FILE))
+            .map(|(_, sha)| sha.clone())
+            .expect("the live boot")
+    );
+    assert!(stage.join(deploy::STAGE_MANIFEST_FILE).exists());
+
+    // A live file edited since: refused, nothing changed.
+    let stockctl = out.join(deploy::STOCKCTL_FILE);
+    let original = std::fs::read(&stockctl).expect("stockctl");
+    std::fs::write(
+        &stockctl,
+        [
+            original.as_slice(),
+            b"
+# hand edit
+",
+        ]
+        .concat(),
+    )
+    .expect("edit");
+    let error = deploy::promote(&out, "run-2").expect_err("a hand edit since");
+    assert!(error.to_string().contains("BASE_MISMATCH"), "{error}");
+    assert_eq!(std::fs::read(&shadow).expect("live"), live_bytes);
+    std::fs::write(&stockctl, &original).expect("put back");
+
+    // Promoted: the staged set in place, the stage spent.
+    let promoted = deploy::promote(&out, "run-3").unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        digest(&std::fs::read(&shadow).expect("live")),
+        staged.shadow_config_sha256
+    );
+    assert!(!stage.exists());
+    assert!(promoted.promoted_stage.ends_with("promoted-run-3"));
+    assert!(promoted.backup.join(deploy::SHADOW_CONFIG_FILE).exists());
+    ShadowConfig::load(&shadow, &staged.shadow_config_sha256).expect("the promoted set loads");
+    let error = deploy::promote(&out, "run-4").expect_err("spent");
+    assert!(error.to_string().contains("NO_STAGE"), "{error}");
 }

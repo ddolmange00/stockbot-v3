@@ -39,6 +39,26 @@ pub(crate) fn kill_view(conn: &Connection, account_id: &str) -> (KillView, bool)
     }
 }
 
+/// The account's engaged scoped kills (`kill_scopes`, lead 46 2026-10-13), each as
+/// `<kind>:<id>` (`STRATEGY:S04`, `INSTRUMENT:005930`). A read that fails is an error:
+/// the gates then treat the account as killed (fail-closed, as [`kill_view`]).
+pub(crate) fn engaged_scopes(
+    conn: &Connection,
+    account_id: &str,
+) -> rusqlite::Result<std::collections::BTreeSet<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT scope_kind, scope_id FROM kill_scopes WHERE account_id=?1 AND engaged=1",
+    )?;
+    stmt.query_map([account_id], |r| {
+        Ok(format!(
+            "{}:{}",
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?
+        ))
+    })?
+    .collect()
+}
+
 /// The same reader as [`kill_view`], with the control row it read — for the
 /// read-only desk (plan/UI.md §22): `Ok(None)` = absent (the open state),
 /// `Ok(Some)` = the authoritative control, `Err` = unreadable, which every gate
@@ -276,10 +296,16 @@ impl DurableExecution {
             // under an engaged kill is refused: the kill carries the pause.
             let kill_engaged=existing.as_ref().is_some_and(|c|c.kill_engaged);
             let paused=existing.as_ref().is_some_and(|c|c.paused);
+            // A scoped kill's own state (lead 46 2026-10-13): released only when engaged.
+            let scope_engaged=match &receipt.result {
+                Ok(HumanEffect::KillScopeActivate{scope}|HumanEffect::KillScopeRelease{scope})=>tx.query_row("SELECT engaged FROM kill_scopes WHERE account_id=?1 AND scope_kind=?2 AND scope_id=?3",params![request.account.as_str(),scope.kind.code(),scope.id.as_str()],|r|r.get::<_,bool>(0)).optional()?.unwrap_or(false),
+                _=>false,
+            };
             let refused=match &receipt.result {
                 Ok(HumanEffect::KillRelease) if !kill_engaged => Some("kill switch is not engaged; nothing to release"),
                 Ok(HumanEffect::ResumeNewRisk) if kill_engaged => Some("kill switch is engaged; release it before resuming new risk"),
                 Ok(HumanEffect::ResumeNewRisk) if !paused => Some("new risk is not paused; nothing to resume"),
+                Ok(HumanEffect::KillScopeRelease{..}) if !scope_engaged => Some("scoped kill is not engaged; nothing to release"),
                 _ => None,
             };
             if let Some(why)=refused {
@@ -306,6 +332,9 @@ impl DurableExecution {
                     // separate RESUME_NEW_RISK names the revision this writes.
                     HumanEffect::KillRelease=>{control.kill_engaged=false;control.reason=format!("HUMAN_COMMAND:{id}");control.actor=peer.principal().into();control.engaged_at_unix_s=0;}
                     HumanEffect::ResumeNewRisk=>control.paused=false,
+                    // The scope's row moves with the account's control revision below.
+                    HumanEffect::KillScopeActivate{scope}=>{tx.execute("INSERT INTO kill_scopes(account_id,scope_kind,scope_id,engaged,reason,engaged_at_unix_s,actor,updated_at_ns) VALUES (?1,?2,?3,1,?4,?5,?6,?7) ON CONFLICT(account_id,scope_kind,scope_id) DO UPDATE SET engaged=1,reason=excluded.reason,engaged_at_unix_s=excluded.engaged_at_unix_s,actor=excluded.actor,updated_at_ns=excluded.updated_at_ns",params![request.account.as_str(),scope.kind.code(),scope.id.as_str(),format!("HUMAN_COMMAND:{id}"),now.unix_ns/1_000_000_000,peer.principal(),now.unix_ns])?;}
+                    HumanEffect::KillScopeRelease{scope}=>{tx.execute("UPDATE kill_scopes SET engaged=0,reason=?4,engaged_at_unix_s=0,actor=?5,updated_at_ns=?6 WHERE account_id=?1 AND scope_kind=?2 AND scope_id=?3",params![request.account.as_str(),scope.kind.code(),scope.id.as_str(),format!("HUMAN_COMMAND:{id}"),peer.principal(),now.unix_ns])?;}
                     HumanEffect::Handoff(HumanHandoff::Reconcile {..})=>control.reconcile_requested=true,
                     HumanEffect::Handoff(HumanHandoff::Protect {..})=>{}
                     // Excluded by the guard above; no control row is written.

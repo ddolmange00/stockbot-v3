@@ -25,6 +25,32 @@
       ]
     ]
   },
+  "execd_driver_stalled": {
+    "http": 503,
+    "ok": false,
+    "rows": [
+      [
+        "stockctl.json",
+        "SERVING"
+      ],
+      [
+        "stock-runtime.json",
+        "RUNNING"
+      ],
+      [
+        "stock-execd.json",
+        "DRIVER_STALLED"
+      ],
+      [
+        "stock-surface.json",
+        "STARTING"
+      ],
+      [
+        "stock-stream.json",
+        "IDLE"
+      ]
+    ]
+  },
   "runtime_draining": {
     "http": 503,
     "ok": false,

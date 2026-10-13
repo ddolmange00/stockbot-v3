@@ -98,6 +98,7 @@ fn arms(
         market_newest_ns,
         runner,
         written: &none,
+        playbook: None,
     };
     label_arms(&input, kst("2026-12-31", 12, 0))
 }

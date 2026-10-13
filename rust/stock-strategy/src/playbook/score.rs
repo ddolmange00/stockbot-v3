@@ -1259,6 +1259,67 @@ pub fn all_tables() -> Vec<(Playbook, Option<RegimeBucket>, &'static [Indicator]
         .collect()
 }
 
+/// The record rows (SB-64, TRADING-PIPELINE §18-1 ④, lead 46; c2 owns the schema): readings the
+/// runner states beside the score's (`(id, value)` or `(id, (cause, number))`, the same path)
+/// that enter neither the score nor the coverage — weight 0, for the forward measurement only.
+/// A card states every one (`stock-host` `plan.rs` `card_record`): `score_rec_<id>` = the value
+/// at its scale, or `score_rec_missing_<id>__<CAUSE>` = the cause's number (`NO_PRODUCER` for an
+/// id nobody stated). `(id, scale)`, the producer's:
+///
+/// | ids | producer | source |
+/// |---|---|---|
+/// | `sector_index_intraday_*` | 5a | `SECTOR_INDEX.INTRADAY` (KR sector index vs the prior close, vs the board's composite, its age, the advancing share, limit-ups) |
+/// | `foreign_*` · `institution_*` · `retail_*` · `program_*` · `short_volume_ratio` · `margin_balance_change_pct` | 02 | `FLOW.KR_INVESTOR` |
+/// | `book_*` | af | the runner's quote source `book_depth` (`quotes.v3` ten-level ladder); `book_pivot_sell_depth` the planner's, PB-BRK |
+/// | `flow_*` | af | the runner's quote source `session_flow` (`SESSION.FLOW`, the per-second trade flow); `flow_side_from_delta` 1 when the side came from the cumulative bid/ask volume delta (`BIVL_ASVL_DELTA`), 0 from the print's own flag (`CCLD_DVSN`) |
+pub const RECORD_ROWS: [(&str, u8); 26] = [
+    ("sector_index_intraday_pct", 4),
+    ("sector_index_intraday_vs_market_pp", 4),
+    ("sector_index_intraday_age_s", 0),
+    ("sector_index_intraday_advance_pct", 4),
+    ("sector_index_intraday_limit_up", 0),
+    ("foreign_net_value", 0),
+    ("institution_net_value", 0),
+    ("retail_net_value", 0),
+    ("foreign_net_ratio", 6),
+    ("institution_net_ratio", 6),
+    ("program_net_value", 0),
+    ("program_net_ratio", 6),
+    ("short_volume_ratio", 6),
+    ("margin_balance_change_pct", 4),
+    ("book_imbalance5", 6),
+    ("book_imbalance10", 6),
+    ("book_spread_ticks", 0),
+    ("book_age_ms", 0),
+    ("book_pivot_sell_depth", 0),
+    ("flow_cttr_last", 2),
+    ("flow_cttr_m1_mean", 2),
+    ("flow_buy_vol_m1", 0),
+    ("flow_sell_vol_m1", 0),
+    ("flow_buy_ratio_session", 6),
+    ("flow_age_ms", 0),
+    ("flow_side_from_delta", 0),
+];
+
+/// The scale of record row `id` ([`RECORD_ROWS`]); `None` for an id that is no record row.
+pub fn record_scale(id: &str) -> Option<u8> {
+    RECORD_ROWS
+        .iter()
+        .find(|(row, _)| *row == id)
+        .map(|(_, scale)| *scale)
+}
+
+/// The §0-2 indicator (`group`) a row id belongs to, for a reader that has only the id (ec,
+/// the desk's §15 card: `score_w_<id>` stamps): every table states one group per id
+/// (`golden_playbook_score` `every_id_has_one_group`). `None` for an id no table reads.
+pub fn group_of(id: &str) -> Option<&'static str> {
+    all_tables()
+        .into_iter()
+        .flat_map(|(_, _, rows)| rows.iter())
+        .find(|row| row.id == id)
+        .map(|row| row.group)
+}
+
 /// A grade. Ordered best first (`A < B < C < D`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Grade {
@@ -1490,7 +1551,7 @@ pub fn score_in(
         .iter()
         .map(|(id, _)| *id)
         .chain(states.iter().map(|(id, _, _)| *id))
-        .filter(|id| !rows.iter().any(|row| row.id == *id))
+        .filter(|id| !rows.iter().any(|row| row.id == *id) && record_scale(id).is_none())
         .map(str::to_owned)
         .collect();
     unrecognized.sort();

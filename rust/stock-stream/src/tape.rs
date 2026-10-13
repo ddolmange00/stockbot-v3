@@ -56,7 +56,14 @@
 //!   print is refused, never rounded. Quality is the KR rule: `HEALTHY` with a
 //!   turnover (`eamt`) whose average price lies in the bar
 //!   (`stock_data::volume_basis::turnover_within_bar`), else `DEGRADED` — the
-//!   rule of the websocket and the minute history alike. The volume is
+//!   rule of the websocket and the minute history alike — with the minute
+//!   history's one dollar either way, `eamt` being whole dollars
+//!   (`stock_data::volume_basis::turnover_tolerance`, lead 46 2026-10-13). Since
+//!   the prices and the traded value were set apart (lead 46 2026-10-13) the
+//!   US quality is the prices': a missing `eamt` is `HEALTHY` with no turnover,
+//!   one that contradicts the bar is written as answered and `DEGRADED`; the
+//!   view counts both ([`TapeView::us_turnover_missing`],
+//!   [`TapeView::us_turnover_out_of_tolerance`]). The volume is
 //!   exchange prints only, no off-exchange TRF volume
 //!   (`stock_data::volume_basis::volume_basis`, measured 2026-10-05: = the
 //!   minute history = the websocket's prints); that is the source's volume
@@ -139,7 +146,9 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
-use stock_data::volume_basis::{MinuteSession, minute_session, turnover_within_bar};
+use stock_data::volume_basis::{
+    MinuteSession, TurnoverState, minute_session, turnover_state, turnover_within_bar,
+};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::lake::bars_partition_bucketed;
 use stock_domain::market::MarketId;
@@ -914,12 +923,20 @@ impl Lane {
                     .filter(|value| turnover_within_bar(row.low, row.high, row.volume, *value));
                 (0, turnover, turnover.is_some())
             }
-            // The same check on the given minute value (module doc).
+            // The given minute value, written as answered; the row's quality is its
+            // prices' (module doc; `stock_data::volume_basis::turnover_state`, lead 46
+            // 2026-10-13): DEGRADED only for a value that contradicts the bar beyond its
+            // whole dollar, a missing one being the traded value's gap.
             MarketId::Us => {
-                let turnover = row
-                    .value
-                    .filter(|value| turnover_within_bar(row.low, row.high, row.volume, *value));
-                (US_SCALE, turnover, turnover.is_some())
+                let state = turnover_state(
+                    MarketId::Us,
+                    TAPE_SOURCE_ID,
+                    row.low,
+                    row.high,
+                    row.volume,
+                    row.value,
+                );
+                (US_SCALE, row.value, state != TurnoverState::OutOfTolerance)
             }
         };
         Some(BarRow {
@@ -1033,6 +1050,12 @@ pub struct TapeView {
     /// Which app key's tape this is, 0 = the first (`--tape-keys 2` runs one per key,
     /// [`tape_key_of`]); a merged view ([`merge_views`]) is the first's.
     pub key: usize,
+    /// US minutes handed to the writer without a turnover (`MISSING`), this session: the
+    /// prices' quality does not show them (module doc, lead 46 2026-10-13).
+    pub us_turnover_missing: u64,
+    /// US minutes handed to the writer whose turnover contradicts the bar beyond its whole
+    /// dollar (`OUT_OF_TOLERANCE`, written `DEGRADED`), this session.
+    pub us_turnover_out_of_tolerance: u64,
 }
 
 /// The app key whose tape polls `instrument` when the tape runs on `keys` keys (lead 46
@@ -1085,6 +1108,8 @@ pub fn merge_views(views: &[&TapeView]) -> Option<TapeView> {
         merged.head += view.head;
         merged.tail += view.tail;
         merged.tail_polled += view.tail_polled;
+        merged.us_turnover_missing += view.us_turnover_missing;
+        merged.us_turnover_out_of_tolerance += view.us_turnover_out_of_tolerance;
         merged.rest_stats.calls += view.rest_stats.calls;
         merged.rest_stats.ok += view.rest_stats.ok;
         merged.rest_stats.failed += view.rest_stats.failed;
@@ -1347,6 +1372,24 @@ impl Tape {
         self.view.bars += bars.len() as u64;
         self.view.ext_bars += ext_bars.len() as u64;
         self.view.books += quotes.len() as u64;
+        // What the US turnovers were beside the prices (module doc).
+        for row in bars.iter().chain(ext_bars.iter()) {
+            if row.market != MarketId::Us.code() {
+                continue;
+            }
+            match turnover_state(
+                MarketId::Us,
+                &row.source_id,
+                row.low,
+                row.high,
+                row.volume,
+                row.turnover,
+            ) {
+                TurnoverState::Ok => {}
+                TurnoverState::Missing => self.view.us_turnover_missing += 1,
+                TurnoverState::OutOfTolerance => self.view.us_turnover_out_of_tolerance += 1,
+            }
+        }
         self.batch(bars, ext_bars, quotes)
     }
 
@@ -1595,6 +1638,8 @@ impl Tape {
             tail: self.view.tail,
             tail_polled: self.view.tail_polled,
             key: self.key,
+            us_turnover_missing: self.view.us_turnover_missing,
+            us_turnover_out_of_tolerance: self.view.us_turnover_out_of_tolerance,
             ..TapeView::default()
         };
         for target in targets {
@@ -1785,6 +1830,10 @@ pub enum TapeEvent {
     Ranks(Vec<crate::ranks::RankCommitUnit>),
     /// The ranking poll's health after a sweep.
     RanksView(crate::ranks::RankView),
+    /// Industry index rows to commit (`crate::sector_index`, the KR poll beside the ranking one).
+    SectorIndexes(Vec<crate::sector_index::SectorIndexCommitUnit>),
+    /// The industry index poll's health after a sweep.
+    SectorIndexesView(crate::sector_index::SectorIndexView),
     /// The pending-entry book poll's health after a sweep
     /// (`crate::pending_book`; its books arrive as [`TapeEvent::Rows`]).
     PendingView(crate::pending_book::PendingBookView),

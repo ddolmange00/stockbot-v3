@@ -764,9 +764,11 @@ async fn us_early_close_keeps_the_13_00_minute() {
 }
 
 /// A US minute whose `eamt` cannot be its value (average price outside the
-/// bar) has no turnover and is `DEGRADED` — the KR rule, now the US one.
+/// bar beyond its whole dollar) contradicts the prices: `DEGRADED`, its value
+/// written as answered so a reader tells it from a missing one (lead 46
+/// 2026-10-13 — `stock_data::volume_basis::trusted_turnover` takes none of it).
 #[tokio::test]
-async fn us_turnover_outside_the_bar_is_dropped_and_degraded() {
+async fn us_turnover_outside_the_bar_is_kept_and_degraded() {
     let session = us_session();
     let rows = vec![
         us_row("20260928", "093000", "185.2300", "10", "1852.3"),
@@ -781,7 +783,46 @@ async fn us_turnover_outside_the_bar_is_dropped_and_degraded() {
         shape,
         [
             ("HEALTHY".to_string(), Some(18_523_000)),
-            ("DEGRADED".to_string(), None)
+            ("DEGRADED".to_string(), Some(99_999_000))
+        ]
+    );
+}
+
+/// KIS's US `eamt` is whole dollars (lead 46 2026-10-13, the 10-12 session: 36 % of the US
+/// minutes `DEGRADED`, 96.6 % of them flat): a flat 12.3456 × 7 = 86.4192 USD minute stated as
+/// `86` keeps its turnover and is `HEALTHY`; two dollars off is not rounding (`DEGRADED`, kept as
+/// answered); a minute without `eamt` has sound prices — `HEALTHY` with no turnover — and the
+/// view counts it apart.
+#[tokio::test]
+async fn a_flat_us_minute_with_whole_dollar_turnover_is_healthy() {
+    let session = us_session();
+    let rows = || {
+        vec![
+            us_row("20260928", "093000", "12.3456", "7", "86"),
+            us_row("20260928", "093100", "12.3456", "7", "84"),
+            us_row("20260928", "093200", "12.3456", "7", ""),
+        ]
+    };
+    let (tape, _) = us_contact(&session, at(&session, 9, 33, 2), rows()).await;
+    assert_eq!(
+        (
+            tape.view().us_turnover_missing,
+            tape.view().us_turnover_out_of_tolerance
+        ),
+        (1, 1),
+        "the view counts what the prices' quality does not show"
+    );
+    let written = us_first_contact(&session, at(&session, 9, 33, 2), rows()).await;
+    let shape: Vec<(String, Option<i64>)> = written
+        .iter()
+        .map(|row| (row.quality.clone(), row.turnover))
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            ("HEALTHY".to_string(), Some(860_000)),
+            ("DEGRADED".to_string(), Some(840_000)),
+            ("HEALTHY".to_string(), None)
         ]
     );
 }

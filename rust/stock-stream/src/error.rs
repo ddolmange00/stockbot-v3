@@ -135,6 +135,15 @@ pub enum StreamError {
         reason: String,
     },
 
+    /// A polled industry index answer could not be turned into a
+    /// `sector_index_snap.v1` row, or a committed row breaks that contract
+    /// (`crate::sector_index`, SB-64).
+    #[error("sector index row: {reason}")]
+    SectorIndexRow {
+        /// Why the row was refused.
+        reason: String,
+    },
+
     /// A `stream_coverage.v1` row breaks its contract, or a committed one
     /// could not be read back (`crate::coverage`, SB-47).
     #[error("coverage row: {reason}")]
@@ -236,6 +245,7 @@ impl StreamError {
             StreamError::QuoteRow { .. } => "QUOTE_ROW",
             StreamError::ViRow { .. } => "VI_ROW",
             StreamError::RankRow { .. } => "RANK_ROW",
+            StreamError::SectorIndexRow { .. } => "SECTOR_INDEX_ROW",
             StreamError::CoverageRow { .. } => "COVERAGE_ROW",
             StreamError::IdSchemeMismatch { .. } => "ID_SCHEME_MISMATCH",
             StreamError::Arrow { .. } => "ARROW",

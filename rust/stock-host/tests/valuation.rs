@@ -354,6 +354,7 @@ fn view(cash: i64, reserved: i64, deployed: i64, fee_basis: i64) -> CapitalView 
         broker_truth: Default::default(),
         occupied_instruments: BTreeSet::new(),
         registered_intents: BTreeSet::new(),
+        kill_scopes: Default::default(),
     }
 }
 

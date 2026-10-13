@@ -233,6 +233,7 @@ fn entry_arms() -> Vec<stock_host::composition::counterfactual::ArmRow> {
         market_newest_ns: None,
         runner: &runner,
         written: &none,
+        playbook: None,
     };
     label_arms(&input, kst_at("2023-11-15", 16, 0))
         .into_iter()

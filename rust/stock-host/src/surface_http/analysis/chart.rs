@@ -1864,6 +1864,15 @@ fn overlays(
         ..input.clone()
     });
     let edge = edge_window.as_ref();
+    // The setups' segments (`setups::LaneCuts`): the view's cuts by session, else the bars as
+    // stored (lead 46 C1-1, the lake's and the runner's window).
+    let setup_cuts = basis.and_then(setups::edge_cuts);
+    let setup_cuts = match &setup_cuts {
+        Some(cuts) => setups::LaneCuts::View(cuts),
+        None => setups::LaneCuts::Stored {
+            kr: edge.is_some_and(|e| e.market == "KR"),
+        },
+    };
     let (zones_overlay, zone_set) = zones(series, from, labels, scale, tf);
     let edge_blank = |why: String| {
         json!({
@@ -1903,7 +1912,7 @@ fn overlays(
                 "blank_reason": format!("봉을 커널 입력으로 옮길 수 없음 — {why}"),
             }),
         },
-        "setups": setups::setups_overlay(tf, setups::kernel_input(series, scale, edge.and_then(|e| e.kernel_volume.as_deref())), edge.map(|e| e.days.as_slice()), edge.and_then(|e| stock_analysis::scan_setups::setup_money_floor(e.market)), from, scale, &|i| label_at(labels, from, i)),
+        "setups": setups::setups_overlay(tf, setups::kernel_input(series, scale, edge.and_then(|e| e.kernel_volume.as_deref())), edge.map(|e| e.days.as_slice()), edge.and_then(|e| stock_analysis::scan_setups::setup_money_floor(e.market)), &setup_cuts, from, scale, &|i| label_at(labels, from, i)),
         "edge_stats": edge_stats,
         "range_52w": if tf == Tf::D1 { range_52w(series, from, labels, scale) } else {
             json!({"blank_reason": match tf {
@@ -5434,7 +5443,8 @@ mod completion_tests {
 
     /// A US minute-history row written under the old blanket `DEGRADED` is
     /// served at the quality its values give (turnover within the bar =
-    /// `HEALTHY`); a row without turnover stays `DEGRADED`; a KR row and a
+    /// `HEALTHY`); a row without turnover is `HEALTHY` too (its prices, lead 46
+    /// 2026-10-13), one beyond the bar by more than a dollar `DEGRADED`; a KR row and a
     /// row of an unnamed source keep their label.
     #[test]
     fn a_us_kis_minute_quality_is_rederived_from_its_values() {
@@ -5459,9 +5469,10 @@ mod completion_tests {
             lake_minute_quality(MarketId::Us, us, "HEALTHY".into(), &outside),
             "DEGRADED"
         );
+        // No turnover: the traded value's gap, not the prices' (lead 46 2026-10-13).
         assert_eq!(
             lake_minute_quality(MarketId::Us, us, "DEGRADED".into(), &row(0)),
-            "DEGRADED"
+            "HEALTHY"
         );
         assert_eq!(
             lake_minute_quality(

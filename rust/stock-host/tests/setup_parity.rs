@@ -1,6 +1,8 @@
 //! Golden: the runner's `STRUCTURE.SETUPS` (`composition::derive`, STR-31 WP-C)
 //! is the lake's setups scan of the same bars (`stock_analysis::scan_setups`,
-//! contract §1 "Parity with the lake", v1.3.1 and v1.11 continuity gate).
+//! contract §1 "Parity with the lake", v1.3.1 continuity gate; lead 46 C1-1
+//! 2026-10-13: a lane is judged on the bars after its last cut from the
+//! judge's 60, one function `scan_setups::judge_window`).
 //!
 //! One fixture per market — KR (price scale 0) and US (scale 4): a hundred
 //! seeded random walks of 300 sessions (regimes of trend and volatility)
@@ -10,10 +12,10 @@
 //! |---|---|---|---|
 //! | `MOM` the 52-week fixture (`gen_breakout_parity.py`) | 260 | judged, names a pair | judged, the same pairs |
 //! | `LONG` a walk halted 17 sessions after its 10th bar | 330 | judged on its last 310 | judged on its last 310 (store keeps 400) |
-//! | `HALT` a walk halted 17 sessions after its 150th bar | 300 | `price_break_or_gap_in_window` | `setups_judged` false |
-//! | `CLIFF` a walk whose last five sessions double | 300 | KR: a cut (outside the price limit) · US: a flag, judged | KR: unjudged · US: judged |
-//! | `SHORT` a walk | 259 | `short_history` | no fact |
-//! | `CUT_IN` a walk doubling 285 sessions before its end, a ledger 3:1 split that day | 330 | the view cut inside the 310 window: `price_break_or_gap_in_window` | unjudged (not a 285-bar history) |
+//! | `HALT` a walk halted 17 sessions after its 150th bar | 300 | judged on the 150 bars after the halt | the same |
+//! | `CLIFF` a walk whose last five sessions double | 300 | KR: a cut (outside the price limit) five bars back, `price_break_unadjusted` · US: a flag, judged | KR: `PRICE_BREAK_UNADJUSTED:5/60` · US: judged |
+//! | `SHORT` a walk | 259 | judged (over the judge's 60) | judged |
+//! | `CUT_IN` a walk doubling 285 sessions before its end, a ledger 3:1 split that day | 330 | judged on the 285 bars after the view cut | the same |
 //! | `CUT_OUT` the same 325 sessions before its end | 340 | judged on its last 310 | judged on its last 310 |
 //!
 //! One ledger reaches `CUT_IN` and `CUT_OUT` on both sides — the lake's
@@ -750,13 +752,15 @@ impl Fixture {
 enum Lake {
     /// Judged: the values and flags the runner's fact must carry.
     Judged(BTreeMap<String, Fixed>, BTreeMap<String, bool>),
-    /// Not judged: a price break or a calendar gap in the window.
-    Unjudged,
+    /// Not judged: under the judge's minimum after the last cut — the kind
+    /// (`scan_setups::SetupsUnjudged::kind`: `BARS_SHORT_FOR_SETUP`,
+    /// `PRICE_BREAK_UNADJUSTED`, `SESSION_GAP_OVER_20D`).
+    Unjudged(&'static str),
     /// Not judged: the window reads a KR session whose regular-session volume
     /// is unknown.
     VolumeUnknown,
-    /// Under the scan's lookback.
-    Short,
+    /// No setups fact (the runner publishes one for every lane: never right).
+    Missing,
 }
 
 /// The lake's verdict of every lane, in the runner fact's terms: the
@@ -817,8 +821,9 @@ fn verdicts(run: &ScanRun, detected_at_ns: i64) -> BTreeMap<String, Lake> {
     }
     for unjudged in run.unjudged.iter().filter(|u| u.as_of == as_of) {
         let verdict = match unjudged.reason {
-            "short_history" => Lake::Short,
-            "price_break_or_gap_in_window" => Lake::Unjudged,
+            "short_history" => Lake::Unjudged(scan_setups::BARS_SHORT_FOR_SETUP),
+            "price_break_unadjusted" => Lake::Unjudged(scan_setups::PRICE_BREAK_UNADJUSTED),
+            "session_gap_over_20d" => Lake::Unjudged(scan_setups::SESSION_GAP_OVER_20D),
             "regular_volume_unknown" => Lake::VolumeUnknown,
             other => panic!("{}: an unjudged reason {other}", unjudged.instrument),
         };
@@ -834,14 +839,32 @@ fn verdicts(run: &ScanRun, detected_at_ns: i64) -> BTreeMap<String, Lake> {
 /// The runner's fact in the lake's terms.
 fn runner_verdict(fact: Option<&NormalizedFact>) -> Lake {
     let Some(fact) = fact else {
-        return Lake::Short;
+        return Lake::Missing;
     };
     match fact.flags.get(derived::SETUPS_JUDGED) {
-        Some(true) => Lake::Judged(fact.values.clone(), fact.flags.clone()),
+        // The WATCH list is the runner's own (no lake row states it).
+        Some(true) => Lake::Judged(
+            fact.values
+                .iter()
+                .filter(|(key, _)| !key.starts_with(derived::SETUP_WATCH_PREFIX))
+                .map(|(key, value)| (key.clone(), *value))
+                .collect(),
+            fact.flags.clone(),
+        ),
         Some(false) => match fact.codes[derived::SETUPS_UNJUDGED].as_str() {
-            derived::PRICE_BREAK_OR_GAP_IN_WINDOW => Lake::Unjudged,
             derived::REGULAR_VOLUME_UNKNOWN => Lake::VolumeUnknown,
-            other => panic!("{}: setups_unjudged {other}", fact.instrument),
+            code => match code.split_once(':').map(|(kind, _)| kind) {
+                Some(scan_setups::BARS_SHORT_FOR_SETUP) => {
+                    Lake::Unjudged(scan_setups::BARS_SHORT_FOR_SETUP)
+                }
+                Some(scan_setups::PRICE_BREAK_UNADJUSTED) => {
+                    Lake::Unjudged(scan_setups::PRICE_BREAK_UNADJUSTED)
+                }
+                Some(scan_setups::SESSION_GAP_OVER_20D) => {
+                    Lake::Unjudged(scan_setups::SESSION_GAP_OVER_20D)
+                }
+                _ => panic!("{}: setups_unjudged {code}", fact.instrument),
+            },
         },
         None => panic!("{}: a setups fact without setups_judged", fact.instrument),
     }
@@ -917,18 +940,23 @@ fn parity(market: MarketId) {
         judged("LONG"),
         "the halt before the last 310 bars is not read"
     );
-    assert_eq!(lake[&fixture.id("HALT")], Lake::Unjudged);
-    assert_eq!(lake[&fixture.id("SHORT")], Lake::Short);
-    // A view cut inside the window, 285 bars after it: not a 285-bar history.
-    assert_eq!(lake[&fixture.id("CUT_IN")], Lake::Unjudged);
+    // Lead 46 C1-1: a lane is judged on the bars after its last cut from the
+    // judge's 60 — the 150 after a halt, a 259-bar history, the 285 after a
+    // view cut — never across the cut.
+    assert!(judged("HALT"), "the bars after the halt are read");
+    assert!(judged("SHORT"), "a 259-bar history is judged");
+    assert!(judged("CUT_IN"), "the 285 bars after the view cut are read");
     assert!(
         judged("CUT_OUT"),
         "a view cut before the window is not read"
     );
     match market {
         // Outside the KR price limit: a cut, as the lake's view of a lane no
-        // ledger row reaches makes it.
-        MarketId::Kr => assert_eq!(lake[&fixture.id("CLIFF")], Lake::Unjudged),
+        // ledger row reaches makes it — five bars after it.
+        MarketId::Kr => assert_eq!(
+            lake[&fixture.id("CLIFF")],
+            Lake::Unjudged(scan_setups::PRICE_BREAK_UNADJUSTED)
+        ),
         // A US ratio the ledger names nothing for is a flag, never a cut.
         MarketId::Us => assert!(judged("CLIFF"), "a US flag does not cut"),
     }
@@ -1049,8 +1077,14 @@ fn kr_setups_read_the_regular_session_volume_as_the_lakes_scan() {
     assert_eq!(on_regular[SHORT_OF_A_DAY.0], Lake::VolumeUnknown);
     // No row names a lane that is not a ticker: every day of it is unknown.
     assert_eq!(on_regular["CUT_OUT"], Lake::VolumeUnknown);
-    // The break is named before the unknown volume, as the lake orders them.
-    assert_eq!(on_regular["CUT_IN"], Lake::Unjudged);
+    // The bars after the view cut are read (C1-1), and its days are unknown.
+    assert_eq!(on_regular["CUT_IN"], Lake::VolumeUnknown);
+    // A cut leaving too few bars is named before any volume, as the lake
+    // orders them.
+    assert_eq!(
+        on_regular["CLIFF"],
+        Lake::Unjudged(scan_setups::PRICE_BREAK_UNADJUSTED)
+    );
     assert!(
         matches!(on_regular["SPLIT-LATE"], Lake::Judged(..)),
         "a split after the change is a continuous view: {:?}",

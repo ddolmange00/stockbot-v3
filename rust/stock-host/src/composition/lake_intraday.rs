@@ -682,7 +682,16 @@ fn minute(
             Fixed::new(row.volume, 0).map_err(|error| error.to_string())?,
         ),
     ]);
-    if let Some(turnover) = row.turnover {
+    // A re-derived source's turnover only when it agrees with the bar
+    // (`stock_data::volume_basis::trusted_turnover`, lead 46 2026-10-13).
+    if let Some(turnover) = stock_data::volume_basis::trusted_turnover(
+        market,
+        &row.source_id,
+        row.low,
+        row.high,
+        row.volume,
+        row.turnover,
+    ) {
         values.insert("turnover".to_string(), price(turnover)?);
     }
     let fact = NormalizedFact {

@@ -216,6 +216,10 @@ code_enum! {
         ResumeNewRisk => "RESUME_NEW_RISK",
         /// Enable live order submission.
         LiveEnable => "LIVE_ENABLE",
+        /// Clear a scoped kill — one strategy or one instrument of the account
+        /// (payload `scope_kind`, `scope_id`; lead 46 2026-10-13). Manual, as
+        /// [`RiskIncreasing::KillRelease`].
+        KillScopeRelease => "KILL_SCOPE_RELEASE",
     }
 }
 
@@ -242,6 +246,10 @@ code_enum! {
         /// command ledger as every other operator action, which is why it is a
         /// command here rather than a file an operator drops somewhere.
         Stop => "STOP",
+        /// Engage a scoped kill: the kill switch's contract on one strategy or
+        /// one instrument of the account (payload `scope_kind` = `STRATEGY` or
+        /// `INSTRUMENT`, `scope_id`; lead 46 2026-10-13).
+        KillScopeActivate => "KILL_SCOPE_ACTIVATE",
     }
 }
 
@@ -272,12 +280,13 @@ pub enum HumanCommandKind {
 
 impl HumanCommandKind {
     /// Every command, in declaration order.
-    pub const ALL: [HumanCommandKind; 14] = [
+    pub const ALL: [HumanCommandKind; 16] = [
         HumanCommandKind::RiskIncreasing(RiskIncreasing::Add),
         HumanCommandKind::RiskIncreasing(RiskIncreasing::NewEntry),
         HumanCommandKind::RiskIncreasing(RiskIncreasing::KillRelease),
         HumanCommandKind::RiskIncreasing(RiskIncreasing::ResumeNewRisk),
         HumanCommandKind::RiskIncreasing(RiskIncreasing::LiveEnable),
+        HumanCommandKind::RiskIncreasing(RiskIncreasing::KillScopeRelease),
         HumanCommandKind::RiskReducing(RiskReducing::Reduce),
         HumanCommandKind::RiskReducing(RiskReducing::Exit),
         HumanCommandKind::RiskReducing(RiskReducing::KillActivate),
@@ -285,6 +294,7 @@ impl HumanCommandKind {
         HumanCommandKind::RiskReducing(RiskReducing::RequestReconcile),
         HumanCommandKind::RiskReducing(RiskReducing::Drain),
         HumanCommandKind::RiskReducing(RiskReducing::Stop),
+        HumanCommandKind::RiskReducing(RiskReducing::KillScopeActivate),
         HumanCommandKind::Neutral(NeutralCommand::Note),
         HumanCommandKind::Neutral(NeutralCommand::Acknowledge),
     ];
@@ -315,7 +325,7 @@ impl HumanCommandKind {
     /// 처리하되 결과를 명확히 기록한다"*. The waived set is exactly
     /// [`RiskClass::Reducing`] — every command in it either removes exposure
     /// ([`RiskReducing::Reduce`], [`RiskReducing::Exit`]) or engages a
-    /// monotone brake ([`RiskReducing::KillActivate`],
+    /// monotone brake ([`RiskReducing::KillActivate`], [`RiskReducing::KillScopeActivate`],
     /// [`RiskReducing::PauseNewRisk`]) or takes the runtime out of service
     /// ([`RiskReducing::Drain`], [`RiskReducing::Stop`]) or asks for broker
     /// truth ([`RiskReducing::RequestReconcile`]), and none of them can make

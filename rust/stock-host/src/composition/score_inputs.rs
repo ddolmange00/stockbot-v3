@@ -33,6 +33,11 @@
 //! | `sector_hot_count` | the members on a fresh ranking list or [`NEAR_LIMIT_PCT`] % up and more (outside the session: the latest session's near-limit members) | `SECTOR_UNKNOWN` · `RANK_<state>` (in the session, a book not `Ready`) |
 //! | `sector_rs_strength` | `sector_rs`: the sector's rank by its cap-weighted [`SECTOR_RETURN_SESSIONS`]-session return less the market's, as `1 − 2·(rank − 1)/(n − 1)` ∈ [−1, 1] | `SECTOR_UNKNOWN` · `SECTOR_TOO_FEW_MEMBERS:n` (the kernel dropped the sector) · `SECTOR_RS_TOO_FEW_SECTORS:n` |
 //!
+//! `sector_return_today_pct` likewise reads the sector index where the table names one (rule `.4`,
+//! lead 46 2026-10-13: the sector heat on the index in both markets — `sector_index.rs`
+//! `sector_today_reading`: in the session the index's intraday row, else its closing value or
+//! daily return; a stale or missing index is its cause, never the members).
+//!
 //! `sector_rs_strength` above is the members' reading; where the deployment's table names the
 //! instrument's sector index and the owner approved it (owner decision 12, 2026-10-13), the row
 //! ranks the market's sector indexes instead (`derive_sector.rs`, rule `.3`), stamped
@@ -68,7 +73,7 @@ pub use stock_strategy::playbook::score::{
 };
 
 /// Rule version of this module (bump on any change of a definition or a window).
-pub const SCORE_INPUTS_RULE: &str = "score-inputs.2026-10-13.3";
+pub const SCORE_INPUTS_RULE: &str = "score-inputs.2026-10-13.4";
 /// The volume mean every D1 ratio divides by: the 50-session mean (§0-2 "50-session mean").
 pub const MEAN_SESSIONS: usize = 50;
 /// The window the capitulation bar is the lowest low of `[U]`.
@@ -186,7 +191,126 @@ pub fn d1_volume_readings(d1: &[Bar]) -> Vec<(&'static str, Reading)> {
     ]
 }
 
-fn pullback_volume_ratio(d1: &[Bar]) -> Reading {
+/// SB-64 record rows (weight 0, `score::RECORD_ROWS`) of the book's depth and the session's
+/// flow at `now_ns` (af's `quotes.rs` `BookDepth` / `SessionFlow`): each value, or why there is
+/// none — the reader's error (`BOOK_UNREADABLE` / `FLOW_UNREADABLE`), no row by then
+/// (`BOOK_NOT_COLLECTED` / `FLOW_NOT_COLLECTED`), the book's own cause (`BOOK_NO_LADDER`,
+/// `BOOK_NOT_TWO_SIDED`) or a value the row does not state (`BOOK_VALUE_UNSTATED`,
+/// `FLOW_VALUE_UNSTATED`). `book_pivot_sell_depth` is the planner's (it reads the draft's `E`).
+pub fn book_flow_readings(
+    book: &std::result::Result<Option<super::quotes::BookDepth>, String>,
+    flow: &std::result::Result<Option<super::quotes::SessionFlow>, String>,
+    now_ns: i64,
+) -> Vec<(&'static str, Reading)> {
+    const BOOK_IDS: [&str; 4] = [
+        "book_imbalance5",
+        "book_imbalance10",
+        "book_spread_ticks",
+        "book_age_ms",
+    ];
+    const FLOW_IDS: [&str; 7] = [
+        "flow_cttr_last",
+        "flow_cttr_m1_mean",
+        "flow_buy_vol_m1",
+        "flow_sell_vol_m1",
+        "flow_buy_ratio_session",
+        "flow_age_ms",
+        "flow_side_from_delta",
+    ];
+    let age_ms = |as_of_ns: i64| (now_ns.saturating_sub(as_of_ns) / 1_000_000) as f64;
+    let mut out = Vec::with_capacity(BOOK_IDS.len() + FLOW_IDS.len());
+    match book {
+        Err(error) => out.extend(BOOK_IDS.map(|id| (id, missing("BOOK_UNREADABLE", error.clone())))),
+        Ok(None) => out.extend(BOOK_IDS.map(|id| {
+            (id, missing("BOOK_NOT_COLLECTED", "no book of the instrument by then"))
+        })),
+        Ok(Some(depth)) => {
+            let unstated = || depth.cause.unwrap_or("BOOK_VALUE_UNSTATED");
+            let value = |value: Option<f64>| match value {
+                Some(value) => Ok(value),
+                None => missing(unstated(), "the book does not state it"),
+            };
+            out.push(("book_imbalance5", value(depth.imbalance5.map(to_f64))));
+            out.push(("book_imbalance10", value(depth.imbalance10.map(to_f64))));
+            out.push(("book_spread_ticks", value(depth.spread_ticks.map(|t| t as f64))));
+            out.push(("book_age_ms", Ok(age_ms(depth.as_of_ns))));
+        }
+    }
+    match flow {
+        Err(error) => out.extend(FLOW_IDS.map(|id| (id, missing("FLOW_UNREADABLE", error.clone())))),
+        Ok(None) => out.extend(FLOW_IDS.map(|id| {
+            (id, missing("FLOW_NOT_COLLECTED", "no flow row of the instrument and day by then"))
+        })),
+        Ok(Some(flow)) => {
+            let value = |value: Option<f64>| match value {
+                Some(value) => Ok(value),
+                None => missing("FLOW_VALUE_UNSTATED", "the flow rows do not state it"),
+            };
+            out.push(("flow_cttr_last", value(flow.cttr_last.map(to_f64))));
+            out.push(("flow_cttr_m1_mean", value(flow.cttr_m1_mean.map(to_f64))));
+            out.push(("flow_buy_vol_m1", Ok(flow.buy_vol_m1 as f64)));
+            out.push(("flow_sell_vol_m1", Ok(flow.sell_vol_m1 as f64)));
+            out.push((
+                "flow_buy_ratio_session",
+                value(flow.buy_ratio_session.map(to_f64)),
+            ));
+            out.push(("flow_age_ms", Ok(age_ms(flow.as_of_ns))));
+            out.push((
+                "flow_side_from_delta",
+                match flow.side_source {
+                    "BIVL_ASVL_DELTA" => Ok(1.0),
+                    "CCLD_DVSN" => Ok(0.0),
+                    _ => missing("FLOW_SIDE_SOURCE_UNKNOWN", flow.side_source),
+                },
+            ));
+        }
+    }
+    out
+}
+
+/// PB-BRK's sell depth over its pivot (SB-64, a record row): Σ the book's ask sizes priced at
+/// or under `E + 0.5 D1 ATR` (the breakout band's top), best ask first, stopping at the first
+/// level the book does not state. A ladder that ends under that price would understate it:
+/// `BOOK_LADDER_SHORT_OF_PIVOT` with the levels read, never a silent partial (af).
+pub fn pivot_sell_depth(
+    book: Option<&super::quotes::BookDepth>,
+    entry: f64,
+    d1_atr: Option<f64>,
+) -> Reading {
+    let Some(depth) = book else {
+        return missing("BOOK_NOT_COLLECTED", "no book of the instrument by then");
+    };
+    if let Some(cause) = depth.cause {
+        return missing(cause, "the book's own cause");
+    }
+    let Some(atr) = d1_atr.filter(|atr| atr.is_finite() && *atr > 0.0) else {
+        return missing("D1_ATR_UNKNOWN", "no D1 ATR14 of the instrument");
+    };
+    let top = entry + 0.5 * atr;
+    let mut sum: i64 = 0;
+    let mut levels = 0_i64;
+    for level in &depth.asks {
+        let Some((price, qty)) = level else {
+            return counted(
+                "BOOK_LADDER_SHORT_OF_PIVOT",
+                levels,
+                format!("the ladder ends under {top}"),
+            );
+        };
+        if to_f64(*price) > top {
+            return Ok(sum as f64);
+        }
+        sum = sum.saturating_add(*qty);
+        levels += 1;
+    }
+    counted(
+        "BOOK_LADDER_SHORT_OF_PIVOT",
+        levels,
+        format!("every ladder level is at or under {top}"),
+    )
+}
+
+pub(crate) fn pullback_volume_ratio(d1: &[Bar]) -> Reading {
     let swings = match detect_confirmed_swings(d1, &pivot_params(PivotTimeframe::D1), None) {
         Ok(swings) => swings,
         Err(error) => return missing("D1_UNREADABLE", error.to_string()),
@@ -654,6 +778,66 @@ pub fn sector_heat_readings(
 mod tests {
     use super::*;
     use stock_domain::numeric::Price;
+
+    fn depth(asks: &[(i64, i64)]) -> super::super::quotes::BookDepth {
+        let mut ladder = [None; 10];
+        for (k, &(price, qty)) in asks.iter().enumerate() {
+            ladder[k] = Some((Price::new(price, 0).expect("price"), qty));
+        }
+        super::super::quotes::BookDepth {
+            bid_sum5: None,
+            ask_sum5: None,
+            bid_sum10: None,
+            ask_sum10: None,
+            imbalance5: Some(Price::new(250_000, 6).expect("imbalance")),
+            imbalance10: None,
+            spread_ticks: Some(1),
+            bids: [None; 10],
+            asks: ladder,
+            as_of_ns: 1_000_000_000,
+            event_at_ns: 1_000_000_000,
+            cause: None,
+        }
+    }
+
+    /// SB-64 PB-BRK pivot sell depth: E 10,000 with D1 ATR 200 → the band's top 10,100; asks
+    /// 10,050 × 300 and 10,100 × 200 count, 10,150 does not: 500. A ladder that ends under the
+    /// top says so with the levels read.
+    #[test]
+    fn the_pivot_sell_depth_sums_the_asks_under_the_band_top() {
+        let book = depth(&[(10_050, 300), (10_100, 200), (10_150, 900)]);
+        assert_eq!(pivot_sell_depth(Some(&book), 10_000.0, Some(200.0)), Ok(500.0));
+        let short = depth(&[(10_050, 300)]);
+        let Err(missing) = pivot_sell_depth(Some(&short), 10_000.0, Some(200.0)) else {
+            panic!("a short ladder");
+        };
+        assert_eq!((missing.code, missing.value), ("BOOK_LADDER_SHORT_OF_PIVOT", 1));
+        let Err(missing) = pivot_sell_depth(None, 10_000.0, Some(200.0)) else {
+            panic!("no book");
+        };
+        assert_eq!(missing.code, "BOOK_NOT_COLLECTED");
+    }
+
+    /// SB-64 book and flow rows: a stated value, an unstated one by the book's cause, the age
+    /// from the freshness clock; no flow row → every flow id `FLOW_NOT_COLLECTED`.
+    #[test]
+    fn book_and_flow_rows_say_why_a_value_is_missing() {
+        let mut book = depth(&[(10_050, 300)]);
+        book.cause = None;
+        let rows = book_flow_readings(&Ok(Some(book)), &Ok(None), 3_000_000_000);
+        let get = |id: &str| rows.iter().find(|(row, _)| *row == id).map(|(_, r)| r.clone());
+        assert_eq!(get("book_imbalance5"), Some(Ok(0.25)));
+        assert_eq!(get("book_age_ms"), Some(Ok(2_000.0)));
+        let Some(Err(missing)) = get("book_imbalance10") else {
+            panic!("unstated");
+        };
+        assert_eq!(missing.code, "BOOK_VALUE_UNSTATED");
+        let Some(Err(missing)) = get("flow_cttr_last") else {
+            panic!("no flow");
+        };
+        assert_eq!(missing.code, "FLOW_NOT_COLLECTED");
+        assert_eq!(rows.len(), 11);
+    }
 
     fn d1(volumes: &[i64], closes: &[i64]) -> Vec<Bar> {
         volumes

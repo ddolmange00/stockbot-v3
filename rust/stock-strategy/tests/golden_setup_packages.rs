@@ -490,6 +490,73 @@ fn every_package_pm_is_the_priority_table_s() {
     }
 }
 
+/// The STR-32 playbook versions (and PB-EVT's 1.1.0, S04 1.6.1): the runner set's check above
+/// for the versions it does not list — every row's `pm` is the compiled package's PM axis (its
+/// `+playbook-pm.<rule>` suffix the PM rule in force), and the table's `pm_axes` states that
+/// axis with the package's canonical PM text. A stale row would rank its pair
+/// `priority_row_missing` only at run time.
+#[test]
+fn every_playbook_version_pm_is_the_priority_table_s() {
+    const PLAYBOOK_VERSIONS: [(&str, &str); 9] = [
+        ("S03S_SWING_PULLBACK_BUY", "1.2.0"),
+        ("S04_SWING_BREAKOUT", "1.6.0"),
+        ("S04_SWING_BREAKOUT", "1.6.1"),
+        ("S04_SWING_RETEST", "1.1.0"),
+        ("S06_SWING_TREND_FOLLOW", "1.1.0"),
+        ("S09_VALUE_PULLBACK_BUY", "1.1.0"),
+        ("S10_WYCKOFF_SPRING", "1.1.0"),
+        ("S07_EVENT_GAP_FILL", "1.1.0"),
+        ("S08_EVENT_CONTINUATION", "1.1.0"),
+    ];
+    let table: serde_json::Value =
+        serde_json::from_str(&read("strategies/capital/setup_priority.v1.json"))
+            .expect("the priority table is JSON");
+    let mut rows = Vec::new();
+    priority_rows(&table, &mut rows);
+    let axes: Vec<(&str, &str)> = table["pm_axes"]
+        .as_array()
+        .expect("pm_axes")
+        .iter()
+        .map(|axis| {
+            (
+                axis["pm"].as_str().expect("pm"),
+                axis["canonical_text"].as_str().expect("canonical_text"),
+            )
+        })
+        .collect();
+    let context = context();
+    let suffix = format!("+{}", stock_strategy::playbook::pm::PM_RULE);
+    let mut wrong = Vec::new();
+    for (id, version) in PLAYBOOK_VERSIONS {
+        let pin = format!("{id}@{version}");
+        let package = compiled_in(&package_source(id, version), &context);
+        let axis = package.abi.pm_policy_version;
+        assert!(axis.ends_with(&suffix), "{pin}: {axis}");
+        let text = position_policy_params(&package.frozen.ir)
+            .expect("the position policy")
+            .canonical_text();
+        let own: Vec<&str> = rows
+            .iter()
+            .filter(|(package, _)| *package == pin)
+            .map(|(_, pm)| *pm)
+            .collect();
+        assert!(!own.is_empty(), "{pin} has no row (its pm axis is {axis})");
+        for pm in own {
+            if pm != axis {
+                wrong.push(format!("{pin}: row pm {pm} is not the axis {axis}"));
+            }
+        }
+        match axes.iter().find(|(pm, _)| *pm == axis) {
+            Some((_, stated)) if *stated == text => {}
+            Some((_, stated)) => wrong.push(format!(
+                "{pin}: pm_axes states {axis} as {stated}, the package's text is {text}"
+            )),
+            None => wrong.push(format!("{pin}: pm_axes has no {axis}; its text is {text}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// S04 1.4.0 is untouched by the setup registrations: compiled against the
 /// builtin registries and against the same registries less the ten setup
 /// rules (eight V1, decision c's two V2), the setup factory and

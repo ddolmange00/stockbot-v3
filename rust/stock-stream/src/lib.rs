@@ -80,6 +80,7 @@ pub mod pipeline;
 pub mod placement;
 pub mod quotes;
 pub mod ranks;
+pub mod sector_index;
 pub mod rest;
 pub mod schedule;
 pub mod session;

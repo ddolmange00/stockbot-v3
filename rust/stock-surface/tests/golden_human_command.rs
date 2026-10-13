@@ -705,6 +705,7 @@ fn command_codes_are_stable() {
             "KILL_RELEASE",
             "RESUME_NEW_RISK",
             "LIVE_ENABLE",
+            "KILL_SCOPE_RELEASE",
             "REDUCE",
             "EXIT",
             "KILL_ACTIVATE",
@@ -712,6 +713,7 @@ fn command_codes_are_stable() {
             "REQUEST_RECONCILE",
             "DRAIN",
             "STOP",
+            "KILL_SCOPE_ACTIVATE",
             "NOTE",
             "ACKNOWLEDGE",
         ]
@@ -1015,7 +1017,7 @@ fn evidence_inside_the_causal_window_dispatches() {
 
 /// The commands IN-0037's fail-safe clause covers: *"보호/축소 명령은 stale
 /// 상황에서도 가능한 범위에서 fail-safe 처리하되 결과를 명확히 기록한다"*.
-const PROTECTION: [RiskReducing; 7] = [
+const PROTECTION: [RiskReducing; 8] = [
     RiskReducing::Reduce,
     RiskReducing::Exit,
     RiskReducing::KillActivate,
@@ -1023,15 +1025,17 @@ const PROTECTION: [RiskReducing; 7] = [
     RiskReducing::RequestReconcile,
     RiskReducing::Drain,
     RiskReducing::Stop,
+    RiskReducing::KillScopeActivate,
 ];
 
 /// The commands that add exposure or remove a brake — no waiver.
-const INCREASING: [RiskIncreasing; 5] = [
+const INCREASING: [RiskIncreasing; 6] = [
     RiskIncreasing::Add,
     RiskIncreasing::NewEntry,
     RiskIncreasing::KillRelease,
     RiskIncreasing::ResumeNewRisk,
     RiskIncreasing::LiveEnable,
+    RiskIncreasing::KillScopeRelease,
 ];
 
 /// The commands that move no risk — nothing to be fail-safe about.

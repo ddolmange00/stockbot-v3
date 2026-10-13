@@ -115,6 +115,8 @@ pub struct LakeQuotes {
     vi: LakeVi,
     /// The KRX ranking lists below the same root (`ranks.rs`).
     ranks: LakeRanks,
+    /// The KR industry indexes below the same root (`sector_index.rs`, SB-64).
+    sector_indexes: super::sector_index::LakeSectorIndexes,
 }
 
 /// One market's current local date and the partitions read on it.
@@ -187,6 +189,7 @@ impl LakeQuotes {
         LakeQuotes {
             vi: LakeVi::new(root.clone()),
             ranks: LakeRanks::new(root.clone()),
+            sector_indexes: super::sector_index::LakeSectorIndexes::new(root.clone()),
             root,
             buckets: INTRADAY_DEFAULT_BUCKETS,
             days: BTreeMap::new(),
@@ -285,6 +288,14 @@ impl QuoteSource for LakeQuotes {
 
     fn ranks(&mut self, market: MarketId, at_ns: i64) -> RankBook {
         self.ranks.book(market, at_ns)
+    }
+
+    fn sector_indexes(
+        &mut self,
+        market: MarketId,
+        at_ns: i64,
+    ) -> super::sector_index::SectorIndexBook {
+        self.sector_indexes.book(market, at_ns)
     }
 
     fn session_flow(

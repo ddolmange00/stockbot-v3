@@ -109,7 +109,7 @@ pub const PREVIEW_REFRESH_NS: i64 = 10 * 60 * 1_000_000_000;
 const PREVIEW_PASS: &str = "PASS";
 
 /// The kinds a row may state (module doc).
-pub const KINDS: [&str; 23] = [
+pub const KINDS: [&str; 24] = [
     "UNIVERSE_EXCLUDED",
     // Lead 46 2026-10-13: a KR or US discovery the §2 gate admitted — code
     // `TURNOVER_MEAN_N`, detail `TURNOVER_MEAN_N:<n>` (the sessions its traded
@@ -148,6 +148,11 @@ pub const KINDS: [&str; 23] = [
     // the candidate, detail = the factory's decisions (X source, stale, reach,
     // legs, momentum ATR).
     "SCENARIO_V2",
+    // 5a's §16 capture measurement (lead 46 2026-10-13, SB-59): a name the ranking lists
+    // named outside the runner's universe — code = `ranks::outside_cause`'s
+    // (`NOT_IN_DEPLOYED_UNIVERSE:<as of>`, `BENCHMARK`, `OTHER_MARKET:<m>`, …), detail = what
+    // was read; the first time per name, code and file day.
+    "RANK_OUTSIDE_UNIVERSE",
     // Lead 46 2026-10-13: what the discovery planner could not use — code =
     // the fault (`MOM_NO_M1_LANE`, `MOM_M1_NOT_FROM_OPEN`, `SETUPS_UNREADABLE`,
     // …), subject = the scope (an instrument or a strategy), once per session.
@@ -331,6 +336,15 @@ pub fn rows_of(report: &TickReport, places: &dyn Places) -> Vec<Observation> {
             places.market_of(&item.instrument),
             Some(item.session),
         ));
+    }
+    for reading in &report.ranks {
+        for item in &reading.outside_universe {
+            let mut obs = row("RANK_OUTSIDE_UNIVERSE");
+            obs.instrument = Some(item.instrument.clone());
+            obs.code = Some(item.code.clone());
+            obs.detail = Some(item.detail.clone());
+            out.push(placed(obs, Some(reading.market), None));
+        }
     }
     for item in &report.setups_not_healthy {
         let mut obs = row("SETUPS_NOT_HEALTHY");

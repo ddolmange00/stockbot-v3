@@ -55,8 +55,27 @@
 //! 96 % of that day's 300,067 `DEGRADED` rows were flat bars with intact
 //! prices. That source's check tolerates one dollar of turnover either way
 //! ([`turnover_tolerance`]: the source does not say whether it rounds or
-//! truncates, so one dollar, not half); every other source, KR's cumulative
-//! chain included, keeps the exact check.
+//! truncates, so one dollar, not half). The US REST tape (`kis-rest`) reads
+//! the same `eamt` of the same chart answer and carries the same whole
+//! dollars (2026-10-12 session: 36 % of the runner's US `M1` facts
+//! `DEGRADED`, 96.6 % of them flat bars — lead 46's `us-gap` investigation),
+//! so it tolerates the same dollar (lead 46 2026-10-13). Every other source,
+//! KR's cumulative chain included, keeps the exact check.
+//!
+//! # The prices and the traded value apart (lead 46 2026-10-13)
+//!
+//! A re-derived row's quality is its **prices'** ([`effective_bar_quality`]):
+//! a turnover inside the bar (by the tolerance) or **no turnover at all** is
+//! `HEALTHY` — the runner's bars carry the turnover as an `Option` and every
+//! consumer of it takes `None` as unknown (`intraday.rs` session totals,
+//! `resample.rs`), and the VWAP reads volume only — while a turnover **outside**
+//! the bar is `DEGRADED`: it contradicts the prices, the cross-check the
+//! turnover gives is kept. What the turnover is, beside the price quality, is
+//! [`turnover_state`] (`OK` · `MISSING` · `OUT_OF_TOLERANCE`): the REST tape
+//! writes the answer's turnover even outside the tolerance (so a reader tells
+//! a missing value from a contradicting one) and counts both per sweep
+//! (`stock_stream::tape::TapeView`); a reader takes the turnover only when it
+//! is `OK` ([`trusted_turnover`]). KR rows and `kis-ws` labels are unchanged.
 //!
 //! Rows published before the change keep their `DEGRADED` label — a published
 //! revision is never rewritten. A reader does not trust the label of a
@@ -261,13 +280,83 @@ pub fn turnover_within_bar_tolerating(
 
 /// The turnover tolerance of `(market, source_id)` rows in raw units at the
 /// market's price scale (module doc): one dollar for KIS's US minute history
-/// (`kis_overseas_minute`, whose `eamt` is whole dollars), zero — the exact
-/// check — for every other source.
+/// (`kis_overseas_minute`) and the US REST tape (`kis-rest`), whose `eamt` is
+/// whole dollars; zero — the exact check — for every other source.
 pub fn turnover_tolerance(market: MarketId, source_id: &str) -> i64 {
-    if market == MarketId::Us && source_id == KIS_US_MINUTE_HISTORY_SOURCE_ID {
+    if market == MarketId::Us
+        && (source_id == KIS_US_MINUTE_HISTORY_SOURCE_ID || source_id == KIS_REST_SOURCE_ID)
+    {
         10_i64.pow(u32::from(market.price_scale()))
     } else {
         0
+    }
+}
+
+/// What a bar row's turnover is beside its prices (module doc, "The prices and the traded
+/// value apart").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum TurnoverState {
+    /// Present, its average price within the bar (by [`turnover_tolerance`]).
+    Ok,
+    /// Absent.
+    Missing,
+    /// Present, its average price outside the bar beyond the tolerance.
+    OutOfTolerance,
+}
+
+impl TurnoverState {
+    /// The contract code.
+    pub const fn code(self) -> &'static str {
+        match self {
+            TurnoverState::Ok => "OK",
+            TurnoverState::Missing => "MISSING",
+            TurnoverState::OutOfTolerance => "OUT_OF_TOLERANCE",
+        }
+    }
+}
+
+/// The [`TurnoverState`] of a `(market, source_id)` row's turnover against its bar.
+pub fn turnover_state(
+    market: MarketId,
+    source_id: &str,
+    low: i64,
+    high: i64,
+    volume: i64,
+    turnover: Option<i64>,
+) -> TurnoverState {
+    match turnover {
+        None => TurnoverState::Missing,
+        Some(turnover)
+            if turnover_within_bar_tolerating(
+                low,
+                high,
+                volume,
+                turnover,
+                turnover_tolerance(market, source_id),
+            ) =>
+        {
+            TurnoverState::Ok
+        }
+        Some(_) => TurnoverState::OutOfTolerance,
+    }
+}
+
+/// The turnover a reader takes of a row (module doc): a [`quality_rederived`] source's only when
+/// its [`turnover_state`] is `OK`; every other source's as written.
+pub fn trusted_turnover(
+    market: MarketId,
+    source_id: &str,
+    low: i64,
+    high: i64,
+    volume: i64,
+    turnover: Option<i64>,
+) -> Option<i64> {
+    if quality_rederived(market, source_id)
+        && turnover_state(market, source_id, low, high, volume, turnover) != TurnoverState::Ok
+    {
+        None
+    } else {
+        turnover
     }
 }
 
@@ -289,9 +378,12 @@ pub fn quality_rederived(market: MarketId, source_id: &str) -> bool {
 }
 
 /// The quality a reader takes a bar row at: for a [`quality_rederived`] source
-/// with a `HEALTHY`/`DEGRADED` label, [`kis_minute_quality`] of its values —
-/// whatever the label says, so a row published under the old rule and one
-/// published under the new read alike. Every other row keeps its label.
+/// with a `HEALTHY`/`DEGRADED` label, its **prices'** quality from its values
+/// (module doc, "The prices and the traded value apart") — `DEGRADED` only for
+/// a turnover that contradicts the bar ([`TurnoverState::OutOfTolerance`]), an
+/// absent one being the traded value's gap, not the prices' — whatever the
+/// label says, so a row published under the old rule and one published under
+/// the new read alike. Every other row keeps its label.
 pub fn effective_bar_quality(
     market: MarketId,
     source_id: &str,
@@ -303,14 +395,9 @@ pub fn effective_bar_quality(
 ) -> Quality {
     if quality_rederived(market, source_id) && matches!(label, Quality::Healthy | Quality::Degraded)
     {
-        let tolerance = turnover_tolerance(market, source_id);
-        match turnover {
-            Some(turnover)
-                if turnover_within_bar_tolerating(low, high, volume, turnover, tolerance) =>
-            {
-                Quality::Healthy
-            }
-            _ => Quality::Degraded,
+        match turnover_state(market, source_id, low, high, volume, turnover) {
+            TurnoverState::Ok | TurnoverState::Missing => Quality::Healthy,
+            TurnoverState::OutOfTolerance => Quality::Degraded,
         }
     } else {
         label
@@ -1158,7 +1245,8 @@ mod tests {
                 ),
                 Quality::Healthy
             );
-            // … one without stays DEGRADED, and a new label changes nothing.
+            // … one without is the traded value's gap, not the prices' (lead 46 2026-10-13):
+            // HEALTHY prices, the turnover MISSING and none taken; a new label changes nothing.
             assert_eq!(
                 effective_bar_quality(
                     MarketId::Us,
@@ -1169,11 +1257,41 @@ mod tests {
                     100,
                     None
                 ),
+                Quality::Healthy
+            );
+            assert_eq!(
+                turnover_state(MarketId::Us, source, low, high, 100, None),
+                TurnoverState::Missing
+            );
+            // A turnover that contradicts the bar keeps the cross-check: DEGRADED, and a reader
+            // takes no turnover of it.
+            assert_eq!(
+                effective_bar_quality(
+                    MarketId::Us,
+                    source,
+                    Quality::Healthy,
+                    low,
+                    high,
+                    100,
+                    Some(20_000_000)
+                ),
                 Quality::Degraded
             );
             assert_eq!(
+                turnover_state(MarketId::Us, source, low, high, 100, Some(20_000_000)),
+                TurnoverState::OutOfTolerance
+            );
+            assert_eq!(
+                trusted_turnover(MarketId::Us, source, low, high, 100, Some(20_000_000)),
+                None
+            );
+            assert_eq!(
+                trusted_turnover(MarketId::Us, source, low, high, 100, Some(10_200_000)),
+                Some(10_200_000)
+            );
+            assert_eq!(
                 effective_bar_quality(MarketId::Us, source, Quality::Healthy, low, high, 100, None),
-                Quality::Degraded
+                Quality::Healthy
             );
             // A label outside the pair is not touched.
             assert_eq!(
@@ -1361,9 +1479,10 @@ mod tests {
     }
 
     /// 2026-10-08: the US minute history's whole-dollar turnover — one dollar either way for
-    /// `kis_overseas_minute`; the REST tape and KR keep the exact check.
+    /// `kis_overseas_minute`, and (2026-10-13, lead 46) for the US REST tape reading the same
+    /// `eamt`; KR keeps the exact check.
     #[test]
-    fn the_us_minute_history_tolerates_one_dollar_of_turnover_and_nothing_else_does() {
+    fn the_us_minute_sources_tolerate_one_dollar_of_turnover_and_kr_does_not() {
         // A flat thin-name minute: 12.3456 (scale 4) × 7 shares = 86.4192 USD, stated as 86.
         let (price, volume) = (123_456, 7);
         let quality = |source: &str, turnover: i64| {
@@ -1398,9 +1517,13 @@ mod tests {
             Quality::Degraded,
             "2.42 USD off: not rounding"
         );
-        // The REST tape keeps the exact check; so does KR (not re-derived at all).
-        assert_eq!(turnover_tolerance(MarketId::Us, KIS_REST_SOURCE_ID), 0);
-        assert_eq!(quality(KIS_REST_SOURCE_ID, 860_000), Quality::Degraded);
+        // The US REST tape: the same dollar, the same bounds.
+        assert_eq!(turnover_tolerance(MarketId::Us, KIS_REST_SOURCE_ID), 10_000);
+        assert_eq!(quality(KIS_REST_SOURCE_ID, 860_000), Quality::Healthy);
+        assert_eq!(quality(KIS_REST_SOURCE_ID, 854_191), Quality::Degraded);
+        assert_eq!(quality(KIS_REST_SOURCE_ID, 840_000), Quality::Degraded);
+        // KR keeps the exact check (not re-derived at all).
+        assert_eq!(turnover_tolerance(MarketId::Kr, KIS_REST_SOURCE_ID), 0);
         assert_eq!(
             turnover_tolerance(MarketId::Kr, "kis_domestic_minute_history"),
             0
