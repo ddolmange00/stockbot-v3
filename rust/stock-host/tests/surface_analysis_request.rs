@@ -641,7 +641,8 @@ async fn a_foreign_malformed_or_excess_post_writes_nothing() {
     assert_eq!((reply.status, reply.code().as_str()), (422, "INVALID_BODY"));
     for (market, symbol) in [
         ("US", "../X"),
-        ("KR", "0059A0"),
+        // A KRX short code may carry uppercase letters (`0009K0`); a lowercase one is not one.
+        ("KR", "0059a0"),
         ("JP", "7203"),
         ("US", "TOOLONG"),
     ] {
@@ -707,7 +708,9 @@ async fn what_cannot_be_requested_or_is_not_being_processed_says_why() {
     fx.worker(1_790_380_800 * SECOND_US); // 2026-09-26T00:00:00Z
     let running = fx.serve_as(PRINCIPAL).await;
     let addr = running.addr;
-    let odd = status(addr, "KR", "0059a0").await;
+    // Five characters: the query's symbol is uppercased before the grammar, so a lowercase code
+    // would read as `0059A0`, a valid KRX short code.
+    let odd = status(addr, "KR", "00593").await;
     assert_eq!(odd["data"]["requestable"], false);
     assert_eq!(odd["data"]["csrf_token"], Value::Null);
     assert!(
