@@ -12,7 +12,9 @@
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("desk-collect") => return stock_host::desk_collect::cli::main(args.into_iter().skip(1)),
+        Some("desk-collect") => {
+            return stock_host::desk_collect::cli::main(args.into_iter().skip(1));
+        }
         Some("report-worker") => return stock_host::report::worker::main(args.into_iter().skip(1)),
         Some("report-bundle") => return stock_host::report::bundle::main(args.into_iter().skip(1)),
         _ => {}
