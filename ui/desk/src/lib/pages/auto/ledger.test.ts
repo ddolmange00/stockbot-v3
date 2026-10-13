@@ -31,11 +31,14 @@ describe('생산자 골든은 §18 가드를 통과한다(두 시장 같은 깊�
     expect(kr?.points[1].valuation_nav).toBeNull();
     expect(kr?.points[1].valuation_blank_reason).toBeTruthy();
     expect(kr?.valuation_drawdown?.max_drawdown).toBeNull();
-    expect(kr?.not_recorded_rule).toContain('기록 안 됨');
+    // 빈 세션의 뜻 = 기록되지 않음 ≠ 장부 없음, 봉인 장부의 자리(sessions)까지 — SB-62(e95c4a8e1) 문구
+    expect(kr?.not_recorded_rule).toContain('기록되지 않은 것이지 장부가 없다는 뜻이 아니다');
+    expect(kr?.not_recorded_rule).toContain('sessions');
     expect(portfolio('KR').gaps.map((g) => g.field)).not.toContain('equity_curve');
     const us = portfolio('US');
     expect(us.nav_history?.points).toEqual([]);
     expect(us.nav_history?.blank_reason).toBeTruthy();
+    expect(us.nav_history?.not_recorded_rule).toBe(kr?.not_recorded_rule);
     expect(us.gaps.map((g) => g.field)).toContain('equity_curve');
   });
 
