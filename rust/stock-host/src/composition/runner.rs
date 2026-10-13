@@ -9583,11 +9583,13 @@ impl Runner {
                 let instrument = draft.candidate_id.instrument_id();
                 // A trigger held for its broker truth (`hold_for_truth`) on a tick
                 // that brings no view of its instrument: the view it was judged on.
-                let held_view = self
+                // Cloned out of the hold: a reference into self would outlive
+                // instrument_facts' &mut self (E0502).
+                let held_view: Option<TruthView> = self
                     .truth_holds
                     .get(draft.candidate_id.as_str())
-                    .and_then(|hold| hold.view.as_ref());
-                let Some(view) = last.get(instrument).copied().or(held_view) else {
+                    .and_then(|hold| hold.view.clone());
+                let Some(view) = last.get(instrument).copied().or(held_view.as_ref()) else {
                     continue;
                 };
                 let family = self
