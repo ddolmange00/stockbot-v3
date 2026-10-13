@@ -10,6 +10,7 @@
  */
 import {
   blankReasonRequired,
+  fail,
   has,
   intOrNull,
   list,
@@ -149,10 +150,10 @@ export interface RuntimeMeasureData {
 
 export type RuntimeMeasureEnvelope = Envelope<typeof MEASURE_SCHEMA, RuntimeMeasureData>;
 
-/** 0 이상 정수(필수). */
+/** 0 이상 정수(필수 — null 이 아니다). */
 function count(value: unknown, path: string): number {
   const n = intOrNull(value, path);
-  if (n === null) return intOrNull(num(value, path), path) as number;
+  if (n === null) fail(path, '0 이상 정수', value);
   return n;
 }
 
@@ -190,7 +191,7 @@ function rStat(value: unknown, path: string): RStatRow {
 
 function weekly(o: Obj, path: string): MeasureWeekly {
   const band = list(has(o, 'target_band_pct', path), `${path}.target_band_pct`, (v, p) => num(v, p));
-  if (band.length !== 2) throw new Error(`${path}.target_band_pct: 두 값이 아님`);
+  if (band.length !== 2) fail(`${path}.target_band_pct`, '[하한, 상한] 두 값', band);
   return {
     rows: list(has(o, 'rows', path), `${path}.rows`, (v, p) => {
       const r = obj(v, p);
@@ -247,7 +248,7 @@ function recalibration(o: Obj, path: string): MeasureRecalibration {
     cells: list(has(o, 'cells', path), `${path}.cells`, (v, p) => {
       const c = obj(v, p);
       const eligible = has(c, 'eligible', p);
-      if (typeof eligible !== 'boolean') throw new Error(`${p}.eligible: 불리언이 아님`);
+      if (typeof eligible !== 'boolean') fail(`${p}.eligible`, '불리언', eligible);
       return {
         playbook: str(has(c, 'playbook', p), `${p}.playbook`),
         regime: str(has(c, 'regime', p), `${p}.regime`),
