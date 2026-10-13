@@ -73,7 +73,11 @@
 //!    its `daily_history_from` through the last session before today
 //!    (`LAKE_D1`), or the members of a `stockbot_universe.v1` file, each of
 //!    which must have such a row — an id the lake does not hold (a prefixed
-//!    `KRX:005930` included) is refused. A benchmark (`benchmarks.v1.json`) is
+//!    `KRX:005930` included) is refused. A KR member is a company share: an
+//!    instrument the committed KR symbol master states to be an ETF or ETN at
+//!    its latest `D1` row leaves the universe, warned `NOT_COMMON:<class>`; one
+//!    whose class is not read stays as before, warned `CLASS_NOT_READ:<why>`
+//!    (`kr_class_rule`, `STRATEGY.md` §2). A benchmark (`benchmarks.v1.json`) is
 //!    context, never a universe member, and is named for every market
 //!    deployed whatever the packages derive (the KR regime and vol axes, the
 //!    KR exit regime and the S04 grade read it; `BENCHMARK.MA50_MA200`
@@ -170,12 +174,14 @@ use stock_runtime::config::{CONFIG_SCHEMA, CapabilityBinding, RuntimeConfigSnaps
 use stock_runtime::lifecycle::ServiceKind;
 use stock_strategy::registry::policy::{DiscoveryKind, DiscoveryRule};
 use stock_stream::pipeline::{BARS_DATASET, read_committed_bars};
+use stock_symbol::{InstrumentClass, Resolution, ResolveQuery, Resolver};
 
 use crate::composition::forecast_inputs::RegimeReading;
 use crate::composition::lake_daily::{DailyLabel, OffOpenLabels, daily_fact_labelled};
 use crate::composition::plan::BasisEvidence;
 use crate::composition::regime_basis::RegimeBasisTable;
 use crate::composition::runner::Runner;
+use crate::composition::runner_inputs::SYMBOL_PROVIDER;
 use crate::composition::setup_priority::SetupPriorityTable;
 use crate::composition::{
     BootDocument, BootInputs, CalendarInput, KrCalendarInput, at_market_scale, derive, derive_acc,
@@ -1110,6 +1116,9 @@ struct LakeScan {
     rows: BTreeMap<String, usize>,
     /// The latest day of a row, per instrument id.
     last: BTreeMap<String, NaiveDate>,
+    /// The instant of the latest row, per instrument id: where the KR
+    /// universe's class rule resolves the ticker ([`kr_class_rule`]).
+    last_ns: BTreeMap<String, i64>,
     /// Days with any row.
     days: BTreeSet<NaiveDate>,
     /// Per instrument, the price scales of its rows as the runner reads them:
@@ -1189,6 +1198,11 @@ fn scan_lake(
             *scan.rows.entry(row.instrument_id.clone()).or_default() += 1;
             let last = scan.last.entry(row.instrument_id.clone()).or_insert(day);
             *last = (*last).max(day);
+            let last_ns = scan
+                .last_ns
+                .entry(row.instrument_id.clone())
+                .or_insert(row.ts_ns);
+            *last_ns = (*last_ns).max(row.ts_ns);
             let committed_at = scan
                 .committed
                 .entry(row.instrument_id.clone())
@@ -1533,6 +1547,159 @@ fn keep_held(
         universe.kept.push(id.clone());
     }
     Ok(())
+}
+
+/// The cause code of a KR instrument the universe leaves out for its class:
+/// `NOT_COMMON:<class>` (`kr_class_rule`, `STRATEGY.md` §2).
+pub const NOT_COMMON: &str = "NOT_COMMON";
+/// The cause code of a KR instrument whose class was not read:
+/// `CLASS_NOT_READ:<why>` — it stays a member, as before the class rule
+/// (`kr_class_rule`).
+pub const CLASS_NOT_READ: &str = "CLASS_NOT_READ";
+
+/// What the KR class rule says of one instrument ([`class_verdict`]).
+#[derive(Debug, PartialEq, Eq)]
+enum ClassVerdict {
+    /// The master states `STOCK`: a member.
+    Member,
+    /// The master states a product wrapper: not a member,
+    /// `NOT_COMMON:<class>`.
+    NotCommon(InstrumentClass),
+    /// No one class was read: a member as before the rule,
+    /// `CLASS_NOT_READ:<why>`.
+    NotRead(&'static str),
+}
+
+/// The KR universe's class rule over the classes the symbol master states
+/// for an instrument at one instant (`STRATEGY.md` §2, lead 46 2026-10-13):
+/// one `STOCK` is a member; one `ETF`, `ETN` (or `ETP`) is not — a fund or a
+/// note is not a company share; none is `UNSTATED` and two are
+/// `CONTRADICTION`, neither read as a class. The master states `STOCK` for a
+/// KRX listing group `주권` and `ETF`/`ETN` for the KIS master groups `EF`/`EN`
+/// only (`stock-migrate` `history.rs`, `symbols.rs`), so a REIT, an
+/// infrastructure fund, an investment company, a depositary receipt or a
+/// foreign share is `UNSTATED`. The KIS masters carry no ELW (the class
+/// vocabulary has none).
+fn class_verdict(classes: &[InstrumentClass]) -> ClassVerdict {
+    match classes {
+        [class] if class.is_stock() => ClassVerdict::Member,
+        [class] => ClassVerdict::NotCommon(*class),
+        [] => ClassVerdict::NotRead("UNSTATED"),
+        _ => ClassVerdict::NotRead("CONTRADICTION"),
+    }
+}
+
+/// Why each `CLASS_NOT_READ` reason was not read, for its warning.
+fn class_not_read_cause(why: &str) -> &'static str {
+    match why {
+        "UNSTATED" => {
+            "the symbol master resolves the ticker and states no class (it states STOCK for KRX \
+             listing group 주권 and ETF/ETN for the KIS master groups EF/EN only — a REIT, an \
+             infrastructure fund, an investment company, a depositary receipt or a foreign share \
+             has none)"
+        }
+        "CONTRADICTION" => "the symbol master states two classes of the instrument at once",
+        "AMBIGUOUS" => "two instruments of the symbol master claim the ticker",
+        "UNRESOLVED" => "the symbol master has no kis mapping of the ticker",
+        "NO_D1_ROW" => "the scan read no D1 row of it to resolve the ticker at",
+        _ => "the KR symbol master could not be read",
+    }
+}
+
+/// Applies the KR universe's class rule ([`class_verdict`]) to `universe`:
+/// each instrument's ticker is resolved in the committed KR symbol master
+/// below `lake_root` (provider `kis`, the runner's) at its latest `D1` row,
+/// and a product wrapper leaves the universe. An instrument whose class is
+/// not read stays, as before the rule — neither admitted as a stock nor left
+/// out by it — and every one of either list is warned with its code, so the
+/// deployment report is where the rule's verdicts are recorded. A held lot
+/// re-enters through [`keep_held`] afterwards whatever its class: its exit
+/// is the runner's.
+fn kr_class_rule(
+    universe: &mut Universe,
+    scan: &LakeScan,
+    lake_root: &Path,
+    warnings: &mut Vec<String>,
+) {
+    let dataset = lake_root.join(stock_symbol::arrow_io::DATASET);
+    let master = match stock_symbol::arrow_io::committed_periods(lake_root, MarketId::Kr) {
+        Ok(periods) if periods.is_empty() => Err((
+            "NO_MASTER",
+            format!("no committed KR symbol master below {}", dataset.display()),
+        )),
+        Ok(periods) => stock_symbol::arrow_io::load_master(lake_root, MarketId::Kr, &periods)
+            .map_err(|error| {
+                (
+                    "MASTER_UNREADABLE",
+                    format!("{}: {error}", dataset.display()),
+                )
+            }),
+        Err(error) => Err((
+            "MASTER_UNREADABLE",
+            format!("{}: {error}", dataset.display()),
+        )),
+    };
+    let master = match master {
+        Ok(master) => master,
+        Err((why, detail)) => {
+            warnings.push(format!(
+                "markets.KR.universe: all {} instrument(s) {CLASS_NOT_READ}:{why} ({detail}) — \
+                 kept as before the class rule, so an ETF or ETN with lake D1 rows is not left \
+                 out (STRATEGY.md §2)",
+                universe.instruments.len()
+            ));
+            return;
+        }
+    };
+    let mut left_out: BTreeMap<InstrumentClass, Vec<String>> = BTreeMap::new();
+    let mut not_read: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
+    universe.instruments.retain(|instrument| {
+        let id = instrument.instrument_id.as_str();
+        let verdict = match scan.last_ns.get(id) {
+            None => ClassVerdict::NotRead("NO_D1_ROW"),
+            Some(&at_ns) => {
+                match master.resolve(&ResolveQuery::any_venue(SYMBOL_PROVIDER, id, at_ns)) {
+                    Resolution::Resolved { instrument, .. } => class_verdict(
+                        &master.instrument_classes(SYMBOL_PROVIDER, &instrument, at_ns),
+                    ),
+                    Resolution::Ambiguous(_) => ClassVerdict::NotRead("AMBIGUOUS"),
+                    Resolution::Unknown => ClassVerdict::NotRead("UNRESOLVED"),
+                }
+            }
+        };
+        match verdict {
+            ClassVerdict::Member => true,
+            ClassVerdict::NotCommon(class) => {
+                left_out.entry(class).or_default().push(id.to_owned());
+                false
+            }
+            ClassVerdict::NotRead(why) => {
+                not_read.entry(why).or_default().push(id.to_owned());
+                true
+            }
+        }
+    });
+    for (class, ids) in &left_out {
+        warnings.push(format!(
+            "markets.KR.universe: {} instrument(s) left out {NOT_COMMON}:{class} — the symbol \
+             master ({}) states class {class} at the instrument's latest D1 row, and a KR \
+             universe member is a company share (STRATEGY.md §2): {}",
+            ids.len(),
+            dataset.display(),
+            listed(ids)
+        ));
+    }
+    for (why, ids) in &not_read {
+        warnings.push(format!(
+            "markets.KR.universe: {} instrument(s) kept {CLASS_NOT_READ}:{why} — {} at the \
+             instrument's latest D1 row ({}); kept as before the class rule, the §2 gate stands \
+             before any new entry: {}",
+            ids.len(),
+            class_not_read_cause(why),
+            dataset.display(),
+            listed(ids)
+        ));
+    }
 }
 
 // ── the documents ────────────────────────────────────────────────────────────
@@ -2749,6 +2916,16 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
             (from, to),
             calendars.next_session(market, now_ns)?,
         )?;
+        // What a KR member is (STRATEGY.md §2, lead 46 2026-10-13): a company
+        // share, never an ETF or ETN — whatever the source listed.
+        if market == MarketId::Kr {
+            kr_class_rule(
+                &mut universe,
+                &scan,
+                &operator.paths.lake_root,
+                &mut warnings,
+            );
+        }
         if universe.instruments.is_empty() {
             return Err(refuse(format!("markets.{code}: the universe is empty")));
         }
@@ -3482,5 +3659,54 @@ impl Generated {
             let _ = writeln!(out, "  {}. {command}", step + 1);
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The KR universe's class rule (lead 46 2026-10-13): a company share is a
+    /// member, an ETF or ETN is not; no class or two is not read — kept as
+    /// before, with its reason.
+    #[test]
+    fn kr_class_rule_keeps_shares_and_leaves_out_products() {
+        assert_eq!(
+            class_verdict(&[InstrumentClass::Stock]),
+            ClassVerdict::Member
+        );
+        for class in [
+            InstrumentClass::Etf,
+            InstrumentClass::Etn,
+            InstrumentClass::Etp,
+        ] {
+            assert_eq!(class_verdict(&[class]), ClassVerdict::NotCommon(class));
+        }
+        assert_eq!(class_verdict(&[]), ClassVerdict::NotRead("UNSTATED"));
+        assert_eq!(
+            class_verdict(&[InstrumentClass::Stock, InstrumentClass::Etf]),
+            ClassVerdict::NotRead("CONTRADICTION")
+        );
+        assert_eq!(
+            format!("{NOT_COMMON}:{}", InstrumentClass::Etf),
+            "NOT_COMMON:ETF"
+        );
+        assert_eq!(
+            format!("{NOT_COMMON}:{}", InstrumentClass::Etn),
+            "NOT_COMMON:ETN"
+        );
+        for why in [
+            "UNSTATED",
+            "CONTRADICTION",
+            "AMBIGUOUS",
+            "UNRESOLVED",
+            "NO_D1_ROW",
+        ] {
+            assert_ne!(
+                class_not_read_cause(why),
+                class_not_read_cause("MASTER_UNREADABLE"),
+                "{why} names its own cause"
+            );
+        }
     }
 }
