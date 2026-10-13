@@ -579,3 +579,17 @@ $d='C:\t\33-int\scripts\ops\deploy\deploy-20261006.ps1'; $a=@('-Repo','C:\t\33-i
 - **19:30–19:50**: 새 머리로 리허설 init·firstboot·packages를 다시 돈다(release는 바뀐 crate만 다시 빌드). §9의 정민님 한 줄을 새 해시로 고친다.
 - crypto 슬롯은 16:30–18:30이다. 15:30 리허설은 ada257c59로 그대로 간다(M5·이관·첫 부팅 검증).
 - 18:30 묶음 접수: 02 feceaf29a(wk/02-preinstall, US 유니버스 게이트를 KR처럼 n ≥ 5 평균, n < 5면 NOT_READY TURNOVER_HISTORY_SHORT:n; universe_admitted에 TURNOVER_MEAN_N:n). c2 4ff2f4a6d와 merge-tree 깨끗하다. 다음 릴리스 메모: SB-62b b693351d8을 합칠 때 tests/us_universe.rs HALTED 블록이 충돌하면 feceaf29a 쪽을 남긴다.
+
+### §9 일정 변경 (리드 15:1x, 정민님 "오늘밤 굳이 미장 안 들어가도 되니까 코드부터 확실히 해, 새벽에 하면 된다")
+- 18:30 마감은 없앤다. **새 코드 마감은 23:00**이다.
+  - 넣을 것: c2-preinstall 전부, af-preinstall(A, B, #4 띠 폭과 골든 diff 검토), 02(feceaf29a, SB-68 생산자 v2, SB-62 d654c5422, SB-62b b693351d8), b6 SB-50-CXL 04c769787(D-5-BAND는 따로 온다), ec SB-52 나머지.
+  - SB-47 러너 묶음은 범위 결정 대기다: 99dfb9cba는 runner.rs에서 충돌하고 c2-tiers를 품고 있다.
+- Shadow는 오늘 밤 미장에 돌리지 않는다. 20:00 데이터 작업이 끝나고 모의 보유 0을 확인하면 리드가 'STOCK Ops shadow stop' 버튼으로 내린다. 그러면 메모리가 풀려 게이트를 JOBS=2로 돌린다.
+- 밤 일정:
+  1. 23:00 병합. 미리 본 merge-tree에서 b693351d8의 tests/us_universe.rs 충돌은 feceaf29a 쪽으로 푼다.
+  2. 23:30 전체 게이트 1회(러너 정지 상태).
+  3. 실패 고침 → 재확인.
+  4. 04:00 전후 새 머리로 리허설 init·firstboot·packages.
+  5. 정민님 기상 시각에 관리자 한 줄(새 머리 해시로).
+  6. 08:00 전 SERVING.
+- 15:30 리허설은 ada257c59로 그대로 돈다(M5·이관·첫 부팅 검증). crypto 16:30–18:30도 그대로다.
