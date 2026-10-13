@@ -9,7 +9,7 @@
             reading an env file again (the paper runbook S5).
 
   Order: precheck (nothing touched) -> [restart: watchdog off -> audited stop, waited for -> the staged deployment
-  promoted (deploy init --stage, all or nothing; ops-common Invoke-StagePromotion)] -> the deploy script's
+  promoted (deploy init --stage, all or nothing; stockctl deploy promote)] -> the deploy script's
   steps b,c,g,h (watchdog and desk_sections off, no process - the standalone collector and Toss reader stopped and
   started again at the end, the desk serve stopped -, warm, the runner started until SERVING) -> j (desk) -> k
   (watchdog on) -> m,n,l (runner inputs on, logon runner line, summary - each a no-op when already so) -> settle
@@ -149,12 +149,32 @@ try {
         Set-OpsStep $run $current 'done' $line
 
         # The staged deployment (deploy init --stage, the morning universe refresh) promoted all or nothing while the
-        # stack is down (Invoke-StagePromotion). Not promoted or failed = the boot runs on the set in place, and the
-        # runner keeps saying UNIVERSE_REFRESH_PENDING; the boot goes on either way.
+        # stack is down, by the installed release's own tested command (02: `stockctl deploy promote`, deploy_stage.v1):
+        # NO_STAGE, STAGE_MISMATCH and BASE_MISMATCH change nothing; PROMOTE_FAILED restored the backup. Anything but a
+        # promotion = the boot runs on the set in place and the runner keeps saying UNIVERSE_REFRESH_PENDING; the boot
+        # goes on either way.
         $current = 'promote'
         Set-OpsStep $run $current 'running'
-        $promotion = Invoke-StagePromotion $run (Split-Path -Parent $HostDeployment) -WhatIfOnly:([bool]$WhatIfPreference)
-        Set-OpsStep $run $current 'done' ("{0}: {1}" -f $promotion.State, $promotion.Detail)
+        $outputDir = Split-Path -Parent $HostDeployment
+        if ($PSCmdlet.ShouldProcess("stockctl deploy promote $outputDir --run-id $($run.Doc.run_id)", 'promote the staged deployment')) {
+            # Its refusals are on stderr: under 'Stop' Windows PowerShell 5.1 would throw them (NativeCommandError) and
+            # this run would end with the stack down. Nothing here may keep the boot from going on.
+            $previous = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                $promoted = @(& $Ctl deploy promote $outputDir --run-id $run.Doc.run_id 2>&1 | ForEach-Object { "$_" })
+                $code = $LASTEXITCODE
+            } catch {
+                $promoted = @("promote could not run: $($_.Exception.Message)")
+                $code = -1
+            } finally {
+                $ErrorActionPreference = $previous
+            }
+            foreach ($l in $promoted) { Write-OpsLog $run ("  " + $l) }
+            Set-OpsStep $run $current 'done' ("exit {0}: {1} - the boot goes on" -f $code, $(if ($promoted.Count) { $promoted[-1] } else { 'no output' }))
+        } else {
+            Set-OpsStep $run $current 'done' 'WhatIf: not promoted'
+        }
     }
     $offset = if (Test-Path -LiteralPath $StackLog) { (Get-Item -LiteralPath $StackLog).Length } else { 0 }
 
