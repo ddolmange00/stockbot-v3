@@ -81,6 +81,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use chrono::{Datelike, Duration, NaiveDate};
 use serde::{Deserialize, Deserializer};
@@ -501,6 +502,21 @@ pub struct RegimeBasisBook {
     partitions: BTreeMap<String, BasisPartition>,
     /// Refusals read and not said yet ([`RegimeBasisBook::take_refused`]).
     unsaid: Vec<String>,
+    /// Each market's sector lanes as last built ([`RegimeBasisBook::sector_lanes`]).
+    lane_cache: Mutex<BTreeMap<&'static str, LaneCache>>,
+}
+
+/// A market's sector lanes, built once for the span of instants they stay the same: the
+/// partitions' generations they were read from, and the instants they hold for.
+#[derive(Debug)]
+struct LaneCache {
+    /// `(partition, committed generation)` of the market's partitions read.
+    partitions: Vec<(String, u64)>,
+    /// The instant they were built at, and the first later instant a bar or a refusal of them
+    /// becomes knowable or the local date turns: the lanes hold for `[built_ns, valid_until_ns)`.
+    built_ns: i64,
+    valid_until_ns: i64,
+    lanes: Arc<BTreeMap<String, LaneRead>>,
 }
 
 impl RegimeBasisBook {
@@ -512,6 +528,7 @@ impl RegimeBasisBook {
             table,
             partitions: BTreeMap::new(),
             unsaid: Vec::new(),
+            lane_cache: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -868,6 +885,99 @@ impl RegimeBasisBook {
             bars: dated.into_values().map(|(_, bar)| bar).collect(),
             refused,
         }
+    }
+
+    /// Every sector index lane of `market` and its basis's ([`RegimeBasisBook::lane`]) as a
+    /// decision at `now_ns` reads them — built once per span they stay the same (lead 46: no
+    /// judging latency): again only when a partition's committed generation moved, a held bar
+    /// or refusal became knowable, or the local date turned. `None` without a table.
+    pub fn sector_lanes(
+        &self,
+        market: MarketId,
+        now_ns: i64,
+    ) -> Option<Arc<BTreeMap<String, LaneRead>>> {
+        let table = self.table.as_ref()?;
+        let mut ids: BTreeSet<&str> = table.sector_indexes(market);
+        ids.insert(table.market_basis(market));
+        let prefix = format!("market={}/", market.code());
+        let partitions: Vec<(String, u64)> = self
+            .partitions
+            .iter()
+            .filter(|(partition, _)| partition.starts_with(&prefix))
+            .map(|(partition, held)| (partition.clone(), held.generation))
+            .collect();
+        let mut cache = self
+            .lane_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(held) = cache.get(market.code())
+            && held.partitions == partitions
+            && held.built_ns <= now_ns
+            && now_ns < held.valid_until_ns
+        {
+            return Some(Arc::clone(&held.lanes));
+        }
+        let lanes: Arc<BTreeMap<String, LaneRead>> = Arc::new(
+            ids.iter()
+                .map(|id| ((*id).to_owned(), self.lane(market, id, now_ns)))
+                .collect(),
+        );
+        cache.insert(
+            market.code(),
+            LaneCache {
+                partitions,
+                built_ns: now_ns,
+                valid_until_ns: self.next_change(market, &ids, now_ns),
+                lanes: Arc::clone(&lanes),
+            },
+        );
+        Some(lanes)
+    }
+
+    /// The first instant after `now_ns` at which [`RegimeBasisBook::lane`] of one of `ids` could
+    /// read differently with the partitions unchanged: a held bar or a partition's refusals
+    /// becoming knowable, or `market`'s next local midnight (the sessions "before today" and
+    /// the window move).
+    fn next_change(&self, market: MarketId, ids: &BTreeSet<&str>, now_ns: i64) -> i64 {
+        use chrono::TimeZone;
+        let tz = market_tz(market);
+        let today = local_datetime(now_ns, tz).date_naive();
+        let mut next = today
+            .succ_opt()
+            .and_then(|day| day.and_hms_opt(0, 0, 0))
+            .and_then(|midnight| tz.from_local_datetime(&midnight).earliest())
+            .and_then(|midnight| midnight.timestamp_nanos_opt())
+            .unwrap_or(now_ns.saturating_add(3_600_000_000_000));
+        let prefix = format!("market={}/", market.code());
+        for (_, partition) in self
+            .partitions
+            .iter()
+            .filter(|(partition, _)| partition.starts_with(&prefix))
+        {
+            let committed = partition.committed_at_ns.saturating_add(SECTOR_READ_LAG_NS);
+            if committed > now_ns {
+                next = next.min(committed);
+            }
+            for held in ids
+                .iter()
+                .filter_map(|id| partition.bars.get(*id))
+                .flatten()
+            {
+                let knowable = held
+                    .provenance
+                    .occurred_at_ns
+                    .max(held.provenance.available_at_ns)
+                    .max(
+                        held.provenance
+                            .ingested_at_ns
+                            .saturating_add(SECTOR_READ_LAG_NS),
+                    );
+                if knowable > now_ns {
+                    next = next.min(knowable);
+                }
+            }
+        }
+        next
     }
 }
 

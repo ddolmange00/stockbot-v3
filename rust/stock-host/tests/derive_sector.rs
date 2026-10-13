@@ -85,7 +85,11 @@ fn context(world: &World, pick: Option<SectorIndexPick>, today: NaiveDate) -> Se
         market: MarketId::Us,
         pick,
         own: &world.own,
-        indexes: &world.indexes,
+        indexes: world
+            .indexes
+            .iter()
+            .map(|(id, lane)| (id.as_str(), lane))
+            .collect(),
         basis: ("SPY", &world.basis),
         today,
         calendar: &world.calendar,

@@ -7457,20 +7457,32 @@ impl Runner {
             _ => super::derive_grade::sector_of(refs, market, instrument, now_ns),
         };
         let pick = key.map(|key| table.sector_index_of(market, &key));
-        // The lanes only for a picked index: a pick's cause needs none.
-        let (indexes, basis) = if matches!(pick, Some(SectorIndexPick::Index(_))) {
-            let indexes: Vec<(String, super::regime_basis::LaneRead)> = table
+        // The lanes only for a picked index (a pick's cause needs none), built once per lake
+        // generation and knowability span (`RegimeBasisBook::sector_lanes`), not per decision.
+        let lanes = if matches!(pick, Some(SectorIndexPick::Index(_))) {
+            self.regime_basis.sector_lanes(market, now_ns)
+        } else {
+            None
+        };
+        fn lane_of<'l>(
+            lanes: Option<&'l BTreeMap<String, super::regime_basis::LaneRead>>,
+            empty: &'l super::regime_basis::LaneRead,
+            id: &str,
+        ) -> &'l super::regime_basis::LaneRead {
+            lanes.and_then(|lanes| lanes.get(id)).unwrap_or(empty)
+        }
+        let empty = super::regime_basis::LaneRead::default();
+        let held = lanes.as_deref();
+        let indexes: Vec<(&str, &super::regime_basis::LaneRead)> = if held.is_some() {
+            table
                 .sector_indexes(market)
                 .into_iter()
-                .map(|id| (id.to_owned(), self.regime_basis.lane(market, id, now_ns)))
-                .collect();
-            let basis = self
-                .regime_basis
-                .lane(market, table.market_basis(market), now_ns);
-            (indexes, basis)
+                .map(|id| (id, lane_of(held, &empty, id)))
+                .collect()
         } else {
-            (Vec::new(), super::regime_basis::LaneRead::default())
+            Vec::new()
         };
+        let basis = lane_of(held, &empty, table.market_basis(market));
         let calendar = self.composition.boot.calendar(market);
         let len = self.bars.completed_len(instrument, Timeframe::D1);
         let own_lane = self
@@ -7485,8 +7497,8 @@ impl Runner {
             market,
             pick,
             own: own_series.last_segment(),
-            indexes: &indexes,
-            basis: (table.market_basis(market), &basis),
+            indexes,
+            basis: (table.market_basis(market), basis),
             today: local_datetime(now_ns, market_tz(market)).date_naive(),
             calendar,
         }))
