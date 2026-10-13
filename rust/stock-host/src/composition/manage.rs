@@ -5887,6 +5887,30 @@ fn zone_step(
             if let Some((level, _)) = raise {
                 notes.push(observation("zone_trail", level)?);
             }
+            // Lead 6e 2026-10-14: a weak rejection's raise at or under the PM variant's own
+            // proposal, or under the stop in force, moves nothing — recorded, so Shadow measures
+            // how often before any tighter rule (정민님 §2-1: no cut without a measurement).
+            if let Some((level, _)) = raise {
+                if let Some((_, variant)) = playbook.proposal
+                    && level.raw() <= variant.raw()
+                {
+                    notes.push(
+                        NumericObservation::new("zone_reject_raise_subsumed", 1, 0)
+                            .map_err(tape_error)?,
+                    );
+                    notes.push(observation("zone_variant_stop", variant)?);
+                }
+                if lot
+                    .state
+                    .stop()
+                    .is_some_and(|stop| level.raw() <= stop.raw())
+                {
+                    notes.push(
+                        NumericObservation::new("zone_reject_raise_under_stop", 1, 0)
+                            .map_err(tape_error)?,
+                    );
+                }
+            }
             zone_record(work, lot, gates, inputs, ZoneMark::Reject, notes)?;
         }
         Some(ZoneEvent::Retest(band)) => {
