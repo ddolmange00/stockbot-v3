@@ -2072,7 +2072,7 @@ impl Collector {
                             self.tape_quote_rows_committed = base_tape_quotes + tape_quotes;
                         }
                         Some(TapeEvent::View(view)) => {
-                            self.tape_views.insert(view.key, view);
+                            self.tape_views.insert(view.key, *view);
                             let views: Vec<&TapeView> = self.tape_views.values().collect();
                             self.tape_view = crate::tape::merge_views(&views);
                         }
