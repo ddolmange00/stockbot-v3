@@ -403,6 +403,7 @@ fn book() -> QuoteRow {
         revision: 0,
         bid_depth: None,
         ask_depth: None,
+        ladder: None,
     }
 }
 

@@ -685,6 +685,7 @@ fn world_with(m: Mkt, setup: &Setup<'_>) -> World {
                 revision: 0,
                 bid_depth: None,
                 ask_depth: None,
+                ladder: None,
             });
             at += 10 * NS;
         }
@@ -1458,6 +1459,7 @@ fn a_restore_refuses_when_an_unpinned_input_moved() {
                 revision: 0,
                 bid_depth: None,
                 ask_depth: None,
+                ladder: None,
             }],
             source_revisions: vec!["kis-ws:again".to_string()],
         })

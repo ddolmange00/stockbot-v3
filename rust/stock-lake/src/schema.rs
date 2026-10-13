@@ -28,6 +28,7 @@
 //! | `regular_session_values` | `regular_session_values.v1` | [`regular_session_values_schema`] — the KR kernels' regular-session day, keyed by ticker (owner 2026-10-12) |
 //! | `quotes` | `quotes.v1` | [`quotes_schema_v1`] (this module) |
 //! | `quotes` | `quotes.v2` | [`quotes_schema_v2`] — additive top-five depth sums |
+//! | `quotes` | `quotes.v3` | [`quotes_schema_v3`] — additive ten-level ladder (SB-64) |
 //! | `vi_state` | `vi_state.v1` | [`vi_state_schema_v1`] — the collector's polled KRX VI state (`stock_stream::vi`) |
 //! | `vi_state` | `vi_state.v2` | [`vi_state_schema_v2`] — additive 기준가·상한가·하한가 of the same answer (D-5-BAND-VI) |
 //! | `rank_snap` | `rank_snap.v1` | [`rank_snap_schema_v1`] — the collector's polled KRX ranking lists (`stock_stream::ranks`, STR-32 §3 PB-MOM) |
@@ -150,6 +151,9 @@ pub const QUOTES_V1: &str = "quotes.v1";
 /// `quotes.v1` plus the top-five depth sums of each book (STR-25 (C),
 /// 2026-10-03): what the order-book imbalance reads.
 pub const QUOTES_V2: &str = "quotes.v2";
+/// `quotes.v2` plus the book's ladder, up to ten levels a side (SB-64, af
+/// 2026-10-13): what the book-depth reading (`BOOK.DEPTH`) reads.
+pub const QUOTES_V3: &str = "quotes.v3";
 /// Dataset of the collector's polled KRX volatility-interruption state
 /// (`stock_stream::vi`).
 pub const VI_STATE_DATASET: &str = "vi_state";
@@ -214,7 +218,7 @@ pub const KNOWN: [(&str, &[&str]); 44] = [
         canonical::REGULAR_SESSION_VALUES_DATASET,
         &[REGULAR_SESSION_VALUES_V1],
     ),
-    ("quotes", &[QUOTES_V1, QUOTES_V2]),
+    ("quotes", &[QUOTES_V1, QUOTES_V2, QUOTES_V3]),
     // The collector's polled KRX VI state: what the runner's §5-1 X-3 hold reads.
     (VI_STATE_DATASET, &[VI_STATE_V1, VI_STATE_V2]),
     // The collector's polled KRX ranking lists: what the runner's intraday momentum discovery reads.
@@ -333,6 +337,38 @@ pub fn quotes_schema_v2() -> Schema {
         .collect();
     fields.push(Field::new("bid_depth", DataType::Int64, true));
     fields.push(Field::new("ask_depth", DataType::Int64, true));
+    Schema::new(fields)
+}
+
+/// `quotes.v3` — [`quotes_schema_v2`] plus four nullable `List<Int64>` columns,
+/// `bid_ladder_price`, `bid_ladder_size`, `ask_ladder_price`, `ask_ladder_size`:
+/// the book's published levels, best first, up to ten (index `k` = level `k + 1`),
+/// prices in raw ticks at `price_scale`, sizes integer counts; a level a side left
+/// empty is a `NULL` item in both its lists. `NULL` lists exactly when the book
+/// publishes no depth (a US level-one book). An older generation reads as `NULL`
+/// lists.
+pub fn quotes_schema_v3() -> Schema {
+    let mut fields: Vec<Field> = quotes_schema_v2()
+        .fields()
+        .iter()
+        .map(|field| field.as_ref().clone())
+        .collect();
+    for name in [
+        "bid_ladder_price",
+        "bid_ladder_size",
+        "ask_ladder_price",
+        "ask_ladder_size",
+    ] {
+        fields.push(Field::new(
+            name,
+            DataType::List(std::sync::Arc::new(Field::new(
+                "item",
+                DataType::Int64,
+                true,
+            ))),
+            true,
+        ));
+    }
     Schema::new(fields)
 }
 
@@ -527,6 +563,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         }
         ("quotes", QUOTES_V1) => Ok(quotes_schema_v1()),
         ("quotes", QUOTES_V2) => Ok(quotes_schema_v2()),
+        ("quotes", QUOTES_V3) => Ok(quotes_schema_v3()),
         (VI_STATE_DATASET, VI_STATE_V1) => Ok(vi_state_schema_v1()),
         (VI_STATE_DATASET, VI_STATE_V2) => Ok(vi_state_schema_v2()),
         (RANK_SNAP_DATASET, RANK_SNAP_V1) => Ok(rank_snap_schema_v1()),

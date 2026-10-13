@@ -560,6 +560,32 @@ struct Top {
     ask: (Option<i64>, Option<i64>),
     scale: u8,
     depth: (Option<i64>, Option<i64>),
+    ladder: Option<Vec<crate::quotes::LadderLevel>>,
+}
+
+/// The ladder of a KR REST book (`bidp<k>`/`bidp_rsqn<k>`, `askp<k>`/`askp_rsqn<k>`,
+/// k = 1..[`crate::quotes::LADDER_LEVELS`]); a level's side with no positive price
+/// is empty; `None` when not even the first level of either side is stated.
+fn rest_ladder(book: &Value) -> Option<Vec<crate::quotes::LadderLevel>> {
+    let int = |key: String| text(book, &key).and_then(|raw| decimal_at(&raw, 0));
+    let ladder: Vec<crate::quotes::LadderLevel> = (1..=crate::quotes::LADDER_LEVELS)
+        .map(|k| {
+            let (bid_price, bid_size) =
+                book_side(int(format!("bidp{k}")), int(format!("bidp_rsqn{k}")));
+            let (ask_price, ask_size) =
+                book_side(int(format!("askp{k}")), int(format!("askp_rsqn{k}")));
+            crate::quotes::LadderLevel {
+                bid_price,
+                bid_size,
+                ask_price,
+                ask_size,
+            }
+        })
+        .collect();
+    ladder
+        .first()
+        .is_some_and(|top| top.bid_price.is_some() || top.ask_price.is_some())
+        .then_some(ladder)
 }
 
 /// The sum of `{prefix}1..{DEPTH_SUM_LEVELS}` integer sizes of a REST book;
@@ -581,6 +607,7 @@ fn book_row(
         ask,
         scale,
         depth,
+        ladder,
     }: Top,
 ) -> Result<QuoteRow, StreamError> {
     let quality = match (bid.0, ask.0) {
@@ -608,6 +635,7 @@ fn book_row(
         revision: 0,
         bid_depth: depth.0,
         ask_depth: depth.1,
+        ladder,
     };
     row.check()?;
     Ok(row)
@@ -657,6 +685,7 @@ pub fn parse_kr_book(
             ask,
             scale: 0,
             depth,
+            ladder: rest_ladder(book),
         },
     )
     .map(Some)
@@ -718,6 +747,7 @@ pub fn parse_us_book(
             ask,
             scale: US_SCALE,
             depth: (None, None),
+            ladder: None,
         },
     )
     .map(Some)

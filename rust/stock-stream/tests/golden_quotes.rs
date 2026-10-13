@@ -33,7 +33,8 @@ use stock_stream::StreamError;
 use stock_stream::config::SessionSpec;
 use stock_stream::pipeline::{DEFAULT_QUOTE_SLA_NS, FrameOutcome, Pipeline, PipelineConfig};
 use stock_stream::quotes::{
-    QUOTES_V2, QuoteCommitUnit, QuoteRow, QuoteWriter, quotes_partition, read_committed_quotes,
+    LadderLevel, QUOTES_V3, QuoteCommitUnit, QuoteRow, QuoteWriter, quotes_partition,
+    read_committed_quotes,
 };
 
 use common::{TempRoot, provider_fixture_lines};
@@ -270,6 +271,25 @@ fn normal_row(second: i64, bid: (i64, i64), ask: (i64, i64), received_ns: i64) -
         // A one-level book: the other four levels are the venue's zero padding.
         bid_depth: Some(bid.1),
         ask_depth: Some(ask.1),
+        // quotes.v3: the ten-level ladder, the first level stated, the rest empty.
+        ladder: Some(
+            (0..10)
+                .map(|k| match k {
+                    0 => LadderLevel {
+                        bid_price: Some(bid.0),
+                        bid_size: Some(bid.1),
+                        ask_price: Some(ask.0),
+                        ask_size: Some(ask.1),
+                    },
+                    _ => LadderLevel {
+                        bid_price: None,
+                        bid_size: None,
+                        ask_price: None,
+                        ask_size: None,
+                    },
+                })
+                .collect(),
+        ),
     }
 }
 
@@ -310,7 +330,7 @@ fn a_row_is_the_last_book_of_its_second() {
     assert_eq!(units.len(), 1);
     assert_eq!(units[0].partition, partition("005930"));
     let manifests = commit(&mut writer, &units);
-    assert_eq!(manifests[0].schema_version(), QUOTES_V2);
+    assert_eq!(manifests[0].schema_version(), QUOTES_V3);
     assert_eq!(
         manifests[0].source_revisions(),
         [
@@ -732,6 +752,7 @@ fn a_us_level_one_book_is_a_quotes_row_at_its_own_scale() {
             // A level-one book publishes no depth.
             bid_depth: None,
             ask_depth: None,
+            ladder: None,
         }]
     );
 }
@@ -820,6 +841,7 @@ fn a_quotes_v1_partition_is_read_and_rewritten_as_v2() {
         vec![QuoteRow {
             bid_depth: None,
             ask_depth: None,
+            ladder: None,
             ..old.clone()
         }]
     );
@@ -833,7 +855,7 @@ fn a_quotes_v1_partition_is_read_and_rewritten_as_v2() {
     );
     let units = pipeline.take_ready_quotes(at(32), true).unwrap();
     let manifests = commit(&mut writer, &units);
-    assert_eq!(manifests.last().unwrap().schema_version(), QUOTES_V2);
+    assert_eq!(manifests.last().unwrap().schema_version(), QUOTES_V3);
     let rows = committed(root.path(), "005930");
     assert_eq!(rows.len(), 2);
     assert_eq!((rows[0].bid_depth, rows[0].ask_depth), (None, None));

@@ -99,7 +99,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use arrow::array::{
-    Array, ArrayRef, Int64Array, RecordBatch, StringArray, UInt8Array, UInt32Array,
+    Array, ArrayRef, Int64Array, Int64Builder, ListArray, ListBuilder, RecordBatch, StringArray,
+    UInt8Array, UInt32Array,
 };
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::lake::bars_partition_bucketed;
@@ -110,10 +111,10 @@ use stock_lake::commit::{CommitRequest, commit_partition};
 use stock_lake::layout;
 use stock_lake::manifest::GenerationManifest;
 use stock_lake::reader::{Verify, read_manifest_at, read_partition};
-use stock_lake::schema::quotes_schema_v2;
+use stock_lake::schema::quotes_schema_v3;
 // Re-exported: a consumer of a committed generation has to be able to name the
 // version it read without depending on the lake crate itself.
-pub use stock_lake::schema::{QUOTES_V1, QUOTES_V2};
+pub use stock_lake::schema::{QUOTES_V1, QUOTES_V2, QUOTES_V3};
 use stock_provider::kis::frame::{OVERSEAS_QUOTE_TR_ID, QUOTE_TR_ID};
 use stock_provider::quote::{CanonicalQuote, Level, QuoteQualityKind};
 
@@ -126,6 +127,24 @@ pub(crate) use checkpoint::QuoteSecondsCheckpoint;
 
 /// Dataset the end-of-second books are committed to.
 pub const QUOTES_DATASET: &str = "quotes";
+
+/// Levels of a book's ladder a `quotes.v3` row keeps (the KRX ten-level book).
+pub const LADDER_LEVELS: usize = 10;
+
+/// One level of a book's ladder (`quotes.v3`, SB-64): each side's price (raw
+/// ticks at the row's `price_scale`) and resting size (an integer count); a side
+/// the book left empty at that level is `None` in both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LadderLevel {
+    /// The bid price at this level.
+    pub bid_price: Option<i64>,
+    /// The size resting at it.
+    pub bid_size: Option<i64>,
+    /// The ask price at this level.
+    pub ask_price: Option<i64>,
+    /// The size resting at it.
+    pub ask_size: Option<i64>,
+}
 /// Commit key: one row per instrument per second, `+1` per appended correction.
 pub const QUOTES_COMMIT_KEY: [&str; 3] = ["instrument_id", "ts_ns", "revision"];
 
@@ -199,6 +218,11 @@ pub struct QuoteRow {
     /// The ask side's sum, under the same rule.
     #[serde(default)]
     pub ask_depth: Option<i64>,
+    /// The book's ladder, best first, up to [`LADDER_LEVELS`] (`quotes.v3`);
+    /// `None` when the book publishes no depth, or the row was read from an
+    /// older generation.
+    #[serde(default)]
+    pub ladder: Option<Vec<LadderLevel>>,
 }
 
 impl QuoteRow {
@@ -236,6 +260,7 @@ impl QuoteRow {
         let (bid_price, bid_size, bid_scale) = side(quote.bid(), "bid")?;
         let (ask_price, ask_size, ask_scale) = side(quote.ask(), "ask")?;
         let (bid_depth, ask_depth) = depth_sums(instrument_id, quote.depth())?;
+        let ladder = ladder_of(instrument_id, quote.depth())?;
         let pit = quote.pit();
         let occurred_at_ns = pit.occurred_at_ns();
         let row = QuoteRow {
@@ -257,6 +282,7 @@ impl QuoteRow {
             revision: 0,
             bid_depth,
             ask_depth,
+            ladder,
         };
         row.check()?;
         Ok(row)
@@ -348,6 +374,39 @@ impl QuoteRow {
                 ));
             }
         }
+        if let Some(ladder) = &self.ladder {
+            if ladder.len() > LADDER_LEVELS {
+                return refuse(format!(
+                    "{} ladder levels (max {LADDER_LEVELS})",
+                    ladder.len()
+                ));
+            }
+            for (k, level) in ladder.iter().enumerate() {
+                for (price, size, name) in [
+                    (level.bid_price, level.bid_size, "bid"),
+                    (level.ask_price, level.ask_size, "ask"),
+                ] {
+                    match (price, size) {
+                        (None, None) => {}
+                        (Some(price), Some(size)) if price > 0 && size >= 0 => {
+                            if self.price_scale.is_none() {
+                                return refuse(format!(
+                                    "ladder level {} {name} is priced but the row has no price_scale",
+                                    k + 1
+                                ));
+                            }
+                        }
+                        (price, size) => {
+                            return refuse(format!(
+                                "ladder level {} {name} {price:?} / {size:?}: present together, \
+                                 a positive price and a non-negative size",
+                                k + 1
+                            ));
+                        }
+                    }
+                }
+            }
+        }
         let consistent = match (self.quality, bid, ask) {
             (QuoteQualityKind::Normal | QuoteQualityKind::Stale, Some(bid), Some(ask)) => bid < ask,
             (QuoteQualityKind::Locked, Some(bid), Some(ask)) => bid == ask,
@@ -394,8 +453,10 @@ impl QuoteRow {
             revision,
             bid_depth,
             ask_depth,
+            ladder,
         } = self;
         let depth = |a: &Option<i64>, b: &Option<i64>| a.is_none() || b.is_none() || a == b;
+        let same_ladder = ladder.is_none() || other.ladder.is_none() || ladder == &other.ladder;
         instrument_id == &other.instrument_id
             && market == &other.market
             && venue == &other.venue
@@ -411,6 +472,7 @@ impl QuoteRow {
             && revision == &other.revision
             && depth(bid_depth, &other.bid_depth)
             && depth(ask_depth, &other.ask_depth)
+            && same_ladder
     }
 }
 
@@ -605,7 +667,65 @@ fn depth_sums(
     Ok((Some(sums[0]), Some(sums[1])))
 }
 
-/// Builds the `quotes.v2` record batch of `rows`, checking each against the
+/// The ladder of a normalized book, best first, up to [`LADDER_LEVELS`];
+/// `None` when it publishes no depth. A fractional size is refused.
+fn ladder_of(
+    instrument_id: &str,
+    depth: &[(Option<Level>, Option<Level>)],
+) -> Result<Option<Vec<LadderLevel>>, StreamError> {
+    if depth.is_empty() {
+        return Ok(None);
+    }
+    let side = |level: &Option<Level>| -> Result<(Option<i64>, Option<i64>), StreamError> {
+        let Some(level) = level else {
+            return Ok((None, None));
+        };
+        if level.size().scale() != 0 {
+            return Err(StreamError::QuoteRow {
+                reason: format!(
+                    "{instrument_id} ladder size is at scale {}; a resting size is an integer count",
+                    level.size().scale()
+                ),
+            });
+        }
+        Ok((Some(level.price().raw()), Some(level.size().raw())))
+    };
+    let mut out = Vec::with_capacity(depth.len().min(LADDER_LEVELS));
+    for (bid, ask) in depth.iter().take(LADDER_LEVELS) {
+        let (bid_price, bid_size) = side(bid)?;
+        let (ask_price, ask_size) = side(ask)?;
+        out.push(LadderLevel {
+            bid_price,
+            bid_size,
+            ask_price,
+            ask_size,
+        });
+    }
+    Ok(Some(out))
+}
+
+/// One ladder column of `rows`: `pick` of each level, a `NULL` list for a row
+/// without a ladder.
+fn ladder_column<'a>(
+    rows: &[&'a QuoteRow],
+    pick: impl Fn(&LadderLevel) -> Option<i64>,
+) -> ArrayRef {
+    let mut builder = ListBuilder::new(Int64Builder::new());
+    for row in rows {
+        match &row.ladder {
+            Some(ladder) => {
+                for level in ladder {
+                    builder.values().append_option(pick(level));
+                }
+                builder.append(true);
+            }
+            None => builder.append(false),
+        }
+    }
+    Arc::new(builder.finish())
+}
+
+/// Builds the `quotes.v3` record batch of `rows`, checking each against the
 /// row contract first.
 fn rows_to_batch<'a>(
     rows: impl ExactSizeIterator<Item = &'a QuoteRow>,
@@ -628,8 +748,10 @@ fn rows_to_batch<'a>(
     let mut revision = Vec::with_capacity(count);
     let mut bid_depth = Vec::with_capacity(count);
     let mut ask_depth = Vec::with_capacity(count);
+    let mut held: Vec<&QuoteRow> = Vec::with_capacity(count);
     for row in rows {
         row.check()?;
+        held.push(row);
         instrument.push(row.instrument_id.clone());
         market.push(row.market.clone());
         venue.push(row.venue.clone());
@@ -666,8 +788,12 @@ fn rows_to_batch<'a>(
         Arc::new(UInt32Array::from(revision)),
         Arc::new(Int64Array::from(bid_depth)),
         Arc::new(Int64Array::from(ask_depth)),
+        ladder_column(&held, |level| level.bid_price),
+        ladder_column(&held, |level| level.bid_size),
+        ladder_column(&held, |level| level.ask_price),
+        ladder_column(&held, |level| level.ask_size),
     ];
-    Ok(RecordBatch::try_new(Arc::new(quotes_schema_v2()), columns)?)
+    Ok(RecordBatch::try_new(Arc::new(quotes_schema_v3()), columns)?)
 }
 
 /// Decodes a committed batch back into rows, each checked against the row
@@ -719,6 +845,60 @@ fn batch_to_rows(batch: &RecordBatch) -> Result<Vec<QuoteRow>, StreamError> {
     };
     let bid_depth = depth_column("bid_depth")?;
     let ask_depth = depth_column("ask_depth")?;
+    // `quotes.v1`/`v2` have no ladder columns: their rows read with no ladder.
+    let ladder_column = |name: &str| -> Result<Option<&ListArray>, StreamError> {
+        match batch.column_by_name(name) {
+            None => Ok(None),
+            Some(column) => column
+                .as_any()
+                .downcast_ref::<ListArray>()
+                .map(Some)
+                .ok_or_else(|| StreamError::QuoteRow {
+                    reason: format!("committed batch column {name:?} is not List<Int64>"),
+                }),
+        }
+    };
+    let ladders = [
+        ladder_column("bid_ladder_price")?,
+        ladder_column("bid_ladder_size")?,
+        ladder_column("ask_ladder_price")?,
+        ladder_column("ask_ladder_size")?,
+    ];
+    let ladder_at = |index: usize| -> Result<Option<Vec<LadderLevel>>, StreamError> {
+        let [Some(bp), Some(bs), Some(ap), Some(asz)] = ladders else {
+            return Ok(None);
+        };
+        if bp.is_null(index) {
+            return Ok(None);
+        }
+        let values = |list: &ListArray| -> Result<Vec<Option<i64>>, StreamError> {
+            let inner = list.value(index);
+            let ints = inner.as_any().downcast_ref::<Int64Array>().ok_or_else(|| {
+                StreamError::QuoteRow {
+                    reason: "a ladder list holds no Int64 items".to_string(),
+                }
+            })?;
+            Ok((0..ints.len())
+                .map(|k| (!ints.is_null(k)).then(|| ints.value(k)))
+                .collect())
+        };
+        let (bp, bs, ap, asz) = (values(bp)?, values(bs)?, values(ap)?, values(asz)?);
+        if bs.len() != bp.len() || ap.len() != bp.len() || asz.len() != bp.len() {
+            return Err(StreamError::QuoteRow {
+                reason: "the four ladder lists of a row differ in length".to_string(),
+            });
+        }
+        Ok(Some(
+            (0..bp.len())
+                .map(|k| LadderLevel {
+                    bid_price: bp[k],
+                    bid_size: bs[k],
+                    ask_price: ap[k],
+                    ask_size: asz[k],
+                })
+                .collect(),
+        ))
+    };
 
     let mut rows = Vec::with_capacity(batch.num_rows());
     for index in 0..batch.num_rows() {
@@ -743,6 +923,7 @@ fn batch_to_rows(batch: &RecordBatch) -> Result<Vec<QuoteRow>, StreamError> {
             revision: revision.value(index),
             bid_depth: bid_depth.and_then(|column| nullable(column, index)),
             ask_depth: ask_depth.and_then(|column| nullable(column, index)),
+            ladder: ladder_at(index)?,
         };
         row.check()?;
         rows.push(row);
@@ -786,11 +967,11 @@ pub fn read_committed_quotes(
     }
     let outcome = read_partition(root, QUOTES_DATASET, partition, Verify::Sha256)?;
     let manifest = read_manifest_at(root, QUOTES_DATASET, partition, outcome.generation)?;
-    if ![QUOTES_V1, QUOTES_V2].contains(&manifest.schema_version()) {
+    if ![QUOTES_V1, QUOTES_V2, QUOTES_V3].contains(&manifest.schema_version()) {
         return Err(StreamError::QuoteRow {
             reason: format!(
-                "partition {partition} generation {} is {}; this decoder reads {QUOTES_V1} \
-                 and {QUOTES_V2}",
+                "partition {partition} generation {} is {}; this decoder reads {QUOTES_V1}, \
+                 {QUOTES_V2} and {QUOTES_V3}",
                 outcome.generation,
                 manifest.schema_version()
             ),
@@ -942,7 +1123,7 @@ impl QuoteWriter {
             dataset: QUOTES_DATASET,
             partition: &unit.partition,
             batches: &batches,
-            schema_version: QUOTES_V2,
+            schema_version: QUOTES_V3,
             key_columns: &QUOTES_COMMIT_KEY,
             expected_prev: state.generation,
             writer_id: &self.writer_id,

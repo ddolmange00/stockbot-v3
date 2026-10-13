@@ -68,6 +68,7 @@ fn quote_row(date: &str, second: i64) -> QuoteRow {
         revision: 0,
         bid_depth: Some(10),
         ask_depth: Some(20),
+        ladder: None,
     }
 }
 

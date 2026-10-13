@@ -91,7 +91,9 @@ use stock_domain::quality::Quality;
 use stock_execution::PreflightQuote;
 use stock_lake::layout;
 use stock_provider::quote::QuoteQualityKind;
-use stock_stream::quotes::{QUOTES_DATASET, QuoteRow, quotes_partition, read_committed_quotes};
+use stock_stream::quotes::{
+    LADDER_LEVELS, QUOTES_DATASET, QuoteRow, quotes_partition, read_committed_quotes,
+};
 use stock_stream::tape::TAPE_SOURCE_ID;
 
 use super::ranks::{LakeRanks, RankBook};
@@ -206,13 +208,15 @@ impl LakeQuotes {
     }
 }
 
-impl QuoteSource for LakeQuotes {
-    fn quote(
+impl LakeQuotes {
+    /// The newest row of `instrument`'s book knowable at `at_ns` (module doc,
+    /// "The answer"), before any condition is folded.
+    fn row_at(
         &mut self,
         market: MarketId,
         instrument: &str,
         at_ns: i64,
-    ) -> Result<Option<PreflightQuote>> {
+    ) -> Result<Option<QuoteRow>> {
         if instrument.trim().is_empty() {
             return Err(HostError::Contract("a quote names its instrument"));
         }
@@ -231,13 +235,34 @@ impl QuoteSource for LakeQuotes {
                 partitions: BTreeMap::new(),
             };
         }
-        let held = day
-            .partitions
+        day.partitions
             .entry(partition.clone())
             .or_default()
-            .answer(&self.root, &partition, market, instrument, at_ns)?;
-        match held {
+            .answer(&self.root, &partition, market, instrument, at_ns)
+    }
+}
+
+impl QuoteSource for LakeQuotes {
+    fn quote(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        at_ns: i64,
+    ) -> Result<Option<PreflightQuote>> {
+        match self.row_at(market, instrument, at_ns)? {
             Some(row) => preflight(&row, market),
+            None => Ok(None),
+        }
+    }
+
+    fn book_depth(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        at_ns: i64,
+    ) -> Result<Option<BookDepth>> {
+        match self.row_at(market, instrument, at_ns)? {
+            Some(row) => book_depth(&row, market).map(Some),
             None => Ok(None),
         }
     }
@@ -368,6 +393,141 @@ impl Partition {
 
 /// The quote a row states, or `None` for a book with no two-sided top
 /// (module doc, "The answer").
+/// Imbalance scale of [`BookDepth`] (`(bid - ask) / (bid + ask)`, −1..1).
+pub const IMBALANCE_SCALE: u8 = 6;
+/// `book_cause`: the book publishes no ladder (a US level-one book, a REST
+/// top-of-book, or a row of a generation before `quotes.v3`).
+pub const BOOK_NO_LADDER: &str = "BOOK_NO_LADDER";
+/// `book_cause`: the newest book is crossed, one-sided or empty.
+pub const BOOK_NOT_TWO_SIDED: &str = "BOOK_NOT_TWO_SIDED";
+
+/// The depth of the newest book of an instrument (SB-64 `BOOK.DEPTH`, keys agreed
+/// with c2 2026-10-13): what the score rows (record only, weight 0), the PB-BRK
+/// pivot sell-depth check and the position machine's flow axis read. Plain `Copy`
+/// data at the market's price scale; a value the book does not state is `None`
+/// and `cause` says why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BookDepth {
+    /// Σ the first five bid sizes (`bid_sum5`).
+    pub bid_sum5: Option<i64>,
+    /// Σ the first five ask sizes (`ask_sum5`).
+    pub ask_sum5: Option<i64>,
+    /// Σ the first ten bid sizes (`bid_sum10`).
+    pub bid_sum10: Option<i64>,
+    /// Σ the first ten ask sizes (`ask_sum10`).
+    pub ask_sum10: Option<i64>,
+    /// `(bid_sum5 − ask_sum5) / (bid_sum5 + ask_sum5)` at [`IMBALANCE_SCALE`].
+    pub imbalance5: Option<Fixed>,
+    /// The same over ten levels.
+    pub imbalance10: Option<Fixed>,
+    /// Best ask − best bid in ticks of the bid's tick.
+    pub spread_ticks: Option<i64>,
+    /// The ladder's bids, best first (`bid_px<k>`/`bid_qty<k>`).
+    pub bids: [Option<(Fixed, i64)>; LADDER_LEVELS],
+    /// The ladder's asks, best first (`ask_px<k>`/`ask_qty<k>`).
+    pub asks: [Option<(Fixed, i64)>; LADDER_LEVELS],
+    /// The freshness clock (module doc, "Which clock the age is judged on");
+    /// `book_age_ms` = the decision instant − this.
+    pub as_of_ns: i64,
+    /// The book's own event time.
+    pub event_at_ns: i64,
+    /// Why a value is missing ([`BOOK_NO_LADDER`], [`BOOK_NOT_TWO_SIDED`]).
+    pub cause: Option<&'static str>,
+}
+
+/// The [`BookDepth`] of a committed row (module doc, "Price scale": the row's
+/// scale brought up to the market's, a finer one refused).
+pub(crate) fn book_depth(row: &QuoteRow, market: MarketId) -> Result<BookDepth> {
+    let market_scale = market.price_scale();
+    let as_of_ns = if row.source_id == TAPE_SOURCE_ID {
+        row.pit_available_at_ns
+    } else {
+        row.occurred_at_ns
+    };
+    let mut out = BookDepth {
+        bid_sum5: None,
+        ask_sum5: None,
+        bid_sum10: None,
+        ask_sum10: None,
+        imbalance5: None,
+        imbalance10: None,
+        spread_ticks: None,
+        bids: [None; LADDER_LEVELS],
+        asks: [None; LADDER_LEVELS],
+        as_of_ns,
+        event_at_ns: row.occurred_at_ns,
+        cause: None,
+    };
+    let scale = row.price_scale.unwrap_or(market_scale);
+    if scale > market_scale {
+        return Err(HostError::Composition(format!(
+            "quote row {} at {}: price scale {scale} is finer than the {market} price scale \
+             {market_scale}",
+            row.instrument_id, row.ts_ns
+        )));
+    }
+    let price =
+        |raw: i64| -> Result<Fixed> { Ok(Fixed::new(raw, scale)?.normalize_to(market_scale)?) };
+    if let (Some(bid), Some(ask)) = (row.bid_price, row.ask_price)
+        && bid < ask
+    {
+        let bid = price(bid)?;
+        let ask = price(ask)?;
+        if let Ok(tick) = stock_data::tick::tick_size(market, bid)
+            && tick.raw() > 0
+        {
+            out.spread_ticks = Some((ask.raw() - bid.raw()) / tick.raw());
+        }
+    } else {
+        out.cause = Some(BOOK_NOT_TWO_SIDED);
+    }
+    let Some(ladder) = &row.ladder else {
+        out.cause = out.cause.or(Some(BOOK_NO_LADDER));
+        return Ok(out);
+    };
+    for (k, level) in ladder.iter().take(LADDER_LEVELS).enumerate() {
+        if let (Some(p), Some(q)) = (level.bid_price, level.bid_size) {
+            out.bids[k] = Some((price(p)?, q));
+        }
+        if let (Some(p), Some(q)) = (level.ask_price, level.ask_size) {
+            out.asks[k] = Some((price(p)?, q));
+        }
+    }
+    let sum = |side: &[Option<(Fixed, i64)>]| -> i64 {
+        side.iter()
+            .flatten()
+            .map(|(_, q)| *q)
+            .fold(0i64, i64::saturating_add)
+    };
+    let imbalance = |bid: i64, ask: i64| -> Result<Option<Fixed>> {
+        let total = i128::from(bid) + i128::from(ask);
+        if total <= 0 {
+            return Ok(None);
+        }
+        let num = (i128::from(bid) - i128::from(ask)) * 1_000_000;
+        let (q, r) = (num.div_euclid(total), num.rem_euclid(total));
+        let rounded = if 2 * r > total || (2 * r == total && q % 2 != 0) {
+            q + 1
+        } else {
+            q
+        };
+        Ok(Some(Fixed::new(rounded as i64, IMBALANCE_SCALE)?))
+    };
+    if ladder.len() >= 5 {
+        let (b, a) = (sum(&out.bids[..5]), sum(&out.asks[..5]));
+        out.bid_sum5 = Some(b);
+        out.ask_sum5 = Some(a);
+        out.imbalance5 = imbalance(b, a)?;
+    }
+    if ladder.len() >= LADDER_LEVELS {
+        let (b, a) = (sum(&out.bids), sum(&out.asks));
+        out.bid_sum10 = Some(b);
+        out.ask_sum10 = Some(a);
+        out.imbalance10 = imbalance(b, a)?;
+    }
+    Ok(out)
+}
+
 pub(crate) fn preflight(row: &QuoteRow, market: MarketId) -> Result<Option<PreflightQuote>> {
     let quality = match row.quality {
         QuoteQualityKind::Normal => Quality::Healthy,

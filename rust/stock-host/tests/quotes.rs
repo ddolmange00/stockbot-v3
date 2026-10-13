@@ -117,6 +117,7 @@ fn row(
         revision: 0,
         bid_depth: None,
         ask_depth: None,
+        ladder: None,
     }
 }
 
@@ -729,5 +730,68 @@ fn timing_lake_quotes_decode() {
         "TIMING LakeQuotes {} of the day's {seen} instruments after its last row: cold {cold:?} \
          ({two_sided} two-sided), again a second later {again:?}",
         instruments.len()
+    );
+}
+
+/// SB-64: a `quotes.v3` row's ladder survives the commit, and the depth reading
+/// sums five and ten levels, states the imbalances at scale 6 (half to even) and
+/// the spread in ticks; a row without a ladder says so.
+#[test]
+fn the_book_depth_reads_the_ladder_of_the_newest_book() {
+    use stock_host::composition::quotes::{BOOK_NO_LADDER, IMBALANCE_SCALE};
+    use stock_stream::quotes::LadderLevel;
+    let lake = Temp::new();
+    let mut writer = QuoteWriter::new(lake.root(), "host-quotes");
+    let mut book = normal(SAMSUNG, 10, (70_000, 10), (70_100, 20));
+    book.ladder = Some(
+        (0..10_i64)
+            .map(|k| LadderLevel {
+                bid_price: Some(70_000 - 100 * k),
+                bid_size: Some(10 * (k + 1)),
+                ask_price: Some(70_100 + 100 * k),
+                ask_size: Some(20 * (k + 1)),
+            })
+            .collect(),
+    );
+    commit(
+        &mut writer,
+        vec![book, normal(HYNIX, 10, (250_000, 5), (250_500, 6))],
+    );
+    let mut quotes = LakeQuotes::new(lake.root());
+    let depth = quotes
+        .book_depth(MarketId::Kr, SAMSUNG, at(10) + 50 * MS)
+        .expect("the lake answers")
+        .expect("a book");
+    assert_eq!(
+        (
+            depth.bid_sum5,
+            depth.ask_sum5,
+            depth.bid_sum10,
+            depth.ask_sum10
+        ),
+        (Some(150), Some(300), Some(550), Some(1_100))
+    );
+    // (150 − 300) / 450 = −0.3333333…; (550 − 1 100) / 1 650 the same
+    let third = stock_domain::numeric::Fixed::new(-333_333, IMBALANCE_SCALE).expect("fixed");
+    assert_eq!(
+        (depth.imbalance5, depth.imbalance10),
+        (Some(third), Some(third))
+    );
+    // 70 000 → 70 100 at a 100-won tick
+    assert_eq!(depth.spread_ticks, Some(1));
+    assert_eq!(
+        depth.bids[9].map(|(p, q)| (p.raw(), q)),
+        Some((69_100, 100))
+    );
+    assert_eq!(depth.asks[0].map(|(p, q)| (p.raw(), q)), Some((70_100, 20)));
+    assert_eq!((depth.as_of_ns, depth.cause), (at(10), None));
+    // a row without a ladder: the top's spread, no sums, the cause named
+    let flat = quotes
+        .book_depth(MarketId::Kr, HYNIX, at(10) + 50 * MS)
+        .expect("the lake answers")
+        .expect("a book");
+    assert_eq!(
+        (flat.bid_sum5, flat.spread_ticks, flat.cause),
+        (None, Some(1), Some(BOOK_NO_LADDER))
     );
 }

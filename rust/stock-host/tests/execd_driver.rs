@@ -3266,6 +3266,7 @@ fn book_row(second: i64, bid: (i64, i64), ask: (i64, i64)) -> QuoteRow {
         revision: 0,
         bid_depth: None,
         ask_depth: None,
+        ladder: None,
     }
 }
 

@@ -1179,6 +1179,19 @@ pub trait QuoteSource {
         at_ns: i64,
     ) -> Result<Option<PreflightQuote>>;
 
+    /// The depth of `instrument`'s newest book as of `at_ns` (`quotes.rs`
+    /// [`super::quotes::BookDepth`], SB-64): `None` when there is no book; a
+    /// source that keeps no ladder answers `None`.
+    fn book_depth(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        at_ns: i64,
+    ) -> Result<Option<super::quotes::BookDepth>> {
+        let _ = (market, instrument, at_ns);
+        Ok(None)
+    }
+
     /// The VI state of `instrument` as of `at_ns` (`vi.rs`, "The answer").
     /// Never an error: what cannot be read is unknown, and new risk holds.
     fn vi(&mut self, market: MarketId, instrument: &str, at_ns: i64) -> ViState {
