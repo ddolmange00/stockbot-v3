@@ -4930,12 +4930,7 @@ fn setups_are_the_kernels_on_the_lakes_windows_only() {
     ];
     for facts in &runs {
         let setups = on(facts, "kr-setups");
-        let last = |instrument: &str| -> &NormalizedFact {
-            setups
-                .iter()
-                .rfind(|fact| fact.instrument == instrument)
-                .unwrap_or_else(|| panic!("{instrument}: no setups fact"))
-        };
+        let last = |instrument: &str| last_of(&setups, instrument);
         let mom = last(MOM);
         assert_eq!(setups_datum(mom), expected);
         assert_eq!(setups_datum(last(RECT)), rect_expected);
@@ -4957,6 +4952,15 @@ fn setups_are_the_kernels_on_the_lakes_windows_only() {
         );
         assert_unjudged(last(CLIFF), 20_251_014, "PRICE_BREAK_UNADJUSTED:5/60");
     }
+}
+
+/// The last of `setups` of `instrument`.
+fn last_of<'f>(setups: &[&'f NormalizedFact], instrument: &str) -> &'f NormalizedFact {
+    setups
+        .iter()
+        .rfind(|fact| fact.instrument == instrument)
+        .copied()
+        .unwrap_or_else(|| panic!("{instrument}: no setups fact"))
 }
 
 /// A new listing: 30 sessions — the §2 gates admit it from 5, the setups
