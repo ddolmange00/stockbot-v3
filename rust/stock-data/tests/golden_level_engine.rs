@@ -161,6 +161,44 @@ fn folding_anchors_on_the_first_member_so_a_chain_does_not_drift() {
     assert_eq!(bands, vec![(100, 115), (130, 130)]);
 }
 
+/// A box reaching into the open band is the same place (lead 6e 2026-10-14): a narrow first
+/// member, a wide box beside it stretching the band, a box inside that stretch and one starting
+/// inside it and ending beyond all join — the band never nests or overlaps another — while a
+/// point past the band's edge is still judged against the first member (no drift across gaps).
+#[test]
+fn a_box_reaching_into_the_open_band_joins_it_so_bands_never_overlap() {
+    // Tolerance 20 (SINGLE, D1-ATR 40). Sorted by lo:
+    //   point 900 opens the band; [905,1000]: 905 − 900 = 5 ≤ 20 → joins, the band reaches 1000;
+    //   [960,970]: inside the band (960 ≤ 1000) → joins — before, 960 − 900 = 60 > 20 opened a
+    //   band nested in [900,1000];
+    //   [990,1040]: 990 ≤ 1000 → joins, the band reaches 1040 — before, it opened [960,1040]
+    //   overlapping [900,1000];
+    //   point 1050: past 1040, and 1050 − 900 = 150 > 20 from the first member → its own band.
+    let evidence = [
+        point(PivotTimeframe::D1, EvidenceKind::PriorLow, 900, 40.0),
+        zone(PivotTimeframe::W1, 905, 1000, 1, ZoneState::Active, 90.0),
+        zone(PivotTimeframe::D1, 960, 970, 1, ZoneState::Active, 40.0),
+        zone(PivotTimeframe::D1, 990, 1040, 1, ZoneState::Active, 40.0),
+        point(PivotTimeframe::D1, EvidenceKind::GapEdge, 1050, 40.0),
+    ];
+    for width in [BandWidth::SINGLE, BandWidth::PER_TF] {
+        let set = build_bands(px(1100), atr(40.0), px(1), &evidence, width).expect("bands");
+        let mut bands: Vec<(i64, i64, usize)> = set
+            .below
+            .iter()
+            .map(|b| (b.lo.raw(), b.hi.raw(), b.evidence.len()))
+            .collect();
+        bands.sort_unstable();
+        assert_eq!(
+            bands,
+            vec![(900, 1040, 4), (1050, 1050, 1)],
+            "{}",
+            width.code()
+        );
+        assert!(set.above.is_empty() && set.inside.is_empty());
+    }
+}
+
 #[test]
 fn the_tick_floor_holds_when_the_atr_is_tiny() {
     // D1-ATR 2 → 0.5 × 2 = 1 < 3 ticks of 5 = 15: points 100 and 114 join.
