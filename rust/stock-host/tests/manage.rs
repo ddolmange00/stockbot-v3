@@ -679,6 +679,7 @@ impl Harness {
                 },
                 entry_hold: false,
                 warn_freeze: false,
+                price_band: Err(stock_host::composition::plan::NO_REFERENCE_CLOSE),
             },
         );
         let batch = self.manage.open_entry(
@@ -1443,6 +1444,49 @@ fn the_package_values_drive_the_lattice_not_the_canonical_table() {
     assert_eq!(rung(&batch), Some(Rule::BreakevenArm));
     assert!(plans(&batch).is_empty());
     assert_eq!(h.state(&lot).stop(), Some(price(1_500)));
+}
+
+/// D-5-BAND-MANAGE: a take-profit carries the daily limits the runner states
+/// for its instrument to preflight check 10; without them the plan carries
+/// none and its decision states why (`price_band_unknown:<cause>`).
+#[test]
+fn a_take_profit_carries_its_instruments_daily_limits_or_why_not() {
+    let band = stock_execution::PriceBand {
+        lower: price(1_405),
+        upper: price(2_605),
+    };
+    let run = |known: bool| {
+        let open = Open {
+            entry: 2_005,
+            stop: 1_903,
+            ..Open::parity("TICK")
+        };
+        let (mut h, lot) = filled(&CANONICAL, open);
+        if known {
+            let id = h.state(&lot).instrument_id().as_str().to_owned();
+            h.instrument(&id).price_band = Ok(band);
+        }
+        let batch = h.bar(0, 1, [2_100, 2_115, 2_095, 2_110]);
+        let (_, plan) = only_plan(&batch);
+        assert_eq!(sell(&plan), (Purpose::Reduce, 40, Some(2_110)));
+        let stated: Vec<String> = pm_link(&batch)
+            .expect("a PM link")
+            .item
+            .numeric()
+            .iter()
+            .map(|number| number.label().to_owned())
+            .filter(|label| label.starts_with("price_band_unknown:"))
+            .collect();
+        (plan.price_band, stated)
+    };
+    assert_eq!(run(true), (Some(band), Vec::new()));
+    assert_eq!(
+        run(false),
+        (
+            None,
+            vec!["price_band_unknown:NO_REFERENCE_CLOSE".to_owned()]
+        )
+    );
 }
 
 // ── 2. TP1 ──────────────────────────────────────────────────────────────────

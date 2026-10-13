@@ -715,6 +715,7 @@ impl Lot {
                             },
                             entry_hold: false,
                             warn_freeze: false,
+                            price_band: Err(stock_host::composition::plan::NO_REFERENCE_CLOSE),
                         },
                     )]),
                     new_risk_block: None,

@@ -595,7 +595,7 @@ use stock_domain::quality::Quality;
 use stock_domain::time::{Deadline, DeadlineClass, MissPolicy, OrderingKey, Pit4};
 use stock_execution::{
     AccountKey, DenyReason, ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, IntentId, LotId, OrderEvent,
-    PreflightQuote, StrategyId, StrategyIntent, TimeInForce,
+    PreflightQuote, PriceBand, StrategyId, StrategyIntent, TimeInForce,
 };
 use stock_position::policies::focus::{
     self as focus_kernel, FocusEvent, FocusLevel, LevelKind, NextTakeProfit, Observation,
@@ -1312,6 +1312,12 @@ pub struct InstrumentGates {
     /// clock withdraws the resting ones (`DISCLOSURE_WARN_FREEZE`); the lot
     /// is kept, never sold for it.
     pub warn_freeze: bool,
+    /// KRX: the session's daily price limits (하한가·상한가) the runner
+    /// states for the instrument (`runner.rs` `price_band`, D-5-BAND-MANAGE):
+    /// every sell and add a lot issues carries them to preflight check 10;
+    /// `Err` = why there are none (`plan.rs` [`super::plan::NO_FIXED_LIMIT`]
+    /// and the rest), stamped `price_band_unknown:<cause>` on a KR `LIMIT`.
+    pub price_band: Result<PriceBand, &'static str>,
 }
 
 impl InstrumentGates {
@@ -1327,6 +1333,7 @@ impl InstrumentGates {
         },
         entry_hold: false,
         warn_freeze: false,
+        price_band: Err(super::plan::NO_REFERENCE_CLOSE),
     };
 }
 
@@ -4138,6 +4145,37 @@ fn observation(label: &str, value: Fixed) -> Result<NumericObservation, ManageEr
     NumericObservation::new(label, i128::from(value.raw()), value.scale()).map_err(tape_error)
 }
 
+/// The session's daily limits of `lot`'s instrument as the runner stated them
+/// ([`InstrumentGates::price_band`]), or why there are none — an instrument
+/// the gates do not list has none known.
+fn band_of(decision: &Decision<'_>, lot: &ManagedLot) -> Result<PriceBand, &'static str> {
+    decision
+        .account
+        .instruments
+        .get(lot.instrument())
+        .map_or(Err(super::plan::NO_REFERENCE_CLOSE), |gates| {
+            gates.price_band
+        })
+}
+
+/// `price_band_unknown:<cause>` = 1: a KR `LIMIT` sent without its band
+/// (D-5-BAND condition 1 — nothing is refused for it, the cause is stated).
+fn band_unknown(
+    numeric: &mut Vec<NumericObservation>,
+    market: MarketId,
+    band: Result<PriceBand, &'static str>,
+) -> Result<(), ManageError> {
+    if let Err(cause) = band
+        && market == MarketId::Kr
+    {
+        numeric.push(
+            NumericObservation::new(format!("price_band_unknown:{cause}"), 1, 0)
+                .map_err(tape_error)?,
+        );
+    }
+    Ok(())
+}
+
 /// `value` on `scale`, rounded **up** when it has finer digits: a larger ATR
 /// puts every ATR-derived stop lower, so the rounding never tightens one.
 fn ceil_to_scale(value: Fixed, scale: u8) -> Result<Price, DomainError> {
@@ -5183,8 +5221,10 @@ fn emit_exit(
     let sell = &Sell { qty, ..*sell };
 
     let mut numeric = vec![observation("qty", sell.qty)?];
+    let band = band_of(decision, lot);
     if let Some(limit) = sell.limit {
         numeric.push(observation("limit", limit)?);
+        band_unknown(&mut numeric, lot.market(), band)?;
     }
     if let Some(stop) = sell.stop_to {
         numeric.push(observation("stop", stop)?);
@@ -5249,9 +5289,7 @@ fn emit_exit(
         reservation_price: reservation,
         fee_budget: Money::new(0, reservation.scale())?,
         decision: step,
-        // D-5-BAND: management reads no reference close yet, so its orders
-        // carry no band; the broker refuses one outside the limits.
-        price_band: None,
+        price_band: band.ok(),
     };
     // `commit_tick` pairs every plan with the `ORDER_INTENT` link whose item id
     // is the order's intent id; the pair is this module's to keep.
@@ -8949,11 +8987,13 @@ fn emit_add(
     let amount = i64::try_from(amount).map_err(|_| DomainError::NumericOverflow)?;
     lot.state = transition.next;
 
-    let numeric = vec![
+    let band = band_of(decision, lot);
+    let mut numeric = vec![
         observation("qty", qty)?,
         observation("limit", limit)?,
         observation("fee_budget", fee_budget)?,
     ];
+    band_unknown(&mut numeric, lot.market(), band)?;
     let package = work.package(lot)?;
     let (parent, step, fingerprint, pm) = match prefix {
         AddPrefix::Lot => {
@@ -9041,9 +9081,7 @@ fn emit_add(
         reservation_price: limit,
         fee_budget,
         decision: step,
-        // D-5-BAND: management reads no reference close yet, so its orders
-        // carry no band; the broker refuses one outside the limits.
-        price_band: None,
+        price_band: band.ok(),
     };
     if plan.order().map_err(plan_error)?.intent_id() != intent_id {
         return Err(ManageError::Internal(
@@ -11581,6 +11619,7 @@ mod tests {
         },
         entry_hold: false,
         warn_freeze: false,
+        price_band: Err(crate::composition::plan::NO_REFERENCE_CLOSE),
     };
 
     /// Every row of the gate table, protective first: nothing but the session
