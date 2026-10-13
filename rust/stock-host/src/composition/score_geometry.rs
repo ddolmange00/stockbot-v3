@@ -15,7 +15,7 @@
 //! | `trend_sma50_slope_pct` | the D1 SMA50 now over the SMA50 [`SLOPE_SESSIONS`] sessions ago − 1, % | `D1_HISTORY_SHORT` |
 //! | `trend_d1_hh_hl`, `trend_w1_hh_hl` | 1 when `STRUCTURE.CONFLUENCE` `trend_d1` / `trend_w1` (af 1212818c) is `HH_HL`, 0 for another structure | `NO_CONFLUENCE_FACT` · `PIVOTS_SHORT` (the fact's own reason) |
 //! | `tiers_alignment_rank` | `STRUCTURE.TIERS` `tiers_alignment` (af d25b15af) ranked: `COUNTER_TREND` 0 · `RANGE` 1 · `PULLBACK_IN_UPTREND` 2 · `ALIGNED_UP` 3; the code itself goes on the link (`tiers_alignment_<code>`) | `NO_TIERS_FACT` · `TIERS_LONG_UNDECIDED` (af `TIERS_NOT_READY`: neither D1 nor W1 has a state) · `TIERS_CODE_UNKNOWN` |
-//! | `catalyst_today` | 1 when a filing of the decision day carries a positive severity (`disclosure::catalyst`, af 4ec67ab4), 0 when the day's filings carry none | `POLL_HOT_SET_ONLY` (no filing seen today — the poll watches the hot set, so none seen is not none; in the US the SEC poll's targets, the 8-Ks read by the same table since owner D5 2026-10-14: 1.01 is the positive) · `US_8K_NOT_WIRED` (a market without a disclosure source — none since D5) · `CATALYST_DAY_UNKNOWN` |
+//! | `catalyst_today` | 1 when a filing of the decision day carries a positive severity (`disclosure::catalyst`, af 4ec67ab4; the US 8-Ks by the same table since owner D5 2026-10-14 — 1.01 is the positive), 0 when the day's filings carry none, or when there are none and a receipt states the day's list read whole (`disclosure.rs` "Catalyst coverage", lead 6e 2026-10-14: KR the DART day-list receipt — every listed filing kept —, US the instrument's SEC fetch receipt of the day) | `DISCLOSURE_DAY_UNREAD` (no filing held today and no receipt states the day's list read whole: none seen is not none) · `CATALYST_DAY_UNKNOWN` |
 //! | `high52w_nearness` | the latest completed D1 close ÷ the highest high of the [`BARS_52W`] completed D1 bars before it (weight priors §4-3: the judged day excluded) — over 1 on a new-high day; the raw value goes on the link (`score_raw_high52w_nearness`, §4-4 tallies 0.90–1.00 and ≥ 1.00 apart) | `D1_HISTORY_SHORT` (the bars held) · `D1_NOT_POSITIVE` |
 //! | `no_news_window` | 1 when no material filing (`disclosure::classify` matched a category; its sign not judged) is dated from the pullback's start — the bar of the last [`PULLBACK_WINDOW`] D1 bars' highest high — through the previous closed session in the admissible DART list, and the poll holds none today; 0 when one is (lead 46 decision (b): today's poll silence is outside the definition; the span is stamped `no_news_window_from` / `_through`) | `D1_HISTORY_SHORT` · `US_8K_COVERAGE_UNSTATED` (US, SB-54: the SEC 8-Ks are read — a material one is 0 — but no receipt yet states how far a filer's list was fetched, so none found is not 1) · `NO_DISCLOSURE_SNAPSHOT` · `DISCLOSURE_LIST_SHORT` · `DISCLOSURE_LIST_MISSING` · `DISCLOSURE_SOURCE_UNSUPPORTED` · `CALENDAR_UNKNOWN` |
 //!
@@ -242,21 +242,17 @@ pub fn tiers_alignment_code(rank: f64) -> Option<&'static str> {
 }
 
 /// `catalyst_today` of `disclosure::catalyst`'s reading (module doc): `positive` = some filing of
-/// the decision day has a positive severity, `today` = how many filings of the day were seen.
-pub fn catalyst_today(read: Option<(usize, bool)>, not_applicable: bool) -> Reading {
-    if not_applicable {
-        return missing(
-            "US_8K_NOT_WIRED",
-            "the runner reads no SEC 8-K events list with a completeness statement",
-        );
-    }
-    match read {
-        None => missing("CATALYST_DAY_UNKNOWN", "the calendar cannot place the day"),
-        Some((0, _)) => missing(
-            "POLL_HOT_SET_ONLY",
-            "no filing seen today; the poll watches the hot set only",
+/// the decision day has a positive severity, `today` = how many filings of the day were seen,
+/// `covered_through` = the instant a receipt states the day's list read whole through.
+pub fn catalyst_today(read: Option<(usize, bool)>, covered_through: Option<i64>) -> Reading {
+    match (read, covered_through) {
+        (None, _) => missing("CATALYST_DAY_UNKNOWN", "the calendar cannot place the day"),
+        (Some((0, _)), Some(_)) => Ok(0.0),
+        (Some((0, _)), None) => missing(
+            "DISCLOSURE_DAY_UNREAD",
+            "no filing held today and no receipt states the day's filing list read whole",
         ),
-        Some((_, positive)) => Ok(if positive { 1.0 } else { 0.0 }),
+        (Some((_, positive)), _) => Ok(if positive { 1.0 } else { 0.0 }),
     }
 }
 
@@ -556,12 +552,31 @@ mod tests {
         );
     }
 
-    /// US `catalyst_today` names its cause (the 8-K list is not read), never "not applicable".
+    /// `catalyst_today` (lead 6e 2026-10-14): a positive filing of the day is 1 and a filing
+    /// without one 0, covered or not; no filing is 0 only where a receipt states the day's list
+    /// read whole, else unread — never a zero; no day is unknown.
     #[test]
-    fn a_us_catalyst_reading_says_the_8k_list_is_not_wired() {
+    fn no_filing_today_is_a_zero_only_where_a_receipt_covers_the_day() {
+        let bits = |reading: Reading| reading.map(f64::to_bits);
         assert_eq!(
-            catalyst_today(None, true).unwrap_err().code,
-            "US_8K_NOT_WIRED"
+            bits(catalyst_today(Some((2, true)), None)),
+            Ok(1.0_f64.to_bits())
+        );
+        assert_eq!(
+            bits(catalyst_today(Some((1, false)), None)),
+            Ok(0.0_f64.to_bits())
+        );
+        assert_eq!(
+            bits(catalyst_today(Some((0, false)), Some(1))),
+            Ok(0.0_f64.to_bits())
+        );
+        assert_eq!(
+            catalyst_today(Some((0, false)), None).unwrap_err().code,
+            "DISCLOSURE_DAY_UNREAD"
+        );
+        assert_eq!(
+            catalyst_today(None, Some(1)).unwrap_err().code,
+            "CATALYST_DAY_UNKNOWN"
         );
     }
 

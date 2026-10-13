@@ -535,6 +535,26 @@ pub fn break_verdicts_schema() -> Schema {
     ])
 }
 
+/// One complete read of a KST day's DART filing list (`dart_list_receipts.v1`,
+/// `crate::canonical::dart_list_receipts`): the types and pages read, DART's count, the clocks.
+pub fn dart_list_receipts_schema() -> Schema {
+    Schema::new(vec![
+        Field::new("receipt_id", DataType::Utf8, false),
+        Field::new("market", DataType::Utf8, false),
+        Field::new("list_date", DataType::Date32, false),
+        Field::new("list_types", DataType::Utf8, false),
+        Field::new("pages", DataType::Int64, false),
+        Field::new("rows_read", DataType::Int64, false),
+        Field::new("total_count", DataType::Int64, false),
+        Field::new("fetched_at_ns", DataType::Int64, false),
+        Field::new("completed_at_ns", DataType::Int64, false),
+        Field::new("source", DataType::Utf8, false),
+        Field::new("source_id", DataType::Utf8, false),
+        Field::new("available_at_ns", DataType::Int64, false),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+    ])
+}
+
 /// One SEC `submissions` read of one filer, per instrument it covers
 /// (`sec_fetch_receipts.v1`, `crate::canonical::sec_fetch_receipts`, SB-54):
 /// how far back `filings.recent` reached and whether pages were left unread.

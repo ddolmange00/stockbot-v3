@@ -481,7 +481,7 @@ TP1(+1R 분할 매도)·TP2(+3R 잔량 분할 매도) · time-stop(5봉 정체 �
 **원천 × 온도 × 역할 배정(DAT-17, 대표님 2026-09-19 승인 — 원천별 근거·모듈·주기 = `docs/research/2026-09-19-data-plane/`)**:
 - REQUIRED: KR/US 일봉(완료 세션, COLD→WARM) · 유니버스·유동성 바닥(COLD 일 1회) · 섹터 마스터·RS·팩터·시장폭·레짐(COLD→WARM, 결측 = `NA`) · KIS 분봉·호가·US KIS 시세(HOT — 후보 대기·보유·주문만, 전 유니버스 금지) · 마켓 클락·비용 모델.
 - CONFIRMATORY(가중 0, [U] 통과 시 승격): KR 수급·외국계·브로커·신용·공매도(거래량·잔고) · KIS 재무·DART Piotroski·심층 재무 · US SEC facts·Form 4·FINRA 공매도(분석 큐 → WARM 일 1회 승격) · Finnhub 실적 서프라이즈(PEAD) · 리포트 인박스(소외 판정).
-- RISK_ONLY: DART 공시 화이트리스트(WARM 스캔 + HOT 보유 300s) · **SEC 8-K Item 표(US, D5 2026-10-14)** · 종목 상태.
+- RISK_ONLY: DART 공시 화이트리스트(WARM 스캔 + 300s 폴 — 상장 전 종목의 당일 I·B 공시, 리드 6e 2026-10-14) · **SEC 8-K Item 표(US, D5 2026-10-14)** · 종목 상태. 당일 촉매(`catalyst_today`)의 "0건" 은 그날 목록을 끝까지 읽었다는 영수증(KR `dart_list_receipts.v1`, US 종목의 SEC 수신 영수증)이 있을 때만 0, 없으면 미확인(`DISCLOSURE_DAY_UNREAD`).
 
 **US 8-K Item → KR 공시 범주 (정민님 D5 2026-10-14 "미장도 똑같은 깊이로"; Item 제목 = SEC Form 8-K 원문 sec.gov/files/form8-k.pdf, SEC 873 (02-25), 2026-10-14 확인; 코드 = `stock_strategy::disclosure::SEC_8K_ITEMS`) [U]**
 

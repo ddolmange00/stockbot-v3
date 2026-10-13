@@ -63,6 +63,14 @@ pub use break_verdicts::{
 };
 use break_verdicts::{BreakVerdictColumns, break_verdict_logical_key};
 
+mod dart_list_receipts;
+use dart_list_receipts::DartListReceiptColumns;
+pub use dart_list_receipts::{
+    DART_LIST_RECEIPTS_DATASET, DART_LIST_SOURCES, DART_LIST_TYPES, DartListReceiptRow,
+    dart_list_receipt_day, dart_list_receipt_id, dart_list_receipts_batch,
+    validate_dart_list_receipt_row, validate_dart_list_receipts_batches,
+    visit_dart_list_receipt_rows,
+};
 mod sec_fetch_receipts;
 use sec_fetch_receipts::SecFetchReceiptColumns;
 pub use sec_fetch_receipts::{
@@ -3641,6 +3649,7 @@ pub fn has_supersedes_lineage(dataset: &str) -> bool {
             | BREAK_VERDICTS_DATASET
             | VOLUME_PROFILES_DATASET
             | SEC_FETCH_RECEIPTS_DATASET
+            | DART_LIST_RECEIPTS_DATASET
     )
 }
 
@@ -3744,6 +3753,20 @@ fn lineage_rows(dataset: &str, batches: &[RecordBatch]) -> Result<Vec<LineageRow
             SEC_FETCH_RECEIPTS_DATASET => {
                 // A receipt is never restated: its own id is its logical key.
                 let columns = SecFetchReceiptColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    out.push((
+                        row.receipt_id.to_owned(),
+                        row.receipt_id.to_owned(),
+                        0,
+                        None,
+                    ));
+                    index += 1;
+                }
+            }
+            DART_LIST_RECEIPTS_DATASET => {
+                // A receipt is never restated: its own id is its logical key.
+                let columns = DartListReceiptColumns::new(batch)?;
                 for position in 0..batch.num_rows() {
                     let row = columns.row(position).map_err(|err| at_row(index, err))?;
                     out.push((
@@ -4117,6 +4140,15 @@ pub fn validate_partition(
                     index += 1;
                 }
             }
+            DART_LIST_RECEIPTS_DATASET => {
+                let columns = DartListReceiptColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    let day = dart_list_receipt_day(&row).map_err(|err| at_row(index, err))?;
+                    check_day_partition(index, partition, row.market, day)?;
+                    index += 1;
+                }
+            }
             BREAK_VERDICTS_DATASET => {
                 let columns = BreakVerdictColumns::new(batch)?;
                 for position in 0..batch.num_rows() {
@@ -4208,7 +4240,8 @@ fn check_partition(
 /// The `market=<M>/period=<YYYY-MM>` partition of an `investor_flows.v1` or
 /// `volume_profiles.v1` row (`crate::lake::investor_flows_partition`,
 /// `crate::lake::volume_profiles_partition`).
-/// A day-partitioned row (`period=<YYYY-MM-DD>`, `sec_fetch_receipts.v1`).
+/// A day-partitioned row (`period=<YYYY-MM-DD>`, `sec_fetch_receipts.v1`,
+/// `dart_list_receipts.v1`).
 fn check_day_partition(
     index: usize,
     partition: &str,
