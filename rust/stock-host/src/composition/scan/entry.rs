@@ -189,7 +189,9 @@ impl judge::Family for CandidateCtx {
             _ => None,
         }
     }
+}
 
+impl judge::FeatureSubject for CandidateCtx {
     fn subject(&self) -> Subject {
         self.subject.clone()
     }

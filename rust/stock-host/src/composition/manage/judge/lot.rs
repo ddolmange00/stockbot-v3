@@ -34,7 +34,7 @@ use super::super::{
 use super::bar::{BarFacts, EMPTY_LADDER_FACTS};
 use super::close::CloseFacts;
 use super::zone::{judged_band, same_band};
-use super::{Family, FeatureRow, Number, StateArm, Truth, number, truth};
+use super::{Family, FeatureRow, FeatureSubject, Number, StateArm, Truth, number, truth};
 
 /// One held lot judged on one event.
 pub(in crate::composition::manage) struct LotCtx<'a> {
@@ -787,7 +787,9 @@ impl Family for LotCtx<'_> {
             _ => None,
         }
     }
+}
 
+impl FeatureSubject for LotCtx<'_> {
     fn subject(&self) -> Subject {
         let lot = self.lot;
         let mut subject_params = BTreeMap::new();

@@ -486,11 +486,6 @@ pub const JOURNAL_RULE: &str = "stock-host.runner_journal.v1";
 /// Execution events one tick reads (`HostService::execution_events_after`).
 pub const EXECUTION_PAGE: usize = 256;
 
-/// The why_not marker of a candidate a restarted runner found `TRIGGERED`
-/// with no registered intent (`WAVE2_CONTRACT` §6). Not a §15 code: no row
-/// carries it; the next trigger decides again.
-pub const RESTART_RELEASE: &str = "TRIGGER_UNPLANNED_AT_RESTART";
-
 /// The why_not marker of a trigger released unplanned because the
 /// candidate's entry was refused earlier the same session (review C X2,
 /// STR-31 §4 "fires again next session"). Not a §15 code: no row carries it.
@@ -4590,7 +4585,8 @@ impl Runner {
     }
 
     /// `TRIGGERED` without its intent registered goes back to `WATCH`
-    /// (`WAVE2_CONTRACT` §6); the move commits with the first tick.
+    /// (`WAVE2_CONTRACT` §6; the candidate machine's `r1`, `ScanRuntime::release_unplanned`);
+    /// the move commits with the first tick.
     fn release_unplanned(
         &mut self,
         openings: &BTreeMap<String, CapitalView>,
@@ -4600,25 +4596,10 @@ impl Runner {
             .values()
             .flat_map(|view| view.registered_intents.iter().map(String::as_str))
             .collect();
-        let unplanned: Vec<CandidateId> = self
-            .scan
-            .candidates()
-            .iter()
-            .filter(|record| record.is_open() && record.entry() == Some(EntryState::Triggered))
-            .filter(|record| {
-                let decided = record
-                    .last_step_at_ns()
-                    .unwrap_or(record.created().decision_at_ns());
-                !registered.contains(entry_intent_id(record.id(), decided).as_str())
-            })
-            .map(|record| record.id().clone())
-            .collect();
         let at = decision_pit(now.unix_ns)?;
-        for candidate in unplanned {
-            self.scan
-                .release_trigger(&candidate, RESTART_RELEASE, at)
-                .map_err(|error| composition(format!("{}: {error}", error.code())))?;
-        }
+        self.scan
+            .release_unplanned(&registered, at)
+            .map_err(|error| composition(format!("{}: {error}", error.code())))?;
         Ok(())
     }
 

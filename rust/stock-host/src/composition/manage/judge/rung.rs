@@ -24,7 +24,7 @@ use super::super::{
     LEG_ARMING_BAND_BP, ManageError, ManagedLot, PmPackage, before_rebase,
 };
 use super::memory::rearm_state;
-use super::{Family, FeatureRow, Judgment, Number, StateArm, Truth, matrix, truth};
+use super::{Family, FeatureRow, FeatureSubject, Judgment, Number, StateArm, Truth, matrix, truth};
 
 /// Which rung a subject is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -460,7 +460,9 @@ impl Family for RungCtx<'_> {
     fn param(_name: &str) -> Option<Number<Self>> {
         None
     }
+}
 
+impl FeatureSubject for RungCtx<'_> {
     fn subject(&self) -> Subject {
         let lot = self.lot;
         Subject {

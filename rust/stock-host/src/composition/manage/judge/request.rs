@@ -15,7 +15,7 @@ use stock_position::policies::LotGeometry;
 use stock_position::{KillState, PositionPhase, Rule, RungKind};
 
 use super::super::{AccountGates, Cause, InstrumentGates, ManagedLot, actionable, add_window_open};
-use super::{Family, Number, StateArm, Truth, number, truth};
+use super::{Family, FeatureSubject, Number, StateArm, Truth, number, truth};
 
 /// The class of a sell request (the gate's P, D, R).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -396,7 +396,9 @@ impl Family for RequestCtx<'_> {
             _ => None,
         }
     }
+}
 
+impl FeatureSubject for RequestCtx<'_> {
     fn subject(&self) -> Subject {
         Subject {
             market: self.lot.market(),

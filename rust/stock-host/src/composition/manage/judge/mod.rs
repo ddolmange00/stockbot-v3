@@ -66,8 +66,8 @@ use stock_features::{
 };
 use stock_judge::catalogue::{Catalogue, NameKind};
 use stock_judge::machines::{
-    Entry, Exit, Extended, Gate, Invalid, Ladder, LadderRearm, Pm, Scenario, ZoneAdd, ZoneResist,
-    ZoneSupport, ZoneTp,
+    Candidate, Entry, Exit, Extended, Gate, Invalid, Ladder, LadderRearm, Pm, Scenario, ZoneAdd,
+    ZoneResist, ZoneSupport, ZoneTp,
 };
 use stock_judge::{AtomMatrix, Cell, Decisions, Machine, MatrixInputBuilder, Outcome, TableSet};
 use stock_strategy::eval::{Column, Kleene};
@@ -162,7 +162,11 @@ pub(in crate::composition) trait Family: Sized {
 
     /// The parameter `name`, as the subject's axes resolve it.
     fn param(name: &str) -> Option<Number<Self>>;
+}
 
+/// A family whose subjects the feature layer reads ([`matrix`]); a family whose rows read no
+/// feature column needs none ([`matrix_hosted`]: a candidate on the scan's events).
+pub(in crate::composition) trait FeatureSubject {
     /// The subject as the feature layer reads it.
     fn subject(&self) -> Subject;
 }
@@ -317,6 +321,17 @@ impl Judgment {
             predicates,
         )?;
         reads.insert((Entry::ID, ENTRY_EVENT), read);
+        // A candidate's own machine on the scan's events (`scan::candidate`).
+        for event in crate::composition::scan::candidate::EVENTS {
+            let predicates = set.candidate.predicates_for(Some(event));
+            let read = resolve::<crate::composition::scan::candidate::RecordCtx>(
+                catalogue,
+                Candidate::ID,
+                event,
+                predicates,
+            )?;
+            reads.insert((Candidate::ID, event), read);
+        }
         Ok(Judgment { set, reads })
     }
 
@@ -439,7 +454,7 @@ impl Judged {
 
 /// Builds the matrix of `machine` on `event` over `subjects` (module doc): the feature layer's
 /// columns first — the host's arms read some of them — then the host's own.
-pub(super) fn matrix<F: Family>(
+pub(super) fn matrix<F: Family + FeatureSubject>(
     judgment: &Judgment,
     machine: &'static str,
     event: &'static str,
@@ -447,7 +462,7 @@ pub(super) fn matrix<F: Family>(
     sources: Sources,
     now: i64,
 ) -> Result<Judged, ManageError> {
-    let feature_subjects: Vec<Subject> = subjects.iter().map(Family::subject).collect();
+    let feature_subjects: Vec<Subject> = subjects.iter().map(FeatureSubject::subject).collect();
     let supply = supply(judgment, machine, event, &feature_subjects, sources, now)?;
     matrix_over(judgment, machine, event, subjects, supply)
 }
@@ -470,6 +485,21 @@ pub(in crate::composition) fn supply(
         .map_err(|error| ManageError::Judgment(error.to_string()))
 }
 
+/// [`matrix_over`] for an event whose rows read no feature column — the boot resolved it, else
+/// this refuses rather than judge them blind ([`lanes_unread`]): nothing is supplied, so the
+/// subjects need no feature-layer subject.
+pub(in crate::composition) fn matrix_hosted<F: Family>(
+    judgment: &Judgment,
+    machine: &'static str,
+    event: &'static str,
+    subjects: &[F],
+    now: i64,
+) -> Result<Judged, ManageError> {
+    let sources = lanes_unread(judgment, machine, event)?;
+    let supply = supply(judgment, machine, event, &[], sources, now)?;
+    matrix_over(judgment, machine, event, subjects, supply)
+}
+
 /// Subject `subject`'s row of `supply`, before its matrix is built: what a host reads of the
 /// feature layer to make an arm's value (the scan's guards).
 pub(in crate::composition) fn row_of(supply: &Supply, subject: usize) -> FeatureRow<'_> {
@@ -480,7 +510,7 @@ pub(in crate::composition) fn row_of(supply: &Supply, subject: usize) -> Feature
 }
 
 /// [`matrix`] over a supply already made ([`supply`]): the host's arms over `subjects`, whose
-/// [`Family::subject`]s the supply was made for, in order.
+/// [`FeatureSubject::subject`]s the supply was made for, in order.
 pub(in crate::composition) fn matrix_over<F: Family>(
     judgment: &Judgment,
     machine: &'static str,

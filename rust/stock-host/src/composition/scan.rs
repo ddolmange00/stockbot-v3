@@ -43,7 +43,9 @@
 //! 1. an instant before the candidate's floor (creation, observation,
 //!    readiness, last step, last decision) is skipped — nothing is decidable
 //!    before it;
-//! 2. `DISCOVERED` → `OBSERVING` (stepping packages only); `OBSERVING` waits
+//! 2. the candidate's own machine (`strategies/judge/candidate.toml` on `scan`,
+//!    [`candidate`]; steps 2 and 4 are its rows `o1` and `e1`):
+//!    `DISCOVERED` → `OBSERVING` (stepping packages only); `OBSERVING` waits
 //!    for its scenario; `ORDER_PENDING` / `ACTIVE` belong to capital,
 //!    execution and position management ("After the trigger");
 //! 3. a candidate already decided at this instant: the same decision mark
@@ -333,7 +335,7 @@
 //! trading-day expiry) and the Family classifier behind `on_family` are
 //! `super::discovery`'s.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::Days;
 use serde::{Deserialize, Serialize};
@@ -386,6 +388,7 @@ use stock_stream::facts::NormalizedFact;
 use super::manage::judge::Judgment;
 use super::{BarStore, BarsUnavailable, CompletedBar, TruthView, bar_timeframe, interval_ns};
 
+pub(in crate::composition) mod candidate;
 pub(in crate::composition) mod entry;
 
 /// The why_not marker a package-refused view leaves on the candidates it
@@ -1182,6 +1185,52 @@ impl ScanRuntime {
             .mark_ordered(candidate, at.decision_at_ns(), intent_id)?)
     }
 
+    /// The runner's boot (the candidate machine on `restart`, row `r1`; `WAVE2_CONTRACT` §6): an
+    /// open `TRIGGERED` candidate whose draft no intent in `registered` carries
+    /// (`plan::entry_intent_id` of its last step) goes back to `WATCH` under the row's marker
+    /// (`TRIGGER_UNPLANNED_AT_RESTART`, not a §15 code — no row carries it; the next trigger
+    /// decides again). Returns the candidates released, in registry order.
+    pub fn release_unplanned(
+        &mut self,
+        registered: &BTreeSet<&str>,
+        at: Pit4,
+    ) -> Result<Vec<CandidateId>, ScanError> {
+        let now = at.decision_at_ns();
+        let releases: Vec<(CandidateId, String)> = {
+            let open: Vec<&CandidateRecord> = self
+                .candidates
+                .iter()
+                .filter(|record| record.is_open())
+                .collect();
+            let ctxs: Vec<candidate::RecordCtx> = open
+                .iter()
+                .map(|record| {
+                    let decided = record
+                        .last_step_at_ns()
+                        .unwrap_or(record.created().decision_at_ns());
+                    let unregistered = !registered
+                        .contains(super::plan::entry_intent_id(record.id(), decided).as_str());
+                    let stepping = self
+                        .package_of(record.id())
+                        .is_ok_and(|package| package.steps().is_some());
+                    candidate::RecordCtx::of(record, stepping, now, unregistered)
+                })
+                .collect();
+            let rows = candidate::decide(&self.judgment, candidate::RESTART, &open, &ctxs, now)?;
+            open.iter()
+                .zip(&rows)
+                .filter_map(|(record, decided)| {
+                    candidate::released(decided)
+                        .map(|marker| (record.id().clone(), marker.to_owned()))
+                })
+                .collect()
+        };
+        for (id, marker) in &releases {
+            self.release_trigger(id, marker, at)?;
+        }
+        Ok(releases.into_iter().map(|(id, _)| id).collect())
+    }
+
     /// `TRIGGERED → WATCH` (module doc, "After the trigger"): capital's call
     /// after it refused the entry. `reason` becomes the why_not marker the
     /// scan's rows are deduplicated on. `CandidateRegistry::release_trigger`,
@@ -1364,20 +1413,30 @@ impl ScanRuntime {
     pub fn on_timer(&mut self, at: Pit4, seq: u64) -> Result<Vec<ScanOutput>, ScanError> {
         self.check_seq(seq)?;
         let now = at.decision_at_ns();
+        // The candidate machine on the clock (`e1`); nothing is decidable before the floor.
+        let open: Vec<&CandidateRecord> = self
+            .candidates
+            .iter()
+            .filter(|record| record.is_open() && now >= record.floor_ns())
+            .collect();
+        let ctxs: Vec<candidate::RecordCtx> = open
+            .iter()
+            .map(|record| {
+                let stepping = self
+                    .package_of(record.id())
+                    .is_ok_and(|package| package.steps().is_some());
+                candidate::RecordCtx::of(record, stepping, now, false)
+            })
+            .collect();
+        let rows = candidate::decide(&self.judgment, candidate::CLOCK, &open, &ctxs, now)?;
         let mut plans = Vec::new();
-        for record in self.candidates.iter().filter(|record| record.is_open()) {
-            let (Some(entry), Some(scenario)) = (record.entry(), record.scenario()) else {
-                continue;
-            };
-            if now < record.floor_ns()
-                || !matches!(
-                    entry,
-                    EntryState::Watch | EntryState::Armed | EntryState::Triggered
-                )
-                || now < scenario.coordinates().expiry_at_ns()
-            {
+        for (record, decided) in open.iter().zip(&rows) {
+            if candidate::row(decided)? != candidate::EXPIRE {
                 continue;
             }
+            let Some(scenario) = record.scenario() else {
+                return Err(ScanError::Internal("an expiry without a scenario"));
+            };
             let package = self.package_of(record.id())?;
             let mut evidence = vec![
                 format!("timer:{now}"),
@@ -1779,8 +1838,15 @@ fn plan_package(
     let read = read_set(package, context)?;
     let mut plans = Vec::new();
     let mut decide = Vec::new();
-    for record in records {
-        match classify(package, record, now, &read.mark)? {
+    // The candidate's own machine first: an expired one closes before its entry is decided.
+    let stepping = package.steps().is_some();
+    let ctxs: Vec<candidate::RecordCtx> = records
+        .iter()
+        .map(|record| candidate::RecordCtx::of(record, stepping, now, false))
+        .collect();
+    let rows = candidate::decide(judgment, candidate::SCAN, records, &ctxs, now)?;
+    for (record, decided) in records.iter().zip(&rows) {
+        match classify(package, record, now, &read.mark, candidate::row(decided)?)? {
             Class::Skip => {}
             Class::Observe => plans.push((record.id().clone(), CandidatePlan::Observe)),
             Class::Expire => {
@@ -1816,58 +1882,56 @@ fn plan_package(
     })
 }
 
-/// Steps 1–5 of the module doc for one candidate.
+/// Steps 1–5 of the module doc for one candidate, `row` the candidate machine's decision
+/// ([`candidate`]: `o1` observe, `e1` expire, the default row otherwise). The floor and a second
+/// view of a decided instant are the scan's own checks, before the machine's row.
 fn classify(
     package: &Package,
     record: &CandidateRecord,
     now: i64,
     mark: &str,
+    row: &str,
 ) -> Result<Class, ScanError> {
     if now < record.floor_ns() {
         return Ok(Class::Skip);
     }
     let stepping = package.steps().is_some();
-    match record.state() {
-        CandidateState::Discovered => {
-            return Ok(if stepping {
-                Class::Observe
-            } else {
-                Class::Skip
+    let entry = record.entry();
+    if record.state() == CandidateState::ScenarioReady {
+        if entry.is_none() || record.scenario().is_none() {
+            return Err(ScanError::Internal(
+                "a SCENARIO_READY record without its scenario or entry state",
+            ));
+        }
+        if stepping
+            && matches!(
+                entry,
+                Some(EntryState::Watch | EntryState::Armed | EntryState::Triggered)
+            )
+            && let Some(decided) = record.decision()
+            && decided.at_ns == now
+        {
+            if decided.read == mark {
+                return Ok(Class::Skip);
+            }
+            return Err(ScanError::ViewSuperseded {
+                candidate_id: record.id().as_str().to_string(),
+                at_ns: now,
             });
         }
-        CandidateState::Observing | CandidateState::Closed => return Ok(Class::Skip),
-        CandidateState::ScenarioReady => {}
     }
-    let (Some(entry), Some(scenario)) = (record.entry(), record.scenario()) else {
-        return Err(ScanError::Internal(
-            "a SCENARIO_READY record without its scenario or entry state",
-        ));
-    };
-    if !matches!(
-        entry,
-        EntryState::Watch | EntryState::Armed | EntryState::Triggered
-    ) {
-        return Ok(Class::Skip);
-    }
-    if stepping
-        && let Some(decided) = record.decision()
-        && decided.at_ns == now
-    {
-        if decided.read == mark {
-            return Ok(Class::Skip);
+    Ok(match row {
+        candidate::OBSERVE => Class::Observe,
+        candidate::EXPIRE => Class::Expire,
+        // The entry machine's: a stepping package's WATCH or ARMED candidate.
+        _ if stepping
+            && record.state() == CandidateState::ScenarioReady
+            && matches!(entry, Some(EntryState::Watch | EntryState::Armed)) =>
+        {
+            Class::Decide
         }
-        return Err(ScanError::ViewSuperseded {
-            candidate_id: record.id().as_str().to_string(),
-            at_ns: now,
-        });
-    }
-    if now >= scenario.coordinates().expiry_at_ns() {
-        return Ok(Class::Expire);
-    }
-    if entry == EntryState::Triggered || !stepping {
-        return Ok(Class::Skip);
-    }
-    Ok(Class::Decide)
+        _ => Class::Skip,
+    })
 }
 
 /// §4-1 `SCENARIO_WEAKENED` (module doc, "Weakening"): the link, when the
