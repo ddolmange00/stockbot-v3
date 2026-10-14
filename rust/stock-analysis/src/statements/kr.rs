@@ -607,6 +607,8 @@ struct Payload {
 
 #[derive(Deserialize)]
 struct DartRow {
+    reprt_code: Option<String>,
+    bsns_year: Option<String>,
     sj_div: Option<String>,
     account_id: Option<String>,
     account_nm: Option<String>,
@@ -685,6 +687,20 @@ pub fn parse_report(key: &str, record: &str) -> std::result::Result<Option<Repor
     let rows = cached.payload.list;
     if rows.is_empty() {
         return Ok(None);
+    }
+    // DART may answer another report for one not filed: the rows must be the report asked.
+    let code = match kind {
+        ReportKind::Q1 => "11013",
+        ReportKind::Half => "11012",
+        ReportKind::Q3 => "11014",
+        ReportKind::Annual => "11011",
+    };
+    let year_text = year.to_string();
+    if rows.iter().any(|row| {
+        row.reprt_code.as_deref().is_some_and(|c| c != code)
+            || row.bsns_year.as_deref().is_some_and(|y| y != year_text)
+    }) {
+        return Err("report_mismatch");
     }
     let receipt = rows
         .iter()

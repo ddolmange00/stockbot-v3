@@ -9,6 +9,12 @@
 //!     (the DART poll's 기업설명회(IR)개최 filings of the last days not yet read -> their
 //!      OpenDART document.xml -> events.v1 market=KR/source=dart_ir IR_SCHEDULED; DART_API_KEY
 //!      alone from the env file, never printed; --dry-run counts the filings to read, no call)
+//! stock-filings dart-statements --data-root <data> --env-file <env> [--max-calls 2000]
+//!     [--dry-run]
+//!     (RPT-N1: the OpenDART full statements and treasury-stock reports the analysis lake's
+//!      provider cache lacks, newest deadline first -> provider_cache source=dart; at most
+//!      --max-calls requests (capped at the daily limit); DART_API_KEY alone from the env file,
+//!      never printed; --dry-run plans, no call)
 //! ```
 //!
 //! One JSON line on stdout per run: the dates read, the rows added, re-observed and in conflict
@@ -22,7 +28,8 @@ use std::time::Duration;
 
 const USAGE: &str = "stock-filings treasury-yields --data-root <data> [--years 2026,2025] \
                      [--dry-run] | stock-filings ir-notices --data-root <data> --env-file <env> \
-                     [--days 7] [--max-calls 200] [--dry-run]";
+                     [--days 7] [--max-calls 200] [--dry-run] | stock-filings dart-statements \
+                     --data-root <data> --env-file <env> [--max-calls 2000] [--dry-run]";
 
 fn now_ns() -> i64 {
     std::time::SystemTime::now()
@@ -37,6 +44,7 @@ fn main() -> ExitCode {
     match args.next().as_deref() {
         Some("treasury-yields") => treasury_yields(args),
         Some("ir-notices") => ir_notices(args),
+        Some("dart-statements") => dart_statements(args),
         Some(other) => {
             eprintln!("unknown command {other}; {USAGE}");
             ExitCode::from(1)
@@ -139,6 +147,143 @@ fn treasury_yields(mut args: impl Iterator<Item = String>) -> ExitCode {
             );
             ExitCode::from(3)
         }
+    }
+}
+
+/// `dart-statements` (module doc, `stock_filings::dart_statements`).
+fn dart_statements(mut args: impl Iterator<Item = String>) -> ExitCode {
+    use stock_filings::dart_statements::{DAILY_LIMIT, TIMEOUT, held, plan, run};
+
+    let (mut data_root, mut env_file, mut max_calls, mut dry_run) =
+        (None::<PathBuf>, None::<PathBuf>, 2_000_usize, false);
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--data-root" => data_root = args.next().map(PathBuf::from),
+            "--env-file" => env_file = args.next().map(PathBuf::from),
+            "--max-calls" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
+                Some(value) if value > 0 && value <= DAILY_LIMIT => max_calls = value,
+                _ => {
+                    eprintln!("--max-calls needs 1..={DAILY_LIMIT}; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--dry-run" => dry_run = true,
+            other => {
+                eprintln!("unknown flag {other}; {USAGE}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let Some(data_root) = data_root else {
+        eprintln!("--data-root required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    let lake = data_root.join("lake").join("analysis");
+    let now = now_ns();
+    let lake_error = |why: String| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "dart-statements", "lake_error": why})
+        );
+        ExitCode::from(3)
+    };
+    // The filers: each instrument's corp code, its fiscal month (December when the reference
+    // states none — a non-December filer's quarter then asks early and is asked again).
+    let instruments = match stock_analysis::statements::kr::corp_codes(&lake, now) {
+        Ok(instruments) => instruments,
+        Err(e) => return lake_error(e.to_string()),
+    };
+    let months = match stock_analysis::read::fiscal_months_for(&lake, "KR", now, None) {
+        Ok(months) => months,
+        Err(e) => return lake_error(e.to_string()),
+    };
+    let mut filers: BTreeMap<String, u32> = BTreeMap::new();
+    let mut without_month = 0_usize;
+    for (instrument, corp) in &instruments {
+        match months.get(instrument) {
+            Some(month) => {
+                filers.insert(corp.clone(), *month);
+            }
+            None => {
+                without_month += 1;
+                filers.entry(corp.clone()).or_insert(12);
+            }
+        }
+    }
+    let held = match held(&lake) {
+        Ok(held) => held,
+        Err(why) => return lake_error(why),
+    };
+    let today = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(now)
+        .with_timezone(&chrono_tz::Asia::Seoul)
+        .date_naive();
+    let asks = plan(&filers, &held, today);
+    let statements = asks.iter().filter(|a| a.statements).count();
+    let treasury = asks.iter().filter(|a| a.treasury).count();
+    if dry_run || asks.is_empty() {
+        println!(
+            "{}",
+            serde_json::json!({
+                "producer": "dart-statements", "filers": filers.len(),
+                "instruments_without_fiscal_month": without_month,
+                "held_financial": held.financial.len(), "held_treasury": held.treasury.len(),
+                "held_asked": held.asked.len(), "planned": asks.len(),
+                "statements_to_ask": statements, "treasury_to_ask": treasury,
+                "dry_run": dry_run,
+            })
+        );
+        return ExitCode::SUCCESS;
+    }
+    let source_error = |why: &str| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "dart-statements", "error": why})
+        );
+        ExitCode::from(2)
+    };
+    let Some(env_file) = env_file else {
+        eprintln!("--env-file required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    // The key is read by name and goes into the request only — no line carries it.
+    let Ok(file) = stock_stream::config::EnvFile::read(&env_file) else {
+        return source_error("DISCLOSURE_ENV_FILE_UNREADABLE");
+    };
+    let Some(key) = file
+        .get("DART_API_KEY")
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+    else {
+        return source_error("DISCLOSURE_DART_API_KEY_MISSING");
+    };
+    let runtime = match runtime() {
+        Ok(runtime) => runtime,
+        Err(code) => return code,
+    };
+    let Ok(client) = reqwest::Client::builder().timeout(TIMEOUT).build() else {
+        return source_error("DISCLOSURE_HTTP_CLIENT");
+    };
+    let outcome = runtime.block_on(run(&lake, &client, key, &asks, max_calls, now_ns));
+    match outcome {
+        Ok(done) => {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "producer": "dart-statements", "filers": filers.len(),
+                    "instruments_without_fiscal_month": without_month,
+                    "planned": done.planned, "calls": done.calls,
+                    "financial": done.financial, "treasury": done.treasury,
+                    "asked_without_answer": done.asked, "failed": done.failed,
+                    "stopped": done.stopped, "left": done.left, "written": done.written,
+                })
+            );
+            if done.failed.is_empty() && done.stopped.is_none() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            }
+        }
+        Err(why) => lake_error(why),
     }
 }
 

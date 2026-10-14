@@ -520,3 +520,27 @@ fn a_treasury_report_is_the_common_total_and_a_dash_table_is_not_stated() {
         Ok(TreasuryRead::NoData)
     );
 }
+
+/// DART may answer another report for one not filed: rows of another report code or business
+/// year than the key's are refused (the Python loader's rule), never read as the report asked.
+#[test]
+fn another_reports_rows_are_refused() {
+    let record = json!({"request": {}, "payload": {"status": "000", "list": [
+        {"rcept_no": "20251114000001", "reprt_code": "11014", "bsns_year": "2025", "sj_div": "CIS",
+         "account_id": "ifrs-full_Revenue", "account_nm": "매출", "account_detail": "-",
+         "thstrm_nm": "제 9 기 3분기", "thstrm_amount": "1", "currency": "KRW"}
+    ]}})
+    .to_string();
+    assert_eq!(
+        parse_report("financial_00000001_2025_11011_CFS", &record),
+        Err("report_mismatch")
+    );
+    assert_eq!(
+        parse_report("financial_00000001_2024_11014_CFS", &record),
+        Err("report_mismatch")
+    );
+    assert!(matches!(
+        parse_report("financial_00000001_2025_11014_CFS", &record),
+        Ok(Some(_))
+    ));
+}
