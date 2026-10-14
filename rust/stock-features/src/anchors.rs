@@ -102,15 +102,25 @@ pub struct SubjectAnchors {
     /// PB-EVT: the gap's midpoint `(prior close + gap open) / 2`, as frozen (`None` before it is —
     /// the `gap_midpoint` column is the value now).
     pub gap_mid: Option<Price>,
-    /// The price the decision event carries and its quality: a trade print's price, a completed
-    /// bar's close at the worse of its capability's and its own quality, an extended session's
-    /// low — one per event, so the host states it per subject (`mark`, `mark_raw`,
-    /// `mark_actionable`).
-    pub decision_price: Option<(Price, Quality)>,
+    /// The price the decision event carries (`mark`, `mark_raw`, `mark_actionable`) — one per
+    /// event, so the host states it per subject.
+    pub decision_price: Option<DecisionPrice>,
     /// The setup rule the scenario stands on.
     pub rule: Option<String>,
     /// The scenario's confirmation timeframe.
     pub confirm_tf: Option<Timeframe>,
     /// The scenario's trigger timeframe.
     pub trigger_tf: Option<Timeframe>,
+}
+
+/// The price a decision event carries: a trade print's price, a completed bar's close at the worse
+/// of its capability's and its own quality, an extended session's low.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DecisionPrice {
+    /// The price.
+    pub price: Price,
+    /// Its quality.
+    pub quality: Quality,
+    /// When it was observed, UTC ns (a stale price's cause says from when).
+    pub observed_ns: i64,
 }

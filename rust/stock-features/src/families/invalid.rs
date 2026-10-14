@@ -452,6 +452,7 @@ mod tests {
                     turnover: Some(Fixed::new(1_005_000, 0).expect("turnover")),
                     volume: Some(Fixed::new(100, 0).expect("volume")),
                     tick_rvol: Some(Fixed::new(rvol, 4).expect("rvol")),
+                    observed_ns: 0,
                 },
             );
             sources
