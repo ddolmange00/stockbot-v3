@@ -9,6 +9,7 @@ use chrono::{Datelike, Duration, NaiveDate};
 use serde_json::{Map, Value, json};
 use stock_analysis::consensus::ConsensusRow;
 use stock_analysis::daily_view::{ViewSeries, read_daily_panel, view_series};
+use stock_analysis::ownership::OwnershipRow;
 use stock_analysis::report::contract::Cause;
 use stock_analysis::staging::{PeriodRow, ReferenceRow, reference_rows};
 use stock_analysis::statements::StatementRow;
@@ -138,6 +139,10 @@ pub struct Sources {
     /// KR: the foreign fields of KIS's current-price answer as last observed (RPT-N7), or why
     /// none.
     pub foreign: Result<Foreign, Cause>,
+    /// Who holds and trades the shares (`ownership.v1`, RPT-N5 — the instruments in the
+    /// fetchers' scope), or why none; the section reads what is available at the bundle's
+    /// instant.
+    pub ownership: Result<Vec<OwnershipRow>, Cause>,
 }
 
 /// The foreign fields of KIS's current-price answer (`FHKST01010100`) the open-data job keeps
@@ -489,6 +494,8 @@ pub struct Needs {
     pub consensus: bool,
     /// KR: the foreign fields of the current-price answer (`features.v1` `kr_status`).
     pub foreign: bool,
+    /// Who holds and trades the shares (`ownership.v1`).
+    pub ownership: bool,
 }
 
 impl Needs {
@@ -505,6 +512,7 @@ impl Needs {
         statements: true,
         consensus: true,
         foreign: true,
+        ownership: true,
     };
 
     /// What `sections` read — each one's own sources and those of the facts it cites (the cover
@@ -522,6 +530,7 @@ impl Needs {
             statements: false,
             consensus: false,
             foreign: false,
+            ownership: false,
         };
         for section in sections {
             match *section {
@@ -549,6 +558,7 @@ impl Needs {
                     needs.series = true;
                     needs.shares = true;
                     needs.dividends = true;
+                    needs.ownership = true;
                 }
                 "market" => {
                     needs.series = true;
@@ -856,6 +866,11 @@ impl Sources {
                 }
                 (true, MarketId::Kr) => read_foreign(root, symbol, as_of_ns),
             },
+            ownership: if needs.ownership {
+                read_ownership(&lake, market_id, symbol)
+            } else {
+                not_requested("지분 공시")
+            },
         })
     }
 }
@@ -1087,6 +1102,21 @@ fn read_shares(
         .into_iter()
         .map(|(day, (_, shares))| (day, shares))
         .collect())
+}
+
+/// The instrument's `ownership.v1` rows, or why none.
+fn read_ownership(lake: &Path, market: MarketId, symbol: &str) -> Result<Vec<OwnershipRow>, Cause> {
+    match stock_analysis::ownership::read(lake, market.code(), symbol) {
+        Err(e) => Err(cause(
+            "OWNERSHIP_UNREADABLE",
+            format!("ownership.v1 을 읽지 못함 — {e}"),
+        )),
+        Ok(Some(rows)) if !rows.is_empty() => Ok(rows),
+        Ok(_) => Err(cause(
+            "OWNERSHIP_NOT_FETCHED",
+            "지분 공시 원장(ownership.v1)에 이 종목이 없음 — 러너 관심 종목(보유·열린 후보)과 분석·리포트 요청 종목만 받으며, 요청 뒤 다음 수집에서 채워짐",
+        )),
+    }
 }
 
 /// The `kr_status` feature ids of [`Foreign`].
