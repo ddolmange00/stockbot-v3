@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime
@@ -260,6 +260,13 @@ class CompanyAnalysisStore:
         return analysis_lake.deep_texts(
             self._lake, market, all_revisions=all_revisions, written_since=written_since
         )
+
+    def bucket_texts(self, market: str) -> Iterator[list[tuple[str, str]]]:
+        """``(symbol, stored text)`` of the current analyses of ``market``, one symbol bucket at a
+        time — a reader of the whole market holds one bucket's documents at once (every current US
+        document together is 564 MB of text, memory inventory §2 #1·#2)."""
+        for bucket in range(analysis_lake.deep_buckets()):
+            yield analysis_lake.deep_texts(self._lake, market, bucket=bucket)
 
     def index(self, market: str) -> list[dict[str, Any]]:
         """Identity of every instrument's current analysis of ``market`` without the documents:

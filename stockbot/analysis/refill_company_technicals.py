@@ -103,81 +103,83 @@ def refill_company_technicals(
     examined = already = 0
     refilled: list[str] = []
     skipped: dict[str, list[str]] = collections.defaultdict(list)
-    updates: list[CompanyAnalysis] = []
-    for symbol, text in store.texts(market):
-        examined += 1
-        try:
-            raw = json.loads(text)
-        except ValueError:
-            raw = None
-        if not isinstance(raw, dict):
-            skipped[SKIP_UNREADABLE].append(symbol)
-            continue
-        if raw.get("technicals") is not None:
-            already += 1
-            continue
-        try:
-            analysis = parse_company_analysis(raw)
-        except (CompanyAnalysisContractError, ValueError, TypeError):
-            skipped[SKIP_CONTRACT].append(symbol)
-            continue
-        if (analysis.identity.market, analysis.identity.symbol) != (market, symbol):
-            skipped[SKIP_PATH_IDENTITY].append(symbol)
-            continue
-        if not _round_trips(analysis):
-            # Rewriting would also change blocks this job does not own.
-            skipped[SKIP_NOT_ROUND_TRIP].append(symbol)
-            continue
-        snapshot = analysis.market_snapshot
-        if snapshot is None:
-            skipped[SKIP_NO_MARKET_SNAPSHOT].append(symbol)
-            continue
-        if snapshot.daily_basis is None:
-            # The legacy path cannot silently derive indicators from forming daily bars.
-            skipped[SKIP_DAILY_BASIS_REQUIRED].append(symbol)
-            continue
-        try:
-            series = charts.load_by_id(snapshot.bar_revision)
-        except (ChartSeriesContractError, ValueError, TypeError):
-            skipped[SKIP_CHART_UNREADABLE].append(symbol)
-            continue
-        if series is None:
-            skipped[SKIP_CHART_MISSING].append(symbol)
-            continue
-        if series.symbol != analysis.identity.symbol or series.market != analysis.identity.market:
-            skipped[SKIP_CHART_IDENTITY].append(symbol)
-            continue
-        if _utc(series.as_of) > _utc(analysis.pit_cutoff):
-            skipped[SKIP_CHART_AFTER_CUTOFF].append(symbol)
-            continue
-        label, closes = benchmark_for(analysis.identity.symbol)
-        try:
-            updated = with_derived_technicals(
-                analysis, series, benchmark_label=label, benchmark_closes=closes
-            )
-        except CompanyAnalysisContractError:
-            skipped[SKIP_NOT_PINNED].append(symbol)
-            continue
-        if updated is None:
-            skipped[SKIP_NOT_DERIVABLE].append(symbol)
-            continue
-        if not dry_run:
-            # A producer run may have stored a newer analysis meanwhile: nothing to refill then
-            # (the refill keeps the old ``pit_cutoff``, so it would not be current anyway).
-            current = store.load_text(market, symbol)
-            if current is None or json.loads(current).get("analysis_id") != analysis.analysis_id:
-                skipped[SKIP_CHANGED].append(symbol)
+    for texts in store.bucket_texts(market):
+        updates: list[CompanyAnalysis] = []
+        for symbol, text in texts:
+            examined += 1
+            try:
+                raw = json.loads(text)
+            except ValueError:
+                raw = None
+            if not isinstance(raw, dict):
+                skipped[SKIP_UNREADABLE].append(symbol)
                 continue
-            updates.append(updated)
-        refilled.append(symbol)
-    if updates:
-        # One commit per touched bucket for the whole refill, not one per document.
-        store.save_many(updates)
+            if raw.get("technicals") is not None:
+                already += 1
+                continue
+            try:
+                analysis = parse_company_analysis(raw)
+            except (CompanyAnalysisContractError, ValueError, TypeError):
+                skipped[SKIP_CONTRACT].append(symbol)
+                continue
+            if (analysis.identity.market, analysis.identity.symbol) != (market, symbol):
+                skipped[SKIP_PATH_IDENTITY].append(symbol)
+                continue
+            if not _round_trips(analysis):
+                # Rewriting would also change blocks this job does not own.
+                skipped[SKIP_NOT_ROUND_TRIP].append(symbol)
+                continue
+            snapshot = analysis.market_snapshot
+            if snapshot is None:
+                skipped[SKIP_NO_MARKET_SNAPSHOT].append(symbol)
+                continue
+            if snapshot.daily_basis is None:
+                # The legacy path cannot silently derive indicators from forming daily bars.
+                skipped[SKIP_DAILY_BASIS_REQUIRED].append(symbol)
+                continue
+            try:
+                series = charts.load_by_id(snapshot.bar_revision)
+            except (ChartSeriesContractError, ValueError, TypeError):
+                skipped[SKIP_CHART_UNREADABLE].append(symbol)
+                continue
+            if series is None:
+                skipped[SKIP_CHART_MISSING].append(symbol)
+                continue
+            if series.symbol != analysis.identity.symbol or series.market != analysis.identity.market:
+                skipped[SKIP_CHART_IDENTITY].append(symbol)
+                continue
+            if _utc(series.as_of) > _utc(analysis.pit_cutoff):
+                skipped[SKIP_CHART_AFTER_CUTOFF].append(symbol)
+                continue
+            label, closes = benchmark_for(analysis.identity.symbol)
+            try:
+                updated = with_derived_technicals(
+                    analysis, series, benchmark_label=label, benchmark_closes=closes
+                )
+            except CompanyAnalysisContractError:
+                skipped[SKIP_NOT_PINNED].append(symbol)
+                continue
+            if updated is None:
+                skipped[SKIP_NOT_DERIVABLE].append(symbol)
+                continue
+            if not dry_run:
+                # A producer run may have stored a newer analysis meanwhile: nothing to refill then
+                # (the refill keeps the old ``pit_cutoff``, so it would not be current anyway).
+                current = store.load_text(market, symbol)
+                if current is None or json.loads(current).get("analysis_id") != analysis.analysis_id:
+                    skipped[SKIP_CHANGED].append(symbol)
+                    continue
+                updates.append(updated)
+            refilled.append(symbol)
+        if updates:
+            # One commit per bucket (a bucket's documents are one partition), never one per document.
+            store.save_many(updates)
+    # A bucket at a time reads the symbols bucket by bucket: the result is stated in symbol order.
     return TechnicalsRefillResult(
         examined=examined,
         already_present=already,
-        refilled=tuple(refilled),
-        skipped={reason: tuple(symbols) for reason, symbols in skipped.items()},
+        refilled=tuple(sorted(refilled)),
+        skipped={reason: tuple(sorted(symbols)) for reason, symbols in skipped.items()},
     )
 
 
@@ -287,50 +289,52 @@ def reprocess_completed_daily_analyses(
     selected = set(symbols) if symbols is not None else None
     examined = already = 0
     skipped: dict[str, list[str]] = collections.defaultdict(list)
-    updates: list[CompanyAnalysis] = []
-    children: list[ChartSeries] = []
     refilled: list[str] = []
-    for symbol, text in store.texts(market):
-        if selected is not None and symbol not in selected:
-            continue
-        examined += 1
-        try:
-            analysis = parse_company_analysis(json.loads(text))
-            if (analysis.identity.market, analysis.identity.symbol) != (market, symbol):
-                skipped[SKIP_PATH_IDENTITY].append(symbol)
+    for texts in store.bucket_texts(market):
+        updates: list[CompanyAnalysis] = []
+        children: list[ChartSeries] = []
+        for symbol, text in texts:
+            if selected is not None and symbol not in selected:
                 continue
-            if not _round_trips(analysis):
-                skipped[SKIP_NOT_ROUND_TRIP].append(symbol)
+            examined += 1
+            try:
+                analysis = parse_company_analysis(json.loads(text))
+                if (analysis.identity.market, analysis.identity.symbol) != (market, symbol):
+                    skipped[SKIP_PATH_IDENTITY].append(symbol)
+                    continue
+                if not _round_trips(analysis):
+                    skipped[SKIP_NOT_ROUND_TRIP].append(symbol)
+                    continue
+                snapshot = analysis.market_snapshot
+                if snapshot is None:
+                    skipped[SKIP_NO_MARKET_SNAPSHOT].append(symbol)
+                    continue
+                if snapshot.daily_basis is not None:
+                    already += 1
+                    continue
+                raw = charts.load_by_id(snapshot.bar_revision)
+                if raw is None:
+                    skipped[SKIP_CHART_MISSING].append(symbol)
+                    continue
+                updated, child = with_completed_daily_basis(analysis, raw, reprocessed_at=reprocessed_at)
+            except (CompanyAnalysisContractError, ChartSeriesContractError, ValueError, TypeError) as exc:
+                skipped[f"reprocessing_refused:{type(exc).__name__}:{exc}"].append(symbol)
                 continue
-            snapshot = analysis.market_snapshot
-            if snapshot is None:
-                skipped[SKIP_NO_MARKET_SNAPSHOT].append(symbol)
-                continue
-            if snapshot.daily_basis is not None:
-                already += 1
-                continue
-            raw = charts.load_by_id(snapshot.bar_revision)
-            if raw is None:
-                skipped[SKIP_CHART_MISSING].append(symbol)
-                continue
-            updated, child = with_completed_daily_basis(analysis, raw, reprocessed_at=reprocessed_at)
-        except (CompanyAnalysisContractError, ChartSeriesContractError, ValueError, TypeError) as exc:
-            skipped[f"reprocessing_refused:{type(exc).__name__}:{exc}"].append(symbol)
-            continue
-        if not dry_run:
-            # Exact text comparison preserves concurrent producer changes, including same-cutoff versions.
-            if store.load_text(market, symbol) != text:
-                skipped[SKIP_CHANGED].append(symbol)
-                continue
-            updates.append(updated)
-            if child is not None:
-                children.append(child)
-        refilled.append(symbol)
-    if updates:
-        charts.archive_many(tuple(children))
-        store.save_many(updates)
-    return TechnicalsRefillResult(examined, already, tuple(refilled),
-                                 {reason: tuple(items) for reason, items in skipped.items()})
+            if not dry_run:
+                # Exact text comparison preserves concurrent producer changes, including same-cutoff versions.
+                if store.load_text(market, symbol) != text:
+                    skipped[SKIP_CHANGED].append(symbol)
+                    continue
+                updates.append(updated)
+                if child is not None:
+                    children.append(child)
+            refilled.append(symbol)
+        if updates:
+            charts.archive_many(tuple(children))
+            store.save_many(updates)
+    # A bucket at a time reads the symbols bucket by bucket: the result is stated in symbol order.
+    return TechnicalsRefillResult(examined, already, tuple(sorted(refilled)),
+                                 {reason: tuple(sorted(items)) for reason, items in skipped.items()})
 
 
 __all__ = [

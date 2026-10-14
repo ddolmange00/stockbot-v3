@@ -270,14 +270,16 @@ fn analysis_merged(
 #[pyfunction]
 fn analysis_deep_index(py: Python<'_>, lake_root: &str, market: &str) -> PyResult<Py<PyList>> {
     let lake = Path::new(lake_root);
-    let latest = py
-        .detach(|| deep::latest(lake, market))
+    // A bucket at a time, the documents dropped with their bucket (deep::latest would hold every
+    // current document only to strip them here).
+    let index = py
+        .detach(|| deep::index(lake, market))
         .map_err(analysis_err)?;
     let out = PyList::empty(py);
-    for (symbol, row) in latest {
+    for row in index {
         let item = PyDict::new(py);
-        item.set_item("symbol", symbol)?;
-        item.set_item("written_at_ns", row.written_at_ns())?;
+        item.set_item("symbol", row.symbol)?;
+        item.set_item("written_at_ns", row.written_at_ns)?;
         item.set_item("analysis_id", row.analysis_id)?;
         item.set_item("revision", row.revision)?;
         item.set_item("pit_cutoff", row.pit_cutoff)?;
