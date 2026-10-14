@@ -46,7 +46,10 @@
 - 데이터: US 재무 재적재(G9 v3 영수증) + 같은 때 1단 재계산(G4 새 PER 을 lake 에) · KOSDAQ 지수 1,000세션 · af 데이터 단계(job-af-1014.ps1) · SEC 영수증 91일 백필.
 - 84 표면: overview.rs PBR·BPS 빈칸 문구가 옛 'KIS 주값' 논리(pbr_source=="self" 면 KIS 참고 칸 비움) — G4 뒤 늘 self 라 참고 칸이 가려짐(84 수정).
 - svelte-check --fail-on-warnings 경고 정리 한 바퀴 가능성(84).
-- 설치 때 예약 전환: Rust desk-collect 예약 등록 + 파이썬 desk_sections PT15M(84 이관 2단계 뒤).
+- 설치 때 예약 전환(84 desk_sections → Rust 완료, 커밋 3b5b93701·6776c845b·adafd52f7(stock-standalone.exe)·63997f0dd·31640db38+cce503406 — **마지막 둘은 함께** 병합, cce503406 만 들이면 지운 모듈을 import):
+  ① 새 작업 `\STOCK\STOCK Data desk_collect` 매 1분 IgnoreNew: `C:\stock\bin\stock-surface.exe desk-collect --observe-dir <repo>\data\observe --state-dir <repo>\data\state --config-dir <repo>\config --producer-env-file <repo>/env/trade.env --env-file <repo>/env/trade.env --token-cache-dir <repo>/data/state --runtime-state C:\stock\state --shadow-config C:\stock\deploy\shadow_config.json`. **producer env = trade.env(리드 결정)**: 키 이름 지정 로딩이고, 지금 DART 를 쓰는 예약 작업(dart_annual_backfill·us_identity·sector_etf·symbol_dictionary)이 모두 env\trade.env 를 넘긴다(작업 인자로 확인, 파일은 안 읽음). ② 파이썬 `\STOCK\STOCK Data desk_sections` 2분 → 15분. ③ deploy-20261006.ps1 b(정지)·i(등록)·rollback 에 desk_collect 추가(`$Exes` 에는 이미 stock-standalone). ④ 설치 뒤 standalone 작업 2개 재시작(새 .cmd 가 stock-standalone.exe 호출).
+  - **⚠ 지금 운영 desk_sections 작업에 `--env-file` 없음**(리드 실측 11:4x: 실행 C:\stock\bin\stock-launch.exe, 마지막 11:44 rc=0) → 키가 필요한 파이썬 축은 지금 키 없이 돈다. deploy-20261006.ps1:331 `$DeskSectionsArgs` 에 `--env-file <repo>\env\trade.env` 추가(84).
+  - 실측(설치·리허설): desk_sections 파이썬 정점 전/후 · Rust desk-collect RSS·시간 · standalone RSS · 미빌드 Rust 약 5,600 줄 첫 컴파일. 알려진 한계: kr_earnings ZIP = stored/deflate 만 · public_figures Atom 은 녹화 피드 없어 미확인.
 - 원장: RPT-N1(재무 전 계정·Q4·지배 순이익·지배 자본), RPT-N3–N8(리포트 생산자) — 8f.
 - 실측: `/api/v1/instrument/report-data?section=valuation` 지연·RSS(8f G15 — 상주 캐시 없음, 무거우면 그때 결정).
 - 설치 때: 공시 요지 정지 표지 — `scripts\ops\llm_jobs.ps1 -Mark -Since 2026-10-05T02:10:04Z -Why '개발 기간 정지(정민님 2026-10-05)' -RepoRoot <데스크 --repo-root>`(8f G11; 지금 설치본 데스크는 표지를 안 읽으므로 새 빌드 설치 때 실행). 개발 종료 때 `-Resume` 하나로 LLM 작업 14개와 표지 함께 복귀.
