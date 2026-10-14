@@ -1776,3 +1776,25 @@ severity = "notice"
 measure = []
 args = { detail = "text?" }
 name_exempt = "사람 주문을 낼 수 없는 원인 철자(de 감사 4 · 리드 10-15) — 원인은 `코드: 설명`, 형제 HUMAN_ORDER_UNPLACEABLE 의 원인들"
+
+# 감사 4 격리 수정(리드 wk/6e-livex 10-15) — 모의 설정 파일 노출(LIVE_ENV_EXPOSED 의 모의 쪽) · 모의 · 실거래 신원 고정의 교차.
+
+[[reason]]
+code = "PAPER_ENV_EXPOSED"
+ko = "모의 계좌 설정 파일을 다른 계정도 읽을 수 있어 읽지 않음 — 모의 거래처 꺼짐"
+detail = "격리 실행에서 모의 집행 계정 · SYSTEM · Administrators 밖의 계정에 읽기가 열려 있다 — 모의 거래처를 끄고 Shadow 는 계속 돈다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "모의 집행 쪽 철자(감사 4 격리 수정 wk/6e-livex) — 형제 LIVE_ENV_EXPOSED · PAPER_IDENTITY_MISMATCH 와 같은 이름 규칙"
+
+[[reason]]
+code = "DEPLOYMENT_IDENTITY_PINS_CONFLICT"
+ko = "모의 · 실거래 집행의 신원 고정이 서로 겹쳐 배포 설정을 받지 않음"
+detail = "두 집행이 같은 계정이거나, 한 집행 계정이 다른 쪽의 러너 계정과 같거나, 러너 계정이 둘로 다르다 — 설명이 겹친 칸"
+kind = "refuse"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "배포 설정 신원 고정 철자(cutover · 감사 4 격리 수정 wk/6e-livex) — 형제 PAPER_IDENTITY_MISMATCH · LIVE_IDENTITY_MISMATCH 와 같은 이름 규칙"
