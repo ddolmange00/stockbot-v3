@@ -85,6 +85,16 @@ pub fn raw_document(primary: &str) -> &str {
 /// The Form 4 / 4/A filings of one column-array block (`filings.recent`, or an older page)
 /// filed on or after `floor`, and the earliest filing day it lists.
 pub fn listed(block: &Value, floor: NaiveDate) -> (Vec<Listed>, Option<NaiveDate>) {
+    listed_forms(block, floor, &FORMS)
+}
+
+/// The filings of `forms` of one column-array block filed on or after `floor`, and the earliest
+/// filing day it lists (`sec-10k` reads the 10-K filings this way).
+pub fn listed_forms(
+    block: &Value,
+    floor: NaiveDate,
+    forms: &[&str],
+) -> (Vec<Listed>, Option<NaiveDate>) {
     let column = |name: &str| block[name].as_array().cloned().unwrap_or_default();
     let (accessions, forms, filed, accepted, primary) = (
         column("accessionNumber"),
@@ -111,7 +121,7 @@ pub fn listed(block: &Value, floor: NaiveDate) -> (Vec<Listed>, Option<NaiveDate
         ) else {
             continue;
         };
-        if !FORMS.contains(&form) || day < floor || document.is_empty() {
+        if !forms.contains(&form) || day < floor || document.is_empty() {
             continue;
         }
         out.push(Listed {

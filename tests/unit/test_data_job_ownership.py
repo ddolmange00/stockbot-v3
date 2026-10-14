@@ -47,13 +47,16 @@ def test_a_scheduled_run_reads_the_scope_then_fetches_then_produces(job):
     code = module.main([*argv, "--market", "KR", "--runtime-state", "S1", "--runtime-state", "S2",
                         "--shadow-config", "C1"])  # fmt: skip
     assert code == module.rd.EXIT_OK
-    assert [c[1] for c in calls] == ["interest-symbols", "dart-ownership", "dart-dilution", "ownership", "dilution"]
+    assert [c[1] for c in calls] == ["interest-symbols", "dart-ownership", "dart-dilution", "dart-risk", "ownership",
+                                     "dilution", "risk-factors"]  # fmt: skip
     scope = str(tmp_path / "data" / "state" / "ownership" / "scope_KR.txt")
     assert calls[0][calls[0].index("--out") + 1] == scope
     assert calls[0].count("--runtime-state") == 2 and "C1" in calls[0]
     assert calls[1][calls[1].index("--symbols-file") + 1] == scope
     assert calls[2][calls[2].index("--symbols-file") + 1] == scope
-    assert calls[3][-4:] == ["--data-root", str(tmp_path / "data"), "--mode", "commit"]
+    assert calls[3][calls[3].index("--symbols-file") + 1] == scope
+    assert calls[4][-4:] == ["--data-root", str(tmp_path / "data"), "--mode", "commit"]
+    assert calls[6][:4] == [calls[6][0], "risk-factors", "--market", "KR"]
 
 
 def test_an_unread_scope_fetches_nothing(job):
@@ -69,7 +72,7 @@ def test_a_requested_symbol_skips_the_scope_and_a_partial_fetch_still_produces(j
     codes["sec-form4"] = 2
     code = module.main([*argv, "--market", "US", "--symbol", " AAPL "])
     assert code == module.rd.EXIT_PARTIAL
-    assert [c[1] for c in calls] == ["sec-form4", "ownership"]
+    assert [c[1] for c in calls] == ["sec-form4", "sec-10k", "ownership", "risk-factors"]
     request = tmp_path / "data" / "state" / "ownership" / "scope_US_request.txt"
     assert request.read_text(encoding="utf-8") == "AAPL\n"
 
@@ -81,11 +84,12 @@ def test_a_cache_write_failure_stops_before_producing(job):
     assert [c[1] for c in calls] == ["dart-ownership"]
 
 
-def test_a_partial_kr_fetch_still_produces_both_ledgers(job):
+def test_a_partial_kr_fetch_still_produces_every_ledger(job):
     module, calls, codes, argv, _tmp = job
     codes["dart-dilution"] = 2
     assert module.main([*argv, "--market", "KR", "--symbol", "005930"]) == module.rd.EXIT_PARTIAL
-    assert [c[1] for c in calls] == ["dart-ownership", "dart-dilution", "ownership", "dilution"]
+    assert [c[1] for c in calls] == ["dart-ownership", "dart-dilution", "dart-risk", "ownership", "dilution",
+                                     "risk-factors"]  # fmt: skip
 
 
 def test_an_answered_request_runs_the_ownership_job_for_its_symbol(tmp_path, monkeypatch):
