@@ -49,9 +49,12 @@
 //! A conditional this venue placed is never cleared on a list alone (a lost
 //! modify's or cancel's included). The same lists are held against each
 //! settled `WATCHING` row for another conditional of our kind on its symbol
-//! (MED-2): a duplicate, told to an operator ([`BACKUP_STOP_DUPLICATE`]); one
-//! whose id this venue superseded, standing exactly as it was, is cancelled,
-//! and one it cannot prove its own is never touched.
+//! (MED-2): one whose id this venue superseded, standing exactly as it was, is
+//! a duplicate of ours and is cancelled — an operator told
+//! ([`BACKUP_STOP_DUPLICATE`]) only when that cancel does not take; one it
+//! cannot prove its own (the owner's own stop, or one of ours from before a
+//! restart) is a notice that blocks nothing ([`BACKUP_STOP_FOREIGN`]) and is
+//! never touched.
 
 use super::*;
 
@@ -76,10 +79,12 @@ pub const BACKUP_STOP_FOREIGN: &str = "BACKUP_STOP_FOREIGN";
 /// on a holdings answer received after it began — a lot the runtime books a
 /// moment before the broker's holdings refresh is not one.
 pub const BACKUP_STOP_UNCOVERED: &str = "BACKUP_STOP_UNCOVERED";
-/// The prefix of an escalation for a conditional of our kind standing on a
-/// symbol whose `WATCHING` row names another (safety audit 3 MED-2): a
-/// duplicate. One whose id this venue superseded, standing exactly as it was,
-/// is cancelled as well; any other is never touched — it may be the owner's.
+/// The prefix of an escalation for a duplicate of ours (safety audit 3 MED-2,
+/// lead 2026-10-15): a conditional whose id this venue superseded stands again,
+/// exactly as it was, beside the one a `WATCHING` row names, and its cancel was
+/// refused, lost or not sent. A duplicate whose cancel takes tells nobody; a
+/// conditional of our kind this venue cannot prove its own is a
+/// [`BACKUP_STOP_FOREIGN`] notice, never this.
 pub const BACKUP_STOP_DUPLICATE: &str = "BACKUP_STOP_DUPLICATE";
 /// Most superseded conditionals remembered per symbol.
 const MAX_SUPERSEDED: usize = 8;
@@ -776,7 +781,8 @@ impl TossLiveVenue {
     /// Re-audit 2: every whole `OPEN` list newer than the last one judged is
     /// held against the `WATCHING` rows whose last write settled before it was
     /// read (module doc). Safety audit 3 MED-2: another conditional of our kind
-    /// on the row's symbol is a duplicate ([`TossLiveVenue::duplicate`]); a row
+    /// on the row's symbol is judged ([`TossLiveVenue::duplicate`]: cancelled
+    /// when provably ours, else a notice); a row
     /// whose conditional the list does not show is `UNKNOWN`, its ledger row
     /// first, and its own read is asked — the symbols' loop settles it
     /// ([`TossLiveVenue::settle_unknown`]), and an operator is told only once
@@ -847,15 +853,17 @@ impl TossLiveVenue {
         writes
     }
 
-    /// Safety audit 3 MED-2: `extra`, of our kind, stands on `symbol` beside
-    /// the ledger's `own_id`. Told to an operator ([`BACKUP_STOP_DUPLICATE`]),
-    /// once per conditional. One whose id this venue superseded
-    /// ([`Superseded`]) and that stands exactly as it was — our shape for
-    /// certain, its shares, its trigger — is ours and is cancelled when
-    /// `budget` allows (at most every [`BACKUP_RETRY_NS`]); one it cannot prove
-    /// its own by its id is never touched, whatever its figures (re-audit 5: a
-    /// shape is no proof — it may be the owner's). Returns whether a write was
-    /// made.
+    /// Safety audit 3 MED-2 (lead 2026-10-15): `extra`, of our kind, stands on
+    /// `symbol` beside the ledger's `own_id`. Only one whose id this venue
+    /// superseded ([`Superseded`]) and that stands exactly as it was — our
+    /// shape for certain, its shares, its trigger — is provably ours: it is
+    /// cancelled when `budget` allows (at most every [`BACKUP_RETRY_NS`]), and
+    /// an operator is told ([`BACKUP_STOP_DUPLICATE`], an escalation) only when
+    /// that cancel is refused, lost or not sent. Any other is stated once as a
+    /// notice that blocks nothing ([`BACKUP_STOP_FOREIGN`]) and is never
+    /// touched, whatever its figures (re-audit 5: a shape is no proof) — the
+    /// owner's own stop set in the Toss app on a symbol we back included: it
+    /// must not hold a `LIVE_ENABLE` back. Returns whether a write was made.
     fn duplicate(
         &mut self,
         symbol: &str,
@@ -879,25 +887,32 @@ impl TossLiveVenue {
                             == Some(was.trigger)
                 })
             });
-        self.escalate(
-            &format!("backup:{symbol}:{}", extra.conditional_id),
-            &format!(
-                "{BACKUP_STOP_DUPLICATE}: conditional {} of our kind stands on {symbol} beside the \
-                 ledger's {own_id} - {}",
-                extra.conditional_id,
-                if ours {
-                    "one this venue superseded, standing as it was: it is cancelled"
-                } else {
-                    "this venue cannot prove it its own (it may be the owner's): never touched \
-                     here; an operator decides"
-                }
-            ),
-        );
+        if !ours {
+            // Not provably ours: the owner's own stop, or one of ours from
+            // before a restart — the superseded ids live in this process only,
+            // so after a restart none of ours can be proven and every duplicate
+            // is a notice, never cancelled.
+            let line = format!(
+                "{BACKUP_STOP_FOREIGN}: conditional {} of our kind stands on {symbol} beside the \
+                 ledger's {own_id} and nothing proves it this venue's (the owner's own stop, or \
+                 one of ours from before a restart) - never modified or cancelled here; an \
+                 operator decides",
+                extra.conditional_id
+            );
+            if !self.notices.contains(&line) {
+                self.notice(line);
+                self.note_backup(BackupOutcome::Foreign {
+                    symbol: symbol.to_string(),
+                    conditional_id: extra.conditional_id.clone(),
+                });
+            }
+            return false;
+        }
         let tried_recently = self
             .backup_duplicate_tried
             .get(&extra.conditional_id)
             .is_some_and(|at| now_ns.saturating_sub(*at) < BACKUP_RETRY_NS);
-        if !ours || !budget || tried_recently {
+        if !budget || tried_recently {
             return false;
         }
         self.backup_duplicate_tried
@@ -916,16 +931,25 @@ impl TossLiveVenue {
                     conditional_id: extra.conditional_id.clone(),
                 }
             }
-            // Not taken, or its answer lost: the next list says whether it
-            // still stands.
-            other => BackupOutcome::Failed {
-                symbol: symbol.to_string(),
-                reason: format!(
-                    "the cancel of duplicate {}: {}",
-                    extra.conditional_id,
-                    send_reason(&other)
-                ),
-            },
+            // Refused, lost or not sent: a duplicate of ours stays — an
+            // operator is told, and the next list (past the retry pace) tries
+            // again if it still stands.
+            other => {
+                let reason = send_reason(&other);
+                self.escalate(
+                    &format!("backup:{symbol}:{}", extra.conditional_id),
+                    &format!(
+                        "{BACKUP_STOP_DUPLICATE}: conditional {} on {symbol}, one this venue \
+                         superseded, stands again beside the ledger's {own_id} and its cancel did \
+                         not take ({reason}) - tried again while it stands; an operator decides",
+                        extra.conditional_id
+                    ),
+                );
+                BackupOutcome::Failed {
+                    symbol: symbol.to_string(),
+                    reason: format!("the cancel of duplicate {}: {reason}", extra.conditional_id),
+                }
+            }
         };
         self.push_backup(outcomes, outcome);
         true

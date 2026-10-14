@@ -1280,7 +1280,9 @@ pub enum TossConditionalRead {
 
 /// A conditional of ours this venue replaced (an accepted modify) or
 /// cancelled, as it stood then (safety audit 3 MED-2): one standing again
-/// beside the ledger's, exactly so, is a duplicate of ours.
+/// beside the ledger's, exactly so, is a duplicate of ours. Kept in this
+/// process only — after a restart nothing proves a duplicate ours, and it is a
+/// notice, never cancelled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Superseded {
     conditional_id: String,
@@ -1400,7 +1402,8 @@ pub enum BackupOutcome {
     },
     /// Safety audit 3 MED-2: a conditional this venue superseded (modified or
     /// cancelled) stood again beside the ledger's, exactly as it was: it was
-    /// cancelled, and an operator told all the same.
+    /// cancelled (an operator is told only of one whose cancel does not take,
+    /// `backup::BACKUP_STOP_DUPLICATE`).
     DuplicateCancelled {
         /// The symbol.
         symbol: String,
