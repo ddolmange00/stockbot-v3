@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{Datelike, Duration, NaiveDate};
 use serde_json::{Map, Value, json};
+use stock_analysis::consensus::ConsensusRow;
 use stock_analysis::daily_view::{ViewSeries, read_daily_panel, view_series};
 use stock_analysis::report::contract::Cause;
 use stock_analysis::staging::{PeriodRow, ReferenceRow, reference_rows};
@@ -129,6 +130,10 @@ pub struct Sources {
     /// reads them as of the bundle's instant ([`statements_cutoff_day`],
     /// `stock_analysis::statements::as_of`) — or why none.
     pub statements: Result<Vec<StatementRow>, Cause>,
+    /// The instrument's analysts' consensus (`consensus.v1`, RPT-N3), every observation — a
+    /// section reads it as of the bundle's instant (`stock_analysis::consensus::as_of`) — or why
+    /// none.
+    pub consensus: Result<Vec<ConsensusRow>, Cause>,
 }
 
 /// One KR IR notice as read from its document (`events.v1` `market=KR/source=dart_ir`,
@@ -461,6 +466,8 @@ pub struct Needs {
     pub kr_earnings: bool,
     /// The full statements (`statements.v1`).
     pub statements: bool,
+    /// The analysts' consensus (`consensus.v1`).
+    pub consensus: bool,
 }
 
 impl Needs {
@@ -475,6 +482,7 @@ impl Needs {
         ksd: true,
         kr_earnings: true,
         statements: true,
+        consensus: true,
     };
 
     /// What `sections` read — each one's own sources and those of the facts it cites (the cover
@@ -490,6 +498,7 @@ impl Needs {
             ksd: false,
             kr_earnings: false,
             statements: false,
+            consensus: false,
         };
         for section in sections {
             match *section {
@@ -507,7 +516,11 @@ impl Needs {
                     needs.peers = true;
                     needs.statements = true;
                 }
-                "statements" | "earnings" => needs.statements = true,
+                "statements" => needs.statements = true,
+                "earnings" => {
+                    needs.statements = true;
+                    needs.consensus = true;
+                }
                 "shareholder" => {
                     needs.series = true;
                     needs.shares = true;
@@ -654,6 +667,28 @@ fn read_statements(
     }
 }
 
+/// The instrument's analysts' consensus, every observation, or why none.
+fn read_consensus(lake: &Path, market: MarketId, symbol: &str) -> Result<Vec<ConsensusRow>, Cause> {
+    let not_produced = || match market {
+        MarketId::Us => cause(
+            "CONSENSUS_ESTIMATES_NOT_PRODUCED",
+            "이 종목의 컨센서스 행 없음 — Alpha Vantage 추정치 수집(보유·후보·관심 순 7일 순환)에 아직 없거나 생산(stock-analysis consensus --market US) 전",
+        ),
+        MarketId::Kr => cause(
+            "CONSENSUS_ESTIMATES_NOT_PRODUCED",
+            "국장 연도별 전망(KIS 추정실적, consensus.v1) 생산 전",
+        ),
+    };
+    match stock_analysis::consensus::read(lake, market.code(), symbol) {
+        Err(e) => Err(cause(
+            "CONSENSUS_UNREADABLE",
+            format!("consensus.v1 을 읽지 못함 — {e}"),
+        )),
+        Ok(Some(rows)) if !rows.is_empty() => Ok(rows),
+        Ok(_) => Err(not_produced()),
+    }
+}
+
 fn date_of_ns(ns: i64) -> NaiveDate {
     chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(ns).date_naive()
 }
@@ -783,6 +818,11 @@ impl Sources {
                 read_statements(&lake, market_id, symbol)
             } else {
                 not_requested("재무 전 계정")
+            },
+            consensus: if needs.consensus {
+                read_consensus(&lake, market_id, symbol)
+            } else {
+                not_requested("컨센서스")
             },
         })
     }
