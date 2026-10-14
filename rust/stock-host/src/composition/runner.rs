@@ -2404,8 +2404,14 @@ struct AccountRead {
     mode: ExecutionMode,
     /// `Err(why)` = the account's new risk is `NOT_READY` this tick (a paper
     /// account without usable broker cash or tradable list, a live account
-    /// OFF — `LIVE_OFF`, audit #3 LOW-4); a Shadow account's is always `Ok`.
+    /// OFF — `LIVE_OFF`, audit #3 LOW-4, named whatever its cash); a Shadow
+    /// account's is always `Ok`.
     new_risk: std::result::Result<(), String>,
+    /// D-7: the account's venue answers — a Shadow account's always; a broker
+    /// account's while its broker cash is usable (a tradable list not yet known
+    /// is not the venue's) — what a refused protective sell waits on
+    /// (`AccountGates::order_capable`). OFF stops new risk, never this.
+    order_capable: bool,
 }
 
 impl AccountRead {
@@ -2519,22 +2525,36 @@ enum Placing {
 }
 
 /// What of `read`'s account holds a person's new risk on `instrument` back (§9-3, lead 6e
-/// 10-15), and whether it waits: the account's new risk not ready — refused at once when it is
-/// `LIVE_OFF` (a person must turn it ON), waiting otherwise (its broker cash, its tradable list) —
-/// and its brakes ([`super::human::account_block`]) — waiting on the clock alone; a kill, a
-/// scoped kill, a pause or a drain refuses at once.
+/// 10-15), and whether it waits. A brake a person must lift refuses at once and is named first,
+/// whatever else holds: a kill or a scoped kill, a pause, a drain
+/// ([`super::human::account_block`]), the account `LIVE_OFF`. One that clears by itself waits:
+/// the clock, then the account's new risk not ready otherwise (its broker cash, its tradable
+/// list).
 fn human_brake(read: &AccountRead, instrument: &str) -> Option<(super::human::HumanRefusal, bool)> {
     use super::human::{
         CLOCK_BLOCKS_NEW_RISK, HUMAN_ORDER_BLOCKED, HumanRefusal, NEW_RISK_NOT_READY, account_block,
     };
-    if let Err(why) = &read.new_risk {
-        let blocked =
-            HumanRefusal::new(HUMAN_ORDER_BLOCKED, format!("{NEW_RISK_NOT_READY}: {why}"));
-        return Some((blocked, !why.starts_with(crate::live_on::LIVE_OFF)));
+    let not_ready =
+        |why: &str| HumanRefusal::new(HUMAN_ORDER_BLOCKED, format!("{NEW_RISK_NOT_READY}: {why}"));
+    // `account_block` names the clock last: any other brake it names is a person's.
+    let block = account_block(&read.view, instrument);
+    if let Some(block) = &block
+        && block.cause != CLOCK_BLOCKS_NEW_RISK
+    {
+        return Some((block.clone(), false));
     }
-    let block = account_block(&read.view, instrument)?;
-    let waits = block.cause == CLOCK_BLOCKS_NEW_RISK;
-    Some((block, waits))
+    if let Err(why) = &read.new_risk
+        && why.starts_with(crate::live_on::LIVE_OFF)
+    {
+        return Some((not_ready(why.as_str()), false));
+    }
+    if let Some(clock) = block {
+        return Some((clock, true));
+    }
+    read.new_risk
+        .as_ref()
+        .err()
+        .map(|why| (not_ready(why.as_str()), true))
 }
 
 /// A person's handoff past its TTL (§9-3): `EXPIRY`, or — held back by a brake that clears by
@@ -7923,12 +7943,13 @@ impl Runner {
 
     /// ⑥¾ A person's orders (`plan/impl/STAGE-BOUNDARIES.md` §9-3, lead 6e 2026-10-14): every
     /// unresolved order handoff of the runner's accounts that this tick can answer, resolved in
-    /// its commit ([`HumanResolution`]). One past its TTL is `EXPIRY`. On a deciding tick a
-    /// `NEW_ENTRY` is placed as the person asked ([`Runner::place_entry`]) — its lot opened in
-    /// management, its plan beside the planner's, its handoff `ISSUED` — or `REFUSED` with its
-    /// code; an exits-first or catching-up tick places none, and the handoff waits for the next,
-    /// its TTL permitting. A handoff of an account this runner does not run is not its to
-    /// resolve.
+    /// its commit ([`HumanResolution`]). One past its TTL is `EXPIRY` — or, held back by a brake
+    /// that clears by itself when its TTL ran out, that brake's `REFUSED` ([`timed_out`]). On a
+    /// deciding tick a `NEW_ENTRY` or an `ADD` is placed as the person asked
+    /// ([`Runner::place_entry`], [`Runner::place_add`]) — `ISSUED`, `REFUSED` with its code, or
+    /// held back, its wait stated ([`placed`]); an exits-first or catching-up tick places none,
+    /// and the handoff waits for the next, its TTL permitting. A handoff of an account this
+    /// runner does not run is not its to resolve.
     #[allow(clippy::too_many_arguments)]
     fn human_orders(
         &mut self,
@@ -8246,12 +8267,8 @@ impl Runner {
             }
         }
         // A frame on the account's link: none free, the order waits for the next tick.
+        // The wait is stated durably (`human_handoff_waits`), not reported every tick.
         if *self.rooms(host, gathered)?.of(&account) == 0 {
-            report.refuse(
-                "human_orders",
-                OUTBOX_BACKPRESSURE,
-                format!("{command_id}: the account's link takes no frame this tick"),
-            );
             return Ok(Placing::Waits(unplaceable(format!(
                 "{OUTBOX_BACKPRESSURE}: the account's link took no frame for the order"
             ))));
@@ -8454,12 +8471,8 @@ impl Runner {
             }
         };
         // A frame on the account's link: none free, the add waits for the next tick.
+        // The wait is stated durably (`human_handoff_waits`), not reported every tick.
         if *self.rooms(host, gathered)?.of(&account) == 0 {
-            report.refuse(
-                "human_orders",
-                OUTBOX_BACKPRESSURE,
-                format!("{command_id}: the account's link takes no frame this tick"),
-            );
             return Ok(Placing::Waits(unplaceable(format!(
                 "{OUTBOX_BACKPRESSURE}: the account's link took no frame for the order"
             ))));
@@ -8592,23 +8605,24 @@ impl Runner {
         let mut reads = Vec::with_capacity(self.accounts.len());
         for account in &self.accounts {
             let mut view = host.capital_view(&account.key, now)?;
-            let new_risk = if account.is_shadow() {
-                Ok(())
+            let (new_risk, order_capable) = if account.is_shadow() {
+                (Ok(()), true)
             } else {
+                let cash = paper_cash(account, &mut view, host, now.unix_ns);
+                let capable = match &cash {
+                    Ok(()) => true,
+                    Err(why) => why.starts_with("PAPER_UNIVERSE_NOT_READY"),
+                };
                 // Audit #3 LOW-4: a live account takes new risk only while it is ON, read as
-                // the live execd reads it — OFF plans nothing new (`LIVE_OFF`), so no intent
-                // check 5 refuses takes the day's room (`live_new_risk_today`).
-                paper_cash(account, &mut view, host, now.unix_ns).and_then(|()| {
-                    match account
-                        .mode
-                        .is_real_money()
-                        .then(|| host.live_off(account.key.account_id()))
-                        .flatten()
-                    {
-                        Some(off) => Err(off),
-                        None => Ok(()),
-                    }
-                })
+                // the live execd reads it — OFF plans nothing new (`LIVE_OFF`, named before
+                // its cash: a person must turn it ON), so no intent check 5 refuses takes the
+                // day's room (`live_new_risk_today`).
+                let off = account
+                    .mode
+                    .is_real_money()
+                    .then(|| host.live_off(account.key.account_id()))
+                    .flatten();
+                (off.map_or(cash, Err), capable)
             };
             // A live account's caps (lead 6e 10-14): the per-order cap, and what the day's
             // cap leaves of its live BUYs handed off today — the venue's measure.
@@ -8634,6 +8648,7 @@ impl Runner {
                 lots: host.open_lots(&account.key)?,
                 mode: account.mode,
                 new_risk,
+                order_capable,
             });
         }
         Ok(reads)
@@ -13371,16 +13386,8 @@ impl Runner {
                     exposure_by_instrument: exposure.unwrap_or_default(),
                     unquoted_adds: self.mode == ExecutionMode::Replay,
                     // D-7: the broker answers — its cash usable (`paper_cash`);
-                    // a tradable list not yet known is not the venue's.
-                    // OFF is no venue's (LOW-4): its broker answered, its exits go.
-                    order_capable: read.is_shadow()
-                        || match &read.new_risk {
-                            Ok(()) => true,
-                            Err(why) => {
-                                why.starts_with("PAPER_UNIVERSE_NOT_READY")
-                                    || why.starts_with(crate::live_on::LIVE_OFF)
-                            }
-                        },
+                    // a tradable list not yet known is not the venue's, nor OFF.
+                    order_capable: read.order_capable,
                     // ⑦: KIS 모의투자 takes no after-hours order (lead 6e
                     // 2026-10-14); the Shadow venue prices the extended tape.
                     extended_orders: read.is_shadow(),
