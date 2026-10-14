@@ -1729,6 +1729,146 @@ fn a_sell_waits_for_its_symbols_conditional_to_be_reduced() {
     ));
 }
 
+/// A human take-profit as de's H2 books it (`HUMAN_TP`): a resting `LIMIT`
+/// `SELL` of `shares` at `PRICE`, purpose `REDUCE`, actor human, its intent
+/// `tp:<lot>:<session>`.
+fn human_take_profit(lot: &str, shares: i64, seq: u64) -> ExecutionPlan {
+    let mut plan = limit_plan(
+        &format!("tp:{lot}:20261014"),
+        lot,
+        Side::Sell,
+        shares,
+        Purpose::Reduce,
+        0,
+        seq,
+    );
+    plan.intents = plan
+        .intents
+        .into_iter()
+        .map(|intent| {
+            intent.with_provenance(ActionProvenance {
+                book: EconomicBook::ManualLive,
+                actor: ActionActor::Human,
+            })
+        })
+        .collect();
+    plan
+}
+
+/// Toss's row of the take-profit `ord-tp` (`shares` ordered, `filled` of them
+/// filled) in `status`, received at `at`.
+fn take_profit_row(status: TossOrderStatus, shares: i64, filled: i64, at: i64) -> TossOrderRow {
+    let mut row = row("ord-tp", status, filled, at, true);
+    row.side = Side::Sell;
+    row.quantity = TossDec::new(shares.into(), 0);
+    row
+}
+
+/// Item H (lead 6e 2026-10-14): a working `SELL` of the account on the symbol
+/// commits its shares at Toss whatever its purpose, actor or order type, so
+/// the backup stop is `min(lots, broker)` less its open remainder
+/// (`toss_venue/backup.rs` `committed_sells`, read by `wanted` and
+/// `backup_holds_sell`): a lot of 100 under a working human take-profit of 40
+/// is backed by 60; while its cancel is not acknowledged (`PENDING_CANCEL`) the
+/// 40 stay committed; once Toss's row says `CANCELED` the backup is modified
+/// back to the whole lot.
+#[test]
+fn a_working_human_take_profit_is_left_out_of_the_backup_stop_until_its_cancel_is_acknowledged() {
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    venue.seat_backups(Vec::new(), 1);
+    broker_state(&io, 100, Vec::new(), 2);
+    let lots = [lot("pos-1", 100, 1_000)];
+    // The take-profit rests at Toss before any conditional stands.
+    let order = order_of(&human_take_profit("lot-1", 40, 40), TimeInForce::Day);
+    io.with(|s| s.create_answers = vec![TossSend::Accepted("ord-tp".to_string())]);
+    let at = world.tick().unix_ns;
+    assert!(matches!(
+        venue.submit(&order, at),
+        BrokerSubmitOutcome::Accepted { .. }
+    ));
+    io.with(|s| {
+        s.rows
+            .push(take_profit_row(TossOrderStatus::Pending, 40, 0, at + 1))
+    });
+    venue.poll(&[], at + 1);
+    let outcomes = venue.sync_backup_stops(&lots, &mut ledger, at + 2);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Placed { .. }]),
+        "{outcomes:?}"
+    );
+    assert_eq!(
+        io.with(|s| s.conditional_creates[0].quantity.raw()),
+        60,
+        "100 less the take-profit's 40"
+    );
+    // Its cancel asked, not acknowledged: the 40 stay committed, nothing moves.
+    io.with(|s| {
+        s.rows
+            .push(take_profit_row(TossOrderStatus::PendingCancel, 40, 0, at + 3))
+    });
+    venue.poll(&[], at + 3);
+    assert!(
+        venue
+            .sync_backup_stops(&lots, &mut ledger, at + 4)
+            .is_empty()
+    );
+    assert!(io.with(|s| s.conditional_modifies.is_empty()));
+    // Acknowledged: the backup covers the whole lot again.
+    io.with(|s| {
+        s.rows
+            .push(take_profit_row(TossOrderStatus::Canceled, 40, 0, at + 5))
+    });
+    venue.poll(&[], at + 5);
+    let outcomes = venue.sync_backup_stops(&lots, &mut ledger, at + 6);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Moved { .. }]),
+        "{outcomes:?}"
+    );
+    assert_eq!(
+        io.with(|s| s.conditional_modifies[0].1.quantity.raw()),
+        100,
+        "modified back to the whole lot"
+    );
+}
+
+/// Item H: a partly filled take-profit commits its open remainder — 10 of 40
+/// filled leaves 30 committed against a lot of 90 the broker holds, so the
+/// backup of 60 stands as it is.
+#[test]
+fn a_partly_filled_take_profit_commits_its_open_remainder() {
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    venue.seat_backups(Vec::new(), 1);
+    broker_state(&io, 100, Vec::new(), 2);
+    let order = order_of(&human_take_profit("lot-1", 40, 41), TimeInForce::Day);
+    io.with(|s| s.create_answers = vec![TossSend::Accepted("ord-tp".to_string())]);
+    let at = world.tick().unix_ns;
+    assert!(matches!(
+        venue.submit(&order, at),
+        BrokerSubmitOutcome::Accepted { .. }
+    ));
+    venue.sync_backup_stops(&[lot("pos-1", 100, 1_000)], &mut ledger, at + 1);
+    assert_eq!(io.with(|s| s.conditional_creates[0].quantity.raw()), 60);
+    io.with(|s| {
+        s.rows
+            .push(take_profit_row(TossOrderStatus::PartialFilled, 40, 10, at + 2))
+    });
+    venue.poll(&[], at + 2);
+    broker_state(&io, 90, vec![conditional_of_ours("cond-1", 60, 970)], at + 3);
+    assert!(
+        venue
+            .sync_backup_stops(&[lot("pos-1", 90, 1_000)], &mut ledger, at + 4)
+            .is_empty(),
+        "90 less the 30 still open is the 60 standing"
+    );
+    assert!(io.with(|s| s.conditional_modifies.is_empty()));
+}
+
 /// One day, ns.
 const DAY_NS: i64 = 86_400 * 1_000_000_000;
 /// 2026-09-20 00:00 UTC, a wall instant the expiry dates are judged from.
