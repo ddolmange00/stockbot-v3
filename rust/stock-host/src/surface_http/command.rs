@@ -106,6 +106,10 @@ pub const REASON_MAX_CHARS: usize = 500;
 pub const REASONS_FILE: &str = "desk_command_reasons.jsonl";
 /// Receipts `GET /api/v1/commands` lists.
 pub const HISTORY: usize = 20;
+/// Why an order account offers no command yet (§9-6: the order kinds join
+/// [`OFFERED`] with the runtime's arms for them).
+const ORDERS_NOT_OFFERED: &str =
+    "주문 명령은 아직 받지 않음 — 러너가 사람 주문(신규 진입 · 추가 · 줄이기 · 청산 · 정정 · 취소 · 실거래 켜기와 끄기)을 처리하게 된 뒤 열림";
 /// The id prefix of a desk command (stockctl's are `stockctl-…`).
 pub const ID_PREFIX: &str = "desk-";
 /// How long one `stock-human` run may take before it is stopped.
@@ -167,6 +171,10 @@ pub struct CommandConfig {
     pub markets: Vec<(String, String)>,
     /// Why `markets` is empty or short, when it is.
     pub markets_blank_reason: Option<String>,
+    /// Every account a desk order may name (`shadow_config.v1` `accounts`,
+    /// `paper`, `live`), kept where the pipe serves it (STAGE-BOUNDARIES §9-6;
+    /// the brakes stay [`Self::markets`]'s).
+    pub order_accounts: Vec<OrderAccount>,
     /// `stock-human.exe`.
     pub human_exe: PathBuf,
 }
@@ -227,7 +235,7 @@ impl CommandConfig {
                 stockctl.display()
             ));
         }
-        let (markets, markets_blank_reason) = match flag("--shadow-config") {
+        let (markets, order_accounts, markets_blank_reason) = match flag("--shadow-config") {
             Ok(path) => {
                 let path = PathBuf::from(path);
                 let path = if path.is_relative() {
@@ -238,6 +246,7 @@ impl CommandConfig {
                 deployment_markets(&path, &accounts)?
             }
             Err(why) => (
+                Vec::new(),
                 Vec::new(),
                 Some(format!(
                     "배포 설정 인자(--shadow-config)가 없어 시장 계좌를 읽지 않음(첫 부팅 설정일 수 있음) — {why}"
@@ -252,6 +261,7 @@ impl CommandConfig {
             accounts,
             markets,
             markets_blank_reason,
+            order_accounts,
             human_exe,
         })
     }
@@ -307,8 +317,24 @@ impl CommandConfig {
     }
 }
 
-/// `(market, account_id)` pairs and why a served account has no market.
-type DeploymentMarkets = (Vec<(String, String)>, Option<String>);
+/// One account a desk order may name, as the deployment declares it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrderAccount {
+    /// `SHADOW` (the market's account, `accounts`), `PAPER` (a KIS 모의투자
+    /// account, `paper`) or `LIVE` (a Toss account, `live` — OFF until its
+    /// `LIVE_ENABLE`).
+    pub lane: &'static str,
+    /// `SHADOW` · `KIS_PAPER` · `TOSS`.
+    pub venue: &'static str,
+    /// `KR` · `US`.
+    pub market: String,
+    /// The internal account label.
+    pub account_id: String,
+}
+
+/// `(market, account_id)` pairs, every served order account, and why a served
+/// account has no market.
+type DeploymentMarkets = (Vec<(String, String)>, Vec<OrderAccount>, Option<String>);
 
 /// `(market, account_id)` of `shadow_config.v1` `accounts`, kept where the pipe
 /// serves the account, and why any served account has no market. A served
@@ -347,6 +373,43 @@ fn deployment_markets(path: &Path, served: &[String]) -> Result<DeploymentMarket
             markets.push((market.to_string(), account.to_string()));
         }
     }
+    // The order accounts: each market's Shadow account, then the paper and the
+    // live ones the pipe serves (deploy.rs: the pipe serves each live account
+    // after the paper ones), each with its declared market.
+    let mut order_accounts: Vec<OrderAccount> = markets
+        .iter()
+        .map(|(market, account)| OrderAccount {
+            lane: "SHADOW",
+            venue: "SHADOW",
+            market: market.clone(),
+            account_id: account.clone(),
+        })
+        .collect();
+    for (list, lane, venue) in [("paper", "PAPER", "KIS_PAPER"), ("live", "LIVE", "TOSS")] {
+        for entry in document
+            .get(list)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let (Some(account), Some(market)) = (
+                entry.get("account_id").and_then(Value::as_str),
+                entry.get("market").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            if served.iter().any(|a| a == account)
+                && !order_accounts.iter().any(|o| o.account_id == account)
+            {
+                order_accounts.push(OrderAccount {
+                    lane,
+                    venue,
+                    market: market.to_string(),
+                    account_id: account.to_string(),
+                });
+            }
+        }
+    }
     let paper: Vec<&str> = document
         .get("paper")
         .and_then(Value::as_array)
@@ -359,7 +422,11 @@ fn deployment_markets(path: &Path, served: &[String]) -> Result<DeploymentMarket
         .unwrap_or_default();
     let unmapped: Vec<&str> = served
         .iter()
-        .filter(|a| !markets.iter().any(|(_, m)| m == *a) && !paper.contains(&a.as_str()))
+        .filter(|a| {
+            !markets.iter().any(|(_, m)| m == *a)
+                && !paper.contains(&a.as_str())
+                && !order_accounts.iter().any(|o| o.account_id == a.as_str())
+        })
         .map(String::as_str)
         .collect();
     let reason = (!unmapped.is_empty()).then(|| {
@@ -368,7 +435,7 @@ fn deployment_markets(path: &Path, served: &[String]) -> Result<DeploymentMarket
             unmapped.join(", ")
         )
     });
-    Ok((markets, reason))
+    Ok((markets, order_accounts, reason))
 }
 
 /// Takes `--stockctl-config <path>` out of the `serve` arguments (the rest
@@ -1338,6 +1405,42 @@ impl Gate {
             "commands": self.command_rows(&[DRAIN, STOP], None, &now),
             "gaps": [],
         }));
+        // The popup's accounts (§9-6): each order account with the revision a
+        // command against it is compared with and its control. Which order
+        // kinds it takes is the runtime's: none is offered before its arms.
+        let order_accounts: Vec<Value> = config
+            .order_accounts
+            .iter()
+            .map(|o| {
+                let (rev, rev_blank) = revision(Some(&o.account_id));
+                let mut row = json!({
+                    "lane": o.lane,
+                    "venue": o.venue,
+                    "market": o.market,
+                    "account_id": o.account_id,
+                    "target": {"kind": EntityKind::System.code(), "id": o.account_id},
+                    "revision": rev,
+                    "revision_blank_reason": rev_blank,
+                    "control": control_value(now.control(&o.account_id)),
+                    "commands": [],
+                    "commands_blank_reason": ORDERS_NOT_OFFERED,
+                });
+                blank::reason_nulls(&mut row, |_| match &now.db_reason {
+                    Some(why) => blank::error(
+                        "러너 제어 기록을 읽지 못함",
+                        "runtime.sqlite kill_switch · human_account_control",
+                        why,
+                        None,
+                    ),
+                    None => blank::unjudgeable(
+                        "러너 제어 판독에 이 계좌가 없음 — 러너가 이 계좌를 다루지 않음",
+                        "runtime.sqlite human_account_control",
+                        "행 없음",
+                    ),
+                });
+                row
+            })
+            .collect();
         let db = config.human_db();
         let reasons = config.reasons();
         let journal = read_asked(&reasons);
@@ -1394,6 +1497,13 @@ impl Gate {
                 "runtime_blank_reason": now.runtime_reason,
             },
             "scopes": scopes,
+            "order_accounts": order_accounts,
+            "order_accounts_blank_reason": config
+                .order_accounts
+                .is_empty()
+                .then(|| config.markets_blank_reason.clone().unwrap_or_else(|| {
+                    "배포 설정에 주문 계좌가 없음 — 러너 명령 통로가 받는 계좌가 시장 · 모의 · 실거래 선언에 없음".to_string()
+                })),
             "recent": recent,
             "recent_blank_reason": recent_blank,
             "reason_log": reason_log,

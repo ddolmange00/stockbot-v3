@@ -37,6 +37,7 @@
 //! | `GET /api/v1/runtime/measure?market=KR\|US[&account=]` | `ui.runtime_measure.v1` — the §16 goal measurements (weekly return against the 10–30 % band, the largest winners' share, R by week and axis, the locked recalibration cells, the capacity record; [`super::runtime::measure`]), read on request (same `account=` rule) |
 //! | `GET /api/v1/runtime/paper?market=KR\|US&account=` | `ui.runtime_paper.v1` — a paper (모의투자) account's venue status, broker cash, unknown orders, reconcile divergence and contest conditions, read on request (blank `422`, unknown `404`; [`super::runtime::paper`]) |
 //! | `GET /api/v1/runtime/venue-compare?market=KR\|US&account=` | `ui.runtime_venue_compare.v1` — the market's Shadow account beside the named paper account, read on request (same `account=` rule) |
+//! | `GET /api/v1/runtime/live-accounts` | `ui.runtime_live_accounts.v1` — every live account the deployment declares with the live execd's status: the venue, the account's ON and the command it rests on, the six ON prerequisites as execd states them, new-risk readiness, broker cash, backup stops, or "실거래 계좌 미선언", read on request ([`super::runtime::live`]) |
 //! | `GET /api/v1/runtime/paper-accounts` | `ui.runtime_paper_accounts.v1` — every paper account the runner's `paper_account_status.json` states or the deployment declares (`OPEN`/`EXCLUDED` and why, the opening record, whether the runtime now beating wrote the file), or "모의 계좌 미선언", read on request |
 //! | `GET /api/v1/runtime/holding-events?market=KR\|US` | `ui.runtime_holding_events.v1` — the runner's holdings joined with the collected event caches (STR-9), read on request ([`super::runtime::holding_events`]) |
 //! | `GET /api/v1/runtime/gates?market=KR\|US` | `ui.runtime_gates.v1` — the runner's gate preview now: per waiting candidate, the refusing gate and the planner's condition, the sized request before arbitration, or why not previewed (desk <-> runner parity 5), read on request ([`super::runtime::gates`]) |
@@ -173,6 +174,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/runtime/paper-accounts",
             get(runtime_paper_accounts),
+        )
+        .route(
+            "/api/v1/runtime/live-accounts",
+            get(runtime_live_accounts),
         )
         .route(
             "/api/v1/runtime/holding-events",
@@ -1317,6 +1322,21 @@ async fn runtime_paper_accounts(
         headers,
         runtime::paper::RUNTIME_PAPER_ACCOUNTS,
         |config, _, _, now| runtime::paper::paper_accounts_for(config, now),
+    )
+    .await
+}
+
+async fn runtime_live_accounts(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    runtime_read(
+        state,
+        query,
+        headers,
+        runtime::live::RUNTIME_LIVE_ACCOUNTS,
+        |config, _, _, now| runtime::live::live_accounts_for(config, now),
     )
     .await
 }

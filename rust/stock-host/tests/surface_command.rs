@@ -240,6 +240,7 @@ impl Fixture {
                 ("US".into(), US_ACCOUNT.into()),
             ],
             markets_blank_reason: None,
+            order_accounts: Vec::new(),
             human_exe: PathBuf::from("stock-human.exe"),
         }
     }
