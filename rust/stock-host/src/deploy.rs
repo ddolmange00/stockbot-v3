@@ -3293,10 +3293,13 @@ fn live_identity(operator: &OperatorFile) -> Result<Option<String>> {
         .collect();
     Ok(Some(format!(
         "[[live]] declared ({}): every account stays OFF until 정민님's LIVE_ENABLE; \
-         stock-execd-live.exe must be a copy of the toss-live-order build ({LIVE_EXECD_BUILD}), \
-         and stockctl starts it as its own user — the isolated identity (identities.live_execd_sid) \
-         is the install's, as is a Toss env file readable by that identity alone \
-         (STAGE-BOUNDARIES §9-5)",
+         stock-execd-live.exe must be a copy of the toss-live-order build ({LIVE_EXECD_BUILD}) \
+         and must run as identities.live_execd_sid itself — run as another principal (stockctl \
+         starts its children as its own user; a run-as or adoption of a service started as \
+         that account is not built) every live venue is DISABLED (LIVE_IDENTITY_MISMATCH) and \
+         the runtime refuses its pipe; the Toss env file must be readable by that identity, \
+         SYSTEM and Administrators alone (LIVE_ENV_EXPOSED) (STAGE-BOUNDARIES §9-5, safety \
+         audit HIGH-1)",
         accounts.join(", ")
     )))
 }
