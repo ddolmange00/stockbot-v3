@@ -596,6 +596,7 @@ fn record_unknowns(work: &mut Work<'_>, lot: &ManagedLot, cause: Cause, unknowns
             cause,
             code,
             detail: None,
+            intent_id: None,
         });
     }
 }

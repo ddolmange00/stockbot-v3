@@ -240,6 +240,7 @@ pub(in crate::composition::manage) fn mark_tick(
                     mark.fact.occurred_at_ns,
                     lot.state.stop().map_or(0, |stop| stop.raw())
                 )),
+                intent_id: None,
             }),
             other => {
                 return Err(ManageError::Judgment(format!(
