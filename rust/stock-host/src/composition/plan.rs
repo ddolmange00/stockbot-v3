@@ -5247,7 +5247,7 @@ const fn automatic_book(mode: ExecutionMode) -> EconomicBook {
     }
 }
 
-fn fee_budget(notional: i128, qty: i128, fees: &FeeSchedule) -> i128 {
+pub(crate) fn fee_budget(notional: i128, qty: i128, fees: &FeeSchedule) -> i128 {
     let rate = match fees {
         FeeSchedule::Kr(model) => model.commission_rate(),
         FeeSchedule::Us(model) => model.commission_rate(),
