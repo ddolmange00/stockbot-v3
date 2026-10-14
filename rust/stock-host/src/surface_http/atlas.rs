@@ -1057,7 +1057,7 @@ impl AtlasIndex {
             links_blank: None,
             links_file: SourceFile {
                 name: "linked_ideas",
-                path: "data/state/linked_ideas.json".to_string(),
+                path: crate::desk_collect::market_data::LINKED_IDEAS_REPO_PATH.to_string(),
                 mtime: None,
                 status: SourceStatus::Missing,
                 blank_reason: None,
@@ -1278,7 +1278,10 @@ impl Atlas {
                 "us_sector_etf_holdings",
                 "data/us/state/us_sector_etf_holdings.json",
             ),
-            links: Watched::new("linked_ideas", "data/state/linked_ideas.json"),
+            links: Watched::new(
+                "linked_ideas",
+                crate::desk_collect::market_data::LINKED_IDEAS_REPO_PATH,
+            ),
             taxonomy: Watched::new("atlas_taxonomy", "config/atlas_taxonomy.v1.json"),
             benchmarks: Watched::new(
                 "benchmarks",

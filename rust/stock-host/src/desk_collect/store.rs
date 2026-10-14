@@ -52,7 +52,8 @@ pub fn encode(payload: &Value) -> String {
     payload.to_string()
 }
 
-fn digest(text: &str) -> String {
+/// The lowercase hex sha256 of `text` (the desk_collect writers' one digest).
+pub(crate) fn sha256_hex(text: &str) -> String {
     hex::encode(Sha256::digest(text.as_bytes()))
 }
 
@@ -237,7 +238,7 @@ impl DeskStore {
         let mut changed = Vec::new();
         for (name, observation) in observations {
             let text = encode(&observation.payload);
-            let hash = digest(&text);
+            let hash = sha256_hex(&text);
             if stored.get(name) != Some(&hash) {
                 changed.push(name.clone());
                 pending.push((name, text, hash, &observation.fetched_at_utc));
@@ -277,7 +278,7 @@ impl DeskStore {
 /// 32-hex id serves, it only names the store).
 fn store_id(path: &Path, at: &str) -> String {
     let seed = format!("{}|{at}|{}", path.display(), std::process::id());
-    hex::encode(Sha256::digest(seed.as_bytes()))[..32].to_owned()
+    sha256_hex(&seed)[..32].to_owned()
 }
 
 #[cfg(test)]

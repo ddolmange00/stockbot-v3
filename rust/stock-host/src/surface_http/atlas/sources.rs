@@ -680,8 +680,9 @@ pub fn parse_links(bytes: &[u8]) -> Result<Links, String> {
     let object = document
         .as_object()
         .ok_or_else(|| "문서가 객체가 아님".to_string())?;
-    if object.get("schema").and_then(Value::as_str) != Some("linked_ideas.v1") {
-        return Err("schema 가 linked_ideas.v1 이 아님".to_string());
+    let schema = crate::desk_collect::market_data::LINKED_IDEAS_SCHEMA;
+    if object.get("schema").and_then(Value::as_str) != Some(schema) {
+        return Err(format!("schema 가 {schema} 이 아님"));
     }
     let text = |value: Option<&Value>| {
         value

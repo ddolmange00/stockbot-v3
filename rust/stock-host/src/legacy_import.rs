@@ -493,26 +493,9 @@ pub fn parse_pid(bytes: &[u8]) -> Result<PidFile, String> {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return Ok(PidFile { pid: None });
     };
-    let text = py::py_strip(text);
-    let (negative, digits) = match text.as_bytes().first() {
-        Some(b'-') => (true, &text[1..]),
-        Some(b'+') => (false, &text[1..]),
-        _ => (false, text),
-    };
-    let valid = !digits.is_empty()
-        && !digits.starts_with('_')
-        && !digits.ends_with('_')
-        && !digits.contains("__")
-        && digits.bytes().all(|b| b.is_ascii_digit() || b == b'_');
-    if !valid {
-        return Ok(PidFile { pid: None });
-    }
-    let pid = digits
-        .replace('_', "")
-        .parse::<i64>()
-        .ok()
-        .map(|pid| if negative { -pid } else { pid });
-    Ok(PidFile { pid })
+    Ok(PidFile {
+        pid: py::py_int(text),
+    })
 }
 
 /// The last non-blank line of `runner_watchdog.jsonl` (`_watchdog_last_event`).

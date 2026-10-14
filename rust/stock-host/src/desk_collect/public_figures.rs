@@ -44,11 +44,11 @@ use std::time::Duration;
 use chrono::{DateTime, TimeDelta, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 
 use super::clock::iso_utc;
 use super::market_data::AxisOutcome;
 use super::pytext::{html_unescape, parsedate_to_datetime, py_split, strip_tags};
+use super::store::sha256_hex;
 use super::xmltree::{XmlElement, parse_document};
 use super::{DeskContext, PublicJson};
 use crate::legacy_import::desk_projection::pyv::{isoformat_utc, py_eq, str_or_empty};
@@ -134,10 +134,6 @@ pub struct RevisionReceipt {
     pub revision_sha256: String,
     /// When it was observed (`collected_at_utc`).
     pub observed_at_utc: String,
-}
-
-fn sha256_hex(text: &str) -> String {
-    hex::encode(Sha256::digest(text.as_bytes()))
 }
 
 // ── text rules ──────────────────────────────────────────────────────────────────────────

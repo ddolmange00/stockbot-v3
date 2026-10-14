@@ -50,7 +50,7 @@ pub const KR_HOLDING_STATUS_FILENAME: &str = "kr_holding_status.v1.json";
 /// Its `schema`.
 pub const KR_HOLDING_STATUS_SCHEMA: &str = "kr_holding_status.v1";
 /// The KR earnings calendar cache under `data/state`.
-pub const KR_EARNINGS_FILENAME: &str = "kr_earnings_calendar.json";
+pub const KR_EARNINGS_FILENAME: &str = crate::desk_collect::kr_earnings::KR_EARNINGS_CALENDAR_FILE;
 /// A source dated more than this many calendar days before today is `STALE` (the dashboard's
 /// calendar-day fallback for a once-a-day producer: a weekend plus one day).
 pub const MAX_AGE_CALENDAR_DAYS: i64 = 3;

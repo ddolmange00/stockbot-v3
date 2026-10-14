@@ -43,6 +43,7 @@ use serde_json::Value;
 use super::config::{Config, LogConfig};
 use super::log_capture::RotatingLog;
 use super::{Result, SupervisorError, lock, os, sibling_exe};
+use crate::service::Request;
 
 const HEALTH_EVERY: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_secs(5);
@@ -270,16 +271,21 @@ fn pump(stream: impl Read + Send + 'static, log: Log, tag: &'static str) {
     });
 }
 
-fn send(stdin: &mut ChildStdin, request: &str) -> bool {
+/// One control line, as the stack's supervisor writes it (`Managed::send`: the
+/// [`Request`]'s serde form and a newline); false when it could not be written.
+fn send(stdin: &mut ChildStdin, request: &Request) -> bool {
+    let Ok(payload) = serde_json::to_string(request) else {
+        return false;
+    };
     stdin
-        .write_all(format!("{{\"request\":\"{request}\"}}\n").as_bytes())
+        .write_all(format!("{payload}\n").as_bytes())
         .and_then(|()| stdin.flush())
         .is_ok()
 }
 
 fn stop(process: &mut Process, stdin: &mut ChildStdin, log: &Log, why: &str, name: &str) {
     log.write(&format!("stop {name} pid {}: {why}", process.id()));
-    send(stdin, "STOP");
+    send(stdin, &Request::Stop);
     let deadline = Instant::now() + STOP_GRACE;
     loop {
         match process.try_wait() {
@@ -429,7 +435,7 @@ pub fn run(
                 return Ok(());
             }
             if last_health.is_none_or(|at| at.elapsed() >= HEALTH_EVERY) {
-                send(&mut stdin, "HEALTH");
+                send(&mut stdin, &Request::Health);
                 last_health = Some(Instant::now());
             }
             std::thread::sleep(POLL);

@@ -54,7 +54,8 @@ pub const US_MARKET_BRIEF_FILE: &str = "us_market_brief.json";
 /// `US_MARKET_BRIEF_SCHEMA_VERSION`.
 pub const US_MARKET_BRIEF_SCHEMA_VERSION: &str = "us_market_brief.v2";
 /// The official macro ledger below the state directory.
-pub const MACRO_RELEASE_STORE: &str = "macro_releases.sqlite3";
+pub const MACRO_RELEASE_STORE: &str =
+    crate::legacy_import::desk_projection::macro_release::STORE_FILENAME;
 /// `_FOMC_SCHEDULE_SOURCE`: the FOMC schedule rows the brief's calendar leaves out.
 pub const FOMC_SCHEDULE_SOURCE: &str = "FED_FOMC_CALENDAR";
 /// `finnhub_client._BASE_URL`.

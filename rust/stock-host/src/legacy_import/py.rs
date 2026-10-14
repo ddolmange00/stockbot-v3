@@ -228,6 +228,37 @@ pub fn py_strip(text: &str) -> &str {
     text.trim_matches(is_py_space)
 }
 
+/// Python `int(text)` for ASCII digits: surrounding whitespace, one sign, `_` between digits.
+pub fn py_int(text: &str) -> Option<i64> {
+    let text = text.trim_matches(is_py_space);
+    let (negative, digits) = match text.as_bytes().first()? {
+        b'-' => (true, &text[1..]),
+        b'+' => (false, &text[1..]),
+        _ => (false, text),
+    };
+    let bytes = digits.as_bytes();
+    if bytes.is_empty() || !bytes[0].is_ascii_digit() || !bytes[bytes.len() - 1].is_ascii_digit() {
+        return None;
+    }
+    let mut value: i64 = 0;
+    let mut previous_underscore = false;
+    for byte in bytes {
+        if *byte == b'_' {
+            if previous_underscore {
+                return None;
+            }
+            previous_underscore = true;
+            continue;
+        }
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        previous_underscore = false;
+        value = value.checked_mul(10)?.checked_add(i64::from(byte - b'0'))?;
+    }
+    Some(if negative { -value } else { value })
+}
+
 /// Python `str.splitlines()` (line boundaries only; the separators are dropped).
 pub fn py_splitlines(text: &str) -> Vec<&str> {
     let mut lines = Vec::new();

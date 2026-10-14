@@ -406,7 +406,7 @@ pub fn kr_macro_calendar(read: &JsonRead, now_us: i64) -> Value {
 
 /// `readers._read_versioned_section(..., "open_gap_forecast.json", schema="open_gap_forecast.v1")`.
 pub fn open_gap_forecast(read: &JsonRead) -> Value {
-    const SCHEMA: &str = "open_gap_forecast.v1";
+    const SCHEMA: &str = crate::desk_collect::market_data::OPEN_GAP_FORECAST_SCHEMA;
     if let JsonRead::Broken(reason) = read {
         return json!({
             "schema": SCHEMA, "status": "BROKEN", "as_of": null, "rows": [],

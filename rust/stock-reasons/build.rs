@@ -328,6 +328,7 @@ fn main() {
 
     // (owner, code) and alias checks, row by row.
     let mut all: BTreeMap<String, Vec<String>> = BTreeMap::new(); // code -> owners holding it
+    let mut all_aliases: BTreeSet<String> = BTreeSet::new();
     for o in &owners {
         let file = &o.owner.id;
         let mut codes = BTreeSet::new();
@@ -412,6 +413,7 @@ fn main() {
             for a in &r.aliases {
                 assert!(valid_code(a), "{at}: 별칭 {a} 형식");
                 assert!(aliases.insert(a.as_str()), "{at}: 별칭 {a} 중복");
+                all_aliases.insert(a.clone());
             }
             if let Some(ret) = &r.retired {
                 assert!(
@@ -427,6 +429,14 @@ fn main() {
                 "{file}.toml: 별칭 {a} 가 같은 소유의 코드와 같음"
             );
         }
+    }
+    // A string is a reason (a code or an old spelling) or out of scope, never both: the coverage
+    // test would place it twice and a reader could take it either way (lead 6e 2026-10-14).
+    for code in &out_codes {
+        assert!(
+            !all.contains_key(*code) && !all_aliases.contains(*code),
+            "_out_of_scope.toml {code}: 사유 코드 · 별칭과 겹침 — 둘 중 하나에만 둔다"
+        );
     }
     // Cross-owner references: same_as / retired.by must exist; a string held by two owners
     // must say whether it means the same thing.
