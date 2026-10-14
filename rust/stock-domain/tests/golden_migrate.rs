@@ -2530,6 +2530,33 @@ fn execution_generation_8_to_9_admits_the_live_venue_and_carries_every_row() {
     drop(db);
     let migrated = Connection::open(scratch.path()).expect("reopen");
     assert_broker_contract(&migrated, "migrated 8 -> 9");
+    // The backup-stop ledger (CRIT-1) arrives empty, its rules whole.
+    assert_eq!(count(&migrated, "toss_backup_stops"), 0);
+    let row = |state: &str, id: &str| {
+        format!(
+            "INSERT INTO toss_backup_stops VALUES ('KR-LIVE-1', '005930', 'KR:005930', '{state}', \
+             {id}, 'sb0123456789abcdef0123456789abcdef', 10, 0, 970, 0, '2026-11-13', 1, 1)"
+        )
+    };
+    migrated
+        .execute_batch(&row("WATCHING", "'cond-1'"))
+        .expect("a standing conditional");
+    for (state, id, why) in [
+        ("WATCHING", "NULL", "a WATCHING row names its conditional"),
+        (
+            "PENDING_CREATE",
+            "'cond-2'",
+            "a create in flight has no id yet",
+        ),
+        ("ARMED", "NULL", "an unknown state"),
+    ] {
+        let sql = row(state, id).replace("'005930'", "'000660'");
+        assert!(migrated.execute_batch(&sql).is_err(), "{why}");
+    }
+    assert!(
+        migrated.execute_batch(&row("UNKNOWN", "NULL")).is_err(),
+        "one row per (account, symbol)"
+    );
 }
 
 /// `human.sqlite` generation 3 → 4 adds the live approval ledger

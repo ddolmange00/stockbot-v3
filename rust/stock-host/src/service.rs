@@ -1553,6 +1553,37 @@ impl HostService {
         self.durable.live_outbox_room()
     }
 
+    /// Execd: writes a live account's backup stop to its ledger
+    /// (`toss_backup_stops`, safety audit CRIT-1) — before the conditional
+    /// write it precedes. A failed write is returned (the venue then sends
+    /// nothing) and, being a durable failure, fences like any other.
+    pub fn put_backup_stop(
+        &mut self,
+        account_id: &str,
+        stop: &crate::execution::toss_venue::BackupStop,
+        now: Time,
+    ) -> Result<()> {
+        self.guard(now)?;
+        let result = self.durable.put_backup_stop(account_id, stop, now);
+        self.storage_result(result)
+    }
+
+    /// Execd: removes a live account's backup-stop row (nothing of ours stands
+    /// on the symbol).
+    pub fn remove_backup_stop(&mut self, account_id: &str, symbol: &str, now: Time) -> Result<()> {
+        self.guard(now)?;
+        let result = self.durable.remove_backup_stop(account_id, symbol);
+        self.storage_result(result)
+    }
+
+    /// Execd: a live account's backup-stop rows, as the ledger holds them.
+    pub fn backup_stops(
+        &self,
+        account_id: &str,
+    ) -> Result<Vec<crate::execution::toss_venue::BackupStop>> {
+        self.durable.backup_stops(account_id)
+    }
+
     /// The transport's evidence that the open connection is not silent: a
     /// whole frame of it arrived at `arrived_mono` (this process's monotonic
     /// frame) and waits in the transport's queue. The frame itself is still

@@ -161,3 +161,32 @@ CREATE TRIGGER IF NOT EXISTS execution_broker_submits_outcome_forward
 CREATE TRIGGER IF NOT EXISTS execution_broker_submits_no_delete
   BEFORE DELETE ON execution_broker_submits
   BEGIN SELECT RAISE(ABORT, 'execution_broker_submits is append-only'); END;
+
+-- The Toss live venue's broker-side backup stops (generation 9, safety audit
+-- CRIT-1): one conditional SINGLE MARKET SELL per (account, symbol), each state
+-- written before the write it precedes, so a restart or a key change never
+-- leaves an orphan or creates a duplicate. A row present is a conditional that
+-- stands or may stand: WATCHING (its id), PENDING_CREATE / PENDING_MODIFY /
+-- PENDING_CANCEL (a write in flight), UNKNOWN (an answer lost - only Toss's
+-- OPEN conditional list decides). A confirmed cancel, or a list proving
+-- nothing stands, deletes the row; a rollback is refused while any row is here.
+CREATE TABLE IF NOT EXISTS toss_backup_stops (
+  account_id      TEXT    NOT NULL CHECK (length(account_id) > 0),
+  symbol          TEXT    NOT NULL CHECK (length(symbol) > 0),
+  instrument_id   TEXT    NOT NULL CHECK (length(instrument_id) > 0),
+  state           TEXT    NOT NULL CHECK (state IN ('PENDING_CREATE', 'WATCHING',
+                    'PENDING_MODIFY', 'PENDING_CANCEL', 'UNKNOWN')),
+  conditional_id  TEXT    CHECK (conditional_id IS NULL OR length(conditional_id) > 0),
+  client_order_id TEXT    NOT NULL CHECK (length(client_order_id) = 36),
+  qty_raw         INTEGER NOT NULL CHECK (qty_raw > 0),
+  qty_scale       INTEGER NOT NULL CHECK (qty_scale BETWEEN 0 AND 18),
+  trigger_raw     INTEGER NOT NULL CHECK (trigger_raw > 0),
+  trigger_scale   INTEGER NOT NULL CHECK (trigger_scale BETWEEN 0 AND 18),
+  expire_date     TEXT    NOT NULL CHECK (length(expire_date) = 10),
+  sent_at_ns      INTEGER NOT NULL CHECK (sent_at_ns >= 0),
+  updated_at_ns   INTEGER NOT NULL CHECK (updated_at_ns >= 0),
+  PRIMARY KEY (account_id, symbol),
+  CHECK (state NOT IN ('WATCHING', 'PENDING_MODIFY', 'PENDING_CANCEL')
+         OR conditional_id IS NOT NULL),
+  CHECK (state <> 'PENDING_CREATE' OR conditional_id IS NULL)
+) STRICT;

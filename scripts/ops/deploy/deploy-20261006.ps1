@@ -2361,19 +2361,20 @@ function Invoke-Rollback {
     $paper = Get-PaperHoldingReason $State $VenvPy (Join-Path $DeployDir 'shadow_config.json')
     Assert (-not $paper) "rollback REFUSED: $paper"
     Log 'paper accounts: no holding or working order'
-    # 0b. the live execd's book (STAGE-BOUNDARIES 9-5) holds no order and no fill: they are real-money records the
-    #     restored databases would not know. Fail-closed while it cannot be read; an empty one is moved aside in step
-    #     3 - its link session would not match the restored runtime's.
+    # 0b. the live execd's book (STAGE-BOUNDARIES 9-5) holds no order, no fill and no backup stop (toss_backup_stops:
+    #     a row is a broker conditional SELL that stands or may stand - safety audit CRIT-1): they are real-money
+    #     records the restored databases would not know. Fail-closed while it cannot be read; an empty one is moved
+    #     aside in step 3 - its link session would not match the restored runtime's.
     $liveDb = Join-Path $LiveExecdState 'execution.sqlite'
     if (Test-Path -LiteralPath $liveDb) {
-        $c = Invoke-Native $VenvPy @($StateDbPy, 'count', '--db', "$liveDb=orders,fills")
+        $c = Invoke-Native $VenvPy @($StateDbPy, 'count', '--db', "$liveDb=orders,fills,toss_backup_stops")
         Assert ($c.ExitCode -eq 0) "rollback REFUSED: the live execd's book $liveDb cannot be read ($($c.Text.Trim()))"
         $held = 0
         foreach ($db in (($c.Text | ConvertFrom-Json).rows.PSObject.Properties)) {
             foreach ($table in $db.Value.PSObject.Properties) { $held += [int]$table.Value }
         }
-        Assert ($held -eq 0) "rollback REFUSED: the live execd's book holds $held order/fill row(s) - hand the live accounts over first"
-        Log 'live execd: no order or fill'
+        Assert ($held -eq 0) "rollback REFUSED: the live execd's book holds $held order/fill/backup-stop row(s) - hand the live accounts over and cancel their conditionals first"
+        Log 'live execd: no order, fill or backup stop'
     }
     # 1. nothing restarts or reads behind us
     if (Get-TaskOrNull $TaskWatchdog.Path $TaskWatchdog.Name) {

@@ -19,7 +19,7 @@
 //! | what an ambiguous send became ([`TossLiveVenue::match_unknown`]) | inside the idempotency window the same request under the same key (Toss answers the first result); past it the order lists, a **unique** match only |
 //! | what the account can spend ([`TossLiveVenue::cash_observation`]) | the cached `cashBuyingPower`, never a zero for a missing one |
 //! | what the account holds ([`TossLiveVenue::observe`]) | the cached holdings, for a pair with no order working |
-//! | the broker-side backup stop ([`TossLiveVenue::sync_backup_stops`]) | one conditional SINGLE per open lot below its stop |
+//! | the broker-side backup stop ([`TossLiveVenue::sync_backup_stops`]) | one conditional SINGLE per symbol below its lots' stops, every state in execd's ledger before the write ([`backup`]) |
 //!
 //! Every call into `stock-broker-toss` is behind [`TossBrokerIo`], and its one
 //! production implementation is `toss_venue::api` (feature `toss-live`): this
@@ -69,8 +69,8 @@
 //!
 //! [`BACKUP_STOP_BUFFER_BP`] (how far below the lot's stop the broker's backup
 //! trigger sits); whether a `WATCHING` conditional order reserves sellable
-//! quantity (the contract reads it as not reserving — a duplicate sale is
-//! refused by sellable quantity — so our protective sell never waits on it);
+//! quantity (taken as yes, the worst case: our own `SELL` reduces it first,
+//! waiting at most `backup::BACKUP_SELL_HOLD_NS`);
 //! whether a `DAY` order's end at the regular close arrives as a
 //! `realtime-order` row; extended-session orders (the body has no session
 //! field: a protective exit there is sent and Toss's answer recorded).
@@ -108,6 +108,8 @@ use crate::execution::BrokerAttempt;
 /// The production [`TossBrokerIo`]: the one place `stock-broker-toss` is named.
 #[cfg(feature = "toss-live")]
 pub mod api;
+/// The broker-side backup stops and their ledger (safety audit CRIT-1).
+pub mod backup;
 
 // ───────────────────────────────────────────────────────────── constants
 
@@ -627,6 +629,12 @@ pub trait TossBrokerIo {
     ) -> TossSend<String>;
     /// `cancelConditionalOrder`.
     fn cancel_conditional(&mut self, conditional_id: &str, wait: Duration) -> TossSend<()>;
+    /// Asks for Toss's `OPEN` conditional list, every page (the answer arrives
+    /// through [`TossBrokerIo::conditional_orders`]).
+    fn request_conditional_orders(&mut self);
+    /// The newest **whole** `OPEN` conditional list and when it was received;
+    /// `None` before one (a list cut short by paging is not kept).
+    fn conditional_orders(&self) -> Option<Stamped<Vec<TossConditional>>>;
     /// The newest account answers.
     fn account(&self) -> TossAccountCache;
     /// Order rows received since the last drain, `realtime-order` and `GET`.
@@ -949,6 +957,8 @@ struct LiveOrder {
     order_id: Option<String>,
     /// Its side, when the venue saw the order (a send or a seat).
     side: Option<Side>,
+    /// Its shares, when the venue saw the order.
+    qty: Option<Qty>,
 }
 
 /// A cancel the venue sent and the broker has not answered for good.
@@ -1009,47 +1019,150 @@ pub struct LiveLotProtection {
     pub stop: Price,
 }
 
-/// One backup stop the venue keeps.
+/// Where one backup conditional stands in execd's ledger (`backup`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum BackupState {
+    /// A create was written to the ledger and sent; its answer not yet held.
+    PendingCreate,
+    /// It stands at Toss under `conditional_id`.
+    Watching,
+    /// A modify of `conditional_id` was sent; its answer not yet held.
+    PendingModify,
+    /// A cancel of `conditional_id` was sent; its answer not yet held.
+    PendingCancel,
+    /// An answer was lost (or a restart found a write in flight): only Toss's
+    /// `OPEN` conditional list decides.
+    Unknown,
+}
+
+/// One symbol's backup stop, as execd's ledger holds it (`backup`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BackupStop {
-    /// The lot.
-    pub lot_key: String,
+    /// The symbol (the ledger's key with the account).
+    pub symbol: String,
     /// Its instrument.
     pub instrument: String,
-    /// The conditional order's current id (a modify issues a new one).
-    pub conditional_id: String,
+    /// Where it stands.
+    pub state: BackupState,
+    /// The conditional order's current id (a modify issues a new one); `None`
+    /// before a create's answer.
+    pub conditional_id: Option<String>,
+    /// The create's idempotency key.
+    pub client_order_id: String,
     /// Its shares.
     pub qty: Qty,
     /// Its trigger.
     pub trigger: Price,
-    /// When it was placed or last modified (wall ns).
+    /// Its expiry date as sent (`YYYY-MM-DD`): an in-window re-ask is the same
+    /// body.
+    pub expire_date: String,
+    /// When its last write was sent (wall ns).
+    pub sent_at_ns: i64,
+    /// When it was last confirmed (wall ns).
     pub at_ns: i64,
+}
+
+/// One conditional order of Toss's `OPEN` list (`GET /api/v1/conditional-orders`,
+/// every page), as the venue judges it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TossConditional {
+    /// Its id.
+    pub conditional_id: String,
+    /// The symbol.
+    pub symbol: String,
+    /// Standing — `WATCHING`, `PAUSED`, `ORDERING`, or a status this build does
+    /// not know (counted as standing).
+    pub active: bool,
+    /// Of our kind — `SINGLE`, `MARKET`, its one leg a `SELL` — or of a shape
+    /// this build does not know (counted as ours).
+    pub ours_shape: bool,
+    /// Its shares.
+    pub quantity: TossDec,
+    /// Its trigger.
+    pub trigger: Option<TossDec>,
+}
+
+/// execd's backup-stop ledger (`execution.sqlite` `toss_backup_stops`), the
+/// venue's only durable state: written **before** each conditional write
+/// (`backup` module doc). A write that fails sends nothing.
+pub trait BackupLedger {
+    /// Writes `stop` as it stands now (inserted or replaced).
+    ///
+    /// # Errors
+    ///
+    /// Why it was not written.
+    fn put(&mut self, account_id: &str, stop: &BackupStop) -> Result<(), String>;
+    /// Removes `symbol`'s row: nothing of ours stands there.
+    ///
+    /// # Errors
+    ///
+    /// Why it was not removed.
+    fn remove(&mut self, account_id: &str, symbol: &str) -> Result<(), String>;
+}
+
+/// A ledger that keeps nothing (a venue with no execd book: the goldens of the
+/// pure rules).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoBackupLedger;
+
+impl BackupLedger for NoBackupLedger {
+    fn put(&mut self, _account_id: &str, _stop: &BackupStop) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn remove(&mut self, _account_id: &str, _symbol: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Our own `SELL` waiting for its symbol's conditional to be reduced (`backup`).
+#[derive(Clone, Debug)]
+struct SellHold {
+    symbol: String,
+    qty: Qty,
+    since_ns: i64,
 }
 
 /// What one backup-stop write did.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "outcome", rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum BackupOutcome {
-    /// A conditional was placed for the lot.
+    /// A conditional was placed for the symbol.
     Placed {
-        /// The lot.
-        lot_key: String,
+        /// The symbol.
+        symbol: String,
         /// Its trigger.
         trigger: Price,
     },
-    /// The lot's stop rose (or its shares moved): the conditional was modified.
+    /// The lots' stop rose (or their shares moved): the conditional was
+    /// modified.
     Moved {
-        /// The lot.
-        lot_key: String,
+        /// The symbol.
+        symbol: String,
         /// The old trigger.
         from: Price,
         /// The new trigger.
         to: Price,
     },
-    /// The lot closed: its conditional was cancelled.
+    /// No lot is left on the symbol: its conditional was cancelled.
     Cancelled {
-        /// The lot.
-        lot_key: String,
+        /// The symbol.
+        symbol: String,
+    },
+    /// A lost answer settled from Toss's list: the one conditional of our kind
+    /// standing on the symbol is the ledger's.
+    Adopted {
+        /// The symbol.
+        symbol: String,
+        /// The conditional.
+        conditional_id: String,
+    },
+    /// A lost answer settled from Toss's list: nothing of ours stands on the
+    /// symbol; the row is gone.
+    Cleared {
+        /// The symbol.
+        symbol: String,
     },
     /// A conditional fired after our own sale and its order was refused by
     /// sellable quantity — the duplicate the contract expects to be refused.
@@ -1068,8 +1181,8 @@ pub enum BackupOutcome {
     },
     /// The write was refused, did not leave, or its answer was lost.
     Failed {
-        /// The lot.
-        lot_key: String,
+        /// The symbol (or the instrument, when it has no symbol).
+        symbol: String,
         /// Why (the broker's code, `NOT_SENT`, `UNKNOWN`).
         reason: String,
     },
@@ -1214,16 +1327,23 @@ pub struct TossLiveVenue {
     /// The live execd meets the credential-ownership contract
     /// (`safety::CredentialOwnership`), as the deployment measured it.
     ownership_ok: bool,
-    /// The backup stops, by lot.
+    /// The backup stops, by symbol, as the ledger holds them (`backup`).
     backups: BTreeMap<String, BackupStop>,
     /// The latest backup outcomes.
     backup_outcomes: Vec<BackupOutcome>,
-    /// When a backup-stop write of each lot was last tried and did not take.
+    /// When a backup-stop write of each symbol was last tried and did not
+    /// take (or a lost create was last asked again).
     backup_tried: BTreeMap<String, i64>,
-    /// Backup-stop creates whose answer was lost, by lot: the request and when
-    /// it was first sent — asked again under the same key inside its window
-    /// only.
-    backup_unknown: BTreeMap<String, (TossBackupStop, i64)>,
+    /// When the ledger was seated; `None` before — no conditional write.
+    backup_seated_ns: Option<i64>,
+    /// The seated ledger was reconciled against Toss's list read after it.
+    backup_reconciled: bool,
+    /// When the conditional list was last asked for.
+    conditional_asked_ns: Option<i64>,
+    /// Our own `SELL`s waiting for their symbol's conditional, by intent.
+    sell_holds: BTreeMap<String, SellHold>,
+    /// The lots last handed to [`TossLiveVenue::sync_backup_stops`].
+    last_lots: Vec<LiveLotProtection>,
 }
 
 impl std::fmt::Debug for TossLiveVenue {
@@ -1301,7 +1421,11 @@ impl TossLiveVenue {
             backups: BTreeMap::new(),
             backup_outcomes: Vec::new(),
             backup_tried: BTreeMap::new(),
-            backup_unknown: BTreeMap::new(),
+            backup_seated_ns: None,
+            backup_reconciled: false,
+            conditional_asked_ns: None,
+            sell_holds: BTreeMap::new(),
+            last_lots: Vec::new(),
         })
     }
 
@@ -1474,6 +1598,7 @@ impl TossLiveVenue {
                 instrument: instrument.clone(),
                 order_id: None,
                 side: None,
+                qty: None,
             })
             .order_id = Some(order_id.to_string());
     }
@@ -1500,10 +1625,12 @@ impl TossLiveVenue {
                         instrument: order.instrument_id().clone(),
                         order_id: None,
                         side: None,
+                        qty: None,
                     });
             }
             if let Some(live) = self.orders.get_mut(order.intent_id()) {
                 live.side = Some(order.side());
+                live.qty = Some(order.qty());
             }
         }
     }
@@ -2439,37 +2566,6 @@ impl TossLiveVenue {
         Ok(price)
     }
 
-    fn backup_request(
-        &self,
-        lot: &LiveLotProtection,
-        trigger: Price,
-        now_ns: i64,
-    ) -> Result<TossBackupStop, String> {
-        let symbol = self.symbol(&lot.instrument)?.to_string();
-        let expire =
-            kst_date(now_ns.saturating_add(BACKUP_STOP_LIFETIME_DAYS * 86_400 * 1_000_000_000));
-        let expire_date = format!(
-            "{}-{}-{}",
-            expire.get(0..4).unwrap_or("0000"),
-            expire.get(4..6).unwrap_or("00"),
-            expire.get(6..8).unwrap_or("00")
-        );
-        Ok(TossBackupStop {
-            client_order_id: client_order_id(&format!(
-                "backup:{}:{}:{}:{}",
-                self.config.account_id,
-                lot.lot_key,
-                trigger.raw(),
-                lot.qty.raw()
-            )),
-            market: self.config.market,
-            symbol,
-            quantity: lot.qty,
-            trigger,
-            expire_date,
-        })
-    }
-
     fn note_backup(&mut self, outcome: BackupOutcome) {
         self.backup_outcomes.push(outcome);
         if self.backup_outcomes.len() > MAX_BACKUP_OUTCOMES {
@@ -2485,11 +2581,10 @@ impl TossLiveVenue {
         if row.side != Side::Sell {
             return;
         }
-        let guarded = self.backups.values().any(|backup| {
-            self.symbols
-                .get(&backup.instrument)
-                .is_some_and(|symbol| symbol.symbol().eq_ignore_ascii_case(&row.symbol))
-        });
+        let guarded = self
+            .backups
+            .keys()
+            .any(|symbol| symbol.eq_ignore_ascii_case(&row.symbol));
         if !guarded {
             return;
         }
@@ -2524,255 +2619,6 @@ impl TossLiveVenue {
             }
             _ => {}
         }
-    }
-
-    /// Keeps one backup stop per open live lot of `lots` (module doc, §9-4
-    /// "보호 공백"): placed for a new lot, modified when the lot's trigger rose
-    /// or its shares moved (never lowered — the stop is raise-only), cancelled
-    /// once the lot is gone. At most [`MAX_BACKUP_WRITES_PER_SYNC`] writes per
-    /// call; the rest wait for the next. Our own protective sell never waits on
-    /// any of it.
-    pub fn sync_backup_stops(
-        &mut self,
-        lots: &[LiveLotProtection],
-        now_ns: i64,
-    ) -> Vec<BackupOutcome> {
-        self.clock_ns = self.clock_ns.max(now_ns);
-        let mut outcomes = Vec::new();
-        if self.io.order_capable().is_err() {
-            return outcomes;
-        }
-        let mut writes = 0_usize;
-        let wanted: BTreeMap<&str, &LiveLotProtection> = lots
-            .iter()
-            .filter(|lot| lot.qty.raw() > 0)
-            .map(|lot| (lot.lot_key.as_str(), lot))
-            .collect();
-        // A lot gone while its create's answer was lost: the conditional may
-        // stand and cannot be named — an operator's.
-        let lost: Vec<String> = self
-            .backup_unknown
-            .keys()
-            .filter(|key| !wanted.contains_key(key.as_str()))
-            .cloned()
-            .collect();
-        for key in lost {
-            let reason = format!(
-                "{BACKUP_STOP_UNKNOWN}: lot {key} is gone and its backup stop's create answer was lost — a conditional may still stand at the broker, an operator decides"
-            );
-            self.escalate(&format!("backup:{key}"), &reason);
-        }
-        // Gone lots first: a conditional left behind would sell a holding the
-        // book no longer has.
-        let gone: Vec<String> = self
-            .backups
-            .keys()
-            .filter(|key| !wanted.contains_key(key.as_str()))
-            .cloned()
-            .collect();
-        for key in gone {
-            if writes >= MAX_BACKUP_WRITES_PER_SYNC {
-                return outcomes;
-            }
-            writes += 1;
-            let Some(backup) = self.backups.get(&key).cloned() else {
-                continue;
-            };
-            let outcome = match self
-                .io
-                .cancel_conditional(&backup.conditional_id, self.config.submit_wait)
-            {
-                TossSend::Accepted(()) => {
-                    self.backups.remove(&key);
-                    BackupOutcome::Cancelled { lot_key: key }
-                }
-                TossSend::Refused { status, code, .. } if status == 404 || status == 422 => {
-                    // Already fired, expired or gone: nothing left to cancel.
-                    self.backups.remove(&key);
-                    BackupOutcome::Failed {
-                        lot_key: key,
-                        reason: format!("HTTP {status} {code}: no conditional left to cancel"),
-                    }
-                }
-                other => BackupOutcome::Failed {
-                    lot_key: key,
-                    reason: send_reason(&other),
-                },
-            };
-            self.note_backup(outcome.clone());
-            outcomes.push(outcome);
-        }
-        for (key, lot) in wanted {
-            if writes >= MAX_BACKUP_WRITES_PER_SYNC {
-                break;
-            }
-            if self
-                .backup_tried
-                .get(key)
-                .is_some_and(|at| now_ns.saturating_sub(*at) < BACKUP_RETRY_NS)
-            {
-                continue;
-            }
-            let trigger = match self.backup_trigger(lot.stop) {
-                Ok(trigger) => trigger,
-                Err(reason) => {
-                    let outcome = BackupOutcome::Failed {
-                        lot_key: key.to_string(),
-                        reason,
-                    };
-                    self.note_backup(outcome.clone());
-                    outcomes.push(outcome);
-                    continue;
-                }
-            };
-            let held = self.backups.get(key).cloned();
-            // Raise-only: a trigger is moved up with the stop, never down; a
-            // change of shares keeps the higher of the two triggers.
-            let trigger = match &held {
-                Some(backup)
-                    if backup.trigger.scale() == trigger.scale()
-                        && backup.trigger.raw() > trigger.raw() =>
-                {
-                    backup.trigger
-                }
-                _ => trigger,
-            };
-            let moved = held
-                .as_ref()
-                .map(|backup| backup.qty != lot.qty || backup.trigger != trigger);
-            if moved == Some(false) {
-                continue;
-            }
-            // A create whose answer was lost: the same request under the same
-            // key, inside its window only; past it, an operator's.
-            if held.is_none()
-                && let Some((pending, first_sent_ns)) = self.backup_unknown.get(key).cloned()
-            {
-                if !self.io.resend_is_idempotent(first_sent_ns, now_ns) {
-                    let reason = format!(
-                        "{BACKUP_STOP_UNKNOWN}: the backup stop of lot {key} was sent and its answer lost past the key's window — whether it stands is an operator's"
-                    );
-                    self.escalate(&format!("backup:{key}"), &reason);
-                    continue;
-                }
-                writes += 1;
-                let outcome = match self
-                    .io
-                    .create_conditional(&pending, self.config.submit_wait)
-                {
-                    TossSend::Accepted(conditional_id) => {
-                        self.backup_unknown.remove(key);
-                        self.backups.insert(
-                            key.to_string(),
-                            BackupStop {
-                                lot_key: key.to_string(),
-                                instrument: lot.instrument.as_str().to_string(),
-                                conditional_id,
-                                qty: pending.quantity,
-                                trigger: pending.trigger,
-                                at_ns: now_ns,
-                            },
-                        );
-                        BackupOutcome::Placed {
-                            lot_key: key.to_string(),
-                            trigger: pending.trigger,
-                        }
-                    }
-                    other => {
-                        self.backup_tried.insert(key.to_string(), now_ns);
-                        BackupOutcome::Failed {
-                            lot_key: key.to_string(),
-                            reason: send_reason(&other),
-                        }
-                    }
-                };
-                self.note_backup(outcome.clone());
-                outcomes.push(outcome);
-                continue;
-            }
-            let request = match self.backup_request(lot, trigger, now_ns) {
-                Ok(request) => request,
-                Err(reason) => {
-                    let outcome = BackupOutcome::Failed {
-                        lot_key: key.to_string(),
-                        reason,
-                    };
-                    self.note_backup(outcome.clone());
-                    outcomes.push(outcome);
-                    continue;
-                }
-            };
-            writes += 1;
-            let answer = match &held {
-                None => self
-                    .io
-                    .create_conditional(&request, self.config.submit_wait),
-                Some(backup) => self.io.modify_conditional(
-                    &backup.conditional_id,
-                    &request,
-                    self.config.submit_wait,
-                ),
-            };
-            let outcome = match answer {
-                TossSend::Accepted(conditional_id) => {
-                    let outcome = match &held {
-                        None => BackupOutcome::Placed {
-                            lot_key: key.to_string(),
-                            trigger,
-                        },
-                        Some(backup) => BackupOutcome::Moved {
-                            lot_key: key.to_string(),
-                            from: backup.trigger,
-                            to: trigger,
-                        },
-                    };
-                    self.backup_tried.remove(key);
-                    self.backups.insert(
-                        key.to_string(),
-                        BackupStop {
-                            lot_key: key.to_string(),
-                            instrument: lot.instrument.as_str().to_string(),
-                            conditional_id,
-                            qty: lot.qty,
-                            trigger,
-                            at_ns: now_ns,
-                        },
-                    );
-                    outcome
-                }
-                TossSend::Unknown { stage } => {
-                    self.backup_tried.insert(key.to_string(), now_ns);
-                    match &held {
-                        None => {
-                            self.backup_unknown
-                                .insert(key.to_string(), (request.clone(), now_ns));
-                        }
-                        Some(_) => {
-                            // A modify issues a new id; with its answer lost
-                            // the conditional cannot be named any more.
-                            let reason = format!(
-                                "{BACKUP_STOP_UNKNOWN}: the backup stop of lot {key} was modified and the answer lost ({stage}) — which conditional stands is an operator's"
-                            );
-                            self.escalate(&format!("backup:{key}"), &reason);
-                        }
-                    }
-                    BackupOutcome::Failed {
-                        lot_key: key.to_string(),
-                        reason: format!("UNKNOWN: {stage}"),
-                    }
-                }
-                other => {
-                    self.backup_tried.insert(key.to_string(), now_ns);
-                    BackupOutcome::Failed {
-                        lot_key: key.to_string(),
-                        reason: send_reason(&other),
-                    }
-                }
-            };
-            self.note_backup(outcome.clone());
-            outcomes.push(outcome);
-        }
-        outcomes
     }
 }
 
@@ -2974,6 +2820,18 @@ impl BrokerAdapter for TossLiveVenue {
                 .or_insert(now_ns);
             return BrokerSubmitOutcome::Withdrawn { reason };
         }
+        // CRIT-1 / CRIT-4: the symbol's backup conditional is reduced to what
+        // the SELL leaves before the SELL goes (a WATCHING conditional is taken
+        // to reserve sellable quantity) — never longer than
+        // `backup::BACKUP_SELL_HOLD_NS`.
+        if order.side() == Side::Sell
+            && let Some(reason) = self.backup_holds_sell(order, now_ns)
+        {
+            self.unsent
+                .entry(order.intent_id().to_string())
+                .or_insert(now_ns);
+            return BrokerSubmitOutcome::Withdrawn { reason };
+        }
         let answer = self.io.create(&request, self.config.submit_wait);
         if let TossSend::Withdrawn { reason } = &answer {
             self.unsent
@@ -2992,8 +2850,12 @@ impl BrokerAdapter for TossLiveVenue {
                 instrument: order.instrument_id().clone(),
                 order_id: None,
                 side: None,
-            })
-            .side = Some(order.side());
+                qty: None,
+            });
+        if let Some(live) = self.orders.get_mut(order.intent_id()) {
+            live.side = Some(order.side());
+            live.qty = Some(order.qty());
+        }
         match answer {
             TossSend::Accepted(order_id) => {
                 let Ok(broker_order_id) = OrderId::new(broker_order_id(&order_id)) else {

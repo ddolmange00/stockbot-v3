@@ -197,7 +197,8 @@ use super::kis_venue::{
 };
 use super::market_feed::{FeedAdvance, FeedError, ShadowMarketFeed};
 use super::toss_venue::{
-    BackupOutcome, LiveLotProtection, LivePreflight, LiveVenueStatus, ReaskGate, TossLiveVenue,
+    BackupLedger, BackupOutcome, BackupStop, LiveLotProtection, LivePreflight, LiveVenueStatus,
+    ReaskGate, TossLiveVenue,
 };
 use super::{
     ArmResults, BookReconcile, CrashPoint, ExecutionAdapter, IntentHandoff, KillSource,
@@ -205,6 +206,27 @@ use super::{
 };
 use crate::service::{HostError, HostService, Time};
 use stock_domain::execution::OrderState;
+
+/// execd's backup-stop ledger for a live venue's sync
+/// (`toss_venue::BackupLedger` over `HostService`, safety audit CRIT-1).
+struct HostBackupLedger<'a> {
+    host: &'a mut HostService,
+    now: Time,
+}
+
+impl BackupLedger for HostBackupLedger<'_> {
+    fn put(&mut self, account_id: &str, stop: &BackupStop) -> Result<(), String> {
+        self.host
+            .put_backup_stop(account_id, stop, self.now)
+            .map_err(|error| error.to_string())
+    }
+
+    fn remove(&mut self, account_id: &str, symbol: &str) -> Result<(), String> {
+        self.host
+            .remove_backup_stop(account_id, symbol, self.now)
+            .map_err(|error| error.to_string())
+    }
+}
 
 /// How far back a paper venue seats execd's sealed orders at its first tick
 /// (working ones are always seated): late notices of a day's orders still
@@ -2718,6 +2740,15 @@ impl ExecdDriver {
                 host.account_book(&account, now.unix_ns.saturating_sub(PAPER_SEAT_WINDOW_NS))?;
             if !self.lives[live].seated {
                 self.lives[live].venue.seat(&book);
+                // The backup-stop ledger (CRIT-1): a ledger that does not read
+                // seats nothing, and the venue then writes no conditional.
+                match host.backup_stops(&account) {
+                    Ok(rows) => self.lives[live].venue.seat_backups(rows, now.unix_ns),
+                    Err(HostError::Contract(reason)) => {
+                        tick.faults.push(format!("backup ledger: {reason}"));
+                    }
+                    Err(error) => return Err(error.into()),
+                }
                 self.lives[live].seated = true;
             }
             for booked in &book {
@@ -2782,7 +2813,14 @@ impl ExecdDriver {
                 }
             }
             if let Some(lots) = self.lives[live].protection.clone() {
-                let outcomes = self.lives[live].venue.sync_backup_stops(&lots, now.unix_ns);
+                let mut ledger = HostBackupLedger {
+                    host: &mut *host,
+                    now,
+                };
+                let outcomes =
+                    self.lives[live]
+                        .venue
+                        .sync_backup_stops(&lots, &mut ledger, now.unix_ns);
                 report.backup_stops.extend(outcomes);
             }
             self.lives[live].status = Some(self.lives[live].venue.status(&book, now.unix_ns));

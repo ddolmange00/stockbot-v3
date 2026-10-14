@@ -9,7 +9,7 @@
 //! |---|---|
 //! | `config::TossCredentials::load(&Path)` | the account's explicit env file, nothing else |
 //! | `transport::ReqwestTransport::new(Duration)`, `client::TossClient::new(transport, credentials, Option<&Path>)` | the shared token cache dir (the broker view's) |
-//! | `TossClient::{access_token, accounts, holdings, buying_power, open_orders, closed_orders, order}` | reads, `&mut self`, async |
+//! | `TossClient::{access_token, accounts, holdings, buying_power, open_orders, closed_orders, order, conditional_orders_page}` | reads, `&mut self`, async |
 //! | `model::single_brokerage_account(&[Account])` | `accountSeq` at boot |
 //! | `order::TossOrderSender::new(&mut client)` → `create_order`, `cancel_order`, `create_conditional_order`, `modify_conditional_order`, `cancel_conditional_order` | writes, feature `order-submit` only |
 //! | `request::{NewOrder, OrderSize, OrderCreateRequest, ClientOrderId, ConditionLeg, ConditionalOrderSpec, ConditionalOrderCreateRequest, ConditionalOrderModifyRequest}`, `read::OrderFilter` | request bodies, built and validated by the client |
@@ -52,9 +52,9 @@ use stock_domain::market::MarketId;
 use stock_position::Side;
 
 use super::{
-    Stamped, TossAccountCache, TossBackupStop, TossBrokerIo, TossChannel, TossDec, TossHolding,
-    TossListStatus, TossMatch, TossNewOrder, TossOrderRow, TossOrderStatus, TossOrderType,
-    TossSend, TossTif,
+    Stamped, TossAccountCache, TossBackupStop, TossBrokerIo, TossChannel, TossConditional, TossDec,
+    TossHolding, TossListStatus, TossMatch, TossNewOrder, TossOrderRow, TossOrderStatus,
+    TossOrderType, TossSend, TossTif,
 };
 
 /// How often the buying power and the holdings are asked for.
@@ -65,6 +65,11 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 pub const CLOSED_MAX_PAGES: usize = 10;
 /// How far back the `CLOSED` list is read (days, KST dates).
 pub const CLOSED_LOOKBACK_DAYS: i64 = 2;
+/// How many `OPEN` conditional pages a list read follows; a list longer than
+/// that is not kept (the venue never judges a cut list).
+pub const CONDITIONAL_MAX_PAGES: usize = 10;
+/// Conditional orders per page (the spec's maximum).
+pub const CONDITIONAL_PAGE_LIMIT: u32 = 100;
 /// The first and the longest wait before a realtime reconnect.
 const RECONNECT_FIRST: Duration = Duration::from_secs(1);
 const RECONNECT_MAX: Duration = Duration::from_secs(60);
@@ -234,6 +239,28 @@ fn row(order: &model::Order, received_at_ns: i64, realtime: bool) -> Option<Toss
     })
 }
 
+/// The venue's view of one conditional of the `OPEN` list (CRIT-1): standing
+/// and of our kind unless the code says otherwise — an unknown status or shape
+/// counts as standing and ours, so the venue never creates beside it.
+fn conditional(item: &model::ConditionalOrderDetailResponse) -> TossConditional {
+    use model::ConditionalOrderStatus as S;
+    let active = !matches!(item.status, S::Ordered | S::Completed | S::Expired);
+    let ours_shape = matches!(
+        item.order_kind,
+        model::ConditionalOrderType::Single | model::ConditionalOrderType::Unknown(_)
+    ) && !matches!(item.order_type, model::OrderType::Limit)
+        && !matches!(item.first.order_side, model::Side::Buy)
+        && item.second.is_none();
+    TossConditional {
+        conditional_id: item.conditional_order_id.clone(),
+        symbol: item.symbol.clone(),
+        active,
+        ours_shape,
+        quantity: dec(&item.quantity),
+        trigger: item.first.trigger_price.as_ref().map(dec),
+    }
+}
+
 /// The client `Order` of a venue row (for the client's matcher).
 fn order_of(row: &TossOrderRow) -> Option<model::Order> {
     let status = match &row.status {
@@ -371,6 +398,10 @@ struct State {
     closed_at: Option<i64>,
     /// Why the service cannot send (boot failed); `None` while it can.
     broken: Option<String>,
+    /// The venue asked for the `OPEN` conditional list.
+    conditionals_wanted: bool,
+    /// The newest whole `OPEN` conditional list.
+    conditionals: Option<Stamped<Vec<TossConditional>>>,
     /// The token the realtime handshake sends, refreshed by the worker.
     token: Option<stock_broker_toss::secret::SecretString>,
 }
@@ -551,6 +582,15 @@ impl TossBrokerIo for TossService {
         }
     }
 
+    fn request_conditional_orders(&mut self) {
+        lock(&self.shared).conditionals_wanted = true;
+        self.shared.notify.notify_one();
+    }
+
+    fn conditional_orders(&self) -> Option<Stamped<Vec<TossConditional>>> {
+        lock(&self.shared).conditionals.clone()
+    }
+
     fn account(&self) -> TossAccountCache {
         lock(&self.shared).account.clone()
     }
@@ -678,6 +718,11 @@ async fn worker(shared: &Shared, client: &mut Client, account_seq: i64, market: 
             }
             continue;
         }
+        let conditionals = std::mem::take(&mut lock(shared).conditionals_wanted);
+        if conditionals {
+            read_conditionals(shared, client, account_seq).await;
+            continue;
+        }
         if tokio::time::Instant::now() >= next_refresh {
             refresh(shared, client, account_seq, market).await;
             next_refresh = tokio::time::Instant::now() + ACCOUNT_REFRESH;
@@ -758,6 +803,42 @@ async fn read_list(shared: &Shared, client: &mut Client, account_seq: i64, statu
     match status {
         TossListStatus::Open => state.open_at = Some(at),
         TossListStatus::Closed => state.closed_at = Some(at),
+    }
+}
+
+/// Every page of the `OPEN` conditional list (CRIT-1), kept only when whole: a
+/// refused page or more than [`CONDITIONAL_MAX_PAGES`] keep the last whole
+/// list, and the venue asks again.
+async fn read_conditionals(shared: &Shared, client: &mut Client, account_seq: i64) {
+    let at = now_ns();
+    let mut items = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..CONDITIONAL_MAX_PAGES {
+        let Ok(page) = client
+            .conditional_orders_page(
+                account_seq,
+                model::ListStatus::Open,
+                None,
+                cursor.as_deref(),
+                CONDITIONAL_PAGE_LIMIT,
+            )
+            .await
+        else {
+            return;
+        };
+        items.extend(page.conditional_orders.iter().map(conditional));
+        match (page.has_next, page.next_cursor) {
+            (false, _) => {
+                lock(shared).conditionals = Some(Stamped {
+                    value: items,
+                    at_ns: at,
+                });
+                return;
+            }
+            (true, Some(next)) => cursor = Some(next),
+            // More pages and no cursor to them: not whole.
+            (true, None) => return,
+        }
     }
 }
 

@@ -31,6 +31,9 @@ use stock_execution::{
 use stock_host::execution::kis_venue::{PaperCostSchedule, UnknownVerdict, WorkingVerdict};
 use stock_host::execution::live_approval::{LiveApprovalRead, LiveApprovalSource};
 use stock_host::execution::toss_venue::{
+    BackupLedger, BackupState, BackupStop, NoBackupLedger, Stamped, TossConditional, TossHolding,
+};
+use stock_host::execution::toss_venue::{
     BackupOutcome, LiveLotProtection, ReaskGate, TossAccountCache, TossBackupStop, TossBrokerIo,
     TossChannel, TossDec, TossListStatus, TossLiveVenue, TossLiveVenueConfig, TossMatch,
     TossNewOrder, TossOrderRow, TossOrderStatus, TossOrderType, TossSend, TossTif,
@@ -62,6 +65,11 @@ struct Script {
     matched: Option<TossMatch>,
     account: TossAccountCache,
     next_conditional: u32,
+    /// The `OPEN` conditional list the scripted broker answers with.
+    conditional_list: Option<Stamped<Vec<TossConditional>>>,
+    conditional_lists_asked: usize,
+    /// What a conditional modify answers (default: accepted).
+    modify_answer: Option<TossSend<String>>,
 }
 
 #[derive(Clone, Default)]
@@ -133,6 +141,9 @@ impl TossBrokerIo for ScriptIo {
         self.with(|s| {
             s.conditional_modifies
                 .push((conditional_id.to_string(), stop.clone()));
+            if let Some(answer) = s.modify_answer.clone() {
+                return answer;
+            }
             s.next_conditional += 1;
             TossSend::Accepted(format!("cond-{}", s.next_conditional))
         })
@@ -143,6 +154,14 @@ impl TossBrokerIo for ScriptIo {
             s.conditional_cancels.push(conditional_id.to_string());
             TossSend::Accepted(())
         })
+    }
+
+    fn request_conditional_orders(&mut self) {
+        self.with(|s| s.conditional_lists_asked += 1);
+    }
+
+    fn conditional_orders(&self) -> Option<Stamped<Vec<TossConditional>>> {
+        self.with(|s| s.conditional_list.clone())
     }
 
     fn account(&self) -> TossAccountCache {
@@ -866,37 +885,131 @@ fn a_sell_cancels_the_accounts_working_buy_on_its_symbol_first() {
 
 // ── the broker-side backup stop ─────────────────────────────────────────────
 
+/// The ledger as the goldens keep it: every write in order.
+#[derive(Default)]
+struct MemLedger {
+    writes: Vec<(String, Option<BackupState>)>,
+}
+
+impl BackupLedger for MemLedger {
+    fn put(&mut self, _account_id: &str, stop: &BackupStop) -> Result<(), String> {
+        self.writes.push((stop.symbol.clone(), Some(stop.state)));
+        Ok(())
+    }
+
+    fn remove(&mut self, _account_id: &str, symbol: &str) -> Result<(), String> {
+        self.writes.push((symbol.to_string(), None));
+        Ok(())
+    }
+}
+
+/// The scripted broker holds `shares` of the symbol and answers an `OPEN`
+/// conditional list of `standing`, both at `at`.
+fn broker_state(io: &ScriptIo, shares: i64, standing: Vec<TossConditional>, at: i64) {
+    io.with(|s| {
+        s.account.holdings = Some(Stamped {
+            value: vec![TossHolding {
+                symbol: SYMBOL.to_string(),
+                quantity: TossDec::new(shares.into(), 0),
+            }],
+            at_ns: at,
+        });
+        s.conditional_list = Some(Stamped {
+            value: standing,
+            at_ns: at,
+        });
+    });
+}
+
+fn conditional_of_ours(id: &str, shares: i64, trigger: i64) -> TossConditional {
+    TossConditional {
+        conditional_id: id.to_string(),
+        symbol: SYMBOL.to_string(),
+        active: true,
+        ours_shape: true,
+        quantity: TossDec::new(shares.into(), 0),
+        trigger: Some(TossDec::new(trigger.into(), 0)),
+    }
+}
+
+fn lot(key: &str, shares: i64, stop: i64) -> LiveLotProtection {
+    LiveLotProtection {
+        lot_key: key.to_string(),
+        instrument: instrument(),
+        qty: Qty::new(shares, 0).unwrap(),
+        stop: Price::new(stop, 0).unwrap(),
+    }
+}
+
+/// CRIT-1: one conditional per symbol, every state in the ledger before the
+/// write it precedes; nothing written before the list read after the seat.
 #[test]
-fn the_backup_stop_follows_its_lot_and_a_late_fire_is_recorded_refused() {
+fn the_backup_stop_follows_its_symbol_through_the_ledger_and_a_late_fire_is_recorded_refused() {
     let io = ScriptIo::new();
     let mut venue = venue(&io, 10_000_000);
-    let lot = |stop: i64| LiveLotProtection {
-        lot_key: "pos-1".to_string(),
-        instrument: instrument(),
-        qty: Qty::new(10, 0).unwrap(),
-        stop: Price::new(stop, 0).unwrap(),
-    };
-    // Placed below the stop by the buffer, on the tick grid.
-    let outcomes = venue.sync_backup_stops(&[lot(1_000)], 1_000);
+    let mut ledger = MemLedger::default();
+    // Not seated: nothing.
     assert!(
-        matches!(&outcomes[..], [BackupOutcome::Placed { trigger, .. }] if trigger.raw() == 970)
+        venue
+            .sync_backup_stops(&[lot("pos-1", 10, 1_000)], &mut ledger, 500)
+            .is_empty()
+    );
+    venue.seat_backups(Vec::new(), 600);
+    // Seated, no list read after the seat: nothing, the list asked for.
+    assert!(
+        venue
+            .sync_backup_stops(&[lot("pos-1", 10, 1_000)], &mut ledger, 700)
+            .is_empty()
+    );
+    assert!(io.with(|s| s.conditional_lists_asked) >= 1);
+    assert!(ledger.writes.is_empty());
+    broker_state(&io, 10, Vec::new(), 800);
+    // Two lots of one symbol: one conditional of their sum, the higher stop's
+    // trigger, below it by the buffer on the tick grid.
+    let outcomes = venue.sync_backup_stops(
+        &[lot("pos-1", 6, 1_000), lot("pos-2", 4, 900)],
+        &mut ledger,
+        1_000,
+    );
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Placed { trigger, .. }] if trigger.raw() == 970),
+        "{outcomes:?}"
     );
     let placed = io.with(|s| s.conditional_creates[0].clone());
     assert_eq!(
         (placed.symbol.as_str(), placed.quantity.raw()),
         (SYMBOL, 10)
     );
+    assert_eq!(
+        ledger.writes,
+        [
+            (SYMBOL.to_string(), Some(BackupState::PendingCreate)),
+            (SYMBOL.to_string(), Some(BackupState::Watching)),
+        ],
+        "written before the create, then its answer"
+    );
+    let both = [lot("pos-1", 6, 1_000), lot("pos-2", 4, 900)];
     // Nothing moved: nothing written.
-    assert!(venue.sync_backup_stops(&[lot(1_000)], 2_000).is_empty());
+    assert!(
+        venue
+            .sync_backup_stops(&both, &mut ledger, 2_000)
+            .is_empty()
+    );
     // The stop rose: the conditional is moved up (a new id).
-    let outcomes = venue.sync_backup_stops(&[lot(1_100)], 3_000);
+    let raised = [lot("pos-1", 6, 1_100), lot("pos-2", 4, 900)];
+    let outcomes = venue.sync_backup_stops(&raised, &mut ledger, 3_000);
     assert!(
         matches!(&outcomes[..], [BackupOutcome::Moved { from, to, .. }]
-        if from.raw() == 970 && to.raw() == 1_067)
+        if from.raw() == 970 && to.raw() == 1_067),
+        "{outcomes:?}"
     );
     assert_eq!(io.with(|s| s.conditional_modifies[0].0.clone()), "cond-1");
     // A lower stop never lowers it.
-    assert!(venue.sync_backup_stops(&[lot(1_000)], 4_000).is_empty());
+    assert!(
+        venue
+            .sync_backup_stops(&both, &mut ledger, 4_000)
+            .is_empty()
+    );
 
     // The conditional fired after our own sale: its order refused by sellable
     // quantity — recorded, nothing escalated.
@@ -928,13 +1041,178 @@ fn the_backup_stop_follows_its_lot_and_a_late_fire_is_recorded_refused() {
         status.manual_intervention
     );
 
-    // The lot closed: its conditional is cancelled.
-    let outcomes = venue.sync_backup_stops(&[], 7_000);
-    assert!(matches!(&outcomes[..], [BackupOutcome::Cancelled { .. }]));
+    // No lot left: the conditional is cancelled and its row removed.
+    let outcomes = venue.sync_backup_stops(&[], &mut ledger, 7_000);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Cancelled { .. }]),
+        "{outcomes:?}"
+    );
     assert_eq!(
         io.with(|s| s.conditional_cancels.clone()),
         vec!["cond-2".to_string()]
     );
+    assert_eq!(
+        ledger.writes.last(),
+        Some(&(SYMBOL.to_string(), None)),
+        "the row goes with the conditional"
+    );
+}
+
+/// CRIT-1 at a restart: a WATCHING row whose conditional the list read after
+/// the seat does not show is settled from the list — the one of our kind
+/// standing there is adopted, never a second created; a conditional of our
+/// kind the ledger does not know is an operator's, and nothing is created
+/// beside it.
+#[test]
+fn a_restart_adopts_from_the_list_and_never_creates_beside_an_orphan() {
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    let seated = BackupStop {
+        symbol: SYMBOL.to_string(),
+        instrument: instrument().as_str().to_string(),
+        state: BackupState::Watching,
+        conditional_id: Some("cond-old".to_string()),
+        client_order_id: stock_host::execution::toss_venue::client_order_id("k"),
+        qty: Qty::new(10, 0).unwrap(),
+        trigger: Price::new(970, 0).unwrap(),
+        expire_date: "2026-11-13".to_string(),
+        sent_at_ns: 1,
+        at_ns: 1,
+    };
+    venue.seat_backups(vec![seated], 100);
+    broker_state(
+        &io,
+        10,
+        vec![conditional_of_ours("cond-new", 10, 970)],
+        40_000_000_200,
+    );
+    let outcomes = venue.sync_backup_stops(&[lot("pos-1", 10, 1_000)], &mut ledger, 40_000_000_300);
+    assert!(
+        outcomes.iter().any(|outcome| matches!(
+            outcome,
+            BackupOutcome::Adopted { conditional_id, .. } if conditional_id == "cond-new"
+        )),
+        "{outcomes:?}"
+    );
+    assert!(
+        io.with(|s| s.conditional_creates.is_empty()),
+        "never a second"
+    );
+
+    // A fresh venue, an empty ledger, and one of our kind standing at Toss.
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    venue.seat_backups(Vec::new(), 100);
+    broker_state(&io, 10, vec![conditional_of_ours("cond-x", 10, 970)], 200);
+    venue.sync_backup_stops(&[lot("pos-1", 10, 1_000)], &mut ledger, 300);
+    assert!(io.with(|s| s.conditional_creates.is_empty()));
+    assert!(
+        venue
+            .status(&[], 300)
+            .manual_intervention
+            .iter()
+            .any(|line| line.contains("BACKUP_STOP_ORPHAN"))
+    );
+}
+
+/// CRIT-1: a modify whose answer was lost (or answered 404) is not "gone": an
+/// operator is told, the row is UNKNOWN, and only a list read after the write
+/// settled decides — here nothing stands, so the row clears and the next sync
+/// places a new one.
+#[test]
+fn a_lost_modify_is_settled_from_the_list() {
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    venue.seat_backups(Vec::new(), 100);
+    broker_state(&io, 10, Vec::new(), 200);
+    venue.sync_backup_stops(&[lot("pos-1", 10, 1_000)], &mut ledger, 300);
+    io.with(|s| {
+        s.modify_answer = Some(TossSend::Refused {
+            status: 404,
+            code: "conditional-order-not-found".to_string(),
+            message: String::new(),
+        })
+    });
+    let outcomes = venue.sync_backup_stops(&[lot("pos-1", 10, 1_100)], &mut ledger, 400);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Failed { .. }]),
+        "{outcomes:?}"
+    );
+    assert_eq!(
+        ledger.writes.last(),
+        Some(&(SYMBOL.to_string(), Some(BackupState::Unknown)))
+    );
+    assert!(
+        venue
+            .status(&[], 400)
+            .manual_intervention
+            .iter()
+            .any(|line| line.contains("BACKUP_STOP_UNKNOWN"))
+    );
+    // A list read too early decides nothing.
+    assert!(
+        venue
+            .sync_backup_stops(&[lot("pos-1", 10, 1_100)], &mut ledger, 500)
+            .is_empty()
+    );
+    // One read after the write settled: nothing stands — cleared.
+    broker_state(&io, 10, Vec::new(), 400 + 31_000_000_000);
+    let outcomes = venue.sync_backup_stops(
+        &[lot("pos-1", 10, 1_100)],
+        &mut ledger,
+        400 + 31_000_000_100,
+    );
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Cleared { .. }]),
+        "{outcomes:?}"
+    );
+}
+
+/// CRIT-4 / MED: our own SELL waits while the symbol's conditional holds more
+/// than the SELL leaves; the next sync reduces it, and the SELL goes.
+#[test]
+fn a_sell_waits_for_its_symbols_conditional_to_be_reduced() {
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    venue.seat_backups(Vec::new(), 1);
+    broker_state(&io, 10, Vec::new(), 2);
+    let lots = [lot("pos-1", 10, 1_000)];
+    venue.sync_backup_stops(&lots, &mut ledger, 3);
+    let sell = limit_plan(
+        "t-sell-backup",
+        "lot-1",
+        Side::Sell,
+        4,
+        Purpose::ProtectiveExit,
+        0,
+        30,
+    );
+    let order = order_of(&sell, TimeInForce::Day);
+    io.with(|s| s.create_answers = vec![TossSend::Accepted("ord-s".to_string())]);
+    let at = world.tick().unix_ns;
+    assert!(matches!(
+        venue.submit(&order, at),
+        BrokerSubmitOutcome::Withdrawn { .. }
+    ));
+    let outcomes = venue.sync_backup_stops(&lots, &mut ledger, at + 1);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Moved { .. }]),
+        "{outcomes:?}"
+    );
+    assert_eq!(
+        io.with(|s| s.conditional_modifies[0].1.quantity.raw()),
+        6,
+        "reduced to what the SELL leaves"
+    );
+    assert!(matches!(
+        venue.submit(&order, at + 2),
+        BrokerSubmitOutcome::Accepted { .. }
+    ));
 }
 
 /// Without the order sender (a build without `toss-live-order`) nothing is
@@ -949,7 +1227,11 @@ fn a_venue_without_the_order_sender_sends_nothing_and_states_it() {
         !evidence.enable_trading(),
         "no sender: not a declared live account"
     );
-    assert!(venue.sync_backup_stops(&[], 1).is_empty());
+    assert!(
+        venue
+            .sync_backup_stops(&[], &mut NoBackupLedger, 1)
+            .is_empty()
+    );
     let status = venue.status(&[], 1);
     assert!(status.on_blockers.contains(&"LIVE_ORDER_FEATURE_ABSENT"));
     assert!(!status.order_capability);
