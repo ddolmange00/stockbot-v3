@@ -472,8 +472,8 @@ use super::{
 };
 use crate::execution::{
     AllocationCommit, CancelRequest, CandidateCommit, CapitalView, CrashPoint,
-    ExecutionEventRecord, ExecutionPlan, HoldRecord, OpenLot, PositionCommit, RunLink, RunOpening,
-    RunnerState, TickCommit, TickReceipt,
+    ExecutionEventRecord, ExecutionPlan, HoldRecord, HumanResolution, HumanResolutionKind, OpenLot,
+    PositionCommit, RunLink, RunOpening, RunnerState, TickCommit, TickReceipt,
 };
 use crate::service::{Clock, HostError, HostService, ReadinessSource, Result, Time};
 use stock_data::screen::setups::Timing;
@@ -2501,6 +2501,8 @@ struct Gathered {
     planned_lots: BTreeSet<String>,
     /// Accounts with a link or a plan: each needs an open run.
     accounts: BTreeSet<String>,
+    /// A person's order handoffs this tick resolves (§9-3), written with its commit.
+    human: Vec<HumanResolution>,
 }
 
 /// The Shadow runner (module doc).
@@ -6319,6 +6321,18 @@ impl Runner {
             mains = self.starter_lots(host, &reads, &drafts, at, &mut gathered, &mut report)?;
         }
 
+        // ⑥¾ a person's orders (§9-3): placed before the planner's entries, which then plan in
+        // the cash, the daily room and the frames they left; every one resolved in this commit.
+        self.human_orders(
+            host,
+            &reads,
+            &views,
+            at,
+            decides,
+            &mut gathered,
+            &mut report,
+        )?;
+
         // ⑦ one planner batch per account, in the room the exits left — the
         // triggers, then the starters of the candidates still waiting.
         if decides || !drafts.is_empty() {
@@ -7786,6 +7800,384 @@ impl Runner {
     /// the live link (their ids carry the account's suffix,
     /// `plan::account_suffix`), every other frame the primary. Without the live
     /// link every frame is the primary's (`DurableExecution::link_of`).
+    /// ⑥¾ A person's orders (`plan/impl/STAGE-BOUNDARIES.md` §9-3, lead 6e 2026-10-14): every
+    /// unresolved order handoff of the runner's accounts that this tick can answer, resolved in
+    /// its commit ([`HumanResolution`]). One past its TTL is `EXPIRY`. On a deciding tick a
+    /// `NEW_ENTRY` is placed as the person asked ([`Runner::place_entry`]) — its lot opened in
+    /// management, its plan beside the planner's, its handoff `ISSUED` — or `REFUSED` with its
+    /// code; an exits-first or catching-up tick places none, and the handoff waits for the next,
+    /// its TTL permitting. A handoff of an account this runner does not run is not its to
+    /// resolve.
+    #[allow(clippy::too_many_arguments)]
+    fn human_orders(
+        &mut self,
+        host: &HostService,
+        reads: &[AccountRead],
+        views: &[TruthView],
+        at: Pit4,
+        decides: bool,
+        gathered: &mut Gathered,
+        report: &mut TickReport,
+    ) -> Result<()> {
+        use stock_runtime::human::HumanHandoff;
+        let handoffs = match host.unresolved_order_handoffs() {
+            Ok(handoffs) => handoffs,
+            Err(error) => {
+                report.refuse("human_orders", "HUMAN_HANDOFFS_NOT_READ", &error);
+                return Ok(());
+            }
+        };
+        let now_ns = at.decision_at_ns();
+        let version = self
+            .active
+            .members
+            .get(super::human::HUMAN_MANUAL)
+            .map(|member| member.verified.compiled.frozen.ir.identity.version.clone())
+            .unwrap_or_default();
+        for handoff in handoffs {
+            let Some(read) = reads
+                .iter()
+                .find(|read| read.key.account_id() == handoff.account().as_str())
+            else {
+                continue;
+            };
+            let account = read.key.account_id().to_owned();
+            let expired = |command: &str, position_id: String| HumanResolution {
+                command_id: command.to_owned(),
+                position_id,
+                resolution: HumanResolutionKind::Expiry,
+                cause: command.to_owned(),
+                code: None,
+            };
+            match &handoff {
+                HumanHandoff::Entry {
+                    command_id,
+                    instrument_id,
+                    expires_at_ns,
+                    ..
+                } => {
+                    if now_ns > *expires_at_ns {
+                        let position_id = super::human::entry_position(
+                            &account,
+                            instrument_id,
+                            &version,
+                            command_id.as_str(),
+                            now_ns,
+                        );
+                        gathered
+                            .human
+                            .push(expired(command_id.as_str(), position_id));
+                    } else if decides
+                        && let Some(resolution) =
+                            self.place_entry(host, read, &handoff, views, at, gathered, report)?
+                    {
+                        gathered.human.push(resolution);
+                    }
+                }
+                // A person's add, cancel and correction: placed by their own steps; past the TTL
+                // with none of them acting, `EXPIRY`.
+                HumanHandoff::Add {
+                    command_id,
+                    position,
+                    expires_at_ns,
+                    ..
+                } if now_ns > *expires_at_ns => {
+                    gathered
+                        .human
+                        .push(expired(command_id.as_str(), position.position_id.clone()));
+                }
+                HumanHandoff::Cancel {
+                    command_id,
+                    order,
+                    expires_at_ns,
+                    ..
+                }
+                | HumanHandoff::Modify {
+                    command_id,
+                    order,
+                    expires_at_ns,
+                    ..
+                } if now_ns > *expires_at_ns => {
+                    gathered
+                        .human
+                        .push(expired(command_id.as_str(), order.position_id.clone()));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// A person's `NEW_ENTRY` placed on `read`'s account (§9-3): `Some(ISSUED)` with its lot
+    /// opened in management and its plan, links and frames gathered; `Some(REFUSED)` with the
+    /// code and the cause — the account's brakes ([`super::human::account_block`]), no active
+    /// `HUMAN_MANUAL`, the order the person asked not formable ([`super::human::entry`]: the
+    /// instrument, the time in force, the quote, the stop line), the cash the account has free
+    /// after the tick's earlier buys, a live account's declared caps, or the lot's opening
+    /// refused; `None` while the account's link has no frame for it this tick (asked again next
+    /// tick, its TTL permitting).
+    #[allow(clippy::too_many_arguments)]
+    fn place_entry(
+        &mut self,
+        host: &HostService,
+        read: &AccountRead,
+        handoff: &stock_runtime::human::HumanHandoff,
+        views: &[TruthView],
+        at: Pit4,
+        gathered: &mut Gathered,
+        report: &mut TickReport,
+    ) -> Result<Option<HumanResolution>> {
+        use super::human::{
+            self, CASH_SHORT, EntryAsk, EntryTerms, HUMAN_MANUAL, HUMAN_ORDER_BLOCKED,
+            HUMAN_ORDER_ISSUED, HUMAN_ORDER_UNPLACEABLE, HUMAN_PACKAGE_NOT_ACTIVE,
+            HUMAN_PLAYBOOK_ZONES_UNREAD, HumanRefusal, NEW_RISK_NOT_READY, QUOTE_ABSENT,
+            QUOTE_UNUSABLE,
+        };
+        use stock_strategy::ir::RuntimeState;
+        let stock_runtime::human::HumanHandoff::Entry {
+            command_id,
+            instrument_id,
+            quantity,
+            order,
+            stop_line,
+            playbook,
+            confirm_high_value,
+            expires_at_ns,
+            ..
+        } = handoff
+        else {
+            return Ok(None);
+        };
+        let now_ns = at.decision_at_ns();
+        let account = read.key.account_id().to_owned();
+        let market = read.key.market();
+        let package = self
+            .active
+            .members
+            .get(HUMAN_MANUAL)
+            .filter(|member| member.runtime_state == RuntimeState::Active)
+            .map(|member| member.verified.compiled.clone());
+        let version = package
+            .as_ref()
+            .map(|package| package.frozen.ir.identity.version.clone())
+            .unwrap_or_default();
+        let position_id = human::entry_position(
+            &account,
+            instrument_id,
+            &version,
+            command_id.as_str(),
+            now_ns,
+        );
+        let refused = |refusal: HumanRefusal| {
+            Some(HumanResolution {
+                command_id: command_id.as_str().to_owned(),
+                position_id: position_id.clone(),
+                resolution: HumanResolutionKind::Refused,
+                cause: refusal.cause,
+                code: Some(refusal.code.to_owned()),
+            })
+        };
+        // The account's brakes, as the planner's gate 2 reads them, and its scoped kills.
+        if let Err(why) = &read.new_risk {
+            return Ok(refused(HumanRefusal::new(
+                HUMAN_ORDER_BLOCKED,
+                format!("{NEW_RISK_NOT_READY}: {why}"),
+            )));
+        }
+        if let Some(block) = human::account_block(&read.view, instrument_id) {
+            return Ok(refused(block));
+        }
+        if let Some(playbook) = playbook {
+            return Ok(refused(HumanRefusal::new(
+                HUMAN_PLAYBOOK_ZONES_UNREAD,
+                format!(
+                    "{}: no zone statement of {instrument_id} is read for a person's lot yet",
+                    playbook.code()
+                ),
+            )));
+        }
+        let Some(package) = package else {
+            return Ok(refused(HumanRefusal::new(
+                HUMAN_ORDER_UNPLACEABLE,
+                HUMAN_PACKAGE_NOT_ACTIVE,
+            )));
+        };
+        let unplaceable = |why: String| HumanRefusal::new(HUMAN_ORDER_UNPLACEABLE, why);
+        let Ok(instrument) = InstrumentId::new(instrument_id.clone()) else {
+            return Ok(refused(unplaceable(format!(
+                "INSTRUMENT_NOT_OF_ACCOUNT: {instrument_id} is no instrument id"
+            ))));
+        };
+        let price = |fixed: Fixed| Price::new(fixed.raw(), fixed.scale());
+        let (Ok(qty), Ok(stop), Ok(limit)) = (
+            Qty::new(quantity.raw(), quantity.scale()),
+            price(*stop_line),
+            order.limit_price.map(price).transpose(),
+        ) else {
+            return Ok(refused(unplaceable(
+                "PRICE_SCALE: the order's amounts are no price or quantity".to_owned(),
+            )));
+        };
+        // A market buy's reservation: the best ask the gates read (`quote_state`).
+        let ask = match self.quotes.quote(market, instrument_id, now_ns) {
+            Ok(quote) => match (
+                quote_state(quote, now_ns, read.policy.quote_max_age_ns),
+                quote,
+            ) {
+                (QuoteState::Usable, Some(quote)) => Ok(quote.ask()),
+                (QuoteState::Unusable, _) => Err(QUOTE_UNUSABLE),
+                _ => Err(QUOTE_ABSENT),
+            },
+            Err(error) => {
+                report.refuse("human_orders", "QUOTE_NOT_READ", &error);
+                Err(QUOTE_UNUSABLE)
+            }
+        };
+        // The cash the account has free after the tick's earlier buys (`spent`).
+        let view = spent(&spent(&read.view, &gathered.exits)?, &gathered.entries)?;
+        let decided = views.iter().find(|view| view.instrument == *instrument_id);
+        let facts = [EventId::new(format!("human:{command_id}"))
+            .map_err(|_| HostError::Contract("a person's command names no event"))?];
+        let ask_of = EntryAsk {
+            command_id: command_id.as_str(),
+            instrument: &instrument,
+            quantity: qty,
+            limit,
+            tif: human::time_in_force(order.tif),
+            stop_line: stop,
+            confirm_high_value: *confirm_high_value,
+            expires_at_ns: *expires_at_ns,
+        };
+        let terms = EntryTerms {
+            package: &package,
+            account: &read.key,
+            instrument_market: self.markets.get(instrument_id).copied(),
+            mode: read.mode,
+            fees: &read.policy.fees,
+            account_revision: view.account_revision,
+            money_scale: view.scale,
+            ask,
+            price_band: self.price_band(market, instrument_id, now_ns).ok(),
+            fact_ids: &facts,
+            read_digest: command_id.as_str(),
+            decided_at_ns: now_ns,
+            delivery_seq: decided.map_or(0, |view| view.delivery_seq),
+        };
+        let (entry, cursor) = match human::entry(&ask_of, &terms, self.seq) {
+            Ok(entry) => entry,
+            Err(refusal) => return Ok(refused(refusal)),
+        };
+        let reserved = i128::from(entry.plan.reservation_price.raw()) * i128::from(qty.raw())
+            + i128::from(entry.plan.fee_budget.raw());
+        if reserved > i128::from(view.cash_available.raw()) {
+            return Ok(refused(unplaceable(format!(
+                "{CASH_SHORT}: the order reserves {reserved}, the account has {} free",
+                view.cash_available.raw()
+            ))));
+        }
+        // A live account's declared caps (§9-4): the venue's own refusal, stated before the
+        // order is sent rather than burned on it.
+        if let Some(caps) = read.policy.live_caps.as_ref() {
+            let scale = caps.per_order.scale();
+            let notional =
+                crate::execution::live_caps::notional(entry.plan.reservation_price, qty, scale)
+                    .unwrap_or(i128::MAX);
+            if notional > i128::from(caps.per_order.raw()) {
+                return Ok(refused(unplaceable(format!(
+                    "LIVE_ORDER_NOTIONAL_CAP: the order's notional {notional} is above the \
+                     account's per-order cap {}",
+                    caps.per_order.raw()
+                ))));
+            }
+            let taken: i128 = gathered
+                .exits
+                .iter()
+                .chain(&gathered.entries)
+                .filter_map(|plan| {
+                    let intent = plan.intents.first()?;
+                    (intent.account().account_id() == account
+                        && intent.side() == stock_position::Side::Buy)
+                        .then(|| {
+                            crate::execution::live_caps::notional(
+                                intent.limit().unwrap_or(plan.reservation_price),
+                                intent.qty(),
+                                scale,
+                            )
+                            .unwrap_or(i128::MAX)
+                        })
+                })
+                .fold(0_i128, i128::saturating_add);
+            let left = i128::from(caps.daily_left.raw())
+                .saturating_sub(taken)
+                .max(0);
+            if notional > left {
+                return Ok(refused(unplaceable(format!(
+                    "LIVE_DAILY_NEW_RISK_CAP: the order's notional {notional} is above what the \
+                     account's daily new-risk cap leaves today, {left}"
+                ))));
+            }
+        }
+        // A frame on the account's link: none free, the order waits for the next tick.
+        if *self.rooms(host, gathered)?.of(&account) == 0 {
+            report.refuse(
+                "human_orders",
+                "OUTBOX_BACKPRESSURE",
+                format!("{command_id}: the account's link takes no frame this tick"),
+            );
+            return Ok(None);
+        }
+        let mut seq = cursor;
+        let opened = self.manage.open_entry(
+            &EntryOpening {
+                plan: &entry.plan,
+                draft: &entry.draft,
+                atr: decided.and_then(entry_atr),
+                starter: None,
+            },
+            self.composition.boot.calendar(market),
+            &mut seq,
+            at,
+        );
+        let batch = match opened {
+            Ok(batch) => batch,
+            Err(error) => {
+                let cause = if error.code() == "PACKAGE_NOT_LOADED" {
+                    HUMAN_PACKAGE_NOT_ACTIVE.to_owned()
+                } else {
+                    format!("{}: {error}", error.code())
+                };
+                return Ok(refused(unplaceable(cause)));
+            }
+        };
+        self.seq = seq;
+        self.absorb(batch, &account, at, gathered, report);
+        let intent = &entry.plan.intents[0];
+        let issued = HumanResolution {
+            command_id: command_id.as_str().to_owned(),
+            position_id: format!(
+                "{account}:{}",
+                intent
+                    .lot_id()
+                    .map(|lot| lot.as_str().to_owned())
+                    .unwrap_or_default()
+            ),
+            resolution: HumanResolutionKind::Issued,
+            cause: intent.intent_id().as_str().to_owned(),
+            code: Some(HUMAN_ORDER_ISSUED.to_owned()),
+        };
+        for link in entry
+            .draft
+            .links
+            .iter()
+            .chain(std::iter::once(&entry.order))
+        {
+            gathered.links.push((account.clone(), link.clone()));
+        }
+        gathered.accounts.insert(account);
+        gathered.entries.push(entry.plan);
+        Ok(Some(issued))
+    }
+
     fn rooms(&self, host: &HostService, gathered: &Gathered) -> Result<Rooms> {
         let live_accounts: BTreeSet<String> = if host.live_link_enabled() {
             self.accounts
@@ -7801,9 +8193,11 @@ impl Runner {
                 .iter()
                 .any(|account| is_suffixed_lot(intent, account))
         };
+        // Management's plans and a person's entries placed before the planner (§9-3).
         let live_frames = gathered
             .exits
             .iter()
+            .chain(&gathered.entries)
             .filter(|plan| {
                 plan.intents
                     .first()
@@ -7815,7 +8209,7 @@ impl Runner {
                 .iter()
                 .filter(|cancel| on_live(&cancel.intent_id))
                 .count();
-        let frames = gathered.exits.len() + gathered.cancels.len();
+        let frames = gathered.exits.len() + gathered.entries.len() + gathered.cancels.len();
         let left = |free: u64, used: usize| -> Result<usize> {
             let used =
                 u64::try_from(used).map_err(|_| HostError::Contract("a tick's frames overflow"))?;
@@ -10223,7 +10617,8 @@ impl Runner {
             // entry: durable admission deducts them first (`commit_tick`
             // applies the exits' plans before the entries'). The account's
             // triggers and starters then share one snapshot (A7).
-            let view = spent(&read.view, &gathered.exits)?;
+            // A person's entries placed this tick reserve before the planner's (§9-3).
+            let view = spent(&spent(&read.view, &gathered.exits)?, &gathered.entries)?;
             let mut facts = PlanMarket::default();
             // The gate table's inputs (`plan::GateInput::sources`): the account's, then
             // each instrument's, read where its facts are.
@@ -10327,6 +10722,7 @@ impl Runner {
                 let adds: i128 = gathered
                     .exits
                     .iter()
+                    .chain(&gathered.entries)
                     .filter_map(|plan| {
                         let intent = plan.intents.first()?;
                         (intent.account().account_id() == account
@@ -12870,7 +13266,7 @@ impl Runner {
             plans,
             cancels: std::mem::take(&mut gathered.cancels),
             holds: std::mem::take(&mut gathered.holds),
-            human: Vec::new(),
+            human: std::mem::take(&mut gathered.human),
         })
     }
 
