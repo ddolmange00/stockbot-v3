@@ -307,6 +307,15 @@
   // ── 차트 레벨: 봇 레벨(러너 시나리오·보유)은 늘, 계획 자리·패턴 시나리오·참고 레벨은 [차트 읽기]일 때(D3 가) ──
   const planData = $derived(plan.data);
   const botLevels = $derived(botData ? levelsOf(botData.scenario_cards, botData.positions) : []);
+  /** 위 머리(이름 · 가격 줄) — 목차가 화면 밖으로 나간 것을 보고 한 줄로 접는다. */
+  let symEl = $state<HTMLElement | null>(null);
+  /** 접힌 머리의 값 — 위 머리와 같은 값(실시간 현재가, 없으면 마지막 일봉 종가). */
+  const foldedHead = $derived.by(() => {
+    if (!symbol) return null;
+    const pct = liveQuote?.price ? (closedChange ? closedChange.pct : liveQuote.change_pct) : lastChange;
+    const price = liveQuote?.price ?? lastBar?.close ?? null;
+    return { name: displayName ?? symbol, price: price ? priceText(price) : null, change: pct, changeText: pct !== null && pct !== undefined ? signedPct(pct) : null };
+  });
   const tech = $derived(overviewBody?.technicals.value ?? null);
   const refLevels = $derived.by(() => {
     const out: { key: string; price: string; label: string; tone: 'ref' }[] = [];
@@ -413,7 +422,7 @@
   {#snippet nav()}{/snippet}
   {#snippet lead()}
     {#if market && symbol}
-      <div class="sym" aria-label="선택한 종목">
+      <div class="sym" aria-label="선택한 종목" bind:this={symEl}>
         <p class="name-line">
           {#if displayName}
             <span class="name">{displayName}</span>
@@ -433,7 +442,7 @@
         </p>
         <p class="px-line">
           {#if liveQuote?.price}
-            <span class="px tnum" use:tip={'수집기가 KIS 에서 받은 현재가(실시간 보기) — 등락은 전일 종가 대비'}><RollText text={priceText(liveQuote.price)} dir={Math.sign(liveQuote.change_pct ?? 0)} /></span>
+            <span class="px tnum" use:tip={'수집기가 KIS 에서 받은 현재가(실시간 보기) — 등락은 전일 종가 대비'}><RollText text={priceText(liveQuote.price)} dir={Math.sign(liveQuote.change_pct ?? 0)} flash /></span>
             {#if closedChange}
               {#if closedChange.pct !== null}<span class="chg tnum" class:up={closedChange.pct > 0} class:down={closedChange.pct < 0} use:tip={closedChange.why}>{signedPct(closedChange.pct)}</span>{/if}
             {:else if liveQuote.change_pct !== null}
@@ -524,7 +533,7 @@
           {/if}
         </div>
 
-        <SectionIndex market={mkt} {symbol} onjump={jump} />
+        <SectionIndex market={mkt} {symbol} onjump={jump} head={foldedHead} watch={symEl} />
 
         <div class="sections">
           <!-- 절은 종목마다 새로(절이 한 번만 묻는다 — 같은 페이지에서 종목을 바꾸면 화면에 있던 절도 새 종목 본문을 다시 묻게). -->

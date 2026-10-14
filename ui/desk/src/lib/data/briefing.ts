@@ -33,6 +33,7 @@ import {
   listCut,
   looseId,
   nullableObj,
+  num,
   numOrNull,
   obj,
   oneOf,
@@ -1380,6 +1381,11 @@ export interface EventRow {
   importance: string | null;
   /** 분류 칩 — 해석 아님. */
   classification: { category_label: string | null; form_label: string | null; risk_level: string | null } | null;
+  /**
+   * 러너 공시 규칙이 제목을 읽은 결과(G12 — 종목분석 공시 행만, 서버 `stock_strategy::disclosure`): 분류 · 심각도 · 규칙 효과
+   * (BLOCKS_ENTRY · EXITS · FREEZES · CATALYST · WARNS · NONE · EXCLUDED). 제목이 무엇인지일 뿐 보유 로트에 실제로 한 일이 아니다.
+   */
+  kernel?: { category: string; severity: number; reversed: boolean; effects: string[] } | null;
   symbols: EventSymbol[];
   /** 뉴스는 본문을 받은 기사만 해석이 있다(§24 — 못 받았으면 null, 사유는 행 blank_reason). */
   interpretation: EventInterpretation | null;
@@ -1562,6 +1568,16 @@ export function parseEventRow(value: unknown, path: string, sink: RowDefect[]): 
       form_label: textOrNull(opt(c, 'form_label')),
       risk_level: textOrNull(opt(c, 'risk_level')),
     })),
+    ...(Object.hasOwn(o, 'kernel')
+      ? {
+          kernel: nullableObj(opt(o, 'kernel'), `${path}.kernel`, (k, p) => ({
+            category: str(has(k, 'category', p), `${p}.category`),
+            severity: num(has(k, 'severity', p), `${p}.severity`),
+            reversed: has(k, 'reversed', p) === true,
+            effects: list(has(k, 'effects', p), `${p}.effects`, (v, vp) => str(v, vp)),
+          })),
+        }
+      : {}),
     symbols: lenientList(
       opt(o, 'symbols') ?? [],
       `${path}.symbols`,

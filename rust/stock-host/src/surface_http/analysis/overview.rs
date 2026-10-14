@@ -834,6 +834,46 @@ pub fn disclosure_items_assessed(
     items
 }
 
+/// The runner's disclosure kernel on a filing's title (G12): `stock_strategy::disclosure`'s
+/// classification — the one title table the runner gates new risk, exits and freezes on (8-K item
+/// lists first, as the report's risk section reads them) — and the rule effects it carries:
+/// `BLOCKS_ENTRY` · `EXITS` · `FREEZES`, else `CATALYST` (a positive primary, recorded) · `WARNS`
+/// (recorded) · `NONE`; a reversal term = `EXCLUDED`. What the title *is*, not what the runner did
+/// with a lot: that is the runner's state.
+fn kernel_reading(title: &str) -> Value {
+    let reading = stock_strategy::disclosure::classify_8k(title)
+        .unwrap_or_else(|| stock_strategy::disclosure::classify(title));
+    let mut effects: Vec<&str> = Vec::new();
+    if reading.reversed {
+        effects.push("EXCLUDED");
+    } else {
+        if reading.blocks_entry() {
+            effects.push("BLOCKS_ENTRY");
+        }
+        if reading.exits() {
+            effects.push("EXITS");
+        }
+        if reading.freezes() {
+            effects.push("FREEZES");
+        }
+        if effects.is_empty() {
+            effects.push(if reading.severity > 0 {
+                "CATALYST"
+            } else if reading.warns() {
+                "WARNS"
+            } else {
+                "NONE"
+            });
+        }
+    }
+    json!({
+        "category": reading.category,
+        "severity": reading.severity,
+        "reversed": reading.reversed,
+        "effects": effects,
+    })
+}
+
 fn disclosure_item(
     row: &Map<String, Value>,
     inst: &Instrument,
@@ -914,6 +954,7 @@ fn disclosure_item(
     };
     interpretation_reasons.push("방향·리스크 판단 없음 — 생산자 미제공");
     let title = row.get("title").cloned().unwrap_or(Value::Null);
+    let kernel = title.as_str().map_or(Value::Null, kernel_reading);
     let key = micros.unwrap_or_else(|| date_key(date.as_deref()));
     let mut item = json!({
         "id": id,
@@ -931,6 +972,7 @@ fn disclosure_item(
             "form_label": row.get("form_type"),
             "risk_level": row.get("risk_level"),
         },
+        "kernel": kernel,
         "symbols": [{"code": inst.symbol, "name": name, "market": inst.market}],
         "interpretation": {
             "what": title,
@@ -985,6 +1027,10 @@ fn disclosure_item(
             ("filed_date", day_why),
             ("seen_at", no_column.clone()),
             ("title", unexplained("분석 정본 disclosures", "title")),
+            (
+                "kernel",
+                blank::not_applicable("제목 없는 공시 행 — 러너 공시 규칙이 읽을 제목이 없음"),
+            ),
             ("ai_note", no_column.clone()),
             ("provider_text", no_column.clone()),
             ("reaction", no_column),
