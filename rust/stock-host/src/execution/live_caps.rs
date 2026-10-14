@@ -21,6 +21,14 @@ use stock_execution::OrderIntent;
 use stock_position::Side;
 
 /// The KST trade date of `at_ns`, `YYYYMMDD` — the day both caps are counted on.
+///
+/// This is the KST calendar date for every account, a US one included (per
+/// contract, lead 6e 2026-10-14; recorded by safety audit 3 LOW-5, not
+/// changed): the daily new-risk cap resets at KST midnight, 15:00 UTC — in the
+/// middle of a US regular session (KST 22:30/23:30 to 05:00/06:00). One US
+/// session's new risk is therefore counted on two KST dates, and the cap can
+/// admit up to twice its amount across that one session: what was sent before
+/// KST midnight no longer counts after it.
 pub fn trade_date(at_ns: i64) -> String {
     super::kis_venue::kst_date(at_ns)
 }
