@@ -224,7 +224,7 @@ name = "designation_state"
 kind = "feature"
 type = "code"
 owner = "8f"
-note = "the kr_status verdict of the decision date (A16): BLOCKED (a HARD designation - the categories in designation_detail), CLEAR (a market without the source included), UNKNOWN (no observation, a field missing, a code outside the table); a replay with no observation passes by the account axis"
+note = "the kr_status verdict of the decision date (A16; stock_data kr_status::classify_features over the admitted kr_status fields): BLOCKED (a HARD designation), CLEAR (no blocking designation; a market without designations included), UNKNOWN (an admitted answer with a field missing or a code outside the table), NO_SOURCE (no features lake or no master id), NO_OBSERVATION (no answer since the session began); the Replay exemption is the definition's (designation_unobserved := NO_SOURCE or NO_OBSERVATION), designation_detail not built yet"
 
 [[value]]
 name = "compose_outcome"
