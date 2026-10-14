@@ -104,6 +104,7 @@ stock-host     → 위 전부 (스케줄러·입출력·영속만)
 | J-S6-6 | 같은 체결가에서 시작 lot 무효화 매도(x6)·EXIT_BY_AVG 재시도(x8)가 사다리 철회(withdraw_losing_add·withdraw_held_entry)보다 먼저 판단. 매도가 진행 중 매수를 회수하는 결과는 같음 | 기계별 판단 → compose 순서 |
 | J-S6-7 | 조건이 바뀐 재발행 물러남을 lot 의 첫 보호 요청에서 해제(태그 = 앞 관문 통과 때만). 해제 조건은 같음 | backoff_holds 를 관문 입력으로 미리 읽음 |
 
+| I5 | 손절 이탈 매도의 g20i: lot 기하를 모름(pm_inputs_ready U) → **통과** + `UNKNOWN_PASSED{gate: 원자=원인}` 기록. 태그 = 보류(1R 대기). 기하를 알고 양의 R 이 없으면(pm_no_positive_r 참) 태그처럼 보류 | §3 보호 요청의 관문 U(de 성질 12, 2e3fed866·c87656eeb) · [결정 — 보호 매도 쪽으로만] |
 | F-1 | 입력 없음 → U + `INPUT_*` 원인(무효 조건 9·fill_bar_low·gap_midpoint·mark 3종·VWAP·RVOL·시장 사건 나이). 태그 = 조용히 거짓 | AGENTS §3·10-13 원인 명시 · [기록] 단 조건이 긍정형으로만 쓰일 때 — 부정형(`NOT cond`) 행은 태그에서 거짓→발화, 새로는 U→건너뜀이라 결정 열이 바뀜(de 전수 확인) |
 | F-2 | 창 부족 → 거짓 대신 U `FEATURE_WARMUP{have,need}`(P3 M15 2개 미만·R2 3세션 미만·M2·E2 체결 후 봉 없음) | 술어 표 §0 · [기록] |
 | F-3 | B2·M2 조건이 수준 입력 없이도 참, 수준(brk_b2_raise·entry_bar_low)만 U. 태그 = 수준 없으면 조건 자체 없음 | 값 = 특징 층, 수준 = 판단 층 · [결정 가능: cushion·체결 M1 봉 없는 lot] 수준 U 인 올림 행이 `_taken` 기억을 남기지 않아야 태그와 같음(de 확인) |
