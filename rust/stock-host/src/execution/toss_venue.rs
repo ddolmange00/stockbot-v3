@@ -1895,16 +1895,16 @@ impl TossLiveVenue {
                         "the key names order {order_id}; its row is awaited"
                     ))
                 }
-                // The key's first result was a refusal: nothing was placed. (A
-                // `409 request-in-progress`, a `422 idempotency-key-conflict`
-                // and a 5xx are the client's UNKNOWN fate, never a refusal:
-                // they arrive below as `Unknown` and are asked again — past
-                // the window the order lists decide.)
+                // The key's first result was a business refusal: nothing was
+                // placed. (A `409 request-in-progress`, a `422
+                // idempotency-key-conflict` and a 5xx are the client's UNKNOWN
+                // fate, never a refusal: they arrive below as `Unknown` and are
+                // asked again — past the window the order lists decide.)
                 TossSend::Refused {
                     status,
                     code,
                     message,
-                } => UnknownVerdict::Resolved(BrokerResolution {
+                } if first_result_refusal(status) => UnknownVerdict::Resolved(BrokerResolution {
                     broker_order_id: None,
                     observed: OrderState::Rejected,
                     cumulative_filled: Qty::new(0, 0).unwrap_or(order.record.cumulative_filled()),
@@ -1916,6 +1916,13 @@ impl TossLiveVenue {
                         super::storage::mask_digit_runs(&message)
                     ),
                 }),
+                // A refusal of the re-ask itself (its own token refused, a
+                // permission, a missing path): not the first request's result,
+                // which may stand — still UNKNOWN, asked again (CRIT-2).
+                TossSend::Refused { status, code, .. } => UnknownVerdict::Pending(format!(
+                    "the re-ask was refused for itself (HTTP {status} {code}), not with the key's \
+                     first result: still UNKNOWN, asked again"
+                )),
                 TossSend::RateLimited { .. }
                 | TossSend::NotSent { .. }
                 | TossSend::Withdrawn { .. }
@@ -2730,6 +2737,19 @@ impl TossLiveVenue {
         }
         outcomes
     }
+}
+
+/// Whether a refusal of an in-window re-ask under an UNKNOWN create's key is
+/// the key's **first result** (safety audit 2026-10-14, CRIT-2):
+/// only a business refusal Toss replays from the idempotency key — `400`, and
+/// the `409` / `422` codes the client's fate leaves refused (`request-in-progress`
+/// and `idempotency-key-conflict` are UNKNOWN and never arrive here). Anything
+/// about the re-ask itself — `401` (its own token), `403`, `404`, `408`, `429`,
+/// any other status — says nothing of the first request, which may stand: the
+/// attempt stays UNKNOWN and is asked again, or past the window the order lists
+/// decide.
+pub const fn first_result_refusal(status: u16) -> bool {
+    matches!(status, 400 | 409 | 422)
 }
 
 /// The fixed reason of a write that did not become an acceptance.

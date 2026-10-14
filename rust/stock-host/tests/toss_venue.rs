@@ -576,6 +576,66 @@ fn an_unknown_create_is_named_by_its_own_key_inside_the_window() {
     assert_eq!(io.with(|s| s.creates.len()), 2, "nothing more was sent");
 }
 
+/// CRIT-2: a 401 on the re-ask's own token is not the key's first result —
+/// the order may stand — so the attempt stays UNKNOWN; a 400 is the first
+/// result and nothing was placed.
+#[test]
+fn a_reask_refused_for_its_own_token_keeps_the_attempt_unknown() {
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    io.with(|s| {
+        s.create_answers = vec![
+            TossSend::Unknown {
+                stage: "timeout".to_string(),
+            },
+            TossSend::Refused {
+                status: 401,
+                code: "invalid-token".to_string(),
+                message: String::new(),
+            },
+        ];
+    });
+    let id = live_buy(&mut world, "t-reask-401", 10);
+    drive(&mut world, &id, &mut venue);
+    let attempt = world.execd().broker_attempt(&id).unwrap().unwrap();
+    let at = world.tick().unix_ns;
+    let order = current(&mut world, &id);
+    assert!(matches!(
+        venue.match_unknown(&attempt, &order, at),
+        UnknownVerdict::Pending(_)
+    ));
+    assert_eq!(world.order_state(&id), "UNKNOWN_RECOVERY");
+
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    io.with(|s| {
+        s.create_answers = vec![
+            TossSend::Unknown {
+                stage: "timeout".to_string(),
+            },
+            TossSend::Refused {
+                status: 400,
+                code: "invalid-request".to_string(),
+                message: String::new(),
+            },
+        ];
+    });
+    let id = live_buy(&mut world, "t-reask-400", 10);
+    drive(&mut world, &id, &mut venue);
+    let attempt = world.execd().broker_attempt(&id).unwrap().unwrap();
+    let at = world.tick().unix_ns;
+    let order = current(&mut world, &id);
+    let UnknownVerdict::Resolved(resolution) = venue.match_unknown(&attempt, &order, at) else {
+        panic!("a business refusal is the first result");
+    };
+    assert_eq!(
+        resolution.observed,
+        stock_domain::execution::OrderState::Rejected
+    );
+}
+
 #[test]
 fn past_the_window_only_a_unique_list_match_resolves_and_nothing_is_resent() {
     let mut world = World::new();

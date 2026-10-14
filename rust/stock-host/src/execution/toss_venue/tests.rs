@@ -133,3 +133,17 @@ fn an_unknown_order_status_is_never_claimed_working_or_not() {
         None
     );
 }
+
+/// CRIT-2 (safety audit 2026-10-14): a refusal of an in-window re-ask is the
+/// key's first result only when it is a business code Toss replays; a 401 on the
+/// re-ask's own token, a 403, a 404, a 429 or a 5xx says nothing of the first
+/// request.
+#[test]
+fn only_a_business_refusal_of_a_reask_is_the_first_result() {
+    for status in [400, 409, 422] {
+        assert!(first_result_refusal(status), "{status}");
+    }
+    for status in [401, 403, 404, 408, 429, 500, 502, 503, 0] {
+        assert!(!first_result_refusal(status), "{status}");
+    }
+}
