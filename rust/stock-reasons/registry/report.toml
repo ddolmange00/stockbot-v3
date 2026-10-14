@@ -697,6 +697,16 @@ args = { detail = "text?" }
 name_exempt = "리포트 칸 원인 어휘 — 형제 코드(STATEMENTS_NOT_PRODUCED · EPS_NOT_FILED · SHARES_MISSING 등)와 같은 철자(8f 63dba594c)"
 
 [[reason]]
+code = "Q4_EPS_NOT_FILED"
+ko = "4분기 EPS 미공시 — 연간에서 3분기 누적을 빼 만들지 않음"
+detail = "4분기 EPS 는 따로 공시되지 않고, 연간과 3분기 누적의 주식 수가 달라 빼면 틀린 값이 된다(4분기 열의 매출 · 이익은 전 계정에서 뺀 값)"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(STATEMENTS_NOT_PRODUCED · EPS_NOT_FILED · SHARES_MISSING 등)와 같은 철자(8f cc5f971c5)"
+
+[[reason]]
 code = "BAND_SHORT_HISTORY"
 ko = "배수 밴드 이력 부족"
 kind = "data_gap"
@@ -1501,6 +1511,18 @@ args = { detail = "text?" }
 legacy = true
 
 # 심층 분석(build_company_analysis.py)의 빠진 능력(missing_capabilities) 중 근거 구획 이름이 아닌 밸류에이션 코드(소문자 — 생산자 철자 그대로).
+[[reason]]
+code = "valuation_stage1_missing"
+ko = "1단 분석 없음 — 밸류에이션 수치 없음"
+detail = "밸류에이션은 1단(전 종목 분석)만 내고 심층 문서의 값은 쓰지 않는다 — 1단이 이 종목을 담지 않았거나 그 시장의 1단을 읽지 못함"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "valuation"
+name_exempt = "생산자 철자 그대로(stock_analysis::read::VALUATION_STAGE1_MISSING, 8f wk/5a-report) — 형제 valuation_completed_close 와 같은 소문자 빠진 능력 코드"
+
 [[reason]]
 code = "valuation_completed_close"
 ko = "완료 일봉 종가 없음 — 밸류에이션 안 만듦"

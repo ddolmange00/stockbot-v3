@@ -14,7 +14,7 @@ source = ["opendart_document"]
 [[input]]
 id = "financials"
 ko = "재무제표"
-source = ["opendart_full_financial", "opendart_multi_account", "sec_edgar_companyfacts", "sec_companyfacts_book", "sec_facts_compact"]
+source = ["opendart_full_financial", "opendart_multi_account", "sec_edgar_companyfacts", "sec_companyfacts_book", "sec_facts_compact", "statements.v1"]
 
 [[input]]
 id = "disclosures"
@@ -320,6 +320,11 @@ ko = "SEC 자본 · 주식 수"
 [[source]]
 id = "sec_facts_compact"
 ko = "SEC 요약 재무"
+
+# 전 계정 재무(RPT-N1, 8f) — 국장 DART 전 계정 · 미장 SEC 를 한 계정 어휘로 정규화한 표. 리포트 실적 표의 4분기 열(연간 − 3분기 누적)이 이 원천을 쓴다(cc5f971c5).
+[[source]]
+id = "statements.v1"
+ko = "전 계정 재무제표 표"
 
 [[source]]
 id = "opendart_disclosure_list"

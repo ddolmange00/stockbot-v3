@@ -742,9 +742,13 @@ async fn a_foreign_or_malformed_post_never_reaches_the_ledger() {
         (reply.status, reply.code().as_str()),
         (413, "BODY_TOO_LARGE")
     );
+    // A brake takes no order fields (§9-6: only the order kinds carry them).
     let mut extra = good.clone();
-    extra["payload"] = json!({"qty": 1});
-    assert_eq!(post(addr, &token, &extra).await.code(), "INVALID_BODY");
+    extra["payload"] = json!({"qty": "1"});
+    assert_eq!(
+        post(addr, &token, &extra).await.code(),
+        "DESK_PAYLOAD_NOT_ACCEPTED"
+    );
     let reply = post(
         addr,
         &token,
