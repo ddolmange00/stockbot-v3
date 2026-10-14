@@ -689,6 +689,11 @@ pub(crate) fn resolve_protect_handoffs(
                 at
             ],
         )?;
+        // A resolved handoff waits on nothing any more (`human_handoff_waits`, lead 6e 10-15).
+        tx.execute(
+            "DELETE FROM human_handoff_waits WHERE command_id=?1",
+            [&command_id],
+        )?;
     }
     Ok(())
 }

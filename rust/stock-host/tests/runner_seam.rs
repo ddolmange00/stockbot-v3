@@ -3375,14 +3375,15 @@ fn a_tick_resolves_a_persons_order_handoffs_with_the_order_it_issues() {
 
 /// Lead 6e 10-15: a tick states what a person's held-back handoff waits on (`human_handoff_waits`)
 /// — restated when it changes, its first instant kept — and the tick that resolves the handoff
-/// deletes it, in its own transaction. A wait of no handoff, of the host's, twice in a tick, of
-/// one the same tick resolves, or without its code refuses the whole tick: nothing written.
+/// deletes it, in its own transaction. A wait of no handoff, of the host's (a reconcile), twice in
+/// a tick, of one the same tick resolves, or without its code refuses the whole tick: nothing
+/// written.
 #[test]
 fn a_tick_states_what_a_persons_handoff_waits_on_until_one_resolves_it() {
     let mut world = World::new();
     world.initialize(&kr());
     person_handoff(&world, "cmd-wait", "Entry");
-    person_handoff(&world, "cmd-protect", "Protect");
+    person_handoff(&world, "cmd-reconcile", "Reconcile");
     let wait = |command: &str, code: &str, cause: &str| HumanWait {
         command_id: command.to_owned(),
         code: code.to_owned(),
@@ -3414,7 +3415,7 @@ fn a_tick_states_what_a_persons_handoff_waits_on_until_one_resolves_it() {
             "the host's",
             tick(
                 Vec::new(),
-                vec![wait("cmd-protect", "HUMAN_ORDER_BLOCKED", "Y")],
+                vec![wait("cmd-reconcile", "HUMAN_ORDER_BLOCKED", "Y")],
             ),
         ),
         ("twice", tick(Vec::new(), vec![clock(), clock()])),
@@ -3485,6 +3486,62 @@ fn a_tick_states_what_a_persons_handoff_waits_on_until_one_resolves_it() {
         stated(&world).is_empty(),
         "a resolved handoff waits on nothing"
     );
+    assert!(world.runtime().human_handoff_waits().unwrap().is_empty());
+}
+
+/// Lead 6e 10-15 (the receipt gap, 84): a person's protective handoff (`REDUCE` · `EXIT`) whose
+/// sell was refused waits too — `code` the refusal's head, `cause` `"<detail>: <intent>"`. One
+/// resolved outside the tick meanwhile (a fill or a reconcile as execd's events land, a later
+/// command's intake expiring it) waits on nothing: its wait is left out of the commit, the tick
+/// never refused for it.
+#[test]
+fn a_tick_states_a_protective_handoffs_wait_and_leaves_out_one_resolved_meanwhile() {
+    let mut world = World::new();
+    world.initialize(&kr());
+    person_handoff(&world, "cmd-protect", "Protect");
+    let kept = HumanWait {
+        command_id: "cmd-protect".to_owned(),
+        code: "OPPOSITE_ORDER_PENDING".to_owned(),
+        cause: "OPPOSITE_BUY_KEPT: pm:lot:HUMAN_PROTECT:1".to_owned(),
+    };
+    let tick = |human_waits: Vec<HumanWait>| TickCommit {
+        human_waits,
+        ..TickCommit::default()
+    };
+    commit(&mut world, tick(vec![kept.clone()])).expect("a protective handoff's wait");
+    assert_eq!(
+        world
+            .runtime()
+            .human_handoff_waits()
+            .unwrap()
+            .get("cmd-protect"),
+        Some(&kept)
+    );
+
+    world
+        .db(K::Runtime)
+        .execute(
+            "INSERT INTO human_handoff_resolutions \
+             (command_id, account_id, position_id, resolution, cause, resolved_at_ns) \
+             VALUES ('cmd-protect', ?1, ?2, 'FILL', 'fill-1', 1)",
+            rusqlite::params![ACCOUNT_KR, format!("{ACCOUNT_KR}:lot")],
+        )
+        .unwrap();
+    let later = HumanWait {
+        code: "NOT_SENT".to_owned(),
+        cause: "NOT_SENT: pm:lot:HUMAN_PROTECT:2".to_owned(),
+        ..kept.clone()
+    };
+    commit(&mut world, tick(vec![later])).expect("resolved meanwhile: left out, not refused");
+    let cause: String = world
+        .db(K::Runtime)
+        .query_row(
+            "SELECT cause FROM human_handoff_waits WHERE command_id = 'cmd-protect'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(cause, kept.cause, "nothing written for it");
     assert!(world.runtime().human_handoff_waits().unwrap().is_empty());
 }
 
