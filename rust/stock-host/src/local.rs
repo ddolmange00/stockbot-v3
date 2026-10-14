@@ -1104,6 +1104,16 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                 .iter()
                 .map(|live| live.account_id.clone())
                 .collect();
+            // Broker holdings are reconciled across the capital actions of the same
+            // committed ledger the runtime applies to its lots (LIVE-12), as the paper
+            // execd's are: a live account at each action's ex-date (the Shadow book's
+            // boundary, no settlement entry) — when the Toss holding moves is not
+            // observed yet, and a skew is named (`CA_NOT_YET_REBASED`) and fail-closed
+            // for adds. An unreadable lake is `CA_LEDGER_UNREADABLE`, never a pass.
+            host.enable_share_actions(
+                config.lake_root().to_path_buf(),
+                std::collections::BTreeMap::new(),
+            );
             let at = clock.sample()?;
             let execd = shadow_boot(
                 "venue",

@@ -14,8 +14,10 @@
 //! readiness follow-up ⑥): a Shadow account's at the ex-date's midnight; a 2026 KIS paper
 //! contest account's split, reverse split or capital reduction at the midnight of the
 //! last open day before it, on the venue market's calendar — the action counts from
-//! there and its fills split there. The runtime's lot book re-bases at the ex-date on
-//! every venue; only the holding execd expects of the broker moves.
+//! there and its fills split there. A live (Toss) account's at the ex-date's midnight, as
+//! the Shadow book's, until its venue's is observed (`STAGE-BOUNDARIES.md` §9: the live
+//! execd reads the same ledger). The runtime's lot book re-bases at the ex-date on every
+//! venue; only the holding execd expects of the broker moves.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
