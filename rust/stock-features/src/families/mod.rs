@@ -157,12 +157,23 @@ pub(crate) fn not_built(feature: &str) -> String {
     reason("FEATURE_NOT_BUILT", &[("feature", feature.into())])
 }
 
-/// The input-state cause of a datum of `quality` read from `input` (`None` = healthy).
-pub(crate) fn input_state(input: &str, quality: Quality, market: MarketId) -> Option<String> {
+/// The input-state cause of a datum of `quality` read from `input`, observed at `observed_ns`
+/// (`None` = healthy). A stale datum says from when (`as_of`, 정민님 10-13: a lag names its start).
+pub(crate) fn input_state(
+    input: &str,
+    quality: Quality,
+    market: MarketId,
+    observed_ns: i64,
+) -> Option<String> {
     let code = match quality {
         Quality::Healthy => return None,
         Quality::Degraded => "INPUT_PARTIAL",
-        Quality::Stale => "INPUT_STALE",
+        Quality::Stale => {
+            return Some(reason(
+                "INPUT_STALE",
+                &[("input", input.into()), ("as_of", observed_ns.into())],
+            ));
+        }
         Quality::Missing => "INPUT_MISSING",
         Quality::Conflicted => "INPUT_CONFLICT",
         Quality::Unsupported => {
@@ -226,7 +237,7 @@ mod tests {
             Quality::Conflicted,
             Quality::Unsupported,
         ] {
-            causes.extend(super::input_state("quote", quality, MarketId::Us));
+            causes.extend(super::input_state("quote", quality, MarketId::Us, 1_000));
         }
         for cause in causes {
             let feature = Owner::from_id("feature").expect("the feature owner");

@@ -8,22 +8,22 @@
 //! * `d1_close` — the latest completed D1 bar's close.
 
 use stock_domain::arrow_schema::Timeframe;
-use stock_domain::numeric::Price;
 use stock_domain::quality::Quality;
 
 use super::{Cell, Ctx, Value, input_state, missing, undefined, warmup};
-use crate::anchors::Subject;
+use crate::anchors::{DecisionPrice, Subject};
 
 /// The event price at the instrument's price scale, or why none (`feature` names the column).
-fn at_scale(subject: &Subject, feature: &str) -> Result<(Price, Quality), String> {
-    let (price, quality) = subject
+fn at_scale(subject: &Subject, feature: &str) -> Result<DecisionPrice, String> {
+    let event = subject
         .anchors
         .decision_price
         .ok_or_else(|| missing("quote"))?;
-    let price = price
+    let price = event
+        .price
         .normalize_to(subject.market.price_scale())
         .map_err(|_| undefined(feature, "price_scale"))?;
-    Ok((price, quality))
+    Ok(DecisionPrice { price, ..event })
 }
 
 /// Whether a price of `quality` may be decided on.
@@ -33,24 +33,24 @@ const fn actionable(quality: Quality) -> bool {
 
 /// `mark` (module doc).
 pub(super) fn mark(_: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
-    let (price, quality) = at_scale(subject, "mark")?;
-    if !actionable(quality)
-        && let Some(cause) = input_state("quote", quality, subject.market)
+    let event = at_scale(subject, "mark")?;
+    if !actionable(event.quality)
+        && let Some(cause) = input_state("quote", event.quality, subject.market, event.observed_ns)
     {
         return Err(cause);
     }
-    Ok(Value::Number(price))
+    Ok(Value::Number(event.price))
 }
 
 /// `mark_raw` (module doc).
 pub(super) fn mark_raw(_: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
-    at_scale(subject, "mark_raw").map(|(price, _)| Value::Number(price))
+    at_scale(subject, "mark_raw").map(|event| Value::Number(event.price))
 }
 
 /// `mark_actionable` (module doc).
 pub(super) fn mark_actionable(_: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
     Ok(Value::Bool(
-        at_scale(subject, "mark_actionable").is_ok_and(|(_, quality)| actionable(quality)),
+        at_scale(subject, "mark_actionable").is_ok_and(|event| actionable(event.quality)),
     ))
 }
 
@@ -75,7 +75,7 @@ mod tests {
     use stock_strategy::eval::{Column, Kleene};
 
     use super::super::fixtures::{DAY, bar, flat_days, lot, p};
-    use crate::anchors::Subject;
+    use crate::anchors::{DecisionPrice, Subject};
     use crate::{AsOf, FeatureLayer, Sources};
 
     /// `mark`, `mark_raw`, `mark_actionable` of one subject: `raw@scale` / truth, or the cause.
@@ -97,7 +97,11 @@ mod tests {
 
     fn priced(price: Price, quality: Quality) -> Subject {
         let mut subject = lot(0);
-        subject.anchors.decision_price = Some((price, quality));
+        subject.anchors.decision_price = Some(DecisionPrice {
+            price,
+            quality,
+            observed_ns: 500,
+        });
         subject
     }
 
@@ -116,7 +120,7 @@ mod tests {
         assert_eq!(
             marks(priced(p(70_100), Quality::Stale)),
             [
-                Err("INPUT_STALE{input=quote}".to_owned()),
+                Err("INPUT_STALE{input=quote,as_of=500}".to_owned()),
                 ok("70100@0"),
                 ok("false")
             ]

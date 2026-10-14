@@ -25,7 +25,12 @@ pub(super) fn vwap_turnover_session(ctx: &Ctx<'_>, _: usize, subject: &Subject) 
         .sources
         .session_activity(subject.market, &subject.instrument)
         .ok_or_else(|| missing("session_activity"))?;
-    if let Some(cause) = input_state("session_activity", activity.quality, subject.market) {
+    if let Some(cause) = input_state(
+        "session_activity",
+        activity.quality,
+        subject.market,
+        activity.observed_ns,
+    ) {
         return Err(cause);
     }
     let (Some(turnover), Some(volume)) = (activity.turnover, activity.volume) else {
@@ -47,7 +52,12 @@ pub(super) fn tick_rvol(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
         .session_activity(subject.market, &subject.instrument)
         .ok_or_else(|| missing("session_activity"))?;
     if activity.quality != Quality::Degraded
-        && let Some(cause) = input_state("session_activity", activity.quality, subject.market)
+        && let Some(cause) = input_state(
+            "session_activity",
+            activity.quality,
+            subject.market,
+            activity.observed_ns,
+        )
     {
         return Err(cause);
     }
@@ -114,6 +124,7 @@ mod tests {
             turnover: Some(fixed(7_012_340, 0)),
             volume: Some(fixed(1_000, 0)),
             tick_rvol: Some(fixed(8_000, 4)),
+            observed_ns: 900,
         };
         sources.set_session_activity(MarketId::Kr, "000001", activity);
         sources.set_market_event(MarketId::Kr, "000001", 400);

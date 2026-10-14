@@ -34,6 +34,8 @@ pub struct SessionActivity {
     pub volume: Option<Fixed>,
     /// The session's RVOL (`tick_rvol`).
     pub tick_rvol: Option<Fixed>,
+    /// When the fact's values were observed (its `occurred_at_ns`), UTC ns.
+    pub observed_ns: i64,
 }
 
 /// The lanes and facts of one supply (module doc).
