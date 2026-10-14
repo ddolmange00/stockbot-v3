@@ -339,8 +339,9 @@ pub fn child_row(state_dir: &Path, child: Child, now_ns: i64) -> (Row, Option<Va
         ),
         None => detail,
     };
-    // A child the supervisor adopted (the live execd, `supervisor::adopt`):
-    // up while its control pipe is; not up, it is UNAVAILABLE with its code.
+    // A child the supervisor adopted (the live execd, execd under
+    // `[execd_task]`, `supervisor::adopt`): up while its control pipe is; not
+    // up, it is UNAVAILABLE with its code.
     let adopted = body.pointer("/supervisor/adopted");
     let detail = match adopted {
         Some(adopted) => format!(
@@ -502,6 +503,56 @@ mod tests {
         // Every other child's document carries no `adopted` key at all.
         let plain = serde_json::to_value(health::ChildMeta::default()).unwrap();
         assert!(plain.get("adopted").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Owner decision 7: execd adopted under `[execd_task]` and not up is its
+    /// own row's UNAVAILABLE with its code and task — red, as an execd that
+    /// exited is.
+    #[test]
+    fn an_adopted_execd_that_is_not_up_is_unavailable() {
+        let dir = std::env::temp_dir().join(format!("stack-adopted-execd-{}", std::process::id()));
+        let execd = Child::Service(ServiceKind::Execd);
+        let meta = health::ChildMeta {
+            observed_at_ns: 10,
+            running: false,
+            fault: Some(
+                "PAPER_EXECD_NOT_ADOPTED: no control pipe within 900000ms of running \
+                 \\STOCK\\STOCK Paper execd"
+                    .to_string(),
+            ),
+            adopted: Some(health::AdoptedMeta {
+                task: "\\STOCK\\STOCK Paper execd".to_string(),
+                control_connected: false,
+                status_file_age_ms: None,
+            }),
+            ..health::ChildMeta::default()
+        };
+        let document = health::ChildHealth {
+            service: execd.code().to_string(),
+            supervisor: meta,
+            snapshot: None,
+        };
+        health::publish(
+            &dir,
+            execd.file_name(),
+            &serde_json::to_vec(&document).unwrap(),
+        )
+        .unwrap();
+        let (row, _, ok) = child_row(&dir, execd, 20);
+        assert_eq!(row.status, "UNAVAILABLE");
+        assert!(!ok);
+        assert!(
+            row.detail.contains("PAPER_EXECD_NOT_ADOPTED"),
+            "{}",
+            row.detail
+        );
+        assert!(
+            row.detail
+                .contains("adopted task=\\STOCK\\STOCK Paper execd"),
+            "{}",
+            row.detail
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
