@@ -143,7 +143,7 @@ function parseWorkingBuy(value: unknown, path: string): WorkingBuy {
   };
 }
 
-function parseBackupOutcome(value: unknown, path: string): BackupOutcome {
+export function parseBackupOutcome(value: unknown, path: string): BackupOutcome {
   const o = obj(value, path);
   const detail: Record<string, string> = {};
   for (const [key, v] of Object.entries(o)) {

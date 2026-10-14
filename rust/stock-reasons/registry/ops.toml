@@ -1788,3 +1788,25 @@ severity = "critical"
 measure = ["ops_alert"]
 args = { detail = "text?" }
 name_exempt = "집행 기동 거부 철자(deploy.rs · 리드 413c045ac) — 형제 LIVE_EXECD_* 와 같은 운영 이벤트 이름 규칙"
+
+# 사람 주문 처리 U5c(de 45f8c56a5) — 회차 보고의 거부(처리 결과가 아님).
+
+[[reason]]
+code = "HUMAN_HANDOFFS_NOT_READ"
+ko = "처리 안 된 사람 주문 위임을 읽지 못함"
+detail = "이번 회차는 사람 주문을 처리하지 않았다 — 다음 회차가 다시 읽는다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "러너 회차 거부 철자(composition/runner.rs · de 45f8c56a5) — 형제 회차 거부 코드(ACC_INPUTS_NOT_READ · REFERENCE_NOT_READ)와 같은 이름 규칙"
+
+[[reason]]
+code = "QUOTE_NOT_READ"
+ko = "시장가 매수의 호가를 읽지 못함"
+detail = "호가 원천을 읽지 못해 이번 회차의 시장가 매수는 호가를 쓸 수 없다는 사유로 거부된다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "러너 회차 거부 철자(composition/runner.rs · de 45f8c56a5) — 형제 회차 거부 코드(ACC_INPUTS_NOT_READ · REFERENCE_NOT_READ)와 같은 이름 규칙"

@@ -1446,3 +1446,90 @@ severity = "warn"
 measure = ["ops_alert"]
 args = { detail = "text?" }
 name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · de 113ec7f52) — 원인은 `코드: 설명`"
+
+# 사람 주문 처리 U5c(de 45f8c56a5) — HUMAN_ORDER_BLOCKED 의 브레이크 원인. DRAINING · KILL_SCOPE_ENGAGED 는 gate 의 같은 뜻을 읽는다.
+
+[[reason]]
+code = "KILL_UNREADABLE"
+ko = "긴급 차단(킬) 기록을 읽지 못해 켜진 것으로 봄"
+detail = "킬 기록을 믿을 수 없으면 켜진 킬과 같이 신규 위험을 내지 않는다 — 보유 보호 매도는 계속"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문을 막은 브레이크 철자(stock-host composition::human · de 45f8c56a5) — 원인은 `코드` 또는 `코드: 설명`, 형제 KILL_ENGAGED · NEW_RISK_PAUSED 와 같은 이름 규칙"
+
+[[reason]]
+code = "CLOCK_BLOCKS_NEW_RISK"
+ko = "호스트 시계 상태가 신규 위험을 막고 있음"
+detail = "시계 동기가 기준을 벗어나면 신규 위험을 내지 않는다 — 보유 관리는 계속"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문을 막은 브레이크 철자(stock-host composition::human · de 45f8c56a5) — 원인은 `코드` 또는 `코드: 설명`, 형제 KILL_ENGAGED · NEW_RISK_PAUSED 와 같은 이름 규칙"
+
+[[reason]]
+code = "NEW_RISK_NOT_READY"
+ko = "이 계좌는 이번 회차에 신규 위험을 낼 준비가 안 됨"
+detail = "모의 계좌의 증권사 현금이나 거래 가능 종목 목록을 이번 회차에 쓸 수 없다 — 뒤에 붙은 설명이 그 까닭"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문을 막은 브레이크 철자(stock-host composition::human · de 45f8c56a5) — 원인은 `코드` 또는 `코드: 설명`, 형제 KILL_ENGAGED · NEW_RISK_PAUSED 와 같은 이름 규칙"
+
+# U5c — HUMAN_ORDER_UNPLACEABLE 의 원인. 관리 거부(DUPLICATE_POSITION 등)는 position 의 같은 철자를 읽는다.
+
+[[reason]]
+code = "CASH_SHORT"
+distinct = "사람 주문이 남은 현금 부족으로 거부됨 — 관리의 추가 매수 보류(gate)와 다른 뜻"
+ko = "주문 예약 금액이 계좌의 남은 현금보다 큼"
+detail = "같은 회차의 앞선 매수가 쓴 뒤 남은 현금으로 이 주문의 예약 금액과 수수료를 감당하지 못한다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · runner.rs · de 45f8c56a5) — 원인은 `코드: 설명`"
+
+[[reason]]
+code = "LIVE_ORDER_NOTIONAL_CAP"
+ko = "주문 금액이 실거래 계좌의 주문당 상한을 넘음"
+detail = "선언된 주문당 상한 안에서 이 주문을 낼 수 없다 — 수량을 줄이면 낼 수 있다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · runner.rs · de 45f8c56a5) — 원인은 `코드: 설명`"
+
+[[reason]]
+code = "LIVE_DAILY_NEW_RISK_CAP"
+ko = "주문 금액이 실거래 계좌의 오늘 남은 신규 위험 한도를 넘음"
+detail = "하루 신규 위험 상한에서 오늘 이미 쓴 몫을 뺀 나머지로 이 주문을 감당하지 못한다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · runner.rs · de 45f8c56a5) — 원인은 `코드: 설명`"
+
+# 사람 주문 처리 U5e(de a1b82dac7) — 플레이북 진입(눌림 · 돌파)의 무효선 X 가 HUMAN_ORDER_UNPLACEABLE 인 원인.
+
+[[reason]]
+code = "PLAYBOOK_X_NOT_BELOW_ENTRY"
+ko = "플레이북의 무효선이 진입가 이상 — 주문하지 않음"
+detail = "러너 존에서 정한 무효선 X 가 지정가(시장가 매수면 최대 체결가)보다 아래여야 한다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · de a1b82dac7 U5e) — 원인은 `코드: 플레이북: 설명`"
+
+[[reason]]
+code = "PLAYBOOK_X_REFUSED"
+ko = "플레이북 무효선을 정하지 못함 (결함)"
+detail = "존 하단을 호가 단위에 맞추거나 손절선과 자릿수를 맞추지 못했다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · de a1b82dac7 U5e) — 원인은 `코드: 플레이북: 설명`"

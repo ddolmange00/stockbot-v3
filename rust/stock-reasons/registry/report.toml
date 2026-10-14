@@ -1252,6 +1252,7 @@ input_state = "NOT_PRODUCED"
 input = "business_document"
 args = { detail = "text?" }
 legacy = true
+retired = { since = "2026-10-15", why = "위험 요인 원장(RPT-N6, 8f wk/5a-report a72ed1053 다음 커밋)부터 빈 칸은 그 종목의 원장 수집 전이라는 원인을 쓴다, 옛 리포트 읽기용", by = "report:RISK_FACTORS_NOT_FETCHED" }
 
 [[reason]]
 code = "AMOUNT_NOT_STATED"

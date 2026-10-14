@@ -4,6 +4,7 @@
    * 계좌 · 시장 · 켜짐/꺼짐과 그 시각(꺼진 것으로 읽히는 까닭이 있으면 그 말) · 켜기 전제 조건 n/15(거래처를 여는 아홉 단계 + 켜기 차단
    * 여섯) · [켜기] 또는 [끄기]. 펼치면 전제 조건과 거래처 상태, 운영자에게 넘긴 주문 · 운영자 알림 · 증권사에 남은 매수 · 예비 손절 기록.
    * - 실거래 집행이 매수를 남긴 채 강제로 멈췄으면 그 기록을 맨 위에 경고로(다음 기동이 한 번 알리고 치울 때까지).
+   * - 계좌 줄 아래 그 계좌의 장부(LiveBook — 보유 · 주문 · 체결 · 손익, 러너 장부 · 실거래 집행 · 토스를 나란히, §9-6 ②③⑤).
    *
    * - 값은 모두 서버 것: 켜짐 · 꺼짐 = 실거래 집행이 읽은 승인(`ui.runtime_live_accounts.v1`), 전제 조건 = 집행이 적은 차단 목록,
    *   보낼 수 있나 = 명령 표면의 계좌 줄(`ui.human_command.v1` order_accounts — 서버 `allowed`). 화면은 판정하지 않는다.
@@ -33,6 +34,7 @@
     type LiveAccount,
     type LiveAccountsEnvelope,
   } from './live';
+  import LiveBook from './LiveBook.svelte';
   import Section from './Section.svelte';
   import { MARKET_WORD, moneyText } from './view';
 
@@ -195,6 +197,7 @@
             {#if cancelling(a) > 0}<p class="warn">매수 {cancelling(a)}건 취소 중 — 종료 절차 · 정지가 이 취소를 기다린다</p>{/if}
             {#if a.manual_intervention && a.manual_intervention.length > 0}<p class="warn">운영자에게 넘긴 주문 {a.manual_intervention.length}건 — 실거래 집행을 다시 기동하기 전까지 새 켜기를 막는다(이미 켜진 것은 그대로)</p>{/if}
             {#if !a.reported && a.blank_reason}<p class="why">{a.blank_reason}</p>{/if}
+            <LiveBook accountId={a.account_id} currency={a.currency} />
 
             {#if arming === a.account_id && approval !== 'ON'}
               <div class="arm">

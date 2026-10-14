@@ -164,6 +164,7 @@ legacy = true
 
 [[reason]]
 code = "CASH_SHORT"
+distinct = "관리의 추가 매수가 남은 현금 부족으로 보류됨 — 사람 주문의 거부(exec)와 다른 뜻"
 ko = "앞선 매수 뒤 남은 현금보다 큰 추가 매수 — 보류"
 kind = "wait"
 severity = "notice"

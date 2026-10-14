@@ -110,6 +110,49 @@ pub struct DeploymentManifest {
     /// `[[live]]` is declared; re-audit 1c). Absent in every other deployment.
     #[serde(default)]
     pub live_identity: Option<LiveIdentityPin>,
+    /// The principals an isolated deployment pins for the Shadow / paper execd (`deploy.rs`
+    /// `host_deployment`, written while `isolated_service_identity = true`; owner decision 7,
+    /// 2026-10-15). Absent in every other deployment.
+    #[serde(default)]
+    pub paper_identity: Option<PaperIdentityPin>,
+}
+
+/// Whether `first` and `second` are two different numeric Windows SIDs (`S-1-…`): the rule both
+/// identity pins are held to.
+fn two_numeric_sids(first: &str, second: &str) -> bool {
+    let numeric = |sid: &str| {
+        sid.strip_prefix("S-1-").is_some_and(|rest| {
+            !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_digit() || c == b'-')
+        })
+    };
+    numeric(first) && numeric(second) && first != second
+}
+
+/// The Windows principals of an isolated deployment's Shadow / paper execd, pinned in
+/// `host_deployment.json` beside the command line that names them (the live execd's
+/// [`LiveIdentityPin`] rule): that execd compares its `--execd-sid` and its own process token
+/// with [`PaperIdentityPin::execd_sid`] and its `--runtime-sid` with
+/// [`PaperIdentityPin::runtime_sid`] (`shadow_config::paper_identity`), and admits the
+/// runtime's principal among the writers of its inputs (`live_config::live_inputs_unwritable`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaperIdentityPin {
+    /// `identities.runtime_sid`: the runtime's (and the platform owner's) principal.
+    pub runtime_sid: String,
+    /// `identities.execd_sid`: the isolated paper execd's own account.
+    pub execd_sid: String,
+}
+
+impl PaperIdentityPin {
+    /// Both numeric Windows SIDs (`S-1-…`), and two different ones.
+    fn verify(&self) -> Result<()> {
+        if !two_numeric_sids(&self.runtime_sid, &self.execd_sid) {
+            return Err(HostError::Contract(
+                "deployment paper_identity: two different numeric Windows SIDs are required",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// The Windows principals of a live deployment, pinned in `host_deployment.json` beside the
@@ -129,15 +172,7 @@ pub struct LiveIdentityPin {
 impl LiveIdentityPin {
     /// Both numeric Windows SIDs (`S-1-…`), and two different ones.
     fn verify(&self) -> Result<()> {
-        let numeric = |sid: &str| {
-            sid.strip_prefix("S-1-").is_some_and(|rest| {
-                !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit() || b == b'-')
-            })
-        };
-        if !numeric(&self.runtime_sid)
-            || !numeric(&self.live_execd_sid)
-            || self.runtime_sid == self.live_execd_sid
-        {
+        if !two_numeric_sids(&self.runtime_sid, &self.live_execd_sid) {
             return Err(HostError::Contract(
                 "deployment live_identity: two different numeric Windows SIDs are required",
             ));
@@ -198,6 +233,9 @@ impl Deployment {
         }
         manifest.clock_sync.verify()?;
         if let Some(pin) = &manifest.live_identity {
+            pin.verify()?;
+        }
+        if let Some(pin) = &manifest.paper_identity {
             pin.verify()?;
         }
         let release = ReleaseBundle::try_from(
@@ -296,6 +334,12 @@ impl Deployment {
     /// The principals a live deployment pins ([`LiveIdentityPin`]); `None` in any other.
     pub fn live_identity_pin(&self) -> Option<&LiveIdentityPin> {
         self.manifest.live_identity.as_ref()
+    }
+
+    /// The principals an isolated deployment pins for the Shadow / paper execd
+    /// ([`PaperIdentityPin`]); `None` in any other.
+    pub fn paper_identity_pin(&self) -> Option<&PaperIdentityPin> {
+        self.manifest.paper_identity.as_ref()
     }
 
     /// The declared authoritative time source. `local.rs` runs the SNTP producer

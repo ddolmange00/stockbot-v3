@@ -28,8 +28,8 @@ use stock_strategy::playbook::pm::{AddTrigger, Invalidation, MovingAverage};
 use super::super::{
     BreakoutBar, BreakoutMark, EXT_BREACH_ATR_PPM, Grid, InstrumentGates, ManagedLot, PmPackage,
     ProtectRequest, ZONE_APPROACH_ATR_PPM, ZONE_TP_MIN_STRENGTH_MILLI, ZoneBand, ZoneMemory,
-    before_rebase, deadline_passed, fixed_statistic, ladder_legs_done, lot_playbook, playbook_risk,
-    x_judged_on,
+    before_rebase, deadline_passed, fixed_statistic, ladder_legs_done, lot_playbook, lot_rule,
+    playbook_risk, x_judged_on,
 };
 use super::bar::{BarFacts, EMPTY_LADDER_FACTS};
 use super::close::CloseFacts;
@@ -246,7 +246,7 @@ impl LotCtx<'_> {
     /// The playbook the core invalidation reads the lot by (`invalid_step`'s): PB-BRK entered
     /// after its D1 confirmation is PB-BRK-PB.
     fn invalid_kind(&self) -> Option<Playbook> {
-        let rule = self.package.ladder?.playbooks?;
+        let rule = lot_rule(&self.package.ladder?, self.lot)?;
         let kind = lot_playbook(self.lot, &rule)?;
         let confirmed = matches!(
             self.lot.memory.breakout,
@@ -360,7 +360,7 @@ impl Family for LotCtx<'_> {
             "playbook_lot" => truth(|c, _| {
                 Ok(c.package
                     .ladder
-                    .and_then(|spec| spec.playbooks)
+                    .and_then(|spec| lot_rule(&spec, c.lot))
                     .is_some_and(|rule| lot_playbook(c.lot, &rule).is_some()))
             }),
             // ── exit on a bar: the failed breakout, the anticipatory stop ──

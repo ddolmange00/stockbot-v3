@@ -25,6 +25,19 @@
 //! breakeven, trail and the MFE read stays the fill's (`managed_risk`). What a move past the
 //! ceiling leaves rests there, a working order the person can cancel or correct. The desk's
 //! preview computes the same ceiling from the same package ([`ActiveChaseCap`]).
+//!
+//! # A person's playbook (lead 6e X3)
+//!
+//! A person may run their lot by `PB_PULL` or `PB_BRK` (the popup's choice; the system never
+//! infers one). Its `X` is the low of the zone the runner's view states of the instrument
+//! ([`playbook_band`]: the `STRUCTURE.CONFLUENCE` band holding the price, else the support below
+//! it), floored onto the tick grid ([`playbook_x`]) and frozen on the scenario as its structure
+//! floor — above the stop line, below the entry `E`. The runner states each instrument's zone to
+//! the host every tick (`HostService::state_playbook_bands`), so a `NEW_ENTRY` whose instrument has
+//! none, or whose `X` is not above the stop line, is refused at evaluate; the runner judges again
+//! when it places it. The lot is granted that playbook's PM variant, zone machine and core
+//! invalidation by its own choice, never by its package (`manage::lot_rule`): a PB-BRK lot's
+//! breakout pivot is `E`, and so is its core invalidation's level.
 
 use rusqlite::Connection;
 use stock_data::tick::round_to_market_tick;
@@ -34,6 +47,7 @@ use stock_domain::human::{ActionActor, ActionProvenance, EconomicBook};
 use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Money, Price, Qty, RoundMode};
+use stock_domain::quality::Quality;
 use stock_domain::scenario::{Horizon, Invalidation, ScenarioCoordinates, ScenarioEnvelope};
 use stock_domain::sqlite::registry;
 use stock_execution::{
@@ -41,12 +55,16 @@ use stock_execution::{
 };
 use stock_position::{Purpose, Side};
 use stock_runtime::event::{EventId, EventPayloadKind};
+use stock_runtime::human::HumanPlaybook;
 use stock_runtime::tape::{NumericObservation, StepItem, StepKind, TapeLink};
 use stock_strategy::ir::{CompiledPackage, NormalizedStrategyIr, RuntimeState};
+use stock_strategy::playbook::Playbook;
+use stock_strategy::registry::capability::CapabilityId;
 use stock_strategy::registry::store;
 
 use super::plan::{entry_intent_id, entry_lot_id, fee_budget};
 use super::scan::{DraftSource, EntryIntentDraft, draft_from};
+use super::truth::TruthView;
 use crate::execution::{CapitalView, ExecutionPlan, KillView};
 
 /// The package of every lot a person opens.
@@ -110,6 +128,9 @@ pub const NEW_RISK_NOT_READY: &str = "NEW_RISK_NOT_READY";
 /// A cause of [`HUMAN_ORDER_UNPLACEABLE`]: the account's free cash does not cover the order's
 /// reservation and fee (`CASH_SHORT: …`).
 pub const CASH_SHORT: &str = "CASH_SHORT";
+/// A cause of [`HUMAN_ORDER_UNPLACEABLE`]: a person's playbook's `X` is not below the entry `E`
+/// (`PLAYBOOK_X_NOT_BELOW_ENTRY: …`).
+pub const PLAYBOOK_X_NOT_BELOW_ENTRY: &str = "PLAYBOOK_X_NOT_BELOW_ENTRY";
 
 /// Why a person's order is not placed: the resolution's code and what caused it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -351,6 +372,114 @@ impl ActiveChaseCap {
     }
 }
 
+// ── a person's playbook ──────────────────────────────────────────────────────
+
+/// The capability a person's playbook zone is read from.
+const CONFLUENCE: &str = "STRUCTURE.CONFLUENCE";
+
+/// The playbook a person chose, as the strategy layer names it.
+pub const fn strategy_playbook(playbook: HumanPlaybook) -> Playbook {
+    match playbook {
+        HumanPlaybook::Pull => Playbook::Pull,
+        HumanPlaybook::Brk => Playbook::Brk,
+    }
+}
+
+/// The zone a person's playbook runs on at an instrument (§9-3 X3), as a view stated it: the
+/// `STRUCTURE.CONFLUENCE` band holding the price, else the nearest support band below it, in the
+/// fact's own prices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlaybookBand {
+    /// The instrument's market: its tick grid.
+    pub market: MarketId,
+    /// The band's low: `X` before the tick grid.
+    pub lo: Price,
+    /// The band's high.
+    pub hi: Price,
+    /// The band holds the price (`in_*`); `false` = the support below it (`sup1_*`).
+    pub holds_price: bool,
+    /// The fact's event instant (the daily close it was restated at).
+    pub observed_at_ns: i64,
+}
+
+/// What `view` states of the zone a person's playbook runs on at its instrument: `Some(Some(_))` —
+/// its `STRUCTURE.CONFLUENCE` fact, `HEALTHY` (the capability's quality, as the planner reads
+/// it), states the band holding the price (`in_lo`, `in_hi`), else the nearest support below it
+/// (`sup1_lo`, `sup1_hi`), its low positive; `Some(None)` — the fact is below `HEALTHY` or states
+/// neither: no actionable zone; `None` — the view carries no such fact and states nothing of it.
+pub fn playbook_band(view: &TruthView) -> Option<Option<PlaybookBand>> {
+    let id = CapabilityId(CONFLUENCE.to_owned());
+    let fact = view.facts.get(&id)?;
+    let healthy = view
+        .capabilities
+        .get(&id)
+        .is_some_and(|state| state.quality == Quality::Healthy);
+    if !healthy {
+        return Some(None);
+    }
+    let band = |prefix: &str| {
+        let lo = fact.values.get(&format!("{prefix}_lo")).copied()?;
+        let hi = fact.values.get(&format!("{prefix}_hi")).copied()?;
+        (lo.raw() > 0).then_some((lo, hi))
+    };
+    let (lo, hi, holds_price) = match (band("in"), band("sup1")) {
+        (Some((lo, hi)), _) => (lo, hi, true),
+        (None, Some((lo, hi))) => (lo, hi, false),
+        (None, None) => return Some(None),
+    };
+    Some(Some(PlaybookBand {
+        market: view.market,
+        lo,
+        hi,
+        holds_price,
+        observed_at_ns: fact.occurred_at_ns,
+    }))
+}
+
+/// A person's playbook's `X` at `instrument` (§9-3 X3): `band`'s low floored onto its market's
+/// tick grid, at the band's own scale. No band is [`HUMAN_PLAYBOOK_ZONES_UNREAD`]; an `X` not
+/// above `stop_line` — compared at the finer of the two scales, as
+/// `ScenarioCoordinates::with_structure_floor` does — is [`HUMAN_PLAYBOOK_X_NOT_ABOVE_STOP`].
+/// Whether it is below the entry is [`entry`]'s to judge: an evaluate knows no market buy's
+/// ceiling.
+pub fn playbook_x(
+    band: Option<&PlaybookBand>,
+    playbook: HumanPlaybook,
+    instrument: &str,
+    stop_line: Price,
+) -> Result<Price, HumanRefusal> {
+    let code = playbook.code();
+    let band = band.ok_or_else(|| {
+        HumanRefusal::new(
+            HUMAN_PLAYBOOK_ZONES_UNREAD,
+            format!(
+                "{code}: the runner's view states no actionable {CONFLUENCE} band of {instrument}"
+            ),
+        )
+    })?;
+    let x = round_to_market_tick(band.market, band.lo, RoundMode::Down)
+        .map_err(|error| unplaceable(format!("PLAYBOOK_X_REFUSED: {error}")))?;
+    let scale = x.scale().max(stop_line.scale());
+    let (Ok(at_x), Ok(at_stop)) = (x.normalize_to(scale), stop_line.normalize_to(scale)) else {
+        return Err(unplaceable(
+            "PLAYBOOK_X_REFUSED: X and the stop line share no scale",
+        ));
+    };
+    if at_x.raw() <= at_stop.raw() {
+        return Err(HumanRefusal::new(
+            HUMAN_PLAYBOOK_X_NOT_ABOVE_STOP,
+            format!(
+                "{code}: X {} (the low of the {} band, on the tick grid) is not above the stop \
+                 line {}",
+                decimal(x),
+                if band.holds_price { "in" } else { "sup1" },
+                decimal(stop_line)
+            ),
+        ));
+    }
+    Ok(x)
+}
+
 // ── the entry a NEW_ENTRY opens ──────────────────────────────────────────────
 
 /// A person's entry as the handoff states it, in the runner's types.
@@ -368,6 +497,8 @@ pub struct EntryAsk<'a> {
     pub tif: TimeInForce,
     /// The person's stop line: the lot's `H`.
     pub stop_line: Price,
+    /// The playbook the person chose; `None` = the non-playbook management.
+    pub playbook: Option<HumanPlaybook>,
     /// The popup's second amount confirmation.
     pub confirm_high_value: bool,
     /// The command's expiry: the scenario's.
@@ -395,6 +526,9 @@ pub struct EntryTerms<'a> {
     pub ask: Result<Price, &'static str>,
     /// The session's daily price limits, when known.
     pub price_band: Option<PriceBand>,
+    /// The zone the runner states of the instrument ([`playbook_band`]), read by a playbook
+    /// entry alone.
+    pub band: Option<&'a PlaybookBand>,
     /// The decision's root facts (the command's event).
     pub fact_ids: &'a [EventId],
     /// The digest of what the decision read.
@@ -419,12 +553,15 @@ pub struct HumanEntry {
     pub reservation: Price,
     /// A market buy's ceiling (its limit); `None` for a `LIMIT` buy.
     pub ceiling: Option<Price>,
+    /// The playbook the person chose: the lot's (`EntryOpening::playbook`).
+    pub playbook: Option<Playbook>,
 }
 
 /// The entry `ask` opens for `terms`' account, keyed from `seq` (the engine sequence): its draft,
 /// plan and order link, and the sequence after them; or why the runner cannot place it. The checks
-/// here are the order's own — the account's brakes, its cash and the playbook's zones are the
-/// runner's to judge before it asks.
+/// here are the order's own, and a playbook's `X` from the zone the runner read ([`playbook_x`],
+/// below the entry `E`) — the account's brakes and its cash are the runner's to judge before it
+/// asks.
 pub fn entry(
     ask: &EntryAsk<'_>,
     terms: &EntryTerms<'_>,
@@ -478,6 +615,30 @@ pub fn entry(
     if ask.quantity.scale() != 0 || ask.quantity.raw() <= 0 {
         return Err(unplaceable("QUANTITY: whole shares above zero"));
     }
+    // §9-3 X3: a playbook's `X` on the account's money scale, below `E` — the lot keeps a
+    // structure floor only below the price it pays (`manage::open_lot`).
+    let x = match ask.playbook {
+        Some(playbook) => {
+            let x = playbook_x(terms.band, playbook, ask.instrument.as_str(), ask.stop_line)?;
+            let x = x.normalize_to(limit.scale()).map_err(|_| {
+                unplaceable(format!(
+                    "PRICE_SCALE: the playbook's X {} is finer than the account's money scale {}",
+                    decimal(x),
+                    limit.scale()
+                ))
+            })?;
+            if x.raw() >= limit.raw() {
+                return Err(unplaceable(format!(
+                    "{PLAYBOOK_X_NOT_BELOW_ENTRY}: {}: X {} is not below the entry {}",
+                    playbook.code(),
+                    decimal(x),
+                    decimal(limit)
+                )));
+            }
+            Some(x)
+        }
+        None => None,
+    };
     let version = ir.identity.version.as_str();
     let candidate = candidate_id(ask.instrument, version, ask.command_id)?;
     let coordinates = ScenarioCoordinates::new(
@@ -488,6 +649,12 @@ pub fn entry(
         ask.expires_at_ns,
     )
     .map_err(|error| unplaceable(format!("SCENARIO_REFUSED: {error}")))?;
+    let coordinates = match x {
+        Some(x) => coordinates
+            .with_structure_floor(x)
+            .map_err(|error| unplaceable(format!("SCENARIO_REFUSED: {error}")))?,
+        None => coordinates,
+    };
     let scenario = ScenarioEnvelope::new(
         format!("human:{}", command_scope(ask.command_id)),
         1,
@@ -566,6 +733,9 @@ pub fn entry(
     if ceiling.is_some() {
         numbers.push(number("chase_cap_ppm", i128::from(chase_cap_ppm(ir)?), 0)?);
     }
+    if let Some(x) = x {
+        numbers.push(number("playbook_x", i128::from(x.raw()), x.scale())?);
+    }
     let ordering = stock_domain::time::OrderingKey {
         engine_delivery_seq: cursor,
         priority_class: EventPayloadKind::Execution.priority_class().as_u8(),
@@ -624,9 +794,23 @@ pub fn entry(
             order,
             reservation,
             ceiling,
+            playbook: ask.playbook.map(strategy_playbook),
         },
         cursor,
     ))
+}
+
+/// `price` as a decimal (`66000`, `150.0300`): a cause a person reads.
+fn decimal(price: Price) -> String {
+    let digits = price.raw().unsigned_abs().to_string();
+    let sign = if price.raw() < 0 { "-" } else { "" };
+    let scale = usize::from(price.scale());
+    if scale == 0 {
+        return format!("{sign}{digits}");
+    }
+    let padded = format!("{digits:0>width$}", width = scale + 1);
+    let (whole, fraction) = padded.split_at(padded.len() - scale);
+    format!("{sign}{whole}.{fraction}")
 }
 
 fn number(label: &str, raw: i128, scale: u8) -> Result<NumericObservation, HumanRefusal> {

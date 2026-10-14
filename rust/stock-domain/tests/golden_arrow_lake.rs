@@ -5,7 +5,7 @@ use arrow::datatypes::{DataType, Schema};
 use stock_domain::arrow_schema::{
     Timeframe, bars_schema, bars_schema_v2, candidates_schema, corporate_actions_schema,
     decisions_schema, events_schema, features_schema, fundamentals_schema, relations_schema,
-    symbol_master_schema,
+    segments_schema, symbol_master_schema,
 };
 use stock_domain::error::DomainError;
 use stock_domain::lake;
@@ -368,6 +368,48 @@ fn relations_schema_snapshot() {
     );
 }
 
+/// A filing's segment/product breakdown. The amount and the stated share are
+/// both exact decimal pairs and both nullable (a row states one or both), the
+/// fiscal period is a pair of non-null dates, and the projection carries its
+/// digest like `relations`.
+#[test]
+fn segments_schema_snapshot() {
+    assert_eq!(
+        snapshot(&segments_schema()),
+        vec![
+            ("segment_row_id".into(), DataType::Utf8, false),
+            ("source_id".into(), DataType::Utf8, false),
+            ("source_revision".into(), DataType::Utf8, false),
+            ("instrument_id".into(), DataType::Utf8, false),
+            ("filing_id".into(), DataType::Utf8, false),
+            ("form".into(), DataType::Utf8, false),
+            ("fiscal_kind".into(), DataType::Utf8, false),
+            ("fiscal_start".into(), DataType::Date32, false),
+            ("fiscal_end".into(), DataType::Date32, false),
+            ("scope".into(), DataType::Utf8, false),
+            ("basis".into(), DataType::Utf8, false),
+            ("axis".into(), DataType::Utf8, false),
+            ("member_raw".into(), DataType::Utf8, false),
+            ("segment_name".into(), DataType::Utf8, false),
+            ("metric_id".into(), DataType::Utf8, false),
+            ("value_raw".into(), DataType::Int64, true),
+            ("value_scale".into(), DataType::UInt8, true),
+            ("currency".into(), DataType::Utf8, true),
+            ("share_raw".into(), DataType::Int64, true),
+            ("share_scale".into(), DataType::UInt8, true),
+            ("available_at_ns".into(), DataType::Int64, true),
+            ("available_date".into(), DataType::Date32, true),
+            ("availability_policy".into(), DataType::Utf8, false),
+            ("ingested_at_ns".into(), DataType::Int64, false),
+            ("revision".into(), DataType::UInt32, false),
+            ("supersedes".into(), DataType::Utf8, true),
+            ("attrs_json".into(), DataType::Utf8, false),
+            ("attrs_sha256".into(), DataType::FixedSizeBinary(32), false),
+            ("quality".into(), DataType::Utf8, false),
+        ]
+    );
+}
+
 /// `decision_at` is stamped by the consumer that makes a decision. A source row
 /// that carried one would let `ingested_at` be copied into it and turn our
 /// receipt time into "when we decided", which is exactly the leak PIT replay
@@ -379,6 +421,7 @@ fn canonical_source_schemas_have_no_decision_clock() {
         events_schema(),
         corporate_actions_schema(),
         relations_schema(),
+        segments_schema(),
     ] {
         for column in ["decision_at", "decision_at_ns", "pit_decision_at_ns"] {
             assert!(
@@ -418,6 +461,7 @@ fn canonical_source_schemas_hold_no_floats() {
         events_schema(),
         corporate_actions_schema(),
         relations_schema(),
+        segments_schema(),
     ] {
         for field in schema.fields() {
             assert!(
