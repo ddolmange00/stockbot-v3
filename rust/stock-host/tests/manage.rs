@@ -3851,6 +3851,25 @@ const KIS_PAPER_PERMANENT: &str = r#"{"venue":"KIS_PAPER","class":"PERMANENT_REJ
 /// buy cancels it waits for, until the resend window closed (`BROKER_RESEND_WINDOW_NS`).
 const NOT_SENT_IN_WINDOW: &str = r#"{"venue":"TOSS","class":"NOT_SENT","refusal":"NOT_SENT","code":"NOT_SENT","msg":"every send was withdrawn before it left, until the resend window closed"}"#;
 
+/// What Toss's fill poll records for an order it had accepted and the row then states
+/// `REJECTED`, nothing filled (`toss_venue.rs`): the class is generic, the `code` the broker's
+/// order id — no refusal code.
+const TOSS_ROW_REJECTED: &str =
+    r#"{"venue":"TOSS","class":"PERMANENT_REJECT","refusal":"ROW_REJECTED","code":"T-ORDER-1"}"#;
+/// What a restart records for Toss's 409 from the send attempt's row (`chain.rs`, `RECORDED`):
+/// the refusal is in the message's prefix, the code Toss's own.
+const RECORDED_OPPOSITE_PENDING: &str = r#"{"venue":"TOSS","class":"RECORDED","refusal":"RECORDED","code":"opposite-pending-order-exists","msg":"[OPPOSITE_ORDER_PENDING] an opposite order is pending"}"#;
+/// What a restart records for a KIS paper venue's permanent reject from the attempt's row.
+const RECORDED_KIS_PERMANENT: &str = r#"{"venue":"KIS_PAPER","class":"RECORDED","refusal":"RECORDED","code":"APBK0000","msg":"[PERMANENT_REJECT] fixture"}"#;
+/// What execd records for an order the venue cannot express (`chain.rs`, a `PreflightDenied`
+/// of the venue's capability).
+const VENUE_PAYLOAD_DENIED: &str = r#"{"check":"VENUE_CAPABILITY","reason":"VENUE_PAYLOAD_UNBUILDABLE","detail":"fixture","escalate":true}"#;
+/// What execd records for an exit over Toss's per-order maximum (`422 max-order-amount-exceeded`,
+/// ₩30억): a permanent reject under the venue's own code.
+const TOSS_MAX_AMOUNT: &str = r#"{"venue":"TOSS","class":"PERMANENT_REJECT","refusal":"PERMANENT_REJECT","code":"MAX_ORDER_AMOUNT_EXCEEDED","msg":"maximum order amount exceeded"}"#;
+/// The same refusal as a restart records it from the attempt's row.
+const RECORDED_MAX_AMOUNT: &str = r#"{"venue":"TOSS","class":"RECORDED","refusal":"RECORDED","code":"MAX_ORDER_AMOUNT_EXCEEDED","msg":"[PERMANENT_REJECT] maximum order amount exceeded"}"#;
+
 /// A sell rejected by the broker as execd records it (`rejection`).
 fn reject_as(h: &mut Harness, intent: &str, rejection: &str, at: i64) -> ManageBatch {
     let rejected = h.fact(
@@ -3863,6 +3882,18 @@ fn reject_as(h: &mut Harness, intent: &str, rejection: &str, at: i64) -> ManageB
     h.exec(&[rejected])
 }
 
+/// A sell denied before it left as execd records it (`deny`).
+fn deny_as(h: &mut Harness, intent: &str, deny: &str, at: i64) -> ManageBatch {
+    let denied = h.fact(
+        intent,
+        OrderEvent::PreflightDenied {
+            reason: deny.to_owned(),
+        },
+        at,
+    );
+    h.exec(&[denied])
+}
+
 /// §9 X1 (lead 6e 10-14): a protective sell the broker rejected — Toss's 409
 /// `OPPOSITE_ORDER_PENDING` (execd cancels the buy it placed and tells an operator), a
 /// KIS paper venue's reject, or a send execd never got out in its resend window
@@ -3871,15 +3902,28 @@ fn reject_as(h: &mut Harness, intent: &str, rejection: &str, at: i64) -> ManageB
 /// keeps (`{"venue", "class", "refusal", "code", "msg"}`), never as the whole record.
 #[test]
 fn a_protective_sell_the_broker_rejected_is_issued_again_under_its_code() {
-    for (rejection, code) in [
-        (TOSS_OPPOSITE_PENDING, "OPPOSITE_ORDER_PENDING"),
-        (KIS_PAPER_PERMANENT, "PERMANENT_REJECT"),
-        (NOT_SENT_IN_WINDOW, "NOT_SENT"),
-    ] {
+    type Refuse = fn(&mut Harness, &str, &str, i64) -> ManageBatch;
+    // Audit #3 LOW-1: every record shape execd keeps, read under its specific code — a
+    // permanent reject's venue code, the refusal a restart's RECORDED row names, a fill poll's
+    // ROW_REJECTED (whose `code` is an order id), a venue capability's PreflightDenied.
+    let cases: [(Refuse, &str, &str); 7] = [
+        (reject_as, TOSS_OPPOSITE_PENDING, "OPPOSITE_ORDER_PENDING"),
+        (reject_as, KIS_PAPER_PERMANENT, "APBK0000"),
+        (reject_as, NOT_SENT_IN_WINDOW, "NOT_SENT"),
+        (reject_as, TOSS_ROW_REJECTED, "ROW_REJECTED"),
+        (
+            reject_as,
+            RECORDED_OPPOSITE_PENDING,
+            "OPPOSITE_ORDER_PENDING",
+        ),
+        (reject_as, RECORDED_KIS_PERMANENT, "APBK0000"),
+        (deny_as, VENUE_PAYLOAD_DENIED, "VENUE_PAYLOAD_UNBUILDABLE"),
+    ];
+    for (refuse, rejection, code) in cases {
         let (mut h, lot) = parity();
         let at = h.at(0, "10:00:00");
         let first = intent_of(&only_plan(&h.mark(INSTRUMENT, at, 1_390)).1);
-        reject_as(&mut h, &first, rejection, at + 1);
+        refuse(&mut h, &first, rejection, at + 1);
         assert_eq!(
             h.state(&lot).phase(),
             PositionPhase::Open,
@@ -3892,13 +3936,74 @@ fn a_protective_sell_the_broker_rejected_is_issued_again_under_its_code() {
         );
         let second = intent_of(&only_plan(&h.mark(INSTRUMENT, at + 2 * NS, 1_388)).1);
         assert_ne!(second, first, "{code}: the exit goes again as a new intent");
-        let repeated = reject_as(&mut h, &second, rejection, at + 2 * NS + 1);
+        let repeated = refuse(&mut h, &second, rejection, at + 2 * NS + 1);
         assert_escalated(&repeated, code, 2);
         let third = h.mark(INSTRUMENT, at + 5 * NS, 1_386);
         assert_eq!(
             sell(&only_plan(&third).1),
             (Purpose::ProtectiveExit, 100, None),
             "{code}"
+        );
+    }
+}
+
+/// Audit #3 LOW-1: an exit over Toss's per-order maximum (₩30억) is refused under the venue's own
+/// code, `MAX_ORDER_AMOUNT_EXCEEDED` — live or as a restart records it — and the same exit would
+/// be refused the same way, so it is parked: escalated once (`FAILED_TO_EXECUTE_PROTECTION` under
+/// the code), and no protective sell is planned again on any mark, clock, deadline or later day.
+/// A person's protective command lifts it (and goes); so does a change of the lot's shares.
+#[test]
+fn an_exit_over_the_venues_per_order_maximum_is_parked_until_a_person_acts() {
+    for record in [TOSS_MAX_AMOUNT, RECORDED_MAX_AMOUNT] {
+        let (mut h, lot) = parity();
+        let at = h.at(0, "10:00:00");
+        let first = intent_of(&only_plan(&h.mark(INSTRUMENT, at, 1_390)).1);
+        let refused = reject_as(&mut h, &first, record, at + 1);
+        let escalated: Vec<(HoldReason, String)> = details(&refused)
+            .into_iter()
+            .filter(|(reason, _)| *reason == HoldReason::FailedToExecuteProtection)
+            .collect();
+        assert_eq!(escalated.len(), 1, "{record}: {:?}", refused.outputs);
+        assert!(
+            escalated[0].1.starts_with("MAX_ORDER_AMOUNT_EXCEEDED: "),
+            "{}",
+            escalated[0].1
+        );
+        assert_eq!(
+            h.state(&lot).phase(),
+            PositionPhase::Open,
+            "the shares are back"
+        );
+        for later in [
+            h.mark(INSTRUMENT, at + 2 * NS, 1_388),
+            h.clock(at + 120 * NS),
+            h.mark(INSTRUMENT, at + 600 * NS, 1_380),
+            h.mark(INSTRUMENT, h.at(1, "09:00:05"), 1_375),
+        ] {
+            assert!(
+                plans(&later).is_empty(),
+                "{record}: parked, {:?}",
+                later.outputs
+            );
+            assert!(
+                details(&later)
+                    .iter()
+                    .all(|(reason, _)| *reason != HoldReason::FailedToExecuteProtection),
+                "{record}: escalated once"
+            );
+        }
+        let request = ProtectRequest {
+            command_id: "cmd-split".to_owned(),
+            position_id: lot.position_id.clone(),
+            quantity: shares(100),
+            expires_at_ns: h.at(1, "09:05:00"),
+            sell: None,
+        };
+        let acted = h.protect(&request, h.at(1, "09:00:06"));
+        assert_eq!(
+            sell(&only_plan(&acted).1),
+            (Purpose::ProtectiveExit, 100, None),
+            "{record}: a person's command lifts the park"
         );
     }
 }
