@@ -371,15 +371,15 @@ pub(crate) fn invalidate_truth(
 
 // ───────────────────────────── the paper send ledger (`execution_broker_submits`)
 
-/// One row of `execution_broker_submits` (execution.sqlite generation 8): the
-/// one send attempt of one `PAPER` intent.
+/// One row of `execution_broker_submits` (execution.sqlite generation 8, the
+/// live venue since 9): the one send attempt of one `PAPER` or live intent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrokerAttempt {
     /// The intent the attempt sent.
     pub intent_id: String,
     /// The internal account label (never the broker account number).
     pub account_id: String,
-    /// The simulated venue (`KIS_PAPER`).
+    /// The venue (`KIS_PAPER`, or the live `TOSS`).
     pub venue: String,
     /// sha256 of the masked would-submit payload — the same hash
     /// `execution_would_submits.payload_hash` holds.
@@ -449,9 +449,11 @@ pub(crate) fn open_broker_attempts(
     Ok(rows)
 }
 
-/// Why a `PAPER` intent with no send attempt on file cannot record one now:
-/// its would-submit row is missing, already counts a send, or holds another
-/// payload than `payload_hash`. `None` when the attempt may be recorded.
+/// Why a `PAPER` or live intent with no send attempt on file cannot record one
+/// now: its would-submit row is missing, was written in another mode than the
+/// intent's (`mode`, its `ExecutionMode` code), already counts a send, or holds
+/// another payload than `payload_hash`. `None` when the attempt may be
+/// recorded.
 ///
 /// Judged before the write, so the refusal is the intent's alone (it is
 /// `REJECTED` with this code, nothing having left the process) rather than a
@@ -461,6 +463,7 @@ pub(crate) fn pending_refusal(
     conn: &Connection,
     intent_id: &str,
     payload_hash: &str,
+    mode: &str,
 ) -> Result<Option<&'static str>> {
     let row: Option<(String, i64, String)> = conn
         .query_row(
@@ -472,7 +475,8 @@ pub(crate) fn pending_refusal(
         .optional()?;
     Ok(match row {
         None => Some("WOULD_SUBMIT_MISSING"),
-        Some((mode, _, _)) if mode != "PAPER" => Some("WOULD_SUBMIT_NOT_PAPER"),
+        Some((held, _, _)) if held != mode && mode == "PAPER" => Some("WOULD_SUBMIT_NOT_PAPER"),
+        Some((held, _, _)) if held != mode => Some("WOULD_SUBMIT_NOT_LIVE"),
         Some((_, count, _)) if count != 0 => Some("WOULD_SUBMIT_ALREADY_COUNTED"),
         Some((_, _, hash)) if hash != payload_hash => Some("WOULD_SUBMIT_PAYLOAD_CHANGED"),
         Some(_) => None,
@@ -488,9 +492,10 @@ pub fn mask_digit_runs(text: &str) -> String {
 }
 
 /// Records the attempt `PENDING` before the request leaves the process, and
-/// counts the send on the would-submit row in the same transaction: from this
-/// commit on, a restart that finds the row does not know whether the broker
-/// took the order and never sends it again.
+/// counts the send on the would-submit row (written in the intent's `mode`,
+/// its `ExecutionMode` code) in the same transaction: from this commit on, a
+/// restart that finds the row does not know whether the broker took the order
+/// and never sends it again.
 pub(crate) fn insert_broker_pending(
     tx: &Transaction<'_>,
     intent_id: &str,
@@ -498,6 +503,7 @@ pub(crate) fn insert_broker_pending(
     venue: &str,
     payload_hash: &str,
     at_ns: i64,
+    mode: &str,
 ) -> Result<()> {
     tx.execute(
         "INSERT INTO execution_broker_submits \
@@ -507,13 +513,15 @@ pub(crate) fn insert_broker_pending(
     )?;
     let counted = tx.execute(
         "UPDATE execution_would_submits SET real_submit_count=1 \
-         WHERE intent_id=?1 AND mode='PAPER' AND real_submit_count=0 AND payload_hash=?2",
-        params![intent_id, payload_hash],
+         WHERE intent_id=?1 AND mode=?3 AND real_submit_count=0 AND payload_hash=?2",
+        params![intent_id, payload_hash, mode],
     )?;
     if counted != 1 {
-        return Err(invalid(
-            "a paper send needs its would-submit row, uncounted and with the same payload",
-        ));
+        return Err(invalid(if mode == "PAPER" {
+            "a paper send needs its would-submit row, uncounted and with the same payload"
+        } else {
+            "a live send needs its would-submit row, uncounted and with the same payload"
+        }));
     }
     Ok(())
 }

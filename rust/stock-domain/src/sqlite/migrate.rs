@@ -1127,6 +1127,14 @@ pub const HUMAN_MIGRATIONS: &[Migration] = &[
         to: 3,
         steps: &[super::HUMAN_CONTROL_DDL],
     },
+    // Additive: the live approval ledger starts empty — every account OFF until
+    // an operator's LIVE_ENABLE is accepted (STAGE-BOUNDARIES §9-2). Its own
+    // file, so the 2 → 3 step (the live `human_control.sql`) never creates it.
+    Migration {
+        from: 3,
+        to: 4,
+        steps: &[super::HUMAN_LIVE_DDL],
+    },
 ];
 
 /// Migrations that lead from `found` to `target`, or `None` if this build knows

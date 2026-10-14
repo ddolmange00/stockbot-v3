@@ -130,9 +130,26 @@ pub(super) struct DurableExecution {
     /// lake's ledger (`plan/LIVE.md` LIVE-12, `execution::share_actions`); `None` = no
     /// lake named — every holding is the plain signed sum of fills, as before.
     share_actions: Option<crate::execution::share_actions::ShareActionBook>,
+    /// Runtime: the accounts the deployment declares live (`[[live]]`,
+    /// `plan/impl/STAGE-BOUNDARIES.md` §9-1) — the only accounts whose plans
+    /// may be handed off in a live mode ([`Self::declare_live_accounts`]).
+    /// Empty — the default — and no plan ever goes out live, as before live
+    /// existed. Execd's own send still needs the account's ON (check 5).
+    live_accounts: BTreeSet<String>,
 }
 
 impl DurableExecution {
+    /// Runtime: the accounts whose plans may be handed off in `LIMITED_LIVE`
+    /// (the operator file's `[[live]]` entries), replacing any earlier set.
+    pub(super) fn declare_live_accounts(&mut self, accounts: BTreeSet<String>) {
+        self.live_accounts = accounts;
+    }
+
+    /// Whether `account` is one the deployment declares live.
+    pub(super) fn is_live_account(&self, account: &str) -> bool {
+        self.live_accounts.contains(account)
+    }
+
     /// Execd: reconcile broker holdings across the capital actions of the canonical
     /// lake at `root` (`plan/LIVE.md` LIVE-12), the accounts of `settlements` on their
     /// venue's settlement profile.
@@ -247,6 +264,7 @@ impl DurableExecution {
             held: BTreeSet::new(),
             tally: crate::observability::HostTally::default(),
             share_actions: None,
+            live_accounts: BTreeSet::new(),
         };
         host.recover_chain(now)?;
         if host.counts()?.1 > MAX_UNACKED {

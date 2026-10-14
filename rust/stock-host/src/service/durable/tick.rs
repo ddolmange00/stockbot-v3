@@ -118,8 +118,11 @@ fn tick_digest(
 }
 
 /// The mode `plan` is handed off in: its account's in `account_modes`, else
-/// the tick's. Only a `PAPER` account beside a `SHADOW` tick may differ
-/// (`plan/LIVE.md` LIVE-13 U4); any other naming is refused.
+/// the tick's. Only a `PAPER` account (`plan/LIVE.md` LIVE-13 U4) or a declared
+/// live account in `LIMITED_LIVE` (`STAGE-BOUNDARIES.md` §9-1: mode = account)
+/// beside a `SHADOW` tick may differ; any other naming is refused. A live
+/// account's plan is sent only under its account's ON evidence (execd
+/// preflight check 5).
 fn plan_mode(
     plan: &crate::execution::ExecutionPlan,
     mode: ExecutionMode,
@@ -148,8 +151,11 @@ fn plan_mode(
     match account_modes.get(account) {
         None => Ok(mode),
         Some(ExecutionMode::Paper) if mode == ExecutionMode::Shadow => Ok(ExecutionMode::Paper),
+        Some(ExecutionMode::LimitedLive) if mode == ExecutionMode::Shadow => {
+            Ok(ExecutionMode::LimitedLive)
+        }
         Some(_) => Err(HostError::Contract(
-            "only a paper account's plans may go out beside a Shadow tick in another mode",
+            "only a paper or live account's plans may go out beside a Shadow tick in another mode",
         )),
     }
 }
@@ -322,6 +328,18 @@ impl DurableExecution {
             // The plan's mode first: a plan of two accounts is refused as
             // such, before netting judges its order.
             let plan_mode = plan_mode(plan, mode, account_modes)?;
+            // A live mode is an account's (`account_modes`) and only a declared
+            // live account's (`declare_live_accounts`), never a whole tick's: a
+            // tick committed live is refused as it always was.
+            let declared = plan
+                .intents
+                .first()
+                .is_some_and(|intent| self.is_live_account(intent.account().account_id()));
+            if plan_mode.is_real_money() && (mode.is_real_money() || !declared) {
+                return Err(HostError::Contract(
+                    "execution mode may not submit to a broker",
+                ));
+            }
             let handoff = IntentHandoff {
                 order: plan.order().map_err(|_| {
                     HostError::Contract("execution plan does not form a valid order")

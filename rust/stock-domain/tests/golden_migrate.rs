@@ -958,8 +958,9 @@ fn a_generation_one_human_file_is_migrated_in_place() {
     .expect("readable");
 }
 
-/// `human.sqlite` declares the lease generation and nothing else: a target it has
-/// no path to is refused rather than approximated by the path it does have.
+/// `human.sqlite` declares the lease, journal and live-approval generations and
+/// nothing else: a target it has no path to is refused rather than
+/// approximated by the path it does have.
 #[test]
 fn human_declares_lease_and_journal_generations_and_invents_nothing() {
     assert_eq!(
@@ -967,10 +968,15 @@ fn human_declares_lease_and_journal_generations_and_invents_nothing() {
             .iter()
             .map(|m| (m.from, m.to))
             .collect::<Vec<_>>(),
-        vec![(1, 2), (2, sqlite::HUMAN_SCHEMA_VERSION)]
+        vec![(1, 2), (2, 3), (3, sqlite::HUMAN_SCHEMA_VERSION)]
     );
     let mut conn = Connection::open_in_memory().expect("open");
-    match migrate::migrate(&mut conn, DbKind::Human, 1, 4) {
+    match migrate::migrate(
+        &mut conn,
+        DbKind::Human,
+        1,
+        sqlite::HUMAN_SCHEMA_VERSION + 1,
+    ) {
         Err(DomainError::SchemaMigrationUnavailable { reason, .. }) => {
             assert!(reason.contains("no migration"), "{reason}");
         }
@@ -1038,7 +1044,10 @@ fn the_declared_paths_match_the_committed_generations() {
         .iter()
         .map(|m| (m.from, m.to))
         .collect();
-    assert_eq!(human, vec![(1, 2), (2, sqlite::HUMAN_SCHEMA_VERSION)]);
+    assert_eq!(
+        human,
+        vec![(1, 2), (2, 3), (3, sqlite::HUMAN_SCHEMA_VERSION)]
+    );
 
     // The fixtures are the generation-1 files, not the current DDL renamed: the
     // lease columns are the ones this migration exists to convert.
@@ -2519,6 +2528,108 @@ fn execution_generation_8_to_9_admits_the_live_venue_and_carries_every_row() {
     drop(db);
     let migrated = Connection::open(scratch.path()).expect("reopen");
     assert_broker_contract(&migrated, "migrated 8 -> 9");
+}
+
+/// `human.sqlite` generation 3 → 4 adds the live approval ledger
+/// (`STAGE-BOUNDARIES.md` §9-2), empty — no account is ON after the migration —
+/// and every generation-3 row is carried. The ledger is append-only, a row must
+/// be the effect of a command of its own kind, and an ON row carries when it
+/// took effect.
+#[test]
+fn human_generation_3_to_4_adds_the_live_approval_ledger_empty() {
+    let scratch = Scratch::new("human-3-to-4");
+    write_generation_one(scratch.path(), HUMAN_V1, HUMAN_ROWS);
+    let mut conn = Connection::open(scratch.path()).expect("open");
+    migrate::migrate(&mut conn, DbKind::Human, 1, 3).expect("reach generation 3");
+    assert_eq!(
+        conn.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'live_account_approvals'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .expect("query"),
+        0,
+        "the 2 -> 3 step must produce generation 3, not generation 4"
+    );
+    let commands = dump(&conn, "human_commands");
+    let report = migrate::migrate(&mut conn, DbKind::Human, 3, 4).expect("3 -> 4");
+    assert_eq!((report.steps_applied, report.rows_rewritten), (1, 0));
+    assert_eq!(user_version(scratch.path()), 4);
+    assert_eq!(count(&conn, "live_account_approvals"), 0, "nothing invented");
+    assert_eq!(dump(&conn, "human_commands"), commands);
+
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         INSERT INTO human_commands (command_id, kind, issued_by, payload_json, state,
+           issued_at_ns)
+         VALUES ('CMD-ON', 'LIVE_ENABLE', 'owner', '{}', 'APPLIED', 10),
+                ('CMD-OFF', 'LIVE_DISABLE', 'owner', '{}', 'APPLIED', 20),
+                ('CMD-NOTE', 'NOTE', 'owner', '{}', 'APPLIED', 30);",
+    )
+    .expect("commands");
+    let approval = |id: &str, command: &str, event: &str, on: &str, off: &str| {
+        format!(
+            "INSERT INTO live_account_approvals
+               (account_id, venue, event, command_id, actor, approved_at_ns, revoked_at_ns,
+                recorded_at_ns)
+             VALUES ('{id}', 'TOSS', '{event}', '{command}', 'owner', {on}, {off}, 40)"
+        )
+    };
+    for (sql, why) in [
+        (
+            approval("KR-LIVE-1", "CMD-NOTE", "LIVE_ENABLE", "15", "NULL"),
+            "a row naming a command of another kind",
+        ),
+        (
+            approval("KR-LIVE-1", "CMD-ON", "LIVE_ENABLE", "NULL", "NULL"),
+            "an ON row without when it took effect",
+        ),
+        (
+            approval("KR-LIVE-1", "CMD-ON", "LIVE_ENABLE", "15", "16"),
+            "an ON row carrying a revocation",
+        ),
+        (
+            approval("  ", "CMD-ON", "LIVE_ENABLE", "15", "NULL"),
+            "a blank account",
+        ),
+        (
+            approval("KR-LIVE-1", "CMD-MISSING", "LIVE_ENABLE", "15", "NULL"),
+            "a row for a command the ledger does not hold",
+        ),
+    ] {
+        assert!(conn.execute_batch(&sql).is_err(), "must be refused: {why}");
+    }
+    conn.execute_batch(&approval("KR-LIVE-1", "CMD-ON", "LIVE_ENABLE", "15", "NULL"))
+        .expect("an ON row");
+    conn.execute_batch(&approval("KR-LIVE-1", "CMD-OFF", "LIVE_DISABLE", "NULL", "25"))
+        .expect("an OFF row");
+    assert!(
+        conn.execute_batch(&approval("KR-LIVE-1", "CMD-ON", "LIVE_ENABLE", "15", "NULL"))
+            .is_err(),
+        "one row per command"
+    );
+    assert!(
+        conn.execute_batch("UPDATE live_account_approvals SET revoked_at_ns = 26")
+            .is_err(),
+        "append-only: no update"
+    );
+    assert!(
+        conn.execute_batch("DELETE FROM live_account_approvals")
+            .is_err(),
+        "append-only: no delete"
+    );
+    assert_eq!(count(&conn, "live_account_approvals"), 2);
+    drop(conn);
+
+    let db = sqlite::open_with_wal(
+        scratch.path(),
+        WriterId::StockSurface,
+        sqlite::HUMAN_DDL,
+        sqlite::HUMAN_SCHEMA_VERSION,
+        Durability::Normal,
+    )
+    .expect("the migrated file opens");
+    drop(db);
 }
 
 // ---------------------------------------------------------------------------

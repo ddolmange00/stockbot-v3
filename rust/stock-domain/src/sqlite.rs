@@ -450,12 +450,17 @@ pub const EXECUTION_SCHEMA_VERSION: i64 = 9;
 
 /// DDL for `human.sqlite`.
 pub const HUMAN_CONTROL_DDL: &str = include_str!("../migrations/human_control.sql");
+/// The per-account live approval ledger of `human.sqlite`
+/// (`migrations/human_live.sql`, generation 4, `plan/impl/STAGE-BOUNDARIES.md`
+/// §9-2): one append-only row per accepted `LIVE_ENABLE` / `LIVE_DISABLE`.
+pub const HUMAN_LIVE_DDL: &str = include_str!("../migrations/human_live.sql");
 /// Atomic runtime command receipts and account controls.
 pub const RUNTIME_CONTROL_DDL: &str = include_str!("../migrations/runtime_control.sql");
 /// Human schema, including the append-only kernel journal.
 pub const HUMAN_DDL: &str = concat!(
     include_str!("../migrations/human.sql"),
     include_str!("../migrations/human_control.sql"),
+    include_str!("../migrations/human_live.sql"),
 );
 /// Schema generation of [`HUMAN_DDL`].
 ///
@@ -467,7 +472,14 @@ pub const HUMAN_DDL: &str = concat!(
 /// and only its number was left behind. The number is corrected here, and
 /// [`migrate::HUMAN_MIGRATIONS`] carries a generation-1 file forward rather than
 /// letting it open into a `no such column: heartbeat_ns`.
-pub const HUMAN_SCHEMA_VERSION: i64 = 3;
+///
+/// Generation 4 adds [`HUMAN_LIVE_DDL`] (`live_account_approvals`, the
+/// per-account ON/OFF ledger execd's preflight check 5 reads,
+/// `plan/impl/STAGE-BOUNDARIES.md` §9-2): additive and empty at migration — no
+/// approval is invented; every account starts OFF. A generation-3 build refuses
+/// the file afterwards, so a binary rollback across it needs the pre-migration
+/// copy of `human.sqlite`.
+pub const HUMAN_SCHEMA_VERSION: i64 = 4;
 
 /// How long a lease stays valid without a heartbeat refresh: 30.000s.
 ///
