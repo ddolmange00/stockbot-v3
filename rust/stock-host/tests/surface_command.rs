@@ -772,13 +772,13 @@ async fn a_foreign_or_malformed_post_never_reaches_the_ledger() {
     )
     .await;
     assert_eq!(reply.code(), "INVALID_COMMAND_ID");
-    // Orders and position commands stay out: the only increases offered are
-    // the two manual releases and a live account's ON.
+    // A person's orders go to an order account only: with none configured, a
+    // body naming a market's account is no target of theirs.
     for kind in ["NEW_ENTRY", "ADD", "REDUCE", "EXIT"] {
         let reply = post(addr, &token, &command("desk-refused-0002", kind, 0, "점검")).await;
         assert_eq!(
             (reply.status, reply.code().as_str()),
-            (422, "KIND_NOT_OFFERED"),
+            (422, "TARGET_REFUSED"),
             "{kind}"
         );
     }
@@ -1977,6 +1977,290 @@ async fn a_persons_cancel_and_correction_are_risk_increases_on_their_order_accou
     let receipt = settled(addr, "desk-ord-00000005").await;
     assert_eq!(receipt["kind"], "ORDER_CANCEL", "{receipt}");
     assert_eq!(fx.door.calls.load(Ordering::SeqCst), 1, "{receipt}");
+    running.stop().await.unwrap();
+}
+
+/// The fixture's [`live_config`] with the KR market's account as a Shadow order
+/// account too (§9-6): a person's orders on an account whose kill can be
+/// engaged from the desk.
+fn order_config(fx: &Fixture, terms: &LiveDeclared) -> CommandConfig {
+    let mut config = live_config(fx, terms);
+    config.order_accounts.insert(
+        0,
+        OrderAccount {
+            lane: "SHADOW",
+            venue: "SHADOW",
+            market: "KR".into(),
+            account_id: PIPE_ACCOUNT.into(),
+            live_terms: None,
+        },
+    );
+    config
+}
+
+/// The `kind` row of `account`'s order account.
+fn order_row(envelope: &Value, account: &str, kind: &str) -> Value {
+    envelope["data"]["order_accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["account_id"] == account)
+        .unwrap()["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["kind"] == kind)
+        .unwrap()
+        .clone()
+}
+
+fn order_revision(envelope: &Value, account: &str) -> u64 {
+    envelope["data"]["order_accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["account_id"] == account)
+        .unwrap()["revision"]
+        .as_u64()
+        .unwrap()
+}
+
+fn entry_payload() -> Value {
+    json!({"instrument_id": "005930", "side": "BUY", "order_type": "LIMIT", "qty": "10",
+        "limit_price": "71200", "tif": "DAY", "stop_line": "68000"})
+}
+
+/// lead 10-15: a person's new entry and add are risk increases on their order
+/// account — held back on a runtime not confirmed running, sent only against
+/// the revision the runtime compares (the account's control revision for an
+/// entry, the lot's `state_revision` for an add, read as the runtime reads it:
+/// a lot the runtime does not hold has none), with their fields; no health
+/// notice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_entry_and_add_are_risk_increases_on_their_order_account() {
+    let terms = LiveDeclared {
+        venue: "TOSS".into(),
+        declaration_sha256: "b".repeat(64),
+        cash_validity_ns: 60_000_000_000,
+    };
+    let entry = |id: &str, revision: u64, payload: Value| {
+        json!({
+            "command_id": id, "kind": "NEW_ENTRY",
+            "target": {"kind": "SYSTEM", "id": PIPE_ACCOUNT},
+            "expected_revision": revision, "reason": "신규 진입", "payload": payload,
+        })
+    };
+    let add = |id: &str, revision: u64, payload: Value| {
+        json!({
+            "command_id": id, "kind": "ADD",
+            "target": {"kind": "POSITION", "id": "KR-SHADOW-1:LOT-404"},
+            "expected_revision": revision, "reason": "추가 매수", "account": PIPE_ACCOUNT,
+            "payload": payload,
+        })
+    };
+
+    // Not confirmed running: both held back, nothing sent.
+    let idle = fixture("entry-idle", false);
+    let running = serve_with(&idle, order_config(&idle, &terms), Ok(PRINCIPAL)).await;
+    let addr = running.addr;
+    let envelope = availability(addr).await;
+    let token = token(&envelope);
+    for kind in ["NEW_ENTRY", "ADD"] {
+        let row = order_row(&envelope, PIPE_ACCOUNT, kind);
+        assert_eq!(
+            (&row["allowed"], &row["block"], &row["risk_class"]),
+            (
+                &json!(false),
+                &json!("NOT_RUNNING"),
+                &json!("RISK_INCREASING")
+            ),
+            "{row}"
+        );
+    }
+    let held = post(
+        addr,
+        &token,
+        &entry("desk-ent-00000001", 0, entry_payload()),
+    )
+    .await;
+    assert_eq!((held.status, held.code().as_str()), (503, "NOT_RUNNING"));
+    assert_eq!(idle.door.calls.load(Ordering::SeqCst), 0);
+    running.stop().await.unwrap();
+
+    // Running: offered without a notice; refusals before the pipe; then sent.
+    let fx = fixture("entry-run", true);
+    let running = serve_with(&fx, order_config(&fx, &terms), Ok(PRINCIPAL)).await;
+    let addr = running.addr;
+    let envelope = availability(addr).await;
+    let token = token(&envelope);
+    for kind in ["NEW_ENTRY", "ADD"] {
+        let row = order_row(&envelope, PIPE_ACCOUNT, kind);
+        assert_eq!(row["allowed"], true, "{row}");
+        assert!(row["notice"].is_null(), "{row}");
+    }
+    let revision = order_revision(&envelope, PIPE_ACCOUNT);
+    let stale = post(
+        addr,
+        &token,
+        &entry("desk-ent-00000002", revision + 7, entry_payload()),
+    )
+    .await;
+    assert_eq!(
+        (stale.status, stale.code().as_str()),
+        (409, "STALE_REVISION")
+    );
+    let mut no_stop = entry_payload();
+    no_stop.as_object_mut().unwrap().remove("stop_line");
+    let missing = post(addr, &token, &entry("desk-ent-00000003", revision, no_stop)).await;
+    assert_eq!(
+        (missing.status, missing.code().as_str()),
+        (422, "DESK_ORDER_FIELD_MISSING")
+    );
+    // An add is compared with its lot's revision: a lot the runtime does not
+    // hold has none, so it is stale whatever the screen says.
+    let lot_unknown = post(
+        addr,
+        &token,
+        &add(
+            "desk-ent-00000004",
+            revision,
+            json!({"order_type": "LIMIT", "qty": "3", "limit_price": "72000", "tif": "DAY"}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        (lot_unknown.status, lot_unknown.code().as_str()),
+        (409, "STALE_REVISION")
+    );
+    assert!(
+        lot_unknown.json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("로트가 없음")
+    );
+    let add_stop = post(
+        addr,
+        &token,
+        &add(
+            "desk-ent-00000005",
+            1,
+            json!({"order_type": "MARKET", "qty": "3", "tif": "DAY", "stop_line": "68000"}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        (add_stop.status, add_stop.code().as_str()),
+        (422, "DESK_ORDER_FIELD_INVALID")
+    );
+    assert_eq!(fx.door.calls.load(Ordering::SeqCst), 0, "nothing sent yet");
+    let sent = post(
+        addr,
+        &token,
+        &entry("desk-ent-00000006", revision, entry_payload()),
+    )
+    .await;
+    assert_eq!(sent.status, 202, "{}", String::from_utf8_lossy(&sent.body));
+    let receipt = settled(addr, "desk-ent-00000006").await;
+    assert_eq!(receipt["kind"], "NEW_ENTRY", "{receipt}");
+    assert_eq!(fx.door.calls.load(Ordering::SeqCst), 1, "{receipt}");
+    running.stop().await.unwrap();
+}
+
+/// lead 10-15, AGENTS.md §2: a person's reduction and exit are protective — a
+/// moved revision passes them and neither the runtime's health nor an engaged
+/// kill holds them back (a new-risk state never blocks a protective sell);
+/// only their fields are refused at the door.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_reduce_and_exit_pass_a_kill_a_moved_revision_and_the_health() {
+    let terms = LiveDeclared {
+        venue: "TOSS".into(),
+        declaration_sha256: "b".repeat(64),
+        cash_validity_ns: 60_000_000_000,
+    };
+    let sell = |id: &str, kind: &str, payload: Option<Value>| {
+        let mut body = json!({
+            "command_id": id, "kind": kind,
+            "target": {"kind": "POSITION", "id": "KR-SHADOW-1:LOT-404"},
+            "expected_revision": 9_999, "reason": "보호 매도", "account": PIPE_ACCOUNT,
+        });
+        if let Some(payload) = payload {
+            body["payload"] = payload;
+        }
+        body
+    };
+
+    // Not confirmed running: still offered (the health notice beside them).
+    let idle = fixture("sell-idle", false);
+    let running = serve_with(&idle, order_config(&idle, &terms), Ok(PRINCIPAL)).await;
+    let envelope = availability(running.addr).await;
+    for kind in ["REDUCE", "EXIT"] {
+        let row = order_row(&envelope, PIPE_ACCOUNT, kind);
+        assert_eq!(
+            (&row["allowed"], &row["risk_class"]),
+            (&json!(true), &json!("RISK_REDUCING")),
+            "{row}"
+        );
+    }
+    running.stop().await.unwrap();
+
+    // Running, kill engaged on the account: still offered and sent on a moved
+    // revision; only malformed fields are refused.
+    let fx = fixture("sell-run", true);
+    let running = serve_with(&fx, order_config(&fx, &terms), Ok(PRINCIPAL)).await;
+    let addr = running.addr;
+    let token = token(&availability(addr).await);
+    let kill = post(
+        addr,
+        &token,
+        &command("desk-sel-00000001", "KILL_ACTIVATE", 0, "급변"),
+    )
+    .await;
+    assert_eq!(kill.status, 202);
+    assert_eq!(settled(addr, "desk-sel-00000001").await["phase"], "APPLIED");
+    let envelope = availability(addr).await;
+    for kind in ["REDUCE", "EXIT"] {
+        assert_eq!(
+            order_row(&envelope, PIPE_ACCOUNT, kind)["allowed"],
+            true,
+            "{kind} under a kill"
+        );
+    }
+    let calls = fx.door.calls.load(Ordering::SeqCst);
+    let no_qty = post(addr, &token, &sell("desk-sel-00000002", "REDUCE", None)).await;
+    assert_eq!(
+        (no_qty.status, no_qty.code().as_str()),
+        (422, "DESK_ORDER_FIELD_MISSING")
+    );
+    let exit_qty = post(
+        addr,
+        &token,
+        &sell("desk-sel-00000003", "EXIT", Some(json!({"qty": "3"}))),
+    )
+    .await;
+    assert_eq!(
+        (exit_qty.status, exit_qty.code().as_str()),
+        (422, "DESK_ORDER_FIELD_INVALID")
+    );
+    assert_eq!(
+        fx.door.calls.load(Ordering::SeqCst),
+        calls,
+        "nothing sent yet"
+    );
+    for (id, kind, payload) in [
+        ("desk-sel-00000004", "REDUCE", Some(json!({"qty": "3"}))),
+        ("desk-sel-00000005", "EXIT", None),
+    ] {
+        let sent = post(addr, &token, &sell(id, kind, payload)).await;
+        assert_eq!(
+            sent.status,
+            202,
+            "{kind}: {}",
+            String::from_utf8_lossy(&sent.body)
+        );
+        let receipt = settled(addr, id).await;
+        assert_eq!(receipt["kind"], kind, "{receipt}");
+    }
+    assert_eq!(fx.door.calls.load(Ordering::SeqCst), calls + 2);
     running.stop().await.unwrap();
 }
 
