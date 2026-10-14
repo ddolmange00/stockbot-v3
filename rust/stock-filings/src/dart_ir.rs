@@ -60,7 +60,7 @@ pub enum IrError {
     DayRowMissing,
     /// The row's day is not a date.
     #[error("DISCLOSURE_IR_DAY_UNREADABLE")]
-    DayUnreadable(String),
+    DayUnreadable,
 }
 
 /// Whether a filing name (`report_nm`) is an IR notice, a correction included.
@@ -84,7 +84,7 @@ pub fn parse(document: &str) -> Result<IrNotice, IrError> {
             cells.len() >= 3 && key(&cells[0]).contains("일시및장소") && key(&cells[1]) == "일시"
         })
         .ok_or(IrError::DayRowMissing)?;
-    let day = date_in(&day_row[2]).ok_or_else(|| IrError::DayUnreadable(day_row[2].clone()))?;
+    let day = date_in(&day_row[2]).ok_or(IrError::DayUnreadable)?;
     let time = day_row.get(3).and_then(|cell| time_in(cell));
     let purpose = labelled("개최목적").and_then(|cells| cells.get(1)).cloned();
     let earnings = purpose.as_deref().is_some_and(|text| text.contains("실적"));
