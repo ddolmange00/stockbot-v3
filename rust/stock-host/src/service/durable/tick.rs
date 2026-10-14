@@ -47,7 +47,8 @@ use super::{DurableExecution, Link, MAX_UNACKED, record, stage};
 use crate::composition::scan::FamilyFact;
 use crate::execution::{
     self as chain, Admission, AllocationCommit, CancelRequest, CandidateCommit, Consumed,
-    CrashPoint, IntentHandoff, PositionCommit, RunLink, RunOpening, TickCommit, TickReceipt,
+    CrashPoint, HumanResolution, HumanResolutionKind, IntentHandoff, PositionCommit, RunLink,
+    RunOpening, TickCommit, TickReceipt,
 };
 use crate::service::{HostError, Result, Time, Wire};
 
@@ -227,6 +228,8 @@ struct Writes<'a> {
     /// Cancels to send, each with the attempt number it goes out as.
     cancels: Vec<(&'a CancelRequest, u32)>,
     holds: Vec<(&'a crate::execution::HoldRecord, String)>,
+    /// A person's order handoffs resolved, each with its account.
+    human: Vec<(&'a HumanResolution, String)>,
 }
 
 impl Writes<'_> {
@@ -242,6 +245,7 @@ impl Writes<'_> {
             && self.admit.is_empty()
             && self.cancels.is_empty()
             && self.holds.is_empty()
+            && self.human.is_empty()
     }
 }
 
@@ -472,6 +476,23 @@ impl DurableExecution {
                     now.unix_ns,
                 )?;
             }
+            // A person's order handoffs resolved with the orders the tick issues (§9-3).
+            for (resolution, account) in &writes.human {
+                tx.execute(
+                    "INSERT INTO human_handoff_resolutions \
+                     (command_id,account_id,position_id,resolution,cause,resolved_at_ns,code) \
+                     VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                    params![
+                        resolution.command_id,
+                        account,
+                        resolution.position_id,
+                        resolution.resolution.code(),
+                        resolution.cause,
+                        now.unix_ns,
+                        resolution.code,
+                    ],
+                )?;
+            }
             mark_tick(tx, &digest, &receipt, now.unix_ns)?;
             chain::crash(fault, CrashPoint::BeforeCommit)?;
             Ok(receipt)
@@ -638,6 +659,7 @@ fn judge<'a>(
         tick.positions.len(),
         tick.plans.len(),
         tick.cancels.len(),
+        tick.human.len(),
     ] {
         if len > MAX_TICK_ROWS {
             refuse!("a tick exceeds its bounded batch");
@@ -669,7 +691,83 @@ fn judge<'a>(
     judged!(judge_links(conn, tick, floor, &opened, tapes, &mut writes));
     judged!(judge_positions(conn, tick, &mut writes));
     judged!(judge_orders(conn, tick, handoffs, now, &mut writes));
+    judged!(judge_human(conn, tick, &mut writes));
     Ok(Ok(writes))
+}
+
+/// A person's order handoffs the tick resolves (`plan/impl/STAGE-BOUNDARIES.md` §9-3,
+/// generation 26): each the handoff of an order command — `Entry`, `Add`, `Cancel`, `Modify`; the
+/// host resolves the protective and reconcile ones — not resolved yet, once; an `ISSUED` or
+/// `REFUSED` one names its code; an `ISSUED` one names an intent this tick admits or cancels,
+/// or one already registered. Judged after the orders, so the intents it names are known.
+fn judge_human<'a>(
+    conn: &Connection,
+    tick: &'a TickCommit,
+    writes: &mut Writes<'a>,
+) -> Verdict<()> {
+    let mut seen = BTreeSet::new();
+    for resolution in &tick.human {
+        if !seen.insert(resolution.command_id.as_str()) {
+            refuse!("a person's handoff is resolved twice in one tick");
+        }
+        if resolution.position_id.trim().is_empty() || resolution.cause.trim().is_empty() {
+            refuse!("a person's handoff resolution names its lot and its cause");
+        }
+        let coded = matches!(
+            resolution.resolution,
+            HumanResolutionKind::Issued | HumanResolutionKind::Refused
+        );
+        match resolution.code.as_deref() {
+            None if coded => refuse!("an ISSUED or REFUSED resolution names its code"),
+            Some(code) if code.trim().is_empty() => refuse!("a resolution's code is blank"),
+            _ => {}
+        }
+        let row: Option<(String, Option<String>, bool)> = conn
+            .query_row(
+                "SELECT h.account_id, json_extract(h.handoff_json, '$.kind'), \
+                        EXISTS(SELECT 1 FROM human_handoff_resolutions r \
+                                WHERE r.command_id = h.command_id) \
+                 FROM human_execution_handoffs h WHERE h.command_id = ?1",
+                [&resolution.command_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((account, kind, resolved)) = row else {
+            refuse!("a resolution names no person's handoff");
+        };
+        if !matches!(kind.as_deref(), Some("Entry" | "Add" | "Cancel" | "Modify")) {
+            refuse!("a tick resolves a person's order handoffs only");
+        }
+        if resolved {
+            refuse!("a person's handoff is resolved already");
+        }
+        if resolution.resolution == HumanResolutionKind::Issued {
+            let cause = resolution.cause.as_str();
+            let in_tick = writes
+                .admit
+                .iter()
+                .any(|handoff| handoff.order.intent_id() == cause)
+                || writes
+                    .receipt
+                    .already_registered
+                    .iter()
+                    .any(|id| id == cause)
+                || writes
+                    .cancels
+                    .iter()
+                    .any(|(cancel, _)| cancel.intent_id == cause);
+            let held: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM execution_intents WHERE intent_id=?1)",
+                [cause],
+                |r| r.get(0),
+            )?;
+            if !in_tick && !held {
+                refuse!("an ISSUED resolution names an intent the tick neither issues nor holds");
+            }
+        }
+        writes.human.push((resolution, account));
+    }
+    Ok(Ok(()))
 }
 
 fn judge_candidates<'a>(

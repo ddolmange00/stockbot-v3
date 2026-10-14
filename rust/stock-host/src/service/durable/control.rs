@@ -326,6 +326,7 @@ impl DurableExecution {
         request: &HumanRequest,
         peer: &ActorAuth,
         live: Option<&stock_runtime::human::LiveOn>,
+        bands: &std::collections::BTreeMap<String, crate::composition::human::PlaybookBand>,
         now: Time,
     ) -> Result<HumanReceipt> {
         if self.kind != ServiceKind::Runtime || !bind_peer(request, peer) {
@@ -348,6 +349,12 @@ impl DurableExecution {
             let order=order(tx,request)?;
             let revision=if request.command.target().kind()==EntityKind::Position {target.as_ref().map_or(0,|p|p.revision)} else {existing.as_ref().map_or(0,|s|s.revision)};
             let mut receipt=evaluate(request,peer,now.unix_ns,revision,target.as_ref(),order.as_ref(),live).map_err(invalid)?;
+            // §9-3 X3: a playbook the person chose runs on the zone the runner states of the
+            // instrument, its X above the stop line: refused now, not after the handoff waits.
+            if let Ok(HumanEffect::Handoff(HumanHandoff::Entry{instrument_id,stop_line,playbook:Some(playbook),..}))=&receipt.result
+                && let Err(why)=crate::composition::human::playbook_x(bands.get(instrument_id.as_str()),*playbook,instrument_id,*stop_line) {
+                receipt.result=Err(refusal(&why.to_string()).map_err(invalid)?);
+            }
             if let Ok(HumanEffect::Handoff(HumanHandoff::Protect {position,..}))=&receipt.result {
                 // A handoff whose TTL has run out can no longer be acted on by
                 // anyone, so it stops holding its lot here, in this

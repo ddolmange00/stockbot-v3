@@ -2012,9 +2012,10 @@ fn entry_fields() -> Vec<(&'static str, PayloadValue)> {
 }
 
 /// §9-3 (lead 6e 10-14): a `NEW_ENTRY` with its five axes and its fields is an `Entry` handoff —
-/// the order as asked, the stop line, the take-profit, the playbook the person chose and the
-/// popup's amount confirmation — recorded for the runner and as execd's evidence, and it moves no
-/// account control row. What its fields cannot say is refused, nothing reinterpreted.
+/// the order as asked, the stop line, the take-profit, the playbook the person chose (on the zone
+/// the runner states of the instrument, X3) and the popup's amount confirmation — recorded for
+/// the runner and as execd's evidence, and it moves no account control row. What its fields
+/// cannot say is refused, nothing reinterpreted.
 #[test]
 fn a_new_entry_is_handed_to_the_runner_as_asked_and_moves_no_control_row() {
     let temp = Temp::new();
@@ -2033,6 +2034,7 @@ fn a_new_entry_is_handed_to_the_runner_as_asked_and_moves_no_control_row() {
         0,
         &fields,
     );
+    runtime.state_playbook_bands([("KR:005930".to_owned(), Some(zone(67_000)))]);
     let receipt = applied(&mut surface, &mut runtime, &entry, 3);
     let Ok(HumanEffect::Handoff(HumanHandoff::Entry {
         instrument_id,
@@ -2222,6 +2224,79 @@ fn an_add_and_priced_sells_carry_the_persons_order_fields() {
     .unwrap_err();
     assert_eq!(cancel.reason(), RejectReason::RuntimeRefused);
     assert!(cancel.detail().contains("no order"), "{}", cancel.detail());
+}
+
+/// The zone the runner states of an instrument with its low at `lo` won (§9-3 X3).
+fn zone(lo: i64) -> stock_host::composition::human::PlaybookBand {
+    stock_host::composition::human::PlaybookBand {
+        market: stock_domain::market::MarketId::Kr,
+        lo: Fixed::new(lo, 0).unwrap(),
+        hi: Fixed::new(lo + 1_000, 0).unwrap(),
+        holds_price: true,
+        observed_at_ns: now(1).unix_ns,
+    }
+}
+
+/// §9-3 X3 (lead 6e 10-14): a `NEW_ENTRY` that chose a playbook is evaluated against the zone the
+/// runner states of its instrument. None stated — never, withdrawn since, or only another
+/// instrument's — is `HUMAN_PLAYBOOK_ZONES_UNREAD`; a zone whose `X`, its low floored onto the tick
+/// grid, is not above the stop line 66,000 (66,000; 66,050 → 66,000) is
+/// `HUMAN_PLAYBOOK_X_NOT_ABOVE_STOP` — refused at evaluate, nothing handed off. A zone with `X`
+/// above it hands the entry off, and an entry without a playbook reads no zone.
+#[test]
+fn a_playbook_entry_is_refused_at_evaluate_without_the_runners_zone() {
+    let outcome = |id: &str, zones: &[(&str, Option<i64>)], playbook: Option<&str>| {
+        let temp = Temp::new();
+        let mut surface = temp.surface(1);
+        let mut runtime = temp.runtime(1);
+        runtime.state_playbook_bands(
+            zones
+                .iter()
+                .map(|(instrument, lo)| ((*instrument).to_owned(), lo.map(zone))),
+        );
+        let mut fields = entry_fields();
+        if let Some(playbook) = playbook {
+            fields.push(("playbook", word(playbook)));
+        }
+        let req = order_command(
+            id,
+            HumanCommandKind::RiskIncreasing(RiskIncreasing::NewEntry),
+            account_target(),
+            0,
+            &fields,
+        );
+        let receipt = applied(&mut surface, &mut runtime, &req, 3);
+        let result = receipt
+            .result
+            .map(|_| ())
+            .map_err(|rejection| (rejection.reason(), rejection.detail().to_owned()));
+        let handoffs = count(&temp.db("runtime.sqlite"), "human_execution_handoffs");
+        (result, handoffs)
+    };
+    let refused = |id: &str, zones: &[(&str, Option<i64>)], prefix: &str| {
+        let (result, handoffs) = outcome(id, zones, Some("PB_BRK"));
+        let (reason, detail) = result.expect_err(id);
+        assert_eq!(reason, RejectReason::RuntimeRefused, "{id}");
+        assert!(detail.starts_with(prefix), "{id}: {detail}");
+        assert_eq!(handoffs, 0, "{id}");
+    };
+    let unread = "HUMAN_PLAYBOOK_ZONES_UNREAD: PB_BRK: ";
+    refused("never", &[], unread);
+    refused(
+        "withdrawn",
+        &[("KR:005930", Some(67_000)), ("KR:005930", None)],
+        unread,
+    );
+    refused("another", &[("KR:000660", Some(67_000))], unread);
+    let low = "HUMAN_PLAYBOOK_X_NOT_ABOVE_STOP: PB_BRK: ";
+    refused("on-stop", &[("KR:005930", Some(66_000))], low);
+    refused("floored-on-stop", &[("KR:005930", Some(66_050))], low);
+
+    assert_eq!(
+        outcome("above", &[("KR:005930", Some(67_000))], Some("PB_BRK")),
+        (Ok(()), 1)
+    );
+    assert_eq!(outcome("plain", &[], None), (Ok(()), 1));
 }
 
 /// The runtime spells a person's playbook as the strategy layer does (`Playbook::code`): the

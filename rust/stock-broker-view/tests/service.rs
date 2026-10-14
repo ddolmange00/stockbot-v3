@@ -271,6 +271,12 @@ fn two_cycles_commit_the_python_rows_and_run_the_follow_up() {
         }
     }
     let read = reader.read().unwrap();
+    // The account the snapshot was read from, as its fingerprint only (accountSeq 1 —
+    // `stock_broker_toss::model::account_fingerprint`, the function the live execd calls too).
+    assert_eq!(
+        read.account_fingerprint.as_deref(),
+        Some("6b86b273ff34fce1")
+    );
     let (snapshot, _) = read.snapshot.unwrap();
     let mut expected = f["syncs"][1]["expected_snapshot"].clone();
     expected["observed_at"] = snapshot["observed_at"].clone();

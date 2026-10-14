@@ -1,15 +1,23 @@
 //! Section `risks` (리스크): the filed risk factors and the filings and news with what the
 //! disclosure kernel reads in each title (layout `risk_factors`, `risk_disclosures`).
 //!
+//! The risk factors are `risk_factors.v1`'s (RPT-N6): the company's own words, never a reading of
+//! this system. KR prefers the 증권신고서 of the last year (its 투자위험요소, the risks the issuer
+//! must disclose); without one it shows the 사업보고서's 위험관리 및 파생거래 and says on every row
+//! and in the note that it is financial risk management, not a list of business risks. US shows
+//! the latest 10-K's Item 1A. More than [`SHOWN`] risks: the categories in turn.
+//!
 //! A filing's category and effect are `stock_strategy::disclosure`'s reading of its public title
 //! — the same kernel the runner gates on, read here only to say what the title is; nothing of the
 //! runner's state (holdings, lots) enters the bundle.
 
 use serde_json::Value;
 use stock_analysis::report::contract::{Cause, DisclosureDigest, Grade, Unit};
+use stock_analysis::risk_factors::{ANNUAL_DAYS, Kind, REGISTRATION_DAYS, RiskRow, TENK_DAYS};
+use stock_domain::market::MarketId;
 use stock_strategy::disclosure::{Classification, classify, classify_8k};
 
-use super::{doc_array, str_of};
+use super::{doc_array, local_today, str_of};
 use crate::report::bundle::sources::{DigestProducer, Sources, filed_instant_ns};
 use crate::report::bundle::{Builder, cause, row, table};
 
@@ -75,12 +83,259 @@ fn digest_cause(producer: &DigestProducer, now_ns: i64) -> Option<Cause> {
     }
 }
 
-pub(super) fn fill(b: &mut Builder, s: &Sources) {
-    b.missing(
-        "risk_factors",
-        "RISK_FACTORS_NOT_PRODUCED",
-        "사업보고서 위험 절·10-K Item 1A 원문(risk_factors.v1, N6)이 아직 없음",
+/// The risks the table shows at most (the layout's).
+const SHOWN: usize = 15;
+
+/// The rows of the latest filing of `kind` among `known` filed on or after `since`, in the
+/// filing's order; empty when none.
+fn latest_filing<'a>(known: &[&'a RiskRow], kind: Kind, since: Option<i32>) -> Vec<&'a RiskRow> {
+    let Some((_, receipt)) = known
+        .iter()
+        .filter(|r| r.kind == kind && since.is_none_or(|day| r.filed_on >= day))
+        .map(|r| (r.filed_on, r.receipt_no.as_str()))
+        .max()
+    else {
+        return Vec::new();
+    };
+    let mut rows: Vec<&RiskRow> = known
+        .iter()
+        .copied()
+        .filter(|r| r.kind == kind && r.receipt_no == receipt)
+        .collect();
+    rows.sort_by_key(|r| r.line_no);
+    rows
+}
+
+/// At most [`SHOWN`] of a filing's `rows`: the categories in turn, each its first items, shown in
+/// the filing's order.
+fn shown<'a>(rows: &[&'a RiskRow]) -> Vec<&'a RiskRow> {
+    if rows.len() <= SHOWN {
+        return rows.to_vec();
+    }
+    let mut categories: Vec<Option<&str>> = Vec::new();
+    for r in rows {
+        if !categories.contains(&r.category.as_deref()) {
+            categories.push(r.category.as_deref());
+        }
+    }
+    let mut taken = vec![false; rows.len()];
+    let mut count = 0;
+    for round in 0.. {
+        let before = count;
+        for category in &categories {
+            if count == SHOWN {
+                break;
+            }
+            if let Some(i) = (0..rows.len())
+                .filter(|&i| rows[i].category.as_deref() == *category)
+                .nth(round)
+            {
+                taken[i] = true;
+                count += 1;
+            }
+        }
+        if count == SHOWN || count == before {
+            break;
+        }
+    }
+    rows.iter()
+        .zip(&taken)
+        .filter(|(_, taken)| **taken)
+        .map(|(r, _)| *r)
+        .collect()
+}
+
+/// The filing's page: DART's viewer, SEC's filing folder (the CIK from the cache key).
+fn filing_url(r: &RiskRow) -> Option<String> {
+    match r.kind {
+        Kind::InvestmentRisk | Kind::FinancialRiskManagement => Some(format!(
+            "https://dart.fss.or.kr/dsaf001/main.do?rcpNo={}",
+            r.receipt_no
+        )),
+        Kind::TenKRiskFactor => {
+            let cik = r.source_revision.split('_').nth(1)?;
+            Some(format!(
+                "https://www.sec.gov/Archives/edgar/data/{cik}/{}/",
+                r.receipt_no.replace('-', "")
+            ))
+        }
+    }
+}
+
+/// The `risk_factors` table (module doc): KR the latest 증권신고서's 투자위험요소 of a year, else
+/// the latest 사업보고서's 위험관리 및 파생거래 labelled as financial risk management; US the latest
+/// 10-K's Item 1A. A section that names no item is the input's cause, its words quoted.
+fn risk_factors(b: &mut Builder, s: &Sources) {
+    let all = match &s.risk_factors {
+        Ok(rows) => rows,
+        Err(why) => {
+            b.missing("risk_factors", &why.code, why.detail.clone());
+            return;
+        }
+    };
+    let known: Vec<&RiskRow> = all
+        .iter()
+        .filter(|r| r.available_at_ns <= s.as_of_ns)
+        .collect();
+    // The fetchers' windows: an older section is stale, its company no longer filing.
+    let today = stock_analysis::time::date32(local_today(s));
+    let filing = match s.market {
+        MarketId::Kr => {
+            let registration = latest_filing(
+                &known,
+                Kind::InvestmentRisk,
+                Some(today - REGISTRATION_DAYS),
+            );
+            if registration.is_empty() {
+                latest_filing(
+                    &known,
+                    Kind::FinancialRiskManagement,
+                    Some(today - ANNUAL_DAYS),
+                )
+            } else {
+                registration
+            }
+        }
+        MarketId::Us => latest_filing(&known, Kind::TenKRiskFactor, Some(today - TENK_DAYS)),
+    };
+    let Some(first) = filing.first().copied() else {
+        let window = match s.market {
+            MarketId::Kr => {
+                "1년 안 증권신고서의 투자위험요소도, 1년 3개월 안 사업보고서의 위험관리 절도"
+            }
+            MarketId::Us => "550일 안 10-K Item 1A 가",
+        };
+        match known
+            .iter()
+            .max_by(|x, y| (x.filed_on, &x.receipt_no).cmp(&(y.filed_on, &y.receipt_no)))
+        {
+            Some(last) => b.missing(
+                "risk_factors",
+                "RISK_FACTORS_STALE",
+                format!(
+                    "위험 요인 원장에 {window} 없음 — 마지막은 {} {} ({})",
+                    last.document,
+                    stock_analysis::time::date_label(last.filed_on),
+                    last.receipt_no
+                ),
+            ),
+            None => b.missing(
+                "risk_factors",
+                "RISK_FACTORS_NOT_AVAILABLE",
+                format!("위험 요인 원장에 이 시점까지 공시된 {window} 없음"),
+            ),
+        }
+        return;
+    };
+    let section = match first.kind {
+        Kind::InvestmentRisk => "투자위험요소",
+        Kind::FinancialRiskManagement => "위험관리 및 파생거래",
+        Kind::TenKRiskFactor => "Item 1A Risk Factors",
+    };
+    let document = format!(
+        "{} {} {section} ({})",
+        first.document,
+        stock_analysis::time::date_label(first.filed_on),
+        first.receipt_no
     );
+    if first.title.is_none() {
+        // The section names no item: its own words say why (a pointer, "Not applicable").
+        let words = first.excerpt.as_deref().unwrap_or_default();
+        let fallback = if first.kind == Kind::FinancialRiskManagement {
+            " — 1년 안 증권신고서도 없음"
+        } else {
+            ""
+        };
+        b.missing(
+            "risk_factors",
+            "RISK_SECTION_NO_ITEMS",
+            format!("{document}: 항목 없이 \"{words}\"{fallback}"),
+        );
+        return;
+    }
+    let source = match first.kind {
+        Kind::TenKRiskFactor => format!("SEC {}", first.receipt_no),
+        _ => format!("DART {}", first.receipt_no),
+    };
+    let url = filing_url(first);
+    let picked = shown(&filing);
+    let mut rows = Vec::new();
+    for r in &picked {
+        let key = format!("{}-{}", r.receipt_no, r.line_no);
+        let number = r.line_no + 1;
+        let text = |b: &mut Builder, col: &str, what: &str, value: Option<&str>| match value
+            .filter(|v| !v.trim().is_empty())
+        {
+            Some(value) => b
+                .text(
+                    format!("RISK-{key}-{}", col.to_ascii_uppercase()),
+                    "risk_factors",
+                    format!("위험 요인 {number}번 {what}"),
+                    value,
+                    Unit::Text,
+                    Grade::A,
+                    source.clone(),
+                    url.clone(),
+                    r.available_at_ns,
+                )
+                .ok_or_else(|| cause("NOT_COMPUTABLE", what.to_owned())),
+            None => Err(cause("NOT_STATED", format!("문서에 {what} 없음"))),
+        };
+        // Financial risk management is labelled so on every row: it is not a business risk.
+        let category = match r.kind {
+            Kind::FinancialRiskManagement => Some(match r.category.as_deref() {
+                Some(top) => format!("재무위험 관리 · {top}"),
+                None => "재무위험 관리".to_owned(),
+            }),
+            _ => r.category.clone(),
+        };
+        let title = r.title.as_deref().unwrap_or_default();
+        let cells = vec![
+            text(b, "category", "구분", category.as_deref()),
+            text(b, "title", "제목", Some(title)),
+            text(b, "excerpt", "원문 발췌", r.excerpt.as_deref()),
+            text(b, "source", "출처 문서", Some(document.as_str())),
+        ];
+        rows.push(row(&key, title, cells));
+    }
+    let mut note = match first.kind {
+        Kind::InvestmentRisk => format!(
+            "{document} — 회사가 증권신고서에 적은 투자위험(사업 · 회사 · 기타), 각 상자의 제목과 요약 문단"
+        ),
+        Kind::FinancialRiskManagement => format!(
+            "{document} — 1년 안 증권신고서가 없어 사업보고서의 위험관리 절을 보임. 재무위험(신용 · 유동성 · 시장 · 자본)을 \
+             관리하는 방법이며 사업 위험 요인 목록이 아님"
+        ),
+        Kind::TenKRiskFactor => format!(
+            "{document} — 회사가 10-K Item 1A 에 적은 위험 요인, 각 제목과 본문 앞부분(원문 영어)"
+        ),
+    };
+    if picked.len() < filing.len() {
+        note.push_str(&format!(
+            " · {}개 중 {}개 — 구분마다 앞에서부터 차례로",
+            filing.len(),
+            picked.len()
+        ));
+    }
+    b.ok("risk_factors");
+    b.table(table(
+        "risk_factors",
+        "risks",
+        "위험 요인 (증권신고서 · 사업보고서 / 10-K Item 1A)",
+        &["risk_factors"],
+        vec![
+            ("category".into(), "구분".into()),
+            ("title".into(), "위험 요인".into()),
+            ("excerpt".into(), "원문 발췌".into()),
+            ("source".into(), "출처 문서".into()),
+        ],
+        rows,
+        Some(note),
+    ));
+}
+
+pub(super) fn fill(b: &mut Builder, s: &Sources) {
+    risk_factors(b, s);
     let Ok(doc) = &s.doc else {
         b.missing("disclosures", "DEEP_ANALYSIS_MISSING", "저장 분석 없음");
         b.missing("news", "DEEP_ANALYSIS_MISSING", "저장 분석 없음");
@@ -300,5 +555,87 @@ mod tests {
         let paused = digest_cause(&producer, now).expect("paused");
         assert_eq!(paused.code, "DIGEST_PAUSED");
         assert!(paused.detail.contains("2026-10-05") && paused.detail.contains("개발 기간 정지"));
+    }
+
+    fn risk(kind: Kind, receipt: &str, line_no: i32, filed_on: i32, category: &str) -> RiskRow {
+        RiskRow {
+            instrument_id: "000001".to_owned(),
+            market: "KR".to_owned(),
+            kind,
+            receipt_no: receipt.to_owned(),
+            line_no,
+            category: Some(category.to_owned()),
+            title: Some(format!("위험 {line_no}")),
+            excerpt: Some("본문".to_owned()),
+            document: "증권신고서(지분증권)".to_owned(),
+            filed_on,
+            available_at_ns: 0,
+            source_id: "dart_riskdoc".to_owned(),
+            source_revision: format!("riskdoc_{receipt}"),
+            rule_version: "r".to_owned(),
+            computed_at_ns: 0,
+        }
+    }
+
+    /// The latest filing of a kind within the window is the table's, in the filing's order; past
+    /// fifteen risks the categories take turns, each its first ones, shown in the filing's order.
+    #[test]
+    fn the_latest_filing_shows_its_categories_in_turn() {
+        let mut rows = vec![risk(
+            Kind::InvestmentRisk,
+            "20250101000001",
+            0,
+            100,
+            "사업위험",
+        )];
+        let mut line = 0;
+        for (category, count) in [("사업위험", 10), ("회사위험", 9), ("기타위험", 14)] {
+            for _ in 0..count {
+                rows.push(risk(
+                    Kind::InvestmentRisk,
+                    "20260818000282",
+                    line,
+                    200,
+                    category,
+                ));
+                line += 1;
+            }
+        }
+        rows.push(risk(
+            Kind::FinancialRiskManagement,
+            "20260813000607",
+            0,
+            210,
+            "위험관리",
+        ));
+        rows.reverse();
+        let known: Vec<&RiskRow> = rows.iter().collect();
+        let filing = latest_filing(&known, Kind::InvestmentRisk, Some(150));
+        assert_eq!(filing.len(), 33);
+        assert!(filing.windows(2).all(|w| w[0].line_no < w[1].line_no));
+        assert!(filing.iter().all(|r| r.receipt_no == "20260818000282"));
+        assert!(latest_filing(&known, Kind::InvestmentRisk, Some(201)).is_empty());
+        assert_eq!(
+            latest_filing(&known, Kind::FinancialRiskManagement, None).len(),
+            1
+        );
+        let picked = shown(&filing);
+        assert_eq!(picked.len(), SHOWN);
+        assert!(picked.windows(2).all(|w| w[0].line_no < w[1].line_no));
+        for category in ["사업위험", "회사위험", "기타위험"] {
+            assert_eq!(
+                picked
+                    .iter()
+                    .filter(|r| r.category.as_deref() == Some(category))
+                    .count(),
+                5,
+                "{category}"
+            );
+        }
+        assert_eq!(shown(&filing[..4]).len(), 4);
+        assert_eq!(
+            filing_url(filing[0]).as_deref(),
+            Some("https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260818000282")
+        );
     }
 }

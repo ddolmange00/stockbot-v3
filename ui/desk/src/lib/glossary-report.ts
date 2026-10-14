@@ -295,8 +295,13 @@ export function causeView(cause: { code: string; detail: string | null } | strin
     return { text, tip: text, known: true };
   }
   const t = reportSay('cause', code);
+  // 설명이 곧 근거인 원인(공시가 위험 요인 항목을 적지 않은 그 문장 · 마지막 공시) — 툴팁에 숨기지 않고 글자에 붙인다(8f N6).
+  if (t.known && detail && DETAIL_ON_SCREEN.has(code)) return { text: `${t.text} — ${detail}`, tip: reportTip(t, null), known: true };
   return { text: t.text, tip: reportTip(t, detail), known: t.known };
 }
+
+/** 설명을 글자로 보이는 원인 — 생산자 설명이 공시 원문 인용이나 그 공시 자체라 코드 말만으로는 근거가 빠진다(8f RPT-N6). */
+const DETAIL_ON_SCREEN: ReadonlySet<string> = new Set(['RISK_SECTION_NO_ITEMS', 'RISK_FACTORS_STALE']);
 
 /** 글 칸의 한 조각 — 생산자 글(`code: null`), 옮긴 코드, 또는 사전에 없는 코드 원문(`known: false`). */
 export interface TextPart {

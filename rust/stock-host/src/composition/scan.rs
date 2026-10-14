@@ -3054,6 +3054,17 @@ pub(crate) fn draft_for(
     source: &DraftSource<'_>,
     seq: u64,
 ) -> Result<(EntryIntentDraft, u64), PlanFailure> {
+    draft_from(record.id(), scenario, source, seq)
+}
+
+/// [`draft_for`] of a candidate by its id alone: a person's entry (`composition::human`,
+/// §9-3) has a candidate id and a scenario built from the command, and no lifecycle record.
+pub(crate) fn draft_from(
+    candidate_id: &CandidateId,
+    scenario: &ScenarioEnvelope,
+    source: &DraftSource<'_>,
+    seq: u64,
+) -> Result<(EntryIntentDraft, u64), PlanFailure> {
     if source.fact_ids.is_empty() {
         return Err(refused(
             "NO_MARKET_FACT",
@@ -3067,21 +3078,21 @@ pub(crate) fn draft_for(
         scenario.scenario_id().to_string(),
         scenario.revision(),
         source.position_policy_version.to_string(),
-        entry_decision_id(record.id().as_str(), source.decided_at_ns),
+        entry_decision_id(candidate_id.as_str(), source.decided_at_ns),
         source.strategy_id.to_string(),
     )
     .map_err(|error| refused("POSITION_PIN_REFUSED", error))?;
     let mut cursor = seq;
     let (decision, links) = entry_prefix(
         source.fact_ids.to_vec(),
-        entry_links(record.id().as_str(), scenario, source.decided_at_ns),
+        entry_links(candidate_id.as_str(), scenario, source.decided_at_ns),
         &stock_domain::fingerprint::compute(source.abi, source.read_digest),
         source.delivery_seq,
         &mut cursor,
     )?;
     Ok((
         EntryIntentDraft {
-            candidate_id: record.id().clone(),
+            candidate_id: candidate_id.clone(),
             scenario: scenario.clone(),
             pin,
             decision,

@@ -148,7 +148,7 @@
   );
   $effect(() => {
     const account = acct?.account_id;
-    const q = { market, symbol, account: account ?? '', side: orderDraft.side, price: previewPrice, qty: orderDraft.qty.trim() || null };
+    const q = { market, symbol, account: account ?? '', side: orderDraft.side, price: previewPrice, qty: orderDraft.qty.trim() || null, order_type: orderDraft.type };
     if (!shown || !account) return;
     const mine = ++previewSeq;
     const timer = setTimeout(() => {
@@ -332,6 +332,12 @@
         </label>
 
         <div class="prev" aria-label="미리보기">
+          {#if pv && orderDraft.side === 'BUY' && orderDraft.type === 'MARKET'}
+            {@const mc = pv.market_ceiling}
+            <!-- §9-3 H2 ②: 시장가 매수는 최대 체결가가 있는 지정가로 나간다 — 서버가 러너와 같은 함수로 낸 추정. -->
+            <p class="pr"><span>주문 방식</span><b>{mc ? `시장가 (최대 체결가 ≈ ${mc.ceiling}, +${mc.cap_pct}%)` : `시장가 — ${reasonText(pv.market_ceiling_blank_reason)}`}</b></p>
+            {#if mc}<p class="sub">매도 1호가 {mc.basis.ask}{#if mc.basis.observed_at} · {kstStamp(mc.basis.observed_at, now.ms)}{/if} 기준 추정 — 러너가 주문을 낼 때 그때의 매도 1호가로 다시 정하고, 넘는 수량은 그 가격에 걸려 남는다(취소 · 정정 가능)</p>{/if}
+          {/if}
           {#if pv}
             <p class="pr"><span>호가 단위</span><b>{pv.tick ? `${pv.tick.size}${pv.tick.aligned ? '' : ` · 단위 밖(${pv.tick.down} / ${pv.tick.up})`}` : reasonText(pv.tick_blank_reason)}</b></p>
             <p class="pr"><span>가격 제한폭</span><b>{pv.band ? `${pv.band.lower} ~ ${pv.band.upper}` : reasonText(pv.band_blank_reason)}</b></p>

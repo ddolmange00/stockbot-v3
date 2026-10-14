@@ -1291,3 +1291,245 @@ severity = "notice"
 measure = []
 args = { detail = "text?" }
 name_exempt = "사람 주문 처리 철자(runtime gen 26 human_handoff_resolutions.code · de 172f33e7e, 리드 10-14 H2) — 형제 HUMAN_* · MODIFY_* 와 같은 이름 규칙"
+
+# 모의 집행의 격리 계정(리드 livex 후속 413c045ac) — 선언된 격리 계정으로 돌지 않으면 모의 거래처를 열지 않는다.
+
+[[reason]]
+code = "PAPER_IDENTITY_MISMATCH"
+ko = "모의 집행이 선언된 격리 계정으로 돌지 않아 모의 거래처를 열지 않음"
+detail = "러너와 같은 계정이거나 자기 계정을 읽지 못해도 같다 — 계좌 설정 파일도 읽지 않는다. 격리를 켠 뒤 그 계정으로 띄우는 경로가 설치되기 전까지 이렇게 닫혀 있다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "모의 집행 쪽 철자(shadow_config · 리드 413c045ac) — 형제 PAPER_ISOLATION_REQUIRED · LIVE_IDENTITY_MISMATCH 와 같은 이름 규칙"
+
+# 사람 주문을 만들 수 없는 원인(HUMAN_ORDER_UNPLACEABLE 의 원인, de 113ec7f52 composition::human) — 결함 원인은 한 줄 말 '주문을 만들 수 없음 (결함)'.
+# 초안 · 수수료 · 테이프 · 순번 거부(DRAFT_REFUSED · FEE_REFUSED · TAPE_REFUSED · SEQ_EXHAUSTED)는 같은 뜻으로 데스크 · 포지션 · 스캔 소유에 이미 있다.
+
+[[reason]]
+code = "INSTRUMENT_NOT_OF_ACCOUNT"
+ko = "종목이 이 계좌의 시장 종목이 아님"
+detail = "주문 종목의 시장이 계좌의 시장과 다르다"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · de 113ec7f52) — 원인은 `코드: 설명`"
+
+[[reason]]
+code = "TIF_NOT_FOR_MARKET"
+ko = "체결 조건이 이 시장의 것이 아님"
+detail = "시가 단일가는 국장, 종가는 미장 지정가에서만 받는다"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · de 113ec7f52) — 원인은 `코드: 설명`"
+
+[[reason]]
+code = "PRICE_SCALE"
+ko = "주문 가격의 자릿수가 계좌 장부와 맞지 않음"
+detail = "주문 가격과 계좌 금액의 자릿수가 달라 위험 금액을 셀 수 없다"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · de 113ec7f52) — 원인은 `코드: 설명`"
+
+[[reason]]
+code = "STOP_NOT_BELOW_ENTRY"
+ko = "손절선이 진입가 아래가 아님"
+detail = "손절선은 지정가(시장가 매수는 최대 체결가)보다 아래여야 한다"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · de 113ec7f52) — 원인은 `코드: 설명`"
+
+[[reason]]
+code = "CANDIDATE_ID_REFUSED"
+ko = "사람 주문의 후보 식별자를 만들지 못함"
+detail = "종목 · 패키지 · 명령으로 만드는 후보 식별자가 거부됐다"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · de 113ec7f52) — 원인은 `코드: 설명`"
+
+[[reason]]
+code = "SCENARIO_REFUSED"
+ko = "사람 주문의 시나리오를 만들지 못함"
+detail = "손절선 · 익절선 · 플레이북 존으로 만든 시나리오가 거부됐다"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · de 113ec7f52) — 원인은 `코드: 설명`"
+
+[[reason]]
+code = "ORDER_REFUSED"
+ko = "사람 주문의 주문 의도를 만들지 못함"
+detail = "주문 의도의 칸(수량 · 가격 · 체결 조건)이 실행 계약에 맞지 않는다"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · de 113ec7f52) — 원인은 `코드: 설명`"
+
+[[reason]]
+code = "QUANTITY"
+ko = "주문을 만들 수 없음 (결함)"
+detail = "수량이 0보다 큰 정수 주식이 아니다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · de 113ec7f52) — 원인은 `코드: 설명`"
+
+[[reason]]
+code = "FEE_OVERFLOW"
+ko = "주문을 만들 수 없음 (결함)"
+detail = "수수료가 표현할 수 있는 범위를 넘었다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · de 113ec7f52) — 원인은 `코드: 설명`"
+
+[[reason]]
+code = "CEILING_OVERFLOW"
+ko = "주문을 만들 수 없음 (결함)"
+detail = "최대 체결가 계산이 범위를 넘었다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · de 113ec7f52) — 원인은 `코드: 설명`"
+
+[[reason]]
+code = "CEILING_REFUSED"
+ko = "주문을 만들 수 없음 (결함)"
+detail = "최대 체결가가 가격 · 호가 격자 규칙에 거부됐다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · de 113ec7f52) — 원인은 `코드: 설명`"
+
+[[reason]]
+code = "RESERVATION_NOT_POSITIVE"
+ko = "주문을 만들 수 없음 (결함)"
+detail = "기준가(매도 1호가)가 0 이하다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · de 113ec7f52) — 원인은 `코드: 설명`"
+
+[[reason]]
+code = "CHASE_CAP_UNDECLARED"
+ko = "주문을 만들 수 없음 (결함)"
+detail = "사람 주문 패키지에 추격 상한이 선언되지 않았다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · de 113ec7f52) — 원인은 `코드: 설명`"
+
+[[reason]]
+code = "REGISTRY_UNREADABLE"
+ko = "주문을 만들 수 없음 (결함)"
+detail = "레지스트리에서 활성 사람 주문 패키지를 읽지 못했다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · de 113ec7f52) — 원인은 `코드: 설명`"
+
+# 사람 주문 처리 U5c(de 45f8c56a5) — HUMAN_ORDER_BLOCKED 의 브레이크 원인. DRAINING · KILL_SCOPE_ENGAGED 는 gate 의 같은 뜻을 읽는다.
+
+[[reason]]
+code = "KILL_UNREADABLE"
+ko = "긴급 차단(킬) 기록을 읽지 못해 켜진 것으로 봄"
+detail = "킬 기록을 믿을 수 없으면 켜진 킬과 같이 신규 위험을 내지 않는다 — 보유 보호 매도는 계속"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문을 막은 브레이크 철자(stock-host composition::human · de 45f8c56a5) — 원인은 `코드` 또는 `코드: 설명`, 형제 KILL_ENGAGED · NEW_RISK_PAUSED 와 같은 이름 규칙"
+
+[[reason]]
+code = "CLOCK_BLOCKS_NEW_RISK"
+ko = "호스트 시계 상태가 신규 위험을 막고 있음"
+detail = "시계 동기가 기준을 벗어나면 신규 위험을 내지 않는다 — 보유 관리는 계속"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문을 막은 브레이크 철자(stock-host composition::human · de 45f8c56a5) — 원인은 `코드` 또는 `코드: 설명`, 형제 KILL_ENGAGED · NEW_RISK_PAUSED 와 같은 이름 규칙"
+
+[[reason]]
+code = "NEW_RISK_NOT_READY"
+ko = "이 계좌는 이번 회차에 신규 위험을 낼 준비가 안 됨"
+detail = "모의 계좌의 증권사 현금이나 거래 가능 종목 목록을 이번 회차에 쓸 수 없다 — 뒤에 붙은 설명이 그 까닭"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문을 막은 브레이크 철자(stock-host composition::human · de 45f8c56a5) — 원인은 `코드` 또는 `코드: 설명`, 형제 KILL_ENGAGED · NEW_RISK_PAUSED 와 같은 이름 규칙"
+
+# U5c — HUMAN_ORDER_UNPLACEABLE 의 원인. 관리 거부(DUPLICATE_POSITION 등)는 position 의 같은 철자를 읽는다.
+
+[[reason]]
+code = "CASH_SHORT"
+distinct = "사람 주문이 남은 현금 부족으로 거부됨 — 관리의 추가 매수 보류(gate)와 다른 뜻"
+ko = "주문 예약 금액이 계좌의 남은 현금보다 큼"
+detail = "같은 회차의 앞선 매수가 쓴 뒤 남은 현금으로 이 주문의 예약 금액과 수수료를 감당하지 못한다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · runner.rs · de 45f8c56a5) — 원인은 `코드: 설명`"
+
+[[reason]]
+code = "LIVE_ORDER_NOTIONAL_CAP"
+ko = "주문 금액이 실거래 계좌의 주문당 상한을 넘음"
+detail = "선언된 주문당 상한 안에서 이 주문을 낼 수 없다 — 수량을 줄이면 낼 수 있다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · runner.rs · de 45f8c56a5) — 원인은 `코드: 설명`"
+
+[[reason]]
+code = "LIVE_DAILY_NEW_RISK_CAP"
+ko = "주문 금액이 실거래 계좌의 오늘 남은 신규 위험 한도를 넘음"
+detail = "하루 신규 위험 상한에서 오늘 이미 쓴 몫을 뺀 나머지로 이 주문을 감당하지 못한다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · runner.rs · de 45f8c56a5) — 원인은 `코드: 설명`"
+
+# 사람 주문 처리 U5e(de a1b82dac7) — 플레이북 진입(눌림 · 돌파)의 무효선 X 가 HUMAN_ORDER_UNPLACEABLE 인 원인.
+
+[[reason]]
+code = "PLAYBOOK_X_NOT_BELOW_ENTRY"
+ko = "플레이북의 무효선이 진입가 이상 — 주문하지 않음"
+detail = "러너 존에서 정한 무효선 X 가 지정가(시장가 매수면 최대 체결가)보다 아래여야 한다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · de a1b82dac7 U5e) — 원인은 `코드: 플레이북: 설명`"
+
+[[reason]]
+code = "PLAYBOOK_X_REFUSED"
+ko = "플레이북 무효선을 정하지 못함 (결함)"
+detail = "존 하단을 호가 단위에 맞추거나 손절선과 자릿수를 맞추지 못했다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · de a1b82dac7 U5e) — 원인은 `코드: 플레이북: 설명`"

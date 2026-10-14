@@ -398,6 +398,67 @@ pub fn relations_schema() -> Schema {
     ])
 }
 
+/// One company's breakdown of a metric (revenue, mostly) by a segment or
+/// product member for one fiscal period, **as one filing stated it**
+/// (`segments.v1`, `crate::canonical::SEGMENTS_DATASET`). Observation only: no
+/// consumer weights a row before the promotion gate.
+///
+/// Two producers write it: KR DART business-report tables (`DISCLOSED_TABLE`,
+/// the `사업의 내용` sales-by-product table) and US SEC XBRL dimensional facts
+/// (`XBRL_DIMENSION`). `axis` and `member_raw` keep the filing's own words —
+/// the XBRL axis and member QNames, or the KR table heading and the row's name
+/// cells — and `segment_name` is the display name as written; nothing here maps
+/// a member onto a sector taxonomy, because that mapping is a claim of ours and
+/// not of the filing.
+///
+/// `value_raw` + `value_scale` is the stated amount as an exact decimal with its
+/// `currency`; `share_raw` + `share_scale` is the percentage **exactly as the
+/// filing prints it** (21.57% → `2157`, scale 2). A producer never computes a
+/// share from two amounts: a derived ratio would look like a stated one, and
+/// the filing's own rounding (or its own denominator) would be lost. A row
+/// states at least one of the two.
+///
+/// The availability triple is the canonical one: a KR DART filing is
+/// date-only (`available_date` + `NEXT_SESSION`), a SEC filing has its
+/// acceptance instant (`EXACT`). `attrs_json` is the normalized projection of
+/// the remaining source fields (table position, units as printed, context id)
+/// and `attrs_sha256` its digest.
+pub fn segments_schema() -> Schema {
+    Schema::new(vec![
+        Field::new("segment_row_id", DataType::Utf8, false),
+        Field::new("source_id", DataType::Utf8, false),
+        Field::new("source_revision", DataType::Utf8, false),
+        Field::new("instrument_id", DataType::Utf8, false),
+        Field::new("filing_id", DataType::Utf8, false),
+        Field::new("form", DataType::Utf8, false),
+        Field::new("fiscal_kind", DataType::Utf8, false),
+        Field::new("fiscal_start", DataType::Date32, false),
+        Field::new("fiscal_end", DataType::Date32, false),
+        Field::new("scope", DataType::Utf8, false),
+        Field::new("basis", DataType::Utf8, false),
+        Field::new("axis", DataType::Utf8, false),
+        Field::new("member_raw", DataType::Utf8, false),
+        Field::new("segment_name", DataType::Utf8, false),
+        Field::new("metric_id", DataType::Utf8, false),
+        // NULL = the filing states no amount for the member (a share-only row).
+        Field::new("value_raw", DataType::Int64, true),
+        Field::new("value_scale", DataType::UInt8, true),
+        Field::new("currency", DataType::Utf8, true),
+        // NULL = the filing prints no percentage; never filled by division.
+        Field::new("share_raw", DataType::Int64, true),
+        Field::new("share_scale", DataType::UInt8, true),
+        Field::new("available_at_ns", DataType::Int64, true),
+        Field::new("available_date", DataType::Date32, true),
+        Field::new("availability_policy", DataType::Utf8, false),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+        Field::new("revision", DataType::UInt32, false),
+        Field::new("supersedes", DataType::Utf8, true),
+        Field::new("attrs_json", DataType::Utf8, false),
+        Field::new("attrs_sha256", DataType::FixedSizeBinary(32), false),
+        Field::new("quality", DataType::Utf8, false),
+    ])
+}
+
 /// One source's statement of a per-session value of one instrument, beside
 /// that session's bar (`daily_values.v1`, `crate::canonical` — the dataset's
 /// rules and why it is keyed by the raw ticker).

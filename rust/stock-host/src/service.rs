@@ -471,6 +471,9 @@ pub struct HostService {
     /// Runtime: each declared live account's ON terms
     /// ([`HostService::declare_live_on`]); empty without the live link.
     live_on: std::collections::BTreeMap<String, crate::live_on::LiveDeclared>,
+    /// Runtime: the zone a person's playbook runs on at each instrument, as the runner's views
+    /// last stated it ([`HostService::state_playbook_bands`]); empty without a runner.
+    playbook_bands: std::collections::BTreeMap<String, crate::composition::human::PlaybookBand>,
 }
 
 impl HostService {
@@ -679,6 +682,7 @@ impl HostService {
             broker_cash: std::collections::BTreeMap::new(),
             live_link: None,
             live_on: std::collections::BTreeMap::new(),
+            playbook_bands: std::collections::BTreeMap::new(),
         };
         host.refresh_counts()?;
         host.observe(Vec::new(), now)?;
@@ -1012,6 +1016,36 @@ impl HostService {
         self.live_on = accounts.into_iter().collect();
     }
 
+    /// Runtime: what the runner's views stated of each instrument's playbook zone
+    /// (`plan/impl/STAGE-BOUNDARIES.md` §9-3 X3, [`crate::composition::human::playbook_band`]) —
+    /// `Some` states one, `None` withdraws it; an instrument not named keeps its last statement.
+    /// A `NEW_ENTRY` that chose a playbook is refused at evaluate when its instrument has no zone,
+    /// or the zone's `X` is not above its stop line ([`crate::composition::human::playbook_x`]).
+    pub fn state_playbook_bands(
+        &mut self,
+        bands: impl IntoIterator<Item = (String, Option<crate::composition::human::PlaybookBand>)>,
+    ) {
+        for (instrument, band) in bands {
+            match band {
+                Some(band) => {
+                    self.playbook_bands.insert(instrument, band);
+                }
+                None => {
+                    self.playbook_bands.remove(&instrument);
+                }
+            }
+        }
+    }
+
+    /// The playbook zone the runner last stated of `instrument`
+    /// ([`HostService::state_playbook_bands`]).
+    pub fn playbook_band(
+        &self,
+        instrument: &str,
+    ) -> Option<&crate::composition::human::PlaybookBand> {
+        self.playbook_bands.get(instrument)
+    }
+
     /// What a `LIVE_ENABLE` or `LIVE_DISABLE` of `request`'s account is evaluated
     /// with ([`stock_runtime::human::LiveOn`]): its declared terms and — for an
     /// ON alone — the first refusal the live execd's status file states at
@@ -1276,7 +1310,9 @@ impl HostService {
         }
         crate::human::read_dispatched(&self.directory.join("human.sqlite"), request)?;
         let live = self.live_on_of(request, now);
-        let result = self.durable.apply_human(request, peer, live.as_ref(), now);
+        let result =
+            self.durable
+                .apply_human(request, peer, live.as_ref(), &self.playbook_bands, now);
         let receipt = self.storage_result(result)?;
         // Durable-before-action: the receipt above is committed, so the audited
         // shutdown starts only once the evidence of who asked for it exists.
@@ -1931,6 +1967,12 @@ impl HostService {
     /// Human protective handoffs nothing has discharged yet, read-only.
     pub fn unresolved_protect_handoffs(&self) -> Result<Vec<ProtectHandoff>> {
         self.durable.unresolved_protect_handoffs()
+    }
+
+    /// A person's order handoffs no tick has resolved yet (§9-3), read-only, in the order
+    /// they were accepted.
+    pub fn unresolved_order_handoffs(&self) -> Result<Vec<stock_runtime::human::HumanHandoff>> {
+        self.durable.unresolved_order_handoffs()
     }
 
     /// Runtime: every human protective handoff whose own `expires_at_ns` has passed at

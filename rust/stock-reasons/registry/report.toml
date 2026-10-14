@@ -1252,6 +1252,7 @@ input_state = "NOT_PRODUCED"
 input = "business_document"
 args = { detail = "text?" }
 legacy = true
+retired = { since = "2026-10-15", why = "위험 요인 원장(RPT-N6, 8f wk/5a-report a72ed1053 다음 커밋)부터 빈 칸은 그 종목의 원장 수집 전이라는 원인을 쓴다, 옛 리포트 읽기용", by = "report:RISK_FACTORS_NOT_FETCHED" }
 
 [[reason]]
 code = "AMOUNT_NOT_STATED"
@@ -2101,3 +2102,106 @@ markets = ["KR"]
 market_note = "미장은 사채 희석 원장 대상이 아니다"
 args = { detail = "text?" }
 name_exempt = "리포트 칸 원인 어휘 — 형제 코드(DILUTION_LEDGER_NOT_PRODUCED · OWNERSHIP_NOT_FETCHED)와 같은 철자(8f RPT-N4 e095d132d)"
+
+# 위험 요인 표(RPT-N6, 8f) — 위험 요인 원장(risk_factors.v1)의 빈 원인 · 생산기 집계.
+
+[[reason]]
+code = "RISK_FACTORS_NOT_FETCHED"
+ko = "이 종목의 위험 요인 원장 수집 전"
+detail = "위험 요인 원장은 러너 관심 종목과 분석 · 리포트 요청 종목만 받는다 — 요청한 종목은 다음 수집에서 채워진다. 기간 안 공시(국장 증권신고서 1년 · 사업보고서 1년 3개월, 미장 10-K 550일)가 없는 종목도 행이 없다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "risk_factors"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(RISK_FACTORS_NOT_PRODUCED · OWNERSHIP_NOT_FETCHED)와 같은 철자(8f RPT-N6 5baaa28d0)"
+
+[[reason]]
+code = "RISK_FACTORS_UNREADABLE"
+ko = "위험 요인 원장을 읽지 못함"
+detail = "위험 요인 원장 판독 실패 — 세부에 오류"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "risk_factors"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(RISK_FACTORS_NOT_PRODUCED · OWNERSHIP_NOT_FETCHED)와 같은 철자(8f RPT-N6 5baaa28d0)"
+
+[[reason]]
+code = "RISK_FACTORS_NOT_AVAILABLE"
+ko = "이 시점까지 공시된 위험 요인 없음"
+detail = "리포트 시점까지 기간 안 공시에 위험 요인 절이 없다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "risk_factors"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(RISK_FACTORS_NOT_PRODUCED · OWNERSHIP_NOT_FETCHED)와 같은 철자(8f RPT-N6 5baaa28d0)"
+
+[[reason]]
+code = "RISK_FACTORS_STALE"
+ko = "기간 안 위험 요인 공시 없음 — 마지막 공시는 오래됨"
+detail = "증권신고서 365일 · 사업보고서 456일 · 10-K 550일 밖의 공시만 있다 — 세부에 마지막 공시"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "STALE"
+input = "risk_factors"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(RISK_FACTORS_NOT_PRODUCED · OWNERSHIP_NOT_FETCHED)와 같은 철자(8f RPT-N6 5baaa28d0)"
+
+[[reason]]
+code = "RISK_SECTION_NO_ITEMS"
+ko = "공시의 위험 요인 절이 항목을 적지 않음"
+detail = "절은 있지만 항목이 없다 — 세부가 그 공시 자신의 문장(기재 생략 · 해당 없음 등)"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "risk_factors"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(RISK_FACTORS_NOT_PRODUCED · OWNERSHIP_NOT_FETCHED)와 같은 철자(8f RPT-N6 5baaa28d0)"
+
+[[reason]]
+code = "RISK_RECORD_INCOMPLETE"
+ko = "위험 요인 원문 기록이 불완전해 건너뜀"
+detail = "접수번호 · 공시일 · 본문 구간 중 하나가 없다"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+name_exempt = "위험 요인 생산기 집계 철자(stock-analysis risk-factors 의 unreadable 집계, 8f RPT-N6 c322df16d)"
+
+[[reason]]
+code = "RISK_SECTION_UNKNOWN"
+ko = "위험 요인으로 알아보지 못한 절이라 건너뜀"
+detail = "투자위험요소 · 위험관리 · 10-K Item 1A 중 어느 것도 아니다"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+name_exempt = "위험 요인 생산기 집계 철자(stock-analysis risk-factors 의 unreadable 집계, 8f RPT-N6 c322df16d)"
+
+[[reason]]
+code = "RISK_NO_ITEMS"
+ko = "투자위험요소에서 항목 상자를 읽지 못해 건너뜀"
+detail = "증권신고서의 투자위험요소에 읽을 수 있는 항목이 없다"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+name_exempt = "위험 요인 생산기 집계 철자(stock-analysis risk-factors 의 unreadable 집계, 8f RPT-N6 c322df16d)"
+
+[[reason]]
+code = "RISK_NO_TEXT"
+ko = "위험 요인 절에 글이 없어 건너뜀"
+detail = "절의 본문이 비었다"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+name_exempt = "위험 요인 생산기 집계 철자(stock-analysis risk-factors 의 unreadable 집계, 8f RPT-N6 c322df16d)"

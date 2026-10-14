@@ -83,6 +83,17 @@ pub const INVESTMENT_RISKS_TITLE: &str = "투자위험요소";
 /// The 사업보고서 section's title key ([`kr_section`]).
 pub const RISK_MANAGEMENT_TITLE: &str = "위험관리및파생거래";
 
+/// The days back a 증권신고서's 투자위험요소 is read and shown (the lead's decision: the latest of a
+/// year).
+pub const REGISTRATION_DAYS: i32 = 365;
+
+/// The days back a 사업보고서's 위험관리 및 파생거래 is read and shown (a year and a quarter: a late
+/// filer's included).
+pub const ANNUAL_DAYS: i32 = 456;
+
+/// The days back a 10-K's Item 1A is read and shown (a year and a half: a late filer's included).
+pub const TENK_DAYS: i32 = 550;
+
 /// A `riskdoc_` entry's `section`: the 증권신고서's 투자위험요소.
 pub const SECTION_INVESTMENT_RISKS: &str = "investment_risks";
 

@@ -648,7 +648,9 @@ impl<T: Transport, F: Transport> Service<T, F> {
         self.store
             .put_attempt(&Value::Object(committing), now_us())?;
         let doc = snapshot.to_value();
-        self.store.commit_sync(&receipt, &doc, now_us())?;
+        let fingerprint = stock_broker_toss::model::account_fingerprint(self.account_seq);
+        self.store
+            .commit_sync(&receipt, &doc, &fingerprint, now_us())?;
         let (orders, order_pages) = self.pull_orders().await;
         let held: std::collections::BTreeMap<String, String> = snapshot
             .positions

@@ -22,7 +22,7 @@
     "rows": "r-2 … r0 … r+2"
   },
   "keyed_row_id": "the item's own identity (ticker, receipt number, holder), else its ordinal in the order the bundle states",
-  "layout_revision": "report-layout.2026-10-14.4",
+  "layout_revision": "report-layout.2026-10-15.1",
   "period_columns": {
     "ANNUAL": "<YYYY>A reported, then <YYYY>E consensus; oldest first",
     "QUARTERS": "<YYYY>Q<n> reported, then <YYYY>Q<n>E consensus; oldest first"
@@ -2341,6 +2341,12 @@
           "columns": {
             "columns": [
               {
+                "id": "category",
+                "kind": "text",
+                "label": "구분",
+                "markets": "BOTH"
+              },
+              {
                 "id": "title",
                 "kind": "text",
                 "label": "위험 요인",
@@ -2374,7 +2380,7 @@
             "max": 15
           },
           "section": "risks",
-          "title": "위험 요인 (사업보고서 / 10-K Item 1A)"
+          "title": "위험 요인 (증권신고서 · 사업보고서 / 10-K Item 1A)"
         },
         {
           "columns": {

@@ -66,8 +66,8 @@ use super::super::{
     AddContext, BarView, Cause, Forecast, Grid, HoldReason, InstrumentGates, Judge, ManageError,
     ManagedLot, PyramidBar, SWING_LOW, SWINGS, TICK_RVOL, Work, actionable, arms, bar_timeframe,
     before_rebase, deadline_passed, exit_forecast, fact_event_id, feed_price, freeze_breakout,
-    gates_of, hold, in_invalidation_zone, ladder_facts, lot_playbook, mom_day_low, note_session,
-    note_unjudged, note_unjudged_cause, observation, observe_focus, readable_bars,
+    gates_of, hold, in_invalidation_zone, ladder_facts, lot_playbook, lot_rule, mom_day_low,
+    note_session, note_unjudged, note_unjudged_cause, observation, observe_focus, readable_bars,
     session_activity, suspect_unrebased, tape_error, to_f64, worse_of, zone_fact,
 };
 use super::close::{CloseFacts, judged_close, record_judged_close};
@@ -552,7 +552,7 @@ pub(in crate::composition::manage) fn bar_tick(
     // session's structure low — frozen at the first decision after it.
     if actionable(quality)
         && let Some(spec) = package.ladder
-        && let Some(rule) = spec.playbooks
+        && let Some(rule) = lot_rule(&spec, lot)
         && lot_playbook(lot, &rule) == Some(stock_strategy::playbook::Playbook::Mom)
         && let Some(first) = lot.memory.first_fill_ns
     {
@@ -585,7 +585,7 @@ pub(in crate::composition::manage) fn bar_tick(
         _ => None,
     };
     let playbook = package.ladder.and_then(|spec| {
-        let rule = spec.playbooks?;
+        let rule = lot_rule(&spec, lot)?;
         let params = playbook_pm::params(playbook_pm::variant_of(lot_playbook(lot, &rule)?));
         let tz = market_tz(market);
         let after = lot.memory.first_fill_ns.is_some_and(|first| {
@@ -625,7 +625,9 @@ pub(in crate::composition::manage) fn bar_tick(
         forecast,
         ladder: ladder.as_ref().map(|(facts, _)| *facts),
         pyramid_on: market == MarketId::Kr
-            || package.ladder.is_some_and(|spec| spec.playbooks.is_some()),
+            || package
+                .ladder
+                .is_some_and(|spec| lot_rule(&spec, lot).is_some()),
         playbook,
         zone: zone_lanes,
     };
@@ -658,7 +660,7 @@ pub(in crate::composition::manage) fn bar_tick(
     // none is said so (W2-8, 84 10-14 — never a silent skip); a playbook lot's freeze event.
     if judge.session_ok
         && actionable(quality)
-        && let Some(rule) = package.ladder.and_then(|spec| spec.playbooks)
+        && let Some(rule) = package.ladder.and_then(|spec| lot_rule(&spec, lot))
     {
         let unresolved = lot_playbook(lot, &rule).is_none();
         note_unjudged_cause(lot, "INVALIDATION", "PLAYBOOK_UNRESOLVED", unresolved, now);
