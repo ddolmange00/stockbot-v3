@@ -12,6 +12,7 @@ mod extended;
 pub(crate) mod invalid;
 mod price;
 mod session;
+mod starter;
 mod states;
 mod trend;
 mod volatility;
@@ -108,6 +109,7 @@ pub(crate) fn make(name: &str, ctx: &Ctx<'_>, subjects: &[Subject]) -> Option<Ve
         "x_close_broken_since_ready" => breakout::x_close_broken_since_ready,
         "trigger_break_first" => breakout::trigger_break_first,
         "detection_live" => discovery::detection_live,
+        "in_starter_band" => starter::in_starter_band,
         "fill_bar_low" => invalid::fill_bar_low,
         "gap_midpoint" => invalid::gap_midpoint,
         "invalid_brk_b2_condition" => invalid::brk_b2,

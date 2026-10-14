@@ -38,6 +38,11 @@ pub mod params {
     /// `level × (1 − b)`. The host states 0 for a package without an invalidation policy (the
     /// tag's reading); none stated is the package input missing.
     pub const INVALIDATION_BUFFER_BPS: &str = "invalidation_buffer_bps";
+    /// The starter row's band in bp (`plan::starter_band_bp`: the setup timing's archetype cap, a
+    /// line limit 0, else the family's chase archetype).
+    pub const STARTER_BAND_BP: &str = "starter_band_bp";
+    /// The side the starter row approaches `E` from: 0 = below, 1 = above (the axis parameter).
+    pub const STARTER_APPROACH: &str = "starter_approach";
 }
 
 /// The breakout bar a PB-BRK scenario stands on (`BreakoutBar::Found`).
