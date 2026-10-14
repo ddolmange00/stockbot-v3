@@ -1169,7 +1169,7 @@ fn unknown_orders(
     Ok(rows)
 }
 
-fn divergence(
+pub(super) fn divergence(
     conn: &Connection,
     account_id: &str,
     instruments: &InstrumentMap,

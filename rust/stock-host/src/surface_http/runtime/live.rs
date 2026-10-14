@@ -64,15 +64,15 @@ use crate::surface_http::envelope::SourceFile;
 pub const RUNTIME_LIVE_ACCOUNTS: &str = "ui.runtime_live_accounts.v1";
 
 /// The live execd's status file as one poll found it, and where.
-struct LiveFile {
-    path: Option<PathBuf>,
-    read: StatusFile,
+pub(super) struct LiveFile {
+    pub(super) path: Option<PathBuf>,
+    pub(super) read: StatusFile,
 }
 
 /// The live execd runs beside the runtime of the deployment that declares the live accounts:
 /// the first state directory whose `live-execd/` holds the file, else the first one's path
 /// (absent).
-fn live_file(config: &RuntimeConfig) -> LiveFile {
+pub(super) fn live_file(config: &RuntimeConfig) -> LiveFile {
     let mut first = None;
     for state_dir in &config.state_dirs {
         let path = state_dir.join(LIVE_EXECD_STATE_DIR).join(LIVE_STATUS_FILE);
@@ -92,7 +92,7 @@ fn live_file(config: &RuntimeConfig) -> LiveFile {
 }
 
 /// The source entry of the file.
-fn source(file: &LiveFile, stale: Option<String>) -> Option<SourceFile> {
+pub(super) fn source(file: &LiveFile, stale: Option<String>) -> Option<SourceFile> {
     let path = file.path.as_ref()?;
     let (status, reason) = match &file.read {
         StatusFile::Missing => (
@@ -327,7 +327,7 @@ fn field_blank(entry: Option<&Value>, missing: &str, key: &str) -> Value {
 /// execd's latest backup-stop outcomes (`toss_venue::BackupOutcome`, tagged by `outcome`), each
 /// price (`{raw, scale}`) as its decimal string so the desk reads no fixed-point; `null` when the
 /// file states none (an older execd's).
-fn backup_outcomes(entry: Option<&Value>) -> Value {
+pub(super) fn backup_outcomes(entry: Option<&Value>) -> Value {
     let Some(list) = entry
         .and_then(|e| e.get("backup_outcomes"))
         .and_then(Value::as_array)
@@ -596,7 +596,7 @@ pub fn live_accounts_for(config: &RuntimeConfig, now_us: i64) -> Answer {
         "produced_at": at_value(produced_at_ns),
         "gaps": [gap(
             "account_pnl",
-            "실거래 계좌의 보유 · 주문 · 체결 · 손익은 계좌를 고른 자동매매 모델(account=)에서 — 이 모델은 켜기 상태와 거래처만",
+            "실거래 계좌의 보유 · 주문 · 체결 · 손익은 계좌마다의 실거래 장부에 — 이 줄은 켜기 상태와 거래처만",
         )],
     });
     Ok((data, files))

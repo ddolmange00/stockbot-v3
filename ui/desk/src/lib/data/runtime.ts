@@ -246,7 +246,7 @@ export interface RuntimeAccount {
   revision: number;
 }
 
-function parseAccount(value: unknown, path: string): RuntimeAccount | null {
+export function parseAccount(value: unknown, path: string): RuntimeAccount | null {
   return nullableObj(value, path, (o, p) => ({
     account_id: str(has(o, 'account_id', p), `${p}.account_id`),
     currency: str(has(o, 'currency', p), `${p}.currency`),
