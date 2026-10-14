@@ -66,9 +66,10 @@ pub use families::invalid::PULLBACK_WINDOW;
 pub use families::volume;
 pub use plan::plan;
 pub use sources::{
-    DesignationSource, DisclosureFeed, DisclosureSource, ExtendedMinute, ExtendedTape,
-    FactSnapshot, HeldBar, QuoteObservation, SecReceipt, SessionActivity, Sources, TruthStamp,
-    ViObservation, ViObserved, ViSource,
+    BookDepth, BookFlow, DesignationSource, DisclosureFeed, DisclosureSource, ExtendedMinute,
+    ExtendedTape, FactSnapshot, HeldBar, QuoteObservation, RankLine, RankState, RankUnknown,
+    RankView, SecReceipt, SessionActivity, SessionFlow, Sources, TruthStamp, ViObservation,
+    ViObserved, ViSource,
 };
 pub use supply::{
     AsOf, DesignationExplanation, DisclosureExplanation, FeatureError, FeatureLayer,

@@ -15,6 +15,7 @@
 //! read.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use chrono::NaiveDate;
 use stock_data::bar::Bar;
@@ -25,6 +26,8 @@ use stock_domain::quality::Quality;
 use stock_strategy::accumulate::thesis::Disclosure;
 use stock_strategy::accumulate::{Feed, Input};
 use stock_strategy::disclosure::PolledFiling;
+
+use crate::score_inputs::SectorMember;
 
 /// A completed bar and its end, UTC ns.
 pub type HeldBar = (Bar, i64);
@@ -216,6 +219,128 @@ pub enum ExtendedTape {
     Unreadable,
 }
 
+/// Why a market's ranking lists know nothing (the host's `ranks::RankUnknown`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RankUnknown {
+    /// The runner reads no ranking source.
+    NoSource,
+    /// No row today.
+    NoObservation,
+    /// Every list's newest answer is too old.
+    Stale,
+    /// The partition could not be read.
+    LakeUnreadable,
+}
+
+/// What a market's ranking lists can say (the host's `ranks::RankBookState`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RankState {
+    /// The market has no lists.
+    NotApplicable,
+    /// Nothing is known, and why.
+    Unknown(RankUnknown),
+    /// At least one fresh snapshot.
+    Ready,
+}
+
+/// One line that listed a member, as the score reads it (the host's `ranks::RankListing`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RankLine {
+    /// A change-rate list's line (KR `FLUCT`, US `US_UP`): the one `intraday_rank` reads.
+    pub change_list: bool,
+    /// The line's position, 1 = first.
+    pub rank: u32,
+    /// The answer's change rate (`prdy_ctrt`), verbatim.
+    pub change_rate: Option<String>,
+}
+
+/// A market's ranking lists as known at the supply's instant (the host's `ranks::RankBook`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RankView {
+    /// What the lists can say.
+    pub state: RankState,
+    /// The newest snapshot's receipt read, when any.
+    pub snapshot_ns: Option<i64>,
+    /// Members: instrument → the lines that list it, in `(list, board)` order.
+    pub listings: BTreeMap<String, Vec<RankLine>>,
+}
+
+impl RankView {
+    /// Lists that list nobody, in `state`.
+    pub fn empty(state: RankState) -> RankView {
+        RankView {
+            state,
+            snapshot_ns: None,
+            listings: BTreeMap::new(),
+        }
+    }
+}
+
+/// The ladder levels a book row states (the host's `quotes::LADDER_LEVELS`).
+pub const LADDER_LEVELS: usize = 10;
+
+/// The depth of an instrument's newest book (SB-64 `BOOK.DEPTH`; the host's `quotes::BookDepth`,
+/// field for field): plain data at the market's price scale; a value the book does not state is
+/// `None` and `cause` says why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BookDepth {
+    /// Σ the first five bid sizes (`bid_sum5`).
+    pub bid_sum5: Option<i64>,
+    /// Σ the first five ask sizes (`ask_sum5`).
+    pub ask_sum5: Option<i64>,
+    /// Σ the first ten bid sizes (`bid_sum10`).
+    pub bid_sum10: Option<i64>,
+    /// Σ the first ten ask sizes (`ask_sum10`).
+    pub ask_sum10: Option<i64>,
+    /// `(bid_sum5 − ask_sum5) / (bid_sum5 + ask_sum5)` at scale 6.
+    pub imbalance5: Option<Fixed>,
+    /// The same over ten levels.
+    pub imbalance10: Option<Fixed>,
+    /// Best ask − best bid in ticks of the bid's tick.
+    pub spread_ticks: Option<i64>,
+    /// The ladder's bids, best first (`bid_px<k>`/`bid_qty<k>`).
+    pub bids: [Option<(Fixed, i64)>; LADDER_LEVELS],
+    /// The ladder's asks, best first (`ask_px<k>`/`ask_qty<k>`).
+    pub asks: [Option<(Fixed, i64)>; LADDER_LEVELS],
+    /// The freshness clock; `book_age_ms` = the decision instant − this.
+    pub as_of_ns: i64,
+    /// The book's own event time.
+    pub event_at_ns: i64,
+    /// Why a value is missing (`BOOK_NO_LADDER`, `BOOK_NOT_TWO_SIDED`).
+    pub cause: Option<&'static str>,
+}
+
+/// An instrument's trade flow of the session as knowable at an instant (SB-64 `SESSION.FLOW`;
+/// the host's `quotes::SessionFlow`, field for field); `None` keys are values the rows do not
+/// state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionFlow {
+    /// The newest 체결강도 (scale 2).
+    pub cttr_last: Option<Fixed>,
+    /// The mean 체결강도 of the last completed minute (scale 2, half to even).
+    pub cttr_m1_mean: Option<Fixed>,
+    /// Buy-initiated volume of the last completed minute.
+    pub buy_vol_m1: i64,
+    /// Sell-initiated volume of the last completed minute.
+    pub sell_vol_m1: i64,
+    /// Buy / (buy + sell) volume of the session so far (scale 6); `None` without a sided print.
+    pub buy_ratio_session: Option<Fixed>,
+    /// The newest row's receipt (the reading's age clock).
+    pub as_of_ns: i64,
+    /// How the rows read the side (`CCLD_DVSN`, `BIVL_ASVL_DELTA`).
+    pub side_source: &'static str,
+}
+
+/// An instrument's book and flow as its readers answered them: `Err` = the reader's error (its
+/// text — the reading's code is the layer's), `Ok(None)` = no row by then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookFlow {
+    /// The newest book.
+    pub book: Result<Option<BookDepth>, String>,
+    /// The session's flow.
+    pub flow: Result<Option<SessionFlow>, String>,
+}
+
 /// The lanes and facts of one supply (module doc).
 #[derive(Clone, Debug, Default)]
 pub struct Sources {
@@ -232,6 +357,10 @@ pub struct Sources {
     sessions: HashMap<MarketId, Vec<(i64, i64)>>,
     disclosures: HashMap<(MarketId, String), DisclosureSource>,
     m1_received: HashMap<(MarketId, String, NaiveDate), i64>,
+    ranks: HashMap<MarketId, Arc<RankView>>,
+    book_flow: HashMap<(MarketId, String), BookFlow>,
+    asks: HashMap<(MarketId, String), Price>,
+    sector_members: HashMap<MarketId, Arc<Vec<SectorMember>>>,
 }
 
 impl Sources {
@@ -369,6 +498,31 @@ impl Sources {
             .insert((market, instrument.to_owned()), disclosures);
     }
 
+    /// The market's ranking lists at the supply's instant (`snapshot_ns` their newest receipt).
+    pub fn set_ranks(&mut self, market: MarketId, ranks: RankView) {
+        self.ranks.insert(market, Arc::new(ranks));
+    }
+
+    /// The instrument's newest book and its session flow as their readers answered them (each
+    /// with its own `as_of_ns`).
+    pub fn set_book_flow(&mut self, market: MarketId, instrument: &str, book_flow: BookFlow) {
+        self.book_flow
+            .insert((market, instrument.to_owned()), book_flow);
+    }
+
+    /// The instrument's best ask at the supply's instant (the preflight quote's) — what
+    /// `entry_pivot_distance_pct` reads.
+    pub fn set_quote_ask(&mut self, market: MarketId, instrument: &str, ask: Price) {
+        self.asks.insert((market, instrument.to_owned()), ask);
+    }
+
+    /// The market's universe as sector heat reads it: each member's atlas sector, cap, change
+    /// today, sector-return window and whether a fresh list names it (the host's rows,
+    /// `score_inputs::SectorMember`).
+    pub fn set_sector_members(&mut self, market: MarketId, members: Vec<SectorMember>) {
+        self.sector_members.insert(market, Arc::new(members));
+    }
+
     /// The sources of one instrument, with its market's sessions and the quote age limit — what
     /// one subject's supply reads, without copying an account's every instrument (de's runner: one
     /// `Sources` per account and tick, one supply per decision). The broker truth keeps whether it
@@ -413,6 +567,18 @@ impl Sources {
                 .filter(|((m, i, _), _)| *m == market && i == instrument)
                 .map(|(k, v)| (k.clone(), *v))
                 .collect(),
+            ranks: self
+                .ranks
+                .get(&market)
+                .map(|ranks| HashMap::from([(market, Arc::clone(ranks))]))
+                .unwrap_or_default(),
+            book_flow: one(&self.book_flow, &key),
+            asks: one(&self.asks, &key),
+            sector_members: self
+                .sector_members
+                .get(&market)
+                .map(|members| HashMap::from([(market, Arc::clone(members))]))
+                .unwrap_or_default(),
         }
     }
 

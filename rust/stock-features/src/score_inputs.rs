@@ -19,7 +19,7 @@
 //! | `pullback_volume_ratio` | mean volume of the D1 bars after the latest confirmed D1 swing high (the pivot table's D1 row) ÷ the mean of the [`MEAN_SESSIONS`] bars ending at that high | `D1_HISTORY_SHORT` · `NO_CONFIRMED_SWING_HIGH` · `NO_PULLBACK_BAR` (the high is the latest bar) · `ZERO_MEAN_VOLUME` |
 //! | `base_volume_dryup_ratio` | mean volume of the base's last contraction ÷ the mean of the [`MEAN_SESSIONS`] bars before it — the base of `screen::patterns::bases_v2`, first that forms of VCP (its last `H → L` contraction), cup with handle (the handle, from the right rim), flat base (its last 10 bars) | `D1_HISTORY_SHORT` · `NO_BASE` (with each detector's reasons) · `ZERO_MEAN_VOLUME` |
 //! | `capitulation_volume_multiple` | volume of the bar with the lowest low of the last [`CAPITULATION_SESSIONS`] D1 bars ÷ the mean of the [`MEAN_SESSIONS`] bars before it | `D1_HISTORY_SHORT` · `ZERO_MEAN_VOLUME` |
-//! | `intraday_rank` | the instrument's rank on the change-rate list (KR `FLUCT`, US `US_UP`) of its board while the book is `Ready`; not on it = one past the deepest line the book holds of the list (`unlisted_rank`: the collector reads past one page since 2026-10-13, so the depth is the book's, not a fixed 30; `LIST_LENGTH` + 1 when the book holds no line of it — below the lines read is a fact, not an unknown) | `RANK_<state>` (the book's: `RANK_STALE`, `NO_RANK_OBSERVATION`, `RANK_LAKE_UNREADABLE`, `NO_RANK_SOURCE`) · `RANK_NOT_APPLICABLE` (a source without lists) |
+//! | `intraday_rank` | the instrument's rank on the change-rate list (KR `FLUCT`, US `US_UP`) of its board while the book is `Ready`; not on it = one past the deepest line the book holds of the list ([`unlisted_rank`]: the collector reads past one page since 2026-10-13, so the depth is the book's, not a fixed 30; [`LIST_LENGTH`] + 1 when the book holds no line of it — below the lines read is a fact, not an unknown) | `RANK_<state>` (the book's: `RANK_STALE`, `NO_RANK_OBSERVATION`, `RANK_LAKE_UNREADABLE`, `NO_RANK_SOURCE`) · `RANK_NOT_APPLICABLE` (a source without lists) |
 //! | `intraday_change_pct` | the listing's own `prdy_ctrt` when listed and readable; else the latest completed M1 close ÷ the previous session's D1 close − 1, % | `NO_SESSION_M1` · `NO_PREVIOUS_CLOSE` |
 //! | `vwap_position_sigma` | (the latest completed M1 close − the session VWAP) ÷ its σ, over the session's M1 from the open | `M1_NOT_FROM_OPEN` (with the minutes before the first held bar) · `NO_SESSION_M1` · `ZERO_VWAP_SIGMA` |
 //! | `regime_index_vs_sma200_pct` | `REGIME.COMPOSITE`'s `ma200_dist_pct` — the benchmark's close ÷ its SMA200 − 1, %: KR the instrument's board index (KOSPI / KOSDAQ, SB-56 — `derive_regime.rs` "Boards"), US the market benchmark (af `derive_regime.rs`, on the instrument's view) | `NO_REGIME_FACT` · `REGIME_<QUALITY>` (a fact below `DEGRADED`; `REGIME_MISSING` also when the board is unknown or its index unread — the fact's `regime_cause`) · `REGIME_BENCHMARK_SHORT` (number = the benchmark bars held, from the fact's `regime_trend` cause) · `REGIME_UNDECIDED` |
@@ -39,7 +39,7 @@
 //! | id | value | none when |
 //! |---|---|---|
 //! | `sector_return_today_pct` | the cap-weighted mean of the members' change today, % (`sector_rs::cap_weighted_return`) | `SECTOR_UNKNOWN` · `SECTOR_TOO_FEW_MEMBERS:n` (fewer than [`SECTOR_MIN_MEMBERS`] with a change and a cap) |
-//! | `sector_hot_count` | the members on a fresh ranking list or `NEAR_LIMIT_PCT` % up and more (outside the session: the latest session's near-limit members) | `SECTOR_UNKNOWN` · `RANK_<state>` (in the session, a book not `Ready`) |
+//! | `sector_hot_count` | the members on a fresh ranking list or [`NEAR_LIMIT_PCT`] % up and more (outside the session: the latest session's near-limit members) | `SECTOR_UNKNOWN` · `RANK_<state>` (in the session, a book not `Ready`) |
 //! | `sector_rs_strength` | `sector_rs`: the sector's rank by its cap-weighted [`SECTOR_RETURN_SESSIONS`]-session return less the market's, as `1 − 2·(rank − 1)/(n − 1)` ∈ [−1, 1] | `SECTOR_UNKNOWN` · `SECTOR_TOO_FEW_MEMBERS:n` (the kernel dropped the sector) · `SECTOR_RS_TOO_FEW_SECTORS:n` |
 //!
 //! `sector_return_today_pct` likewise reads the sector index where the table names one (rule `.4`,
@@ -68,8 +68,9 @@ use stock_data::structure::swings::{
 use stock_domain::numeric::Price;
 use stock_domain::quality::Quality;
 use stock_strategy::playbook::score::{
-    BASE_VOLUME_DRYUP_RATIO, CAPITULATION_VOLUME_MULTIPLE, NEXT_RESISTANCE_R,
-    PULLBACK_VOLUME_RATIO, TIERS_ALIGNMENT_RANK, TREND_D1_HH_HL, TREND_W1_HH_HL,
+    BASE_VOLUME_DRYUP_RATIO, CAPITULATION_VOLUME_MULTIPLE, INTRADAY_CHANGE_PCT, INTRADAY_RANK,
+    NEXT_RESISTANCE_R, PULLBACK_VOLUME_RATIO, SECTOR_HOT_COUNT, SECTOR_RETURN_TODAY_PCT,
+    SECTOR_RS_STRENGTH, TIERS_ALIGNMENT_RANK, TREND_D1_HH_HL, TREND_W1_HH_HL, VWAP_POSITION_SIGMA,
     ZONE_EVIDENCE_COUNT, ZONE_HOLD_AT_E, ZONE_TIMEFRAME_COUNT,
 };
 use stock_strategy::policy_params::PPM;
@@ -77,7 +78,7 @@ use stock_strategy::policy_params::PPM;
 use crate::score_geometry::{
     NO_BAND_ABOVE, NO_BAND_AT_E, ZoneBand, hh_hl, next_resistance_r, tiers_alignment_rank, zone_at,
 };
-use crate::sources::FactSnapshot;
+use crate::sources::{BookDepth, FactSnapshot, RankState, RankUnknown, RankView, SessionFlow};
 
 /// Rule version of this module (bump on any change of a definition or a window).
 pub const SCORE_INPUTS_RULE: &str = "score-inputs.2026-10-13.4";
@@ -294,6 +295,357 @@ pub fn sector_leader_rank(
         );
     }
     Ok((1 + known.iter().filter(|peer| **peer > own).count()) as f64)
+}
+
+// ── the lists, the book and flow, the sector heat (FEAT-SCORE-READINGS ③) ────────────────────
+
+/// The KRX lists' length one KIS page holds (the legacy client's measured 30 lines): the rank of a
+/// name off a book that holds no line of the list ([`unlisted_rank`]).
+pub const LIST_LENGTH: u32 = 30;
+
+/// The rank of a name the change-rate list does not name: one past the deepest line `book` holds
+/// of it (the collector reads it past one page by price bands, `stock_stream::ranks`), so a name
+/// off the list never ranks above one on it; [`LIST_LENGTH`] + 1 when the book holds none.
+pub fn unlisted_rank(book: &RankView) -> u32 {
+    book.listings
+        .values()
+        .flatten()
+        .filter(|listing| listing.change_list)
+        .map(|listing| listing.rank)
+        .max()
+        .unwrap_or(LIST_LENGTH)
+        .saturating_add(1)
+}
+/// A change today at or over this is "near the limit" (`[U]`; the KRX band is ±30 %). The US has no
+/// daily limit: there the same cut counts a big mover (`[U]`, one value for both, lead 46 2026-10-13
+/// "섹터 열기를 US 에도").
+pub const NEAR_LIMIT_PCT: f64 = 25.0;
+
+/// One universe member as sector heat reads it (module doc, "Sector heat").
+#[derive(Clone, Debug, PartialEq)]
+pub struct SectorMember {
+    /// The instrument.
+    pub instrument: String,
+    /// Its atlas sector; `None` = unknown.
+    pub sector: Option<String>,
+    /// Its market cap.
+    pub cap: Option<f64>,
+    /// Its change today, % (module doc).
+    pub today_pct: Option<f64>,
+    /// Its [`SECTOR_RETURN_SESSIONS`]-session D1 return, %.
+    pub return_pct: Option<f64>,
+    /// On a fresh ranking list (in the session).
+    pub listed: bool,
+}
+
+/// SB-64 record rows (weight 0, `score::RECORD_ROWS`) of the book's depth and the session's
+/// flow at `now_ns` (af's `quotes.rs` `BookDepth` / `SessionFlow`): each value, or why there is
+/// none — the reader's error (`BOOK_UNREADABLE` / `FLOW_UNREADABLE`), no row by then
+/// (`BOOK_NOT_COLLECTED` / `FLOW_NOT_COLLECTED`), the book's own cause (`BOOK_NO_LADDER`,
+/// `BOOK_NOT_TWO_SIDED`) or a value the row does not state (`BOOK_VALUE_UNSTATED`,
+/// `FLOW_VALUE_UNSTATED`). `book_pivot_sell_depth` is the planner's (it reads the draft's `E`).
+pub fn book_flow_readings(
+    book: &Result<Option<BookDepth>, String>,
+    flow: &Result<Option<SessionFlow>, String>,
+    now_ns: i64,
+) -> Vec<(&'static str, Reading)> {
+    const BOOK_IDS: [&str; 4] = [
+        "book_imbalance5",
+        "book_imbalance10",
+        "book_spread_ticks",
+        "book_age_ms",
+    ];
+    const FLOW_IDS: [&str; 7] = [
+        "flow_cttr_last",
+        "flow_cttr_m1_mean",
+        "flow_buy_vol_m1",
+        "flow_sell_vol_m1",
+        "flow_buy_ratio_session",
+        "flow_age_ms",
+        "flow_side_from_delta",
+    ];
+    let age_ms = |as_of_ns: i64| (now_ns.saturating_sub(as_of_ns) / 1_000_000) as f64;
+    let mut out = Vec::with_capacity(BOOK_IDS.len() + FLOW_IDS.len());
+    match book {
+        Err(error) => {
+            out.extend(BOOK_IDS.map(|id| (id, missing("BOOK_UNREADABLE", error.clone()))))
+        }
+        Ok(None) => out.extend(BOOK_IDS.map(|id| {
+            (
+                id,
+                missing("BOOK_NOT_COLLECTED", "no book of the instrument by then"),
+            )
+        })),
+        Ok(Some(depth)) => {
+            let unstated = || depth.cause.unwrap_or("BOOK_VALUE_UNSTATED");
+            let value = |value: Option<f64>| match value {
+                Some(value) => Ok(value),
+                None => missing(unstated(), "the book does not state it"),
+            };
+            out.push(("book_imbalance5", value(depth.imbalance5.map(to_f64))));
+            out.push(("book_imbalance10", value(depth.imbalance10.map(to_f64))));
+            out.push((
+                "book_spread_ticks",
+                value(depth.spread_ticks.map(|t| t as f64)),
+            ));
+            out.push(("book_age_ms", Ok(age_ms(depth.as_of_ns))));
+        }
+    }
+    match flow {
+        Err(error) => {
+            out.extend(FLOW_IDS.map(|id| (id, missing("FLOW_UNREADABLE", error.clone()))))
+        }
+        Ok(None) => out.extend(FLOW_IDS.map(|id| {
+            (
+                id,
+                missing(
+                    "FLOW_NOT_COLLECTED",
+                    "no flow row of the instrument and day by then",
+                ),
+            )
+        })),
+        Ok(Some(flow)) => {
+            let value = |value: Option<f64>| match value {
+                Some(value) => Ok(value),
+                None => missing("FLOW_VALUE_UNSTATED", "the flow rows do not state it"),
+            };
+            out.push(("flow_cttr_last", value(flow.cttr_last.map(to_f64))));
+            out.push(("flow_cttr_m1_mean", value(flow.cttr_m1_mean.map(to_f64))));
+            out.push(("flow_buy_vol_m1", Ok(flow.buy_vol_m1 as f64)));
+            out.push(("flow_sell_vol_m1", Ok(flow.sell_vol_m1 as f64)));
+            out.push((
+                "flow_buy_ratio_session",
+                value(flow.buy_ratio_session.map(to_f64)),
+            ));
+            out.push(("flow_age_ms", Ok(age_ms(flow.as_of_ns))));
+            out.push((
+                "flow_side_from_delta",
+                match flow.side_source {
+                    "BIVL_ASVL_DELTA" => Ok(1.0),
+                    "CCLD_DVSN" => Ok(0.0),
+                    _ => missing("FLOW_SIDE_SOURCE_UNKNOWN", flow.side_source),
+                },
+            ));
+        }
+    }
+    out
+}
+
+/// PB-BRK's sell depth over its pivot (SB-64, a record row): Σ the book's ask sizes priced at
+/// or under `E + 0.5 D1 ATR` (the breakout band's top), best ask first, stopping at the first
+/// level the book does not state. A ladder that ends under that price would understate it:
+/// `BOOK_LADDER_SHORT_OF_PIVOT` with the levels read, never a silent partial (af).
+pub fn pivot_sell_depth(book: Option<&BookDepth>, entry: f64, d1_atr: Option<f64>) -> Reading {
+    let Some(depth) = book else {
+        return missing("BOOK_NOT_COLLECTED", "no book of the instrument by then");
+    };
+    if let Some(cause) = depth.cause {
+        return missing(cause, "the book's own cause");
+    }
+    let Some(atr) = d1_atr.filter(|atr| atr.is_finite() && *atr > 0.0) else {
+        return missing("D1_ATR_UNKNOWN", "no D1 ATR14 of the instrument");
+    };
+    let top = entry + 0.5 * atr;
+    let mut sum: i64 = 0;
+    let mut levels = 0_i64;
+    for level in &depth.asks {
+        let Some((price, qty)) = level else {
+            return counted(
+                "BOOK_LADDER_SHORT_OF_PIVOT",
+                levels,
+                format!("the ladder ends under {top}"),
+            );
+        };
+        if to_f64(*price) > top {
+            return Ok(sum as f64);
+        }
+        sum = sum.saturating_add(*qty);
+        levels += 1;
+    }
+    counted(
+        "BOOK_LADDER_SHORT_OF_PIVOT",
+        levels,
+        format!("every ladder level is at or under {top}"),
+    )
+}
+
+/// The intraday readings of a KR instrument (module doc): `m1` its completed M1 bars (any
+/// sessions), `open_ns` / `now_ns` the session's open and the decision, `previous_close` the last
+/// D1 close before the session, `book` the tick's ranking lists (the runner's KR universe).
+pub fn intraday_readings(
+    instrument: &str,
+    m1: &[Bar],
+    open_ns: i64,
+    now_ns: i64,
+    previous_close: Option<f64>,
+    book: &RankView,
+) -> Vec<(&'static str, Reading)> {
+    let session = &m1[m1.partition_point(|bar| bar.ts_ns() < open_ns)..];
+    let listing = book
+        .listings
+        .get(instrument)
+        .and_then(|listings| listings.iter().find(|listing| listing.change_list));
+    let rank = match book.state {
+        RankState::Ready => Ok(f64::from(
+            listing.map_or_else(|| unlisted_rank(book), |listing| listing.rank),
+        )),
+        RankState::NotApplicable => missing("RANK_NOT_APPLICABLE", "the market has no lists"),
+        RankState::Unknown(why) => counted(
+            rank_code(why),
+            book.snapshot_ns.map_or(-1, |snapshot| {
+                now_ns.saturating_sub(snapshot) / 1_000_000_000
+            }),
+            "number = the newest snapshot's age in s, -1 without one",
+        ),
+    };
+    let listed_change = book
+        .listings
+        .get(instrument)
+        .into_iter()
+        .flatten()
+        .find_map(|listing| listing.change_rate.as_deref()?.parse::<f64>().ok())
+        .filter(|change| change.is_finite());
+    let last = session.last();
+    let change = match (listed_change, last, previous_close) {
+        (Some(change), _, _) => Ok(change),
+        (None, None, _) => missing("NO_SESSION_M1", "no completed M1 bar of the session"),
+        (None, Some(_), None) => missing("NO_PREVIOUS_CLOSE", "no D1 close before the session"),
+        (None, Some(last), Some(close)) if close > 0.0 => {
+            Ok((to_f64(last.close()) / close - 1.0) * 100.0)
+        }
+        (None, Some(_), Some(close)) => missing("NO_PREVIOUS_CLOSE", format!("close {close}")),
+    };
+    let vwap = vwap_position(session, open_ns, now_ns);
+    vec![
+        (INTRADAY_RANK, rank),
+        (INTRADAY_CHANGE_PCT, change),
+        (VWAP_POSITION_SIGMA, vwap),
+    ]
+}
+
+const fn rank_code(why: RankUnknown) -> &'static str {
+    match why {
+        RankUnknown::NoSource => "NO_RANK_SOURCE",
+        RankUnknown::NoObservation => "NO_RANK_OBSERVATION",
+        RankUnknown::Stale => "RANK_STALE",
+        RankUnknown::LakeUnreadable => "RANK_LAKE_UNREADABLE",
+    }
+}
+
+/// The sector heat readings of `own`'s sector among `members` (module doc): `in_session` = the
+/// regular session is open, `book` its ranking lists.
+pub fn sector_heat_readings(
+    own: &str,
+    members: &[SectorMember],
+    in_session: bool,
+    book: &RankView,
+) -> Vec<(&'static str, Reading)> {
+    let sector = members
+        .iter()
+        .find(|member| member.instrument == own)
+        .and_then(|member| member.sector.clone());
+    let Some(sector) = sector else {
+        return [
+            SECTOR_RETURN_TODAY_PCT,
+            SECTOR_HOT_COUNT,
+            SECTOR_RS_STRENGTH,
+        ]
+        .into_iter()
+        .map(|id| {
+            (
+                id,
+                missing("SECTOR_UNKNOWN", format!("{own}: no atlas sector")),
+            )
+        })
+        .collect();
+    };
+    let peers: Vec<&SectorMember> = members
+        .iter()
+        .filter(|member| member.sector.as_deref() == Some(sector.as_str()))
+        .collect();
+    let today: Vec<stock_data::sector_rs::SectorMemberReturn> = peers
+        .iter()
+        .filter_map(|member| {
+            Some(stock_data::sector_rs::SectorMemberReturn::new(
+                &member.instrument,
+                &sector,
+                member.cap?,
+                member.today_pct?,
+            ))
+        })
+        .collect();
+    let today_reading = if today.len() < SECTOR_MIN_MEMBERS {
+        counted(
+            "SECTOR_TOO_FEW_MEMBERS",
+            count(today.len()),
+            format!(
+                "{sector}: {} of {} members with a change today",
+                today.len(),
+                peers.len()
+            ),
+        )
+    } else {
+        match stock_data::sector_rs::cap_weighted_return(&today) {
+            Some((mean, _)) => Ok(mean),
+            None => counted(
+                "SECTOR_TOO_FEW_MEMBERS",
+                0,
+                format!("{sector}: no positive cap"),
+            ),
+        }
+    };
+    let hot = |member: &&SectorMember| {
+        (in_session && member.listed)
+            || member
+                .today_pct
+                .is_some_and(|change| change >= NEAR_LIMIT_PCT)
+    };
+    let hot_reading = match (in_session, book.state) {
+        (true, RankState::Unknown(why)) => counted(
+            rank_code(why),
+            1,
+            format!("{sector}: the lists are not known"),
+        ),
+        _ => Ok(peers.iter().filter(|member| hot(member)).count() as f64),
+    };
+    let ranked: Vec<stock_data::sector_rs::SectorMemberReturn> = members
+        .iter()
+        .filter_map(|member| {
+            Some(stock_data::sector_rs::SectorMemberReturn::new(
+                &member.instrument,
+                member.sector.as_deref()?,
+                member.cap?,
+                member.return_pct?,
+            ))
+        })
+        .collect();
+    let map = stock_data::sector_rs::compute_sector_rs_map(&ranked, Default::default());
+    let rs_reading = match map.get(&sector) {
+        None => {
+            let held = ranked
+                .iter()
+                .filter(|member| member.sector == sector)
+                .count();
+            counted(
+                "SECTOR_TOO_FEW_MEMBERS",
+                count(held),
+                format!("{sector}: {held} members with a return, the kernel dropped the sector"),
+            )
+        }
+        Some(signal) => match stock_data::sector_rs::normalize_sector_strength(Some(signal)) {
+            Some(strength) => Ok(strength),
+            None => counted(
+                "SECTOR_RS_TOO_FEW_SECTORS",
+                count(signal.n_sectors),
+                format!("{} ranked sectors", signal.n_sectors),
+            ),
+        },
+    };
+    vec![
+        (SECTOR_RETURN_TODAY_PCT, today_reading),
+        (SECTOR_HOT_COUNT, hot_reading),
+        (SECTOR_RS_STRENGTH, rs_reading),
+    ]
 }
 
 // ── the facts: the market axis, the structure, the bands at E (FEAT-SCORE-READINGS ②) ────────
@@ -906,5 +1258,152 @@ mod tests {
             |(_, reading)| reading.as_ref().expect_err("no fact").code == "NO_CONFLUENCE_FACT"
         ));
         assert_eq!(bands.readings.len(), 4);
+    }
+
+    fn depth(asks: &[(i64, i64)]) -> BookDepth {
+        let mut ladder = [None; 10];
+        for (k, &(price, qty)) in asks.iter().enumerate() {
+            ladder[k] = Some((Price::new(price, 0).expect("price"), qty));
+        }
+        BookDepth {
+            bid_sum5: None,
+            ask_sum5: None,
+            bid_sum10: None,
+            ask_sum10: None,
+            imbalance5: Some(Price::new(250_000, 6).expect("imbalance")),
+            imbalance10: None,
+            spread_ticks: Some(1),
+            bids: [None; 10],
+            asks: ladder,
+            as_of_ns: 1_000_000_000,
+            event_at_ns: 1_000_000_000,
+            cause: None,
+        }
+    }
+
+    /// SB-64 PB-BRK pivot sell depth: E 10,000 with D1 ATR 200 → the band's top 10,100; asks
+    /// 10,050 × 300 and 10,100 × 200 count, 10,150 does not: 500. A ladder that ends under the
+    /// top says so with the levels read.
+    #[test]
+    fn the_pivot_sell_depth_sums_the_asks_under_the_band_top() {
+        let book = depth(&[(10_050, 300), (10_100, 200), (10_150, 900)]);
+        assert_eq!(
+            pivot_sell_depth(Some(&book), 10_000.0, Some(200.0)),
+            Ok(500.0)
+        );
+        let short = depth(&[(10_050, 300)]);
+        let Err(missing) = pivot_sell_depth(Some(&short), 10_000.0, Some(200.0)) else {
+            panic!("a short ladder");
+        };
+        assert_eq!(
+            (missing.code, missing.value),
+            ("BOOK_LADDER_SHORT_OF_PIVOT", 1)
+        );
+        let Err(missing) = pivot_sell_depth(None, 10_000.0, Some(200.0)) else {
+            panic!("no book");
+        };
+        assert_eq!(missing.code, "BOOK_NOT_COLLECTED");
+    }
+
+    /// SB-64 book and flow rows: a stated value, an unstated one by the book's cause, the age
+    /// from the freshness clock; no flow row → every flow id `FLOW_NOT_COLLECTED`.
+    #[test]
+    fn book_and_flow_rows_say_why_a_value_is_missing() {
+        let mut book = depth(&[(10_050, 300)]);
+        book.cause = None;
+        let rows = book_flow_readings(&Ok(Some(book)), &Ok(None), 3_000_000_000);
+        let get = |id: &str| {
+            rows.iter()
+                .find(|(row, _)| *row == id)
+                .map(|(_, r)| r.clone())
+        };
+        assert_eq!(get("book_imbalance5"), Some(Ok(0.25)));
+        assert_eq!(get("book_age_ms"), Some(Ok(2_000.0)));
+        let Some(Err(missing)) = get("book_imbalance10") else {
+            panic!("unstated");
+        };
+        assert_eq!(missing.code, "BOOK_VALUE_UNSTATED");
+        let Some(Err(missing)) = get("flow_cttr_last") else {
+            panic!("no flow");
+        };
+        assert_eq!(missing.code, "FLOW_NOT_COLLECTED");
+        assert_eq!(rows.len(), 11);
+    }
+
+    fn member(id: &str, sector: &str, today: f64, ret: f64, listed: bool) -> SectorMember {
+        SectorMember {
+            instrument: id.to_owned(),
+            sector: Some(sector.to_owned()),
+            cap: Some(1e11),
+            today_pct: Some(today),
+            return_pct: Some(ret),
+            listed,
+        }
+    }
+
+    /// 정민님 05:3x: a sector of limit-up names is hot — its return today, how many of it are
+    /// listed or near the limit, its RS rank; an unknown sector says so.
+    #[test]
+    fn a_sector_of_limit_up_names_reads_hot() {
+        let mut members = vec![
+            member("A", "건설", 29.9, 10.0, true),
+            member("B", "건설", 26.0, 8.0, false),
+            member("C", "건설", 3.0, 6.0, false),
+        ];
+        for (k, sector) in ["반도체", "은행", "화학", "유통"].iter().enumerate() {
+            for j in 0..3 {
+                members.push(member(&format!("{k}{j}"), sector, 0.0, -(k as f64), false));
+            }
+        }
+        let book = RankView::empty(RankState::Ready);
+        let readings = sector_heat_readings("A", &members, true, &book);
+        let value = |id: &str| readings.iter().find(|(r, _)| *r == id).unwrap().1.clone();
+        let today = value(SECTOR_RETURN_TODAY_PCT).unwrap();
+        assert!((today - (29.9 + 26.0 + 3.0) / 3.0).abs() < 1e-9);
+        assert_eq!(
+            value(SECTOR_HOT_COUNT),
+            Ok(2.0),
+            "A listed, B near the limit"
+        );
+        assert_eq!(
+            value(SECTOR_RS_STRENGTH),
+            Ok(1.0),
+            "the strongest of five sectors"
+        );
+        let unknown = sector_heat_readings("Z", &members, true, &book);
+        assert!(
+            unknown
+                .iter()
+                .all(|(_, r)| r.as_ref().unwrap_err().code == "SECTOR_UNKNOWN")
+        );
+    }
+
+    #[test]
+    fn a_name_off_the_list_of_a_fresh_book_ranks_past_it() {
+        let book = RankView::empty(RankState::Ready);
+        let readings = intraday_readings("005930", &[], 0, M1_NS, Some(100.0), &book);
+        assert_eq!(readings[0], (INTRADAY_RANK, Ok(31.0)));
+        assert_eq!(readings[1].1.as_ref().unwrap_err().code, "NO_SESSION_M1");
+        let stale = RankView::empty(RankState::Unknown(RankUnknown::Stale));
+        let readings = intraday_readings("005930", &[], 0, M1_NS, None, &stale);
+        assert_eq!(readings[0].1.as_ref().unwrap_err().code, "RANK_STALE");
+    }
+
+    /// The lists are read past one page (2026-10-13): a name off a book that lists 120 lines
+    /// ranks 121, never above a listed one.
+    #[test]
+    fn a_name_off_a_deep_list_ranks_past_its_deepest_line() {
+        let mut book = RankView::empty(RankState::Ready);
+        book.listings.insert(
+            "000660".to_owned(),
+            vec![crate::sources::RankLine {
+                change_list: true,
+                rank: 120,
+                change_rate: None,
+            }],
+        );
+        assert_eq!(unlisted_rank(&book), 121);
+        let readings = intraday_readings("005930", &[], 0, M1_NS, Some(100.0), &book);
+        assert_eq!(readings[0], (INTRADAY_RANK, Ok(121.0)));
     }
 }
