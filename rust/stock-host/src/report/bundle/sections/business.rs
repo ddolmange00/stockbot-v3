@@ -606,10 +606,31 @@ fn relations(b: &mut Builder, s: &Sources) {
         } else {
             "공급사"
         };
+        let basis_words = |basis: &str| {
+            if basis == "PURCHASES" {
+                "매입"
+            } else {
+                "매출"
+            }
+        };
         let relation = match (e.source_id.as_str(), e.source_kind.as_deref(), &e.quote) {
             (s, Some(head), _) if s == stock_analysis::relations_kr::SOURCE_ID => {
                 format!("{role} (표: {head})")
             }
+            // One of a group whose share alone is tagged; the name from a sentence of the filing.
+            (_, _, _) if e.group.is_some() => {
+                let (count, share, basis) = e.group.clone().unwrap_or_default();
+                format!(
+                    "{role} — 상위 {count}곳 합계 {share}%({})의 하나, 개별 비중 미공시 · 이름: \u{201c}{}\u{201d} (같은 공시의 같은 비중 문장)",
+                    basis_words(&basis),
+                    e.naming_quote.as_deref().unwrap_or_default()
+                )
+            }
+            // A tagged share without a name, named by a sentence of the same filing.
+            (_, _, Some(quote)) if e.named_by.is_some() => format!(
+                "{role} — \u{201c}{quote}\u{201d} · 이름: \u{201c}{}\u{201d} (같은 공시의 같은 비중 문장)",
+                e.naming_quote.as_deref().unwrap_or_default()
+            ),
             // The 10-K's own words, the stated value marked.
             (s, _, Some(quote)) if s == stock_analysis::customers_us::SOURCE_ID => {
                 format!("{role} — \u{201c}{quote}\u{201d}")
@@ -638,6 +659,16 @@ fn relations(b: &mut Builder, s: &Sources) {
             _ => "비중",
         };
         let share_cell = match e.share_pct.filter(|v| v.is_finite()) {
+            None if e.group.is_some() => {
+                let (count, share, basis) = e.group.clone().unwrap_or_default();
+                Err(cause(
+                    "NOT_STATED",
+                    format!(
+                        "개별 비중 미공시 — 상위 {count}곳 합계 {share}%({}), 나누지 않음",
+                        basis_words(&basis)
+                    ),
+                ))
+            }
             Some(value) => b
                 .number(Num {
                     id: id("share"),
@@ -699,6 +730,14 @@ fn relations(b: &mut Builder, s: &Sources) {
              비중은 매출(고객) · 매입(공급사) 기준일 때만, 이름 없는 거래처는 공시의 표기(Customer A)로",
             e.filing, e.stated_on
         ));
+    }
+    if edges.iter().any(|e| e.named_by.is_some()) {
+        parts.push(
+            "태그된 비중에 이름이 없으면 같은 10-K 의 다른 문장이 같은 비중으로 이름을 댈 때만 그 이름 \
+             (SAME_FILING_PERCENT_MATCH, 두 문장 모두 인용) · 상위 n곳 합계만 태그되면 이름마다 행, \
+             합계 비중은 나누지 않음"
+                .to_owned(),
+        );
     }
     if let Some(e) = first_of(crate::report::bundle::sources::SAMPOQ) {
         let n = edges.iter().filter(|e| third(e)).count();

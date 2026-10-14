@@ -24,7 +24,9 @@
 //!   (`acceptanceDateTime`), `primary_document`, `documents` (name, bytes), `region` (the
 //!   primary's Item 1A, `stock_analysis::risk_factors::item_1a`, or null), `segment_facts`
 //!   (`stock_analysis::segments_us::ixbrl_facts`) and `customer_facts`
-//!   (`stock_analysis::customers_us::concentration_facts`) of the whole set — the cuts only,
+//!   (`stock_analysis::customers_us::concentration_facts`) of the whole set, and when there are
+//!   any, its sentences that state a share of a customer or supplier (`customer_statements`,
+//!   `stock_analysis::customers_us::statements` — the naming reads them) — the cuts only,
 //!   never the documents. A filing with none of the three (a 10-K/A of Part III only) passes to
 //!   the next, at most [`MAX_DOCUMENTS`] read.
 //! * A filer of 20-F or 40-F (a foreign private issuer) files no 10-K: `NONE`.
@@ -40,7 +42,9 @@ use std::sync::LazyLock;
 use chrono::NaiveDate;
 use regex::Regex;
 use serde_json::{Value, json};
-use stock_analysis::customers_us::{PARSER_REVISION as CUSTOMER_FACTS_PARSER, concentration_facts};
+use stock_analysis::customers_us::{
+    PARSER_REVISION as CUSTOMER_FACTS_PARSER, concentration_facts, statements,
+};
 use stock_analysis::provider_cache::{CacheRow, entry, put};
 use stock_analysis::risk_factors::{TENK_DAYS, item_1a};
 use stock_analysis::segments_us::{PARSER_REVISION as SEGMENT_FACTS_PARSER, ixbrl_facts};
@@ -521,6 +525,12 @@ pub async fn run(
             let region = item_1a(&primary);
             let segment_facts = ixbrl_facts(&set);
             let customer_facts = concentration_facts(&set);
+            // The sentences that may name a tagged share's party (the naming reads them).
+            let customer_statements = if customer_facts.is_empty() {
+                Vec::new()
+            } else {
+                statements(&set)
+            };
             if region.is_none() && segment_facts.is_empty() && customer_facts.is_empty() {
                 // A 10-K/A of Part III only: the next filing.
                 run.no_content += 1;
@@ -540,6 +550,7 @@ pub async fn run(
                 "primary_document": filing.document, "documents": documents, "region": region,
                 "segment_facts": segment_facts, "segment_facts_parser": SEGMENT_FACTS_PARSER,
                 "customer_facts": customer_facts,
+                "customer_statements": customer_statements,
                 "customer_facts_parser": CUSTOMER_FACTS_PARSER});
             pending.push(
                 entry(

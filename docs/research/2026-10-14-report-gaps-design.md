@@ -340,7 +340,10 @@ US:
   - 상대: SEC 종목 목록 정규화 이름과 정확히 같은 한 제출사면 `sec:<cik>`(종목·티커)입니다.
   - 근거: 공시 문장(값에 ⟦ ⟧)이나 표 행이 그대로 붙습니다.
   - 실측(2025–26 10-K 15건): 13건이 거래처를 이 방식으로 이름 댑니다(1건은 연차보고서 첨부). Mattel 은 상위 3사 합계만 태그합니다(본문 Item 1 에는 Walmart·Target·Amazon 이름). Exxon 은 없습니다.
-  - Item 1 본문 문장(태그 없는 이름)은 읽지 않습니다 — KR 이 표만 읽는 것과 같은 깊이입니다. 결정적 규칙 하나(같은 공시, 같은 인쇄 비중, 정의어 `(“X”)` — PLUG 의 OneCustomer 24.2% = Walmart)는 리드 결정 대기입니다.
+  - 이름 연결(`named_by: SAME_FILING_PERCENT_MATCH`, 리드 10-15 — 같은 공시의 두 문장을 잇고 새로 지어내지 않음): 받기가 태그 사실 곁에 "비중 + 고객/공급사 낱말" 문장(`customer_statements`, 최대 200, 1–7 KB)을 남깁니다.
+    - 이름 없는 태그 비중은 같은 인쇄 비중(문장에 연도가 있으면 그 회계연도)의 문장 중 이름이 정확히 하나일 때만 그 이름으로 잇습니다 — 정의어 `X (“Y”)` 또는 동사 바로 앞 주어. `respectively` 문장·`and` 로 묶인 주어·일반어는 안 씁니다. 둘 이상이면 익명 그대로, 후보를 `naming` 에 남깁니다. 태그 문장과 이름 문장을 둘 다 인용합니다(등급 A).
+    - 합계만 태그된 묶음(Mattel 상위 3사 42%)은 수가 정확히 맞는 이름 목록 문장이 있으면 이름마다 가중치 없는 간선을 만들고, 합계는 `attrs.group` 에 그대로 둡니다(나누지 않음).
+    - 실문서 고정(Python 거울): PLUG 2025 24.2% → Walmart, Inc. · MAT 2025 42% · 2024 44% → Walmart · Target · Amazon · MAT 2023 44% 는 그해 문장이 없어 없음. WDC · NVDA · SWKS · HAS · PG · CLX 에 잘못 붙는 이름 없음.
 - `sampoq_sc`(Sampoq, 10-K 제3자 언어 모델 추출, DEGRADED, CC BY 4.0)는 등급 B 로 옆에 둡니다. 1차 공시에 없는 거래처만 보이고, 합치지 않습니다.
 - 작업 `business_reports --market KR`(19:00 KST): dart-business → relations → segments → risk-factors. `--market US`(08:30 KST, 지분 job US 07:30 다음): sec-10k --all → relations → segments → risk-factors. 지분 job 의 정기 US 실행은 10-K 원장을 다시 읽지 않고, 요청 한 종목만 바로 만듭니다.
 - US 첫 회 추정:

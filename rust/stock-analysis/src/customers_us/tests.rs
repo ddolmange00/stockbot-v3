@@ -1,14 +1,16 @@
 use serde_json::{Value, json};
 
 use super::{
-    Filer, Party, Registry, Resolved, concentration_facts, decimal, drafts, kind_of, member_words,
-    name_key, party, percent, sentence,
+    Filer, NAMED_BY, Party, Registry, Resolved, concentration_facts, decimal, drafts, group_names,
+    kind_of, member_words, name_key, party, percent, sentence, single_names, statements,
 };
 
-/// `tests/fixtures/customers_us`: cuts of eight real 10-Ks (2025–26: Qorvo, Lumentum, Super
-/// Micro, P&G, Mattel, Apple, Skyworks, Hasbro) — every context a concentration fact names, and
-/// each fact's enclosing block or table row — with the Python oracle's output on them
-/// (`<ticker>.facts.json`; the oracle gives the same on the whole document).
+/// `tests/fixtures/customers_us`: cuts of nine real 10-Ks (2025–26: Qorvo, Lumentum, Super
+/// Micro, P&G, Mattel, Apple, Skyworks, Hasbro, Plug Power) — every context a concentration fact
+/// names, each fact's enclosing block or table row, and (Mattel, Plug) the paragraphs of the
+/// sentences that name a tagged share — with the Python oracle's output on them
+/// (`<ticker>.facts.json`, `<ticker>.statements.json`; the oracle gives the same facts and names
+/// on the whole document).
 fn fixture(name: &str) -> String {
     let path = format!(
         "{}/tests/fixtures/customers_us/{name}",
@@ -19,7 +21,9 @@ fn fixture(name: &str) -> String {
         .replace("\r\n", "\n")
 }
 
-const TICKERS: [&str; 8] = ["QRVO", "LITE", "SMCI", "PG", "MAT", "AAPL", "SWKS", "HAS"];
+const TICKERS: [&str; 9] = [
+    "QRVO", "LITE", "SMCI", "PG", "MAT", "AAPL", "SWKS", "HAS", "PLUG",
+];
 
 /// The kept facts — counterparty, type, benchmark, period, printed value and the disclosure's own
 /// words — are the oracle's.
@@ -387,5 +391,146 @@ fn suppliers_and_a_group() {
             .filter(|e| e.dst_node == "name:Compuware" && e.period == "2026-06-30")
             .count(),
         2
+    );
+}
+
+/// The sentences the naming reads are the oracle's.
+#[test]
+fn the_statements_are_the_oracles() {
+    for ticker in ["MAT", "PLUG"] {
+        let want: Value =
+            serde_json::from_str(&fixture(&format!("{ticker}.statements.json"))).expect("json");
+        assert_eq!(
+            json!(statements(&fixture(&format!("{ticker}.htm")))),
+            want,
+            "{ticker}"
+        );
+    }
+}
+
+/// A defined term or a subject right before the verb, with the same share; never a
+/// `respectively` sentence, two subjects, a generic one or another share; a group's list of
+/// exactly its count.
+#[test]
+fn naming_sentences() {
+    assert_eq!(
+        single_names(
+            "For 2025, Walmart, Inc. (\u{201c}Walmart\u{201d}), accounted for 24.2% of revenue.",
+            "24.2"
+        ),
+        ["Walmart, Inc."]
+    );
+    let apple = "In 2025, Apple accounted for approximately 22% of net revenue.";
+    assert_eq!(single_names(apple, "22"), ["Apple"]);
+    assert!(single_names(apple, "2").is_empty());
+    assert!(
+        single_names(
+            "Amazon.com, Inc. and Wal-Mart, Inc. accounted for approximately 11% and 9%, respectively.",
+            "11"
+        )
+        .is_empty()
+    );
+    assert!(single_names("Ford and GM accounted for 30% of sales.", "30").is_empty());
+    assert!(single_names("One customer accounted for 24.2% of revenue.", "24.2").is_empty());
+    let mat = "In 2025, Mattel's three largest customers, Walmart, Target, and Amazon, in the \
+               aggregate, accounted for approximately 42% of net sales.";
+    assert_eq!(group_names(mat, "42", 3), [["Walmart", "Target", "Amazon"]]);
+    assert!(group_names(mat, "42", 2).is_empty());
+    assert!(group_names(mat, "44", 3).is_empty());
+}
+
+/// A fixture's record with its statements.
+fn named_record(ticker: &str) -> Value {
+    let document = fixture(&format!("{ticker}.htm"));
+    json!({"accession": "0000000000-26-000001", "form": "10-K", "filed": "2026-02-27",
+        "accepted": "2026-02-27T21:05:00.000Z",
+        "customer_facts": concentration_facts(&document),
+        "customer_statements": statements(&document)})
+}
+
+/// Plug: the tagged anonymous 24.2% of 2025 is Walmart — the filing's defined term with the same
+/// share names it, both sentences quoted; 2024's 16.6% names no one and stays anonymous.
+#[test]
+fn an_anonymous_share_is_named_by_the_same_filing() {
+    let registry = Registry::with_tickers([(
+        "Walmart Inc.".to_owned(),
+        104_169,
+        Some("US-000000030".to_owned()),
+        Some("WMT".to_owned()),
+    )]);
+    let filer = Filer {
+        cik: 1_093_691,
+        instruments: vec!["US-000000005".to_owned()],
+    };
+    let (edges, skipped) = drafts(&named_record("PLUG"), &filer, &registry, 7);
+    assert!(skipped.get("NAMING_AMBIGUOUS").is_none(), "{skipped:?}");
+    let walmart = edges
+        .iter()
+        .find(|e| e.period == "2025-12-31" && e.dst_node == "sec:104169")
+        .expect("walmart");
+    assert_eq!(walmart.relation_kind, "CUSTOMER");
+    assert_eq!(walmart.weight, Some((242, 1)));
+    assert_eq!(walmart.dst_instrument_id.as_deref(), Some("US-000000030"));
+    let attrs: Value = serde_json::from_str(&walmart.attrs_json).expect("attrs");
+    assert_eq!(attrs["named_by"], NAMED_BY);
+    assert_eq!(attrs["evidence"], "NAMING_SENTENCE");
+    assert_eq!(attrs["counterparty_as_written"], "Walmart, Inc.");
+    assert_eq!(attrs["resolution"]["tickers"], json!(["WMT"]));
+    assert!(
+        attrs["naming_quote"]
+            .as_str()
+            .is_some_and(|q| q.contains("(\u{201c}Walmart\u{201d})") && q.contains("24.2%"))
+    );
+    assert!(attrs["locators"].as_array().into_iter().flatten().any(|l| {
+        l["quote"]
+            .as_str()
+            .is_some_and(|q| q.contains("\u{27e6}24.2\u{27e7}"))
+    }));
+    assert!(
+        edges.iter().any(
+            |e| e.period == "2024-12-31" && e.dst_node == "anonymous:1093691/OneCustomerMember"
+        )
+    );
+}
+
+/// Mattel: its three largest customers' 42% (2025) and 44% (2024) are Walmart, Target and Amazon
+/// by the filing's own sentences — an edge to each without a weight, the group's share whole in
+/// `attrs.group`; 2023's 44% is no edge (no sentence of that year names them).
+#[test]
+fn a_group_is_named_without_splitting_its_share() {
+    let filer = Filer {
+        cik: 63_276,
+        instruments: vec!["US-000000006".to_owned()],
+    };
+    let (edges, skipped) = drafts(&named_record("MAT"), &filer, &Registry::default(), 7);
+    assert_eq!(skipped.get("GROUP"), Some(&3));
+    let of = |period: &str| {
+        edges
+            .iter()
+            .filter(|e| e.period == period)
+            .map(|e| e.dst_node.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        of("2025-12-31"),
+        ["name:Walmart", "name:Target", "name:Amazon"]
+    );
+    assert_eq!(of("2024-12-31").len(), 3);
+    assert!(of("2023-12-31").is_empty());
+    let walmart = edges
+        .iter()
+        .find(|e| e.period == "2025-12-31" && e.dst_node == "name:Walmart")
+        .expect("walmart");
+    assert_eq!(walmart.weight, None);
+    let attrs: Value = serde_json::from_str(&walmart.attrs_json).expect("attrs");
+    assert_eq!(attrs["named_by"], NAMED_BY);
+    assert_eq!(attrs["evidence"], "GROUP_NAMING_SENTENCE");
+    assert_eq!(attrs["group"]["share"], "42");
+    assert_eq!(attrs["group"]["count"], 3);
+    assert_eq!(attrs["group"]["share_basis"], "REVENUE");
+    assert!(
+        attrs["naming_quote"]
+            .as_str()
+            .is_some_and(|q| q.contains("Walmart") && q.contains("42%"))
     );
 }
