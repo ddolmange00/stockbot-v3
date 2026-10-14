@@ -63,17 +63,12 @@ fn kr_filing(b: &mut Builder, s: &Sources, ahead: &mut Vec<Ahead>, notes: &mut V
         notes.push("결산월이 없어 정기보고서 제출일을 추정하지 않음".into());
         return;
     };
-    let report = |quarter: u32| match quarter {
-        0 => "사업보고서".to_owned(),
-        2 => "반기보고서".to_owned(),
-        q => format!("분기보고서 ({q}분기)"),
-    };
     let next = match next_kr_filing(&s.periods, fiscal_month, s.as_of_ns) {
         KrFiling::Ahead(next) => next,
         KrFiling::Overdue(next) => {
             notes.push(format!(
                 "{}({} 결산분) 법정 기한 {} 지남 — 이 시점까지 접수 없음",
-                report(next.quarter),
+                next.report(),
                 next.period_end,
                 next.deadline
             ));
@@ -84,7 +79,7 @@ fn kr_filing(b: &mut Builder, s: &Sources, ahead: &mut Vec<Ahead>, notes: &mut V
             return;
         }
     };
-    let report = report(next.quarter);
+    let report = next.report();
     let bucket = if next.quarter == 0 {
         "사업보고서"
     } else {
