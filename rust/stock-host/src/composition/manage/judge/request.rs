@@ -310,6 +310,7 @@ impl Family for RequestCtx<'_> {
             }),
             // ── the account and the instrument ──
             "draining" => truth(|c, _| Ok(c.draining)),
+            "account_frames_held" => truth(|c, _| Ok(c.account.frames_held.is_some())),
             "new_risk_blocked" => truth(|c, _| Ok(c.account.new_risk_block.is_some())),
             "replay_mode" | "unquoted_adds" => truth(|c, _| Ok(c.account.unquoted_adds)),
             "warn_freeze" => truth(|c, _| Ok(c.instrument.warn_freeze)),

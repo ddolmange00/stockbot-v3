@@ -264,6 +264,8 @@ fn runtime_capability(id: &CapabilityId, quality: Quality, at: i64) -> RuntimeCa
 
 /// One order as execd's record keeps it.
 struct Order {
+    /// The account it is of.
+    account: String,
     instrument: String,
     side: Side,
     qty: i64,
@@ -276,6 +278,7 @@ struct Order {
 impl Order {
     fn new(instrument: &str, side: Side, qty: i64) -> Order {
         Order {
+            account: ACCOUNT.to_owned(),
             instrument: instrument.to_owned(),
             side,
             qty,
@@ -430,6 +433,8 @@ struct Harness {
     ledger_pins: BTreeMap<String, i64>,
     /// The market regime and sector strength every bar decision reads.
     context: ForecastContext,
+    /// The account the next lot opens in ([`Harness::open_in`]; [`ACCOUNT`] otherwise).
+    opening: &'static str,
 }
 
 impl Harness {
@@ -475,6 +480,7 @@ impl Harness {
                         unquoted_adds: false,
                         order_capable: true,
                         extended_orders: true,
+                        frames_held: None,
                     },
                 )]),
             },
@@ -482,6 +488,7 @@ impl Harness {
             mark_quality: Quality::Healthy,
             ledger_pins: BTreeMap::new(),
             context: ForecastContext::default(),
+            opening: ACCOUNT,
         }
     }
 
@@ -523,6 +530,28 @@ impl Harness {
 
     fn account(&mut self) -> &mut AccountGates {
         self.gates.accounts.get_mut(ACCOUNT).expect("account gates")
+    }
+
+    /// The gates of the account the next lot opens in.
+    fn opening_gates(&mut self) -> &mut AccountGates {
+        let account = self.opening;
+        self.gates
+            .accounts
+            .get_mut(account)
+            .expect("opening account gates")
+    }
+
+    /// [`Harness::open`] in `account`, its gates [`ACCOUNT`]'s as they stand when it has none
+    /// yet: a second account managed beside the first in the same calls.
+    fn open_in(&mut self, account: &'static str, package: &VerifiedPackage, open: Open<'_>) -> Lot {
+        if !self.gates.accounts.contains_key(account) {
+            let gates = self.account().clone();
+            self.gates.accounts.insert(account.to_owned(), gates);
+        }
+        self.opening = account;
+        let lot = self.open(package, open);
+        self.opening = ACCOUNT;
+        lot
     }
 
     fn instrument(&mut self, instrument: &str) -> &mut InstrumentGates {
@@ -659,7 +688,7 @@ impl Harness {
             StrategyId::new(S04).expect("strategy"),
             pin,
             Some(LotId::new(lot_id.clone()).expect("lot id")),
-            AccountKey::new(ACCOUNT, self.venue.market).expect("account"),
+            AccountKey::new(self.opening, self.venue.market).expect("account"),
             InstrumentId::new(open.instrument).expect("instrument"),
             Side::Buy,
             shares(open.qty),
@@ -693,12 +722,15 @@ impl Harness {
         ]);
         self.orders.insert(
             intent_id.clone(),
-            Order::new(open.instrument, Side::Buy, open.qty),
+            Order {
+                account: self.opening.to_owned(),
+                ..Order::new(open.instrument, Side::Buy, open.qty)
+            },
         );
-        self.account()
+        self.opening_gates()
             .position_revisions
             .insert(lot_id.clone(), POSITION_REVISION);
-        self.account().instruments.insert(
+        self.opening_gates().instruments.insert(
             open.instrument.to_owned(),
             InstrumentGates {
                 truth_fresh: true,
@@ -727,7 +759,7 @@ impl Harness {
         )?;
         self.absorb(&batch);
         Ok(Lot {
-            position_id: format!("{ACCOUNT}:{lot_id}"),
+            position_id: format!("{}:{lot_id}", self.opening),
             lot_id,
             entry: intent_id,
             limit: open.entry,
@@ -743,11 +775,14 @@ impl Harness {
                 let intent = &plan.intents[0];
                 self.orders.insert(
                     intent.intent_id().as_str().to_owned(),
-                    Order::new(
-                        intent.instrument_id().as_str(),
-                        intent.side(),
-                        intent.qty().raw(),
-                    ),
+                    Order {
+                        account: intent.account().account_id().to_owned(),
+                        ..Order::new(
+                            intent.instrument_id().as_str(),
+                            intent.side(),
+                            intent.qty().raw(),
+                        )
+                    },
                 );
             }
         }
@@ -825,7 +860,7 @@ impl Harness {
             causal_seq: self.causal,
             event_id: format!("ev-{}", self.causal),
             intent_id: intent.to_owned(),
-            account_id: ACCOUNT.to_owned(),
+            account_id: order.account.clone(),
             instrument_id: InstrumentId::new(order.instrument.clone()).expect("instrument"),
             side: order.side,
             event,
@@ -947,10 +982,12 @@ impl Harness {
     /// lot's durable `open_positions` row.
     fn refresh(&mut self, now: i64) {
         let age = self.market_age;
-        for gates in self.account().instruments.values_mut() {
-            gates.market_event_ns = Some(now - age);
+        for account in self.gates.accounts.values_mut() {
+            for gates in account.instruments.values_mut() {
+                gates.market_event_ns = Some(now - age);
+            }
         }
-        let rows: Vec<(String, i64)> = self
+        let rows: Vec<(String, String, i64)> = self
             .manage
             .lots()
             .map(|lot| {
@@ -960,11 +997,13 @@ impl Harness {
                     .get(&lot_id)
                     .copied()
                     .unwrap_or(lot.state().qty().raw());
-                (lot_id, qty)
+                (lot.account().account_id().to_owned(), lot_id, qty)
             })
             .collect();
-        for (lot_id, qty) in rows {
-            self.account().ledger_qty.insert(lot_id, shares(qty));
+        for (account, lot_id, qty) in rows {
+            if let Some(gates) = self.gates.accounts.get_mut(&account) {
+                gates.ledger_qty.insert(lot_id, shares(qty));
+            }
         }
     }
 
@@ -8419,4 +8458,133 @@ fn a_zone_breakout_is_a_scenario_revision_on_the_tape_and_replays_to_the_same_li
             "restart {restart}"
         );
     }
+}
+
+// ── a live account's frames while the live outbox is full (§9-5, gate g4l) ──────
+
+/// The live account the §9-5 cases hold the frames of, beside [`ACCOUNT`].
+const LIVE: &str = "KR-LIVE-1";
+
+/// What the runner states of a live account while the live execd's outbox takes no frame.
+fn live_full() -> Option<String> {
+    Some("LIVE_OUTBOX_FULL: the live execd's outbox takes no frame now".to_owned())
+}
+
+/// §9-5 (lead 6e 10-14, gate g4l): a lot of an account whose frames are held — a live account
+/// while the live execd's outbox takes none. Its protective sell on a breach is held
+/// `LIVE_OUTBOX_FULL` and sends no frame; the breach's price still arms the protection deadline;
+/// the sell goes on the first mark with room.
+#[test]
+fn a_full_live_outbox_holds_the_protective_sell_until_it_has_room() {
+    let (mut h, lot) = parity();
+    h.account().frames_held = live_full();
+    let at = h.at(0, "10:00:00");
+    let breach = h.mark(INSTRUMENT, at, 1_390);
+    assert!(plans(&breach).is_empty(), "no frame on a full link");
+    assert_eq!(
+        held(&breach),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Rule(Rule::ProtectiveStop),
+            HoldReason::LiveOutboxFull
+        )]
+    );
+    assert_eq!(
+        h.state(&lot).protection_due_ns(),
+        Some(at + NS),
+        "the held breach arms the deadline"
+    );
+    h.account().frames_held = None;
+    let room = h.mark(INSTRUMENT, at + NS / 2, 1_389);
+    assert_eq!(
+        sell(&only_plan(&room).1),
+        (Purpose::ProtectiveExit, 100, None),
+        "the first mark with room"
+    );
+}
+
+/// §9-5 (lead 6e 10-14): the live outbox still full at the protection deadline — the deadline's
+/// own sell is held too and escalated, once (a hold with its evidence: the desk's ESCALATION
+/// row), never waiting silently; the sell goes on the first clock with room.
+#[test]
+fn a_protective_sell_the_live_outbox_holds_past_its_deadline_is_escalated() {
+    let (mut h, lot) = parity();
+    h.account().frames_held = live_full();
+    let at = h.at(0, "10:00:00");
+    h.mark(INSTRUMENT, at, 1_390);
+    assert_eq!(h.state(&lot).protection_due_ns(), Some(at + NS));
+    let deadline = h.clock(at + NS + 1);
+    assert!(plans(&deadline).is_empty());
+    let escalated: Vec<String> = deadline
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Held {
+                cause: Cause::ProtectionDeadline,
+                reason: HoldReason::LiveOutboxFull,
+                detail: Some(detail),
+                ..
+            } => Some(detail.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(escalated.len(), 1, "{:?}", deadline.outputs);
+    assert!(
+        escalated[0].contains("protection deadline passed")
+            && escalated[0].contains("LIVE_OUTBOX_FULL"),
+        "{}",
+        escalated[0]
+    );
+    let again = h.clock(at + 2 * NS);
+    assert!(plans(&again).is_empty(), "still held");
+    assert!(
+        !again.outputs.iter().any(|output| matches!(
+            output,
+            ManageOutput::Held {
+                reason: HoldReason::LiveOutboxFull,
+                ..
+            }
+        )),
+        "escalated once: {:?}",
+        again.outputs
+    );
+    h.account().frames_held = None;
+    let room = h.clock(at + 3 * NS);
+    let (cause, plan) = only_plan(&room);
+    assert_eq!(cause, Cause::ProtectionDeadline);
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+}
+
+/// §9-5 (lead 6e 10-14): a full live outbox holds the live account's frames alone. On one mark
+/// the Shadow account's lot sells and the live account's lot of the same instrument is held, so
+/// the tick the runner commits carries the Shadow sell and no live frame to refuse it with.
+#[test]
+fn a_full_live_outbox_never_holds_another_accounts_sell() {
+    let (mut h, shadow) = parity();
+    let live = h.open_in(LIVE, &CANONICAL, Open::parity("LIVE"));
+    h.fill_entry(&live);
+    h.gates
+        .accounts
+        .get_mut(LIVE)
+        .expect("the live account's gates")
+        .frames_held = live_full();
+    let at = h.at(0, "10:00:00");
+    let breach = h.mark(INSTRUMENT, at, 1_390);
+    let sold: Vec<(String, Purpose)> = plans(&breach)
+        .into_iter()
+        .map(|(position, _, plan)| (position, sell(&plan).0))
+        .collect();
+    assert_eq!(
+        sold,
+        [(shadow.position_id.clone(), Purpose::ProtectiveExit)],
+        "the Shadow lot sells on the same mark"
+    );
+    assert_eq!(
+        held(&breach),
+        vec![(
+            live.position_id.clone(),
+            Cause::Rule(Rule::ProtectiveStop),
+            HoldReason::LiveOutboxFull
+        )]
+    );
 }

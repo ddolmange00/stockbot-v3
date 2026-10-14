@@ -12126,6 +12126,9 @@ impl Runner {
     ) -> Result<ManageGates> {
         let mut accounts = BTreeMap::new();
         let mut draining = false;
+        // §9-5: the live execd's outbox takes no frame now — a live account's frames are held
+        // (gate g4l) rather than one of them refusing the whole tick.
+        let live_full = host.live_link_enabled() && host.live_outbox_room()? == Some(0);
         // The M1 receipt of every account's held instruments, by session (`rest_coverage.rs`):
         // each market's date and its previous session. A bucket it could not read leaves its
         // instruments' receipt to their bars and older statements — a quiet minute reads not
@@ -12497,6 +12500,9 @@ impl Runner {
                     // ⑦: KIS 모의투자 takes no after-hours order (lead 6e
                     // 2026-10-14); the Shadow venue prices the extended tape.
                     extended_orders: read.is_shadow(),
+                    frames_held: (live_full && read.mode.is_real_money()).then(|| {
+                        "LIVE_OUTBOX_FULL: the live execd's outbox takes no frame now".to_owned()
+                    }),
                 },
             );
         }
