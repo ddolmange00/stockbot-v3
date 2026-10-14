@@ -3732,7 +3732,7 @@ fn paper_execd_identity(operator: &OperatorFile) -> Result<Option<String>> {
             warning,
             "; [[paper]] {} env_file {} is read as that account: place a copy readable by it, \
              SYSTEM and Administrators alone and name it in env_file (step p refuses any other \
-             reader)",
+             reader, and execd reads no other: its venue is DISABLED, PAPER_ENV_EXPOSED)",
             paper.account_id,
             paper.env_file.display()
         );

@@ -2794,6 +2794,82 @@ fn the_kis_opener_codes_each_env_refusal() {
     }
 }
 
+/// Safety audit 4 LOW-3: the isolated paper execd's opener reads an env file
+/// only when it is private to that execd's principal, `SYSTEM` and
+/// `Administrators` — the live execd's rule (`live_config::env_file_private`),
+/// at every open and not only at the install's step p. A file only this
+/// process's principal may read is read (its content then judged as ever); one
+/// Everyone may read is refused `PAPER_ENV_EXPOSED` naming the principal, by
+/// `identify` and `open` alike; an opener held to another principal refuses it
+/// too; a missing file stays `PAPER_ENV_MISSING`; and the opener of a
+/// deployment without the isolation judges no ACL. A build without the order
+/// sender reads nothing, its security included.
+#[cfg(windows)]
+#[test]
+fn the_isolated_kis_opener_reads_only_an_env_file_private_to_its_principal() {
+    use stock_host::shadow_config::PAPER_ENV_EXPOSED;
+    assert_eq!(PAPER_ENV_EXPOSED, "PAPER_ENV_EXPOSED");
+    let deploy = Deploy::new();
+    let config = deploy.load(&deploy.with_paper()).expect("loads");
+    let own = stock_ipc::windows::process_user_sid(None).expect("this process's principal");
+    let mut declared = config.paper_venues()[0].clone();
+    declared.env_file = deploy.dir.0.join("paper-private.env");
+    // Malformed on purpose: past the ACL the loader refuses it
+    // (PAPER_ENV_INVALID), and no key is ever in the file.
+    std::fs::write(&declared.env_file, "KIS_PAPER_ENV=paper\n").expect("env file written");
+    let icacls = |args: &[&str]| {
+        let status = std::process::Command::new("icacls")
+            .arg(&declared.env_file)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .expect("icacls runs");
+        assert!(status.success(), "icacls {args:?}");
+    };
+    // Private: inheritance off, this principal alone, and its owner.
+    icacls(&["/inheritance:r"]);
+    icacls(&["/grant:r", &format!("*{own}:F")]);
+    icacls(&["/setowner", &format!("*{own}")]);
+    let refused = |mut opener: KisPaperOpener| opener.identify(&declared).expect_err("refused");
+    if !PAPER_ORDER_LINKED {
+        icacls(&["/grant", "*S-1-1-0:R"]);
+        assert_eq!(
+            refused(KisPaperOpener::private_to(own.clone())).code,
+            PAPER_ORDER_FEATURE_ABSENT
+        );
+        return;
+    }
+    assert_eq!(
+        refused(KisPaperOpener::private_to(own.clone())).code,
+        PAPER_ENV_INVALID,
+        "private: read, its content judged as ever"
+    );
+    let apart = refused(KisPaperOpener::private_to(
+        "S-1-5-21-1-2-3-999999".to_owned(),
+    ));
+    assert_eq!(apart.code, PAPER_ENV_EXPOSED, "{apart}");
+    // Everyone may read it: refused, naming the principal and no value.
+    icacls(&["/grant", "*S-1-1-0:R"]);
+    let exposed = refused(KisPaperOpener::private_to(own.clone()));
+    assert_eq!(exposed.code, PAPER_ENV_EXPOSED, "{exposed}");
+    assert!(exposed.detail.contains("S-1-1-0"), "{exposed}");
+    assert!(!exposed.detail.contains("KIS_PAPER_ENV"), "{exposed}");
+    let opened = KisPaperOpener::private_to(own.clone())
+        .open(&declared)
+        .err()
+        .expect("refused at open too");
+    assert_eq!(opened.code, PAPER_ENV_EXPOSED, "{opened}");
+    // Without the isolation (the paper identity exemption) no ACL is judged.
+    assert_eq!(refused(KisPaperOpener::new()).code, PAPER_ENV_INVALID);
+    // A missing file is the loader's to name.
+    let mut missing = declared.clone();
+    missing.env_file = deploy.dir.0.join("paper-absent.env");
+    let absent = KisPaperOpener::private_to(own)
+        .identify(&missing)
+        .expect_err("absent");
+    assert_eq!(absent.code, PAPER_ENV_MISSING, "{absent}");
+}
+
 // ── the runner's paper accounts (`plan/LIVE.md` LIVE-13 U5c) ────────────────
 
 use stock_host::shadow_config::{

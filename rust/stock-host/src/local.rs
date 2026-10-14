@@ -23,7 +23,8 @@
 //! --stockctl-config`, `[execd_task]`, `logs/paper-execd.log`), and that execd
 //! opens no paper venue unless its token and command line are the principals
 //! `host_deployment.json` pins (`PAPER_IDENTITY_MISMATCH`) and its inputs are
-//! written by the trusted principals alone (`PAPER_INPUT_WRITABLE`). Either
+//! written by the trusted principals alone (`PAPER_INPUT_WRITABLE`), and reads
+//! a paper env file only when it is private to it (`PAPER_ENV_EXPOSED`). Either
 //! adopted execd's cold-boot inventory is the one the elevated stockctl took
 //! and handed down before it ran the task (`supervisor::handoff`,
 //! `EXECD_INVENTORY_HANDOFF_*`): its own account cannot list the
@@ -1413,7 +1414,6 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             // the order sender, or a deployment with neither the isolated service identity
             // nor 대표님's paper identity exemption, reads no env file: every declared venue
             // is DISABLED with that code.
-            let mut kis = KisPaperOpener::new();
             let mut refusing;
             // Declared is not held (item A, the live execd's HIGH-1 rule): where the
             // deployment declares the isolated service identity, a paper venue opens
@@ -1439,6 +1439,14 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                     })
                 );
             }
+            // Held, the isolation's opener reads an env file only when it is private to
+            // that principal, SYSTEM and Administrators (PAPER_ENV_EXPOSED, the live execd's
+            // env_file_private) - at every open, not only at step p. Without the isolation
+            // (the paper identity exemption) the opener is the one it always was.
+            let mut kis = match &paper_identity {
+                Some(Ok(execd_sid)) => KisPaperOpener::private_to(execd_sid.clone()),
+                _ => KisPaperOpener::new(),
+            };
             // The runtime's directory: `--shared-state` when execd runs in its own
             // (item A), else execd's, the same one.
             let runtime_state = options
