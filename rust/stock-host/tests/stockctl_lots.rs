@@ -24,6 +24,7 @@ use stock_domain::candidate::CandidateId;
 use stock_domain::error::DomainError;
 use stock_domain::market::MarketId;
 use stock_domain::scenario::Horizon;
+use stock_domain::sqlite::migrate::{self as migrations, DbKind};
 use stock_domain::sqlite::{self, LeaseClock, LeasePolicy, WriterConnection, WriterId};
 use stock_host::composition::manage::ManageMemory;
 use stock_host::lots::{LotsError, MIGRATE_MEMORY_VERB, migrate_memory, render};
@@ -31,6 +32,11 @@ use stock_position::LadderStage;
 
 const STOCKCTL: &str = env!("CARGO_BIN_EXE_stockctl");
 const T0: i64 = 1_758_400_000_000_000_000;
+
+/// `runtime.sqlite` and its lease as generation 1 committed them (`stock-domain`'s goldens' own
+/// fixtures): the chain the live file came up.
+const LEASE_V1: &str = include_str!("../../stock-domain/tests/fixtures/lease_v1.sql");
+const RUNTIME_V1: &str = include_str!("../../stock-domain/tests/fixtures/runtime_v1.sql");
 
 /// A clock that always reads one instant.
 struct At(i64);
@@ -47,6 +53,16 @@ struct State(PathBuf);
 impl State {
     /// What a clean stop leaves: the schema at this build's generation, the lease released.
     fn booted(tag: &str) -> State {
+        let state = State::empty(tag);
+        state
+            .runtime(T0)
+            .release_lease()
+            .expect("a clean stop releases");
+        state
+    }
+
+    /// An empty state directory.
+    fn empty(tag: &str) -> State {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -58,12 +74,7 @@ impl State {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir(&path).expect("temporary state directory");
-        let state = State(path);
-        state
-            .runtime(T0)
-            .release_lease()
-            .expect("a clean stop releases");
-        state
+        State(path)
     }
 
     fn db(&self) -> PathBuf {
@@ -308,6 +319,91 @@ fn a_missing_file_another_generation_a_held_lease_and_a_negative_instant_are_ref
         code(migrate_memory(&state.db(), false, None, &At(T0 + 2))),
         "LEASE_HELD"
     );
+}
+
+/// The rehearsal on a live-shaped file (the runtime.sqlite migration rules: the chain path and a
+/// live-shaped copy): a file that came up the chain to generation 25 — the live file's — holding
+/// the open Shadow lots' shape (V4 lots, a person's among them) is opened by this build's runtime, which
+/// migrates it 25 → 26 → 27 in one migration (`judge_view` added, empty), and then its lots
+/// convert: `--check`, the write, a second run that writes nothing — and each converted sidecar
+/// reads back to the memory its older one read as.
+#[test]
+fn a_live_shaped_generation_25_file_migrates_and_its_lots_convert_once() {
+    let state = State::empty("live-shaped");
+    {
+        let mut conn = Connection::open(state.db()).expect("create");
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
+            .expect("wal");
+        assert_eq!(mode.to_lowercase(), "wal");
+        conn.execute_batch(LEASE_V1)
+            .expect("generation-1 lease DDL");
+        conn.execute_batch(RUNTIME_V1).expect("generation-1 DDL");
+        conn.execute(
+            "INSERT INTO writer_lease \
+               (lease_id, writer, pid, lease_token, acquired_at_unix_s, heartbeat_unix_s) \
+             VALUES ('singleton', 'STOCK_RUNTIME', ?1, 1, 1700000000, 1700000000)",
+            [i64::from(std::process::id())],
+        )
+        .expect("a long-expired generation-1 lease");
+        conn.execute_batch("PRAGMA user_version = 1")
+            .expect("generation 1");
+        migrations::migrate(&mut conn, DbKind::Runtime, 1, 25).expect("up the chain to 25");
+    }
+    let lots = [
+        (
+            "KR-SHADOW-1:000815-lot",
+            older("i-000815", LadderStage::InitialRisk),
+        ),
+        (
+            "KR-SHADOW-1:005830-lot",
+            older("i-005830", LadderStage::InitialRisk),
+        ),
+        ("KR-SHADOW-1:030000-lot", persons("i-030000")),
+        (
+            "KR-SHADOW-1:090430-lot",
+            older("i-090430", LadderStage::InitialRisk),
+        ),
+    ];
+    for (id, sidecar) in &lots {
+        state.lot(id, sidecar);
+    }
+
+    // The runtime's own open migrates the file to this build's generation.
+    state
+        .runtime(T0)
+        .release_lease()
+        .expect("the runtime migrates and stops");
+    let (generation, judge_rows): (i64, i64) = state
+        .raw()
+        .query_row(
+            "SELECT (SELECT user_version FROM pragma_user_version), \
+                    (SELECT count(*) FROM judge_view)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("read");
+    assert_eq!(
+        (generation, judge_rows),
+        (sqlite::RUNTIME_SCHEMA_VERSION, 0)
+    );
+
+    let checked = migrate_memory(&state.db(), true, Some(T0 + 1), &At(T0 + 2)).expect("check");
+    assert_eq!(checked.lots.len(), 4);
+    assert!(checked.lots.iter().all(|lot| lot.outcome == "CONVERTED"));
+    let written = migrate_memory(&state.db(), false, Some(T0 + 1), &At(T0 + 2)).expect("write");
+    assert_eq!(written.written, 4);
+    for ((id, version, _, sidecar), (_, old)) in state.rows().into_iter().zip(&lots) {
+        assert_eq!(version, 2, "{id}");
+        let before: ManageMemory = serde_json::from_value(old.clone()).expect("the older reads");
+        let after: ManageMemory = serde_json::from_value(sidecar).expect("the converted reads");
+        assert_eq!(
+            after, before,
+            "{id}: the same memory, the older document kept as legacy"
+        );
+    }
+    let again = migrate_memory(&state.db(), false, None, &At(T0 + 3)).expect("again");
+    assert_eq!(again.written, 0);
 }
 
 #[test]
