@@ -982,8 +982,11 @@ struct LiveOrder {
 /// A cancel the venue sent and the broker has not answered for good.
 #[derive(Clone, Debug)]
 struct CancelEpisode {
-    /// The cancel's own new order id.
-    cancel_order_id: String,
+    /// The cancel's own new order id; `None` for one adopted from the
+    /// original's `PENDING_CANCEL` / `CANCELED` row after a restart (LOW (c)).
+    cancel_order_id: Option<String>,
+    /// When the episode began (sent, or adopted).
+    since_ns: i64,
 }
 
 /// Since when an order needs the broker's row of it.
@@ -1331,6 +1334,10 @@ pub struct TossLiveVenue {
     evidence: Vec<TossOrderRow>,
     /// Cancels in flight, by intent.
     cancels: BTreeMap<String, CancelEpisode>,
+    /// Orders execd held in `PENDING_CANCEL` when this venue was seated —
+    /// whether their cancel left before the restart is not known (LOW (c)) —
+    /// and when the original's row was asked for (`None` before).
+    cancel_unproven: BTreeMap<String, Option<i64>>,
     /// BUYs this venue asked to cancel so a `SELL` on their symbol may go
     /// (CRIT-4), by the BUY's intent: the cancel's new order id.
     preempted: BTreeMap<String, String>,
@@ -1448,6 +1455,7 @@ impl TossLiveVenue {
             rows: BTreeMap::new(),
             evidence: Vec::new(),
             cancels: BTreeMap::new(),
+            cancel_unproven: BTreeMap::new(),
             preempted: BTreeMap::new(),
             unsent: BTreeMap::new(),
             cancel_unsent: BTreeMap::new(),
@@ -1706,6 +1714,13 @@ impl TossLiveVenue {
                     .or(booked.submitted_at_ns)
                     .unwrap_or(now_ns);
                 self.count_new_risk(order, Some(booked.handoff.plan.reservation_price), at_ns);
+            }
+            // A cancel that may have left before the restart is never sent
+            // again on a guess (LOW (c)): its original's row decides first.
+            if booked.record.state() == OrderState::PendingCancel {
+                self.cancel_unproven
+                    .entry(order.intent_id().to_string())
+                    .or_insert(None);
             }
             if let Some(id) = booked
                 .record
@@ -3233,22 +3248,34 @@ impl TossLiveVenue {
             };
         };
         if let Some(episode) = self.cancels.get(&intent_id).cloned() {
-            let cancel_row = self.rows.get(&episode.cancel_order_id).cloned();
-            if cancel_row
+            let cancel_row = episode
+                .cancel_order_id
                 .as_ref()
-                .is_some_and(|row| row.status == TossOrderStatus::CancelRejected)
+                .and_then(|id| self.rows.get(id))
+                .cloned();
+            // An adopted cancel names no record of its own: a refusal shows as
+            // the original back at work in a row read after the adoption.
+            let refused_adopted = episode.cancel_order_id.is_none()
+                && self.rows.get(&original).is_some_and(|row| {
+                    row.received_at_ns >= episode.since_ns
+                        && matches!(
+                            row.status,
+                            TossOrderStatus::Pending | TossOrderStatus::PartialFilled
+                        )
+                });
+            if refused_adopted
+                || cancel_row
+                    .as_ref()
+                    .is_some_and(|row| row.status == TossOrderStatus::CancelRejected)
             {
                 self.cancels.remove(&intent_id);
                 return BrokerCancelOutcome::Answered(vec![OrderEvent::CancelRejected]);
             }
-            let sealed = [
-                Some(original.as_str()),
-                Some(episode.cancel_order_id.as_str()),
-            ]
-            .into_iter()
-            .flatten()
-            .filter_map(|id| self.rows.get(id).cloned())
-            .find(|row| row.status == TossOrderStatus::Canceled);
+            let sealed = [Some(original.as_str()), episode.cancel_order_id.as_deref()]
+                .into_iter()
+                .flatten()
+                .filter_map(|id| self.rows.get(id).cloned())
+                .find(|row| row.status == TossOrderStatus::Canceled);
             let Some(row) = sealed else {
                 self.ask_order(&original, now_ns);
                 return BrokerCancelOutcome::Answered(Vec::new());
@@ -3307,6 +3334,44 @@ impl TossLiveVenue {
         if record.remaining().raw() <= 0 {
             return BrokerCancelOutcome::Answered(Vec::new());
         }
+        // LOW (c): execd was in PENDING_CANCEL when this venue was seated —
+        // whether that cancel left before the restart is not known here, and
+        // a second cancelOrder is never sent on a guess. The original's row,
+        // read after now, decides: `PENDING_CANCEL` or `CANCELED` — it left
+        // (adopted; its end read from the rows); still at work — it did not,
+        // and it is sent.
+        if let Some(asked) = self.cancel_unproven.get(&intent_id).copied() {
+            let Some(asked) = asked else {
+                self.cancel_unproven.insert(intent_id.clone(), Some(now_ns));
+                self.ask_order(&original, now_ns);
+                return BrokerCancelOutcome::Answered(Vec::new());
+            };
+            match self
+                .rows
+                .get(&original)
+                .filter(|row| row.received_at_ns >= asked)
+                .map(|row| row.status.clone())
+            {
+                None => {
+                    self.ask_order(&original, now_ns);
+                    return BrokerCancelOutcome::Answered(Vec::new());
+                }
+                Some(TossOrderStatus::PendingCancel | TossOrderStatus::Canceled) => {
+                    self.cancel_unproven.remove(&intent_id);
+                    self.cancels.insert(
+                        intent_id.clone(),
+                        CancelEpisode {
+                            cancel_order_id: None,
+                            since_ns: now_ns,
+                        },
+                    );
+                    return self.cancel_once(record, now_ns);
+                }
+                Some(_) => {
+                    self.cancel_unproven.remove(&intent_id);
+                }
+            }
+        }
         if let Err(reason) = self.io.order_capable() {
             return BrokerCancelOutcome::NotSent { reason };
         }
@@ -3318,8 +3383,13 @@ impl TossLiveVenue {
             TossSend::Accepted(cancel_order_id) => {
                 self.by_order_id
                     .insert(cancel_order_id.clone(), intent_id.clone());
-                self.cancels
-                    .insert(intent_id, CancelEpisode { cancel_order_id });
+                self.cancels.insert(
+                    intent_id,
+                    CancelEpisode {
+                        cancel_order_id: Some(cancel_order_id),
+                        since_ns: now_ns,
+                    },
+                );
                 self.ask_order(&original, now_ns);
                 BrokerCancelOutcome::Answered(Vec::new())
             }

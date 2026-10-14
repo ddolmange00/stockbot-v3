@@ -918,6 +918,80 @@ fn the_daily_new_risk_counts_unknown_buys_and_survives_a_restart() {
     );
 }
 
+/// Safety audit LOW (c): a venue seated over an order execd holds in
+/// `PENDING_CANCEL` does not send its cancel again on a guess — the
+/// original's row decides: `PENDING_CANCEL` is the cancel that left before the
+/// restart (adopted, its `CANCELED` row confirms it); an order still at work is
+/// cancelled now, once.
+#[test]
+fn a_restarted_venue_never_sends_a_pending_cancel_twice() {
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let id = accepted_buy(&mut world, &io, &mut venue, "t-cancel");
+    world.intake(&id, "cancel-requested", OrderEvent::CancelRequested);
+    assert_eq!(world.order_state(&id), "PENDING_CANCEL");
+
+    // The restart: a new venue over execd's book.
+    let at = world.tick().unix_ns;
+    let seated = book(&mut world);
+    let mut restarted = venue_caps(&io, 10_000_000, 50_000_000);
+    restarted.seat(&seated, &[], at);
+    let record = current(&mut world, &id).record;
+    let quiet = |outcome: &stock_host::execution::BrokerCancelOutcome| {
+        matches!(outcome, stock_host::execution::BrokerCancelOutcome::Answered(events)
+            if events.is_empty())
+    };
+    assert!(
+        quiet(&restarted.cancel(&record, at)),
+        "the row is asked first"
+    );
+    assert!(io.with(|s| s.cancels.is_empty()), "nothing sent on a guess");
+    assert!(io.with(|s| s.orders_asked.contains(&"ord-1".to_string())));
+
+    // The original's row says a cancel is pending: adopted, never sent.
+    let at = world.tick().unix_ns;
+    io.with(|s| {
+        s.rows
+            .push(row("ord-1", TossOrderStatus::PendingCancel, 0, at, false))
+    });
+    let _ = restarted.poll(&seated, at);
+    assert!(quiet(&restarted.cancel(&record, at)));
+    assert!(io.with(|s| s.cancels.is_empty()), "adopted, not sent again");
+
+    // Its CANCELED row ends it.
+    let at = world.tick().unix_ns;
+    io.with(|s| {
+        s.rows
+            .push(row("ord-1", TossOrderStatus::Canceled, 0, at, false))
+    });
+    let _ = restarted.poll(&seated, at);
+    match restarted.cancel(&record, at) {
+        stock_host::execution::BrokerCancelOutcome::Answered(events) => assert_eq!(
+            events,
+            vec![OrderEvent::CancelAck {
+                cancelled_qty: qty(10)
+            }]
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert!(io.with(|s| s.cancels.is_empty()));
+
+    // Another restart where the row shows the order still at work: the
+    // cancel never left, and is sent now — once.
+    let mut again = venue_caps(&io, 10_000_000, 50_000_000);
+    again.seat(&seated, &[], at);
+    assert!(quiet(&again.cancel(&record, at)));
+    let at = world.tick().unix_ns;
+    io.with(|s| {
+        s.rows
+            .push(row("ord-1", TossOrderStatus::Pending, 0, at, false))
+    });
+    let _ = again.poll(&seated, at);
+    assert!(quiet(&again.cancel(&record, at)));
+    assert_eq!(io.with(|s| s.cancels.clone()), ["ord-1"]);
+}
+
 /// Safety audit MED: an account turned OFF keeps no working new risk — its
 /// working BUY is cancelled once at the next poll, and the cancel's row
 /// restates it in execd's book; while ON nothing is cancelled.
