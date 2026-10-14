@@ -6190,6 +6190,12 @@ impl Runner {
         let mut due_followups: BTreeSet<String> = BTreeSet::new();
         let mut turned_observing: BTreeSet<String> = BTreeSet::new();
 
+        // §9-5 g4l: the accounts whose frames wait this tick — their cancels too, from every
+        // management call of the tick (audit #3 MED-3), so a kill's reap on a full live link
+        // never refuses the tick.
+        let frames_held = self.frames_held(host)?;
+        self.manage.hold_frames(frames_held);
+
         // ④ one read of every account, and the execution events.
         let mut reads = self.read_accounts(host, now)?;
         for read in &reads {
@@ -12620,7 +12626,24 @@ impl Runner {
         moved
     }
 
-    /// The gates of this tick, from its one read of every account.
+    /// The accounts whose frames wait this tick (§9-5, gate g4l), and why: every live account
+    /// while the live link is open and its execd's outbox takes no frame. The room moves only
+    /// at a commit and an acknowledgement, so one read stands for the tick.
+    fn frames_held(&self, host: &HostService) -> Result<BTreeMap<String, String>> {
+        let live_full = host.live_link_enabled() && host.live_outbox_room()? == Some(0);
+        Ok(self
+            .accounts
+            .iter()
+            .filter(|account| live_full && account.mode.is_real_money())
+            .map(|account| {
+                (
+                    account.key.account_id().to_owned(),
+                    "LIVE_OUTBOX_FULL: the live execd's outbox takes no frame now".to_owned(),
+                )
+            })
+            .collect())
+    }
+
     /// The instruments `read`'s account holds: its lots here and the ones its books list.
     fn held_instruments(&self, read: &AccountRead) -> BTreeSet<String> {
         let account = read.key.account_id();
@@ -12646,7 +12669,7 @@ impl Runner {
         let mut draining = false;
         // §9-5: the live execd's outbox takes no frame now — a live account's frames are held
         // (gate g4l) rather than one of them refusing the whole tick.
-        let live_full = host.live_link_enabled() && host.live_outbox_room()? == Some(0);
+        let frames_held = self.frames_held(host)?;
         // The M1 receipt of every account's held instruments, by session (`rest_coverage.rs`):
         // each market's date and its previous session. A bucket it could not read leaves its
         // instruments' receipt to their bars and older statements — a quiet minute reads not
@@ -13019,9 +13042,7 @@ impl Runner {
                     // 2026-10-14); the Shadow venue prices the extended tape.
                     extended_orders: read.is_shadow(),
                     live_caps: read.policy.live_caps.clone(),
-                    frames_held: (live_full && read.mode.is_real_money()).then(|| {
-                        "LIVE_OUTBOX_FULL: the live execd's outbox takes no frame now".to_owned()
-                    }),
+                    frames_held: frames_held.get(account).cloned(),
                 },
             );
         }

@@ -917,9 +917,11 @@ pub enum HoldReason {
     /// sent would refuse the whole tick, every other account's with it. A breach still arms
     /// the protection deadline and the sell goes on the first tick with room; the deadline's
     /// sell still held is escalated, once. The broker-side backup stop (§9-4) stands
-    /// meanwhile. Not held here: a working buy's reap cancel (not a gate request) — on a full
-    /// link it still refuses the tick — and a link with room for fewer frames than the tick
-    /// sends (transient: the bound is 64 unacknowledged frames).
+    /// meanwhile. A cancel — a kill's or a drain's reap of a resting buy included — is a frame
+    /// too, and is held alike by the cancels' flush ([`ManageRuntime::hold_frames`], audit #3
+    /// MED-3): still wanted, recorded once, sent on the first call after the link has room.
+    /// Not held here: a link with room for fewer frames than the tick sends (transient: the
+    /// bound is 64 unacknowledged frames).
     #[serde(rename = "LIVE_OUTBOX_FULL")]
     LiveOutboxFull,
     /// The judgment layer could not decide: a row of a machine or of the gate stopped at an
@@ -3489,6 +3491,10 @@ pub struct ManageRuntime {
     /// doc, "Pyramiding"); not part of a snapshot — a restored runtime starts
     /// a new tick.
     tick_cash: Option<TickCash>,
+    /// The accounts whose frames the runner holds now, and why (§9-5, gate g4l;
+    /// [`ManageRuntime::hold_frames`]): the cancels of their lots wait. Not part of a snapshot —
+    /// the runner states it at every tick.
+    frames_held: BTreeMap<String, String>,
 }
 
 /// Cash each account's buys reserved at one decision instant, notional plus
@@ -3522,7 +3528,20 @@ impl ManageRuntime {
             judgment: judge::Judgment::boot()?,
             book: Book::default(),
             tick_cash: None,
+            frames_held: BTreeMap::new(),
         })
+    }
+
+    /// The accounts whose frames are held from now on, and why (§9-5, gate g4l: a live account
+    /// while the live execd's outbox takes no frame), replacing any earlier statement — as
+    /// [`AccountGates::frames_held`] holds their requests, this holds their cancels (audit #3
+    /// MED-3). A cancel is a frame: one sent on a full link would refuse the whole tick, every
+    /// other account's with it. Each such cancel stays wanted, its lot held `LIVE_OUTBOX_FULL`
+    /// once, and goes at the end of the first call after the account is no longer named; the
+    /// lots' own state moves as it would (a kill is applied, its latch set). The runner states
+    /// it at the start of every tick, before any call of that tick.
+    pub fn hold_frames(&mut self, held: impl IntoIterator<Item = (String, String)>) {
+        self.frames_held = held.into_iter().collect();
     }
 
     /// Rebuilds a runtime from a [`ManageSnapshot`] (module doc, "Restart").
@@ -4540,6 +4559,7 @@ impl ManageRuntime {
         let mut work = Work {
             packages: &self.packages,
             judgment: &self.judgment,
+            frames_held: &self.frames_held,
             book: self.book.clone(),
             cursor: *seq,
             batch: ManageBatch::default(),
@@ -4603,6 +4623,8 @@ pub fn entry_atr(view: &TruthView) -> Option<Fixed> {
 struct Work<'p> {
     packages: &'p BTreeMap<String, PmPackage>,
     judgment: &'p judge::Judgment,
+    /// [`ManageRuntime::hold_frames`]: the accounts whose cancels wait.
+    frames_held: &'p BTreeMap<String, String>,
     book: Book,
     cursor: u64,
     batch: ManageBatch,
@@ -6148,9 +6170,17 @@ impl Judge {
 /// cancel wanted and no attempt in flight. A cancel decided inside the call
 /// could name an order a later fact of the same call finished, and the host
 /// refuses a whole tick that cancels an order no venue works.
+///
+/// A cancel of an account whose frames are held ([`ManageRuntime::hold_frames`], §9-5 g4l)
+/// waits, still wanted: its lot is held `LIVE_OUTBOX_FULL` once — under `KILL` for a kill's
+/// reap, `LATTICE` otherwise — and it goes at the end of the first call after the hold is
+/// lifted, which ends that episode.
 fn flush_cancels(work: &mut Work<'_>) {
     let mut sent = Vec::new();
+    let mut held = Vec::new();
     for lot in work.book.lots.values_mut() {
+        let frames_held = work.frames_held.get(lot.account.account_id());
+        let mut sent_any = false;
         let tracks = lot.memory.buys.iter_mut().chain(
             lot.memory
                 .exits
@@ -6162,7 +6192,17 @@ fn flush_cancels(work: &mut Work<'_>) {
                 && !track.cancel_sent
                 && track.at_venue()
             {
+                if let Some(why) = frames_held {
+                    held.push((
+                        lot.position_id.clone(),
+                        intent_id.clone(),
+                        reason,
+                        why.clone(),
+                    ));
+                    continue;
+                }
                 track.cancel_sent = true;
+                sent_any = true;
                 sent.push(ManageOutput::Cancel {
                     position_id: lot.position_id.clone(),
                     intent_id: intent_id.clone(),
@@ -6170,8 +6210,41 @@ fn flush_cancels(work: &mut Work<'_>) {
                 });
             }
         }
+        if sent_any
+            && lot
+                .memory
+                .last_hold
+                .is_some_and(|mark| mark.reason == HoldReason::LiveOutboxFull)
+        {
+            lot.memory.last_hold = None;
+        }
     }
     work.batch.outputs.extend(sent);
+    for (position_id, intent_id, reason, why) in held {
+        let Ok(mut lot) = work.take(&position_id) else {
+            continue;
+        };
+        let cause = match reason {
+            CancelReason::KillRestingBuy | CancelReason::KillScopeRestingBuy => Cause::Kill,
+            _ => Cause::Lattice,
+        };
+        hold_evidenced(
+            work,
+            &mut lot,
+            cause,
+            HoldReason::LiveOutboxFull,
+            Some(format!(
+                "the {} cancel of {intent_id} waits: {why} - it goes on the first tick the live \
+                 outbox has room",
+                reason.code()
+            )),
+            HoldEvidence {
+                intent_id: Some(intent_id),
+                ..HoldEvidence::default()
+            },
+        );
+        work.put(lot);
+    }
 }
 
 fn track_mut<'l>(lot: &'l mut ManagedLot, intent_id: &str) -> Option<&'l mut OrderTrack> {

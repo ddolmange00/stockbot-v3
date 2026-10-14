@@ -8539,6 +8539,53 @@ fn a_full_live_outbox_holds_the_protective_sell_until_it_has_room() {
     );
 }
 
+/// §9-5 g4l (audit #3 MED-3): a cancel is a frame. A live account's kill withdraws its resting
+/// buy with one; while the account's frames are held (`ManageRuntime::hold_frames`) the cancel
+/// waits, still wanted — no frame to refuse the tick with, the lot held `LIVE_OUTBOX_FULL` under
+/// `KILL` once, the kill applied all the same — and goes, once, at the first call with room.
+#[test]
+fn a_full_live_outbox_holds_the_kills_reap_cancel_until_it_has_room() {
+    let mut h = Harness::new(&CANONICAL);
+    let resting = h.open(&CANONICAL, Open::parity("RESTING"));
+    h.submit(&resting.entry, h.at(0, "09:00:02"));
+    h.manage
+        .hold_frames([(ACCOUNT.to_owned(), live_full().expect("held"))]);
+    let killed = h.kill(h.at(0, "10:00:00"));
+    assert!(cancels(&killed).is_empty(), "no frame on a full link");
+    assert_eq!(
+        held(&killed),
+        vec![(
+            resting.position_id.clone(),
+            Cause::Kill,
+            HoldReason::LiveOutboxFull
+        )]
+    );
+    assert_eq!(
+        h.state(&resting).kill(),
+        KillState::Engaged,
+        "the kill is applied all the same"
+    );
+    let full = |batch: &ManageBatch| {
+        held(batch)
+            .into_iter()
+            .any(|(_, _, reason)| reason == HoldReason::LiveOutboxFull)
+    };
+    let still = h.clock(h.at(0, "10:00:01"));
+    assert!(cancels(&still).is_empty(), "still held");
+    assert!(!full(&still), "held once: {:?}", still.outputs);
+    h.manage.hold_frames(std::iter::empty());
+    let room = h.clock(h.at(0, "10:00:02"));
+    assert_eq!(
+        cancels(&room),
+        vec![(resting.entry.clone(), CancelReason::KillRestingBuy)],
+        "the first call with room"
+    );
+    assert!(
+        cancels(&h.clock(h.at(0, "10:00:03"))).is_empty(),
+        "sent once"
+    );
+}
+
 /// §9-5 (lead 6e 10-14): the live outbox still full at the protection deadline — the deadline's
 /// own sell is held too and escalated, once (a hold with its evidence: the desk's ESCALATION
 /// row), never waiting silently; the sell goes on the first clock with room.
