@@ -887,7 +887,10 @@ pub enum HoldReason {
     /// the protection could not physically execute. Recorded once per lock,
     /// the lock and the refusal as detail; no fill is invented, and the sell
     /// is issued again on the first decision the lock has cleared. New-risk
-    /// blocks never stand in its way.
+    /// blocks never stand in its way. Also (audit #3 LOW-1) a protective sell
+    /// the venue refuses as one order whatever the wait ([`NON_RETRYABLE`]):
+    /// recorded once, the code as detail, and parked until a person acts on
+    /// the lot or its shares change.
     #[serde(rename = "FAILED_TO_EXECUTE_PROTECTION")]
     FailedToExecuteProtection,
     /// 정민님 결정 ⑦: an after-hours breach outside every window the broker
@@ -917,9 +920,11 @@ pub enum HoldReason {
     /// sent would refuse the whole tick, every other account's with it. A breach still arms
     /// the protection deadline and the sell goes on the first tick with room; the deadline's
     /// sell still held is escalated, once. The broker-side backup stop (§9-4) stands
-    /// meanwhile. Not held here: a working buy's reap cancel (not a gate request) — on a full
-    /// link it still refuses the tick — and a link with room for fewer frames than the tick
-    /// sends (transient: the bound is 64 unacknowledged frames).
+    /// meanwhile. A cancel — a kill's or a drain's reap of a resting buy included — is a frame
+    /// too, and is held alike by the cancels' flush ([`ManageRuntime::hold_frames`], audit #3
+    /// MED-3): still wanted, recorded once, sent on the first call after the link has room.
+    /// Not held here: a link with room for fewer frames than the tick sends (transient: the
+    /// bound is 64 unacknowledged frames).
     #[serde(rename = "LIVE_OUTBOX_FULL")]
     LiveOutboxFull,
     /// The judgment layer could not decide: a row of a machine or of the gate stopped at an
@@ -2707,6 +2712,13 @@ struct Backoff {
     /// false, so every sidecar written before it reads and writes as it did.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     surfaced: bool,
+    /// A refusal the same exit would meet again whatever the wait ([`NON_RETRYABLE`], audit #3
+    /// LOW-1): parked on the lot's shares at the refusal — no protective sell is planned again
+    /// until a person's protective command or a change of those shares ([`backoff_holds`]).
+    /// Absent for every other backoff, so every sidecar written before it reads and writes as
+    /// it did (an older binary refuses a sidecar that carries it: roll back with none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parked_qty: Option<Qty>,
 }
 
 /// A protective sell refused `STALE_POSITION_REVISION` (module doc,
@@ -3489,6 +3501,10 @@ pub struct ManageRuntime {
     /// doc, "Pyramiding"); not part of a snapshot — a restored runtime starts
     /// a new tick.
     tick_cash: Option<TickCash>,
+    /// The accounts whose frames the runner holds now, and why (§9-5, gate g4l;
+    /// [`ManageRuntime::hold_frames`]): the cancels of their lots wait. Not part of a snapshot —
+    /// the runner states it at every tick.
+    frames_held: BTreeMap<String, String>,
 }
 
 /// Cash each account's buys reserved at one decision instant, notional plus
@@ -3522,7 +3538,20 @@ impl ManageRuntime {
             judgment: judge::Judgment::boot()?,
             book: Book::default(),
             tick_cash: None,
+            frames_held: BTreeMap::new(),
         })
+    }
+
+    /// The accounts whose frames are held from now on, and why (§9-5, gate g4l: a live account
+    /// while the live execd's outbox takes no frame), replacing any earlier statement — as
+    /// [`AccountGates::frames_held`] holds their requests, this holds their cancels (audit #3
+    /// MED-3). A cancel is a frame: one sent on a full link would refuse the whole tick, every
+    /// other account's with it. Each such cancel stays wanted, its lot held `LIVE_OUTBOX_FULL`
+    /// once, and goes at the end of the first call after the account is no longer named; the
+    /// lots' own state moves as it would (a kill is applied, its latch set). The runner states
+    /// it at the start of every tick, before any call of that tick.
+    pub fn hold_frames(&mut self, held: impl IntoIterator<Item = (String, String)>) {
+        self.frames_held = held.into_iter().collect();
     }
 
     /// Rebuilds a runtime from a [`ManageSnapshot`] (module doc, "Restart").
@@ -4540,6 +4569,7 @@ impl ManageRuntime {
         let mut work = Work {
             packages: &self.packages,
             judgment: &self.judgment,
+            frames_held: &self.frames_held,
             book: self.book.clone(),
             cursor: *seq,
             batch: ManageBatch::default(),
@@ -4603,6 +4633,8 @@ pub fn entry_atr(view: &TruthView) -> Option<Fixed> {
 struct Work<'p> {
     packages: &'p BTreeMap<String, PmPackage>,
     judgment: &'p judge::Judgment,
+    /// [`ManageRuntime::hold_frames`]: the accounts whose cancels wait.
+    frames_held: &'p BTreeMap<String, String>,
     book: Book,
     cursor: u64,
     batch: ManageBatch,
@@ -6148,9 +6180,18 @@ impl Judge {
 /// cancel wanted and no attempt in flight. A cancel decided inside the call
 /// could name an order a later fact of the same call finished, and the host
 /// refuses a whole tick that cancels an order no venue works.
+///
+/// A cancel of an account whose frames are held ([`ManageRuntime::hold_frames`], §9-5 g4l)
+/// waits, still wanted: its lot is held `LIVE_OUTBOX_FULL` once — under `KILL` for a kill's
+/// reap, `EXECUTION` otherwise: causes no bar's, mark's or clock's step decides, so no step
+/// ends the episode while the cancel waits ([`end_episode`]) — and it goes at the end of the
+/// first call after the hold is lifted, which ends that episode.
 fn flush_cancels(work: &mut Work<'_>) {
     let mut sent = Vec::new();
+    let mut held = Vec::new();
     for lot in work.book.lots.values_mut() {
+        let frames_held = work.frames_held.get(lot.account.account_id());
+        let mut sent_any = false;
         let tracks = lot.memory.buys.iter_mut().chain(
             lot.memory
                 .exits
@@ -6162,7 +6203,17 @@ fn flush_cancels(work: &mut Work<'_>) {
                 && !track.cancel_sent
                 && track.at_venue()
             {
+                if let Some(why) = frames_held {
+                    held.push((
+                        lot.position_id.clone(),
+                        intent_id.clone(),
+                        reason,
+                        why.clone(),
+                    ));
+                    continue;
+                }
                 track.cancel_sent = true;
+                sent_any = true;
                 sent.push(ManageOutput::Cancel {
                     position_id: lot.position_id.clone(),
                     intent_id: intent_id.clone(),
@@ -6170,8 +6221,41 @@ fn flush_cancels(work: &mut Work<'_>) {
                 });
             }
         }
+        if sent_any
+            && lot
+                .memory
+                .last_hold
+                .is_some_and(|mark| mark.reason == HoldReason::LiveOutboxFull)
+        {
+            lot.memory.last_hold = None;
+        }
     }
     work.batch.outputs.extend(sent);
+    for (position_id, intent_id, reason, why) in held {
+        let Ok(mut lot) = work.take(&position_id) else {
+            continue;
+        };
+        let cause = match reason {
+            CancelReason::KillRestingBuy | CancelReason::KillScopeRestingBuy => Cause::Kill,
+            _ => Cause::Execution,
+        };
+        hold_evidenced(
+            work,
+            &mut lot,
+            cause,
+            HoldReason::LiveOutboxFull,
+            Some(format!(
+                "the {} cancel of {intent_id} waits: {why} - it goes on the first tick the live \
+                 outbox has room",
+                reason.code()
+            )),
+            HoldEvidence {
+                intent_id: Some(intent_id),
+                ..HoldEvidence::default()
+            },
+        );
+        work.put(lot);
+    }
 }
 
 fn track_mut<'l>(lot: &'l mut ManagedLot, intent_id: &str) -> Option<&'l mut OrderTrack> {
@@ -6650,8 +6734,24 @@ fn emit_exit(
 /// hold — another trading day, truth restored, a halt lifted — is dropped;
 /// restored truth does not end a `STALE_POSITION_REVISION` backoff, which a
 /// reconcile does not answer.
-fn backoff_holds(lot: &mut ManagedLot, context: &IssueContext, now: i64) -> Option<String> {
+///
+/// A parked refusal ([`Backoff::parked_qty`]) holds whatever the clock, the date or the context:
+/// it ends when a person acts on the lot (`human`, their protective command) or its shares
+/// change.
+fn backoff_holds(
+    lot: &mut ManagedLot,
+    context: &IssueContext,
+    now: i64,
+    human: bool,
+) -> Option<String> {
     let backoff = lot.memory.backoff.as_ref()?;
+    if let Some(qty) = backoff.parked_qty {
+        if human || lot.state.qty() != qty {
+            lot.memory.backoff = None;
+            return None;
+        }
+        return Some(backoff.refusal.clone());
+    }
     // D-7: a backoff ends when what its refusal was about clears — that axis
     // only (`RefusalAxis`) — and its count with it.
     let changed = context.date != backoff.context.date
@@ -6682,6 +6782,30 @@ fn back_off(work: &mut Work<'_>, lot: &mut ManagedLot, intent_id: &str, refusal:
     // the fill brought — at once the first time, after the wait when it
     // repeats.
     let code = refusal_code(refusal);
+    if NON_RETRYABLE.contains(&code.as_str()) {
+        // Audit #3 LOW-1: the same exit would be refused the same way — parked, escalated once,
+        // never planned again on a clock (`backoff_holds`).
+        lot.memory.backoff = Some(Backoff {
+            refusal: refusal.to_owned(),
+            refusals: 1,
+            until_ns: i64::MAX,
+            context,
+            surfaced: true,
+            parked_qty: Some(lot.state.qty()),
+        });
+        lot.memory.last_hold = None;
+        hold_with(
+            work,
+            lot,
+            cause,
+            HoldReason::FailedToExecuteProtection,
+            Some(format!(
+                "{code}: the venue refuses this exit as one order (protective sell {intent_id}) - \
+                 it is not planned again until a person acts on the lot or its shares change"
+            )),
+        );
+        return;
+    }
     let stale = code == DenyReason::StalePositionRevision.code()
         && ticket.registered == Purpose::ProtectiveExit;
     // In a row: under an unchanged context — for stale refusals, on the same
@@ -6719,6 +6843,7 @@ fn back_off(work: &mut Work<'_>, lot: &mut ManagedLot, intent_id: &str, refusal:
         until_ns,
         context,
         surfaced: false,
+        parked_qty: None,
     });
     if let Some(lock) = newly_locked {
         lot.memory.last_hold = None;
@@ -6779,21 +6904,48 @@ fn is_stale(refusal: &str) -> bool {
     refusal_code(refusal) == DenyReason::StalePositionRevision.code()
 }
 
-/// The code of a refusal as execd recorded it: preflight's and the venue's
-/// denials are the deny as JSON (`{"reason": "<CODE>", "detail": …}`,
-/// `service/durable/chain.rs`), a broker's rejection its refusal as JSON
-/// (`{"venue", "class", "refusal": "<CODE>", "code", "msg"}`, `broker_rejection`
-/// — Toss's 409 `OPPOSITE_ORDER_PENDING` among them), anything else the bare code.
+/// The refusals the same exit would meet again whatever the wait (audit #3 LOW-1): Toss's
+/// per-order maximum (`MAX_ORDER_AMOUNT_EXCEEDED`, ₩30억 — one broker order per intent, so a
+/// person decides how to split the exit). Parked, never backed off ([`back_off`]).
+const NON_RETRYABLE: [&str; 1] = [crate::execution::toss_venue::MAX_ORDER_AMOUNT_EXCEEDED];
+
+/// The code of a refusal as execd recorded it — the same whichever record carries it:
+/// - preflight's and the venue's denials are the deny as JSON (`{"reason": "<CODE>", "detail": …}`,
+///   `service/durable/chain.rs`): its `reason`;
+/// - a broker's rejection is its refusal as JSON (`{"venue", "class", "refusal", "code", "msg"}`,
+///   `broker_rejection`): a refusal of its own (Toss's 409 `OPPOSITE_ORDER_PENDING`, `NOT_SENT`,
+///   a would-submit refusal, a fill poll's `ROW_REJECTED`, …) is that; a `PERMANENT_REJECT` is
+///   the venue's specific `code` (`MAX_ORDER_AMOUNT_EXCEEDED`, a KIS message code, `HTTP<status>`
+///   — audit #3 LOW-1), the class alone when it carries none;
+/// - a send attempt's `RECORDED` rejection (a restart reading the attempt row) is read as the
+///   refusal its message names (`[<refusal>] …`) was;
+/// - anything else is the bare code.
 fn refusal_code(refusal: &str) -> String {
-    serde_json::from_str::<serde_json::Value>(refusal)
-        .ok()
-        .and_then(|deny| {
-            deny.get("reason")
-                .or_else(|| deny.get("refusal"))?
-                .as_str()
-                .map(str::to_owned)
-        })
-        .unwrap_or_else(|| refusal.to_owned())
+    let Ok(record) = serde_json::from_str::<serde_json::Value>(refusal) else {
+        return refusal.to_owned();
+    };
+    let field = |key: &str| {
+        record
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .filter(|text| !text.is_empty() && *text != "-")
+    };
+    if let Some(reason) = field("reason") {
+        return reason.to_owned();
+    }
+    let class = match field("refusal") {
+        Some("RECORDED") => field("msg")
+            .and_then(|msg| msg.strip_prefix('['))
+            .and_then(|msg| msg.split_once(']'))
+            .map(|(class, _)| class)
+            .filter(|class| !class.is_empty()),
+        other => other,
+    };
+    match (class, field("code")) {
+        (Some("PERMANENT_REJECT") | None, Some(code)) => code.to_owned(),
+        (Some(class), _) => class.to_owned(),
+        (None, None) => field("refusal").map_or_else(|| refusal.to_owned(), str::to_owned),
+    }
 }
 
 /// The wait after the `refusals`-th refusal in a row: the base, doubled per

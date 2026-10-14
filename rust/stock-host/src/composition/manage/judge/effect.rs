@@ -263,7 +263,7 @@ pub(super) fn sell(
     }
     let armed = lot.state.protection_due_ns().is_some();
     let backoff = if sell.request.class == SellClass::Protective {
-        backoff_holds(lot, &under.context, under.now)
+        backoff_holds(lot, &under.context, under.now, sell.request.human)
     } else {
         None
     };

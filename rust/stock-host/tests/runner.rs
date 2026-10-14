@@ -985,6 +985,13 @@ struct Rig {
 
 impl Rig {
     fn new(lake: &Path) -> Rig {
+        Rig::deploying(lake, &[s04_source()], &[format!("{S04}@1.0.0")])
+    }
+
+    /// A rig whose registry has `sources` registered and `members`
+    /// (`<strategy_id>@<version>`) active — [`Rig::new`]'s S04 alone unless a
+    /// test deploys more.
+    fn deploying(lake: &Path, sources: &[PathBuf], members: &[String]) -> Rig {
         let dir = Temp::new();
         // What the runtime's first boot and a clean stop leave behind.
         sqlite::open_with_wal_at(
@@ -999,16 +1006,14 @@ impl Rig {
         .expect("runtime.sqlite")
         .release_lease()
         .expect("a clean stop releases");
-        packages::register(&dir.0, &[s04_source()], &At(day(8, 40, 0)), "runner-golden")
-            .expect("S04 registers");
-        packages::activate(
-            &dir.0,
-            &[Member::parse(&format!("{S04}@1.0.0")).expect("member")],
-            0,
-            &At(day(8, 41, 0)),
-            "runner-golden",
-        )
-        .expect("S04 activates");
+        packages::register(&dir.0, sources, &At(day(8, 40, 0)), "runner-golden")
+            .expect("the packages register");
+        let members: Vec<Member> = members
+            .iter()
+            .map(|member| Member::parse(member).expect("member"))
+            .collect();
+        packages::activate(&dir.0, &members, 0, &At(day(8, 41, 0)), "runner-golden")
+            .expect("the packages activate");
         let now = time(day(8, 50, 0));
         let execd = HostService::open(&dir.0, ServiceKind::Execd, "runner", now, lease(), DAY)
             .expect("execd opens");
@@ -5787,13 +5792,49 @@ fn live_key() -> AccountKey {
     AccountKey::new(LIVE, MarketId::Kr).expect("the live account")
 }
 
+/// The live account's declared terms, as the deployment states them with the live link open.
+fn live_declared() -> stock_host::live_on::LiveDeclared {
+    stock_host::live_on::LiveDeclared {
+        venue: "TOSS".to_owned(),
+        declaration_sha256: "0".repeat(64),
+        cash_validity_ns: 60 * NS,
+    }
+}
+
+/// An account's ON as a test states it: the runtime's ON source (`LiveApprovalSource`).
+struct ScriptedOn(bool);
+
+impl stock_host::execution::live_approval::LiveApprovalSource for ScriptedOn {
+    fn approval(
+        &self,
+        _account_id: &str,
+        _venue: stock_execution::BrokerVenue,
+    ) -> stock_host::execution::live_approval::LiveApprovalRead {
+        use stock_host::execution::live_approval::LiveApprovalRead;
+        if self.0 {
+            LiveApprovalRead::On {
+                command_id: "cmd_live_on".to_owned(),
+                actor: "test-os-principal".to_owned(),
+                approved_at_ns: day(8, 30, 0),
+            }
+        } else {
+            LiveApprovalRead::Off {
+                command_id: None,
+                revoked_at_ns: None,
+                code: None,
+            }
+        }
+    }
+}
+
 /// §9-1: a live account the deployment admits after the boot (`Runner::admit_live`, its
-/// ledger opened before) and declares live (`declare_live_accounts`) plans the trigger as a
-/// paper account does — once, on its own ledger, its intent and lot suffixed with its
-/// account, its new risk ready on its broker's cash — and the tick's one commit hands it off
-/// `LIMITED_LIVE`; the candidate stays the Shadow account's. The rig has one execd: without
-/// the live link a declared account's frames go to it (`DurableExecution::link_of`), and
-/// whether one is sent stays execd's (the account's ON, check 5).
+/// ledger opened before) and declares live (`declare_live_accounts`, its ON terms
+/// `declare_live_on`), ON as the runtime reads it, plans the trigger as a paper account does —
+/// once, on its own ledger, its intent and lot suffixed with its account, its new risk ready on
+/// its broker's cash — and the tick's one commit hands it off `LIMITED_LIVE`; the candidate
+/// stays the Shadow account's. The rig has one execd: without the live link a declared
+/// account's frames go to it (`DurableExecution::link_of`), and whether one is sent stays
+/// execd's (the account's ON, check 5).
 #[test]
 fn a_live_account_plans_the_trigger_and_hands_it_off_limited_live() {
     let lake = lake();
@@ -5822,6 +5863,8 @@ fn a_live_account_plans_the_trigger_and_hands_it_off_limited_live() {
             )
             .expect("the live account is admitted");
         runtime.declare_live_accounts([LIVE.to_owned()]);
+        runtime.declare_live_on([(LIVE.to_owned(), live_declared())]);
+        runtime.read_live_approvals_from(std::sync::Arc::new(ScriptedOn(true)));
     }
     for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
         rig.tick(at);
@@ -5862,6 +5905,78 @@ fn a_live_account_plans_the_trigger_and_hands_it_off_limited_live() {
             (ACCOUNT.to_owned(), ExecutionMode::Shadow),
             (LIVE.to_owned(), ExecutionMode::LimitedLive)
         ]
+    );
+}
+
+/// Audit #3 LOW-4: a live account that is not ON — here never turned ON, read from the
+/// runtime's own ledger against its declaration — plans nothing new: the trigger is the Shadow
+/// account's alone, the tick's plan notes say `LIVE_OFF` (never a cap clip), and none of the
+/// day's new-risk room is taken, so an ON later the same day finds all of it.
+#[test]
+fn an_off_live_account_plans_no_new_risk_and_keeps_its_daily_room() {
+    let lake = lake();
+    let mut rig = Rig::new(&lake.0);
+    rig.runtime()
+        .initialize_execution_account(
+            &live_key(),
+            Money::new(OPENING, 0).unwrap(),
+            time(day(8, 50, 0)),
+        )
+        .expect("the live ledger opens");
+    rig.boot(day(8, 55, 0));
+    {
+        let runtime = rig.runtime.as_mut().expect("runtime");
+        let runner = rig.runner.as_mut().expect("runner");
+        runner
+            .admit_live(
+                runtime,
+                RunnerLiveAccount {
+                    key: live_key(),
+                    fees: fees(),
+                    order_notional_cap: Money::new(OPENING, 0).unwrap(),
+                    daily_new_risk_cap: Money::new(OPENING, 0).unwrap(),
+                },
+                time(day(8, 55, 0)),
+            )
+            .expect("the live account is admitted");
+        runtime.declare_live_accounts([LIVE.to_owned()]);
+        runtime.declare_live_on([(LIVE.to_owned(), live_declared())]);
+    }
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        rig.tick(at);
+    }
+    let before = day(9, 15, 0) + NS / 2;
+    rig.reconcile(0, Vec::new(), before);
+    rig.reconcile_account(LIVE, 0, Vec::new(), before);
+    rig.broker_cash_of(LIVE, "TOSS", Quality::Healthy, OPENING, before);
+    let report = rig.tick(trigger_at());
+
+    let receipt = report.receipt.as_ref().expect("the trigger committed");
+    assert_eq!(
+        receipt.admitted,
+        vec![shadow_entry()],
+        "the Shadow account's alone: {report:?}\n{}",
+        explain(&rig)
+    );
+    let off = report
+        .paper_not_ready
+        .get(LIVE)
+        .expect("the live account's new risk is not ready");
+    assert!(
+        off.starts_with("LIVE_OFF: ") && off.contains("never turned ON"),
+        "{off}"
+    );
+    assert_eq!(
+        rig.runtime()
+            .live_new_risk_today(LIVE, 0, time(trigger_at()))
+            .expect("the day's live new risk"),
+        0,
+        "no room taken by an order check 5 would refuse"
+    );
+    assert_eq!(
+        rig.runtime().live_off(LIVE).as_deref(),
+        Some(off.as_str()),
+        "the runner's reason is the runtime's read"
     );
 }
 
@@ -5919,4 +6034,335 @@ fn a_live_account_is_refused_as_a_paper_account_is() {
         "a ledger the runtime never opened"
     );
     assert_eq!(runner.accounts().len(), 1, "nothing admitted");
+}
+
+// ── a person's orders (`plan/impl/STAGE-BOUNDARIES.md` §9-3) ────────────────
+
+/// The package of every lot a person opens (`strategies/packages/HUMAN_MANUAL`).
+fn human_manual_source() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../strategies/packages/HUMAN_MANUAL/1.0.0/strategy.toml")
+}
+
+/// A person's `LIMIT` price for [`INSTRUMENT`]: on the 10-won grid, inside the
+/// session's band around the 10 000 closes, below the book — the buy rests.
+const PERSON_LIMIT: i64 = 10_000;
+/// The person's stop line, 500 below the limit.
+const PERSON_STOP: i64 = 9_500;
+/// The person's whole shares: 100 000 won, well inside the account's cash.
+const PERSON_SHARES: i64 = 10;
+
+impl Rig {
+    /// [`Rig::new`] with the repository's `HUMAN_MANUAL@1.0.0` registered and
+    /// active beside S04, as every release set keeps it (lead 6e X4).
+    fn with_human(lake: &Path) -> Rig {
+        Rig::deploying(
+            lake,
+            &[s04_source(), human_manual_source()],
+            &[format!("{S04}@1.0.0"), "HUMAN_MANUAL@1.0.0".to_owned()],
+        )
+    }
+}
+
+/// A person's `NEW_ENTRY` of [`INSTRUMENT`] on the Shadow account, as the
+/// runtime's evaluate records one (`DurableExecution::apply_human`): its
+/// receipt — the runner reads neither JSON column — and its handoff, a `LIMIT`
+/// `DAY` buy of [`PERSON_SHARES`] at [`PERSON_LIMIT`] with the stop line
+/// [`PERSON_STOP`], no take-profit, no playbook, open until `expires_at_ns`.
+fn person_entry(rig: &Rig, command: &str, expires_at_ns: i64) {
+    use stock_runtime::human::{HumanHandoff, HumanOrder, HumanOrderType, HumanTif};
+    use stock_surface::{AccountId, CommandId};
+
+    let handoff = HumanHandoff::Entry {
+        command_id: CommandId::new(command).expect("command id"),
+        account: AccountId::new(ACCOUNT).expect("account id"),
+        instrument_id: INSTRUMENT.to_owned(),
+        quantity: fixed(PERSON_SHARES),
+        order: HumanOrder {
+            order_type: HumanOrderType::Limit,
+            limit_price: Some(fixed(PERSON_LIMIT)),
+            tif: HumanTif::Day,
+        },
+        stop_line: fixed(PERSON_STOP),
+        tp_line: None,
+        playbook: None,
+        confirm_high_value: false,
+        expires_at_ns,
+    };
+    let handoff = serde_json::to_string(&handoff).expect("the handoff's document");
+    let db = rig.db("runtime.sqlite");
+    db.execute(
+        "INSERT INTO human_runtime_receipts VALUES (?1, ?2, '{}', '{}')",
+        [command, ACCOUNT],
+    )
+    .expect("the receipt");
+    db.execute(
+        "INSERT INTO human_execution_handoffs (command_id, account_id, handoff_json) \
+         VALUES (?1, ?2, ?3)",
+        [command, ACCOUNT, handoff.as_str()],
+    )
+    .expect("the handoff");
+}
+
+/// The Shadow account's kill engaged at `at` as a person engages it:
+/// `KILL_ACTIVATE` taken in and dispatched by the human store, applied by the
+/// runtime (`HostService::apply_human`). Its control row, kill row and receipt
+/// agree, so the gates read the kill `ENGAGED` — a lone `kill_switch` row
+/// ([`kill_paper`]) reads unreadable instead.
+fn engage_kill(rig: &mut Rig, at: i64) {
+    use stock_host::human::HumanStore;
+    use stock_runtime::human::HumanRequest;
+    use stock_surface::{
+        AccountId, ActorAuth, ActorId, AuthMethod, CommandId, EntityId, EntityKind, EntityRef,
+        HumanCommand, HumanCommandKind, HumanPayload, RiskApproval, RiskReducing,
+    };
+
+    let auth = |at_ns: i64| {
+        ActorAuth::new(
+            ActorId::new("test-os-principal").expect("actor id"),
+            AuthMethod::WindowsSid,
+            "test-os-principal",
+            at_ns,
+        )
+        .expect("an authenticated actor")
+    };
+    let id = CommandId::new("cmd_kill").expect("command id");
+    let request = HumanRequest {
+        account: AccountId::new(ACCOUNT).expect("account id"),
+        command: HumanCommand::new(
+            id.clone(),
+            auth(at).actor().clone(),
+            HumanCommandKind::RiskReducing(RiskReducing::KillActivate),
+            EntityRef::new(
+                EntityKind::System,
+                EntityId::new(ACCOUNT).expect("entity id"),
+            )
+            .expect("the account"),
+            0,
+            at,
+            at + MINUTE,
+            HumanPayload::empty(),
+        )
+        .expect("the command"),
+        evidence: RiskApproval::none().with_actor_auth(auth(at)),
+        received_at_ns: at,
+        intake_revision: 0,
+    };
+    let mut store = HumanStore::open(&rig.dir.0, at, lease()).expect("the human store opens");
+    assert!(
+        store
+            .receive(request.clone(), &auth(at), at)
+            .expect("taken in")
+            .is_first()
+    );
+    let dispatched = store
+        .prepare(&id, at + MS, 0)
+        .expect("dispatched")
+        .expect("a command to apply");
+    let receipt = rig
+        .runtime()
+        .apply_human(&dispatched, &auth(at + MS), time(at + MS))
+        .expect("applied");
+    assert!(receipt.result.is_ok(), "{:?}", receipt.result);
+    store.finish(&receipt).expect("finished");
+    store.release().expect("released");
+}
+
+/// A `human_handoff_resolutions` row: how a tick resolved a person's handoff.
+#[derive(Debug)]
+struct Resolved {
+    account_id: String,
+    position_id: String,
+    resolution: String,
+    cause: String,
+    resolved_at_ns: i64,
+    code: Option<String>,
+}
+
+/// The resolution of `command`'s handoff.
+fn resolved(rig: &Rig, command: &str) -> Resolved {
+    rig.db("runtime.sqlite")
+        .query_row(
+            "SELECT account_id, position_id, resolution, cause, resolved_at_ns, code \
+             FROM human_handoff_resolutions WHERE command_id = ?1",
+            [command],
+            |r| {
+                Ok(Resolved {
+                    account_id: r.get(0)?,
+                    position_id: r.get(1)?,
+                    resolution: r.get(2)?,
+                    cause: r.get(3)?,
+                    resolved_at_ns: r.get(4)?,
+                    code: r.get(5)?,
+                })
+            },
+        )
+        .unwrap_or_else(|error| panic!("{command} is not resolved: {error}\n{}", explain(rig)))
+}
+
+/// §9-3 (lead 6e D1/D2/X5, 2026-10-14): a person's `NEW_ENTRY` is placed by the
+/// first deciding tick that reads its handoff, and the handoff is resolved in
+/// that tick's commit. At 09:05 — no market input, the broker's truth fresh —
+/// the `LIMIT` `BUY` is the tick's one admitted intent: the planner's id on the
+/// person's candidate (`<instrument>:HUMAN_MANUAL@1.0.0:CMD-<command>:DAYS:1`)
+/// with the account's suffix, in the Shadow account's person's book (`SHADOW`,
+/// actor `HUMAN`); its lot, pinned to `HUMAN_MANUAL`, is committed and managed;
+/// the handoff is `ISSUED` (`HUMAN_ORDER_ISSUED`), the intent its cause and the
+/// lot its position. On another morning, the account killed by a person before
+/// the open (`KILL_ACTIVATE`, read `ENGAGED`), the trigger's commit resolves two
+/// more: a `NEW_ENTRY` `REFUSED` (`HUMAN_ORDER_BLOCKED`, `KILL_ENGAGED`) that
+/// issues nothing, and one past its TTL `EXPIRY`, its command the cause and no
+/// code. The kill gets a rig of its own: the first one's resting buy stays out
+/// of the kill's way.
+#[test]
+fn a_persons_limit_entry_is_placed_in_the_tick_and_its_handoff_resolved_with_it() {
+    use stock_host::composition::human::{
+        HUMAN_MANUAL, HUMAN_ORDER_BLOCKED, HUMAN_ORDER_ISSUED, KILL_ENGAGED,
+    };
+
+    const PLACED: &str = "cmd_person_1";
+    const BLOCKED: &str = "cmd_person_2";
+    const LAPSED: &str = "cmd_person_3";
+    let warm = |rig: &mut Rig| {
+        rig.boot(day(8, 55, 0));
+        for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+            rig.tick(at);
+        }
+    };
+
+    // The person's order is read at 09:05: a deciding tick with no market
+    // input, the broker's truth half a second old.
+    let lake = lake();
+    let mut rig = Rig::with_human(&lake.0);
+    warm(&mut rig);
+    let placed_at = day(9, 5, 0);
+    person_entry(&rig, PLACED, day(15, 30, 0));
+    rig.reconcile(0, Vec::new(), placed_at - NS / 2);
+    let report = rig.tick(placed_at);
+    assert!(
+        report.refused.is_none(),
+        "{:?}\n{}",
+        report.refused,
+        explain(&rig)
+    );
+    let issued = resolved(&rig, PLACED);
+    let candidate = format!("{INSTRUMENT}:{HUMAN_MANUAL}@1.0.0:CMD-{PLACED}:DAYS:1");
+    let intent = issued.cause.clone();
+    assert!(
+        intent.starts_with(&format!("buy:{candidate}@"))
+            && intent.ends_with(&format!("#{ACCOUNT}")),
+        "the planner's id on the person's candidate, with the account's suffix: {issued:?}"
+    );
+    assert_eq!(
+        (
+            issued.account_id.as_str(),
+            issued.resolution.as_str(),
+            issued.code.as_deref(),
+            issued.resolved_at_ns
+        ),
+        (ACCOUNT, "ISSUED", Some(HUMAN_ORDER_ISSUED), placed_at),
+        "{issued:?}"
+    );
+    let lot = intent.replacen("buy:", "lot:", 1);
+    assert_eq!(
+        issued.position_id,
+        format!("{ACCOUNT}:{lot}"),
+        "the handoff names the lot its order opens"
+    );
+    assert_eq!(
+        report
+            .receipt
+            .as_ref()
+            .expect("the tick committed")
+            .admitted,
+        [intent.clone()],
+        "the person's buy and nothing else: {report:?}"
+    );
+    assert_eq!(
+        rig.strings(&format!(
+            "SELECT json_extract(request_json, '$.plan.intents[0].provenance.book') || ' ' || \
+                    json_extract(request_json, '$.plan.intents[0].provenance.actor') \
+             FROM execution_intents WHERE intent_id = '{intent}'"
+        )),
+        ["SHADOW HUMAN"],
+        "the Shadow account's person's book, the person's actor"
+    );
+    assert_eq!(
+        rig.strings(&format!(
+            "SELECT lot_id FROM position_state WHERE position_id = '{}'",
+            issued.position_id
+        )),
+        [lot],
+        "the lot is committed with its order"
+    );
+    let managed: Vec<(String, String)> = rig
+        .runner()
+        .manage()
+        .lots()
+        .filter(|held| held.lot_id().as_str().ends_with(&format!("#{ACCOUNT}")))
+        .map(|held| {
+            (
+                held.position_id().to_owned(),
+                held.state().pin().management_owner_strategy().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        managed,
+        [(issued.position_id, HUMAN_MANUAL.to_owned())],
+        "management holds the person's lot, pinned to HUMAN_MANUAL"
+    );
+    assert!(
+        rig.runtime()
+            .unresolved_order_handoffs()
+            .expect("the handoffs are read")
+            .is_empty(),
+        "nothing is left to resolve"
+    );
+
+    // Another morning: a person killed the account before the open. The
+    // trigger's deciding tick meets one more entry under the brake, and one
+    // whose TTL ran out at 09:10.
+    let second = crate::lake();
+    let mut rig = Rig::with_human(&second.0);
+    engage_kill(&mut rig, day(8, 52, 0));
+    warm(&mut rig);
+    person_entry(&rig, BLOCKED, day(15, 30, 0));
+    person_entry(&rig, LAPSED, day(9, 10, 0));
+    rig.reconcile(0, Vec::new(), day(9, 15, 0) + NS / 2);
+    let report = rig.tick(trigger_at());
+    assert!(
+        report.refused.is_none(),
+        "{:?}\n{}",
+        report.refused,
+        explain(&rig)
+    );
+    let blocked = resolved(&rig, BLOCKED);
+    assert_eq!(
+        (
+            blocked.resolution.as_str(),
+            blocked.cause.as_str(),
+            blocked.code.as_deref()
+        ),
+        ("REFUSED", KILL_ENGAGED, Some(HUMAN_ORDER_BLOCKED)),
+        "{blocked:?}"
+    );
+    let lapsed = resolved(&rig, LAPSED);
+    assert_eq!(
+        (
+            lapsed.resolution.as_str(),
+            lapsed.cause.as_str(),
+            lapsed.code.as_deref()
+        ),
+        ("EXPIRY", LAPSED, None),
+        "{lapsed:?}"
+    );
+    assert_eq!(
+        rig.count(
+            "SELECT count(*) FROM execution_intents \
+             WHERE instr(intent_id, ':HUMAN_MANUAL@') > 0"
+        ),
+        0,
+        "the kill issues no order of a person's"
+    );
 }

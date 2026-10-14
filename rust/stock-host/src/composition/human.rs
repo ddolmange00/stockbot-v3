@@ -511,7 +511,8 @@ pub struct EntryTerms<'a> {
     pub package: &'a CompiledPackage,
     /// The account.
     pub account: &'a AccountKey,
-    /// The market the runner knows the instrument in; `None` = an instrument it does not know.
+    /// The market the runner knows the instrument in — its views', else the deployment's
+    /// declared instruments'; `None` = an instrument it does not know.
     pub instrument_market: Option<MarketId>,
     /// The account's mode (its book: [`person_book`]).
     pub mode: ExecutionMode,
@@ -569,12 +570,22 @@ pub fn entry(
 ) -> Result<(HumanEntry, u64), HumanRefusal> {
     let ir = &terms.package.frozen.ir;
     let market = terms.account.market();
-    if terms.instrument_market != Some(market) {
-        return Err(unplaceable(format!(
-            "INSTRUMENT_NOT_OF_ACCOUNT: {} is not of the account's market {}",
-            ask.instrument.as_str(),
-            market.code()
-        )));
+    match terms.instrument_market {
+        Some(of) if of == market => {}
+        Some(of) => {
+            return Err(unplaceable(format!(
+                "INSTRUMENT_NOT_OF_ACCOUNT: {} is of {}, the account's market is {}",
+                ask.instrument.as_str(),
+                of.code(),
+                market.code()
+            )));
+        }
+        None => {
+            return Err(unplaceable(format!(
+                "INSTRUMENT_UNKNOWN: no view and no declared instrument places {}",
+                ask.instrument.as_str()
+            )));
+        }
     }
     match (ask.tif, market) {
         (TimeInForce::Day, _) | (TimeInForce::Opg, MarketId::Kr) => {}

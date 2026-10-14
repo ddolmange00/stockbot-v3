@@ -471,6 +471,10 @@ pub struct HostService {
     /// Runtime: each declared live account's ON terms
     /// ([`HostService::declare_live_on`]); empty without the live link.
     live_on: std::collections::BTreeMap<String, crate::live_on::LiveDeclared>,
+    /// Runtime: where each declared live account's ON is read ([`HostService::live_off`]) —
+    /// `human.sqlite`'s ledger against the declared terms, set with them
+    /// ([`HostService::declare_live_on`]); `None` without them: every account OFF.
+    live_approval: Option<std::sync::Arc<dyn crate::execution::live_approval::LiveApprovalSource>>,
     /// Runtime: the zone a person's playbook runs on at each instrument, as the runner's views
     /// last stated it ([`HostService::state_playbook_bands`]); empty without a runner.
     playbook_bands: std::collections::BTreeMap<String, crate::composition::human::PlaybookBand>,
@@ -682,6 +686,7 @@ impl HostService {
             broker_cash: std::collections::BTreeMap::new(),
             live_link: None,
             live_on: std::collections::BTreeMap::new(),
+            live_approval: None,
             playbook_bands: std::collections::BTreeMap::new(),
         };
         host.refresh_counts()?;
@@ -1009,11 +1014,49 @@ impl HostService {
     /// status file beside this runtime, deny-only (`crate::live_on`). The
     /// deployment states them with the live link open, as it declares the
     /// accounts ([`HostService::declare_live_accounts`]).
+    ///
+    /// The accounts' ON is then read from this runtime's `human.sqlite` against these
+    /// declarations, as the live execd reads it ([`HostService::live_off`], audit #3 LOW-4).
     pub fn declare_live_on(
         &mut self,
         accounts: impl IntoIterator<Item = (String, crate::live_on::LiveDeclared)>,
     ) {
         self.live_on = accounts.into_iter().collect();
+        let declarations: Vec<(String, String)> = self
+            .live_on
+            .iter()
+            .map(|(account, declared)| (account.clone(), declared.declaration_sha256.clone()))
+            .collect();
+        self.live_approval = Some(std::sync::Arc::new(
+            crate::execution::live_approval::HumanApprovalReader::in_state_dir(&self.directory)
+                .with_declarations(declarations),
+        ));
+    }
+
+    /// Runtime: reads the declared live accounts' ON from `source` instead (a scripted one, as
+    /// a test states it); the declared terms stay ([`HostService::declare_live_on`]).
+    pub fn read_live_approvals_from(
+        &mut self,
+        source: std::sync::Arc<dyn crate::execution::live_approval::LiveApprovalSource>,
+    ) {
+        self.live_approval = Some(source);
+    }
+
+    /// Runtime: why `account` may not take new risk now as a live account (audit #3 LOW-4):
+    /// `LIVE_OFF: …` when it is not ON as the live execd reads it
+    /// ([`crate::live_on::off_reason`]), or has no declared terms here (no live link); `None`
+    /// when ON. The runner plans no new risk of an OFF account — its entries, a person's
+    /// included, and its adds — so an ON later the same day finds the day's room as it was.
+    pub fn live_off(&self, account: &str) -> Option<String> {
+        use crate::live_on::LIVE_OFF;
+        let (Some(declared), Some(source)) = (self.live_on.get(account), &self.live_approval)
+        else {
+            return Some(format!(
+                "{LIVE_OFF}: {account} has no declared ON terms in this runtime (the live link \
+                 is not open)"
+            ));
+        };
+        crate::live_on::off_reason(source.as_ref(), &self.directory, account, declared)
     }
 
     /// Runtime: what the runner's views stated of each instrument's playbook zone
