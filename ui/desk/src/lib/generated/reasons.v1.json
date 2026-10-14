@@ -15869,8 +15869,8 @@
     {
       "owner": "feature",
       "code": "INPUT_PARTIAL",
-      "ko": "{input} 일부만 — {have}/{want}",
-      "detail": null,
+      "ko": "{input} 일부만",
+      "detail": "있는 것만으로는 계산 범위를 다 채우지 못한다 — 수를 센 생산자는 받은 수 · 필요한 수를 함께 싣는다(품질로만 판정한 일부는 수 없음)",
       "kind": "data_gap",
       "severity": "warn",
       "family": "input_state",
@@ -15883,7 +15883,7 @@
       "args": [
         {
           "name": "have",
-          "type": "u64"
+          "type": "u64?"
         },
         {
           "name": "input",
@@ -15891,7 +15891,7 @@
         },
         {
           "name": "want",
-          "type": "u64"
+          "type": "u64?"
         }
       ],
       "aliases": [],

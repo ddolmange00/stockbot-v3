@@ -353,8 +353,9 @@ impl std::fmt::Display for ReasonRef {
 impl ReasonRef {
     /// Reads the text form (`CODE` or `CODE{name=value,…}`, [`ReasonRef`]'s `Display`) of
     /// `owner`. Every name must be one of the row's arguments, once, and every required argument
-    /// present; a `u64` / `i64` argument is read as an integer, any other as text. `None` = not
-    /// registered, or not this form.
+    /// present; a `u64` / `i64` argument is read as an integer, a `ts` as integer nanoseconds when
+    /// it is digits (else RFC 3339 text), any other as text. `None` = not registered, or not this
+    /// form.
     pub fn parse_text(owner: Owner, text: &str) -> Option<ReasonRef> {
         let (code, body) = match text.split_once('{') {
             None => (text, None),
@@ -376,6 +377,9 @@ impl ReasonRef {
             let value = match ty.trim_end_matches('?') {
                 "u64" => serde_json::Value::from(value.parse::<u64>().ok()?),
                 "i64" => serde_json::Value::from(value.parse::<i64>().ok()?),
+                "ts" => value
+                    .parse::<i64>()
+                    .map_or_else(|_| serde_json::Value::from(value), serde_json::Value::from),
                 _ => serde_json::Value::from(value),
             };
             args.insert(name.to_owned(), value);

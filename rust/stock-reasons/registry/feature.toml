@@ -55,13 +55,14 @@ name_exempt = "입력 상태 가족 — 모든 소유가 함께 쓰는 원인 �
 
 [[reason]]
 code = "INPUT_PARTIAL"
-ko = "{input} 일부만 — {have}/{want}"
+ko = "{input} 일부만"
+detail = "있는 것만으로는 계산 범위를 다 채우지 못한다 — 수를 센 생산자는 받은 수 · 필요한 수를 함께 싣는다(품질로만 판정한 일부는 수 없음)"
 kind = "data_gap"
 severity = "warn"
 measure = ["data_health"]
 family = "input_state"
 input_state = "PARTIAL"
-args = { input = "input", have = "u64", want = "u64" }
+args = { input = "input", have = "u64?", want = "u64?" }
 name_exempt = "입력 상태 가족 — 모든 소유가 함께 쓰는 원인 어휘(STAGE-BOUNDARIES §5)"
 
 [[reason]]

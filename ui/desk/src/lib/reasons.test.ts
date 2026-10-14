@@ -28,11 +28,12 @@ describe('사유 사전(rust/stock-reasons 생성본)', () => {
   });
 
   it('인자 자리를 생산자 인자로 채운다 — 입력 이름 · 수 · 중첩 사유', () => {
-    expect(reasonTerm({ owner: 'feature', code: 'INPUT_PARTIAL', args: { input: 'kr_flow', have: 3, want: 5 } })).toMatchObject({
-      text: `${inputName('kr_flow')} 일부만 — 3/5`,
-      known: true,
-      complete: true,
-    });
+    const partial = reasonTerm({ owner: 'feature', code: 'INPUT_PARTIAL', args: { input: 'kr_flow', have: 3, want: 5 } });
+    expect(partial).toMatchObject({ text: `${inputName('kr_flow')} 일부만`, known: true, complete: true });
+    expect(partial.detail).toContain('있음 3');
+    expect(partial.detail).toContain('필요 5');
+    // 품질로만 판정한 일부(수 없음)도 완전한 문장.
+    expect(reasonTerm({ owner: 'feature', code: 'INPUT_PARTIAL', args: { input: 'kr_flow' } })).toMatchObject({ text: `${inputName('kr_flow')} 일부만`, complete: true });
     const unjudged = reasonTerm({
       owner: 'judge',
       code: 'UNJUDGED',
