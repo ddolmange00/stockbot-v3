@@ -68,7 +68,8 @@ stock-host     → 위 전부 (스케줄러·입출력·영속만)
 ## 6. 영속·이전·퇴역
 
 - **live runtime.sqlite = 세대 21** → 설치 = 21→26 사슬(22–25 는 이미 코드에 있음, 26 = `judge_view`). 리허설은 이 사슬 전체를 live 사본으로(세대 올리기 함정: 트리거 재파싱·frozen DDL·golden_migrate 경로 목록).
-- 열린 Shadow lot 4(KR-SHADOW-1, V4 판) → 사이드카 1회 변환 `stock_judge::migrate::from_manage_memory`(옛 바이트 보관, 되돌림 가능) — 리허설에서 pm·exit·ladder 변환 확인.
+- 열린 Shadow lot 4(KR-SHADOW-1, V4 판; open_positions 읽기 전용 확인 10-14) = **005830 S06 1.0.0 · 011780 S09 1.0.0 · 048410 S04_SWING_RETEST 1.0.0 · 090430 S03S 1.0.0** (position_state 8행은 닫힌 lot 포함 — 전부 stage INITIAL_RISK, 변환 거부 사유 0) → 사이드카 1회 변환 `stock_judge::migrate::from_manage_memory`(옛 사이드카 JSON 입력 — judge 는 host 를 import 하지 않음; 옛 바이트 보관, 되돌림 가능, 왕복 일치 시험) — 리허설에서 pm·exit·ladder 변환 확인.
+- 병합 때 리드: stock-judge 가 ../stock-reasons 경로 의존 → 84 의 stock-reasons crate 를 함께 넣고 Cargo.lock 을 `cargo metadata --offline` 으로 다시 만들어 커밋(배포 스크립트 --locked).
 - 퇴역 판: S04_SWING_BREAKOUT 1.0.0–1.3.0(V1–V3) — 등록부 상수 목록, 활성화·되돌리기 = PACKAGE_RETIRED 거절, 디렉터리는 그대로(package_set_hash 불변), 옛 기록 읽기 경로는 패키지 적재 없음(de 확인).
 
 ### 6-1. reducer 확장 `LadderRevised` (D3, 리드 승인 10-14)
