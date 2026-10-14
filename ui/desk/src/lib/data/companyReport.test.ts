@@ -35,7 +35,7 @@ import {
 } from './companyReport';
 import { LAYOUT_REVISION, cellKindOf, layoutTable, numericKind, periodColumn, renderOf, reportLayout, unitFits } from './companyReportLayout';
 import { ContractError } from './guard';
-import { causeView, digestLine, evidenceLabel, reasonParts, reportSay, textParts } from '../glossary-report';
+import { causeView, digestLine, evidenceLabel, reasonParts, reportSay, statedParts, textParts } from '../glossary-report';
 
 // ─────────────────────────────── 예시 문서 → 조회 모델 봉투 ───────────────────────────────
 
@@ -704,6 +704,16 @@ describe('glossary-report', () => {
     ]);
     expect(textParts('KOSPI')).toEqual([{ text: 'KOSPI', code: null, known: true, note: null }]);
     expect(textParts('C2_EMA21_PULLBACK')[0]).toMatchObject({ text: '21일 지수선 눌림', known: true });
+  });
+
+  it('원문 인용의 공시 값 표시(⟦ ⟧)만 따로 — 괄호는 그리지 않는다(8f 0bb7a934e)', () => {
+    expect(statedParts('고객 — “Apple accounted for ⟦22%⟧ of net revenue”')).toEqual([
+      { text: '고객 — “Apple accounted for ', stated: false },
+      { text: '22%', stated: true },
+      { text: ' of net revenue”', stated: false },
+    ]);
+    expect(statedParts('고객 (표: 주요 매출처)')).toEqual([{ text: '고객 (표: 주요 매출처)', stated: false }]);
+    expect(statedParts('')).toEqual([{ text: '', stated: false }]);
   });
 });
 

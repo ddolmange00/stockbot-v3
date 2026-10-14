@@ -13,7 +13,7 @@
    */
   import type { ReportCell, ReportEvidence, ReportTableData } from '../../../data/companyReport';
   import { cellKindOf, numericKind, periodColumn, renderOf, unitFits, type Render } from '../../../data/companyReportLayout';
-  import { causeView, evidenceLabel, reportSay, reportTip, textParts } from '../../../glossary-report';
+  import { causeView, evidenceLabel, reportSay, reportTip, statedParts, textParts } from '../../../glossary-report';
   import { tip } from '../../../shell/tooltip.svelte';
   import { cellNumber, moneyScale, scaledMoney, type MoneyScale } from './cellNumber';
   import EvidenceChip from './EvidenceChip.svelte';
@@ -99,7 +99,9 @@
   }
 
   function listing(): GridSpec {
-    return { header: true, rowLabel: !labelRepeats(), colLabel: (c) => c.label, colTip: () => null, colClass: plain, cellClass: plain, rowClass: plain };
+    // 고객 · 공급사 관계 칸은 미장 10-K 원문 인용(~700자)까지 담는다 — 읽을 만한 폭으로 줄바꿈(말줄임 없음).
+    const quote = (_r: string, colId: string) => (table.id === 'relations' && colId === 'relation' ? 'quote' : '');
+    return { header: true, rowLabel: !labelRepeats(), colLabel: (c) => c.label, colTip: () => null, colClass: plain, cellClass: quote, rowClass: plain };
   }
 
   function specOf(render: Render): GridSpec {
@@ -216,12 +218,16 @@
 </figure>
 
 {#snippet words(display: string, vocab: 'category' | 'value')}
-  {#each textParts(display, vocab) as part, i (i)}
-    {#if part.code !== null && !part.known}
-      <span class="unknown" use:tip={reportTip(reportSay('cause', part.code))}>{part.text}</span>
-    {:else if part.code !== null}
-      <span use:tip={part.note ? `${part.note} · 원 코드 ${part.code}` : `원 코드 ${part.code}`}>{part.text}</span>
-    {:else}{part.text}{/if}
+  {#each statedParts(display) as seg, j (j)}
+    {#if seg.stated}<b class="stated" use:tip={'공시에 적힌 값'}>{seg.text}</b>{:else}
+      {#each textParts(seg.text, vocab) as part, i (i)}
+        {#if part.code !== null && !part.known}
+          <span class="unknown" use:tip={reportTip(reportSay('cause', part.code))}>{part.text}</span>
+        {:else if part.code !== null}
+          <span use:tip={part.note ? `${part.note} · 원 코드 ${part.code}` : `원 코드 ${part.code}`}>{part.text}</span>
+        {:else}{part.text}{/if}
+      {/each}
+    {/if}
   {/each}
 {/snippet}
 
@@ -347,6 +353,18 @@
 
   .cell {
     overflow-wrap: anywhere;
+  }
+
+  /* 원문 인용 칸 — 좁은 열로 쪼개지지 않게 최소 폭, 한 줄이 너무 길지 않게 최대 폭(줄바꿈, 말줄임 없음). */
+  .cell.quote {
+    min-width: 18em;
+    max-width: 44em;
+    line-height: 1.45;
+  }
+
+  .stated {
+    font-weight: 600;
+    color: var(--ink);
   }
 
   .num {
