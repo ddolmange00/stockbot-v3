@@ -1000,6 +1000,52 @@ fn protect_after_prior_protect_terminal_resolution_is_allowed() {
     );
 }
 
+/// Lead 6e 10-14: an expired protective handoff is resolved by the runner's sweep
+/// (`HostService::expire_protect_handoffs`, every tick), not only when the account's next
+/// protective command arrives. At its TTL nothing is resolved; past it one `EXPIRY` row names
+/// the command, the handoff is no longer listed, and a later sweep writes nothing.
+#[test]
+fn an_expired_protective_handoff_is_resolved_by_the_sweep_without_a_later_command() {
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    seed_position(&temp.db("runtime.sqlite"));
+    let first = protective_until("protect-a", RiskReducing::Reduce, 3, 50);
+    persist(&mut surface, &first);
+    let first = dispatch(&mut surface, &first, 2);
+    let accepted = runtime.apply_human(&first, &auth(), now(3)).unwrap();
+    assert!(accepted.result.is_ok(), "{accepted:?}");
+
+    assert_eq!(
+        runtime.expire_protect_handoffs(now(50)).unwrap(),
+        0,
+        "not past its TTL"
+    );
+    assert_eq!(runtime.unresolved_protect_handoffs().unwrap().len(), 1);
+
+    assert_eq!(runtime.expire_protect_handoffs(now(51)).unwrap(), 1);
+    assert!(runtime.unresolved_protect_handoffs().unwrap().is_empty());
+    let conn = temp.db("runtime.sqlite");
+    let resolved: (String, String, String) = conn
+        .query_row(
+            "SELECT command_id,resolution,cause FROM human_handoff_resolutions",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        resolved,
+        (
+            "protect-a".to_owned(),
+            "EXPIRY".to_owned(),
+            "protect-a".to_owned()
+        )
+    );
+
+    assert_eq!(runtime.expire_protect_handoffs(now(60)).unwrap(), 0);
+    assert_eq!(count(&conn, "human_handoff_resolutions"), 1);
+}
+
 /// `GPT-AUTO-CHECK-0056` P0-3: the position revision is a counter, not a clock.
 ///
 /// Two states written inside the same nanosecond, and a state written after the
