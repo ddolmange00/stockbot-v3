@@ -65,12 +65,7 @@ fn bar() -> Option<String> {
 }
 
 fn numbers(values: &[Option<i64>]) -> Column {
-    Column::Number(
-        values
-            .iter()
-            .map(|value| value.and_then(|raw| num(raw)))
-            .collect(),
-    )
+    Column::Number(values.iter().map(|value| value.and_then(num)).collect())
 }
 
 fn input(subjects: usize, columns: Vec<(&str, Column)>) -> MatrixInput {

@@ -42,6 +42,9 @@ impl Machine for Entry {
 
 const ENTRY: &str = include_str!("../../../strategies/judge/entry.toml");
 
+/// One cell of the kernel table: the state and the three guards' verdicts (`None` = undecidable).
+type Cell = (EntryState, Option<bool>, Option<bool>, Option<bool>);
+
 /// The kernel's classify (stock-strategy eval `classify`): `None` = undecidable.
 fn outcome(invalidate: Option<bool>, arm: Option<bool>, trigger: Option<bool>) -> &'static str {
     match (invalidate, arm, trigger) {
@@ -88,7 +91,7 @@ fn every_cell_of_the_kernel_table_decides_the_same() {
     let catalogue = catalogue();
     let entry = Table::<Entry>::load(ENTRY, &catalogue, &Spelled).expect("entry");
     let verdicts = [Some(true), Some(false), None];
-    let mut cells = Vec::new();
+    let mut cells: Vec<Cell> = Vec::new();
     for state in [EntryState::Watch, EntryState::Armed] {
         for invalidate in verdicts {
             for arm in verdicts {
@@ -106,9 +109,7 @@ fn every_cell_of_the_kernel_table_decides_the_same() {
         })
         .collect::<Vec<_>>();
     let column =
-        |pick: fn(&(EntryState, Option<bool>, Option<bool>, Option<bool>)) -> Option<bool>| {
-            truths(&cells.iter().map(pick).collect::<Vec<_>>())
-        };
+        |pick: fn(&Cell) -> Option<bool>| truths(&cells.iter().map(pick).collect::<Vec<_>>());
     let input = MatrixInput {
         columns: ColumnInput::new(
             cells.len(),

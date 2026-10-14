@@ -17,7 +17,8 @@
 //!    at or above the mark and takes the highest of the rest (`raise_candidate`); a playbook lot
 //!    takes the highest offer of all and raises nothing when that one is at or above the mark
 //!    (`pm::raise`'s highest offer, the zone and invalid proposals taken "while higher", then
-//!    `walk_ladder`'s filter).
+//!    `walk_ladder`'s filter). Prices are compared as real numbers, at the larger of their
+//!    scales; a pair that cannot be raised to one scale is not compared (no raise on it).
 //! 3. **At most one add**, the first of the add order, after the raise. Where the axis says
 //!    `add_after_raise = false` (a V4 lot that is no playbook lot) a tick whose raise moved the
 //!    stop adds nothing (`walk_ladder` returns at the raise). Where it is true (a playbook lot,
@@ -27,6 +28,7 @@
 //!    of the scenario (design §4, M7): a breakout strengthens, an acted rejection weakens.
 //! 5. Every other action is kept, in machine then row order.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
@@ -377,17 +379,25 @@ pub fn settle(
                     dropped_raises.push((row.row.clone(), "LEVEL_UNKNOWN"));
                     continue;
                 };
-                if context.filter_each && context.mark.is_some_and(|mark| level.raw() >= mark.raw())
-                {
+                let below_mark = match context.mark {
+                    None => Some(true),
+                    Some(mark) => compare(level, mark).map(|order| order == Ordering::Less),
+                };
+                let Some(below_mark) = below_mark else {
+                    dropped_raises.push((row.row.clone(), "LEVEL_UNKNOWN"));
+                    continue;
+                };
+                if context.filter_each && !below_mark {
                     dropped_raises.push((row.row.clone(), "NOT_BELOW_MARK"));
                     continue;
                 }
                 let better = match &raise {
                     None => true,
-                    Some((held_rank, held)) => {
-                        level.raw() > held.level.raw()
-                            || (level.raw() == held.level.raw() && rank < *held_rank)
-                    }
+                    Some((held_rank, held)) => match compare(level, held.level) {
+                        Some(Ordering::Greater) => true,
+                        Some(Ordering::Equal) => rank < *held_rank,
+                        Some(Ordering::Less) | None => false,
+                    },
                 };
                 if better {
                     raise = Some((
@@ -407,14 +417,17 @@ pub fn settle(
         && let Some(highest) = &raise
         && context
             .mark
-            .is_some_and(|mark| highest.level.raw() >= mark.raw())
+            .is_some_and(|mark| compare(highest.level, mark) != Some(Ordering::Less))
     {
         dropped_raises.push((highest.row.clone(), "NOT_BELOW_MARK"));
         raise = None;
     }
     let raise_moves_stop = raise.as_ref().is_some_and(|raise| {
-        (context.align)(raise.level)
-            .is_some_and(|aligned| context.stop.is_none_or(|stop| aligned.raw() > stop.raw()))
+        (context.align)(raise.level).is_some_and(|aligned| {
+            context
+                .stop
+                .is_none_or(|stop| compare(aligned, stop) == Some(Ordering::Greater))
+        })
     });
 
     // 4 — revisions from the transitions.
@@ -505,6 +518,16 @@ pub fn compose_add(
         add,
         suppressed_adds,
     })
+}
+
+/// `a` against `b` as real numbers: both raised to the larger scale, so no digit is dropped
+/// (`Fixed` equality is literal per scale). `None` when the rescale overflows: the caller treats
+/// such a pair as not comparable - a raise is not taken on it, the stop not called moved.
+fn compare(a: Price, b: Price) -> Option<Ordering> {
+    let scale = a.scale().max(b.scale());
+    let a = a.normalize_to(scale).ok()?;
+    let b = b.normalize_to(scale).ok()?;
+    Some(a.raw().cmp(&b.raw()))
 }
 
 fn rank(list: &[RowRef], row: &RowRef, what: &str) -> Result<usize, JudgeError> {

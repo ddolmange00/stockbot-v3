@@ -1559,6 +1559,7 @@ fn every_eval_error_has_a_distinct_code_and_says_where() {
             EvalError::InputTypeMismatch { .. } => "INPUT_TYPE_MISMATCH",
             EvalError::InvalidInputName { .. } => "INVALID_INPUT_NAME",
             EvalError::DuplicateInput { .. } => "DUPLICATE_INPUT",
+            EvalError::ColumnShape { .. } => "COLUMN_SHAPE",
             EvalError::InGuard { .. } => "IN_GUARD",
             EvalError::EntryMismatch { .. } => "ENTRY_MISMATCH",
         }
@@ -1612,6 +1613,12 @@ fn every_eval_error_has_a_distinct_code_and_says_where() {
                 name: "close".to_owned(),
             },
             "input `close` is supplied more than once",
+        ),
+        (
+            EvalError::ColumnShape {
+                name: "a".to_owned(),
+            },
+            "column `a` does not fit the column input's subjects",
         ),
         (
             EvalError::InGuard {

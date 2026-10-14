@@ -1,8 +1,8 @@
 //! Goldens of the guard language's binding seam and its two evaluation widths (judgment layer
 //! design §5-0, lead 6e 2026-10-14): the one Kleene table on both widths, `compile_with` through
 //! a binder of one's own, the column evaluation agreeing subject by subject with the single
-//! one, and the column input's shape refusals. `golden_eval.rs` is untouched: the package
-//! guards' behaviour through `Program::compile` is pinned there.
+//! one, and the column input's shape refusals. The package guards' behaviour through
+//! `Program::compile` stays pinned in `golden_eval.rs` (whose error table names `COLUMN_SHAPE`).
 
 use std::collections::BTreeSet;
 
@@ -148,8 +148,8 @@ struct Subject {
     k: Option<&'static str>,
 }
 
-/// Every combination of three values for each of the five inputs: 243 subjects, four words
-/// and a partly used fifth.
+/// Every combination of three values for each of the five inputs: 243 subjects, four words,
+/// the fourth partly used.
 fn subjects() -> Vec<Subject> {
     let xs = [Some(number(10, 1)), Some(number(2, 0)), None];
     let ys = [Some(number(15, 1)), Some(number(2, 0)), None];
