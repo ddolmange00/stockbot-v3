@@ -1,0 +1,399 @@
+//! The gate machine (`strategies/judge/gate.toml`, map I: one chain, the class decides which
+//! rows apply) on hand-traced requests: a protective sell held for a working sell (cancel
+//! first) or outside matching; a discretionary sell without a usable quote; a reduce with no
+//! quote passing; a pyramid with no book; a leg in the VI resume; unread truth leaving the
+//! request undecided; the ledger's silent wait with its escalation; a raise outside the manage
+//! window; entries held for truth (a starter never), refused once the hold ran out or for a
+//! quote from the future, passing from a held state, refused for the session after the venue
+//! refused, a replay passing without a quote.
+
+mod common;
+
+use std::collections::BTreeMap;
+
+use common::{Spelled, catalogue, chain_row, independent_rows, num, pattern};
+use stock_judge::machines::{Gate, GateState};
+use stock_judge::{
+    AtomMatrix, ComposeOrder, Machine, MatrixInput, Outcome, Subject, Table, decide_batch,
+};
+use stock_strategy::eval::{Column, ColumnInput};
+
+const GATE: &str = include_str!("../../../strategies/judge/gate.toml");
+
+fn codes(values: &[Option<&str>]) -> Column {
+    Column::Code(
+        values
+            .iter()
+            .map(|value| value.map(str::to_owned))
+            .collect(),
+    )
+}
+
+fn decision_actions(decisions: &stock_judge::Decisions<Gate>) -> Vec<String> {
+    match &decisions.chain {
+        Outcome::Decided(decision) => decision
+            .actions
+            .iter()
+            .map(|action| format!("{:?}({})", action.verb, action.args.join(", ")))
+            .collect(),
+        Outcome::Unjudged { .. } => Vec::new(),
+    }
+}
+
+fn next(decisions: &stock_judge::Decisions<Gate>) -> Option<GateState> {
+    match &decisions.chain {
+        Outcome::Decided(decision) => Some(decision.next),
+        Outcome::Unjudged { .. } => None,
+    }
+}
+
+#[test]
+fn the_gate_table_loads_ranks_nothing_and_has_no_unreachable_row() {
+    let catalogue = catalogue();
+    let order = ComposeOrder::load(common::COMPOSE).expect("compose");
+    let gate = Table::<Gate>::load(GATE, &catalogue, &Spelled).expect("gate");
+    order
+        .check_rows(
+            Gate::ID,
+            gate.rows()
+                .iter()
+                .map(|r| (r.id.as_str(), r.actions.as_slice())),
+        )
+        .expect("gate holds, it sells, raises and adds nothing");
+    assert!(stock_judge::property::findings(&gate, &catalogue).is_empty());
+}
+
+/// | # | class | state | event | facts | row |
+/// |---|---|---|---|---|---|
+/// | 0 | P | Requested | request | a sell working | g17p: cancel first, EXIT_WORKING |
+/// | 1 | P | Requested | request | outside matching | g5o: SESSION_CLOSED |
+/// | 2 | D | Requested | request | quote ABSENT | g15d: QUOTE_UNUSABLE |
+/// | 3 | R | Requested | request | quote ABSENT | passes (an absent quote holds no limit) |
+/// | 4 | A pyramid | Requested | request | no book, unquoted adds off | g15p: QUOTE_UNUSABLE |
+/// | 5 | A leg | Requested | request | VI RESUMING | g16a: VI_ACTIVE |
+/// | 6 | D | Requested | request | truth unread | undecided at g11 (held, the cause kept) |
+/// | 7 | P | Requested | request | ledger 0 | g20p: waits; g20x escalates LEDGER_BEHIND |
+/// | 8 | S | Requested | request | outside the manage window | g5s: SESSION_CLOSED |
+/// | 9 | E | Requested | request | truth LAPSED, hold open | g11h → HeldTruth |
+/// | 10 | E | HeldTruth | request | truth LAPSED, hold ran out | g11e1: TRUTH_LAPSED → Requested |
+/// | 11 | E | Requested | request | quote AHEAD | g15e2: QUOTE_AHEAD |
+/// | 12 | E starter | Requested | request | truth LAPSED | g11e1 (a starter is never held) |
+/// | 13 | E | HeldQuote | request | all clear | pass → Requested |
+/// | 14 | E | RefusedToday | request | refused this session | t0: released |
+/// | 15 | E | Requested | entry_rejected | — | t0r → RefusedToday |
+/// | 16 | E replay | Requested | request | quote ABSENT | passes |
+#[test]
+fn every_class_stops_at_its_gate_as_traced() {
+    let catalogue = catalogue();
+    let gate = Table::<Gate>::load(GATE, &catalogue, &Spelled).expect("gate");
+    let states = [
+        GateState::Requested,
+        GateState::Requested,
+        GateState::Requested,
+        GateState::Requested,
+        GateState::Requested,
+        GateState::Requested,
+        GateState::Requested,
+        GateState::Requested,
+        GateState::Requested,
+        GateState::Requested,
+        GateState::HeldTruth,
+        GateState::Requested,
+        GateState::Requested,
+        GateState::HeldQuote,
+        GateState::RefusedToday,
+        GateState::Requested,
+        GateState::Requested,
+    ];
+    let subjects = states
+        .iter()
+        .enumerate()
+        .map(|(index, state)| Subject {
+            state: *state,
+            event: Some(
+                if index == 15 {
+                    "entry_rejected"
+                } else {
+                    "request"
+                }
+                .to_owned(),
+            ),
+        })
+        .collect::<Vec<_>>();
+    let matched = Some("MATCHED");
+    let lapsed = Some("LAPSED");
+    let usable = Some("USABLE");
+    let absent = Some("ABSENT");
+    let clear = Some("CLEAR");
+    let columns = vec![
+        ("class_protective", pattern("TTFFFFFTF FFFFFFFF")),
+        ("class_discretionary", pattern("FFTFFFTFF FFFFFFFF")),
+        ("class_reduce", pattern("FFFTFFFFF FFFFFFFF")),
+        ("class_raise", pattern("FFFFFFFFT FFFFFFFF")),
+        ("class_add", pattern("FFFFTTFFF FFFFFFFF")),
+        ("class_pyramid", pattern("FFFFTFFFF FFFFFFFF")),
+        ("class_entry", pattern("FFFFFFFFF TTTTTTTT")),
+        ("class_starter", pattern("FFFFFFFFF FFFTFFFF")),
+        ("in_starter_band", pattern("FFFFFFFFF FFFTFFFF")),
+        ("manage_window", pattern("TTTTTTTTF TTTTTTTT")),
+        ("matching_window", pattern("TFTTTTTTT TTTTTTTT")),
+        ("add_window_open", pattern("TTTTTTTTT TTTTTTTT")),
+        ("session_regular", pattern("TTTTTTTTT TTTTTTTT")),
+        ("session_known", pattern("TTTTTTTTT TTTTTTTT")),
+        ("decision_data_actionable", pattern("TTTTTTTTT TTTTTTTT")),
+        ("entry_hold_window_open", pattern("FFFFFFFFF TFFTTFFF")),
+        ("risk_sizing", pattern("TTTTTTTTT TTTTTTTT")),
+        ("scenario_has_stop", pattern("TTTTTTTTT TTTTTTTT")),
+        ("market_event_age_ns", Column::Number(vec![num(1); 17])),
+        ("market_stale_ns", Column::Number(vec![num(900); 17])),
+        ("replay_mode", pattern("FFFFFFFFF FFFFFFFT")),
+        ("sell_working", pattern("TFFFFFFFF FFFFFFFF")),
+        ("ledger_lt_qty", pattern("FFFFFFFTF FFFFFFFF")),
+        ("ledger_le_zero", pattern("FFFFFFFTF FFFFFFFF")),
+        ("refused_today", pattern("FFFFFFFFF FFFFFTFF")),
+        (
+            "truth_state",
+            codes(&[
+                matched, matched, matched, matched, matched, matched, None, matched, matched,
+                lapsed, lapsed, matched, lapsed, matched, matched, matched, matched,
+            ]),
+        ),
+        (
+            "quote_state",
+            codes(&[
+                usable,
+                usable,
+                absent,
+                absent,
+                absent,
+                usable,
+                usable,
+                usable,
+                usable,
+                usable,
+                usable,
+                Some("AHEAD"),
+                usable,
+                usable,
+                usable,
+                usable,
+                absent,
+            ]),
+        ),
+        (
+            "vi_state",
+            codes(&[
+                clear,
+                clear,
+                clear,
+                clear,
+                clear,
+                Some("RESUMING"),
+                clear,
+                clear,
+                clear,
+                clear,
+                clear,
+                clear,
+                clear,
+                clear,
+                clear,
+                clear,
+                clear,
+            ]),
+        ),
+    ];
+    let input = MatrixInput {
+        columns: ColumnInput::new(17, columns).expect("columns"),
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &gate.predicates()).expect("atoms");
+    let out = decide_batch(&gate, &subjects, &atoms).expect("decided");
+
+    let rows: Vec<String> = out.iter().map(chain_row).collect();
+    assert_eq!(
+        rows,
+        [
+            "g17p",
+            "g5o",
+            "g15d",
+            "default",
+            "g15p",
+            "g16a",
+            "UNJUDGED:g11",
+            "g20p",
+            "g5s",
+            "g11h",
+            "g11e1",
+            "g15e2",
+            "g11e1",
+            "pass",
+            "t0",
+            "t0r",
+            "default"
+        ]
+    );
+    assert_eq!(
+        decision_actions(&out[0]),
+        ["Cancel(PROTECT_CANCEL_FIRST)", "Hold(EXIT_WORKING)"]
+    );
+    assert_eq!(decision_actions(&out[2]), ["Hold(QUOTE_UNUSABLE)"]);
+    assert_eq!(independent_rows(&out[7]), ["g20x"]);
+    assert!(decision_actions(&out[7]).is_empty());
+    assert_eq!(next(&out[9]), Some(GateState::HeldTruth));
+    assert!(decision_actions(&out[9]).is_empty());
+    assert_eq!(next(&out[10]), Some(GateState::Requested));
+    assert_eq!(decision_actions(&out[10]), ["Record(TRUTH_LAPSED)"]);
+    assert_eq!(decision_actions(&out[11]), ["Record(QUOTE_AHEAD)"]);
+    assert_eq!(next(&out[13]), Some(GateState::Requested));
+    assert_eq!(
+        decision_actions(&out[14]),
+        ["ReleaseTrigger(ENTRY_REFUSED_THIS_SESSION)"]
+    );
+    assert_eq!(next(&out[15]), Some(GateState::RefusedToday));
+}
+
+/// A trigger refused for its score is released `WATCH_BELOW_THRESHOLD` by its row (H9, M12 - no
+/// prefix read); a starter's score refusal is its sizing family's (`CAPITAL_DENY`, written
+/// STARTER_REFUSED by the effector).
+///
+/// | # | request | score | row |
+/// |---|---|---|---|
+/// | 0 | trigger | coverage low | g19c1 |
+/// | 1 | trigger | under the threshold | g19c2 |
+/// | 2 | starter | under the threshold (CAPITAL_DENY) | g19e2 |
+#[test]
+fn a_score_refusal_releases_its_trigger_watch_below_threshold() {
+    let catalogue = catalogue();
+    let gate = Table::<Gate>::load(GATE, &catalogue, &Spelled).expect("gate");
+    let subjects = (0..3)
+        .map(|_| Subject {
+            state: GateState::Requested,
+            event: Some("request".to_owned()),
+        })
+        .collect::<Vec<_>>();
+    let all = |code: &str| codes(&[Some(code), Some(code), Some(code)]);
+    let columns = vec![
+        ("class_entry", pattern("TTT")),
+        ("class_starter", pattern("FFT")),
+        ("in_starter_band", pattern("FFT")),
+        ("session_regular", pattern("TTT")),
+        ("session_known", pattern("TTT")),
+        ("add_window_open", pattern("TTT")),
+        ("market_event_age_ns", Column::Number(vec![num(1); 3])),
+        ("market_stale_ns", Column::Number(vec![num(900); 3])),
+        ("risk_sizing", pattern("TTT")),
+        ("scenario_has_stop", pattern("TTT")),
+        ("truth_state", all("MATCHED")),
+        ("quote_state", all("USABLE")),
+        ("vi_state", all("CLEAR")),
+        ("entry_score_coverage_low", pattern("TFF")),
+        ("entry_score_below_threshold", pattern("FTT")),
+        ("entry_size_capital_deny", pattern("TTT")),
+    ];
+    let input = MatrixInput {
+        columns: ColumnInput::new(3, columns).expect("columns"),
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &gate.predicates()).expect("atoms");
+    let out = decide_batch(&gate, &subjects, &atoms).expect("decided");
+    let rows: Vec<String> = out.iter().map(chain_row).collect();
+    assert_eq!(rows, ["g19c1", "g19c2", "g19e2"]);
+    assert_eq!(
+        decision_actions(&out[0]),
+        [
+            "Record(SCORE_COVERAGE_LOW)",
+            "ReleaseTrigger(WATCH_BELOW_THRESHOLD)"
+        ]
+    );
+    assert_eq!(decision_actions(&out[2]), ["Record(CAPITAL_DENY)"]);
+}
+
+/// The draft's standing first (plan.rs standing, gate 1; plan_starters 1-2):
+///
+/// | # | request | state | facts | row |
+/// |---|---|---|---|---|
+/// | 0 | trigger | HeldTruth | the draft went stale | g0h: released TRUTH_HOLD_ENDED → Requested |
+/// | 1 | trigger | Requested | the draft went stale | g0a: skipped STALE_DRAFT |
+/// | 2 | trigger | Requested | its intent registered | g0r: only marked ordered |
+/// | 3 | starter | Requested | starter_standing refuses | g0s1: STARTER_STALE |
+#[test]
+fn a_draft_that_no_longer_stands_is_skipped_first() {
+    let catalogue = catalogue();
+    let gate = Table::<Gate>::load(GATE, &catalogue, &Spelled).expect("gate");
+    let subjects = [
+        GateState::HeldTruth,
+        GateState::Requested,
+        GateState::Requested,
+        GateState::Requested,
+    ]
+    .iter()
+    .map(|state| Subject {
+        state: *state,
+        event: Some("request".to_owned()),
+    })
+    .collect::<Vec<_>>();
+    let columns = vec![
+        ("class_entry", pattern("TTTT")),
+        ("class_starter", pattern("FFFT")),
+        ("draft_stale", pattern("TTFF")),
+        ("intent_registered", pattern("FFTF")),
+        ("starter_stale", pattern("FFFT")),
+        ("in_starter_band", pattern("FFFT")),
+    ];
+    let input = MatrixInput {
+        columns: ColumnInput::new(4, columns).expect("columns"),
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &gate.predicates()).expect("atoms");
+    let out = decide_batch(&gate, &subjects, &atoms).expect("decided");
+    let rows: Vec<String> = out.iter().map(chain_row).collect();
+    assert_eq!(rows, ["g0h", "g0a", "g0r", "g0s1"]);
+    assert_eq!(
+        decision_actions(&out[0]),
+        ["ReleaseTrigger(TRUTH_HOLD_ENDED)"]
+    );
+    assert_eq!(next(&out[0]), Some(GateState::Requested));
+    assert!(decision_actions(&out[1]).is_empty());
+}
+
+/// The stop breach's request (exit x3, extended e3) after the session: a print that cannot be
+/// acted on holds (mark_step: the matching window first, then the quality), a lot the lattice
+/// cannot act on (no positive R) waits - each with the price fed to the reducer, which arms the
+/// deadline - and a deadline's sell reads no print.
+///
+/// | # | request | matching | print actionable | inputs ready | row |
+/// |---|---|---|---|---|---|
+/// | 0 | stop breach | T | F | T | g6p: DATA_NOT_ACTIONABLE |
+/// | 1 | stop breach | F | F | T | g5o: SESSION_CLOSED |
+/// | 2 | stop breach | T | T | F | g20i: waits |
+/// | 3 | deadline | T | F | F | passes |
+/// | 4 | stop breach | T | T | T | passes |
+#[test]
+fn the_stop_breach_request_holds_its_print_after_the_session_and_waits_without_an_r() {
+    let catalogue = catalogue();
+    let gate = Table::<Gate>::load(GATE, &catalogue, &Spelled).expect("gate");
+    let subjects = (0..5)
+        .map(|_| Subject {
+            state: GateState::Requested,
+            event: Some("request".to_owned()),
+        })
+        .collect::<Vec<_>>();
+    let columns = vec![
+        ("class_protective", pattern("TTTTT")),
+        ("request_stop_breach", pattern("TTTFT")),
+        ("matching_window", pattern("TFTTT")),
+        ("decision_data_actionable", pattern("FFTFT")),
+        ("pm_inputs_ready", pattern("TTFFT")),
+    ];
+    let input = MatrixInput {
+        columns: ColumnInput::new(5, columns).expect("columns"),
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &gate.predicates()).expect("atoms");
+    let out = decide_batch(&gate, &subjects, &atoms).expect("decided");
+    let rows: Vec<String> = out.iter().map(chain_row).collect();
+    assert_eq!(rows, ["g6p", "g5o", "g20i", "default", "default"]);
+    assert_eq!(decision_actions(&out[0]), ["Hold(DATA_NOT_ACTIONABLE)"]);
+    assert!(decision_actions(&out[2]).is_empty());
+}

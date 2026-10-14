@@ -1,0 +1,36 @@
+# The add a zone event asks for (design appendix A a1-a3): pending until an add is taken or the
+# close falls back to the broken band's low; while pending it asks every bar, after the tick's
+# raise (compose).
+# States: None - PendingBreakout - PendingRetest.
+
+[table]
+machine = "zone.add"
+version = "zone.add.2026-10-14.1"
+events = ["bar"]
+
+[[row]]
+id = "a1"
+state = ["PendingBreakout", "PendingRetest"]
+event = "bar"
+when = "adds_taken_since_pending OR NOT close_gt_support_band_lo"
+next = "None"
+
+[[row]]
+id = "a2b"
+state = ["PendingBreakout"]
+event = "bar"
+when = "TRUE"
+do = ["ask_add(PM_ADD_ZONE_BREAKOUT)"]
+code = "PM_ADD_ZONE_BREAKOUT"
+
+[[row]]
+id = "a2r"
+state = ["PendingRetest"]
+event = "bar"
+when = "TRUE"
+do = ["ask_add(PM_ADD_ZONE_RETEST)"]
+code = "PM_ADD_ZONE_RETEST"
+
+[[row]]
+id = "default"
+when = "TRUE"

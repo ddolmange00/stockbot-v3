@@ -2316,18 +2316,20 @@ def test_pbr_and_bps_are_computed_from_the_price_response_shares(tmp_path) -> No
     assert snapshot.face_value == 100.0
 
     valuation = analysis.valuation
-    # 주값 = KIS 통상 pbr(fixture 1.00). BPS = 가/PBR.
-    assert valuation.pbr == pytest.approx(1.0)
-    assert valuation.bps == pytest.approx(70_100 / 1.0)
+    # G4: 가격 = 완료 일봉의 마지막 종가(10:00 KST 기준 07-29 = 70,099 — 장중 70,100 이 아님),
+    # BPS = 자본 ÷ 상장주식수 = 70,000, PBR = 그 둘의 비. KIS 통상 pbr(fixture 1.00)은 참고.
+    assert snapshot.completed_close == pytest.approx(70_099.0)
+    own_pbr = 70_099 / (350_000_000_000_000 / 5_000_000_000)
+    assert valuation.price == pytest.approx(70_099.0)
+    assert valuation.per == pytest.approx(70_099 / 5_900)
+    assert valuation.bps == pytest.approx(70_000.0)
+    assert valuation.pbr == pytest.approx(own_pbr)
     assert valuation.shares_outstanding == 5_000_000_000.0
     assert valuation.shares_basis == "COMMON_LISTED"
-    assert valuation.bps_source == "kis" and valuation.pbr_source == "kis"
-    # 교차검증 상대 = 자체 재무 PBR(≈1.0014). ±10% 안 → mismatch False.
-    self_pbr = 70_100 / (350_000_000_000_000 / 5_000_000_000)
-    assert valuation.kis_reference_pbr == pytest.approx(self_pbr)
-    assert valuation.pbr_reference_deviation_pct == pytest.approx(
-        (self_pbr - 1.0) / 1.0 * 100
-    )
+    assert valuation.bps_source == "self" and valuation.pbr_source == "self"
+    # 참고 = KIS 통상 1.00, 괴리 = 이 PBR(≈1.0014) 대비. ±10% 안 → mismatch False.
+    assert valuation.kis_reference_pbr == pytest.approx(1.0)
+    assert valuation.pbr_reference_deviation_pct == pytest.approx((own_pbr - 1.0) * 100)
     assert valuation.pbr_reference_mismatch is False
     assert "valuation_shares_outstanding" not in analysis.missing_capabilities
     assert CompanyAnalysisStore(tmp_path).load("KR", "005930").valuation == valuation
@@ -2335,20 +2337,21 @@ def test_pbr_and_bps_are_computed_from_the_price_response_shares(tmp_path) -> No
 
 def test_pbr_cross_check_flags_when_self_disagrees_with_kis(tmp_path) -> None:
     quote = _FakeQuoteClient()
-    quote.reference_pbr = "1.15"   # 주값 KIS 1.15 · 자체 ≈1.0014 → 약 -12.9%
+    quote.reference_pbr = "1.15"   # 참고 KIS 1.15 · 기준 ≈1.0014 → 약 -12.9%
 
     analysis = _produce(tmp_path, quote)
 
     valuation = analysis.valuation
-    assert valuation.pbr == pytest.approx(1.15)                 # 주값은 KIS
-    assert valuation.pbr_source == "kis"
-    assert valuation.kis_reference_pbr == pytest.approx(70_100 / 70_000)  # 자체
+    assert valuation.pbr == pytest.approx(70_099 / 70_000)      # 기준(G4), KIS 아님
+    assert valuation.pbr_source == "self"
+    assert valuation.kis_reference_pbr == pytest.approx(1.15)   # 참고
     assert valuation.pbr_reference_mismatch is True
     assert valuation.pbr_reference_deviation_pct < -10.0
 
 
-def test_shares_missing_keeps_pbr_none_and_states_the_reason(tmp_path) -> None:
-    """후보 pin 재분석처럼 KIS 시세를 부르지 않는 경로는 분모가 없다 — 지어내지 않는다."""
+def test_without_a_completed_close_no_valuation_is_made_and_the_reason_stays(tmp_path) -> None:
+    """후보 pin 재분석처럼 일봉 시계열을 받지 않는 경로는 배수의 가격(완료 종가)이 없다 — 장중 표시
+    가격으로 나누지 않고(G4) 밸류에이션을 만들지 않으며, 그 사유를 남긴다."""
     def market_loader(inner: CompanyAnalysisRequest):
         return SectionLoad(
             evidence=SourceEvidence(
@@ -2364,10 +2367,9 @@ def test_shares_missing_keeps_pbr_none_and_states_the_reason(tmp_path) -> None:
 
     analysis = _produce(tmp_path, None, market_loader=market_loader)
 
-    assert analysis.valuation.bps is None and analysis.valuation.pbr is None
-    assert analysis.valuation.shares_outstanding is None
-    assert analysis.valuation.kis_reference_pbr is None
-    assert "valuation_shares_outstanding" in analysis.missing_capabilities
+    assert analysis.valuation is None
+    assert "valuation_completed_close" in analysis.missing_capabilities
+    assert "valuation_shares_outstanding" not in analysis.missing_capabilities
 
 
 def test_piotroski_is_projected_from_the_same_scanner_gate(tmp_path) -> None:

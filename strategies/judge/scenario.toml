@@ -1,0 +1,93 @@
+# The scenario machine (design appendix E, map F9-F12, E15): the one writer of a candidate's
+# scenario and of a held lot's - a revision is this table's `revise` (refused in any other).
+# States: Own - BrkPb - Support - Closed; the revision number and the support depth are its
+# memory.
+#
+# Events: discovery (a ScenarioReady candidate on the discovery pass: revise_setup, then
+# revise_to_support); zone_strengthen / zone_weaken (compose's revision from the zone machine's
+# breakout or acted rejection on a held lot - settled with that tick's compose: a sell drops
+# ladder.revise as compose drops it); entry_wait (the entry machine's step of an X-model
+# candidate ended in a wait).
+#
+# S7-7 (decided, the tag leaves a refused BRK -> BRK-PB revision open on the old scenario with a
+# fault): a refused revision tries the support revision once on the same event, else closes the
+# candidate STRUCTURE_LOST. D3 (decided): the zone breakout's strengthening lays new legs
+# (ladder.revise, PositionEvent::LadderRevised). Both are on the replay's explained list.
+
+[table]
+machine = "scenario"
+version = "scenario.2026-10-14.1"
+events = ["discovery", "zone_strengthen", "zone_weaken", "entry_wait"]
+
+[[row]]
+id = "s1"
+state = ["Own"]
+event = "discovery"
+when = "revisable_setup AND first_revision AND NOT has_support AND after_breakout_now AND NOT after_breakout_at_ready AND brkpb_revision_ok"
+next = "BrkPb"
+do = ["revise(BRK_TO_BRK_PB)"]
+code = "BRK_TO_BRK_PB"
+
+[[row]]
+id = "s2s"
+state = ["Own"]
+event = "discovery"
+when = "revisable_setup AND first_revision AND NOT has_support AND after_breakout_now AND NOT after_breakout_at_ready AND brkpb_revision_refused AND next_support_found"
+next = "Support"
+do = ["record(SCENARIO_REVISION_REFUSED)", "revise(NEXT_SUPPORT)"]
+code = "SCENARIO_NEXT_SUPPORT"
+
+[[row]]
+id = "s2c"
+state = ["Own"]
+event = "discovery"
+when = "revisable_setup AND first_revision AND NOT has_support AND after_breakout_now AND NOT after_breakout_at_ready AND brkpb_revision_refused AND NOT next_support_found"
+next = "Closed"
+do = ["record(SCENARIO_REVISION_REFUSED)", "candidate.close(STRUCTURE_LOST)"]
+code = "SCENARIO_REVISION_REFUSED"
+
+[[row]]
+id = "s3"
+state = ["Own", "BrkPb", "Support"]
+event = "discovery"
+when = "revisable_setup AND structure_floor_known AND x_close_broken_since_ready AND next_support_found"
+next = "Support"
+do = ["revise(NEXT_SUPPORT)"]
+code = "SCENARIO_NEXT_SUPPORT"
+
+[[row]]
+id = "s3r"
+state = ["Own", "BrkPb", "Support"]
+event = "discovery"
+when = "revisable_setup AND structure_floor_known AND x_close_broken_since_ready AND next_support_refused"
+do = ["record(SCENARIO_REVISION_REFUSED)"]
+code = "SCENARIO_REVISION_REFUSED"
+
+[[row]]
+id = "s5"
+state = ["Own", "BrkPb", "Support"]
+event = "zone_strengthen"
+when = "TRUE"
+next = "Support"
+do = ["revise(STRENGTHENED)", "ladder.revise(revised_legs)"]
+code = "SCENARIO_STRENGTHENED"
+
+[[row]]
+id = "s6"
+state = ["Own", "BrkPb", "Support"]
+event = "zone_weaken"
+when = "TRUE"
+do = ["revise(WEAKENED)"]
+code = "SCENARIO_WEAKENED"
+
+[[row]]
+id = "s7"
+state = ["Own", "BrkPb", "Support"]
+event = "entry_wait"
+when = "x_model AND trigger_break_first"
+do = ["record(SCENARIO_WEAKENED)"]
+code = "SCENARIO_WEAKENED"
+
+[[row]]
+id = "default"
+when = "TRUE"

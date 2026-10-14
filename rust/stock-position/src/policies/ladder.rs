@@ -143,45 +143,78 @@ pub struct RaiseInputs<'a> {
     pub params: &'a LadderParams,
 }
 
-/// The highest stop the ladder asks for at this decision, and which stage
-/// asked — before tick alignment and before the raise-only comparison, which
-/// are the caller's.
+/// Stage 2's level: the daily higher low less `ceil(cushion_atr × ATR)` — `None` without both
+/// facts (the level function `hl_less_cushion`).
+///
+/// # Errors
+///
+/// Arithmetic overflow.
+pub fn structure_level(
+    facts: &LadderFacts,
+    params: &LadderParams,
+) -> Result<Option<i64>, PositionError> {
+    let (Some(low), Some(atr)) = (facts.daily_higher_low, facts.daily_atr) else {
+        return Ok(None);
+    };
+    let cushion = params.cushion_atr.mul_ceil(atr.raw())?;
+    low.raw()
+        .checked_sub(cushion)
+        .map(Some)
+        .ok_or(PositionError::Overflow("ladder.structure"))
+}
+
+/// Stage 2 asks for its level ([`structure_level`]): positive and under the mark.
+///
+/// # Errors
+///
+/// Arithmetic overflow.
+pub fn structure_stage(inputs: &RaiseInputs<'_>) -> Result<Option<Price>, PositionError> {
+    match structure_level(inputs.facts, inputs.params)? {
+        Some(level) if level > 0 && level < inputs.mark.raw() => {
+            Ok(Some(Price::new(level, inputs.mark.scale())?))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Stages 1 and 1′ ask for break-even ([`breakeven_level`]): under the mark, and either no
+/// daily higher low with the intraday low at or above break-even (1) or the excursion at
+/// `breakeven_fallback_mfe_r` R (1′).
 ///
 /// # Errors
 ///
 /// Arithmetic overflow, or a non-positive break-even.
-pub fn raise_candidate(inputs: &RaiseInputs<'_>) -> Result<Option<(Rule, Price)>, PositionError> {
-    let mark = inputs.mark.raw();
-    let mut best: Option<(Rule, i64)> = None;
-    // Stage 2: under the daily higher low.
-    if let (Some(low), Some(atr)) = (inputs.facts.daily_higher_low, inputs.facts.daily_atr) {
-        let cushion = inputs.params.cushion_atr.mul_ceil(atr.raw())?;
-        let candidate = low
-            .raw()
-            .checked_sub(cushion)
-            .ok_or(PositionError::Overflow("ladder.structure"))?;
-        if candidate > 0 && candidate < mark {
-            best = Some((Rule::StructureBreakeven, candidate));
-        }
-    }
-    // Stages 1 and 1′: break-even.
-    let breakeven = breakeven_level(inputs.avg, inputs.params.breakeven_cost)?.raw();
+pub fn breakeven_stage(inputs: &RaiseInputs<'_>) -> Result<Option<Price>, PositionError> {
+    let breakeven = breakeven_level(inputs.avg, inputs.params.breakeven_cost)?;
     let intraday = inputs.facts.daily_higher_low.is_none()
         && inputs
             .facts
             .intraday_low
-            .is_some_and(|low| low.raw() >= breakeven);
+            .is_some_and(|low| low.raw() >= breakeven.raw());
     let fallback = inputs.per_share_risk.raw() > 0
         && inputs
             .params
             .breakeven_fallback_mfe_r
             .at_or_above(inputs.mfe_numerator, inputs.per_share_risk.raw())?;
-    if breakeven < mark && (intraday || fallback) && best.is_none_or(|(_, level)| breakeven > level)
-    {
-        best = Some((Rule::BreakevenArm, breakeven));
-    }
-    best.map(|(rule, raw)| Ok((rule, Price::new(raw, inputs.mark.scale())?)))
-        .transpose()
+    Ok((breakeven.raw() < inputs.mark.raw() && (intraday || fallback)).then_some(breakeven))
+}
+
+/// The highest stop the ladder asks for at this decision, and which stage
+/// asked — before tick alignment and before the raise-only comparison, which
+/// are the caller's. Break-even wins only above stage 2's level.
+///
+/// # Errors
+///
+/// Arithmetic overflow, or a non-positive break-even.
+pub fn raise_candidate(inputs: &RaiseInputs<'_>) -> Result<Option<(Rule, Price)>, PositionError> {
+    let structure = structure_stage(inputs)?;
+    let breakeven = breakeven_stage(inputs)?;
+    Ok(match (structure, breakeven) {
+        (Some(level), Some(even)) if even.raw() > level.raw() => Some((Rule::BreakevenArm, even)),
+        (Some(level), _) => Some((Rule::StructureBreakeven, level)),
+        (None, Some(even)) => Some((Rule::BreakevenArm, even)),
+        (None, None) => None,
+    })
 }
 
 /// §7-1b: whether to add now (module doc). `inputs.lean` is not read.
@@ -243,8 +276,13 @@ pub fn propose_playbook_add(
     sized_add(inputs, params)
 }
 
-/// §7-1b's size and stop check, shared by both adds.
-fn sized_add(
+/// §7-1b's size and stop check, shared by both adds: the previous leg × the size ratio, at
+/// least one share, and the stop the add brings under its price.
+///
+/// # Errors
+///
+/// Scale mismatches and arithmetic overflow.
+pub fn sized_add(
     inputs: &PyramidInputs,
     params: &LadderParams,
 ) -> Result<PyramidVerdict, PositionError> {

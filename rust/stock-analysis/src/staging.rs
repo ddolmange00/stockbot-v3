@@ -170,6 +170,15 @@ pub struct PeriodRow {
 }
 
 impl PeriodRow {
+    /// When the row is known: the UTC midnight after its filing (receipt) date — a date-only
+    /// receipt counts from the next day — else when this system took it, UTC ns. The one
+    /// availability of a filed period (the report, the desk calendar).
+    pub fn available_ns(&self) -> i64 {
+        const DAY_NS: i64 = 86_400_000_000_000;
+        self.available_date
+            .map_or(self.ingested_at_ns, |day| (i64::from(day) + 1) * DAY_NS)
+    }
+
     /// Whether this row needs the additive receipt schema.
     pub fn has_receipts(&self) -> bool {
         self.flow_receipt.is_some() || self.cash_flow_derivation.is_some()
@@ -364,6 +373,13 @@ impl PeriodRow {
     }
 }
 
+/// The SEC flow receipt rules a period may carry (`FinancialFlowReceipt.RULES`): v2 compares a
+/// prior year exactly one calendar year earlier, v3 also a 52/53-week fiscal calendar's (G9).
+pub const FLOW_RECEIPT_RULES: [&str; 2] = [
+    "sec-financial-flow.v2.exact_duration",
+    "sec-financial-flow.v3.fiscal_calendar_yoy",
+];
+
 /// An immutable original canonical receipt. Hash exact bytes, never reserialize floats to
 /// identify Python inputs. Parsed value is only used to verify and expose those inputs.
 #[derive(Clone, Debug, PartialEq)]
@@ -384,7 +400,9 @@ impl PeriodReceipt {
         let supported = match name {
             "flow_receipt" => {
                 value["schema"] == "financial_flow_receipt.v1"
-                    && value["rule_version"] == "sec-financial-flow.v2.exact_duration"
+                    && value["rule_version"]
+                        .as_str()
+                        .is_some_and(|rule| FLOW_RECEIPT_RULES.contains(&rule))
                     && value["publication_clock"] == "SEC_FILED_DATE_NOT_SYSTEM_AVAILABILITY"
             }
             "cash_flow_derivation" => {

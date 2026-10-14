@@ -24,7 +24,8 @@ code_enum! {
         StopRaiseOnly => "STOP_RAISE_ONLY",
         /// §6 / §7 `불타기 수학`: total planned loss stays inside the frozen 1R.
         RiskBudgetFixed => "RISK_BUDGET_FIXED",
-        /// §5-2 / §7 `물타기`: an add must name a pre-declared ladder rung.
+        /// §5-2 / §7 `물타기`: an add must name a planned ladder rung — frozen when the lot
+        /// opened, or laid by a holding scenario revision (`PositionEvent::LadderRevised`, D3).
         PlannedLadderOnly => "PLANNED_LADDER_ONLY",
         /// §7 `불타기`: pyramiding requires the position to be in profit.
         PyramidWhileLosing => "PYRAMID_WHILE_LOSING",

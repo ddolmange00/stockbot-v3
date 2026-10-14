@@ -1,0 +1,254 @@
+# The ladder machine (design appendix D; map C.6-C.10 - ladder_mark_step, ladder_step,
+# rearm_legs, main_step, candidate_closed_step, withdraw_plan, resting_withdrawals, on_drain).
+# A subject is one rung of a lot - a ladder leg, the main entry, a pyramid add - or the lot's
+# own entry. Its state is the rung's status in the reducer's ledger: a row only acts on it
+# (discard, re-arm, cancel, ask for its add); the reducer moves the status, so no row names a
+# next state. Every ask_add goes through the gate and the reducer's dry run (map I).
+#
+# Events: mark_rearm then mark (one print: the host decides mark_rearm, applies its effects,
+# then decides mark - rearm_legs runs inside ladder_step before the under-stop and gap rules,
+# so a leg re-armed on a print is judged as planned on that print), main_trigger, main_sent
+# (the main entry went out), pyramid_armed (a pyramid add passed its gates: the plan leaves
+# first - map C8.6; a plan still live after it holds the add PLAN_WITHDRAWING, the gate's),
+# candidate_closed, drain, clock. The kill's cancels are the reducer's Kill (and, on a
+# contradicted lot, the effector's cancel of each working buy - map C10.1); its re-arm latch is
+# ladder.rearm. A cancel keeps the first reason asked (want_cancel).
+#
+# Removed on purpose (lead 10-14, 정민님 10-06 "no holding time, managed by structure"): the
+# X-model leg expiry in ladder_step (TTL / Horizon), which in the tag cannot fire - ladder_step
+# returns on qty <= 0 before it computes holding = qty > 0, and expired needs NOT holding
+# (manage.rs 11726-11733, 11760-11765; map J). Before the first fill the candidate's
+# HorizonExpired bounds the plan; once holding, legs leave by structure only.
+
+[table]
+machine = "ladder"
+version = "ladder.2026-10-14.1"
+events = ["mark_rearm", "mark", "main_trigger", "main_sent", "pyramid_armed", "candidate_closed", "drain", "clock"]
+
+# ── a print (ladder_mark_step, ladder_step, rearm_legs) ─────────────────────────
+
+[[row]]
+id = "l0"
+event = ["mark_rearm", "mark"]
+when = "lot_terminal OR mark_before_rebase OR x_exit_decided"
+
+[[row]]
+id = "l1"
+event = ["mark_rearm", "mark"]
+when = "ca_suspect_active"
+
+[[row]]
+id = "l2"
+state = ["Working"]
+event = "mark"
+when = "rung_is_pyramid AND mark_actionable AND mark_le_avg"
+do = ["cancel(ADD_OUT_OF_PROFIT)"]
+code = "ADD_OUT_OF_PROFIT"
+
+[[row]]
+id = "l2n"
+event = ["mark_rearm", "mark"]
+when = "NOT ladder_lot"
+
+[[row]]
+id = "l3"
+event = "mark"
+when = "rung_is_entry AND held_entry_withdrawal"
+do = ["cancel(ENTRY_HOLD_WITHDRAWN)"]
+code = "ENTRY_HOLD_WITHDRAWN"
+
+[[row]]
+id = "l3n"
+event = ["mark_rearm", "mark"]
+when = "held_entry_withdrawal"
+
+[[row]]
+id = "l4"
+event = ["mark_rearm", "mark"]
+when = "contradicted OR NOT lot_open_or_reducing OR NOT lot_holds_shares OR entry_is_live OR NOT mark_actionable"
+
+[[row]]
+id = "l5"
+event = ["mark_rearm", "mark"]
+when = "price_le_stop"
+
+[[row]]
+id = "l6p"
+state = ["Reaped"]
+event = "mark_rearm"
+when = "x_model AND rung_is_leg AND profile_lot AND leg_partially_filled AND NOT leg_partial_noted"
+do = ["record(LADDER_LEG_PARTIAL)"]
+code = "LADDER_LEG_PARTIAL"
+
+[[row]]
+id = "l7"
+state = ["Reaped"]
+event = "mark_rearm"
+when = "x_model AND rung_is_leg AND rearm_allowed AND rung_rearmable"
+do = ["rearm_rung"]
+code = "LADDER_REARM"
+
+[[row]]
+id = "l8"
+state = ["Planned"]
+event = "mark"
+when = "rung_is_leg AND leg_trigger_le_stop"
+do = ["discard_rung(LADDER_UNDER_STOP)", "emit(stop)", "emit(average)"]
+code = "LADDER_UNDER_STOP"
+
+[[row]]
+id = "l10"
+state = ["Planned"]
+event = "mark"
+when = "rung_is_leg AND price_le_leg_level AND NOT price_gt_ladder_floor"
+do = ["discard_rung(LADDER_DISCARD)"]
+code = "LADDER_DISCARD"
+
+[[row]]
+id = "l9"
+state = ["Planned"]
+event = "mark"
+when = "rung_is_leg AND first_planned_leg AND price_le_leg_level AND price_gt_ladder_floor"
+do = ["ask_add(LEG)"]
+code = "LADDER_LEG"
+
+[[row]]
+id = "l11"
+state = ["Planned"]
+event = "mark"
+when = "rung_is_leg AND first_planned_leg AND NOT price_le_leg_level AND within_arming_band"
+do = ["ask_add(LEG)"]
+code = "LADDER_LEG"
+
+# ── the main entry (main_step) ──────────────────────────────────────────────────
+
+[[row]]
+id = "l12"
+state = ["Planned"]
+event = "main_trigger"
+when = "rung_is_main"
+do = ["ask_add(MAIN)"]
+code = "MAIN_ENTRY"
+
+[[row]]
+id = "l13w"
+state = ["Working"]
+event = "main_sent"
+when = "rung_is_leg AND NOT x_model"
+do = ["cancel(MAIN_WITHDRAWS_LEGS)"]
+code = "MAIN_WITHDRAWS_LEGS"
+
+[[row]]
+id = "l13p"
+state = ["Planned"]
+event = "main_sent"
+when = "rung_is_leg AND NOT x_model"
+do = ["discard_rung(LADDER_DISCARD)"]
+code = "LADDER_DISCARD"
+
+# ── a pyramid add's plan withdrawal (withdraw_plan) ─────────────────────────────
+
+[[row]]
+id = "p1"
+state = ["Planned"]
+event = "pyramid_armed"
+when = "rung_is_main OR rung_is_leg"
+do = ["discard_rung(LADDER_DISCARD)"]
+code = "LADDER_DISCARD"
+
+[[row]]
+id = "p2"
+state = ["Working", "CancelPending"]
+event = "pyramid_armed"
+when = "rung_is_main OR rung_is_leg"
+do = ["cancel(PYRAMID_WITHDRAWS_PLAN)"]
+code = "PYRAMID_WITHDRAWS_PLAN"
+
+[[row]]
+id = "p3"
+event = "pyramid_armed"
+when = "rung_is_entry AND entry_is_live"
+do = ["cancel(PYRAMID_WITHDRAWS_PLAN)"]
+code = "PYRAMID_WITHDRAWS_PLAN"
+
+# ── the scenario closed (candidate_closed_step) ─────────────────────────────────
+
+[[row]]
+id = "l14"
+state = ["Planned"]
+event = "candidate_closed"
+when = "(rung_is_main OR rung_is_leg) AND NOT contradicted AND NOT unknown_recovery"
+do = ["discard_rung(LADDER_DISCARD)"]
+code = "LADDER_DISCARD"
+
+# ── drain (on_drain) ────────────────────────────────────────────────────────────
+
+[[row]]
+id = "l16"
+state = ["Working", "CancelPending"]
+event = "drain"
+when = "TRUE"
+do = ["cancel(DRAIN_RESTING_BUY)"]
+code = "DRAIN_RESTING_BUY"
+
+# ── the clock's withdrawals (resting_withdrawals) ───────────────────────────────
+
+[[row]]
+id = "w1"
+state = ["Working"]
+event = "clock"
+when = "NOT rung_is_entry AND warn_freeze"
+do = ["cancel(DISCLOSURE_WARN_FREEZE)"]
+code = "DISCLOSURE_WARN_FREEZE"
+
+[[row]]
+id = "w2a"
+state = ["Working"]
+event = "clock"
+when = "rung_is_pyramid AND NOT add_window_open"
+do = ["cancel(ADD_WINDOW_CLOSED)"]
+code = "ADD_WINDOW_CLOSED"
+
+[[row]]
+id = "w2b"
+state = ["Working"]
+event = "clock"
+when = "rung_is_pyramid AND NOT vi_clear"
+do = ["cancel(ADD_VI_HALT)"]
+code = "ADD_VI_HALT"
+
+[[row]]
+id = "w3a"
+state = ["Working"]
+event = "clock"
+when = "(rung_is_main OR rung_is_entry) AND NOT add_window_open"
+do = ["cancel(ENTRY_WINDOW_CLOSED)"]
+code = "ENTRY_WINDOW_CLOSED"
+
+[[row]]
+id = "w3b"
+state = ["Working"]
+event = "clock"
+when = "(rung_is_main OR rung_is_entry) AND vi_active"
+do = ["cancel(ENTRY_VI_HALT)"]
+code = "ENTRY_VI_HALT"
+
+[[row]]
+id = "w3c"
+state = ["Working"]
+event = "clock"
+when = "(rung_is_main OR rung_is_entry) AND entry_unfilled_window_passed"
+do = ["cancel(ENTRY_UNFILLED_CANCELLED)"]
+code = "ENTRY_UNFILLED_CANCELLED"
+
+[[row]]
+id = "w4"
+state = ["Working"]
+event = "clock"
+when = "rung_is_leg AND NOT add_window_open"
+do = ["cancel(LEG_WINDOW_CLOSED)"]
+code = "LEG_WINDOW_CLOSED"
+
+[[row]]
+id = "default"
+when = "TRUE"

@@ -1,0 +1,130 @@
+# The invalid machine: a held playbook lot's core invalidation (정민님 §19 ⑨; map B.3 -
+# invalid_step and invalid.rs). Each condition of the playbook's list acts once a lot, in the
+# list's order: a raise-type condition raises to its level, frozen then, and that raise is
+# offered again on every later bar (InvalidMark.raise_to - compose takes the highest raise); a
+# wait-type condition withdraws the legs not yet filled (the effector's withdrawal record names
+# SCENARIO_NEXT_SUPPORT, the support revision's cause - pm::NEXT_SUPPORT_LINK); a record-type
+# condition records. A condition is taken once the machine recorded its code (the memory of
+# recorded codes is today's held set). The entry bar low (PB-MOM) and the gap midpoint (PB-EVT)
+# freeze on the first bar they price, before the conditions read them (the level reads the
+# value it freezes to on that bar). Every row is independent: several conditions may act on one
+# bar (PB-RET p2 and p3), in row order.
+
+[table]
+machine = "invalid"
+version = "invalid.2026-10-14.1"
+events = ["bar"]
+
+[[row]]
+id = "freeze_entry_bar_low"
+independent = true
+event = "bar"
+when = "playbook_lot AND invalid_ready AND entry_bar_low_to_freeze"
+do = ["freeze(entry_bar_low)"]
+
+[[row]]
+id = "freeze_gap_mid"
+independent = true
+event = "bar"
+when = "playbook_lot AND invalid_ready AND gap_mid_to_freeze"
+do = ["freeze(gap_mid)"]
+
+[[row]]
+id = "brk_b2"
+independent = true
+event = "bar"
+when = "playbook_lot AND invalid_ready AND invalid_brk_b2_applies AND NOT invalid_brk_b2_taken AND invalid_brk_b2_condition"
+do = ["raise_stop(brk_b2_raise)", "freeze(brk_b2_raise)", "record(PM_INVALID_BRK_B2)"]
+code = "PM_INVALID_BRK_B2"
+
+[[row]]
+id = "brk_b2_kept"
+independent = true
+event = "bar"
+when = "playbook_lot AND invalid_ready AND invalid_brk_b2_taken"
+do = ["raise_stop(brk_b2_raise)"]
+code = "PM_INVALID_BRK_B2"
+
+[[row]]
+id = "brkpb_p2"
+independent = true
+event = "bar"
+when = "playbook_lot AND invalid_ready AND invalid_brkpb_p2_applies AND NOT invalid_brkpb_p2_taken AND invalid_brkpb_p2_condition"
+do = ["withdraw_legs(PM_INVALID_BRKPB_P2)", "record(PM_INVALID_BRKPB_P2)"]
+code = "PM_INVALID_BRKPB_P2"
+
+[[row]]
+id = "ret_p2"
+independent = true
+event = "bar"
+when = "playbook_lot AND invalid_ready AND invalid_ret_p2_applies AND NOT invalid_ret_p2_taken AND invalid_ret_p2_condition"
+do = ["withdraw_legs(PM_INVALID_RET_P2)", "record(PM_INVALID_RET_P2)"]
+code = "PM_INVALID_RET_P2"
+
+[[row]]
+id = "ret_p3"
+independent = true
+event = "bar"
+when = "playbook_lot AND invalid_ready AND invalid_ret_p3_applies AND NOT invalid_ret_p3_taken AND invalid_ret_p3_condition"
+do = ["withdraw_legs(PM_INVALID_RET_P3)", "record(PM_INVALID_RET_P3)"]
+code = "PM_INVALID_RET_P3"
+
+[[row]]
+id = "pull_l1"
+independent = true
+event = "bar"
+when = "playbook_lot AND invalid_ready AND invalid_pull_l1_applies AND NOT invalid_pull_l1_taken AND invalid_pull_l1_condition"
+do = ["withdraw_legs(PM_INVALID_PULL_L1)", "record(PM_INVALID_PULL_L1)"]
+code = "PM_INVALID_PULL_L1"
+
+[[row]]
+id = "pull_l2"
+independent = true
+event = "bar"
+when = "playbook_lot AND invalid_ready AND invalid_pull_l2_applies AND NOT invalid_pull_l2_taken AND legs_open AND invalid_pull_l2_condition"
+do = ["record(PM_INVALID_PULL_L2)"]
+code = "PM_INVALID_PULL_L2"
+
+[[row]]
+id = "rev_r2"
+independent = true
+event = "bar"
+when = "playbook_lot AND invalid_ready AND invalid_rev_r2_applies AND NOT invalid_rev_r2_taken AND invalid_rev_r2_condition"
+do = ["raise_stop(rev_r2_raise)", "freeze(rev_r2_raise)", "record(PM_INVALID_REV_R2)"]
+code = "PM_INVALID_REV_R2"
+
+[[row]]
+id = "rev_r2_kept"
+independent = true
+event = "bar"
+when = "playbook_lot AND invalid_ready AND invalid_rev_r2_taken"
+do = ["raise_stop(rev_r2_raise)"]
+code = "PM_INVALID_REV_R2"
+
+[[row]]
+id = "mom_m2"
+independent = true
+event = "bar"
+when = "playbook_lot AND invalid_ready AND invalid_mom_m2_applies AND NOT invalid_mom_m2_taken AND invalid_mom_m2_condition"
+do = ["raise_stop(entry_bar_low)", "record(PM_INVALID_MOM_M2)"]
+code = "PM_INVALID_MOM_M2"
+
+[[row]]
+id = "mom_m2_kept"
+independent = true
+event = "bar"
+when = "playbook_lot AND invalid_ready AND invalid_mom_m2_taken"
+do = ["raise_stop(entry_bar_low)"]
+code = "PM_INVALID_MOM_M2"
+
+[[row]]
+id = "evt_e2"
+independent = true
+event = "bar"
+when = "playbook_lot AND invalid_ready AND invalid_evt_e2_applies AND NOT invalid_evt_e2_taken AND invalid_evt_e2_condition"
+do = ["withdraw_legs(PM_INVALID_EVT_E2)", "record(PM_INVALID_EVT_E2)"]
+code = "PM_INVALID_EVT_E2"
+
+[[row]]
+id = "default"
+when = "TRUE"

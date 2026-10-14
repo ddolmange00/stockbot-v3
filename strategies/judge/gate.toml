@@ -1,0 +1,783 @@
+# The gate machine (map I - one chain for every request; 정민님 via lead 10-14 "하나로 합친다,
+# 사건 성격에서 나온 차이만 매개변수"). A subject is one request: a held lot's chosen sell (P
+# protective, D discretionary, R reduce), stop raise (S) or add (A: a leg, the main entry, a
+# pyramid), or a new entry (E: a trigger draft or a starter). The rows are the gates in one
+# order; the class predicates say which apply. The first true row stops the request: a manage
+# request is held (hold - today's HoldReason); an entry request is refused (record - today's
+# no-trade condition code, the trigger released by the effector with that code unless the row
+# names its own release - a score refusal's WATCH_BELOW_THRESHOLD, H9; a starter's refusal is
+# written STARTER_REFUSED(<code>) as plan_starters does). A draft that no longer stands is
+# skipped first (row 0: its code, no no-trade row; a registered intent only marks the candidate
+# ordered, g0r - the effector). A row left undecided by a hold atom (truth unread, the market
+# event unseen) stops the request the same way, its cause kept. No true row: the request
+# passes.
+#
+# Every gate is an AND, so one order changes no pass or hold - only which code is left when two
+# hold at once (map I). Side effects kept: a protective request held for a working sell first
+# asks the working reduce limits of the account and instrument to cancel (cancel_first); the
+# price a held request read still reaches the reducer where an order could have gone (the
+# effector's price feed: within matching, and of actionable quality or one that arms - the
+# deadline arms there, as today); a trigger refused for truth or quote is held (HeldTruth /
+# HeldQuote) and judged again for TRUTH_HOLD_NS.
+#
+# Not here: the reducer's dry run of a leg or main add and the free cash it then needs
+# (emit_add - the effector maps the reducer's refusal to the same codes: NoAddQuantity writes a
+# leg off or releases the main MAIN_NO_BUDGET, another refusal or an off-scale limit holds
+# ADD_REFUSED, short cash CASH_SHORT or a profile leg's smaller re-request); INSTRUMENT_TAKEN
+# (one request per instrument a tick - the arbitration machine, A7); the request's evidence
+# stamps (spread_unobserved, vi_unobserved, designation_unobserved, rr_below_floor,
+# spread_above_cap - the effector writes them on the request's link). A pyramid that reaches
+# g19w or passes fires the ladder's pyramid_armed (its plan leaves first).
+#
+# States (an entry request's, kept by candidate): Requested - HeldTruth - HeldQuote -
+# RefusedToday (the venue refused the lot's own entry this session: the trigger is not planned
+# again until the next one; review C X2). A manage request is judged fresh, Requested.
+
+[table]
+machine = "gate"
+version = "gate.2026-10-14.1"
+events = ["request", "entry_rejected"]
+params = ["market_stale_ns"]
+
+# ── the session's refusal latch (review C X2) ─────────────────────────────────
+
+[[row]]
+id = "t0r"
+event = "entry_rejected"
+when = "TRUE"
+next = "RefusedToday"
+
+[[row]]
+id = "t0s"
+state = ["RefusedToday"]
+event = "request"
+when = "class_starter AND refused_today"
+
+[[row]]
+id = "t0"
+state = ["RefusedToday"]
+event = "request"
+when = "class_entry AND refused_today"
+do = ["candidate.release_trigger(ENTRY_REFUSED_THIS_SESSION)"]
+code = "ENTRY_REFUSED_THIS_SESSION"
+
+# ── 0 the draft still stands (plan.rs standing, gate 1; plan_starters 1-2): a skip writes no
+# no-trade row and moves nothing - its code is the skip's; a trigger held for its truth or quote
+# whose draft no longer stands is released TRUTH_HOLD_ENDED (hold_for_truth) ──────────────────
+
+[[row]]
+id = "g0h"
+state = ["HeldTruth", "HeldQuote"]
+event = "request"
+when = "class_entry AND NOT class_starter AND (draft_stale OR draft_already_ordered OR draft_expired)"
+next = "Requested"
+do = ["candidate.release_trigger(TRUTH_HOLD_ENDED)"]
+code = "TRUTH_HOLD_ENDED"
+
+[[row]]
+id = "g0a"
+event = "request"
+when = "class_entry AND NOT class_starter AND draft_stale"
+code = "STALE_DRAFT"
+
+[[row]]
+id = "g0b"
+event = "request"
+when = "class_entry AND NOT class_starter AND draft_already_ordered"
+code = "ALREADY_ORDERED"
+
+[[row]]
+id = "g0c"
+event = "request"
+when = "class_entry AND NOT class_starter AND draft_expired"
+code = "EXPIRED_DRAFT"
+
+[[row]]
+id = "g0r"
+event = "request"
+when = "class_entry AND NOT class_starter AND intent_registered"
+
+[[row]]
+id = "g0s1"
+event = "request"
+when = "class_starter AND starter_stale"
+code = "STARTER_STALE"
+
+[[row]]
+id = "g0s2"
+event = "request"
+when = "class_starter AND NOT in_starter_band"
+code = "STARTER_INELIGIBLE"
+
+# ── 1-2 the lot's books (M1: first, every class) ────────────────────────────────
+
+[[row]]
+id = "g1"
+event = "request"
+when = "contradicted"
+do = ["hold(LOT_CONTRADICTION)"]
+code = "LOT_CONTRADICTION"
+
+[[row]]
+id = "g2"
+event = "request"
+when = "unknown_recovery"
+do = ["hold(UNKNOWN_RECOVERY)"]
+code = "UNKNOWN_RECOVERY"
+
+# ── 3-4 the scenario and unknown buys (A) ─────────────────────────────────────
+
+[[row]]
+id = "g3"
+event = "request"
+when = "class_add AND x_exit_decided"
+do = ["hold(SCENARIO_INVALIDATED)"]
+code = "SCENARIO_INVALIDATED"
+
+[[row]]
+id = "g4"
+event = "request"
+when = "class_add AND unknown_buy"
+do = ["hold(UNKNOWN_BUY)"]
+code = "UNKNOWN_BUY"
+
+# ── 5 the session (the window is the class's: S manage, P D R matching, A E regular - 60 s) ─
+
+[[row]]
+id = "g5s"
+event = "request"
+when = "class_raise AND NOT manage_window"
+do = ["hold(SESSION_CLOSED)"]
+code = "SESSION_CLOSED"
+
+[[row]]
+id = "g5x"
+event = "request"
+when = "request_extended AND NOT ext_order_window"
+do = ["hold(EXT_SESSION_ORDER_UNSUPPORTED)"]
+code = "EXT_SESSION_ORDER_UNSUPPORTED"
+
+[[row]]
+id = "g5o"
+event = "request"
+when = "(class_protective OR class_discretionary OR class_reduce) AND NOT request_extended AND NOT matching_window"
+do = ["hold(SESSION_CLOSED)"]
+code = "SESSION_CLOSED"
+
+[[row]]
+id = "g5a"
+event = "request"
+when = "class_add AND NOT add_window_open"
+do = ["hold(SESSION_CLOSED)"]
+code = "SESSION_CLOSED"
+
+[[row]]
+id = "g5e1"
+event = "request"
+when = "class_entry AND session_regular AND NOT add_window_open"
+next = "Requested"
+do = ["record(SESSION_CLOSING)"]
+code = "SESSION_CLOSING"
+
+[[row]]
+id = "g5e2"
+event = "request"
+when = "class_entry AND session_known AND NOT session_regular"
+next = "Requested"
+do = ["record(SESSION_NOT_REGULAR)"]
+code = "SESSION_NOT_REGULAR"
+
+[[row]]
+id = "g5e3"
+event = "request"
+when = "class_entry AND NOT session_known"
+next = "Requested"
+do = ["record(SESSION_UNKNOWN)"]
+code = "SESSION_UNKNOWN"
+
+# ── 6 the data the decision read ────────────────────────────────────────────────
+# A stop breach on a print that cannot be acted on holds after the session (mark_step: the
+# matching window, then the quality); the effector feeds a STALE print to the reducer, which
+# arms the deadline (rule 11). A deadline, a human command or a filing read no print.
+
+[[row]]
+id = "g6"
+event = "request"
+when = "(class_discretionary OR class_reduce OR class_raise OR class_pyramid) AND NOT decision_data_actionable"
+do = ["hold(DATA_NOT_ACTIONABLE)"]
+code = "DATA_NOT_ACTIONABLE"
+
+[[row]]
+id = "g6p"
+event = "request"
+when = "class_protective AND request_stop_breach AND NOT decision_data_actionable"
+do = ["hold(DATA_NOT_ACTIONABLE)"]
+code = "DATA_NOT_ACTIONABLE"
+
+# ── 7 shares not delivered (I4: before the working sell) ─────────────────────
+
+[[row]]
+id = "g7"
+event = "request"
+when = "(class_protective OR class_discretionary OR class_reduce) AND sell_ceiling_zero"
+do = ["hold(CORPORATE_ACTION_PENDING)"]
+code = "CORPORATE_ACTION_PENDING"
+
+# ── 8-9 the account and the kill ───────────────────────────────────────────────
+
+[[row]]
+id = "g8d"
+event = "request"
+when = "(class_discretionary OR class_reduce OR class_add) AND draining"
+do = ["hold(DRAINING)"]
+code = "DRAINING"
+
+[[row]]
+id = "g8b"
+event = "request"
+when = "class_add AND new_risk_blocked"
+do = ["hold(NEW_RISK_BLOCKED)"]
+code = "NEW_RISK_BLOCKED"
+
+[[row]]
+id = "g8de"
+event = "request"
+when = "class_entry AND draining"
+next = "Requested"
+do = ["record(DRAINING)"]
+code = "DRAINING"
+
+[[row]]
+id = "g8be"
+event = "request"
+when = "class_entry AND new_risk_blocked"
+next = "Requested"
+do = ["record(NEW_RISK_BLOCKED)"]
+code = "NEW_RISK_BLOCKED"
+
+[[row]]
+id = "g9l"
+event = "request"
+when = "class_add AND lot_kill_engaged"
+do = ["hold(NEW_RISK_BLOCKED)"]
+code = "NEW_RISK_BLOCKED"
+
+[[row]]
+id = "g9s"
+event = "request"
+when = "class_entry AND kill_scope_engaged"
+next = "Requested"
+do = ["record(KILL_SCOPE_ENGAGED)"]
+code = "KILL_SCOPE_ENGAGED"
+
+# ── 10 the package and the facts (E) ──────────────────────────────────────────
+
+[[row]]
+id = "g10a"
+event = "request"
+when = "class_entry AND capital_policy_unsupported"
+next = "Requested"
+do = ["record(UNSUPPORTED_CAPITAL_POLICY)"]
+code = "UNSUPPORTED_CAPITAL_POLICY"
+
+[[row]]
+id = "g10b"
+event = "request"
+when = "class_entry AND risk_budget_unsupported"
+next = "Requested"
+do = ["record(UNSUPPORTED_RISK_BUDGET)"]
+code = "UNSUPPORTED_RISK_BUDGET"
+
+[[row]]
+id = "g10c"
+event = "request"
+when = "class_entry AND accumulation_plan_unsupported"
+next = "Requested"
+do = ["record(UNSUPPORTED_ACCUMULATION_PLAN)"]
+code = "UNSUPPORTED_ACCUMULATION_PLAN"
+
+[[row]]
+id = "g10d"
+event = "request"
+when = "class_entry AND facts_missing"
+next = "Requested"
+do = ["record(FACTS_MISSING)"]
+code = "FACTS_MISSING"
+
+[[row]]
+id = "g10e"
+event = "request"
+when = "class_entry AND facts_market_mismatch"
+next = "Requested"
+do = ["record(MARKET_MISMATCH)"]
+code = "MARKET_MISMATCH"
+
+[[row]]
+id = "g10f"
+event = "request"
+when = "class_entry AND facts_scale_mismatch"
+next = "Requested"
+do = ["record(SCALE_MISMATCH)"]
+code = "SCALE_MISMATCH"
+
+[[row]]
+id = "g10g"
+event = "request"
+when = "class_entry AND facts_adv_negative"
+next = "Requested"
+do = ["record(ADV_NEGATIVE)"]
+code = "ADV_NEGATIVE"
+
+# ── 11 broker truth (E: held TRUTH_HOLD_NS for a lapsed, missing or recovering answer) ─
+
+[[row]]
+id = "g11"
+event = "request"
+when = "(class_discretionary OR class_reduce OR class_add) AND NOT truth_fresh"
+do = ["hold(TRUTH_NOT_FRESH)"]
+code = "TRUTH_NOT_FRESH"
+
+[[row]]
+id = "g11h"
+event = "request"
+when = "class_entry AND NOT class_starter AND truth_hold_cause AND entry_hold_window_open"
+next = "HeldTruth"
+
+[[row]]
+id = "g11e1"
+event = "request"
+when = "class_entry AND truth_lapsed"
+next = "Requested"
+do = ["record(TRUTH_LAPSED)"]
+code = "TRUTH_LAPSED"
+
+[[row]]
+id = "g11e2"
+event = "request"
+when = "class_entry AND truth_missing"
+next = "Requested"
+do = ["record(TRUTH_MISSING)"]
+code = "TRUTH_MISSING"
+
+[[row]]
+id = "g11e3"
+event = "request"
+when = "class_entry AND truth_diverged"
+next = "Requested"
+do = ["record(TRUTH_DIVERGED)"]
+code = "TRUTH_DIVERGED"
+
+[[row]]
+id = "g11e4"
+event = "request"
+when = "class_entry AND truth_recovering"
+next = "Requested"
+do = ["record(TRUTH_RECOVERING)"]
+code = "TRUTH_RECOVERING"
+
+[[row]]
+id = "g11e5"
+event = "request"
+when = "class_entry AND truth_unreadable"
+next = "Requested"
+do = ["record(TRUTH_UNREADABLE)"]
+code = "TRUTH_UNREADABLE"
+
+[[row]]
+id = "g11e6"
+event = "request"
+when = "class_entry AND NOT truth_fresh"
+next = "Requested"
+do = ["record(TRUTH_NOT_FRESH)"]
+code = "TRUTH_NOT_FRESH"
+
+# ── 12 the instrument (E; INSTRUMENT_TAKEN is arbitration's) ───────────────────
+
+[[row]]
+id = "g12a"
+event = "request"
+when = "class_entry AND instrument_held"
+next = "Requested"
+do = ["record(INSTRUMENT_HELD)"]
+code = "INSTRUMENT_HELD"
+
+[[row]]
+id = "g12b"
+event = "request"
+when = "class_entry AND instrument_working"
+next = "Requested"
+do = ["record(INSTRUMENT_WORKING)"]
+code = "INSTRUMENT_WORKING"
+
+[[row]]
+id = "g12c"
+event = "request"
+when = "class_entry AND risk_sizing AND NOT scenario_has_stop"
+next = "Requested"
+do = ["record(NO_PRICE_STOP)"]
+code = "NO_PRICE_STOP"
+
+# ── 13 A11 disclosure, A16 designation, the instrument's add blocks (M9) ────────
+
+[[row]]
+id = "g13a"
+event = "request"
+when = "class_add AND disclosure_blocked"
+do = ["hold(DISCLOSURE_BLOCK)"]
+code = "DISCLOSURE_BLOCK"
+
+[[row]]
+id = "g13b"
+event = "request"
+when = "class_add AND disclosure_unknown"
+do = ["hold(DISCLOSURE_UNKNOWN)"]
+code = "DISCLOSURE_UNKNOWN"
+
+[[row]]
+id = "g13c"
+event = "request"
+when = "class_add AND designation_blocked"
+do = ["hold(DESIGNATION_BLOCK)"]
+code = "DESIGNATION_BLOCK"
+
+[[row]]
+id = "g13d"
+event = "request"
+when = "class_add AND designation_unknown AND NOT (replay_mode AND designation_unobserved)"
+do = ["hold(DESIGNATION_UNKNOWN)"]
+code = "DESIGNATION_UNKNOWN"
+
+[[row]]
+id = "g13w"
+event = "request"
+when = "class_add AND warn_freeze"
+do = ["hold(DISCLOSURE_WARN_FREEZE)"]
+code = "DISCLOSURE_WARN_FREEZE"
+
+[[row]]
+id = "g13p"
+event = "request"
+when = "class_add AND paper_not_tradable"
+do = ["hold(PAPER_NOT_TRADABLE)"]
+code = "PAPER_NOT_TRADABLE"
+
+[[row]]
+id = "g13k"
+event = "request"
+when = "class_add AND ca_unresolved"
+do = ["hold(CORPORATE_ACTION_UNRESOLVED)"]
+code = "CORPORATE_ACTION_UNRESOLVED"
+
+[[row]]
+id = "g13ea"
+event = "request"
+when = "class_entry AND disclosure_blocked"
+next = "Requested"
+do = ["record(DISCLOSURE_BLOCK)"]
+code = "DISCLOSURE_BLOCK"
+
+[[row]]
+id = "g13eb"
+event = "request"
+when = "class_entry AND disclosure_unknown"
+next = "Requested"
+do = ["record(DISCLOSURE_UNKNOWN)"]
+code = "DISCLOSURE_UNKNOWN"
+
+[[row]]
+id = "g13ec"
+event = "request"
+when = "class_entry AND designation_blocked"
+next = "Requested"
+do = ["record(DESIGNATION_BLOCK)"]
+code = "DESIGNATION_BLOCK"
+
+[[row]]
+id = "g13ed"
+event = "request"
+when = "class_entry AND designation_unknown AND NOT (replay_mode AND designation_unobserved)"
+next = "Requested"
+do = ["record(DESIGNATION_UNKNOWN)"]
+code = "DESIGNATION_UNKNOWN"
+
+# ── 14 the market event (D R 30 min, A E 15 min: the column's key) ─────────────
+
+[[row]]
+id = "g14"
+event = "request"
+when = "(class_discretionary OR class_reduce OR class_add) AND NOT market_fresh"
+do = ["hold(STALE_ESCALATION)"]
+code = "STALE_ESCALATION"
+
+[[row]]
+id = "g14e"
+event = "request"
+when = "class_entry AND NOT market_fresh"
+next = "Requested"
+do = ["record(STALE_ESCALATION)"]
+code = "STALE_ESCALATION"
+
+# ── 15 the quote (D needs one usable; R and A refuse an unusable one; a pyramid needs a book) ─
+
+[[row]]
+id = "g15d"
+event = "request"
+when = "class_discretionary AND NOT quote_usable"
+do = ["hold(QUOTE_UNUSABLE)"]
+code = "QUOTE_UNUSABLE"
+
+[[row]]
+id = "g15r"
+event = "request"
+when = "(class_reduce OR class_add) AND quote_present AND NOT quote_usable"
+do = ["hold(QUOTE_UNUSABLE)"]
+code = "QUOTE_UNUSABLE"
+
+[[row]]
+id = "g15p"
+event = "request"
+when = "class_pyramid AND NOT quote_present AND NOT unquoted_adds"
+do = ["hold(QUOTE_UNUSABLE)"]
+code = "QUOTE_UNUSABLE"
+
+[[row]]
+id = "g15h"
+event = "request"
+when = "class_entry AND NOT class_starter AND quote_hold_cause AND NOT (quote_absent AND replay_mode) AND entry_hold_window_open"
+next = "HeldQuote"
+
+[[row]]
+id = "g15e1"
+event = "request"
+when = "class_entry AND quote_absent AND NOT replay_mode"
+next = "Requested"
+do = ["record(QUOTE_ABSENT)"]
+code = "QUOTE_ABSENT"
+
+[[row]]
+id = "g15e2"
+event = "request"
+when = "class_entry AND quote_ahead"
+next = "Requested"
+do = ["record(QUOTE_AHEAD)"]
+code = "QUOTE_AHEAD"
+
+[[row]]
+id = "g15e3"
+event = "request"
+when = "class_entry AND quote_stale"
+next = "Requested"
+do = ["record(QUOTE_STALE)"]
+code = "QUOTE_STALE"
+
+[[row]]
+id = "g15e4"
+event = "request"
+when = "class_entry AND quote_unhealthy"
+next = "Requested"
+do = ["record(QUOTE_UNHEALTHY)"]
+code = "QUOTE_UNHEALTHY"
+
+# ── 16 VI (X-3) ─────────────────────────────────────────────────────────────────
+
+[[row]]
+id = "g16a"
+event = "request"
+when = "class_add AND (vi_active OR vi_recent)"
+do = ["hold(VI_ACTIVE)"]
+code = "VI_ACTIVE"
+
+[[row]]
+id = "g16u"
+event = "request"
+when = "class_add AND vi_unknown"
+do = ["hold(VI_UNKNOWN)"]
+code = "VI_UNKNOWN"
+
+[[row]]
+id = "g16e1"
+event = "request"
+when = "class_entry AND vi_active"
+next = "Requested"
+do = ["record(VI_ACTIVE)"]
+code = "VI_ACTIVE"
+
+[[row]]
+id = "g16e2"
+event = "request"
+when = "class_entry AND vi_recent"
+next = "Requested"
+do = ["record(VI_RESUME_HOLD)"]
+code = "VI_RESUME_HOLD"
+
+[[row]]
+id = "g16e3"
+event = "request"
+when = "class_entry AND vi_unknown AND NOT (replay_mode AND vi_unobserved)"
+next = "Requested"
+do = ["record(VI_UNKNOWN)"]
+code = "VI_UNKNOWN"
+
+# ── 17 a working sell (P asks the working reduce limits to cancel first; a human
+# command on a lot already leaving binds to that sell - the effector) ─────────
+
+[[row]]
+id = "g17p"
+event = "request"
+when = "class_protective AND sell_working AND NOT (request_human AND lot_exiting)"
+do = ["cancel(PROTECT_CANCEL_FIRST)", "hold(EXIT_WORKING)"]
+code = "EXIT_WORKING"
+
+[[row]]
+id = "g17"
+event = "request"
+when = "(class_discretionary OR class_reduce OR class_pyramid) AND sell_working"
+do = ["hold(EXIT_WORKING)"]
+code = "EXIT_WORKING"
+
+# ── 18 the re-issue backoff (P) ───────────────────────────────────────────────
+
+[[row]]
+id = "g18"
+event = "request"
+when = "class_protective AND reissue_backoff_holds"
+do = ["hold(REISSUE_BACKOFF)"]
+code = "REISSUE_BACKOFF"
+
+# ── 19 sizing (a pyramid's; an entry's by its refusal family, M19) ─────────────
+
+[[row]]
+id = "g19l"
+event = "request"
+when = "class_pyramid AND add_live"
+do = ["hold(ADD_LIVE)"]
+code = "ADD_LIVE"
+
+[[row]]
+id = "g19s"
+event = "request"
+when = "class_pyramid AND add_limit_off_scale"
+do = ["hold(ADD_REFUSED)"]
+code = "ADD_REFUSED"
+
+[[row]]
+id = "g19q"
+event = "request"
+when = "class_pyramid AND pyramid_size_liquidity"
+do = ["hold(LIQUIDITY)"]
+code = "LIQUIDITY"
+
+[[row]]
+id = "g19n"
+event = "request"
+when = "class_pyramid AND pyramid_size_notional_cap"
+do = ["hold(NOTIONAL_CAP)"]
+code = "NOTIONAL_CAP"
+
+[[row]]
+id = "g19c"
+event = "request"
+when = "class_pyramid AND pyramid_cash_short"
+do = ["hold(CASH_SHORT)"]
+code = "CASH_SHORT"
+
+[[row]]
+id = "g19w"
+event = "request"
+when = "class_pyramid AND plan_rungs_open"
+do = ["hold(PLAN_WITHDRAWING)"]
+code = "PLAN_WITHDRAWING"
+
+[[row]]
+id = "g19c1"
+event = "request"
+when = "class_entry AND NOT class_starter AND entry_score_coverage_low"
+next = "Requested"
+do = ["record(SCORE_COVERAGE_LOW)", "candidate.release_trigger(WATCH_BELOW_THRESHOLD)"]
+code = "SCORE_COVERAGE_LOW"
+
+[[row]]
+id = "g19c2"
+event = "request"
+when = "class_entry AND NOT class_starter AND entry_score_below_threshold"
+next = "Requested"
+do = ["record(SCORE_BELOW_THRESHOLD)", "candidate.release_trigger(WATCH_BELOW_THRESHOLD)"]
+code = "SCORE_BELOW_THRESHOLD"
+
+[[row]]
+id = "g19e1"
+event = "request"
+when = "class_entry AND entry_size_safety_deny"
+next = "Requested"
+do = ["record(SAFETY_DENY)"]
+code = "SAFETY_DENY"
+
+[[row]]
+id = "g19e2"
+event = "request"
+when = "class_entry AND entry_size_capital_deny"
+next = "Requested"
+do = ["record(CAPITAL_DENY)"]
+code = "CAPITAL_DENY"
+
+[[row]]
+id = "g19e3"
+event = "request"
+when = "class_entry AND entry_size_liquidity_deny"
+next = "Requested"
+do = ["record(LIQUIDITY_DENY)"]
+code = "LIQUIDITY_DENY"
+
+[[row]]
+id = "g19e4"
+event = "request"
+when = "class_entry AND entry_size_data_not_ready"
+next = "Requested"
+do = ["record(DATA_NOT_READY)"]
+code = "DATA_NOT_READY"
+
+# ── 20 the durable lot ledger (a protective sell is cut to it; held it waits silently,
+# escalated once an episode) ───────────────────────────────────────────────────
+
+[[row]]
+id = "g20x"
+independent = true
+event = "request"
+when = "(class_protective OR class_discretionary OR class_reduce) AND ledger_lt_qty"
+do = ["escalate(LEDGER_BEHIND)"]
+code = "LEDGER_BEHIND"
+
+[[row]]
+id = "g20p"
+event = "request"
+when = "class_protective AND ledger_le_zero"
+
+[[row]]
+id = "g20d"
+event = "request"
+when = "class_discretionary AND ledger_lt_qty"
+
+[[row]]
+id = "g20r"
+event = "request"
+when = "class_reduce AND reduce_qty_gt_ledger"
+
+# A stop breach the lattice cannot act on - no positive R left (a cost at or below the initial
+# stop): it waits, its print arming the deadline the clock answers (mark_step, ext_step).
+[[row]]
+id = "g20i"
+event = "request"
+when = "class_protective AND request_stop_breach AND NOT pm_inputs_ready"
+
+# ── passed ──────────────────────────────────────────────────────────────────────
+
+[[row]]
+id = "pass"
+state = ["HeldTruth", "HeldQuote", "RefusedToday"]
+event = "request"
+when = "class_entry"
+next = "Requested"
+
+[[row]]
+id = "default"
+when = "TRUE"

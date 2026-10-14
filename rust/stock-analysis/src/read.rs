@@ -12,7 +12,7 @@
 //! [`merge_deep`] lays a stored deep analysis over it: deep sections are kept, and the price
 //! and financial groups are taken from whichever layer is newer.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -164,6 +164,38 @@ pub fn latest_date(root: &Path, dataset: &str, market: &str) -> Result<Option<(S
         }
     }
     Ok(None)
+}
+
+/// The filed periods of `instruments` in `market`'s committed `fundamental_periods` (every
+/// revision) and the generation they were read at — only those instruments' rows decoded and
+/// checked, so a caller of a few instruments (the desk's KR earnings calendar) does not pay for
+/// [`Snapshot::load`]'s every instrument. `None` when nothing is committed.
+pub fn periods_for(
+    root: &Path,
+    market: &str,
+    instruments: &[&str],
+) -> Result<Option<(u64, HashMap<String, Vec<PeriodRow>>)>> {
+    let Some((generation, batches)) = read_committed(
+        root,
+        crate::compute::PERIODS_DATASET,
+        &periods_partition(market),
+    )?
+    else {
+        return Ok(None);
+    };
+    let wanted: HashSet<&str> = instruments.iter().copied().collect();
+    let mut out: HashMap<String, Vec<PeriodRow>> = HashMap::new();
+    for batch in &batches {
+        let ids = column::<StringArray>(batch, "instrument_id")?;
+        for r in 0..batch.num_rows() {
+            if wanted.contains(ids.value(r)) {
+                for row in period_rows(&batch.slice(r, 1))? {
+                    out.entry(row.instrument_id.clone()).or_default().push(row);
+                }
+            }
+        }
+    }
+    Ok(Some((generation, out)))
 }
 
 impl Snapshot {
@@ -1120,12 +1152,7 @@ pub fn merge_deep(
         _ => false,
     };
     if price_newer {
-        for key in [
-            "market_snapshot",
-            "technicals",
-            "valuation",
-            "derived_metrics",
-        ] {
+        for key in ["market_snapshot", "technicals", "derived_metrics"] {
             merged.insert(key.into(), stage1.get(key).cloned().unwrap_or(Value::Null));
         }
         for name in ["price_bars", "derived_metrics"] {
@@ -1147,6 +1174,32 @@ pub fn merge_deep(
                 }
             }
         }
+    }
+    // The valuation is stage 1's whenever it states one (G4, `valuation::basis`: one definition
+    // — the deep analysis's, the same function as of its own cut, never stands over stage 1's);
+    // the deep analysis's vendor reference (KIS PBR) and its filed-period leverage ride along,
+    // the reference's deviation taken against the PBR shown.
+    if let Some(Value::Object(stage_valuation)) = stage1.get("valuation") {
+        let mut valuation = stage_valuation.clone();
+        if let Some(Value::Object(deep_valuation)) = deep.get("valuation") {
+            for key in ["kis_reference_pbr", "net_debt", "interest_coverage"] {
+                if valuation.get(key).is_none_or(Value::is_null)
+                    && let Some(value) = deep_valuation.get(key).filter(|v| !v.is_null())
+                {
+                    valuation.insert(key.into(), value.clone());
+                }
+            }
+        }
+        if let (Some(pbr), Some(reference)) = (
+            valuation.get("pbr").and_then(Value::as_f64),
+            valuation.get("kis_reference_pbr").and_then(Value::as_f64),
+        ) && let Some((deviation, mismatch)) =
+            crate::valuation::reference_deviation(pbr, reference)
+        {
+            valuation.insert("pbr_reference_deviation_pct".into(), json!(deviation));
+            valuation.insert("pbr_reference_mismatch".into(), json!(mismatch));
+        }
+        merged.insert("valuation".into(), Value::Object(valuation));
     }
     if financial_newer {
         for key in ["financial_periods", "piotroski"] {

@@ -199,6 +199,25 @@
 //! | U | U | F | Undecidable |
 //! | U | U | U | Undecidable |
 //!
+//! # Binding and widths
+//!
+//! [`Program::compile_with`] takes a [`Binder`]: the one place a name meets what it reads. A
+//! package guard binds through [`CapabilityBinder`] — [`Program::compile`] is exactly that —
+//! and a judgment table binds to its own catalogue of predicates, features, parameters and
+//! state values ([`UndeclaredCause::NotInCatalog`] for a name it does not know). Parsing,
+//! typing and evaluation do not depend on the binder.
+//!
+//! A program evaluates one instant ([`Program::evaluate`], one [`EvalInput`]) or a column of
+//! subjects at once ([`Program::evaluate_columns`], one [`ColumnInput`], 64 subjects a word).
+//! Both read the one Kleene table of [`kleene`] and the one comparison, so a subject's lane
+//! is the verdict [`Program::evaluate`] gives on that subject's values. A column carries no
+//! quality: its producer leaves a subject it cannot vouch for undecidable, and the reasons
+//! of an undecidable subject come from the producer (or from [`Program::evaluate`] on that
+//! subject), not from the column. One difference is deliberate: a comparison whose two known
+//! operands no common scale holds is refused by [`Program::evaluate`] (`SCALE_OVERFLOW`) but
+//! leaves only that subject undecidable in [`Program::evaluate_columns`], so one subject's
+//! overflow never refuses the others' verdicts.
+//!
 //! # Refusals
 //!
 //! [`Program::compile`] refuses in phases — syntax (lexing and parsing), then
@@ -220,9 +239,11 @@
 //! | `DUPLICATE_INPUT` | [`EvalInput::new`] | the name |
 //! | `IN_GUARD` | [`EntryPrograms::compile`], [`evaluate_entry`] | the [`Guard`] and the refusal inside it |
 //! | `ENTRY_MISMATCH` | [`EntryPrograms::compile`], [`evaluate_entry`] | the entry field the programs do not match |
+//! | `COLUMN_SHAPE` | [`ColumnInput::new`] | the column's name |
 
 mod bind;
 mod evaluate;
+pub mod kleene;
 mod lexer;
 mod parser;
 mod value;
@@ -236,8 +257,10 @@ use thiserror::Error;
 use crate::ir::{InvalidationGuard, NormalizedEntry, NormalizedStrategyIr};
 use crate::registry::capability::{CapabilityId, CapabilityRegistry};
 
+pub use kleene::{Bits, Kleene};
 pub use value::{
-    EvalInput, InputSlot, QualityOrMissing, UndecidableReason, Value, ValueType, Verdict,
+    Column, ColumnInput, EvalInput, InputSlot, QualityOrMissing, UndecidableReason, Value,
+    ValueType, Verdict,
 };
 
 /// Deepest nesting a guard may use: open parentheses plus `NOT`s at any one
@@ -283,37 +306,73 @@ impl<'a> EvalContext<'a> {
     }
 }
 
-/// One compiled guard: parsed, every name bound to a declared capability, and
-/// typed.
+/// Binds a program's identifiers when it compiles ([`Program::compile_with`], module doc
+/// "Binding and widths").
+pub trait Binder {
+    /// What an identifier binds to.
+    type Bound: Clone;
+    /// Binds `identifier`, first used at byte `offset`; a refusal is the compile's.
+    fn bind(&self, identifier: &str, offset: usize) -> Result<Self::Bound, EvalError>;
+}
+
+/// A package guard's binder: every name binds, through
+/// [`crate::registry::inputs::bind_entry`] at the entry's trigger timeframe, to a capability
+/// the package declares — else [`EvalError::UndeclaredInput`].
+#[derive(Clone, Copy, Debug)]
+pub struct CapabilityBinder<'c, 'a>(pub &'c EvalContext<'a>);
+
+impl Binder for CapabilityBinder<'_, '_> {
+    type Bound = CapabilityId;
+
+    fn bind(&self, identifier: &str, offset: usize) -> Result<CapabilityId, EvalError> {
+        bind::bind_capability(identifier, offset, self.0)
+    }
+}
+
+/// One compiled guard: parsed, every name bound by its [`Binder`] (for a package guard, to a
+/// declared capability), and typed.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Program {
+pub struct Program<B = CapabilityId> {
     source: String,
     root: parser::Node,
     /// Sorted and distinct; `Node::Input` slots index it.
     inputs: Vec<String>,
     /// Byte offset of each input's first use, parallel to `inputs`.
     offsets: Vec<usize>,
-    /// The capability each input reads, parallel to `inputs`.
-    bindings: Vec<CapabilityId>,
+    /// What each input bound to, parallel to `inputs`.
+    bindings: Vec<B>,
     /// What the program requires of each input, parallel to `inputs`. Within
     /// an [`EntryPrograms`] these are the entry-wide types.
     types: Vec<bind::InputType>,
 }
 
 impl Program {
-    /// Compiles one guard expression. Refusal order: see the module doc.
+    /// Compiles one guard expression of a package: [`Program::compile_with`] binding every
+    /// name to a capability the package declares ([`CapabilityBinder`]). Refusal order: see
+    /// the module doc.
     pub fn compile(expression: &str, ctx: &EvalContext<'_>) -> Result<Program, EvalError> {
+        Program::compile_with(expression, &CapabilityBinder(ctx))
+    }
+}
+
+impl<B: Clone> Program<B> {
+    /// Compiles one expression, `binder` binding its names. Refusal order: see the module
+    /// doc.
+    pub fn compile_with<D: Binder<Bound = B>>(
+        expression: &str,
+        binder: &D,
+    ) -> Result<Program<B>, EvalError> {
         let parsed = parser::parse(expression)?;
-        let bound = bind::bind_names(&parsed.names, ctx)?;
+        let bound = bind::bind_names(&parsed.names, binder)?;
         let order = parsed.sorted();
         let mut inputs = Vec::with_capacity(order.len());
         let mut offsets = Vec::with_capacity(order.len());
         let mut bindings = Vec::with_capacity(order.len());
         for &first in &order {
-            let (identifier, capability) = &bound[first];
+            let (identifier, binding) = &bound[first];
             inputs.push((*identifier).to_owned());
             offsets.push(parsed.names[first].1);
-            bindings.push(capability.clone());
+            bindings.push(binding.clone());
         }
         let root = parsed.into_sorted_root();
         let types = bind::infer(&root, inputs.len())?;
@@ -334,21 +393,83 @@ impl Program {
         evaluate::verdict(&self.root, &self.inputs, input)
     }
 
+    /// Evaluates the program over a column of subjects (module doc, "Binding and widths"):
+    /// one Kleene lane each, 64 subjects a word (subject `i` = bit `i % 64` of word `i / 64`),
+    /// the lanes past the last subject clear. Every column is type-checked first, as
+    /// [`Program::evaluate`] checks every slot; an input with no column is undecidable for
+    /// every subject.
+    pub fn evaluate_columns(&self, input: &ColumnInput) -> Result<Vec<Kleene<u64>>, EvalError> {
+        evaluate::check_column_types(&self.inputs, &self.types, input)?;
+        evaluate::columns(&self.root, &self.inputs, input)
+    }
+
     /// The identifiers the guard reads, sorted and distinct.
     pub fn inputs(&self) -> &[String] {
         &self.inputs
     }
 
-    /// The capability each input reads, in the order of [`Program::inputs`] —
-    /// what [`crate::registry::inputs::bind`] answered at compile time
+    /// What each input bound to, in the order of [`Program::inputs`] — for a package guard
+    /// the capability [`crate::registry::inputs::bind`] answered at compile time
     /// (`OHLCV.<trigger_tf>` for a bar field, `FEATURE.<id>` for a feature).
-    pub fn bindings(&self) -> &[CapabilityId] {
+    pub fn bindings(&self) -> &[B] {
         &self.bindings
     }
 
     /// The expression as compiled.
     pub fn source(&self) -> &str {
         &self.source
+    }
+
+    /// The byte offset of each input's first use, in the order of [`Program::inputs`]: the
+    /// reading order of the expression (the judgment layer records an add row's first false
+    /// atom in it).
+    pub fn offsets(&self) -> &[usize] {
+        &self.offsets
+    }
+
+    /// Whether the program is boolean over its inputs alone: no comparison, every literal a
+    /// boolean and every input typed `BOOL` — the shape of a judgment table's row condition.
+    pub fn is_pure_boolean(&self) -> bool {
+        pure_boolean(&self.root, &self.types)
+    }
+
+    /// For each input, in the order of [`Program::inputs`], whether a truth of it is read under
+    /// an odd number of `NOT`s somewhere in the expression: where an unknown read as false
+    /// becomes true (the judgment layer's loader checks such reads). An input inside a
+    /// comparison is an operand, not a truth, and is not counted.
+    pub fn negated_inputs(&self) -> Vec<bool> {
+        let mut negated = vec![false; self.inputs.len()];
+        mark_negated(&self.root, false, &mut negated);
+        negated
+    }
+}
+
+fn mark_negated(node: &parser::Node, under_not: bool, negated: &mut [bool]) {
+    match node {
+        parser::Node::Input { slot, .. } => {
+            if under_not {
+                negated[*slot] = true;
+            }
+        }
+        parser::Node::Not { operand, .. } => mark_negated(operand, !under_not, negated),
+        parser::Node::And { operands, .. } | parser::Node::Or { operands, .. } => {
+            for operand in operands {
+                mark_negated(operand, under_not, negated);
+            }
+        }
+        parser::Node::Literal { .. } | parser::Node::Compare { .. } => {}
+    }
+}
+
+fn pure_boolean(node: &parser::Node, types: &[bind::InputType]) -> bool {
+    match node {
+        parser::Node::Literal { value, .. } => matches!(value, Value::Bool(_)),
+        parser::Node::Input { slot, .. } => types[*slot] == bind::InputType::Known(ValueType::Bool),
+        parser::Node::Not { operand, .. } => pure_boolean(operand, types),
+        parser::Node::And { operands, .. } | parser::Node::Or { operands, .. } => {
+            operands.iter().all(|operand| pure_boolean(operand, types))
+        }
+        parser::Node::Compare { .. } => false,
     }
 }
 
@@ -643,12 +764,16 @@ pub enum UndeclaredCause {
     NoProducer,
     /// The name reads this capability, which the package does not declare.
     NotDeclared(CapabilityId),
+    /// No name of the catalogue the program is compiled against answers to it (a
+    /// judgment table's binder).
+    NotInCatalog,
 }
 
 impl core::fmt::Display for UndeclaredCause {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::NoProducer => f.write_str("no registered capability or feature answers to it"),
+            Self::NotInCatalog => f.write_str("no name of the catalogue answers to it"),
             Self::NotDeclared(capability) => {
                 write!(
                     f,
@@ -696,9 +821,13 @@ pub enum EvalError {
     /// An [`EvalInput`] name that is not an identifier of the grammar.
     #[error("input name `{name}` is not an identifier of the guard grammar")]
     InvalidInputName { name: String },
-    /// An [`EvalInput`] name supplied more than once.
+    /// An [`EvalInput`] or [`ColumnInput`] name supplied more than once.
     #[error("input `{name}` is supplied more than once")]
     DuplicateInput { name: String },
+    /// A [`ColumnInput`] column that does not fit its subjects (module doc, "Binding and
+    /// widths").
+    #[error("column `{name}` does not fit the column input's subjects")]
+    ColumnShape { name: String },
     /// A refusal inside one entry guard.
     #[error("{guard}: {error}")]
     InGuard { guard: Guard, error: Box<EvalError> },
@@ -719,6 +848,7 @@ impl EvalError {
             Self::InputTypeMismatch { .. } => "INPUT_TYPE_MISMATCH",
             Self::InvalidInputName { .. } => "INVALID_INPUT_NAME",
             Self::DuplicateInput { .. } => "DUPLICATE_INPUT",
+            Self::ColumnShape { .. } => "COLUMN_SHAPE",
             Self::InGuard { .. } => "IN_GUARD",
             Self::EntryMismatch { .. } => "ENTRY_MISMATCH",
         }

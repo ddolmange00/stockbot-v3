@@ -7,6 +7,7 @@ use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
 
 use super::EvalError;
+use super::kleene::Kleene;
 use crate::registry::inputs;
 
 /// The three value types of the guard grammar.
@@ -122,6 +123,119 @@ fn is_identifier(name: &str) -> bool {
         .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_');
     head && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
         && !inputs::is_reserved(name)
+}
+
+/// One input's values over the subjects of a column evaluation
+/// ([`super::Program::evaluate_columns`]). There is no quality: a producer that cannot vouch
+/// for a subject's value leaves it undecidable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Column {
+    /// Kleene truths, 64 subjects a word: subject `i` is bit `i % 64` of word `i / 64`; a
+    /// subject whose two bits are clear is undecidable.
+    Bool(Vec<Kleene<u64>>),
+    /// One number per subject; `None` is undecidable.
+    Number(Vec<Option<Fixed>>),
+    /// One code per subject; `None` is undecidable.
+    Code(Vec<Option<String>>),
+}
+
+impl Column {
+    /// The type the column carries.
+    pub fn value_type(&self) -> ValueType {
+        match self {
+            Self::Bool(_) => ValueType::Bool,
+            Self::Number(_) => ValueType::Number,
+            Self::Code(_) => ValueType::Code,
+        }
+    }
+}
+
+/// The inputs of one column evaluation: `subjects` subjects and one [`Column`] per
+/// identifier, keyed — and therefore ordered — by identifier.
+///
+/// [`ColumnInput::new`] refuses a name that is not an identifier of the grammar, a name
+/// supplied twice ([`EvalError::DuplicateInput`]) and a column that does not fit the subjects
+/// ([`EvalError::ColumnShape`]): a value column of another length, a truth column of another
+/// word count, a subject both true and false, or a bit set past the last subject.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ColumnInput {
+    subjects: usize,
+    columns: BTreeMap<String, Column>,
+}
+
+impl ColumnInput {
+    /// Builds the input of `subjects` subjects from `(identifier, column)` pairs.
+    pub fn new<I, S>(subjects: usize, columns: I) -> Result<ColumnInput, EvalError>
+    where
+        I: IntoIterator<Item = (S, Column)>,
+        S: Into<String>,
+    {
+        let words = subjects.div_ceil(64);
+        let tail = tail_mask(subjects);
+        let mut map = BTreeMap::new();
+        for (name, column) in columns {
+            let name = name.into();
+            if !is_identifier(&name) {
+                return Err(EvalError::InvalidInputName { name });
+            }
+            let fits = match &column {
+                Column::Bool(lanes) => {
+                    lanes.len() == words
+                        && lanes.iter().all(|lane| lane.t & lane.f == 0)
+                        && lanes
+                            .last()
+                            .is_none_or(|last| (last.t | last.f) & !tail == 0)
+                }
+                Column::Number(values) => values.len() == subjects,
+                Column::Code(values) => values.len() == subjects,
+            };
+            if !fits {
+                return Err(EvalError::ColumnShape { name });
+            }
+            match map.entry(name) {
+                Entry::Vacant(vacant) => {
+                    vacant.insert(column);
+                }
+                Entry::Occupied(occupied) => {
+                    return Err(EvalError::DuplicateInput {
+                        name: occupied.key().clone(),
+                    });
+                }
+            }
+        }
+        Ok(ColumnInput {
+            subjects,
+            columns: map,
+        })
+    }
+
+    /// The number of subjects.
+    pub fn subjects(&self) -> usize {
+        self.subjects
+    }
+
+    /// The words a truth column of these subjects has.
+    pub fn words(&self) -> usize {
+        self.subjects.div_ceil(64)
+    }
+
+    /// The column supplied for `name`, if any.
+    pub fn get(&self, name: &str) -> Option<&Column> {
+        self.columns.get(name)
+    }
+
+    /// The bits of the last word that belong to a subject.
+    pub(super) fn tail_mask(&self) -> u64 {
+        tail_mask(self.subjects)
+    }
+}
+
+/// The bits of the last word of `subjects` subjects that belong to one.
+fn tail_mask(subjects: usize) -> u64 {
+    match subjects % 64 {
+        0 => u64::MAX,
+        rest => (1u64 << rest) - 1,
+    }
 }
 
 /// Three-valued result of one guard.

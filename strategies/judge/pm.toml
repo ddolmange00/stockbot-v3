@@ -1,0 +1,125 @@
+# The pm machine (design appendix B): the V4 ladder of a lot that is no playbook lot (the four
+# open Shadow lots are V4: SETUP_SCENARIO_FACTORY_V1 versions) and the playbook variants
+# (PM-PULL, PM-BRK, PM-MOM). Read on the trigger timeframe's closed bar, after the protective
+# rows. Raises and adds are independent rows: compose takes the highest raise (equal levels to
+# the earlier row of compose.toml's raise order; the mark filter per the axis - each candidate
+# for V4, the highest offer for a playbook lot) and at most one add after it (a V4 lot adds
+# nothing on a tick whose raise moved the stop; a playbook lot's add rows are decided again on
+# the raised stop - bar_step S30).
+#
+# An ACCUMULATE lot has no stop and no lattice: the bar's scheduler holds it NO_STOP_ACCUMULATE
+# and judges nothing (bar_step S7). PB-MOM's first-session low is offered only on a lot whose
+# risk is defined (playbook_stop returns before every offer without it).
+#
+# The V1-V3 grid rungs (giveback, TP1/TP2, runner trail, holding limit, time stop, the grid's
+# pyramid) are not here: retired with S04_SWING_BREAKOUT 1.0.0-1.3.0 (K3, lead 6e 2026-10-14).
+#
+# A raise's tape cause is its row code (the lattice rule); the variant's reason
+# (PM_BREAKEVEN_1R, PM_SWING_LOW_M3/M15, PM_EMA10/21, PM_MOM_DAY_LOW) is the level function's,
+# emitted as pm_reason by the effector.
+
+[table]
+machine = "pm"
+version = "pm.2026-10-14.1"
+params = ["rvol_min"]
+events = ["bar"]
+
+# ── the V4 ladder (walk_ladder) ────────────────────────────────────────────────
+
+[[row]]
+id = "v1"
+independent = true
+event = "bar"
+when = "NOT playbook_lot AND reverse_signal_fires"
+do = ["sell.discretionary(EXIT)"]
+code = "REVERSE_SIGNAL"
+
+[[row]]
+id = "v2"
+independent = true
+event = "bar"
+when = "NOT playbook_lot AND structure_raise_ready"
+do = ["raise_stop(hl_less_cushion)"]
+code = "STRUCTURE_BREAKEVEN"
+
+[[row]]
+id = "v3"
+independent = true
+event = "bar"
+when = "NOT playbook_lot AND breakeven_raise_ready"
+do = ["raise_stop(breakeven)"]
+code = "BREAKEVEN_ARM"
+
+[[row]]
+id = "v4"
+independent = true
+event = "bar"
+when = "NOT playbook_lot AND pyramid_enabled AND sleeve_swing AND adds_lt_max AND stop_ge_avg AND new_high_close_and_mark AND overheat_known AND overheat_clear AND add_qty_ge_1 AND projected_stop_lt_mark"
+do = ["ask_add(STRUCTURAL)"]
+code = "PYRAMID"
+refusal_codes = { adds_lt_max = "max_adds_reached", stop_ge_avg = "stop_below_average", new_high_close_and_mark = "no_new_high", overheat_known = "overheat_unknown", overheat_clear = "overheated", add_qty_ge_1 = "pyramid_add_qty_below_one", projected_stop_lt_mark = "stop_not_below_price" }
+
+# ── the playbook variants (playbook_stop, pm::raise) ──────────────────────────
+
+[[row]]
+id = "b1"
+independent = true
+event = "bar"
+when = "playbook_lot AND pb_risk_defined AND pb_breakeven_armed"
+do = ["raise_stop(breakeven)", "emit(pm_reason)"]
+code = "BREAKEVEN_ARM"
+
+[[row]]
+id = "b2"
+independent = true
+event = "bar"
+when = "playbook_lot AND pb_risk_defined AND pb_switched AND switch_ma_known"
+do = ["raise_stop(d1_ema_switch)", "emit(pm_reason)"]
+code = "STRUCTURE_BREAKEVEN"
+
+[[row]]
+id = "b3"
+independent = true
+event = "bar"
+when = "playbook_lot AND pb_risk_defined AND NOT pb_switched AND legs_done AND trail_swing_low_known"
+do = ["raise_stop(trail_swing_low)", "emit(pm_reason)"]
+code = "STRUCTURE_BREAKEVEN"
+
+[[row]]
+id = "b4"
+independent = true
+event = "bar"
+when = "playbook_lot AND pb_risk_defined AND mom_after_first_session AND mom_day_low_known"
+do = ["raise_stop(mom_day_low)", "emit(pm_reason)"]
+code = "STRUCTURE_BREAKEVEN"
+
+[[row]]
+id = "b5_pull"
+independent = true
+event = "bar"
+when = "playbook_lot AND pyramid_enabled AND sleeve_swing AND pb_add_pullback_high_break AND rvol_session_ge_min AND pullback_high_broken AND adds_lt_pb_max AND stop_ge_avg AND add_qty_ge_1 AND projected_stop_lt_mark"
+do = ["ask_add(PM_ADD_PULLBACK_HIGH_BREAK)", "emit(pm_add_trigger)"]
+code = "PYRAMID"
+refusal_codes = { adds_lt_pb_max = "max_adds_reached", stop_ge_avg = "stop_below_average", add_qty_ge_1 = "pyramid_add_qty_below_one", projected_stop_lt_mark = "stop_not_below_price" }
+
+[[row]]
+id = "b5_mom"
+independent = true
+event = "bar"
+when = "playbook_lot AND pyramid_enabled AND sleeve_swing AND pb_add_new_high_on_volume AND rvol_session_ge_min AND new_high_close AND adds_lt_pb_max AND stop_ge_avg AND add_qty_ge_1 AND projected_stop_lt_mark"
+do = ["ask_add(PM_ADD_NEW_HIGH_ON_VOLUME)", "emit(pm_add_trigger)"]
+code = "PYRAMID"
+refusal_codes = { adds_lt_pb_max = "max_adds_reached", stop_ge_avg = "stop_below_average", add_qty_ge_1 = "pyramid_add_qty_below_one", projected_stop_lt_mark = "stop_not_below_price" }
+
+[[row]]
+id = "b5_brk"
+independent = true
+event = "bar"
+when = "playbook_lot AND pyramid_enabled AND sleeve_swing AND pb_add_breakout_pullback_reclaim AND brk_pb_reclaim_ready AND brk_pb_reclaim AND adds_lt_pb_max AND stop_ge_avg AND add_qty_ge_1 AND projected_stop_lt_mark"
+do = ["ask_add(PM_ADD_BREAKOUT_PULLBACK_RECLAIM)", "emit(pm_add_trigger)"]
+code = "PYRAMID"
+refusal_codes = { adds_lt_pb_max = "max_adds_reached", stop_ge_avg = "stop_below_average", add_qty_ge_1 = "pyramid_add_qty_below_one", projected_stop_lt_mark = "stop_not_below_price" }
+
+[[row]]
+id = "default"
+when = "TRUE"

@@ -12,17 +12,21 @@ from stockbot.markets.us.sources.sec_edgar_client import (
     parse_company_facts,
 )
 from stockbot.shared.contracts.company_analysis import (
+    PRIOR_YEAR_FISCAL_CALENDAR,
+    PRIOR_YEAR_SAME_DURATION,
     CompanyAnalysisContractError,
     FinancialFlowReceipt,
     FinancialPeriod,
     compute_valuation,
+    prior_year_match,
 )
 from stockbot.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
 from tests.unit.test_sec_edgar_client import _concept, _dur, _facts_payload
 from tests.unit.test_sec_research import _dimension_analysis
 
 CASES = ("matching", "capex-ytd", "interest-ytd", "income-ytd", "gross-ytd",
-         "different-ytd-start", "eps-ytd", "genuine-zero", "nonfinite-difference", "annual-duration-mismatch")
+         "different-ytd-start", "eps-ytd", "genuine-zero", "nonfinite-difference", "annual-duration-mismatch",
+         "fiscal-week")
 
 
 def flow_case(name: str):
@@ -60,12 +64,19 @@ def flow_case(name: str):
         facts["NetCashProvidedByUsedInOperatingActivities"]["units"]["USD"][1]["val"] = 1e308
     elif name == "annual-duration-mismatch":
         facts["InterestPaid"]["units"]["USD"][1]["start"] = "2024-12-30"
+    elif name == "fiscal-week":
+        # A 52/53-week fiscal calendar: FY2024 ends on its last Saturday, not on Dec 31 (G9).
+        facts["Revenues"]["units"]["USD"][3] = _dur("2023-12-31", "2024-12-28", 460e9, "2025-02-15")
     normalized = normalize_sec_financials(parse_company_facts(payload))
     base = _dimension_analysis()
     source = SourceEvidence(source="SEC synthetic companyfacts", section="fundamentals", revision="sec-source-" + name,
         member_revisions=tuple(row.source_revision for row in normalized), as_of=base.pit_cutoff, health=EvidenceHealth.LIVE)
     return replace(base, analysis_id="sec-flow-" + name, financial_periods=normalized,
                    evidence=replace(base.evidence, sections=(*base.evidence.sections, source)))
+
+
+def fy2025(analysis):
+    return next(row for row in analysis.financial_periods if (row.fiscal_year, row.fiscal_quarter) == (2025, None))
 
 
 def q2(analysis):
@@ -164,13 +175,15 @@ def test_mutated_source_or_derived_receipts_are_rejected(change):
 
 
 def test_valuation_does_not_reintroduce_a_rejected_annual_cash_interest_ratio():
-    from tests.unit.test_company_analysis import _analysis
+    from tests.unit.test_company_analysis import _analysis, _completed
 
     analysis = flow_case("annual-duration-mismatch")
     annual = next(row for row in analysis.financial_periods if row.fiscal_year == 2025 and row.period_type == "ANNUAL")
     assert annual.operating_profit == 135e9 and annual.interest_paid == 8e9
     assert annual.interest_coverage is None
-    price = replace(_analysis().market_snapshot, price_currency="USD")
+    price = _completed(
+        replace(_analysis().market_snapshot, price_currency="USD"), market_code="US",
+    )
     assert compute_valuation(price, (annual,)).interest_coverage is None
 
 
@@ -222,3 +235,47 @@ def test_large_finite_balance_average_does_not_make_roa_zero_or_infinite_ratios_
     assert annual.roa_pct != 0
     assert _ratio(1e308, 1e-308) is None
     assert _ratio(1., float("inf")) is None
+
+
+V2_RULE = "sec-financial-flow.v2.exact_duration"
+
+
+@pytest.mark.parametrize(("current", "prior", "rule", "expected"), [
+    # Calendar years: the exact shift, under either rule.
+    (("2025-01-01", "2025-12-31"), ("2024-01-01", "2024-12-31"), FinancialFlowReceipt.RULE, PRIOR_YEAR_SAME_DURATION),
+    (("2025-01-01", "2025-12-31"), ("2024-01-01", "2024-12-31"), V2_RULE, PRIOR_YEAR_SAME_DURATION),
+    # NVDA FY2026 against FY2025: both 52 weeks, each boundary a day off.
+    (("2025-01-27", "2026-01-25"), ("2024-01-29", "2025-01-26"), FinancialFlowReceipt.RULE, PRIOR_YEAR_FISCAL_CALENDAR),
+    # AAPL FY2023 (53 weeks, 370 days) against FY2022 (363 days): the widest the calendar moves.
+    (("2022-09-25", "2023-09-30"), ("2021-09-26", "2022-09-24"), FinancialFlowReceipt.RULE, PRIOR_YEAR_FISCAL_CALENDAR),
+    # v2 receipts keep their exact rule.
+    (("2025-01-27", "2026-01-25"), ("2024-01-29", "2025-01-26"), V2_RULE, None),
+    # A month off is another period, not a fiscal calendar.
+    (("2025-01-01", "2025-12-31"), ("2023-12-01", "2024-11-30"), FinancialFlowReceipt.RULE, None),
+    # Lengths a fortnight apart are not the same span.
+    (("2025-01-01", "2025-12-31"), ("2024-01-01", "2024-12-17"), FinancialFlowReceipt.RULE, None),
+])
+def test_prior_year_match_reads_a_52_53_week_calendar_only_under_v3(current, prior, rule, expected):
+    side = lambda span: {"start": span[0], "end": span[1]}  # noqa: E731
+    assert prior_year_match(side(current), side(prior), rule) == expected
+
+
+def test_a_52_53_week_fiscal_year_is_compared_and_names_its_basis():
+    annual = fy2025(flow_case("fiscal-week"))
+    derived = annual.flow_receipt.to_dict()["derived_fields"]
+    assert derived["revenue_yoy_pct"]["method"] == PRIOR_YEAR_FISCAL_CALENDAR
+    assert derived["revenue_yoy_pct"]["reason"] is None
+    assert annual.revenue_yoy_pct == pytest.approx((600e9 - 460e9) / 460e9 * 100)
+    assert derived["net_income_yoy_pct"]["method"] == PRIOR_YEAR_SAME_DURATION
+    assert FinancialPeriod.from_dict(annual.to_dict()) == annual
+
+
+def test_a_stored_v2_receipt_is_verified_by_its_own_exact_rule():
+    raw = fy2025(flow_case("fiscal-week")).flow_receipt.to_dict()
+    raw["rule_version"] = V2_RULE
+    with pytest.raises(CompanyAnalysisContractError):
+        FinancialFlowReceipt.from_dict(raw)  # v2 never compared a fiscal-week year
+    raw["derived_fields"]["revenue_yoy_pct"] = {
+        "value": None, "reason": "PRIOR_YEAR_DURATION_MISMATCH", "method": PRIOR_YEAR_SAME_DURATION,
+        "input_fields": ["revenue", "prior_year_fields/revenue"]}
+    assert FinancialFlowReceipt.from_dict(raw).to_dict()["rule_version"] == V2_RULE

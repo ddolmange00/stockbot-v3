@@ -54,11 +54,13 @@ from stockbot.shared.contracts.company_analysis import (
     PERIOD_BASIS_ANNUAL,
     PERIOD_BASIS_QUARTER_3M,
     PERIOD_BASIS_YTD,
+    PRIOR_YEAR_SAME_DURATION,
     DilutionProxy,
     FinancialFlowReceipt,
     FinancialPeriod,
     RepurchasePeriod,
     StatementScope,
+    prior_year_match,
 )
 from stockbot.shared.utils.atomic_json import (
     JSON_STATE_READ_ERRORS,
@@ -959,23 +961,18 @@ def _financial_period(
 
     def compatible_yoy(name: str) -> float | None:
         current, prior = source_fields[name], prior_fields[name]
+        # The prior year's filed period must be that slot: exact boundaries, or a 52/53-week
+        # fiscal calendar's (G9 — NVDA, AAPL fiscal years end on a weekday, not a date).
+        matched = prior_year_match(current, prior, FinancialFlowReceipt.RULE)
         reason = ("INPUT_MISSING" if current["value"] is None or prior["value"] is None
                   else "FLOW_BASIS_MISMATCH" if current["basis"] != prior["basis"]
-                  else "NON_POSITIVE_DENOMINATOR" if prior["value"] <= 0 else None)
-        if reason is None:
-            # A like-for-like year shift also requires exact retained reporting boundaries.
-            for boundary in ("start", "end"):
-                current_day, prior_day = date.fromisoformat(current[boundary]), date.fromisoformat(prior[boundary])
-                try:
-                    expected = current_day.replace(year=current_day.year - 1)
-                except ValueError:
-                    expected = current_day.replace(year=current_day.year - 1, day=28)
-                if expected != prior_day:
-                    reason = "PRIOR_YEAR_DURATION_MISMATCH"
+                  else "NON_POSITIVE_DENOMINATOR" if prior["value"] <= 0
+                  else "PRIOR_YEAR_DURATION_MISMATCH" if matched is None else None)
         value = None if reason else finite(_yoy(current["value"], prior["value"]))
         if reason is None and value is None:
             reason = "NONFINITE_ARITHMETIC"
-        derived[name + "_yoy_pct"] = {"value": value, "reason": reason, "method": "SAME_FLOW_DURATION_PRIOR_YEAR",
+        derived[name + "_yoy_pct"] = {"value": value, "reason": reason,
+                                      "method": matched or PRIOR_YEAR_SAME_DURATION,
                                       "input_fields": [name, "prior_year_fields/" + name]}
         return value
 

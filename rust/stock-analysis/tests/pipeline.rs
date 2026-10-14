@@ -12,7 +12,7 @@ use stock_analysis::compute::{
     self, Inputs, commit_outputs, lake_closes, read_periods, read_references,
 };
 use stock_analysis::ingest::{ingest_periods, ingest_reference};
-use stock_analysis::read::{Snapshot, merge_deep};
+use stock_analysis::read::{Snapshot, merge_deep, periods_for};
 use stock_analysis::staging::{
     PeriodReceipt, PeriodRow, ReferenceRow, period_batch, period_rows, read_staging,
 };
@@ -555,6 +555,18 @@ fn selected_provider_receipts_survive_native_staging_parquet_and_stage1_document
                 .or_default()
                 .push(row);
         }
+        // A few instruments' read gives the same rows, in the same order, of every instrument.
+        let symbols: Vec<&str> = grouped.keys().copied().collect();
+        let (_, picked) = periods_for(&lake, market, &symbols)
+            .expect("periods_for")
+            .expect("committed");
+        for (symbol, eager) in &grouped {
+            assert_eq!(
+                picked[*symbol].iter().collect::<Vec<_>>(),
+                *eager,
+                "{market} {symbol}"
+            );
+        }
         for (symbol, eager) in &grouped {
             let lazy = snapshot.periods_of(symbol).expect("decode on request");
             if snapshot.document(symbol).expect("document").is_none() {
@@ -655,6 +667,13 @@ fn valuation_pins_annual_income_quarter_equity_and_actual_share_reference_separa
         .position(|n| *n == "total_equity")
         .expect("equity");
     balance.numbers[equity] = Some(400.0);
+    // G4: the PER is the last close over the fiscal year's EPS (10,000 / 2 = 5,000), the PBR the
+    // close over the latest balance sheet's equity per listed share (10,000 / (400 / 1,000)).
+    let eps = PERIOD_NUMBER_COLUMNS
+        .iter()
+        .position(|n| *n == "eps")
+        .expect("eps");
+    income.numbers[eps] = Some(2.0);
     income.source_revision = "dart-full:annual-income".into();
     ingest_periods(&lake, "KR", &[income, balance]).expect("periods");
     let shares = reference(
@@ -732,7 +751,7 @@ fn valuation_pins_annual_income_quarter_equity_and_actual_share_reference_separa
         .expect("valid")
         .expect("v1 document");
     assert!(old["valuation"]["input_receipt"].is_null());
-    assert_eq!(old["valuation"]["per"], 500_000.0);
+    assert_eq!(old["valuation"]["per"], 5_000.0);
     commit_outputs(&lake, "KR", output, &[]).expect("v2 commit");
     assert_eq!(
         std::fs::read(&manifest_path).expect("v1 unchanged"),
@@ -749,16 +768,24 @@ fn valuation_pins_annual_income_quarter_equity_and_actual_share_reference_separa
         .expect("valid")
         .expect("document");
     let val = &document["valuation"];
-    assert_eq!(val["per"].as_f64(), Some(500_000.0));
+    assert_eq!(val["per"].as_f64(), Some(5_000.0));
     assert_eq!(val["pbr"].as_f64(), Some(25_000.0));
     assert_eq!(val["bps"].as_f64(), Some(0.4));
     let retained = &val["input_receipt"]["receipt"];
     assert_eq!(
-        retained["metrics"]["per"]["inputs"][1]["source_revision"],
+        retained["metrics"]["per"]["method"],
+        "PRICE_OVER_ANNUAL_EPS"
+    );
+    assert_eq!(
+        retained["metrics"]["per"]["inputs"][0]["source_revision"],
         "dart-full:annual-income"
     );
     assert_eq!(
-        retained["metrics"]["pbr"]["inputs"][1]["source_revision"],
+        retained["metrics"]["pbr"]["method"],
+        "PRICE_OVER_BOOK_PER_SHARE"
+    );
+    assert_eq!(
+        retained["metrics"]["pbr"]["inputs"][0]["source_revision"],
         "dart-full:quarter-equity"
     );
     assert_eq!(
@@ -786,7 +813,7 @@ fn valuation_pins_annual_income_quarter_equity_and_actual_share_reference_separa
             sha,
             "OTHER",
             "KR",
-            &[("per", Some(500_000.0))]
+            &[("per", Some(5_000.0))]
         )
         .is_err()
     );
@@ -1149,6 +1176,15 @@ fn native_currency_conflict_and_scaled_denominator_overflow_are_not_normal_value
     }
     let mut unknown = annual("UNKNOWN_SCOPE", 2025, 20.0, 100.0);
     unknown.statement_scope = "UNKNOWN".into();
+    // Each case files an EPS, so its blank is the guard's, never a missing EPS; the overflow's is
+    // so small that the close over it leaves the range (the PER reads the EPS, not the income).
+    let eps = PERIOD_NUMBER_COLUMNS
+        .iter()
+        .position(|n| *n == "eps")
+        .expect("eps");
+    currency.numbers[eps] = Some(2.0);
+    overflow.numbers[eps] = Some(1e-320);
+    unknown.numbers[eps] = Some(2.0);
     let periods = vec![currency, overflow, unknown];
     let last = *days.last().expect("last");
     let series: Vec<_> = periods
@@ -1361,11 +1397,19 @@ fn stage1_pipeline_end_to_end() {
             &[("listed_shares", 2_000_000.0)],
         ),
     ];
-    let periods = vec![
+    let mut periods = vec![
         annual("AAA", 2024, 1.0e8, 5.0e9),
         annual("AAA", 2025, 2.0e8, 5.0e9),
         annual("BBB", 2025, -1.0e8, 1.0e9),
     ];
+    // The filed EPS = net income ÷ listed shares here (G4: the PER is the close over the EPS).
+    let eps = PERIOD_NUMBER_COLUMNS
+        .iter()
+        .position(|n| *n == "eps")
+        .expect("eps");
+    for (period, value) in periods.iter_mut().zip([100.0, 200.0, -50.0]) {
+        period.numbers[eps] = Some(value);
+    }
     let r = ingest_reference(&analysis, "KR", &refs).expect("ingest reference");
     assert_eq!(r.iter().map(|p| p.added).sum::<usize>(), 4);
     let p = ingest_periods(&analysis, "KR", &periods).expect("ingest periods");
@@ -1426,7 +1470,8 @@ fn stage1_pipeline_end_to_end() {
         .expect("snapshot");
     let a = snap.document("AAA").expect("valid").expect("AAA");
     let b = snap.document("BBB").expect("valid").expect("BBB");
-    // AAA: market cap = close × KRX listed shares, PER = cap / 2025 net income, PBR = cap / equity.
+    // AAA: market cap = close × KRX listed shares; PER = close / FY2025 EPS and PBR = close /
+    // (equity / listed shares) — here the same numbers as cap / net income and cap / equity.
     let close = a["market_snapshot"]["price"].as_f64().expect("close");
     let cap = a["identity"]["market_cap_krw"].as_f64().expect("cap");
     assert!((cap - close * 1_000_000.0).abs() < 1e-6);
@@ -1483,6 +1528,7 @@ fn stage1_pipeline_end_to_end() {
             {"section": "price_bars", "health": "LIVE", "source": "kis"}]},
         "identity": {"symbol": "AAA", "market": "KR", "name": "에이", "ceo_name": "대표"},
         "market_snapshot": {"price": 1.0, "price_as_of": "2025-06-10T00:00:00+00:00"},
+        "valuation": {"price": 1.0, "per": 99.0, "pbr": 99.0, "kis_reference_pbr": 1.5},
         "news": [{"title": "기사"}],
         "financial_periods": [{"period": "2026FY", "period_type": "ANNUAL", "fiscal_year": 2026}],
     });
@@ -1505,6 +1551,13 @@ fn stage1_pipeline_end_to_end() {
     let (kept, report) = merge_deep(deep_new.as_object().expect("object"), &a);
     assert!(!report.price_from_stage1);
     assert_eq!(kept["market_snapshot"]["price"].as_f64(), Some(1.0));
+    // G4: the valuation is stage 1's even under a newer deep price; the deep's vendor reference
+    // rides along.
+    for doc in [&merged, &kept] {
+        assert_eq!(doc["valuation"]["price"], a["valuation"]["price"]);
+        assert_eq!(doc["valuation"]["per"], a["valuation"]["per"]);
+        assert_eq!(doc["valuation"]["kis_reference_pbr"].as_f64(), Some(1.5));
+    }
     assert_eq!(
         kept["analysis_id"], "analysis_deep",
         "nothing taken: the deep id stands"

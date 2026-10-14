@@ -100,6 +100,8 @@ code_enum! {
         /// A ladder leg whose order ended with nothing bought was planned
         /// again (`STRATEGY.md` §4-1 재무장).
         RungRearmed => "RUNG_REARMED",
+        /// A holding scenario revision laid a new generation of ladder legs (D3).
+        LadderRevised => "LADDER_REVISED",
         /// The kill switch engaged: new risk is blocked and a cancel was
         /// *requested* for every working buy. Nothing is cancelled until the
         /// broker acknowledges it.

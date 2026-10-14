@@ -1289,6 +1289,10 @@ def produce_kr_company_analysis(
                     price_as_of=inner.pit_cutoff,
                     bar_revision=series.bar_set_id if series is not None else raw_series.bar_set_id,
                     daily_basis=daily_basis,
+                    # 밸류에이션 배수의 가격 = 완료 일봉의 마지막 종가(G4 — 장중 price 가 아님).
+                    completed_close=(
+                        series.bars[-1].close if series is not None and series.bars else None
+                    ),
                     intraday_bar_revision=(
                         intraday[_INTRADAY_INTERVAL].bar_set_id
                         if _INTRADAY_INTERVAL in intraday else None

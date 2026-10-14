@@ -169,6 +169,10 @@ pub struct Table {
     /// A code-written note (the assumptions, the basis).
     #[serde(default)]
     pub note: Option<String>,
+    /// Why the builder could not make the table at all — its first missing input's cause
+    /// (`layout::shape`); every cell is then blank.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blank: Option<Cause>,
 }
 
 /// A table column.
@@ -222,6 +226,24 @@ pub struct Context {
     pub text: String,
 }
 
+/// The risks section's disclosure digests (G11): how many of its filings carry the local model's
+/// digest, and — while some wait — why, when the producer says (`DIGEST_PAUSED{since, why}`: an
+/// operator paused it; `DIGEST_PRODUCER_IDLE{last_run_at}`: it has not run; `DIGEST_LLM_UNAVAILABLE`:
+/// it ran without its model). No cause = the producer runs and the rest wait their turn or sit below
+/// its importance floor (each row says which).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisclosureDigest {
+    /// The filings the section shows.
+    pub total: u32,
+    /// Those with a digest.
+    pub digested: u32,
+    /// Those without one.
+    pub pending: u32,
+    /// Why some wait, when the producer says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<Cause>,
+}
+
 /// The public-data bundle (`company_report_bundle.v1`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Bundle {
@@ -248,6 +270,10 @@ pub struct Bundle {
     /// Readable, never citable context.
     #[serde(default)]
     pub context: Vec<Context>,
+    /// The risks section's digest state (G11) — the producer's, not the company's: outside the
+    /// content id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disclosure_digest: Option<DisclosureDigest>,
 }
 
 impl Bundle {
@@ -281,6 +307,29 @@ pub enum Horizon {
     Long,
 }
 
+/// A view's stance: the LLM's opinion, never the bot's (`layout` module doc, "The opinion").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Stance {
+    /// 매수 관점.
+    Positive,
+    /// 관망.
+    Neutral,
+    /// 비중 축소 관점.
+    Negative,
+}
+
+impl Stance {
+    /// The words a view of this stance opens with.
+    pub const fn phrase(self) -> &'static str {
+        match self {
+            Stance::Positive => "매수 관점",
+            Stance::Neutral => "관망",
+            Stance::Negative => "비중 축소 관점",
+        }
+    }
+}
+
 /// What a sentence states.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -307,6 +356,9 @@ pub struct DraftSentence {
     /// A view's horizon.
     #[serde(default)]
     pub horizon: Option<Horizon>,
+    /// A view's stance.
+    #[serde(default)]
+    pub stance: Option<Stance>,
     /// What it states.
     pub kind: Kind,
     /// The text.
@@ -382,6 +434,9 @@ pub struct Sentence {
     pub role: Role,
     /// A view's horizon.
     pub horizon: Option<Horizon>,
+    /// A view's stance (absent from a document stored before the layout, 2026-10-14).
+    #[serde(default)]
+    pub stance: Option<Stance>,
     /// What it states.
     pub kind: Kind,
     /// The text.

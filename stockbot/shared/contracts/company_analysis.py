@@ -410,6 +410,49 @@ class CashFlowDerivation:
         return result
 
 
+#: A YoY whose prior-year comparative lies exactly one calendar year earlier.
+PRIOR_YEAR_SAME_DURATION = "SAME_FLOW_DURATION_PRIOR_YEAR"
+#: A YoY over a 52/53-week fiscal calendar's prior year (receipt rule v3, G9 2026-10-14).
+PRIOR_YEAR_FISCAL_CALENDAR = "FISCAL_CALENDAR_PRIOR_YEAR"
+#: How far a 52/53-week fiscal calendar moves a year's boundaries and its length, in days.
+FISCAL_CALENDAR_TOLERANCE_DAYS = 7
+
+
+def prior_year_match(current: dict[str, Any], prior: dict[str, Any], rule: str) -> str | None:
+    """How a flow's prior-year comparative lines up under receipt ``rule``, or None.
+
+    ``PRIOR_YEAR_SAME_DURATION`` when each boundary is exactly one calendar year earlier. Under
+    v3 also ``PRIOR_YEAR_FISCAL_CALENDAR`` when a 52/53-week fiscal calendar moves them: each
+    boundary within ``FISCAL_CALENDAR_TOLERANCE_DAYS`` of one year earlier and the two lengths
+    within as many days (NVDA FY2026 2025-01-27..2026-01-25 against FY2025 2024-01-29..2025-01-26;
+    a 53-week year is 371 days against 364). The fiscal slot itself is the selection's (fy - 1,
+    same quarter) — this checks only that the filed periods are that slot.
+    """
+    if any(side.get(key) is None for side in (current, prior) for key in ("start", "end")):
+        return None
+    pairs = []
+    for boundary in ("start", "end"):
+        day = date.fromisoformat(current[boundary])
+        try:
+            expected = day.replace(year=day.year - 1)
+        except ValueError:
+            expected = day.replace(year=day.year - 1, day=28)
+        pairs.append((expected, date.fromisoformat(prior[boundary])))
+    if all(expected == actual for expected, actual in pairs):
+        return PRIOR_YEAR_SAME_DURATION
+    if rule != FinancialFlowReceipt.RULE:
+        return None
+    lengths = [
+        (date.fromisoformat(side["end"]) - date.fromisoformat(side["start"])).days
+        for side in (current, prior)
+    ]
+    within = all(abs((actual - expected).days) <= FISCAL_CALENDAR_TOLERANCE_DAYS
+                 for expected, actual in pairs)
+    if within and abs(lengths[0] - lengths[1]) <= FISCAL_CALENDAR_TOLERANCE_DAYS:
+        return PRIOR_YEAR_FISCAL_CALENDAR
+    return None
+
+
 @dataclass(frozen=True)
 class FinancialFlowReceipt:
     """Immutable selected SEC duration inputs, before derived ratios are calculated.
@@ -422,14 +465,17 @@ class FinancialFlowReceipt:
 
     FIELDS = ("revenue", "operating_profit", "net_income", "gross_profit",
               "operating_cash_flow", "capital_expenditure", "eps", "interest_paid")
-    RULE = "sec-financial-flow.v2.exact_duration"
+    RULE = "sec-financial-flow.v3.fiscal_calendar_yoy"
+    #: The rules a stored receipt may name, each verified by its own YoY matching
+    #: (``prior_year_match``): v2 exact calendar-year boundaries, v3 also a 52/53-week calendar.
+    RULES = ("sec-financial-flow.v2.exact_duration", RULE)
 
     def __post_init__(self) -> None:
         try:
             raw = json.loads(self.canonical_json)
             if (not isinstance(raw, dict) or raw.get("schema") != "financial_flow_receipt.v1"
                     or set(raw) != {"schema", "rule_version", "publication_clock", "cik", "fiscal_year", "fiscal_quarter", "currency", "unit", "fields", "prior_year_fields", "derived_fields"}
-                    or raw.get("rule_version") != self.RULE
+                    or raw.get("rule_version") not in self.RULES
                     or raw.get("publication_clock") != "SEC_FILED_DATE_NOT_SYSTEM_AVAILABILITY"
                     or type(raw.get("cik")) is not int or raw["cik"] <= 0
                     or type(raw.get("fiscal_year")) is not int or raw["fiscal_year"] < 1900
@@ -530,18 +576,10 @@ class FinancialFlowReceipt:
                 if name.endswith("_yoy_pct"):
                     field_name = name.removesuffix("_yoy_pct")
                     top, bottom = fields[field_name], raw["prior_year_fields"][field_name]
-                    method, input_fields = "SAME_FLOW_DURATION_PRIOR_YEAR", [field_name, "prior_year_fields/" + field_name]
-                    compatible = top["basis"] == bottom["basis"]
-                    for boundary in ("start", "end"):
-                        if top[boundary] is None or bottom[boundary] is None:
-                            compatible = False
-                            continue
-                        current = date.fromisoformat(top[boundary])
-                        try:
-                            prior = current.replace(year=current.year - 1)
-                        except ValueError:
-                            prior = current.replace(year=current.year - 1, day=28)
-                        compatible &= prior.isoformat() == bottom[boundary]
+                    matched = prior_year_match(top, bottom, raw["rule_version"])
+                    method = matched or PRIOR_YEAR_SAME_DURATION
+                    input_fields = [field_name, "prior_year_fields/" + field_name]
+                    compatible = top["basis"] == bottom["basis"] and matched is not None
                     valid_denominator = bottom["value"] is not None and bottom["value"] > 0
                 else:
                     numerator, denominator, method = {
@@ -1186,9 +1224,11 @@ class MarketSnapshot:
     맞지 않는다(억원 단위 보통주 자본금으로 보이나 확정하지 않았다). **금액으로 표시하지 말 것**:
     원 단위가 확실한 자본금은 ``FinancialPeriod.capital_stock``(DART · unit 명시)이다.
     ``face_value``(``stck_fcam``)는 액면가로 원 단위다(실측 100).
-    ``reference_pbr``(KIS ``pbr``)은 종목검색·HTS 에 나오는 **시장 통상 PBR** 이다(2026-08-07
-    owner: 화면·저장 주값으로 채택). 산출 세부(어느 재무·주식수)는 KIS 비공개지만 시장 관행
-    숫자와 맞추는 쪽이 우선이다. 값이 없을 때만 자체 재무 산출로 폴백한다.
+    ``reference_pbr``(KIS ``pbr``)은 종목검색·HTS 에 나오는 시장 통상 PBR 이다 — G4(2026-10-14)
+    부터 **참고 행**(``ValuationSnapshot.kis_reference_pbr`` 와 괴리)만 되고 주값이 아니다(2026-08-07
+    'KIS 주값' 결정을 뒤집음 — PBR 은 1단 분석과 같은 정의 하나, :func:`compute_valuation`).
+    ``completed_close`` = 완료 일봉 시계열(``daily_basis.completed_bar_revision``)의 마지막 봉 종가 —
+    밸류에이션 배수가 나누는 가격(장중 ``price`` 가 아님). 완료 봉이 없으면 None.
     """
 
     price: float
@@ -1218,6 +1258,7 @@ class MarketSnapshot:
     provider_asof: str | None = None
     regular_close: float | None = None
     daily_basis: DailyAnalysisBasis | None = None
+    completed_close: float | None = None
 
     candidate_source: CandidateAnalysisSource | None = None
 
@@ -1318,6 +1359,17 @@ class MarketSnapshot:
         if self.provider_asof is not None:
             _iso(self.provider_asof, "provider_asof")
         _finite(self.regular_close, "regular_close", positive=True)
+        _finite(self.completed_close, "completed_close", positive=True)
+        # 완료 종가는 완료 일봉 시계열의 마지막 봉이다 — 그 시계열·날짜·시각 없이 서지 않는다.
+        if self.completed_close is not None and (
+            self.daily_basis is None
+            or self.daily_basis.completed_bar_revision is None
+            or self.daily_basis.completed_through is None
+            or self.daily_basis.completed_at is None
+        ):
+            raise CompanyAnalysisContractError(
+                "completed_close requires the completed daily series, its session and its instant"
+            )
         # 주식수와 그 정의는 항상 함께 간다 — 정의 없는 주식수는 소비자가 무엇으로 나눴는지
         # 모른 채 BPS 를 그린다(원칙 D: 근거 없는 값 금지).
         if (self.listed_shares is None) != (self.shares_basis is None):
@@ -1354,6 +1406,7 @@ class MarketSnapshot:
             "regular_close": self.regular_close,
             **({"candidate_source": self.candidate_source.to_dict()} if self.candidate_source is not None else {}),
             **({"daily_basis": self.daily_basis.to_dict()} if self.daily_basis is not None else {}),
+            **({"completed_close": self.completed_close} if self.completed_close is not None else {}),
         }
 
     @classmethod
@@ -1394,6 +1447,7 @@ class MarketSnapshot:
             candidate_source=(CandidateAnalysisSource.from_dict(raw["candidate_source"])
                               if raw.get("candidate_source") is not None else None),
             daily_basis=DailyAnalysisBasis.from_dict(raw["daily_basis"]) if raw.get("daily_basis") is not None else None,
+            completed_close=raw.get("completed_close"),
         )
 
 
@@ -2434,11 +2488,6 @@ class NewsFact:
         )
 
 
-# 주값(KIS 통상)과 자체 재무 산출 PBR 의 허용 이탈(%). 주값은 KIS 이고, 자체 산출은 교차검증용.
-# 10% 초과 시 화면이 "재무 자체 산출과 차이"만 알린다(주값을 바꾸지 않는다).
-PBR_REFERENCE_TOLERANCE_PCT = 10.0
-
-
 @dataclass(frozen=True)
 class ValuationInputReceipt:
     """Exact native calculation inputs; source clocks are not historical availability proof."""
@@ -2499,16 +2548,14 @@ class ValuationSnapshot:
     pin 됐는지 검사해 보장한다(파생값의 provenance 정직성). 산출 불가한 지표는 지어내지 않고
     None 으로 남긴다.
 
-    **KR PBR/BPS 주값 = KIS 통상**(2026-08-07 owner). ``MarketSnapshot.reference_pbr``
-    (inquire-price ``pbr``)이 있으면 ``pbr`` 로 채택하고 BPS = 현재가 / PBR
-    (``pbr_source``/``bps_source`` = ``"kis"``). 종목검색·HTS 와 같은 숫자를 쓴다.
-    KIS ``pbr`` 이 없을 때만 자체 재무 폴백: BPS = 최신 연간 총자본(unit 환산) /
-    ``listed_shares``, PBR = 현재가 / BPS (``source="self"``).
-    KIS 주값을 쓸 때 자체 재무 산출이 함께 가능하면 ``kis_reference_pbr`` 에 **자체 PBR** 을
-    넣고 이탈률·mismatch 플래그로 교차검증한다(필드명은 역사 호환 — 값은 "주값이 아닌 쪽").
-    주값이 자체 폴백일 때는 교차검증 필드를 비운다.
-    ⚠️ 자체 폴백 시 ``shares_basis="COMMON_LISTED"`` = 분모가 **보통주** 상장주식수.
-    ⚠️ ``total_equity`` 는 비지배 포함 총자본 — 상용 지배주주 BPS 와 다를 수 있다.
+    **기준 하나(G4, 2026-10-14)**: 가격 = 마지막 완료 일봉 종가, EPS = 최근 회계연도 EPS(지배),
+    BPS = 최근 재무상태표 자본 ÷ 상장주식수, PER·PBR = 가격 ÷ 각 값 — Rust
+    ``stock_analysis::valuation::basis`` 를 ``stockcore.valuation_basis`` 로 부른다(1단 분석·리포트·
+    데스크와 같은 정의, Python 계산 없음). ``kis_reference_pbr`` = KIS 통상 PBR(참고)이고 괴리·
+    mismatch 는 그것과 이 PBR 의 차이다(2026-08-07 'KIS 주값' 결정은 G4 가 뒤집음 — 구 저장본의
+    ``pbr_source="kis"`` 행은 그때의 정의 그대로 읽힌다).
+    ⚠️ ``shares_basis="COMMON_LISTED"`` = 분모가 **보통주** 상장주식수.
+    ⚠️ KR ``total_equity`` 는 비지배 포함 총자본 — 지배주주 BPS 는 재무 전 계정(N1) 뒤.
 
     ``net_debt``/``interest_coverage`` 는 같은 최신 연간 재무에서 온 레버리지 축이다(가격 무관).
     ``interest_coverage`` = 영업이익 / 현금이자지급액 — 이자비용(손익)이 아니라 현금흐름표의
@@ -2541,6 +2588,9 @@ class ValuationSnapshot:
     pbr_source: str | None = None
     bps_source: str | None = None
     input_receipt: ValuationInputReceipt | None = None
+    # 기준이 비운 지표마다 (지표, 원인 코드, 원인 문장) — Rust ``valuation::basis`` 의 Gap 그대로
+    # (G4 · 84 데스크가 칸 원인으로 옮김, 다시 추리하지 않음). 구 저장본은 비어 있다.
+    basis_gaps: tuple[tuple[str, str, str], ...] = ()
 
     def __post_init__(self) -> None:
         _iso(self.as_of, "valuation as_of")
@@ -2577,16 +2627,30 @@ class ValuationSnapshot:
             raise CompanyAnalysisContractError(
                 "valuation pbr_reference_mismatch must be boolean"
             )
-        # 교차검증 3필드는 한 덩어리다 — 판정만 있고 근거(이탈률)가 없으면 화면이 사유를 말할 수 없다.
-        cross_check = (
-            self.kis_reference_pbr, self.pbr_reference_deviation_pct, self.pbr_reference_mismatch,
-        )
-        if any(value is not None for value in cross_check) and any(
-            value is None for value in cross_check
+        # KIS 참고 PBR 은 혼자 설 수 있다(이 PBR 이 비어도 참고 값은 사실이다). 괴리와 판정은 한 덩어리 —
+        # 판정만 있고 근거(괴리율)가 없으면 화면이 사유를 말할 수 없다 — 이고, 참고 값과 이 PBR 이 있을 때만.
+        if (self.pbr_reference_deviation_pct is None) != (self.pbr_reference_mismatch is None):
+            raise CompanyAnalysisContractError(
+                "valuation PBR deviation and mismatch must be both present or absent"
+            )
+        if self.pbr_reference_deviation_pct is not None and (
+            self.kis_reference_pbr is None or self.pbr is None
         ):
             raise CompanyAnalysisContractError(
-                "valuation PBR cross-check fields must be all present or absent"
+                "valuation PBR deviation requires the KIS reference and this PBR"
             )
+        if not isinstance(self.basis_gaps, tuple):
+            raise CompanyAnalysisContractError("valuation basis gaps must be immutable")
+        seen: set[str] = set()
+        for gap in self.basis_gaps:
+            if (not isinstance(gap, tuple) or len(gap) != 3
+                    or gap[0] not in ("eps", "per", "pbr", "bps") or gap[0] in seen):
+                raise CompanyAnalysisContractError("valuation basis gap must name one figure once")
+            _text(gap[1], "valuation basis gap code")
+            _text(gap[2], "valuation basis gap detail")
+            if getattr(self, gap[0]) is not None:
+                raise CompanyAnalysisContractError(f"valuation {gap[0]} has a value and a gap")
+            seen.add(gap[0])
         for name in ("pbr_source", "bps_source"):
             value = getattr(self, name)
             if value is not None and value not in _VALUATION_SOURCES:
@@ -2639,6 +2703,9 @@ class ValuationSnapshot:
             "pbr_source": self.pbr_source,
             "bps_source": self.bps_source,
             **({"input_receipt": self.input_receipt.to_dict()} if self.input_receipt is not None else {}),
+            **({"basis_gaps": {metric: {"code": code, "detail": detail}
+                               for metric, code, detail in self.basis_gaps}}
+               if self.basis_gaps else {}),
         }
 
     @classmethod
@@ -2663,108 +2730,133 @@ class ValuationSnapshot:
             bps_source=raw.get("bps_source"),
             input_receipt=(ValuationInputReceipt.from_dict(raw["input_receipt"])
                            if raw.get("input_receipt") is not None else None),
+            basis_gaps=tuple(
+                (str(metric), cast('str', gap.get("code")), cast('str', gap.get("detail")))
+                for metric, gap in cast('dict[str, Any]', raw.get("basis_gaps") or {}).items()
+                if isinstance(gap, dict)
+            ),
         )
+
+
+def _basis_period(period: FinancialPeriod) -> dict[str, Any]:
+    """``period`` as ``stock_analysis::valuation::BasisPeriod`` (the Rust basis's input)."""
+    receipt = period.flow_receipt
+
+    def whole_year(name: str) -> bool:
+        # A SEC receipt proves the flow's annual span; a period without one counts as its type says.
+        if period.period_type != "ANNUAL":
+            return False
+        if receipt is None:
+            return True
+        selected = receipt.field(name)
+        return selected["basis"] == PERIOD_BASIS_ANNUAL and selected["value"] is not None
+
+    return {
+        "period": period.period,
+        "period_type": period.period_type,
+        "fiscal_year": period.fiscal_year,
+        "fiscal_quarter": period.fiscal_quarter,
+        "statement_scope": period.statement_scope.value,
+        "currency": period.currency,
+        "unit": period.unit,
+        "eps": period.eps,
+        "eps_annual": whole_year("eps"),
+        "total_equity": period.total_equity,
+        "revenue": period.revenue,
+        "revenue_annual": whole_year("revenue"),
+    }
 
 
 def compute_valuation(
     market_snapshot: MarketSnapshot | None,
     financial_periods: tuple[FinancialPeriod, ...],
+    *,
+    shares: tuple[float, str] | None = None,
 ) -> ValuationSnapshot | None:
-    """가격 + 최신 재무에서 밸류에이션을 파생한다(순수 함수·look-ahead 없음).
+    """밸류에이션 = Rust ``stock_analysis::valuation::basis`` 하나(G4 2026-10-14, ``stockcore.valuation_basis``).
 
-    PER = 현재가 / 실적 EPS(EPS>0 일 때만). PER 은 **최신 연간(ANNUAL) EPS** 로만 계산한다 —
-    financial_periods 에 분기(QUARTERLY)가 섞여도 분기 EPS 는 누적이라 PER 을 왜곡한다.
-
-    **PBR/BPS 우선순위 (KR, 2026-08-07)**
-    1. KIS 통상: ``reference_pbr``(inquire-price ``pbr``) > 0 이면 주값.
-       BPS = 현재가 / PBR. ``pbr_source``/``bps_source`` = ``"kis"``.
-       (종목검색·HTS 와 동일 계열 — 산출 세부는 KIS 비공개.)
-    2. 자체 폴백: 주식수·연간 총자본·**재무 통화 == 가격 통화** 가 모두 있을 때만.
-       BPS = 총자본×unit/상장주, PBR = 가/BPS. source = ``"self"``.
-    KIS 주값과 자체 산출이 둘 다 있으면 교차검증만 한다: ``kis_reference_pbr`` = 자체 PBR,
-    이탈 = (자체 - KIS) / KIS * 100. 주값(KIS)은 바꾸지 않는다.
+    가격 = 마지막 **완료** 일봉 종가(``market_snapshot.completed_close`` — 장중 체결가 아님), EPS = 최근
+    회계연도 EPS(지배), BPS = 최근 재무상태표 자본 ÷ ``shares``(없으면 스냅샷의 상장주식수), PER·PBR =
+    가격 ÷ 각 값 — 1단 분석·리포트·데스크와 같은 정의. KIS 통상 PBR(``reference_pbr``)은 참고 값과
+    괴리만(``kis_reference_pbr`` 3필드). 완료 종가나 재무가 없으면 None.
 
     ``net_debt``/``interest_coverage`` 는 같은 최신 연간 period 에서 가져온다. 이자지급액이 0 이면
     나눗셈을 하지 않는다(무한대 대신 None — 원칙 D).
     """
-    annual_periods = [p for p in financial_periods if p.period_type == "ANNUAL"]
-    if market_snapshot is None or not annual_periods:
+    if (
+        market_snapshot is None
+        or market_snapshot.completed_close is None
+        or market_snapshot.daily_basis is None
+        or not financial_periods
+    ):
         return None
-    latest = max(annual_periods, key=lambda p: p.fiscal_year)
-    eps = latest.eps
-    per = None
-    if eps is not None and eps > 0:
-        per = market_snapshot.price / eps
-    shares = market_snapshot.listed_shares
-    equity = latest.total_equity
-    self_bps = self_pbr = None
-    if (
-        shares is not None
-        and shares > 0
-        and equity is not None
-        and equity > 0
-        and market_snapshot.price_currency is not None
-        and latest.currency == market_snapshot.price_currency
-    ):
-        self_bps = equity * latest.unit / shares
-        self_pbr = market_snapshot.price / self_bps
+    import stockcore  # the Rust basis — no Python twin of it
 
-    reference = market_snapshot.reference_pbr
-    bps = pbr = None
-    bps_source = pbr_source = None
-    alt_pbr = deviation = mismatch = None
-    if reference is not None and reference > 0:
-        # 시장 통상(KIS)을 주값으로 통일.
-        pbr = reference
-        bps = market_snapshot.price / reference
-        pbr_source = bps_source = "kis"
-        if self_pbr is not None:
-            # 교차검증 상대 = 자체 재무 산출(필드명 kis_reference_pbr 은 역사 호환).
-            alt_pbr = self_pbr
-            deviation = (self_pbr - reference) / reference * 100.0
-            mismatch = abs(deviation) > PBR_REFERENCE_TOLERANCE_PCT
-    elif self_pbr is not None and self_bps is not None:
-        pbr = self_pbr
-        bps = self_bps
-        pbr_source = bps_source = "self"
-
-    interest_paid = latest.interest_paid
-    interest_coverage = None
-    if (
-        latest.operating_profit is not None
-        and interest_paid is not None
-        and interest_paid != 0
-    ):
-        interest_coverage = latest.operating_profit / abs(interest_paid)
-    if latest.flow_receipt is not None:
-        # Preserve the producer's exact duration guard; do not re-create a rejected ratio.
-        interest_coverage = latest.interest_coverage
-
-    # 주식수 메타: 자체 BPS 분모로 썼거나, KIS 경로에서도 스냅샷에 있으면 노출(시총 등 소비자).
-    expose_shares = shares is not None and shares > 0 and (
-        bps_source == "self" or bps_source == "kis"
+    price = market_snapshot.completed_close
+    count, count_basis = (
+        shares if shares is not None
+        else (market_snapshot.listed_shares, market_snapshot.shares_basis)
     )
+    out = json.loads(stockcore.valuation_basis(
+        market_snapshot.daily_basis.market,
+        price,
+        count,
+        json.dumps([_basis_period(p) for p in financial_periods]),
+    ))
+    eps, per, pbr, bps = (out[key].get("value") for key in ("eps", "per", "pbr", "bps"))
+    if eps is None and bps is None:
+        return None  # no figure the basis could state — an all-blank snapshot says nothing
+    # The figures' own period pins the fundamentals revision (the EPS's, else the balance sheet's).
+    figure = next((out[key] for key in ("eps", "bps") if "period" in out[key]), None)
+    annual_periods = [p for p in financial_periods if p.period_type == "ANNUAL"]
+    latest = max(annual_periods, key=lambda p: p.fiscal_year) if annual_periods else None
+    pinned = (
+        financial_periods[figure["period"]] if figure is not None
+        else latest if latest is not None else financial_periods[0]
+    )
+    # KIS 참고 PBR 은 이 PBR 과 무관하게 싣는다(1단 PBR 과의 괴리를 병합이 낸다); 괴리는 둘이 있을 때만.
+    reference = market_snapshot.reference_pbr
+    reference = reference if reference is not None and reference > 0 else None
+    check = (
+        stockcore.valuation_reference_deviation(pbr, reference)
+        if pbr is not None and reference is not None else None
+    )
+    net_debt = latest.net_debt if latest is not None else None
+    interest_coverage = _interest_coverage(latest) if latest is not None else None
     return ValuationSnapshot(
-        as_of=market_snapshot.price_as_of,
-        price=market_snapshot.price,
+        as_of=cast("str", market_snapshot.daily_basis.completed_at),
+        price=price,
         price_revision=market_snapshot.bar_revision,
-        fundamentals_revision=latest.source_revision,
+        fundamentals_revision=pinned.source_revision,
         eps=eps,
         per=per,
         pbr=pbr,
         bps=bps,
-        shares_outstanding=shares if expose_shares else None,
-        shares_basis=(
-            market_snapshot.shares_basis if expose_shares else None
-        ),
-        kis_reference_pbr=alt_pbr,
-        pbr_reference_deviation_pct=deviation,
-        pbr_reference_mismatch=mismatch,
-        net_debt=latest.net_debt,
+        shares_outstanding=count if bps is not None else None,
+        shares_basis=count_basis if bps is not None else None,
+        kis_reference_pbr=reference,
+        pbr_reference_deviation_pct=check[0] if check is not None else None,
+        pbr_reference_mismatch=check[1] if check is not None else None,
+        net_debt=net_debt,
         interest_coverage=interest_coverage,
-        bps_source=bps_source,
-        pbr_source=pbr_source,
+        pbr_source="self" if pbr is not None else None,
+        bps_source="self" if bps is not None else None,
+        basis_gaps=tuple(
+            (key, out[key]["gap"]["code"], out[key]["gap"]["detail"])
+            for key in ("eps", "per", "pbr", "bps") if "gap" in out[key]
+        ),
     )
+
+
+def _interest_coverage(latest: FinancialPeriod) -> float | None:
+    """영업이익 / |현금 이자지급액| of the latest fiscal year (a SEC receipt's own exact-duration value)."""
+    if latest.flow_receipt is not None:
+        # Preserve the producer's exact duration guard; do not re-create a rejected ratio.
+        return latest.interest_coverage
+    interest_paid = latest.interest_paid
+    if latest.operating_profit is None or interest_paid is None or interest_paid == 0:
+        return None
+    return latest.operating_profit / abs(interest_paid)
 
 
 _MA_WINDOWS = (5, 20, 60, 120, 240)  # KR chart convention (5/20/60/120/240-day)
