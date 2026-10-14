@@ -8,7 +8,7 @@ use stock_strategy::eval::{Column, Kleene};
 
 use crate::anchors::Subject;
 use crate::catalogue::{CATALOGUE, ColumnKind};
-use crate::families::{self, Cell, Ctx, Value};
+use crate::families::{self, Cell, Ctx, Value, not_built, undefined};
 use crate::plan::plan;
 use crate::sources::Sources;
 
@@ -73,9 +73,8 @@ impl FeatureLayer {
                 as_of: as_of.at_ns,
                 made: &made,
             };
-            let cells = families::make(spec.name, &ctx, subjects).unwrap_or_else(|| {
-                vec![Err(format!("FEATURE_NOT_BUILT{{feature={}}}", spec.name)); subjects.len()]
-            });
+            let cells = families::make(spec.name, &ctx, subjects)
+                .unwrap_or_else(|| vec![Err(not_built(spec.name)); subjects.len()]);
             made.insert(spec.name, cells);
         }
         let mut columns: Vec<(String, Column)> = Vec::new();
@@ -91,7 +90,7 @@ impl FeatureLayer {
             for (subject, cell) in cells.iter().enumerate() {
                 let cause = match cell {
                     Ok(value) if fits(spec.kind, value) => continue,
-                    Ok(_) => format!("FEATURE_UNDEFINED{{feature={name},why=kind}}"),
+                    Ok(_) => undefined(name, "kind"),
                     Err(cause) => cause.clone(),
                 };
                 causes.insert(((*name).to_owned(), subject), cause);
@@ -179,9 +178,14 @@ mod tests {
         let input = ColumnInput::new(subjects.len(), columns).expect("the judgment layer's shape");
         assert_eq!(input.subjects(), 70);
         assert_eq!(causes.len(), 3 * 70);
+        // A built column says what its input lacks (no event price), one not built says so.
         assert_eq!(
             causes[&("mark".to_owned(), 69)],
-            "FEATURE_NOT_BUILT{feature=mark}"
+            "INPUT_MISSING{input=quote}"
+        );
+        assert_eq!(
+            causes[&("breakout_failed".to_owned(), 0)],
+            "FEATURE_NOT_BUILT{feature=breakout_failed}"
         );
     }
 

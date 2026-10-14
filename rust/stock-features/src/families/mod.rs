@@ -1,10 +1,10 @@
 //! The families that fill the catalogue's columns, one function per column over a subject. A
 //! column whose family is not built yet answers `FEATURE_NOT_BUILT{feature=<name>}` (the supply).
 //!
-//! A cell is a value or the cause it has none — an `INPUT_*` or `FEATURE_*` family code of the
-//! reason registry (`stock-reasons` `feature.toml`), written `CODE{arg=value,…}`. A column reading
-//! another takes the other's cause where the other has none (the lowest input's cause rises,
-//! design §8).
+//! A cell is a value or the cause it has none — an `INPUT_*` or `FEATURE_*` reason of the registry's
+//! `feature` owner, in the registry's one text form (`stock_reasons::ReasonRef`, `CODE{arg=value,…}`;
+//! the judgment layer reads it back with `ReasonRef::parse_text`). A column reading another takes
+//! the other's cause where the other has none (the lowest input's cause rises, design §8).
 
 pub(crate) mod invalid;
 mod price;
@@ -18,6 +18,7 @@ use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, Price};
 use stock_domain::quality::Quality;
+use stock_reasons::{Owner, Reason, ReasonRef};
 
 use crate::anchors::Subject;
 use crate::sources::{HeldBar, Sources};
@@ -104,24 +105,56 @@ pub(crate) fn make(name: &str, ctx: &Ctx<'_>, subjects: &[Subject]) -> Option<Ve
     )
 }
 
+/// The text of the `feature` owner's reason `code` with `args`. Every code this layer writes is
+/// registered (`the_layers_causes_are_registered_reasons` below); one the registry did not hold
+/// would be written as its bare code, which the judgment layer refuses to read.
+fn reason(code: &str, args: &[(&str, serde_json::Value)]) -> String {
+    match Owner::from_id("feature").and_then(|owner| Reason::parse(owner, code)) {
+        Some(reason) => ReasonRef {
+            reason,
+            args: args
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), value.clone()))
+                .collect(),
+        }
+        .to_string(),
+        None => code.to_owned(),
+    }
+}
+
 /// `INPUT_MISSING{input}`: the producer ran, the row or value is not there.
 pub(crate) fn missing(input: &str) -> String {
-    format!("INPUT_MISSING{{input={input}}}")
+    reason("INPUT_MISSING", &[("input", input.into())])
 }
 
 /// `INPUT_UNREADABLE{input}`: there, but not readable (a lane out of order …).
 pub(crate) fn unreadable(input: &str) -> String {
-    format!("INPUT_UNREADABLE{{input={input}}}")
+    reason("INPUT_UNREADABLE", &[("input", input.into())])
 }
 
 /// `FEATURE_WARMUP{feature, have, need}`: the input is sound, the bars too few yet.
 pub(crate) fn warmup(feature: &str, have: usize, need: usize) -> String {
-    format!("FEATURE_WARMUP{{feature={feature},have={have},need={need}}}")
+    reason(
+        "FEATURE_WARMUP",
+        &[
+            ("feature", feature.into()),
+            ("have", have.into()),
+            ("need", need.into()),
+        ],
+    )
 }
 
 /// `FEATURE_UNDEFINED{feature, why}`: the input is there, the value does not stand.
 pub(crate) fn undefined(feature: &str, why: &str) -> String {
-    format!("FEATURE_UNDEFINED{{feature={feature},why={why}}}")
+    reason(
+        "FEATURE_UNDEFINED",
+        &[("feature", feature.into()), ("why", why.into())],
+    )
+}
+
+/// `FEATURE_NOT_BUILT{feature}`: the column's family is not built yet.
+pub(crate) fn not_built(feature: &str) -> String {
+    reason("FEATURE_NOT_BUILT", &[("feature", feature.into())])
 }
 
 /// The input-state cause of a datum of `quality` read from `input` (`None` = healthy).
@@ -133,13 +166,13 @@ pub(crate) fn input_state(input: &str, quality: Quality, market: MarketId) -> Op
         Quality::Missing => "INPUT_MISSING",
         Quality::Conflicted => "INPUT_CONFLICT",
         Quality::Unsupported => {
-            return Some(format!(
-                "INPUT_UNSUPPORTED{{input={input},market={}}}",
-                market.code()
+            return Some(reason(
+                "INPUT_UNSUPPORTED",
+                &[("input", input.into()), ("market", market.code().into())],
             ));
         }
     };
-    Some(format!("{code}{{input={input}}}"))
+    Some(reason(code, &[("input", input.into())]))
 }
 
 /// `value`'s raw at `scale` (a lane's prices and an anchor's on one scale); a value that does not
@@ -167,6 +200,44 @@ pub(crate) fn price_of(value: f64, scale: u8) -> Option<Price> {
 pub(crate) fn less(a: Fixed, b: Fixed) -> Option<bool> {
     let scale = a.scale().max(b.scale());
     Some(a.normalize_to(scale).ok()?.raw() < b.normalize_to(scale).ok()?.raw())
+}
+
+#[cfg(test)]
+mod tests {
+    use stock_domain::market::MarketId;
+    use stock_domain::quality::Quality;
+    use stock_reasons::{Owner, ReasonRef};
+
+    /// Every cause this layer writes is a registered reason of the `feature` owner that reads
+    /// back to the same text.
+    #[test]
+    fn the_layers_causes_are_registered_reasons() {
+        let mut causes = vec![
+            super::missing("bars_d1"),
+            super::unreadable("bars_d1"),
+            super::warmup("atr_14", 14, 15),
+            super::undefined("market_event_age_ns", "event_after_as_of"),
+            super::not_built("halted"),
+        ];
+        for quality in [
+            Quality::Degraded,
+            Quality::Stale,
+            Quality::Missing,
+            Quality::Conflicted,
+            Quality::Unsupported,
+        ] {
+            causes.extend(super::input_state("quote", quality, MarketId::Us));
+        }
+        for cause in causes {
+            let feature = Owner::from_id("feature").expect("the feature owner");
+            let read = ReasonRef::parse_text(feature, &cause).unwrap_or_else(|| panic!("{cause}"));
+            assert_eq!(read.to_string(), cause);
+        }
+        assert_eq!(
+            super::warmup("atr_14", 14, 15),
+            "FEATURE_WARMUP{feature=atr_14,have=14,need=15}"
+        );
+    }
 }
 
 #[cfg(test)]
