@@ -652,7 +652,8 @@ pub fn produce(analysis: &Path, canonical: &Path, commit_rows: bool) -> Result<S
         .map_err(|e| invalid(format!("KR symbol master: {e}")))?;
     let mut run = SegmentsRun::default();
     let mut figures = Vec::new();
-    for entry in crate::relations_kr::cached(analysis, "dart", "bizdoc")? {
+    for entry in crate::provider_cache::entries(analysis, "dart", "bizdoc") {
+        let entry = entry?;
         run.documents += 1;
         let Ok(record) = serde_json::from_str::<Value>(&entry.record) else {
             *run.unreadable.entry("JSON".to_owned()).or_default() += 1;

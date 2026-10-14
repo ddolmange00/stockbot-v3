@@ -1380,6 +1380,68 @@ pub(crate) fn cached(
     Ok(out)
 }
 
+/// The cache key of what dart-business kept of a company's latest 사업보고서 ([`Kept`]).
+pub fn kept_key(corp_code: &str) -> String {
+    format!("bizcorp_{corp_code}")
+}
+
+/// What stock-filings dart-business kept of a company's latest 사업보고서, written with the
+/// document (`bizcorp_<corp_code>`, a few hundred bytes): which pieces it had — what a reader
+/// says of a company without segment or relation rows, one small cache read instead of the
+/// documents' hundreds of megabytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kept {
+    /// DART's receipt number (the document's cache key is `bizdoc_<rcept_no>`).
+    pub rcept_no: String,
+    /// The receipt day (`YYYYMMDD`).
+    pub rcept_dt: String,
+    /// The filing's name as listed.
+    pub report_nm: String,
+    /// II. 사업의 내용 sections 2–4 were found ([`business_sections`]).
+    pub business: bool,
+    /// The tagged segment table groups found (`crate::segments_kr::segment_tables`).
+    pub segment_tables: usize,
+}
+
+impl Kept {
+    /// The cache record.
+    pub fn record(&self) -> Value {
+        json!({"rcept_no": self.rcept_no, "rcept_dt": self.rcept_dt, "report_nm": self.report_nm,
+            "business": self.business, "segment_tables": self.segment_tables})
+    }
+
+    /// A cache record read back; `None` when a field is missing.
+    pub fn parse(record: &Value) -> Option<Kept> {
+        Some(Kept {
+            rcept_no: record["rcept_no"].as_str()?.to_owned(),
+            rcept_dt: record["rcept_dt"].as_str()?.to_owned(),
+            report_nm: record["report_nm"].as_str()?.to_owned(),
+            business: record["business"].as_bool()?,
+            segment_tables: usize::try_from(record["segment_tables"].as_u64()?).ok()?,
+        })
+    }
+}
+
+/// What dart-business kept of `corp_code`'s latest 사업보고서 in the analysis lake `lake`, or
+/// `None` when it has not reached the company (one cache bucket read).
+///
+/// # Errors
+///
+/// A partition that cannot be read, or a record that does not parse.
+pub fn kept(lake: &Path, corp_code: &str) -> Result<Option<Kept>> {
+    let key = kept_key(corp_code);
+    let Some(row) =
+        crate::provider_cache::get(lake, "dart", std::slice::from_ref(&key))?.remove(&key)
+    else {
+        return Ok(None);
+    };
+    let record: Value =
+        serde_json::from_str(&row.record).map_err(|e| invalid(format!("{key}: {e}")))?;
+    Kept::parse(&record)
+        .map(Some)
+        .ok_or_else(|| invalid(format!("{key}: not a kept-report record")))
+}
+
 /// The DART corp registry the dart-business cache keeps (`corpcode_latest`), or why none.
 ///
 /// # Errors
@@ -1441,7 +1503,8 @@ pub fn produce(analysis: &Path, canonical: &Path, commit_rows: bool) -> Result<R
     };
     let mut run = RelationsRun::default();
     let mut edges = Vec::new();
-    for entry in cached(analysis, "dart", "bizdoc")? {
+    for entry in crate::provider_cache::entries(analysis, "dart", "bizdoc") {
+        let entry = entry?;
         run.documents += 1;
         let Ok(record) = serde_json::from_str::<Value>(&entry.record) else {
             *run.unreadable.entry("JSON".to_owned()).or_default() += 1;

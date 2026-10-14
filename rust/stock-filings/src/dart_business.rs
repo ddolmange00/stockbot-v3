@@ -16,7 +16,9 @@
 //!   `period_from`, `period_to`), `business` (II. 사업의 내용 2–4,
 //!   `stock_analysis::relations_kr::business_sections`), `segment_tables` (every file's tagged
 //!   segment table groups, `stock_analysis::segments_kr::segment_tables`, with the file's name),
-//!   `decoded`, `document_sha256`, `bytes`. Its 위험관리 및 파생거래 is also kept as
+//!   `decoded`, `document_sha256`, `bytes`; and what it had, small, as `bizcorp_<corp_code>`
+//!   (`stock_analysis::relations_kr::Kept` — what the report says of a company without segment
+//!   or relation rows). Its 위험관리 및 파생거래 is also kept as
 //!   `riskdoc_<rcept_no>` (the record `stock-filings dart-risk` writes), so that fetcher never
 //!   downloads the same document again.
 //! * The DART corp registry (`corpCode.xml`, every company listed or not) once every
@@ -34,7 +36,7 @@ use chrono::{Datelike, NaiveDate};
 use serde_json::{Value, json};
 use stock_analysis::docstore;
 use stock_analysis::provider_cache::{CACHE_SPEC, CacheRow, buckets_of, entry, put};
-use stock_analysis::relations_kr::{business_sections, cover};
+use stock_analysis::relations_kr::{Kept, business_sections, cover, kept_key};
 use stock_analysis::risk_factors::{
     ANNUAL_DAYS, RISK_MANAGEMENT_TITLE, SECTION_RISK_MANAGEMENT, kr_section,
 };
@@ -255,9 +257,12 @@ fn rows(lake: &Path, kind: &str) -> Result<Vec<CacheRow>, String> {
 /// A partition that cannot be read.
 pub fn held(lake: &Path) -> Result<Held, String> {
     let mut held = Held::default();
+    // Keys only, a bucket at a time: the documents themselves are hundreds of megabytes.
     for kind in ["bizdoc", "riskdoc"] {
-        held.keys
-            .extend(rows(lake, kind)?.into_iter().map(|row| row.cache_key));
+        for row in stock_analysis::provider_cache::entries(lake, "dart", kind) {
+            let row = row.map_err(|e| format!("provider_cache {kind}: {e}"))?;
+            held.keys.insert(row.cache_key);
+        }
     }
     for row in rows(lake, "bizlist")? {
         held.lists.insert(row.cache_key, row.record);
@@ -541,6 +546,14 @@ pub async fn run(
                 "decoded": decoded, "document_sha256": sha, "bytes": bytes.len(),
             }),
         )?);
+        let kept = Kept {
+            rcept_no: receipt.clone(),
+            rcept_dt: day.clone(),
+            report_nm: name.clone(),
+            business: pieces.business.is_some(),
+            segment_tables: pieces.segment_tables.len(),
+        };
+        pending.push(record(&kept_key(corp), &kept.record())?);
         let risk_key = format!("riskdoc_{receipt}");
         if let Some(region) = pieces.risk_management
             && !held.keys.contains(&risk_key)

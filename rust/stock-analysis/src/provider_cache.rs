@@ -25,10 +25,15 @@ use crate::error::{Result, invalid};
 use crate::table::{Cell, Table, column, opt_i64};
 
 /// Key buckets of a kind. Fixed per kind: changing one moves that kind's rows.
+///
+/// A write rewrites each bucket it touches whole ([`docstore::upsert`]), so a kind of many large
+/// entries gets many buckets: `bizdoc` (every KR company's latest 사업보고서 cut, ~200 KB each, about
+/// 2,660 a year — RPT-N8) and `riskdoc` (its 위험관리 section, tens of KB) keep a bucket near half
+/// a megabyte, where 16 would make every 20-document flush rewrite hundreds of megabytes.
 pub fn buckets_of(kind: &str) -> u32 {
     match kind {
-        "financial" => 1024,
-        "governance" | "disclosures" | "treasury" => 256,
+        "financial" | "bizdoc" => 1024,
+        "governance" | "disclosures" | "treasury" | "riskdoc" => 256,
         "structured" => 64,
         "corp_codes" => 1,
         _ => 16,
@@ -265,6 +270,22 @@ pub fn get(lake: &Path, source: &str, keys: &[String]) -> Result<HashMap<String,
         }
     }
     Ok(out)
+}
+
+/// Every entry of `source` / `kind`, one bucket read at a time — a kind's whole cache is never
+/// held at once; a bucket that cannot be read yields its error.
+pub fn entries<'a>(
+    lake: &'a Path,
+    source: &'a str,
+    kind: &'a str,
+) -> impl Iterator<Item = Result<CacheRow>> + 'a {
+    (0..buckets_of(kind)).flat_map(move |bucket| {
+        let partition = format!("source={source}/kind={kind}/bucket={bucket:04}");
+        match docstore::read::<CacheRow>(lake, &CACHE_SPEC, &partition) {
+            Ok((_, rows)) => rows.into_iter().map(Ok).collect::<Vec<_>>(),
+            Err(e) => vec![Err(e)],
+        }
+    })
 }
 
 // ── converting the old cache ────────────────────────────────────────────────

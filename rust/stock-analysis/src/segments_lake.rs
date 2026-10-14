@@ -24,6 +24,22 @@ use stock_lake::schema::SEGMENTS_V1;
 use crate::error::{Result, invalid};
 use crate::ingest::read_committed;
 
+/// The `metric_id`s a segment's revenue is written as, preferred first (KR: the 영업부문 note's
+/// IFRS concepts; US: the 10-K's US-GAAP ones) — a reader picks one per table.
+pub const REVENUE: [&str; 4] = [
+    "ifrs-full:Revenue",
+    "ifrs-full:RevenueFromContractsWithCustomers",
+    "us-gaap:Revenues",
+    "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax",
+];
+
+/// The `metric_id`s a segment's operating profit is written as, preferred first.
+pub const OPERATING_PROFIT: [&str; 3] = [
+    "dart:OperatingIncomeLoss",
+    "ifrs-full:ProfitLossFromOperatingActivities",
+    "us-gaap:OperatingIncomeLoss",
+];
+
 /// One figure before its revision is known (the columns of `segments.v1` it states).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SegmentDraft {
@@ -287,4 +303,22 @@ pub fn commit(
         out.push(write);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OPERATING_PROFIT, REVENUE};
+
+    /// Every revenue and operating-profit id is one a producer writes.
+    #[test]
+    fn the_reader_metrics_are_the_producers() {
+        let written: Vec<String> = crate::segments_kr::METRICS
+            .iter()
+            .map(|concept| crate::segments_kr::metric_id(concept))
+            .chain(crate::segments_us::METRICS.iter().map(|m| (*m).to_owned()))
+            .collect();
+        for id in REVENUE.iter().chain(&OPERATING_PROFIT) {
+            assert!(written.iter().any(|w| w == id), "{id}");
+        }
+    }
 }

@@ -3,9 +3,12 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Value, json};
 
 use super::{
-    CorpEntry, CorpRegistry, EdgeDraft, Extraction, edge_id, entity_evidence, extract,
-    is_anonymous, meta_of, normalize, split_names,
+    CorpEntry, CorpRegistry, EdgeDraft, Extraction, PARSER_REVISION, edge_id, entity_evidence,
+    extract, is_anonymous, meta_of, normalize, split_names,
 };
+
+/// The oracle's parser label (`dart_business_relations.PARSER_REVISION`), in its pinned attrs.
+const ORACLE_REVISION: &str = "dart_business_tables.v1";
 
 /// `tests/fixtures/relations_kr`: four real 사업보고서' II. 사업의 내용 sections 2–4 (LG전자, 디엘이앤씨,
 /// 로킷헬스케어, 지투파워 — 2026-07/08 receipts, the lake's `filing_documents`), and the WIP Python
@@ -200,9 +203,13 @@ fn a_documents_edges_are_the_oracles() {
             }),
             "{source_edge_id}"
         );
+        // The oracle's attrs byte for byte, but for its own parser label.
         assert_eq!(
             attrs_json,
-            pin["attrs_json"].as_str().expect("attrs"),
+            &pin["attrs_json"].as_str().expect("attrs").replace(
+                &format!("\"parser_revision\":\"{ORACLE_REVISION}\""),
+                &format!("\"parser_revision\":\"{PARSER_REVISION}\""),
+            ),
             "{source_edge_id}"
         );
     }
@@ -256,4 +263,26 @@ fn the_business_sections_and_the_cover_are_cut() {
         super::business_sections("<SECTION-1><TITLE>I. 회사의 개요</TITLE></SECTION-1>"),
         None
     );
+}
+
+/// The kept-report record reads back as written, under its own cache kind; one missing a field
+/// does not read.
+#[test]
+fn a_kept_report_round_trips() {
+    let kept = super::Kept {
+        rcept_no: "20260814003447".to_owned(),
+        rcept_dt: "20260814".to_owned(),
+        report_nm: "사업보고서 (2025.12)".to_owned(),
+        business: true,
+        segment_tables: 2,
+    };
+    assert_eq!(super::Kept::parse(&kept.record()), Some(kept.clone()));
+    assert_eq!(super::kept_key("01524093"), "bizcorp_01524093");
+    assert_eq!(
+        crate::provider_cache::kind_of(&super::kept_key("01524093")),
+        "bizcorp"
+    );
+    let mut partial = kept.record();
+    partial["business"] = Value::Null;
+    assert_eq!(super::Kept::parse(&partial), None);
 }

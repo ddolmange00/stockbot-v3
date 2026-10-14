@@ -406,7 +406,8 @@ pub fn produce(
     }
     let mut run = SegmentsRun::default();
     let mut figures = Vec::new();
-    for entry in crate::relations_kr::cached(analysis, "sec", "tenk")? {
+    for entry in crate::provider_cache::entries(analysis, "sec", "tenk") {
+        let entry = entry?;
         run.documents += 1;
         let Ok(record) = serde_json::from_str::<Value>(&entry.record) else {
             *run.skipped.entry("JSON".to_owned()).or_default() += 1;
