@@ -88,7 +88,8 @@ class Kis:
                 "output1": {"sht_cd": params["SHT_CD"], "item_kor_nm": "가상", "capital": "1,000"},
                 "output2": [{"data1": self.estimate, "data2": "", "data3": "-"},
                             {"data1": "7", "data2": "8", "data3": "-"}],
-                "output4": [{"dt": "202512"}, {"dt": "202612"}],
+                # 결산년월: 실적 연도 = 수(2026-10 실스냅샷 표기) · 추정 연도 = 표지 붙은 표기 · 모르는 표기.
+                "output4": [{"dt": "2025.12"}, {"dt": "2026.12E"}, {"dt": "2027.12(E)"}, {"dt": "추정"}],
             })  # fmt: skip
         if tr == "FHKST03010800":
             return httpx.Response(200, json={**ok, "output1": {"x": "1"}, "output2": [
@@ -159,7 +160,12 @@ def test_kr_sets_commit_into_their_own_partitions(tmp_path, capsys, resolver):
     assert (samsung, "kr_est__o2_r00_data2") not in by
     assert by[(samsung, "kr_est__o2_r01_data2")]["value"] == 8.0
     assert by[(samsung, "kr_est__o1_capital")]["value"] == 1000.0
-    assert by[(samsung, "kr_est__o4_r01_dt")]["value"] == 202612.0  # 결산월 열도 같은 순간에
+    # 결산년월 열도 같은 순간에 — 연.월 수 + 추정 표지(수 아닌 표기라 value_cells 는 버리던 칸).
+    labels = {f: by[(samsung, f"kr_est__{f}")]["value"] for f in (
+        "o4_r00_dt", "o4_r00_dt_e", "o4_r01_dt", "o4_r01_dt_e", "o4_r02_dt", "o4_r02_dt_e")}  # fmt: skip
+    assert labels == {"o4_r00_dt": 2025.12, "o4_r00_dt_e": 0.0, "o4_r01_dt": 2026.12, "o4_r01_dt_e": 1.0,
+                      "o4_r02_dt": 2027.12, "o4_r02_dt_e": 1.0}  # fmt: skip
+    assert (samsung, "kr_est__o4_r03_dt") not in by and (samsung, "kr_est__o4_r03_dt_e") not in by
     assert not any(f.endswith("data3") for _i, f in by)  # 늘 "-" = 수인지 모른다
     assert {r["ts_ns"] for r in est["rows"]} == {RUN} and {r["available_at_ns"] for r in est["rows"]} == {RUN}
     # 이력형: 그 날짜 개장, 확정 여유 전(10-06)·토요일(10-03) 행 없음, 10-02·10-05 만.
@@ -181,6 +187,7 @@ def test_kr_sets_commit_into_their_own_partitions(tmp_path, capsys, resolver):
     } | {"market=KR/scope=INSTRUMENT/set=kr_trdvol/period=2026-09"
     }
     assert "123456:UNKNOWN" in found[0]["unresolved_symbols"]
+    assert any("o4_r03_dt 표기 '추정' 모름" in line for m in found for line in m["skipped"])
     assert any("EGW99999" in line for line in found[0]["skipped"])
     out = capsys.readouterr()
     assert KIS_ENV["KIS_QUOTE_APP_SECRET"] not in out.out + out.err
@@ -271,12 +278,13 @@ class StatusKis:
         assert tr == "FHKST01010100" and request.url.path.endswith("/quotations/inquire-price")
         normal = {"iscd_stat_cls_code": "55", "mrkt_warn_cls_code": "00", "sltr_yn": "N",
                   "temp_stop_yn": "N", "mang_issu_cls_code": "N", "ssts_yn": "Y",
-                  "short_over_yn": "N", "vi_cls_code": "N", "stck_prpr": "341250"}
+                  "short_over_yn": "N", "vi_cls_code": "N", "stck_prpr": "341250",
+                  "hts_frgn_ehrt": "50.12", "frgn_hldn_qty": "2950000000"}
         output = {
             "005930": normal,
-            "000660": {**normal, "iscd_stat_cls_code": "58", "temp_stop_yn": "Y"},
+            "000660": {**normal, "iscd_stat_cls_code": "58", "temp_stop_yn": "Y", "hts_frgn_ehrt": ""},
             "123456": {"stck_prpr": "1000"},
-            "035720": {**normal, "mang_issu_cls_code": "X", "mrkt_warn_cls_code": ""},
+            "035720": {**normal, "mang_issu_cls_code": "X", "mrkt_warn_cls_code": "", "frgn_hldn_qty": "N/A"},
         }[params["FID_INPUT_ISCD"]]
         return httpx.Response(200, json={"rt_cd": "0", "output": output})
 
@@ -298,12 +306,18 @@ def test_kr_status_snapshot_keeps_codes_and_never_folds_blanks_into_normal(tmp_p
     # Unknown spelling and a blank code are MISSING rows, not "normal".
     assert got[("KR-000000700", "kr_status__mang_issu_cls_code")] == (None, "MISSING")
     assert got[("KR-000000700", "kr_status__mrkt_warn_cls_code")] == (None, "MISSING")
+    # The foreign fields (RPT-N7): the raw numbers; a blank or an unknown spelling is MISSING, never 0.
+    assert got[("KR-000000335", "kr_status__hts_frgn_ehrt")] == (50.12, "HEALTHY")
+    assert got[("KR-000000335", "kr_status__frgn_hldn_qty")] == (2_950_000_000.0, "HEALTHY")
+    assert got[("KR-000000044", "kr_status__hts_frgn_ehrt")] == (None, "MISSING")
+    assert got[("KR-000000700", "kr_status__frgn_hldn_qty")] == (None, "MISSING")
     # An answer without any status field gives no observation at all.
     assert not any(i == "KR-000000900" for i, _f in got)
     assert all(r["ts_ns"] == r["available_at_ns"] == RUN for r in rows)
     skipped = [line for m in manifests(tmp_path) for line in m["skipped"]]
     assert any("123456" in line and "스키마 표류" in line for line in skipped)
     assert any("mang_issu_cls_code=X" in line for line in skipped)
+    assert any("frgn_hldn_qty=N/A" in line for line in skipped)
 
 
 def test_kr_status_hot_reads_the_runner_claims(tmp_path, resolver):
@@ -369,3 +383,18 @@ def test_kr_status_adds_the_dictionary_kinds_to_the_ordinary_shares(tmp_path, re
     assert run(tmp_path, missing, "--set", "kr_status", "--universe", str(universe),
                "--status-dictionary", str(tmp_path / "nope.json"), "--dry-run") == 0  # fmt: skip
     assert [p["FID_INPUT_ISCD"] for _tr, p in missing.calls] == ["005930"]
+
+
+def test_settlement_labels_keep_the_estimate_mark_and_the_foreign_fields_stay_raw():
+    """``kr_est`` 결산년월: 2026-10 실스냅샷은 실적 연도만 수(``2025.12``)로 남았다 — 추정 연도 표기(수 아님)를 연.월 +
+    추정 표지로 읽는다. 모르는 표기 = 칸 없음 + 원문. ``kr_status`` 외국인 두 칸(RPT-N7) = 원문 수, 아니면 빈 칸."""
+    assert kso.settlement_cells("o4_r00", {"dt": "2025.12"}) == ({"o4_r00_dt": "2025.12", "o4_r00_dt_e": "0"}, None)
+    assert kso.settlement_cells("o4_r03", {"dt": "2026.12E"}) == ({"o4_r03_dt": "2026.12", "o4_r03_dt_e": "1"}, None)
+    assert kso.settlement_cells("o4_r04", {"dt": "2027.12 (E)"}) == ({"o4_r04_dt": "2027.12", "o4_r04_dt_e": "1"}, None)
+    assert kso.settlement_cells("o4_r01", {"dt": "202612"}) == ({"o4_r01_dt": "2026.12", "o4_r01_dt_e": "0"}, None)
+    assert kso.settlement_cells("o4_r02", {"dt": "추정"}) == ({}, "추정")
+    assert kso.settlement_cells("o4_r02", {"dt": ""}) == ({}, None)
+    assert kso.settlement_cells("o2_r00", {"data1": "1"}) == ({}, None)
+    cells, odd = kso.foreign_cells({"hts_frgn_ehrt": "50.12", "frgn_hldn_qty": "N/A"})
+    assert cells == {"hts_frgn_ehrt": "50.12", "frgn_hldn_qty": ""} and odd == ["frgn_hldn_qty=N/A"]
+    assert kso.foreign_cells({}) == ({"hts_frgn_ehrt": "", "frgn_hldn_qty": ""}, [])
