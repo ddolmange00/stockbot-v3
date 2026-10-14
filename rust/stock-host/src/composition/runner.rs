@@ -2512,8 +2512,8 @@ struct Gathered {
     accounts: BTreeSet<String>,
     /// A person's order handoffs this tick resolves (§9-3), written with its commit.
     human: Vec<HumanResolution>,
-    /// What a person's held-back order handoffs wait on, where it changed this tick (lead 6e
-    /// 10-15), written with its commit.
+    /// What a person's held-back order handoffs wait on, and their protective handoffs whose sell
+    /// was refused, where it changed this tick (lead 6e 10-15), written with its commit.
     human_waits: Vec<HumanWait>,
     /// The held lots whose `judge_view` statement changed this tick (generation 26, design
     /// §14-2), written with its commit ([`Runner::judge_view_changes`]).
@@ -13701,6 +13701,15 @@ impl Runner {
             }
         }
 
+        // What a person's protective handoff whose sell was refused waits on (lead 6e 10-15):
+        // the durable statement now, read once.
+        let waits = match host.human_handoff_waits() {
+            Ok(waits) => Some(waits),
+            Err(error) => {
+                report.refuse("manage.on_protect", "HUMAN_HANDOFFS_NOT_READ", &error);
+                None
+            }
+        };
         for handoff in host.unresolved_protect_handoffs()? {
             let Some(read) = reads
                 .iter()
@@ -13753,6 +13762,30 @@ impl Runner {
                 gathered,
                 report,
             );
+            // The sell its command issued was refused and the command waits on its own
+            // (`ManageRuntime::protect_refusal`): stated durably — restated when its code or its
+            // detail changes, not for each new sell — until a fill, a reconcile or its TTL resolves
+            // the handoff (`human_handoff_waits`; the receipt's `WAITING`, 84).
+            if let Some(waits) = &waits
+                && let Some((intent, refusal)) = self
+                    .manage
+                    .protect_refusal(&handoff.position.position_id, &handoff.command_id)
+            {
+                fn head(cause: &str) -> &str {
+                    cause.split_once(": ").map_or(cause, |(head, _)| head)
+                }
+                let (code, cause) = super::manage::refusal_wait(refusal, intent);
+                let changed = waits.get(&handoff.command_id).is_none_or(|waited| {
+                    waited.code != code || head(&waited.cause) != head(&cause)
+                });
+                if changed {
+                    gathered.human_waits.push(HumanWait {
+                        command_id: handoff.command_id.clone(),
+                        code,
+                        cause,
+                    });
+                }
+            }
         }
         Ok(())
     }

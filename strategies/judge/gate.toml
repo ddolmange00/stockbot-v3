@@ -714,12 +714,14 @@ when = "(class_discretionary OR class_reduce OR class_pyramid) AND sell_working"
 do = ["hold(EXIT_WORKING)"]
 code = "EXIT_WORKING"
 
-# ── 18 the re-issue backoff (P) ───────────────────────────────────────────────
+# ── 18 the re-issue backoff (P · D) ───────────────────────────────────────────
 
+# A protective sell waits out the lot's backoff, a person's command its own refused sell's; a
+# discretionary exit its cause's refused sell's (lead 6e 10-15), which holds no protective one.
 [[row]]
 id = "g18"
 event = "request"
-when = "class_protective AND reissue_backoff_holds AND NOT request_binds_exit"
+when = "(class_protective OR class_discretionary) AND reissue_backoff_holds AND NOT request_binds_exit"
 do = ["hold(REISSUE_BACKOFF)"]
 code = "REISSUE_BACKOFF"
 
