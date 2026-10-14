@@ -220,6 +220,10 @@ pub struct OrderControl {
     /// Its plan's actor is a human (`ActionActor::Human`): only a human order is cancelled or
     /// corrected by a command (§9-3).
     pub human: bool,
+    /// A person's take-profit (`HUMAN_TP`, §9-3 U9): its correction moves its limit price alone —
+    /// its size is the lot's — and its cancel retires the line.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub take_profit: bool,
 }
 
 const fn is_false(value: &bool) -> bool {
@@ -1021,6 +1025,12 @@ fn stop_raise(
 fn modify(request: &HumanRequest, order: &OrderControl) -> Result<HumanEffect, &'static str> {
     only_keys(request, &["qty", "limit_price", "confirm_high_value"])?;
     let quantity = amount(request, "qty")?;
+    if order.take_profit && quantity.is_some() {
+        return Err(
+            "a take-profit's correction moves its limit price alone: its size is the lot's \
+             (a REDUCE changes it)",
+        );
+    }
     let limit_price = amount(request, "limit_price")?;
     if let Some(qty) = quantity
         && (qty.scale() != order.quantity.scale() || qty.raw() <= order.filled.raw())

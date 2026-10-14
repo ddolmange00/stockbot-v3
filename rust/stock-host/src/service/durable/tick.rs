@@ -814,14 +814,22 @@ fn judge_human<'a>(
         ) {
             refuse!("a tick resolves a person's order handoffs only");
         }
-        // APPLIED is what a command that sends no order resolves as — a stop raise.
-        if (resolution.resolution == HumanResolutionKind::Applied)
-            != (kind.as_deref() == Some("StopRaise")
-                && resolution.resolution != HumanResolutionKind::Refused
-                && resolution.resolution != HumanResolutionKind::Expiry)
-        {
+        // APPLIED is what a command that sends no order resolves as — a stop raise, and a
+        // person's correction of their take-profit that moved its line (§9-3 U9, lead 6e 10-15).
+        let applies = match kind.as_deref() {
+            Some("StopRaise") => !matches!(
+                resolution.resolution,
+                HumanResolutionKind::Refused | HumanResolutionKind::Expiry
+            ),
+            Some("Modify") => {
+                resolution.code.as_deref() == Some(crate::composition::human::HUMAN_TP_MOVED)
+            }
+            _ => false,
+        };
+        if (resolution.resolution == HumanResolutionKind::Applied) != applies {
             refuse!(
-                "a stop raise resolves APPLIED, REFUSED or EXPIRY, and nothing else does APPLIED"
+                "a stop raise resolves APPLIED, REFUSED or EXPIRY, a take-profit's move \
+                 APPLIED HUMAN_TP_MOVED, and nothing else does APPLIED"
             );
         }
         if resolved {

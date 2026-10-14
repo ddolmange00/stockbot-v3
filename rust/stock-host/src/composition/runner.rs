@@ -8313,6 +8313,12 @@ impl Runner {
         };
         let now_ns = at.decision_at_ns();
         let account = read.key.account_id().to_owned();
+        // A person's correction of their take-profit moves its line (§9-3 U9).
+        if self.manage.is_human_tp(&order.intent_id) {
+            return Ok(Some(self.move_take_profit(
+                handoff, &account, at, waited, gathered, report,
+            )?));
+        }
         let resolved = |resolution: HumanResolutionKind, cause: String, code: &str| {
             Some(Placing::Resolved(HumanResolution {
                 command_id: command_id.as_str().to_owned(),
@@ -8442,6 +8448,89 @@ impl Runner {
             }
             _ => Ok(None),
         }
+    }
+
+    /// A person's `ORDER_MODIFY` of their take-profit (§9-3 U9; lead 6e 10-15): its line moved to
+    /// the correction's limit price ([`super::manage::ManageRuntime::on_human_tp_move`]) on any
+    /// tick, its TTL permitting — `APPLIED` `HUMAN_TP_MOVED`, cause `<from>-><to>`; the old
+    /// order's cancel and the new one's placing follow as management's own steps — or left as it
+    /// was, `REFUSED` `HUMAN_ORDER_UNPLACEABLE` with management's code and what exactly.
+    fn move_take_profit(
+        &mut self,
+        handoff: &stock_runtime::human::HumanHandoff,
+        account: &str,
+        at: Pit4,
+        waited: Option<&HumanWait>,
+        gathered: &mut Gathered,
+        report: &mut TickReport,
+    ) -> Result<Placing> {
+        use super::human::{HUMAN_ORDER_UNPLACEABLE, HUMAN_TP_MOVED};
+        use super::manage::TpMoveOutcome;
+        let stock_runtime::human::HumanHandoff::Modify {
+            command_id,
+            order,
+            limit_price,
+            expires_at_ns,
+            ..
+        } = handoff
+        else {
+            return Err(HostError::Contract(
+                "move_take_profit moves an ORDER_MODIFY's take-profit",
+            ));
+        };
+        if at.decision_at_ns() > *expires_at_ns {
+            return Ok(Placing::Resolved(timed_out(
+                command_id.as_str(),
+                order.position_id.clone(),
+                waited,
+            )));
+        }
+        let resolved = |resolution: HumanResolutionKind, cause: String, code: &str| {
+            Placing::Resolved(HumanResolution {
+                command_id: command_id.as_str().to_owned(),
+                position_id: order.position_id.clone(),
+                resolution,
+                cause,
+                code: Some(code.to_owned()),
+            })
+        };
+        let line = limit_price.map(|line| Price::new(line.raw(), line.scale()));
+        let Some(Ok(line)) = line else {
+            return Ok(resolved(
+                HumanResolutionKind::Refused,
+                "TP_LINE: a take-profit's correction states its new limit price".to_owned(),
+                HUMAN_ORDER_UNPLACEABLE,
+            ));
+        };
+        let mut seq = self.seq;
+        Ok(
+            match self
+                .manage
+                .on_human_tp_move(&order.intent_id, line, &mut seq, at)
+            {
+                Ok((batch, outcome)) => {
+                    self.seq = seq;
+                    self.absorb(batch, account, at, gathered, report);
+                    match outcome {
+                        TpMoveOutcome::Moved { from } => resolved(
+                            HumanResolutionKind::Applied,
+                            format!("{}->{}", from.raw(), line.raw()),
+                            HUMAN_TP_MOVED,
+                        ),
+                        TpMoveOutcome::Refused { code, detail } => resolved(
+                            HumanResolutionKind::Refused,
+                            format!("{code}: {detail}"),
+                            HUMAN_ORDER_UNPLACEABLE,
+                        ),
+                    }
+                }
+                Err(error) => resolved(
+                    HumanResolutionKind::Refused,
+                    format!("{}: {error}", error.code()),
+                    HUMAN_ORDER_UNPLACEABLE,
+                ),
+            },
+        )
     }
 
     /// The replacement of a person's corrected order once its cancel was acknowledged (§9-3 U8,

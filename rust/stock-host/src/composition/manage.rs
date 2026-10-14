@@ -1346,11 +1346,15 @@ pub enum CancelReason {
     /// (§9-3 U9's buy rule; [`HoldReason::HumanTpYielding`]).
     #[serde(rename = "HUMAN_TP_YIELDS")]
     HumanTpYields,
+    /// A person moved their take-profit's line (§9-3 U9, `ORDER_MODIFY`): the order at the old
+    /// line is withdrawn, the new one placed once it is acknowledged.
+    #[serde(rename = "HUMAN_TP_MOVED")]
+    HumanTpMoved,
 }
 
 impl CancelReason {
     /// Every reason, for the code a table row names.
-    pub const ALL: [CancelReason; 19] = [
+    pub const ALL: [CancelReason; 20] = [
         CancelReason::KillRestingBuy,
         CancelReason::DrainRestingBuy,
         CancelReason::ExitWithdrawsBuy,
@@ -1370,6 +1374,7 @@ impl CancelReason {
         CancelReason::HumanCancel,
         CancelReason::HumanModify,
         CancelReason::HumanTpYields,
+        CancelReason::HumanTpMoved,
     ];
 
     /// Stable contract string: the `CancelRequest::reason` the runner sends.
@@ -1394,6 +1399,7 @@ impl CancelReason {
             CancelReason::HumanCancel => "HUMAN_CANCEL",
             CancelReason::HumanModify => "HUMAN_MODIFY",
             CancelReason::HumanTpYields => "HUMAN_TP_YIELDS",
+            CancelReason::HumanTpMoved => "HUMAN_TP_MOVED",
         }
     }
 }
@@ -1884,6 +1890,37 @@ pub enum HumanCancelOutcome {
     },
     /// No lot management holds sent the order.
     Unknown,
+}
+
+/// What became of a person's correction of their take-profit
+/// ([`ManageRuntime::on_human_tp_move`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TpMoveOutcome {
+    /// The line moved: the line it was.
+    Moved {
+        /// The line before.
+        from: Price,
+    },
+    /// Not moved, the take-profit as it was: why, as a code — `ORDER_UNKNOWN`, `TP_RETIRED`,
+    /// `PRICE_SCALE`, `TP_NOT_POSITIVE`, `TP_OFF_TICK`, `TP_UNCHANGED` — and what exactly.
+    Refused {
+        /// The code.
+        code: String,
+        /// What exactly.
+        detail: String,
+    },
+}
+
+/// Whether `intent_id` is a person's take-profit's (`HUMAN_TP`, §9-3 U9): the decision's own
+/// spelling, `pm:<lot>:HUMAN_TP:<ns>` — what the host's order read marks
+/// (`OrderControl::take_profit`) and the desk shows.
+pub fn is_take_profit_intent(intent_id: &str) -> bool {
+    let mut tail = intent_id.rsplitn(3, ':');
+    let at = tail.next();
+    let cause = tail.next();
+    intent_id.starts_with("pm:")
+        && cause == Some(Cause::HumanTp.code())
+        && at.is_some_and(|at| !at.is_empty() && at.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 /// What management knows of one order's cancel ([`ManageRuntime::order_cancel`]): what the
@@ -3954,6 +3991,53 @@ impl ManageRuntime {
             sent: track.cancel_sent,
             mark: track.human.clone(),
         })
+    }
+
+    /// Whether the order `intent_id` is a lot's take-profit (`HUMAN_TP`, §9-3 U9).
+    pub fn is_human_tp(&self, intent_id: &str) -> bool {
+        self.book
+            .intents
+            .get(intent_id)
+            .and_then(|position| self.book.lots.get(position))
+            .and_then(|lot| lot.memory.exits.get(intent_id))
+            .is_some_and(|ticket| ticket.cause == Cause::HumanTp)
+    }
+
+    /// A person's `ORDER_MODIFY` of their take-profit `intent_id` (§9-3 U9; lead 6e 10-15): the
+    /// lot's line moved to `line` — at the lot's price scale, positive, on the market's tick
+    /// grid, not the line it is — and the order at the old line asked to cancel
+    /// ([`CancelReason::HumanTpMoved`]; a refusal is asked again, as a machine's is); the clock
+    /// places the take-profit at the new line once it is acknowledged ([`human_tp_tick`]).
+    /// [`TpMoveOutcome::Moved`] with the line it was, or [`TpMoveOutcome::Refused`], nothing
+    /// changed.
+    pub fn on_human_tp_move(
+        &mut self,
+        intent_id: &str,
+        line: Price,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<(ManageBatch, TpMoveOutcome), ManageError> {
+        let Some(position_id) = self.book.intents.get(intent_id).cloned() else {
+            return Ok((
+                ManageBatch::default(),
+                TpMoveOutcome::Refused {
+                    code: "ORDER_UNKNOWN".to_owned(),
+                    detail: format!("no lot sent {intent_id}"),
+                },
+            ));
+        };
+        let mut outcome = None;
+        let batch = self.run(seq, Some(at.decision_at_ns()), |work| {
+            let mut lot = work.take(&position_id)?;
+            let result = human_tp_move(work, &mut lot, intent_id, line);
+            work.put(lot);
+            outcome = Some(result?);
+            Ok(())
+        })?;
+        let outcome = outcome.ok_or(ManageError::Internal(
+            "a person's take-profit move decided nothing",
+        ))?;
+        Ok((batch, outcome))
     }
 
     /// The sell that answers the human protective command `command_id` on the lot `position_id`
@@ -11320,6 +11404,73 @@ fn yield_take_profit(
     Ok(TpYield::Yielding)
 }
 
+/// [`ManageRuntime::on_human_tp_move`] on the lot that keeps the take-profit.
+fn human_tp_move(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    intent_id: &str,
+    line: Price,
+) -> Result<TpMoveOutcome, ManageError> {
+    let refused = |code: &str, detail: String| {
+        Ok(TpMoveOutcome::Refused {
+            code: code.to_owned(),
+            detail,
+        })
+    };
+    let Some(from) = lot.memory.human_tp.as_ref().map(|tp| tp.line) else {
+        return refused(
+            "TP_RETIRED",
+            format!("{} keeps no take-profit line", lot.lot_id.as_str()),
+        );
+    };
+    if line.scale() != lot.state.avg_price().scale() {
+        return refused(
+            "PRICE_SCALE",
+            format!(
+                "the line is at scale {}, the lot's prices at {}",
+                line.scale(),
+                lot.state.avg_price().scale()
+            ),
+        );
+    }
+    if line.raw() <= 0 {
+        return refused(
+            "TP_NOT_POSITIVE",
+            format!("the line {} is not above 0", line.raw()),
+        );
+    }
+    if !stock_data::tick::is_tick_aligned(lot.market(), line).map_err(plan_error)? {
+        return refused(
+            "TP_OFF_TICK",
+            format!(
+                "the line {} is off the {} tick grid",
+                line.raw(),
+                lot.market().code()
+            ),
+        );
+    }
+    if line == from {
+        return refused(
+            "TP_UNCHANGED",
+            format!("the line is {} already", line.raw()),
+        );
+    }
+    if let Some(tp) = lot.memory.human_tp.as_mut() {
+        tp.line = line;
+        // A new line may be placeable in the session that refused the old one.
+        tp.refused_on = None;
+    }
+    let working = lot
+        .memory
+        .exits
+        .get(intent_id)
+        .is_some_and(|ticket| ticket.cause == Cause::HumanTp && ticket.order.working());
+    if working {
+        want_cancel(work, lot, intent_id, CancelReason::HumanTpMoved)?;
+    }
+    Ok(TpMoveOutcome::Moved { from })
+}
+
 /// [`ManageRuntime::on_human_cancel`] on the lot that sent the order.
 fn human_cancel(
     work: &mut Work<'_>,
@@ -11337,6 +11488,21 @@ fn human_cancel(
         {
             return Ok(HumanCancelOutcome::Ended { state });
         }
+    }
+    // §9-3 U9 (lead 6e 10-15): a person's cancel of their take-profit retires its line — it is
+    // never placed again, whatever withdraws the order now.
+    if !modify
+        && lot
+            .memory
+            .exits
+            .get(intent_id)
+            .is_some_and(|ticket| ticket.cause == Cause::HumanTp)
+    {
+        lot.memory.human_tp = None;
+    }
+    {
+        let track =
+            track_mut(lot, intent_id).ok_or(ManageError::Internal("a cancel names no order"))?;
         if let Some(mark) = &track.human
             && !mark.refused
         {

@@ -105,6 +105,10 @@ pub const HUMAN_ORDER_BLOCKED: &str = "HUMAN_ORDER_BLOCKED";
 pub const HUMAN_ORDER_UNPLACEABLE: &str = "HUMAN_ORDER_UNPLACEABLE";
 /// `APPLIED`: a person's stop raise moved the lot's stop (cause = `<from>-><to>`, lead 6e 10-15).
 pub const HUMAN_STOP_RAISED: &str = "HUMAN_STOP_RAISED";
+/// `APPLIED`: a person's correction of their take-profit moved its line (cause = `<from>-><to>`,
+/// §9-3 U9, lead 6e 10-15); the old order's cancel and the new one's placing follow as
+/// management's own steps.
+pub const HUMAN_TP_MOVED: &str = "HUMAN_TP_MOVED";
 /// `REFUSED`: a person's stop raise left the lot's stop as it was (cause = `<CODE>: <detail>` —
 /// `STOP_NOT_ABOVE` (raise-only), `LOT_UNKNOWN`, `LOT_NOT_OPEN`, …).
 pub const HUMAN_STOP_REFUSED: &str = "HUMAN_STOP_REFUSED";

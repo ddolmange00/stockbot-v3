@@ -72,7 +72,7 @@ use stock_host::composition::manage::{
 };
 use stock_host::composition::manage::{
     HUMAN_TP_YIELDS_PER_SESSION, HumanAddOutcome, HumanAddRequest, HumanCancelMark,
-    HumanCancelOutcome, StopRaiseOutcome, StopRaiseRequest,
+    HumanCancelOutcome, StopRaiseOutcome, StopRaiseRequest, TpMoveOutcome, is_take_profit_intent,
 };
 use stock_host::composition::plan::LiveCaps;
 use stock_host::composition::scan::EntryIntentDraft;
@@ -9684,4 +9684,103 @@ fn a_non_protective_sell_cancels_a_persons_take_profit_first_and_goes() {
     let (cause, plan) = only_plan(&goes);
     assert_eq!(cause, Cause::Rule(Rule::TakeProfit1));
     assert_eq!(plan.purpose, Purpose::Reduce);
+}
+
+/// The take-profit's cancel acknowledged at `at`: its 100 shares back to the lot.
+fn take_profit_cancelled(h: &mut Harness, intent: &str, at: i64) {
+    let facts = [
+        h.fact(intent, OrderEvent::CancelRequested, at),
+        h.fact(
+            intent,
+            OrderEvent::CancelAck {
+                cancelled_qty: shares(100),
+            },
+            at,
+        ),
+    ];
+    h.exec(&facts);
+}
+
+/// §9-3 U9 (lead 6e 10-15): a person's `ORDER_CANCEL` of their take-profit cancels it and retires
+/// its line — acknowledged, it is not placed again, that session nor the next; a correction of
+/// the retired line is refused `TP_RETIRED`.
+#[test]
+fn a_persons_cancel_of_their_take_profit_retires_its_line() {
+    let (mut h, lot, resting) = resting_take_profit("TP_RETIRE");
+    let at = h.at(0, "10:00:00");
+    let (batch, asked) = h.human_cancel("cmd-tp-cancel", &resting, false, at);
+    assert_eq!(asked, HumanCancelOutcome::Asked);
+    assert_eq!(
+        cancels(&batch),
+        vec![(resting.clone(), CancelReason::HumanCancel)]
+    );
+    assert_eq!(h.lot(&lot).memory().human_tp(), None, "the line is retired");
+    take_profit_cancelled(&mut h, &resting, at + NS);
+    assert!(take_profits(&h.clock(at + 2 * NS)).is_empty());
+    assert!(
+        take_profits(&h.clock(h.at(1, "09:10:00"))).is_empty(),
+        "nor the next session"
+    );
+    let (_, retired) = h
+        .manage
+        .on_human_tp_move(&resting, price(1_750), &mut h.seq, pit(at + 3 * NS))
+        .expect("on_human_tp_move");
+    assert!(
+        matches!(&retired, TpMoveOutcome::Refused { code, .. } if code == "TP_RETIRED"),
+        "{retired:?}"
+    );
+}
+
+/// §9-3 U9 (lead 6e 10-15): a person's `ORDER_MODIFY` of their take-profit moves its line — the
+/// order at the old line asked to cancel (`HUMAN_TP_MOVED`), the line 1,750 at once — and once
+/// acknowledged the clock places it at the new line for the lot's 100. The line it already is
+/// is refused `TP_UNCHANGED`, nothing asked.
+#[test]
+fn a_persons_correction_of_their_take_profit_moves_its_line() {
+    let (mut h, lot, resting) = resting_take_profit("TP_MOVE");
+    let at = h.at(0, "10:00:00");
+    h.refresh(at);
+    let (batch, moved) = h
+        .manage
+        .on_human_tp_move(&resting, price(1_750), &mut h.seq, pit(at))
+        .expect("on_human_tp_move");
+    h.absorb(&batch);
+    assert_eq!(moved, TpMoveOutcome::Moved { from: price(1_700) });
+    assert_eq!(
+        cancels(&batch),
+        vec![(resting.clone(), CancelReason::HumanTpMoved)]
+    );
+    assert_eq!(h.lot(&lot).memory().human_tp(), Some(price(1_750)));
+    take_profit_cancelled(&mut h, &resting, at + NS);
+    let placed = take_profits(&h.clock(at + 2 * NS));
+    assert_eq!(placed.len(), 1, "{placed:?}");
+    assert_eq!(sell(&placed[0]), (Purpose::Reduce, 100, Some(1_750)));
+    let moved_again = intent_of(&placed[0]);
+    assert!(is_take_profit_intent(&moved_again), "{moved_again}");
+
+    let (batch, unchanged) = h
+        .manage
+        .on_human_tp_move(&moved_again, price(1_750), &mut h.seq, pit(at + 3 * NS))
+        .expect("on_human_tp_move");
+    assert!(
+        matches!(&unchanged, TpMoveOutcome::Refused { code, .. } if code == "TP_UNCHANGED"),
+        "{unchanged:?}"
+    );
+    assert!(cancels(&batch).is_empty(), "nothing asked");
+}
+
+/// A take-profit's intent is the decision's own spelling, `pm:<lot>:HUMAN_TP:<ns>`: what the host's
+/// order read marks and the desk shows; a person's other priced sell and an entry are not one.
+#[test]
+fn a_take_profits_intent_is_spelled_by_its_cause() {
+    assert!(is_take_profit_intent(
+        "pm:lot:KRX:005930:HUMAN_MANUAL@1.0.0:CMD-x:DAYS:1@1#KR-1:HUMAN_TP:1760000000000000000"
+    ));
+    for other in [
+        "pm:lot:KRX:005930:HUMAN_MANUAL@1.0.0:CMD-x:DAYS:1@1#KR-1:HUMAN_REDUCE:1760000000000000000",
+        "buy:KRX:005930:HUMAN_MANUAL@1.0.0:CMD-x:DAYS:1@1#KR-1",
+        "pm:lot:x:HUMAN_TP:",
+    ] {
+        assert!(!is_take_profit_intent(other), "{other}");
+    }
 }

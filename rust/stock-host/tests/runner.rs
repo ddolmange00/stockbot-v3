@@ -6833,6 +6833,7 @@ fn person_order_control(issued: &Resolved) -> stock_runtime::human::OrderControl
         filled: fixed(0),
         working: true,
         human: true,
+        take_profit: false,
     }
 }
 
