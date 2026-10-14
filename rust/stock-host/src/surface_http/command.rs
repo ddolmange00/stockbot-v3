@@ -66,9 +66,12 @@ use axum::response::Response;
 use axum::routing::get;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use stock_domain::market::MarketId;
+use stock_domain::numeric::Fixed;
 use stock_surface::{
     AccountId, ActorId, CommandId, CommandOutcome, CommandRecord, EntityId, EntityKind, EntityRef,
-    HumanCommand, HumanCommandKind, HumanPayload, RiskApproval, RiskIncreasing, RiskReducing,
+    HumanCommand, HumanCommandKind, HumanPayload, PayloadValue, RiskApproval, RiskIncreasing,
+    RiskReducing,
 };
 
 use super::blank;
@@ -1443,6 +1446,9 @@ struct Asked {
     target: Target,
     expected_revision: u64,
     reason: String,
+    /// An order command's fields ([`OrderAsk`]); absent for every other kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    payload: Option<OrderAsk>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     asked_at: Option<String>,
 }
@@ -1462,7 +1468,314 @@ impl Asked {
             && self.target == other.target
             && self.expected_revision == other.expected_revision
             && self.reason == other.reason
+            && self.payload == other.payload
     }
+}
+
+// ── an order's fields (STAGE-BOUNDARIES §9-6) ────────────────────────────────
+
+/// An order command's fields as the desk sends them: decimal strings and plain
+/// words, never `Fixed` raw and scale — the door builds the ledger's
+/// [`HumanPayload`] at the market's scales ([`order_payload`]), so the page
+/// picks no scale and computes nothing. Every field is optional here; which
+/// ones a kind takes and needs is [`order_payload`]'s.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrderAsk {
+    /// NEW_ENTRY: the instrument (`005930`, `BRK/B`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    instrument_id: Option<String>,
+    /// NEW_ENTRY: `BUY` (a sale is REDUCE or EXIT on a position).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    side: Option<String>,
+    /// `MARKET` or `LIMIT`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    order_type: Option<String>,
+    /// Whole shares, a decimal string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    qty: Option<String>,
+    /// The limit price, a decimal string (LIMIT only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limit_price: Option<String>,
+    /// `DAY`, `OPG` (KR) or `CLS` (US limit orders).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tif: Option<String>,
+    /// NEW_ENTRY: the stop line, a decimal string (required).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stop_line: Option<String>,
+    /// NEW_ENTRY: the take-profit line, a decimal string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tp_line: Option<String>,
+    /// `true` only from the popup's second amount confirmation (the Toss venue
+    /// reads it); `false` is not a value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    confirm_high_value: Option<bool>,
+}
+
+impl OrderAsk {
+    /// The ledger key of each field that is present, in declaration order.
+    fn present(&self) -> Vec<&'static str> {
+        [
+            ("instrument_id", self.instrument_id.is_some()),
+            ("side", self.side.is_some()),
+            ("order_type", self.order_type.is_some()),
+            ("qty", self.qty.is_some()),
+            ("limit_price", self.limit_price.is_some()),
+            ("tif", self.tif.is_some()),
+            ("stop_line", self.stop_line.is_some()),
+            ("tp_line", self.tp_line.is_some()),
+            ("confirm_high_value", self.confirm_high_value.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(key, here)| here.then_some(key))
+        .collect()
+    }
+}
+
+/// Shares are whole on both markets (`Qty::new(_, 0)` system-wide, lead 6e
+/// 2026-10-14) — a fractional quantity is refused, never rounded.
+const QTY_SCALE: u8 = 0;
+
+/// The fields each kind takes ([`order_payload`]); a kind not named takes none.
+fn order_fields(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "NEW_ENTRY" => &[
+            "instrument_id",
+            "side",
+            "order_type",
+            "qty",
+            "limit_price",
+            "tif",
+            "stop_line",
+            "tp_line",
+            "confirm_high_value",
+        ],
+        "ADD" => &[
+            "order_type",
+            "qty",
+            "limit_price",
+            "tif",
+            "confirm_high_value",
+        ],
+        "REDUCE" => &[
+            "qty",
+            "order_type",
+            "limit_price",
+            "tif",
+            "confirm_high_value",
+        ],
+        "EXIT" => &["order_type", "limit_price", "tif", "confirm_high_value"],
+        "ORDER_MODIFY" => &["qty", "limit_price"],
+        _ => &[],
+    }
+}
+
+/// A field's name on the operator's screen.
+fn field_label(key: &str) -> &'static str {
+    match key {
+        "instrument_id" => "종목",
+        "side" => "매수·매도",
+        "order_type" => "주문 방식",
+        "qty" => "수량",
+        "limit_price" => "지정가",
+        "tif" => "체결 조건",
+        "stop_line" => "손절선",
+        "tp_line" => "익절선",
+        "confirm_high_value" => "고액 확인",
+        _ => "주문 칸",
+    }
+}
+
+/// A positive decimal string at exactly `scale` places or fewer — never
+/// rounded: a price finer than the market's scale or a fractional share is
+/// refused.
+fn order_amount(key: &str, text: &str, scale: u8) -> Result<Fixed, Refused> {
+    let bad = || {
+        unprocessable(
+            "DESK_ORDER_FIELD_INVALID",
+            format!(
+                "{} {text:?} — 0보다 큰 수, 소수 {scale}자리까지",
+                field_label(key)
+            ),
+        )
+    };
+    let (whole, frac) = text.split_once('.').unwrap_or((text, ""));
+    if whole.is_empty()
+        || !whole.bytes().all(|b| b.is_ascii_digit())
+        || !frac.bytes().all(|b| b.is_ascii_digit())
+        || (text.contains('.') && frac.is_empty())
+        || frac.len() > usize::from(scale)
+    {
+        return Err(bad());
+    }
+    let digits = format!("{whole}{frac:0<width$}", width = usize::from(scale));
+    let raw: i64 = digits.parse().map_err(|_| bad())?;
+    if raw <= 0 {
+        return Err(bad());
+    }
+    Fixed::new(raw, scale).map_err(|_| bad())
+}
+
+/// The ledger payload of `kind` on `market` from the desk's order fields, and
+/// the door's own rules (§9-6): a kind takes only its fields; NEW_ENTRY names
+/// its instrument, `BUY`, type, quantity, time in force and **stop line**; a
+/// limit price exactly when the type is LIMIT; OPG on KR only; CLS on US limit
+/// orders only; amounts positive at the market's scales. What the runtime and
+/// the preflight judge — tick, price band, fee, buying power, sellable
+/// quantity, the venue — stays theirs; this only refuses what no venue could
+/// read.
+fn order_payload(
+    kind: &str,
+    market: &str,
+    ask: Option<&OrderAsk>,
+) -> Result<HumanPayload, Refused> {
+    let fields = order_fields(kind);
+    let ask = ask.cloned().unwrap_or_default();
+    let present = ask.present();
+    if fields.is_empty() {
+        return if present.is_empty() {
+            Ok(HumanPayload::empty())
+        } else {
+            Err(unprocessable(
+                "DESK_PAYLOAD_NOT_ACCEPTED",
+                format!("{kind} 명령은 주문 칸을 받지 않음"),
+            ))
+        };
+    }
+    if let Some(extra) = present.iter().copied().find(|key| !fields.contains(key)) {
+        return Err(unprocessable(
+            "DESK_ORDER_FIELD_INVALID",
+            format!("{kind} 명령은 {} 칸을 받지 않음", field_label(extra)),
+        ));
+    }
+    let missing = |key: &str| {
+        unprocessable(
+            "DESK_ORDER_FIELD_MISSING",
+            format!("{kind} 명령에 {} 칸이 없음", field_label(key)),
+        )
+    };
+    let invalid = |key: &str, why: &str| {
+        unprocessable(
+            "DESK_ORDER_FIELD_INVALID",
+            format!("{} — {why}", field_label(key)),
+        )
+    };
+    let required: &[&str] = match kind {
+        "NEW_ENTRY" => &["instrument_id", "side", "order_type", "qty", "tif", "stop_line"],
+        "ADD" => &["order_type", "qty", "tif"],
+        "REDUCE" => &["qty"],
+        _ => &[],
+    };
+    if let Some(key) = required.iter().copied().find(|key| !present.contains(key)) {
+        return Err(missing(key));
+    }
+    if kind == "ORDER_MODIFY" && present.is_empty() {
+        return Err(unprocessable(
+            "DESK_ORDER_FIELD_MISSING",
+            "정정은 수량이나 지정가 중 하나는 바꾼다",
+        ));
+    }
+    let price_scale = MarketId::from_code(market)
+        .map_err(|_| {
+            unprocessable("TARGET_REFUSED", format!("시장 {market} 은 KR·US 가 아님"))
+        })?
+        .price_scale();
+    let mut entries = BTreeMap::new();
+    if let Some(id) = &ask.instrument_id {
+        let id = id.trim();
+        if id.is_empty()
+            || id.len() > 16
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'/' | b'-'))
+        {
+            return Err(invalid("instrument_id", "종목 코드 형식이 아님"));
+        }
+        entries.insert("instrument_id".into(), PayloadValue::Text(id.to_string()));
+    }
+    if let Some(side) = &ask.side {
+        if side != "BUY" {
+            return Err(invalid(
+                "side",
+                "신규 진입은 매수만 — 매도는 보유 종목의 줄이기·청산",
+            ));
+        }
+        entries.insert("side".into(), PayloadValue::Text(side.clone()));
+    }
+    if let Some(order_type) = &ask.order_type {
+        if !matches!(order_type.as_str(), "MARKET" | "LIMIT") {
+            return Err(invalid("order_type", "시장가 또는 지정가"));
+        }
+        entries.insert("order_type".into(), PayloadValue::Text(order_type.clone()));
+    }
+    // A limit price exactly when the type is LIMIT; a correction may move the
+    // price of the limit order it names without restating the type.
+    let limit = ask.order_type.as_deref() == Some("LIMIT");
+    match (&ask.limit_price, ask.order_type.is_some(), limit) {
+        (None, _, true) => return Err(missing("limit_price")),
+        (Some(_), true, false) => {
+            return Err(invalid("limit_price", "시장가 주문에는 가격을 붙이지 않음"));
+        }
+        (Some(_), false, _) if kind != "ORDER_MODIFY" => {
+            return Err(missing("order_type"));
+        }
+        _ => {}
+    }
+    if let Some(tif) = &ask.tif {
+        if ask.order_type.is_none() {
+            return Err(missing("order_type"));
+        }
+        match (tif.as_str(), market) {
+            ("DAY", _) | ("OPG", "KR") => {}
+            ("CLS", "US") if limit => {}
+            ("OPG", _) => {
+                return Err(unprocessable(
+                    "DESK_ORDER_TIF_REFUSED",
+                    "장 시작 동시호가(OPG)는 국장 주문만",
+                ));
+            }
+            ("CLS", "US") => {
+                return Err(unprocessable(
+                    "DESK_ORDER_TIF_REFUSED",
+                    "장 마감 주문(CLS)은 지정가만",
+                ));
+            }
+            ("CLS", _) => {
+                return Err(unprocessable(
+                    "DESK_ORDER_TIF_REFUSED",
+                    "장 마감 주문(CLS)은 미장 지정가 주문만",
+                ));
+            }
+            _ => return Err(invalid("tif", "당일(DAY) · 시가(OPG) · 종가(CLS) 중 하나")),
+        }
+        entries.insert("tif".into(), PayloadValue::Text(tif.clone()));
+    }
+    for (key, text, scale) in [
+        ("qty", &ask.qty, QTY_SCALE),
+        ("limit_price", &ask.limit_price, price_scale),
+        ("stop_line", &ask.stop_line, price_scale),
+        ("tp_line", &ask.tp_line, price_scale),
+    ] {
+        if let Some(text) = text {
+            entries.insert(
+                key.into(),
+                PayloadValue::Amount(order_amount(key, text.trim(), scale)?),
+            );
+        }
+    }
+    match ask.confirm_high_value {
+        Some(true) => {
+            entries.insert("confirm_high_value".into(), PayloadValue::Count(1));
+        }
+        Some(false) => {
+            return Err(invalid(
+                "confirm_high_value",
+                "확인하지 않은 주문은 이 칸을 보내지 않음",
+            ));
+        }
+        None => {}
+    }
+    HumanPayload::new(entries).map_err(|error| unprocessable("INVALID_BODY", error.to_string()))
 }
 
 /// The reason journal as read: every asked command by id, and the lines that
@@ -1816,6 +2129,12 @@ fn check_body(bytes: &[u8], served: &[String]) -> Result<(Asked, HumanCommandKin
                 ),
             )
         })?;
+    if asked.payload.is_some() && order_fields(&asked.kind).is_empty() {
+        return Err(unprocessable(
+            "DESK_PAYLOAD_NOT_ACCEPTED",
+            format!("{} 명령은 주문 칸을 받지 않음", asked.kind),
+        ));
+    }
     if asked.target.kind != EntityKind::System.code() || !served.contains(&asked.target.id) {
         return Err(unprocessable(
             "TARGET_REFUSED",
@@ -1988,6 +2307,12 @@ impl Gate {
                 )
             })?),
         };
+        // The order's fields, judged before the runtime's allowance: a body no
+        // venue could read is refused as such, not reported as not running.
+        let payload = match market {
+            Some(market) => order_payload(&asked.kind, market, asked.payload.as_ref())?,
+            None => HumanPayload::empty(),
+        };
         if let Some(block) = self.block(kind, market, &now) {
             let status = match block {
                 Block::NotRunning(_) => StatusCode::SERVICE_UNAVAILABLE,
@@ -2035,7 +2360,7 @@ impl Gate {
             asked.expected_revision,
             now_ns,
             now_ns.saturating_add(COMMAND_TTL_NS),
-            HumanPayload::empty(),
+            payload,
         )
         .map_err(field)?;
         let approval = if RELEASES.contains(&kind) {
@@ -2316,6 +2641,153 @@ mod tests {
         assert!(
             take_stockctl_flag(args(&["--stockctl-config", "a", "--stockctl-config", "b"]))
                 .is_err()
+        );
+    }
+
+    fn ask(fields: Value) -> OrderAsk {
+        serde_json::from_value(fields).unwrap()
+    }
+
+    fn refused(kind: &str, market: &str, fields: Value) -> &'static str {
+        match order_payload(kind, market, Some(&ask(fields))) {
+            Ok(payload) => panic!("{kind} {market}: passed as {payload:?}"),
+            Err(Refused(_, code, _)) => code,
+        }
+    }
+
+    /// The door's §9-6 rules: a NEW_ENTRY carries its stop line, a limit price
+    /// exactly with LIMIT, OPG on KR only, CLS on US limit orders only, amounts
+    /// at the market's scales and never rounded.
+    #[test]
+    fn an_order_payload_is_built_at_the_market_scales_under_the_door_rules() {
+        let entry = json!({"instrument_id": "005930", "side": "BUY", "order_type": "LIMIT",
+            "qty": "10", "limit_price": "71200", "tif": "DAY", "stop_line": "68000",
+            "tp_line": "80000", "confirm_high_value": true});
+        let payload = order_payload("NEW_ENTRY", "KR", Some(&ask(entry.clone()))).unwrap();
+        assert_eq!(
+            payload.get("limit_price"),
+            Some(&PayloadValue::Amount(Fixed::new(71_200, 0).unwrap()))
+        );
+        assert_eq!(
+            payload.get("qty"),
+            Some(&PayloadValue::Amount(Fixed::new(10, 0).unwrap()))
+        );
+        assert_eq!(
+            payload.get("confirm_high_value"),
+            Some(&PayloadValue::Count(1))
+        );
+        let us = json!({"instrument_id": "BRK/B", "side": "BUY", "order_type": "LIMIT",
+            "qty": "3", "limit_price": "412.5", "tif": "CLS", "stop_line": "398.1234"});
+        let payload = order_payload("NEW_ENTRY", "US", Some(&ask(us))).unwrap();
+        assert_eq!(
+            payload.get("limit_price"),
+            Some(&PayloadValue::Amount(Fixed::new(4_125_000, 4).unwrap()))
+        );
+
+        let without = |key: &str| {
+            let mut fields = entry.clone();
+            fields.as_object_mut().unwrap().remove(key);
+            fields
+        };
+        let with = |key: &str, value: Value| {
+            let mut fields = entry.clone();
+            fields[key] = value;
+            fields
+        };
+        assert_eq!(
+            refused("NEW_ENTRY", "KR", without("stop_line")),
+            "DESK_ORDER_FIELD_MISSING"
+        );
+        assert_eq!(
+            refused("NEW_ENTRY", "KR", without("limit_price")),
+            "DESK_ORDER_FIELD_MISSING"
+        );
+        let mut market = with("order_type", json!("MARKET"));
+        assert_eq!(
+            refused("NEW_ENTRY", "KR", market.clone()),
+            "DESK_ORDER_FIELD_INVALID",
+            "a market order carries no price"
+        );
+        market.as_object_mut().unwrap().remove("limit_price");
+        assert!(order_payload("NEW_ENTRY", "KR", Some(&ask(market.clone()))).is_ok());
+        assert!(order_payload("NEW_ENTRY", "KR", Some(&ask(with("tif", json!("OPG"))))).is_ok());
+        assert_eq!(
+            refused("NEW_ENTRY", "US", with("tif", json!("OPG"))),
+            "DESK_ORDER_TIF_REFUSED"
+        );
+        assert_eq!(
+            refused("NEW_ENTRY", "KR", with("tif", json!("CLS"))),
+            "DESK_ORDER_TIF_REFUSED"
+        );
+        market["tif"] = json!("CLS");
+        assert_eq!(
+            refused("NEW_ENTRY", "US", market),
+            "DESK_ORDER_TIF_REFUSED"
+        );
+        // Never rounded: a won fraction, a fractional share, a zero, a sign.
+        for (key, value) in [
+            ("limit_price", "71200.5"),
+            ("qty", "1.5"),
+            ("qty", "0"),
+            ("stop_line", "-1"),
+            ("stop_line", "1e3"),
+        ] {
+            assert_eq!(
+                refused("NEW_ENTRY", "KR", with(key, json!(value))),
+                "DESK_ORDER_FIELD_INVALID",
+                "{key} {value}"
+            );
+        }
+        assert_eq!(
+            refused("NEW_ENTRY", "KR", with("side", json!("SELL"))),
+            "DESK_ORDER_FIELD_INVALID"
+        );
+        assert_eq!(
+            refused("NEW_ENTRY", "KR", with("confirm_high_value", json!(false))),
+            "DESK_ORDER_FIELD_INVALID"
+        );
+
+        // A kind takes its own fields only; brakes and releases take none.
+        assert_eq!(
+            refused("ADD", "KR", entry.clone()),
+            "DESK_ORDER_FIELD_INVALID"
+        );
+        assert_eq!(
+            refused("KILL_ACTIVATE", "KR", json!({"qty": "1"})),
+            "DESK_PAYLOAD_NOT_ACCEPTED"
+        );
+        assert!(order_payload("KILL_ACTIVATE", "KR", None).unwrap().is_empty());
+        // Today's REDUCE and EXIT shapes, and their optional order fields.
+        assert_eq!(
+            order_payload("REDUCE", "KR", Some(&ask(json!({"qty": "3"}))))
+                .unwrap()
+                .iter()
+                .count(),
+            1
+        );
+        assert!(order_payload("EXIT", "KR", None).unwrap().is_empty());
+        assert!(
+            order_payload(
+                "EXIT",
+                "KR",
+                Some(&ask(json!({"order_type": "LIMIT", "limit_price": "70000", "tif": "DAY"})))
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            refused("EXIT", "KR", json!({"limit_price": "70000"})),
+            "DESK_ORDER_FIELD_MISSING"
+        );
+        assert_eq!(
+            refused("REDUCE", "KR", json!({"qty": "3", "tif": "DAY"})),
+            "DESK_ORDER_FIELD_MISSING"
+        );
+        // A correction moves the quantity or the price, and needs one of them.
+        let price = ask(json!({"limit_price": "70500"}));
+        assert!(order_payload("ORDER_MODIFY", "KR", Some(&price)).is_ok());
+        assert_eq!(
+            refused("ORDER_MODIFY", "KR", json!({})),
+            "DESK_ORDER_FIELD_MISSING"
         );
     }
 
