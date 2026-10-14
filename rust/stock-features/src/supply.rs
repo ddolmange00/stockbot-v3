@@ -245,7 +245,7 @@ mod tests {
     fn the_supply_fits_the_judgment_layers_column_input_and_says_why_each_cell_is_blank() {
         let layer = FeatureLayer::new(Sources::default());
         let subjects = subjects(70);
-        let names = ["halted", "mark", "truth_state", "mark"];
+        let names = ["res1_ready", "mark", "truth_state", "mark"];
         let (columns, causes) = layer
             .subject_columns(&names, &subjects, AsOf::at(1))
             .expect("supply");
@@ -254,7 +254,7 @@ mod tests {
                 .iter()
                 .map(|(name, _)| name.as_str())
                 .collect::<Vec<_>>(),
-            ["halted", "mark", "truth_state"],
+            ["res1_ready", "mark", "truth_state"],
             "in the order asked, each once"
         );
         // The shapes the atom matrix takes: two truth words for 70 subjects, 70 values.
@@ -267,8 +267,8 @@ mod tests {
             "INPUT_MISSING{input=quote}"
         );
         assert_eq!(
-            causes[&("halted".to_owned(), 0)],
-            "FEATURE_NOT_BUILT{feature=halted}"
+            causes[&("res1_ready".to_owned(), 0)],
+            "FEATURE_NOT_BUILT{feature=res1_ready}"
         );
     }
 
