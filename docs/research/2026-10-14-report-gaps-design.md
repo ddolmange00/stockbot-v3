@@ -27,6 +27,7 @@
 - 기준 가격 = 마지막 **완료** 일봉 종가(날짜를 `price_on` 으로) — 장중 체결가를 섞지 않는다(심층 분석의 231,000 은 10-13 장중 값이었다). 데스크 머리의 실시간 가격과 다를 수 있음을 `price_on` 이 밝힌다.
 - EPS = **지배주주** 순이익 기준. 기간 = 최근 4개 분기(3개월 기준)가 모두 있으면 TTM(`eps_period = "TTM 2026Q2"`), 없으면 최근 회계연도(`"FY2025"`). BPS = 최근 재무상태표 지배주주 자본 ÷ 그 날의 상장주식수(`bps_on`). 주당 매출 = 같은 기간 매출 ÷ 주식수.
 - PER = 가격 ÷ EPS(EPS ≤ 0 이면 빈칸 `FEATURE_UNDEFINED{per, eps<=0}`), PBR·PSR 같은 방식. 리포트 `multiples` 의 현재값·밴드·피어가 모두 이 정의(밴드는 매 거래일 원주가 ÷ 그날까지 공시된 같은 기간 값).
+- **구현(2026-10-14, 081150986·dcd565a2e·c6985d612·8dddc4fd9)**: `stock_analysis::valuation::basis` 하나. 1단 compute.rs 가 읽고(가드 전부 보존 — KIS 마스터·SEC compact/book 근사는 재무 없을 때만, 주식수 시계는 BPS 만 막음), 리포트 valuation_basis·현재 배수·PBR 밴드(그날까지 공시된 최근 재무상태표 자본), 심층 분석은 `stockcore.valuation_basis` 로(Python 계산 없음). 가격 = 생산자가 이미 pin 한 완료 일봉 시계열의 마지막 종가(`MarketSnapshot.completed_close` — 별도 bars 바인딩 불필요), 없으면 밸류에이션 없음 + `valuation_completed_close`. `merge_deep` 은 valuation 을 늘 1단 것으로(KIS 참고 PBR·레버리지는 심층에서 따라옴, 괴리는 보이는 PBR 대비 — `reference_deviation`). **실측 차이**: TTM 불가(Q4 행 KR 0·US 0, 지배 순이익 열 없음 — RPT-N1). US 자본은 SEC StockholdersEquity(지배), KR 은 ifrs-full_Equity(비지배 포함) — 시장마다 라벨로 밝힘. BPS 는 최근 재무상태표(분기 포함).
 - 1단(compute.rs)의 '시가총액 ÷ 순이익(비지배 포함)'은 같은 함수로 바뀐다 — 값이 달라지는 종목은 비지배지분이 큰 지주·자회사 많은 종목. 1단 점수·판정이 이 값을 읽으므로 **의도된 변경**(재생 비교 목록에 넣음).
 
 ## 순서·완료
