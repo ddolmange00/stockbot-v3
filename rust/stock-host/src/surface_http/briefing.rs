@@ -1641,7 +1641,7 @@ struct Event {
 /// `ui.calendar.v1` — every scheduled item of both markets (and the foreign
 /// schedule), ordered by `date` then `at`, then market and id. `kr_interest`: the KR symbols whose
 /// next periodic report is shown — the runner's holdings, then its open candidates
-/// ([`super::runtime::interest_symbols`]; lead 6e 2026-10-14).
+/// (`runtime::interest_symbols`; lead 6e 2026-10-14).
 pub fn calendar(view: &View<'_>, kr_interest: &[String]) -> ModelOutput {
     let mut events: Vec<Event> = Vec::new();
     let (us, us_state) = view.state("us_market");
