@@ -13,7 +13,7 @@ stock-domain   (기존)
 stock-strategy (기존 + 가드 언어 평가 Lane: 스칼라 폭·열 폭)   ← de 가 바꿈, 8f 는 소비
 stock-position (기존 reducer — 원장·불변식 그대로, 단 사건 하나 추가: `LadderRevised`(D3, §6-1))
 stock-judge    → domain · strategy · position · reasons          ← 판단 층(표·해석기·규칙 행렬·효과기 출력)
-stock-features → domain · data(커널) · strategy(Lane) · reasons   ← 특징 층 새 crate(8f 10-14: stock-data 안은 strategy→data 순환, stock-analysis 는 lake·리포트를 러너 경로로 끌어와 무거움)
+stock-features → domain · data(커널) · strategy(Lane) · reasons   ← 특징 층 새 crate(엔진·as-of·DAG·술어 열). 명세·TOML 읽기·검사 = stock-data::feature_registry(확장). 레지스트리 정본 = strategies/features/registry.toml(릴리스 트리, 매니페스트 schemas.feature_registry_sha256, 결정 지문에 다이제스트). 발행된 특징 이름은 그대로 id(패키지·deploy.toml·package_set_hash 불변). 새 외부 패키지 0(arrow-rs 위 자체 커널, 정확 정수 + 증분).
 stock-host     → 위 전부 (스케줄러·입출력·영속만)
 ```
 - 금지: judge·특징 층이 host·stream 을 import. 단계끼리 서로 import(지금의 plan↔manage 상호 의존 같은 것).
@@ -90,7 +90,7 @@ stock-host     → 위 전부 (스케줄러·입출력·영속만)
 | K3 | V1–V3 판 퇴역, 그 판 전용 단 제거(옛 ③ CLOSE_CONFIRM_BREAK 포함 — K2 흡수) | 정민님 10-06 TP·시간 청산·giveback 폐지 + 미배포 |
 | D4·D6·S7-7·A7(한 종목 한 요청·한 중재) | 태그에 없음 → 재생에서 차이로 보임 | owner-decisions 10-14 · 6e-lead.md |
 | 관문 합침(M1–M19) | 두 관문이 동시에 막을 때 **남는 보류 코드만** 바뀜(보류/통과는 같음) | de 대응표 §I |
-| V1·V4·V6·V7·V9·V10·V11 | 특징 층 '값 합침'(중복 구현 정본화)으로 값이 달라지는 곳 — 연장 이탈 ext_low 등, 각 줄은 8f 술어 표 §5(20e719aad) | 8f 술어 표 §5(V 목록) |
+| V1·V4·V6·V7·V9·V10·V11·V12·V14·V15·V18·V22·V24·V25 | 특징 층 '값 합침'(중복 구현 정본화)으로 값이 달라지는 곳 — 연장 이탈 ext_low·소수 척도 ULP·등급/계획 ATR 창·평탄 RSI 50·점수 52주 1봉·US 저녁 봉 날짜(UTC 버그)·조기 폐장 세션 등 | 8f 술어 표 §5 · 특징 층 설계 `docs/research/2026-10-14-feature-layer-design.md`(8e8420352) |
 | G4 | 밸류에이션 하나(기준 가격 = 마지막 완료 종가+날짜, EPS = 지배주주 TTM/FY, BPS = 지배 자본÷그날 주식수) → 1단 PER·PBR 이 바뀌는 종목(비지배 지분 큰 지주) | 8f 공백 설계 docs/research/2026-10-14-report-gaps-design.md |
 | 기록만 늘어남 | ZONE_TP_GIVEN_UP · 불타기 거절 11 · Accumulate·ladder 보류 기록 · EXT_BREACH_RECOVERED_AT_OPEN · STARTER_SUPERSEDED_BY_TRIGGER · `<코드>_SUPERSEDED` | 결정 행동은 같음 |
 
