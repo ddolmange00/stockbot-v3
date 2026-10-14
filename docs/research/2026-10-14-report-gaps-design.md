@@ -183,6 +183,15 @@ US:
 **순서**
 ① KR 생산자·매핑 → ② 리포트·valuation 연결 → ③ DART 분기 받기 코드 → ④ SEC facts 받기 코드 + US 생산자.
 
+**④ 구현(10-14, 미빌드)과 설계에서 바꾼 점**
+- `sec_facts.v1`: 파티션은 cik 버킷이 아니라 `statements::bucket_of(instrument)` 64개입니다. US 생산자가 sec_facts 버킷 NN → statements 버킷 NN 으로 한 번에 1/64 만 읽게 하려는 것입니다. 클래스 둘인 filer(GOOG·GOOGL)는 두 종목 행에 사실이 중복됩니다(수십 filer).
+- 다시 받을 filer: SB-54 영수증·`events.v1` 이 아니라 SEC 일별 form index(`daily-index/.../form.YYYYMMDD.idx`, 최근 10일, 하루 1요청)입니다. 실측(10-14) 결과 lake 에 영수증 데이터셋이 없고 2026 10-Q 이벤트는 3건뿐이었습니다(핫 수요 종목만). 순서: 새 정기보고서(10-K·10-Q·20-F·40-F와 정정, 마지막 읽기 날 이후 접수) → 한 번도 안 읽음 → 120일 지남 → 사실 없음(404) 30일 뒤 재시도. 읽을 때마다 provider_cache `source=sec` `asked_companyfacts_<cik>` 에 날짜·답을 남깁니다.
+- 속도: Python SEC 클라이언트와 같은 잠금 파일·마지막 요청 기록(`%TEMP%/stockbot-sec-edgar-user/request-rate.{lock,json}`)을 써서 두 프로세스 합계가 초당 10 요청을 넘지 않습니다. 403·429 를 받으면 멈춥니다. User-Agent 는 env 파일의 `SEC_USER_AGENT` 에서 이름으로 읽고 출력하지 않습니다.
+- 기간 라벨: filing 의 `fy`/`fp` 를 쓰지 않습니다. 기간 끝과 회계연말 월(연간 순이익·매출·영업현금흐름 기간의 최빈 종료월)로 Python `_fye_month`/`_fiscal_year`/`_fiscal_quarter` 와 똑같이 붙입니다. `fundamental_periods` 와 (fiscal_year, quarter) 로 맞추기 위해서입니다. 알려진 한계는 둘 다 같습니다: 52/53주 연도가 연말월 다음 달 첫 며칠에 끝나면 다음 해로 붙습니다.
+- 계정: 태그 우선순위 병합(기간마다 앞 태그)을 씁니다. US 에 매핑하지 않은 줄은 `finance_costs`·`borrowing_net`·자기주식 수이고, 리포트는 이 줄을 미공시로 냅니다. IFRS 만 있는 filer 는 행을 만들지 않고 `ifrs_only` 로 셉니다.
+- fixture: 실응답을 받지 않았고(네트워크 금지) 합성 사실로 시험합니다(12월 · 52/53주 1월 · 6월 결산 · 재작성 · YTD 차분 · 태그 우선). NVDA·MSFT 실응답 fixture 는 설치 때 한 번 받아야 생깁니다.
+- 설치 때 실행: `stock-filings sec-facts --data-root <data> --env-file <SEC_USER_AGENT 가 든 env> --dry-run` → 실행(전체 처음 ≈5.4k 요청 · 초당 10 이하로 ≈10–15분) → `stock-analysis statements --market US --mode commit` → 1단.
+
 전부 최종 빌드 전입니다. 설치 때 실행할 것은 받기 두 개(키·네트워크)와 생산자 실행뿐입니다.
 
 **손대는 crate**:

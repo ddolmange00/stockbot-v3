@@ -51,6 +51,7 @@ pub mod report;
 pub mod scan_setups;
 pub mod scores;
 pub mod screen_inputs;
+pub mod sec_facts;
 pub mod selection;
 pub mod setup_events;
 pub mod setup_facts;
