@@ -35,6 +35,7 @@
 //! | `acc_inputs` | `acc_inputs_rows.v1` | row key (scope · instrument · input; one immutable partition per run) | `market=<M>/snapshot=<as_of_date>.<produced_at_ns>` |
 //! | `mover_capture` | `mover_capture.v1` | instrument (the partition replaced whole per run) | `market=<M>/date=<session>` |
 //! | `statements` | `statements.v1` | instrument · period end · quarter · basis · scope · line · source revision (the partition replaced whole per run) | `market=<M>/bucket=<NN>` (symbol hash, `stock_analysis::statements::bucket_of`) |
+//! | `sec_facts` | `sec_facts.v1` | instrument · taxonomy · tag · unit · period · accession (a filer's rows replaced whole per fetch) | `market=US/bucket=<NN>` (the statements' bucket of the instrument) |
 
 use arrow::datatypes::{DataType, Field, Schema};
 use std::sync::Arc;
@@ -91,6 +92,11 @@ pub const MOVER_CAPTURE_V1: &str = "mover_capture.v1";
 pub const STATEMENTS_DATASET: &str = "statements";
 /// First contract of [`STATEMENTS_DATASET`].
 pub const STATEMENTS_V1: &str = "statements.v1";
+/// The SEC XBRL company facts the statements read (`stock_analysis::sec_facts`, RPT-N1): one row
+/// per instrument × fact × filing.
+pub const SEC_FACTS_DATASET: &str = "sec_facts";
+/// First contract of [`SEC_FACTS_DATASET`].
+pub const SEC_FACTS_V1: &str = "sec_facts.v1";
 /// Deep (per-request) analyses, one row per instrument and analysis revision.
 pub const ANALYSIS_DEEP_DATASET: &str = "analysis_deep";
 /// First contract of [`ANALYSIS_DEEP_DATASET`].
@@ -646,6 +652,40 @@ pub fn statements_schema_v1() -> Schema {
         Field::new("available_date", DataType::Date32, false),
         utf8("rule_version", false),
         Field::new("computed_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// `sec_facts.v1` — the SEC XBRL `companyfacts` facts of the tags the statements map
+/// (`stock_analysis::sec_facts`, RPT-N1), one row per instrument × fact × filing, as the API
+/// states them; partition `market=US/bucket=<NN>` (`stock_analysis::statements::bucket_of` of
+/// the instrument — the statements producer reads one bucket of each at a time; a filer of two
+/// share classes is in both instruments' rows).
+///
+/// * `cik` the filer, `taxonomy` (`us-gaap` · `ifrs-full` · `dei`), `tag`, `unit` (`USD`,
+///   `USD/shares`, `shares`, an IFRS filer's currency).
+/// * `period_start` NULL for an instant (a balance), `period_end` the fact's last day, `value` as
+///   filed.
+/// * `fy` / `fp` / `form` / `filed` / `accn` / `frame` the filing's own labels as SEC states them
+///   (`fy` / `fp` are the filing's, not the fact period's — a comparative column carries the later
+///   report's), `filed` the receipt date.
+/// * `fetched_at_ns` when the response was received.
+pub fn sec_facts_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("instrument_id", false),
+        Field::new("cik", DataType::Int64, false),
+        utf8("taxonomy", false),
+        utf8("tag", false),
+        utf8("unit", false),
+        Field::new("period_start", DataType::Date32, true),
+        Field::new("period_end", DataType::Date32, false),
+        Field::new("value", DataType::Float64, false),
+        Field::new("fy", DataType::Int32, true),
+        utf8("fp", true),
+        utf8("form", false),
+        Field::new("filed", DataType::Date32, false),
+        utf8("accn", false),
+        utf8("frame", true),
+        Field::new("fetched_at_ns", DataType::Int64, false),
     ])
 }
 

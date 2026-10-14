@@ -48,10 +48,11 @@
 //!                        core_screen.v1 into the analysis lake, then the forward ledger
 //!                        <data>/us/learning/us_core_screen_forward.json registered and settled;
 //!                        KR stays scripts/run_core_screen.py)
-//! stock-analysis statements --market KR --data-root <data> [--as-of-ns N] [--mode dry-run|commit]
+//! stock-analysis statements --market KR|US --data-root <data> [--as-of-ns N] [--mode dry-run|commit]
 //!                        [--json <file>] [--lake-root <analysis>]
-//!                        (RPT-N1: the full statements of the cached DART responses -> statements.v1,
-//!                        one partition per instrument bucket, replaced whole; no network)
+//!                        (RPT-N1: the full statements of the cached DART responses (KR) or of the
+//!                        SEC facts the lake keeps, sec_facts.v1 (US) -> statements.v1, one partition
+//!                        per instrument bucket, replaced whole; no network)
 //!
 //! `--lake-root <dir>` writes/reads another analysis lake than `<data>/lake/analysis` (a conversion
 //! rehearsal reads the real old files and writes an isolated lake).
@@ -1657,18 +1658,72 @@ fn macro_window(args: &Args) -> Result<(), (u8, String)> {
     Ok(())
 }
 
+/// `statements --market US`: the SEC facts the lake keeps (`sec_facts.v1`), one bucket at a time.
+fn statements_us(args: &Args) -> Result<(), (u8, String)> {
+    use stock_analysis::statements::us;
+    let started = Instant::now();
+    let lake = args.lake();
+    let now = args.as_of_ns.unwrap_or_else(now_ns);
+    let commit = args.mode == "commit";
+    let run = us::produce(&lake, now, commit).map_err(|e| (2, e.to_string()))?;
+    log(&format!(
+        "statements US as_of_ns={now} mode={} rule={}",
+        args.mode,
+        us::RULE_VERSION
+    ));
+    log(&format!(
+        "  buckets={} instruments={} without_year_end={} skipped={:?}",
+        run.buckets, run.instruments, run.without_year_end, run.skipped
+    ));
+    log(&format!(
+        "  rows={} derived={} equal_revisions={} receipt_conflicts={} unpaired={:?}",
+        run.rows,
+        run.series.derived,
+        run.series.equal_revisions,
+        run.series.receipt_conflicts,
+        run.series.unpaired
+    ));
+    log(&format!(
+        "  commits={} written={}",
+        run.commits.len(),
+        run.commits.iter().filter(|c| c.written).count()
+    ));
+    if let Some(path) = &args.json_out {
+        let doc = serde_json::json!({
+            "market": "US",
+            "as_of_ns": now,
+            "mode": args.mode,
+            "rule_version": us::RULE_VERSION,
+            "buckets": run.buckets,
+            "instruments": run.instruments,
+            "without_year_end": run.without_year_end,
+            "skipped": run.skipped,
+            "rows": run.rows,
+            "rows_by_line": run.rows_by_line,
+            "derived": run.series.derived,
+            "equal_revisions": run.series.equal_revisions,
+            "receipt_conflicts": run.series.receipt_conflicts,
+            "unpaired": run.series.unpaired,
+            "commits": run.commits.iter().map(|c| serde_json::json!({
+                "partition": c.partition, "generation": c.generation, "written": c.written,
+            })).collect::<Vec<_>>(),
+        });
+        let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| (2, e.to_string()))?;
+        std::fs::write(path, bytes).map_err(|e| (2, format!("{}: {e}", path.display())))?;
+    }
+    log(&format!("  done ({:.2}s)", started.elapsed().as_secs_f64()));
+    Ok(())
+}
+
 /// RPT-N1: the full statements (`stock_analysis::statements`) of the market as of `--as-of-ns`
-/// (the instruments' corp codes and fiscal months of that day), committed with `--mode commit`.
+/// (KR: the instruments' corp codes and fiscal months of that day; US: [`statements_us`]), committed with `--mode commit`.
 fn statements(args: &Args) -> Result<(), (u8, String)> {
     use stock_analysis::statements::kr;
+    if args.market == "US" {
+        return statements_us(args);
+    }
     if args.market != "KR" {
-        return Err((
-            1,
-            format!(
-                "statements --market {}: the KR producer reads the DART cache; the US one reads sec_facts.v1",
-                args.market
-            ),
-        ));
+        return Err((1, format!("statements --market {}: KR or US", args.market)));
     }
     let started = Instant::now();
     let lake = args.lake();

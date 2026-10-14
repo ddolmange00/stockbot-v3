@@ -663,7 +663,9 @@ fn the_symbol_master_dataset_is_registered() {
             // TRADING-PIPELINE §16 B: the missed-movers producer.
             "mover_capture",
             // RPT-N1: the full financial statements.
-            "statements"
+            "statements",
+            // RPT-N1: the SEC XBRL facts the US statements are made from.
+            "sec_facts"
         ]
     );
     schema::check_schema_version("symbol_master", schema::SYMBOL_MASTER_V1)

@@ -6,6 +6,8 @@
 //!
 //! * KR ([`kr`]): the OpenDART full statements (`fnlttSinglAcntAll`) the provider cache keeps
 //!   (`provider_cache.v1` `source=dart/kind=financial`), every bucket read once — no network.
+//! * US ([`us`]): the SEC XBRL facts the lake keeps (`sec_facts.v1`, [`crate::sec_facts`]), one
+//!   bucket at a time — no network.
 //! * Revisions: a period's line as its own report filed it and, where a later report's
 //!   comparative columns restate it, the restated value from that report's receipt
 //!   (`restated`). A point-in-time reader takes, per period and line, of the revisions available
@@ -29,6 +31,7 @@
 
 pub mod kr;
 pub mod series;
+pub mod us;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;

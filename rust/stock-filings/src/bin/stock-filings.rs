@@ -15,6 +15,12 @@
 //!      provider cache lacks, newest deadline first -> provider_cache source=dart; at most
 //!      --max-calls requests (capped at the daily limit); DART_API_KEY alone from the env file,
 //!      never printed; --dry-run plans, no call)
+//! stock-filings sec-facts --data-root <data> --env-file <env> [--max-calls 6000] [--dry-run]
+//!     (RPT-N1: the SEC XBRL companyfacts of the US filers with a periodic report in the last
+//!      days' form index, never read, or stale -> analysis sec_facts.v1, one bucket commit at a
+//!      time; at most --max-calls requests (the index days' too), paced with the Python SEC
+//!      client's shared lock; SEC_USER_AGENT alone from the env file, never printed; --dry-run
+//!      plans from what the lake holds, no call — the index is not read)
 //! ```
 //!
 //! One JSON line on stdout per run: the dates read, the rows added, re-observed and in conflict
@@ -29,7 +35,9 @@ use std::time::Duration;
 const USAGE: &str = "stock-filings treasury-yields --data-root <data> [--years 2026,2025] \
                      [--dry-run] | stock-filings ir-notices --data-root <data> --env-file <env> \
                      [--days 7] [--max-calls 200] [--dry-run] | stock-filings dart-statements \
-                     --data-root <data> --env-file <env> [--max-calls 2000] [--dry-run]";
+                     --data-root <data> --env-file <env> [--max-calls 2000] [--dry-run] | \
+                     stock-filings sec-facts --data-root <data> --env-file <env> \
+                     [--max-calls 6000] [--dry-run]";
 
 fn now_ns() -> i64 {
     std::time::SystemTime::now()
@@ -45,6 +53,7 @@ fn main() -> ExitCode {
         Some("treasury-yields") => treasury_yields(args),
         Some("ir-notices") => ir_notices(args),
         Some("dart-statements") => dart_statements(args),
+        Some("sec-facts") => sec_facts(args),
         Some(other) => {
             eprintln!("unknown command {other}; {USAGE}");
             ExitCode::from(1)
@@ -147,6 +156,141 @@ fn treasury_yields(mut args: impl Iterator<Item = String>) -> ExitCode {
             );
             ExitCode::from(3)
         }
+    }
+}
+
+/// `sec-facts` (module doc, `stock_filings::sec_facts`).
+fn sec_facts(mut args: impl Iterator<Item = String>) -> ExitCode {
+    use stock_filings::sec_facts::{TIMEOUT, Throttle, filers, held, plan, recent_reports, run};
+
+    let (mut data_root, mut env_file, mut max_calls, mut dry_run) =
+        (None::<PathBuf>, None::<PathBuf>, 6_000_usize, false);
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--data-root" => data_root = args.next().map(PathBuf::from),
+            "--env-file" => env_file = args.next().map(PathBuf::from),
+            "--max-calls" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
+                Some(value) if value > 0 => max_calls = value,
+                _ => {
+                    eprintln!("--max-calls needs a positive count; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--dry-run" => dry_run = true,
+            other => {
+                eprintln!("unknown flag {other}; {USAGE}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let Some(data_root) = data_root else {
+        eprintln!("--data-root required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    let lake = data_root.join("lake").join("analysis");
+    let now = now_ns();
+    let lake_error = |why: String| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "sec-facts", "lake_error": why})
+        );
+        ExitCode::from(3)
+    };
+    let ciks = match stock_analysis::statements::us::ciks(&lake, now) {
+        Ok(ciks) => ciks,
+        Err(e) => return lake_error(e.to_string()),
+    };
+    let filers = filers(&ciks);
+    let held = match held(&lake) {
+        Ok(held) => held,
+        Err(why) => return lake_error(why),
+    };
+    let today = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(now)
+        .with_timezone(&chrono_tz::America::New_York)
+        .date_naive();
+    if dry_run {
+        let asks = plan(&filers, &held, &[], today);
+        let mut by_why: BTreeMap<&str, usize> = BTreeMap::new();
+        for ask in &asks {
+            *by_why.entry(ask.why.code()).or_default() += 1;
+        }
+        println!(
+            "{}",
+            serde_json::json!({
+                "producer": "sec-facts", "instruments": ciks.len(), "filers": filers.len(),
+                "held": held.len(), "planned": asks.len(), "by_why": by_why,
+                "index_read": false, "dry_run": true,
+            })
+        );
+        return ExitCode::SUCCESS;
+    }
+    let source_error = |why: &str| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "sec-facts", "error": why})
+        );
+        ExitCode::from(2)
+    };
+    let Some(env_file) = env_file else {
+        eprintln!("--env-file required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    // The User-Agent is read by name and goes into the requests only — no line carries it.
+    let Ok(file) = stock_stream::config::EnvFile::read(&env_file) else {
+        return source_error("SEC_ENV_FILE_UNREADABLE");
+    };
+    let Some(user_agent) = file
+        .get("SEC_USER_AGENT")
+        .map(str::trim)
+        .filter(|ua| !ua.is_empty() && !ua.contains(['\r', '\n']))
+    else {
+        return source_error("SEC_USER_AGENT_MISSING");
+    };
+    let runtime = match runtime() {
+        Ok(runtime) => runtime,
+        Err(code) => return code,
+    };
+    let Ok(client) = reqwest::Client::builder().timeout(TIMEOUT).build() else {
+        return source_error("SEC_HTTP_CLIENT");
+    };
+    let throttle = Throttle::shared();
+    let outcome = runtime.block_on(async {
+        let (filings, index_calls, index_failed) =
+            recent_reports(&client, user_agent, &throttle, today).await;
+        let asks = plan(&filers, &held, &filings, today);
+        let budget = max_calls.saturating_sub(index_calls);
+        let done = run(&lake, &client, user_agent, &throttle, &asks, budget, now_ns).await;
+        (filings.len(), index_calls, index_failed, asks, done)
+    });
+    let (reports, index_calls, index_failed, asks, done) = outcome;
+    let mut by_why: BTreeMap<&str, usize> = BTreeMap::new();
+    for ask in &asks {
+        *by_why.entry(ask.why.code()).or_default() += 1;
+    }
+    match done {
+        Ok(done) => {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "producer": "sec-facts", "instruments": ciks.len(), "filers": filers.len(),
+                    "index_reports": reports, "index_calls": index_calls,
+                    "index_failed": index_failed, "planned": done.planned, "by_why": by_why,
+                    "calls": index_calls + done.calls, "facts": done.facts,
+                    "no_data": done.no_data, "ifrs_only": done.ifrs_only, "rows": done.rows,
+                    "malformed": done.malformed, "conflicts": done.conflicts,
+                    "failed": done.failed, "stopped": done.stopped, "left": done.left,
+                    "commits": done.commits.len(),
+                    "written": done.commits.iter().filter(|(_, w)| *w).count(),
+                    "recorded": done.recorded,
+                })
+            );
+            if done.failed.is_empty() && done.stopped.is_none() && index_failed.is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            }
+        }
+        Err(why) => lake_error(why),
     }
 }
 
