@@ -1,0 +1,493 @@
+//! A held playbook lot's management values (the runner's `ladder_facts` / `playbook_stop` reads,
+//! `stock_strategy::playbook::pm`), each over the bars since the lot's first fill (a bar begun at
+//! or after it):
+//!
+//! * the trail lane — the lot's PM variant's trail timeframe (`pm::params`): PB-MOM's M3 in its
+//!   first session, then its after-close one; the others M15. M15 is the M15 lane; M3 is the M1
+//!   lane rolled into whole three-minute buckets on the UTC grid ([`roll_minutes`]);
+//! * `trail_close` — its last completed close since the fill;
+//! * `trail_high_before_last` — the highest high of its bars since the fill before the last
+//!   (PM-MOM's new-high add: the last close over it);
+//! * `trail_swing_low` — its last confirmed fractal low (`pivot_bars` each side) whose bar began
+//!   since the fill, the pivots read over the whole lane;
+//! * `pullback_high` — the highest high of the last [`PULLBACK_WINDOW`] completed D1 bars ending
+//!   at or before the fill (fewer when the lane holds fewer: the pullback the lot bought into);
+//! * `pullback_high_broken` — PM-PULL's add: the last trail close since the fill over the
+//!   pullback high and the one before it (since the fill) not — the break, once; a lone bar since
+//!   the fill breaks on its close alone;
+//! * `brk_pb_reclaim` — PM-BRK's add: after the fill, the first M5 bar (M1 rolled) whose low
+//!   reached the breakout band's top (`pivot + ⌊ATR × BRK_PB_BAND_ATR⌋`) starts the pullback; the
+//!   M5 reclaim over the band's floor (`pivot − the same`, less the `X` buffer) confirmed on the
+//!   latest bar;
+//! * `breakout_failed` — PB-BRK's failed breakout (`confirm::failed_breakout`) over the completed
+//!   M15 bars begun at or after the frozen breakout bar's end, the `X` buffer;
+//! * `m15_close` — the latest completed M15 bar's close.
+//!
+//! The lot's playbook is the host's (`SubjectAnchors::playbook`, the runner's `lot_playbook`).
+
+use stock_data::bar::Bar;
+use stock_data::calendar::session::{local_datetime, market_tz};
+use stock_data::confirm::{self, Decision};
+use stock_data::structure::SwingKind;
+use stock_data::structure::market_structure::fractal_pivots;
+use stock_domain::arrow_schema::Timeframe;
+use stock_domain::numeric::Price;
+use stock_strategy::lifecycle::BRK_PB_BAND_ATR_PPM;
+use stock_strategy::playbook::pm;
+
+use super::invalid::PULLBACK_WINDOW;
+use super::{Cell, Ctx, Value, less, missing, raw_at, undefined, warmup};
+use crate::anchors::{Subject, params};
+
+/// `bars` (completed M1, oldest first) rolled into whole `minutes`-wide buckets on the UTC minute
+/// grid (KR 09:00 KST and US 09:30 ET both fall on it for three and five minutes); a bucket
+/// missing a minute bar is left out (the runner's `roll_minutes`).
+pub(crate) fn roll_minutes(bars: &[Bar], minutes: u32) -> Vec<Bar> {
+    let width = i64::from(minutes) * 60_000_000_000;
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start < bars.len() {
+        let bucket = bars[start].ts_ns().div_euclid(width);
+        let mut end = start;
+        while end < bars.len() && bars[end].ts_ns().div_euclid(width) == bucket {
+            end += 1;
+        }
+        let group = &bars[start..end];
+        if group.len() == usize::try_from(minutes).unwrap_or(0) {
+            let high = group.iter().map(Bar::high).max_by_key(|price| price.raw());
+            let low = group.iter().map(Bar::low).min_by_key(|price| price.raw());
+            let volume: i64 = group.iter().map(Bar::volume).sum();
+            if let (Some(high), Some(low)) = (high, low)
+                && let Ok(bar) = Bar::new(
+                    bucket * width,
+                    group[0].open(),
+                    high,
+                    low,
+                    group[group.len() - 1].close(),
+                    volume,
+                )
+            {
+                out.push(bar);
+            }
+        }
+        start = end;
+    }
+    out
+}
+
+/// The lot's first fill, or why the column has nothing to start from.
+fn first_fill(subject: &Subject, feature: &str) -> Result<i64, String> {
+    subject
+        .anchors
+        .first_fill_ns
+        .ok_or_else(|| undefined(feature, "no_fill"))
+}
+
+/// The completed bars of a `minutes` lane: M15 the M15 lane, else the M1 lane rolled.
+fn minute_lane(ctx: &Ctx<'_>, subject: &Subject, minutes: u32) -> Result<Vec<Bar>, String> {
+    let bars = |timeframe: Timeframe, input: &str| -> Result<Vec<Bar>, String> {
+        Ok(ctx
+            .bars(subject, timeframe, input)?
+            .iter()
+            .map(|(bar, _)| *bar)
+            .collect())
+    };
+    if minutes == 15 {
+        bars(Timeframe::M15, "bars_m15")
+    } else {
+        Ok(roll_minutes(&bars(Timeframe::M1, "bars_m1")?, minutes))
+    }
+}
+
+/// The lot's trail lane (module doc) and its first fill.
+fn trail(ctx: &Ctx<'_>, subject: &Subject, feature: &str) -> Result<(Vec<Bar>, i64), String> {
+    let first = first_fill(subject, feature)?;
+    let playbook = subject
+        .anchors
+        .playbook
+        .ok_or_else(|| undefined(feature, "no_playbook"))?;
+    let params = pm::params(pm::variant_of(playbook));
+    let tz = market_tz(subject.market);
+    let day = |at: i64| local_datetime(at, tz).date_naive();
+    let timeframe = match params.after_close {
+        Some(after) if day(ctx.as_of) > day(first) => after.trail_tf,
+        _ => params.trail_tf,
+    };
+    Ok((minute_lane(ctx, subject, timeframe.minutes())?, first))
+}
+
+/// The trail bars begun at or after the first fill.
+fn since(trail: &[Bar], first: i64) -> &[Bar] {
+    &trail[trail.partition_point(|bar| bar.ts_ns() < first)..]
+}
+
+/// `price` as `feature`'s value, on the instrument's price scale.
+fn at_scale(price: Price, subject: &Subject, feature: &str) -> Cell {
+    price
+        .normalize_to(subject.market.price_scale())
+        .map(Value::Number)
+        .map_err(|_| undefined(feature, "price_scale"))
+}
+
+/// `trail_close` (module doc).
+pub(super) fn trail_close(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+    const F: &str = "trail_close";
+    let (trail, first) = trail(ctx, subject, F)?;
+    let last = since(&trail, first).last().ok_or_else(|| warmup(F, 0, 1))?;
+    at_scale(last.close(), subject, F)
+}
+
+/// `trail_high_before_last` (module doc).
+pub(super) fn trail_high_before_last(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+    const F: &str = "trail_high_before_last";
+    let (trail, first) = trail(ctx, subject, F)?;
+    let held = since(&trail, first);
+    let earlier = held.split_last().map_or(&[][..], |(_, earlier)| earlier);
+    let high = earlier
+        .iter()
+        .map(Bar::high)
+        .max_by_key(|price| price.raw())
+        .ok_or_else(|| warmup(F, held.len(), 2))?;
+    at_scale(high, subject, F)
+}
+
+/// `trail_swing_low` (module doc).
+pub(super) fn trail_swing_low(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+    const F: &str = "trail_swing_low";
+    let pivot_bars = subject
+        .params
+        .get(params::PIVOT_BARS)
+        .copied()
+        .ok_or_else(|| missing("package"))?;
+    let pivot_bars = usize::try_from(pivot_bars).map_err(|_| undefined(F, "param_out_of_range"))?;
+    let (trail, first) = trail(ctx, subject, F)?;
+    let low = fractal_pivots(&trail, pivot_bars)
+        .into_iter()
+        .rfind(|pivot| pivot.kind == SwingKind::Low && trail[pivot.idx].ts_ns() >= first)
+        .map(|pivot| pivot.price)
+        .ok_or_else(|| undefined(F, "no_confirmed_low_since_fill"))?;
+    at_scale(low, subject, F)
+}
+
+/// The pullback the lot bought into: the highest high of the last [`PULLBACK_WINDOW`] completed
+/// D1 bars ending at or before the first fill.
+fn pullback(ctx: &Ctx<'_>, subject: &Subject, first: i64, feature: &str) -> Result<Price, String> {
+    let d1 = ctx.bars(subject, Timeframe::D1, "bars_d1")?;
+    let before = &d1[..d1.partition_point(|(_, end)| *end <= first)];
+    before[before.len().saturating_sub(PULLBACK_WINDOW)..]
+        .iter()
+        .map(|(bar, _)| bar.high())
+        .max_by_key(|price| price.raw())
+        .ok_or_else(|| warmup(feature, 0, 1))
+}
+
+/// `pullback_high` (module doc).
+pub(super) fn pullback_high(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+    const F: &str = "pullback_high";
+    let first = first_fill(subject, F)?;
+    at_scale(pullback(ctx, subject, first, F)?, subject, F)
+}
+
+/// `pullback_high_broken` (module doc).
+pub(super) fn pullback_high_broken(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+    const F: &str = "pullback_high_broken";
+    let (trail, first) = trail(ctx, subject, F)?;
+    let high = pullback(ctx, subject, first, F)?;
+    let over = |bar: &Bar| less(high, bar.close()).ok_or_else(|| undefined(F, "price_scale"));
+    Ok(Value::Bool(match since(&trail, first) {
+        [.., previous, last] => over(last)? && !over(previous)?,
+        [last] => over(last)?,
+        [] => false,
+    }))
+}
+
+/// `brk_pb_reclaim` (module doc).
+pub(super) fn brk_pb_reclaim(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
+    const F: &str = "brk_pb_reclaim";
+    let first = first_fill(subject, F)?;
+    let pivot = subject
+        .anchors
+        .pivot
+        .ok_or_else(|| undefined(F, "no_pivot"))?;
+    let buffer_bp = subject
+        .params
+        .get(params::INVALIDATION_BUFFER_BPS)
+        .copied()
+        .ok_or_else(|| missing("package"))?;
+    let buffer_bp = u32::try_from(buffer_bp).map_err(|_| undefined(F, "param_out_of_range"))?;
+    let atr = raw_at(ctx.number("atr_14", i)?, pivot.scale(), F)?;
+    let half = i128::from(atr) * i128::from(BRK_PB_BAND_ATR_PPM) / 1_000_000;
+    let touch = i128::from(pivot.raw()) + half;
+    let band_low = i64::try_from(i128::from(pivot.raw()) - half)
+        .ok()
+        .and_then(|raw| Price::new(raw, pivot.scale()).ok())
+        .ok_or_else(|| undefined(F, "band_out_of_range"))?;
+    let m5 = minute_lane(ctx, subject, 5)?;
+    let held = since(&m5, first);
+    let Some(at) = held.iter().position(|bar| {
+        raw_at(bar.low(), pivot.scale(), F).is_ok_and(|low| i128::from(low) <= touch)
+    }) else {
+        return Ok(Value::Bool(false));
+    };
+    match confirm::reclaim(&held[at..], band_low, buffer_bp) {
+        Ok(Decision::Confirmed(verdict)) => Ok(Value::Bool(at + verdict.index + 1 == held.len())),
+        Ok(Decision::Invalidated(_) | Decision::NotYet | Decision::Unknown(_)) => {
+            Ok(Value::Bool(false))
+        }
+        Err(_) => Err(undefined(F, "reclaim_refused")),
+    }
+}
+
+/// `breakout_failed` (module doc).
+pub(super) fn breakout_failed(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+    const F: &str = "breakout_failed";
+    let (Some(pivot), Some(breakout)) = (subject.anchors.pivot, subject.anchors.breakout_bar)
+    else {
+        return Err(undefined(F, "no_breakout_bar"));
+    };
+    let buffer_bp = subject
+        .params
+        .get(params::INVALIDATION_BUFFER_BPS)
+        .copied()
+        .ok_or_else(|| missing("package"))?;
+    let buffer_bp = u32::try_from(buffer_bp).map_err(|_| undefined(F, "param_out_of_range"))?;
+    let after: Vec<Bar> = ctx
+        .bars(subject, Timeframe::M15, "bars_m15")?
+        .iter()
+        .map(|(bar, _)| *bar)
+        .filter(|bar| bar.ts_ns() >= breakout.end_ns)
+        .collect();
+    match confirm::failed_breakout(&after, pivot, buffer_bp, breakout.low) {
+        Ok(Decision::Confirmed(_)) => Ok(Value::Bool(true)),
+        Ok(Decision::Invalidated(_) | Decision::NotYet) => Ok(Value::Bool(false)),
+        Ok(Decision::Unknown(confirm::Unknown::NoBars)) => Err(warmup(F, 0, 1)),
+        Ok(Decision::Unknown(_)) => Err(undefined(F, "bars_cannot_decide")),
+        Err(_) => Err(undefined(F, "failed_breakout_refused")),
+    }
+}
+
+/// `m15_close` (module doc).
+pub(super) fn m15_close(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+    const F: &str = "m15_close";
+    let (bar, _) = ctx
+        .bars(subject, Timeframe::M15, "bars_m15")?
+        .last()
+        .ok_or_else(|| warmup(F, 0, 1))?;
+    at_scale(bar.close(), subject, F)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use stock_domain::arrow_schema::Timeframe;
+    use stock_domain::market::MarketId;
+    use stock_domain::numeric::Fixed;
+    use stock_strategy::eval::{Column, Kleene};
+    use stock_strategy::playbook::Playbook;
+
+    use super::super::fixtures::{DAY, bar, flat_days, lot, p};
+    use super::roll_minutes;
+    use crate::anchors::{BreakoutBar, Subject, params};
+    use crate::sources::HeldBar;
+    use crate::{AsOf, FeatureLayer, Sources, Supply};
+
+    const MIN: i64 = 60_000_000_000;
+
+    /// A KR lot of `playbook` filled at `first`, pivot bars 1, buffer 50 bp.
+    fn held(playbook: Playbook, first: i64) -> Subject {
+        let mut subject = lot(first);
+        subject.anchors.playbook = Some(playbook);
+        subject.params = BTreeMap::from([
+            (params::PIVOT_BARS, 1),
+            (params::INVALIDATION_BUFFER_BPS, 50),
+        ]);
+        subject
+    }
+
+    /// `(open = close, high, low)` bars `width` apart from `start`.
+    fn lane(start: i64, width: i64, bars: &[(i64, i64, i64)]) -> Vec<HeldBar> {
+        bars.iter()
+            .enumerate()
+            .map(|(k, &(close, high, low))| {
+                let ts = start + i64::try_from(k).expect("k") * width;
+                (bar(ts, close, high, low, close, 100), ts + width)
+            })
+            .collect()
+    }
+
+    fn supply(sources: Sources, names: &[&str], subjects: &[Subject], at: i64) -> Supply {
+        FeatureLayer::new(sources)
+            .supply(names, subjects, AsOf::at(at))
+            .expect("supply")
+    }
+
+    /// Column `name`'s cell of subject `i`: `raw` of a number, `0`/`1` of a truth, or its cause.
+    fn cell(supply: &Supply, name: &str, i: usize) -> Result<i64, String> {
+        let (_, column) = supply
+            .columns
+            .iter()
+            .find(|(asked, _)| asked == name)
+            .expect("asked");
+        let value = match column {
+            Column::Number(values) => values[i].map(Fixed::raw),
+            Column::Bool(words) => Kleene::<u64>::lane(words, i).map(i64::from),
+            Column::Code(_) => None,
+        };
+        value.ok_or_else(|| supply.causes[&(name.to_owned(), i)].clone())
+    }
+
+    /// A minute missing from a bucket leaves the bucket out.
+    #[test]
+    fn roll_minutes_keeps_whole_buckets_on_the_utc_grid() {
+        let m1: Vec<_> = [0, 1, 2, 4, 5]
+            .iter()
+            .map(|&k| bar(k * MIN, 100 + k, 110 + k, 90 + k, 101 + k, 10))
+            .collect();
+        let rolled = roll_minutes(&m1, 3);
+        assert_eq!(rolled, [bar(0, 100, 112, 90, 103, 30)]);
+    }
+
+    /// PM-PULL trails M15: the close, the highest high before it and the swing low since the fill;
+    /// the pullback high of the D1 bars before it and its break, once — a lone bar since the fill
+    /// breaks on its close and has no high before it.
+    #[test]
+    fn the_pull_trail_reads_the_m15_lane_since_the_fill() {
+        let mut d1 = flat_days(10, 9_800);
+        d1[5].0 = bar(5 * DAY, 9_800, 10_200, 9_790, 9_800, 1_000);
+        let mut sources = Sources::default();
+        sources.set_bars(MarketId::Kr, "000001", Timeframe::D1, d1);
+        let m15 = lane(
+            10 * DAY,
+            15 * MIN,
+            &[
+                (10_500, 10_510, 10_490),
+                (10_100, 10_150, 10_050),
+                (10_000, 10_120, 9_950),
+                (10_150, 10_160, 10_040),
+                (10_250, 10_300, 10_100),
+            ],
+        );
+        sources.set_bars(MarketId::Kr, "000001", Timeframe::M15, m15);
+        let subjects = [
+            held(Playbook::Pull, 10 * DAY + 15 * MIN),
+            held(Playbook::Pull, 10 * DAY + 60 * MIN),
+        ];
+        let names = [
+            "trail_close",
+            "trail_high_before_last",
+            "trail_swing_low",
+            "pullback_high",
+            "pullback_high_broken",
+            "m15_close",
+        ];
+        let supplied = supply(sources, &names, &subjects, 10 * DAY + 75 * MIN);
+        let column = |name: &str| [cell(&supplied, name, 0), cell(&supplied, name, 1)];
+        assert_eq!(column("trail_close"), [Ok(10_250), Ok(10_250)]);
+        assert_eq!(
+            column("trail_high_before_last"),
+            [
+                Ok(10_160),
+                Err("FEATURE_WARMUP{feature=trail_high_before_last,have=1,need=2}".to_owned())
+            ]
+        );
+        assert_eq!(
+            column("trail_swing_low"),
+            [
+                Ok(9_950),
+                Err(
+                    "FEATURE_UNDEFINED{feature=trail_swing_low,why=no_confirmed_low_since_fill}"
+                        .to_owned()
+                )
+            ]
+        );
+        assert_eq!(column("pullback_high"), [Ok(10_200), Ok(10_200)]);
+        assert_eq!(column("pullback_high_broken"), [Ok(1), Ok(1)]);
+        assert_eq!(column("m15_close"), [Ok(10_250), Ok(10_250)]);
+    }
+
+    /// PB-MOM trails M3 (the M1 lane rolled) in its first session, M15 after it.
+    #[test]
+    fn the_mom_trail_is_m3_on_the_fill_day_then_m15() {
+        let mut sources = Sources::default();
+        let m1 = (0..7)
+            .map(|k| {
+                let close = 10_000 + k * 10;
+                (
+                    bar(10 * DAY + k * MIN, close, close + 5, close - 5, close, 10),
+                    10 * DAY + (k + 1) * MIN,
+                )
+            })
+            .collect();
+        sources.set_bars(MarketId::Kr, "000001", Timeframe::M1, m1);
+        sources.set_bars(
+            MarketId::Kr,
+            "000001",
+            Timeframe::M15,
+            lane(11 * DAY, 15 * MIN, &[(10_300, 10_310, 10_290)]),
+        );
+        let lot = [held(Playbook::Mom, 10 * DAY)];
+        let fill_day = supply(sources.clone(), &["trail_close"], &lot, 10 * DAY + 7 * MIN);
+        assert_eq!(cell(&fill_day, "trail_close", 0), Ok(10_050));
+        let next_day = supply(sources, &["trail_close"], &lot, 11 * DAY + 60 * MIN);
+        assert_eq!(cell(&next_day, "trail_close", 0), Ok(10_300));
+    }
+
+    /// PM-BRK's add: the M5 bar that touched the band's top starts the pullback; the reclaim
+    /// confirmed on the latest bar adds, a later bar no longer does. A failed breakout: a close
+    /// under the pivot less the buffer once the breakout bar's low was traded under.
+    #[test]
+    fn the_breakout_lot_reads_its_reclaim_and_its_failure() {
+        let mut sources = Sources::default();
+        // ATR 20: the band 10,000 ± 10.
+        sources.set_bars(MarketId::Kr, "000001", Timeframe::D1, flat_days(20, 9_800));
+        let first = 20 * DAY;
+        let m1: Vec<HeldBar> = [
+            (10_015, 10_030, 10_005),
+            (10_040, 10_050, 10_020),
+            (10_060, 10_070, 10_050),
+        ]
+        .iter()
+        .enumerate()
+        .flat_map(|(bucket, &(close, high, low))| {
+            (0..5).map(move |k| {
+                let ts = first + (i64::try_from(bucket).expect("bucket") * 5 + k) * MIN;
+                (bar(ts, close, high, low, close, 10), ts + MIN)
+            })
+        })
+        .collect();
+        sources.set_bars(MarketId::Kr, "000001", Timeframe::M1, m1);
+        sources.set_bars(
+            MarketId::Kr,
+            "000001",
+            Timeframe::M15,
+            lane(
+                first,
+                15 * MIN,
+                &[(9_990, 10_000, 9_970), (9_940, 9_990, 9_930)],
+            ),
+        );
+        let mut brk = held(Playbook::Brk, first);
+        brk.anchors.pivot = Some(p(10_000));
+        brk.anchors.breakout_bar = Some(BreakoutBar {
+            low: p(9_980),
+            end_ns: first,
+        });
+        let unfrozen = {
+            let mut lot = brk.clone();
+            lot.anchors.breakout_bar = None;
+            lot
+        };
+        let subjects = [brk, unfrozen];
+        let names = ["brk_pb_reclaim", "breakout_failed"];
+        let on_the_reclaim = supply(sources.clone(), &names, &subjects, first + 10 * MIN);
+        assert_eq!(cell(&on_the_reclaim, "brk_pb_reclaim", 0), Ok(1));
+        let later = supply(sources, &names, &subjects, first + 30 * MIN);
+        assert_eq!(cell(&later, "brk_pb_reclaim", 0), Ok(0));
+        assert_eq!(cell(&later, "breakout_failed", 0), Ok(1));
+        assert_eq!(
+            cell(&later, "breakout_failed", 1),
+            Err("FEATURE_UNDEFINED{feature=breakout_failed,why=no_breakout_bar}".to_owned())
+        );
+    }
+}

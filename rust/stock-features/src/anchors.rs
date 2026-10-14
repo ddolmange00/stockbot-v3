@@ -68,6 +68,9 @@ pub mod params {
     /// The rule's chase cap in bp (its entry archetype's `cap_bp`, 0 without one). The layer
     /// takes 0 for a resting limit's table, as the scan does.
     pub const CHASE_BP: &str = "chase_bp";
+    /// The bars each side a fractal swing is confirmed by (the ladder spec's `pivot_bars`): the
+    /// trail swing low's.
+    pub const PIVOT_BARS: &str = "pivot_bars";
 
     /// The key of the package's warmup for `timeframe`, in bars (`warmup_<tf>`): a lane holding
     /// fewer is a warmup. None stated = no warmup.
@@ -220,6 +223,10 @@ pub struct SubjectAnchors {
     /// The end of the bar a bar-close decision event is of, UTC ns (`trigger_close` reads that
     /// bar only).
     pub event_bar_end_ns: Option<i64>,
+    /// The playbook a held lot is managed by (the runner's `lot_playbook`: its support
+    /// scenario's, else its candidate's pair's, PB-MOM for an intraday-momentum lot) — its PM
+    /// variant's trail timeframe.
+    pub playbook: Option<Playbook>,
 }
 
 /// The price a decision event carries: a trade print's price, a completed bar's close at the worse
