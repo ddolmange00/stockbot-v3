@@ -19,15 +19,17 @@
 //!
 //! Nothing here judges ON or sizes an order: the desk shows the declaration and the file. An
 //! `ENABLED` entry older than the account's declared cash validity is `STALE` (execd restates the
-//! file every 30 s, so an old one means it stopped writing).
+//! file every 30 s, so an old one means it stopped writing). The auto page asks for it every 30 s
+//! from every tab, so it reads the shadow configs (cached by length and mtime) and the one status
+//! file — never the deployments' databases.
 
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
 use super::paper::{Freshness, StatusFile, broker_cash_of, read_status_file};
-use super::read::fixed;
-use super::{Answer, RuntimeRead, at_text, at_value, gap};
+use super::read::{InstrumentMap, fixed};
+use super::{Answer, NANOS_PER_MICRO, RuntimeConfig, at_text, at_value, gap};
 use crate::deploy::LIVE_EXECD_STATE_DIR;
 use crate::execution::live_approval::LiveOnBlocker;
 use crate::legacy_import::SourceStatus;
@@ -47,13 +49,10 @@ struct LiveFile {
 /// The live execd runs beside the runtime of the deployment that declares the live accounts:
 /// the first state directory whose `live-execd/` holds the file, else the first one's path
 /// (absent).
-fn live_file(read: &RuntimeRead) -> LiveFile {
+fn live_file(config: &RuntimeConfig) -> LiveFile {
     let mut first = None;
-    for deployment in &read.deployments {
-        let path = deployment
-            .state_dir
-            .join(LIVE_EXECD_STATE_DIR)
-            .join(LIVE_STATUS_FILE);
+    for state_dir in &config.state_dirs {
+        let path = state_dir.join(LIVE_EXECD_STATE_DIR).join(LIVE_STATUS_FILE);
         let found = read_status_file(&path, LIVE_STATUS_SCHEMA, "venues");
         if !matches!(found, StatusFile::Missing) {
             return LiveFile {
@@ -315,12 +314,11 @@ fn account_row(decl: &LiveVenueDecl, file: &LiveFile, now_ns: i64) -> Value {
 }
 
 /// `ui.runtime_live_accounts.v1` (module doc).
-pub fn live_accounts_for(config: &super::RuntimeConfig, now_us: i64) -> Answer {
-    let read = RuntimeRead::poll(config, now_us);
-    let now_ns = read.now_ns();
-    let file = live_file(&read);
-    let accounts: Vec<Value> = read
-        .instruments
+pub fn live_accounts_for(config: &RuntimeConfig, now_us: i64) -> Answer {
+    let now_ns = now_us.saturating_mul(NANOS_PER_MICRO);
+    let instruments = InstrumentMap::load_cached(&config.shadow_configs);
+    let file = live_file(config);
+    let accounts: Vec<Value> = instruments
         .live
         .iter()
         .map(|decl| account_row(decl, &file, now_ns))
@@ -337,17 +335,17 @@ pub fn live_accounts_for(config: &super::RuntimeConfig, now_us: i64) -> Answer {
     };
     let (status, blank_reason) = if !accounts.is_empty() {
         ("DECLARED", None)
-    } else if !read.config.configured() {
+    } else if !config.configured() {
         (
             "NOT_CONFIGURED",
             Some("러너 상태 폴더가 지정되지 않음 — stock-surface serve --runtime-state".to_string()),
         )
-    } else if !read.instruments.live_defects.is_empty() {
+    } else if !instruments.live_defects.is_empty() {
         (
             "UNREADABLE",
             Some(format!(
                 "배포 설정의 실거래 선언을 읽지 못함 — {}",
-                read.instruments.live_defects.join("; ")
+                instruments.live_defects.join("; ")
             )),
         )
     } else {
@@ -356,14 +354,24 @@ pub fn live_accounts_for(config: &super::RuntimeConfig, now_us: i64) -> Answer {
             Some("실거래 계좌 미선언 — 배포 설정에 live 선언이 없음(선언 전에는 실거래 거래처도 켜기도 없음)".to_string()),
         )
     };
-    let mut files = read.files();
+    let mut files: Vec<SourceFile> = instruments
+        .files
+        .iter()
+        .map(|(path, status, reason)| SourceFile {
+            name: "shadow_config",
+            path: path.display().to_string(),
+            mtime: None,
+            status: *status,
+            blank_reason: reason.clone(),
+        })
+        .collect();
     files.extend(source(&file, stale));
     let data = json!({
         "status": status,
         "blank_reason": blank_reason,
         "prerequisites": LiveOnBlocker::ALL.map(LiveOnBlocker::code),
         "accounts": accounts,
-        "declaration_defects": read.instruments.live_defects,
+        "declaration_defects": instruments.live_defects,
         "produced_at": at_value(produced_at_ns),
         "gaps": [gap(
             "account_pnl",
