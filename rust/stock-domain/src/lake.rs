@@ -457,6 +457,69 @@ pub fn corporate_actions_partition(
     ))
 }
 
+/// The `relations.v1` sources whose partitions are **filing quarters**
+/// (`period=YYYYqN`, [`relations_quarter_segment`]) rather than the year of the
+/// edge's period (lead 6e 2026-10-15).
+///
+/// SEC N-PORT is published as one data set per calendar quarter of filings,
+/// about 1.35M holdings each; its report dates spread over several quarters
+/// (the 2026q3 set: 9,787 submissions for 2026q2, 4,195 for 2026q3 and 84 for
+/// older ones), so a year partition was rewritten whole by every release, and
+/// by its stragglers. A filing-quarter partition holds what one data set made
+/// available and is written once; an edge's key names its filing, so a
+/// re-offered edge lands in the same partition.
+pub const QUARTERLY_RELATION_SOURCES: [&str; 1] = ["sec_nport"];
+
+/// Whether `source_id` is one of [`QUARTERLY_RELATION_SOURCES`].
+pub fn is_quarterly_relation_source(source_id: &str) -> bool {
+    QUARTERLY_RELATION_SOURCES.contains(&source_id)
+}
+
+/// The `period=` value of a `relations.v1` partition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RelationsPeriod {
+    /// `YYYY` — the year of the edges' periods.
+    Year(i32),
+    /// `YYYYqN` — the calendar quarter the edges were filed in
+    /// ([`QUARTERLY_RELATION_SOURCES`]).
+    Quarter {
+        /// Four-digit year.
+        year: i32,
+        /// 1–4.
+        quarter: u8,
+    },
+}
+
+impl RelationsPeriod {
+    /// `YYYY` or `YYYYqN`.
+    pub fn label(self) -> String {
+        match self {
+            RelationsPeriod::Year(year) => format!("{year:04}"),
+            RelationsPeriod::Quarter { year, quarter } => format!("{year:04}q{quarter}"),
+        }
+    }
+
+    /// Reads a partition's `period=` value; `None` for anything else.
+    pub fn parse(label: &str) -> Option<RelationsPeriod> {
+        let bytes = label.as_bytes();
+        let year: i32 = label
+            .get(..4)
+            .filter(|y| y.bytes().all(|b| b.is_ascii_digit()))?
+            .parse()
+            .ok()?;
+        match bytes.len() {
+            4 => Some(RelationsPeriod::Year(year)),
+            6 if bytes[4] == b'q' && (b'1'..=b'4').contains(&bytes[5]) => {
+                Some(RelationsPeriod::Quarter {
+                    year,
+                    quarter: bytes[5] - b'0',
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
 /// `source=<source_id>/period=<YYYY>` — the two segments of a `relations.v1`
 /// partition, shared by the writer ([`relations_partition`]) and the row
 /// validator ([`crate::canonical::validate_partition`]).
@@ -467,11 +530,23 @@ pub fn corporate_actions_partition(
 /// quarterly fund-holdings set), and one shared `year` directory would make each
 /// release rewrite every other source's edges and race them on the CAS. Many of
 /// the nodes resolve to no listing, so the market is not an axis an edge has.
+///
+/// A quarterly source ([`QUARTERLY_RELATION_SOURCES`]) has no year partition:
+/// refused, its partitions are [`relations_quarter_segment`]'s.
 pub fn relations_partition_segment(source_id: &str, year: i32) -> Result<String, DomainError> {
     if !is_feature_set(source_id) {
         return Err(DomainError::InvalidField {
             field: "source_id".to_string(),
             reason: format!("{source_id:?} is not [a-z0-9]+(_[a-z0-9]+)*"),
+        });
+    }
+    if is_quarterly_relation_source(source_id) {
+        return Err(DomainError::InvalidField {
+            field: "source_id".to_string(),
+            reason: format!(
+                "{source_id} is partitioned by filing quarter (period=YYYYqN, \
+                 relations_quarter_segment), not by the year of an edge's period"
+            ),
         });
     }
     if !(0..=9999).contains(&year) {
@@ -484,7 +559,9 @@ pub fn relations_partition_segment(source_id: &str, year: i32) -> Result<String,
 }
 
 /// Partition directory of one source's relationship edges for the year of the
-/// edge's own `period` (`YYYY`, `YYYY-MM` or `YYYY-MM-DD`).
+/// edge's own `period` (`YYYY`, `YYYY-MM` or `YYYY-MM-DD`). A quarterly source
+/// is refused — an edge's period does not name the quarter it was filed in
+/// ([`relations_quarter_partition`]).
 ///
 /// ```text
 /// lake/canonical/relations/source=hp_tnic3/period=2023
@@ -495,6 +572,96 @@ pub fn relations_partition(source_id: &str, period: &str) -> Result<String, Doma
         "{LAKE_CANONICAL}/{}/{}",
         crate::canonical::RELATIONS_DATASET,
         relations_partition_segment(source_id, year)?
+    ))
+}
+
+/// `source=<source_id>/period=<YYYY>q<N>` — a quarterly source's partition
+/// ([`QUARTERLY_RELATION_SOURCES`]): the edges filed in that calendar quarter.
+/// Shared by the writer and the row validator. Refuses any other source.
+pub fn relations_quarter_segment(
+    source_id: &str,
+    year: i32,
+    quarter: u8,
+) -> Result<String, DomainError> {
+    if !is_quarterly_relation_source(source_id) {
+        return Err(DomainError::InvalidField {
+            field: "source_id".to_string(),
+            reason: format!(
+                "{source_id:?} is partitioned by the year of an edge's period; filing-quarter \
+                 partitions are {}'s",
+                QUARTERLY_RELATION_SOURCES.join(", ")
+            ),
+        });
+    }
+    if !(0..=9999).contains(&year) || !(1..=4).contains(&quarter) {
+        return Err(DomainError::InvalidField {
+            field: "period".to_string(),
+            reason: format!("{year}q{quarter} is not a four-digit year and a quarter 1-4"),
+        });
+    }
+    Ok(format!(
+        "source={source_id}/period={}",
+        RelationsPeriod::Quarter { year, quarter }.label()
+    ))
+}
+
+/// `source=<source_id>/period=<YYYY>q<N>` — an `nport_contributions.v1` partition
+/// (`crate::canonical::NPORT_CONTRIBUTIONS_DATASET`): the parts filed in that calendar quarter,
+/// as [`relations_quarter_segment`] partitions the same source's edges.
+pub fn nport_contributions_segment(
+    source_id: &str,
+    year: i32,
+    quarter: u8,
+) -> Result<String, DomainError> {
+    if !is_feature_set(source_id) {
+        return Err(DomainError::InvalidField {
+            field: "source_id".to_string(),
+            reason: format!("{source_id:?} is not [a-z0-9]+(_[a-z0-9]+)*"),
+        });
+    }
+    if !(0..=9999).contains(&year) || !(1..=4).contains(&quarter) {
+        return Err(DomainError::InvalidField {
+            field: "period".to_string(),
+            reason: format!("{year}q{quarter} is not a four-digit year and a quarter 1-4"),
+        });
+    }
+    Ok(format!(
+        "source={source_id}/period={}",
+        RelationsPeriod::Quarter { year, quarter }.label()
+    ))
+}
+
+/// Partition directory of `nport_contributions.v1` rows filed in `year` q`quarter`.
+///
+/// ```text
+/// lake/canonical/nport_contributions/source=sec_nport/period=2026q3
+/// ```
+pub fn nport_contributions_partition(
+    source_id: &str,
+    year: i32,
+    quarter: u8,
+) -> Result<String, DomainError> {
+    Ok(format!(
+        "{LAKE_CANONICAL}/{}/{}",
+        crate::canonical::NPORT_CONTRIBUTIONS_DATASET,
+        nport_contributions_segment(source_id, year, quarter)?
+    ))
+}
+
+/// Partition directory of a quarterly source's edges filed in `year` q`quarter`.
+///
+/// ```text
+/// lake/canonical/relations/source=sec_nport/period=2026q3
+/// ```
+pub fn relations_quarter_partition(
+    source_id: &str,
+    year: i32,
+    quarter: u8,
+) -> Result<String, DomainError> {
+    Ok(format!(
+        "{LAKE_CANONICAL}/{}/{}",
+        crate::canonical::RELATIONS_DATASET,
+        relations_quarter_segment(source_id, year, quarter)?
     ))
 }
 

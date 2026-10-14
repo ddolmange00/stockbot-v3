@@ -92,6 +92,34 @@ pub enum LakeError {
         partition: String,
     },
 
+    /// The partition carries a `RETIRED` marker ([`crate::retire`]): its rows
+    /// moved to the successor partitions the marker names, it is never read or
+    /// written again, and gc removes its generations.
+    #[error(
+        "partition {partition} of dataset {dataset} was retired at generation {generation} \
+         (successors: {successors})"
+    )]
+    Retired {
+        /// Dataset name.
+        dataset: String,
+        /// Partition path.
+        partition: String,
+        /// The generation that was `CURRENT` when it was retired.
+        generation: u64,
+        /// Where its rows went, comma-separated.
+        successors: String,
+    },
+
+    /// A `RETIRED` marker exists but is not one this crate writes. Never read
+    /// as "not retired".
+    #[error("RETIRED marker at {path} is corrupt: {reason}")]
+    CorruptRetired {
+        /// The marker file.
+        path: String,
+        /// What is wrong with it.
+        reason: String,
+    },
+
     /// `CURRENT` exists but does not hold a generation number.
     #[error("CURRENT at {path} is corrupt: {reason}")]
     CorruptCurrent {

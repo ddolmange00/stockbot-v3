@@ -586,7 +586,7 @@ fn dir_bytes(dir: &Path) -> u64 {
 // ── pins ──────────────────────────────────────────────────────────────────────
 
 /// Pins read once for a whole plan (read-only connection).
-enum PlanPins {
+pub(crate) enum PlanPins {
     /// No dataset of the plan needs them.
     NotNeeded,
     /// Produced from the authority.
@@ -595,7 +595,7 @@ enum PlanPins {
     Refused(String),
 }
 
-fn plan_pins(authority: &PinAuthority) -> PlanPins {
+pub(crate) fn plan_pins(authority: &PinAuthority) -> PlanPins {
     let PinAuthority::Runtime(db) = authority else {
         return PlanPins::Refused(NO_AUTHORITY.to_string());
     };

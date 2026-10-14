@@ -422,6 +422,10 @@ pub struct DeferredSweep {
     quarantine_grace_ns: i64,
     now_ns: i64,
     report: GcReport,
+    /// The retired generation, for a sweep of a retired partition
+    /// ([`tombstone_retired_planned`]): it may go too, and `CURRENT` with the
+    /// last generation.
+    retired: Option<u64>,
 }
 
 impl DeferredSweep {
@@ -449,6 +453,13 @@ impl DeferredSweep {
     /// left alone. A failure here deletes nothing further and leaves the rest
     /// to [`crate::recover`], which removes tombstoned data.
     ///
+    /// A retired partition's sweep ([`tombstone_retired_planned`]) may also
+    /// remove the retired generation `CURRENT` names, while `CURRENT` still
+    /// names it; and once no generation of the partition is left — no live
+    /// manifest, no `gen-*` directory — it removes `CURRENT` too (a pinned
+    /// generation kept behind keeps `CURRENT`, so [`crate::recover`] never reads
+    /// it as uncommitted). The `RETIRED` marker and the tombstones stay.
+    ///
     /// # Errors
     /// Lock acquisition and filesystem failures.
     pub fn finish(self) -> Result<GcReport, LakeError> {
@@ -458,18 +469,30 @@ impl DeferredSweep {
             quarantine_grace_ns,
             now_ns,
             mut report,
+            retired,
         } = self;
         let lock = PartitionLock::acquire(&partition_dir, "gc", layout::LOCK_WAIT)?;
         let current = layout::read_current(&partition_dir)?;
         let still_tombstoned: Vec<u64> = tombstoned
             .into_iter()
             .filter(|generation| {
-                current.is_some_and(|current| *generation < current)
+                let reachable_rule = match retired {
+                    Some(retired) => *generation <= retired && current.is_none_or(|c| c == retired),
+                    None => current.is_some_and(|current| *generation < current),
+                };
+                reachable_rule
                     && !layout::manifest_path(&partition_dir, *generation).exists()
                     && layout::tombstone_path(&partition_dir, *generation).exists()
             })
             .collect();
         remove_tombstoned(&partition_dir, &lock, &still_tombstoned, &mut report)?;
+        if let Some(retired) = retired
+            && current == Some(retired)
+            && no_generation_left(&partition_dir)?
+        {
+            lock.verify()?;
+            layout::remove_file(&layout::current_path(&partition_dir))?;
+        }
         collect_quarantine(
             &partition_dir,
             quarantine_grace_ns,
@@ -507,6 +530,7 @@ pub fn gc_deferred(request: &GcRequest<'_>) -> Result<DeferredSweep, LakeError> 
         quarantine_grace_ns: request.quarantine_grace_ns,
         now_ns: request.now_ns,
         report,
+        retired: None,
     })
 }
 
@@ -617,7 +641,261 @@ pub fn tombstone_planned(
         quarantine_grace_ns: request.quarantine_grace_ns,
         now_ns: request.now_ns,
         report,
+        retired: None,
     })
+}
+
+// ── retired partitions ─────────────────────────────────────────────────────────
+
+/// [`gc`] of a retired partition ([`crate::retire`]): every generation may go,
+/// the retired one `CURRENT` names included, and `CURRENT` with the last of
+/// them ([`DeferredSweep::finish`]). The rules, each checked per generation:
+///
+/// * `CURRENT` must still name the marker's `retired_generation` — a commit
+///   after the retirement (which the lake refuses, so it means something wrote
+///   around it) stops the sweep with [`LakeError::GenerationConflict`] before
+///   anything is touched;
+/// * a generation in `request.pinned` is kept (`retained_pinned`);
+/// * the price-basis lineage is kept, and an unreadable manifest is stepped
+///   over, as in [`gc`];
+/// * grace: the retired generation's runs from the marker's `retired_at_ns`
+///   (a reader may have resolved `CURRENT` just before the marker), an older
+///   one's from its own commit.
+///
+/// Which generations a pin authority holds is the caller's to say, as for
+/// [`gc`]; a caller whose authority has no entry for the partition decides
+/// whether that may count as no pins (it may for a retired partition only —
+/// lead 6e 2026-10-15).
+///
+/// # Errors
+///
+/// [`LakeError::InvalidArgument`] for a partition that is not retired; the
+/// conflict above; lock and filesystem failures.
+pub fn gc_retired(request: &GcRequest<'_>) -> Result<GcReport, LakeError> {
+    validate_grace(request)?;
+    let partition_dir = layout::partition_dir(request.root, request.dataset, request.partition)?;
+    let lock = PartitionLock::acquire(&partition_dir, "gc", layout::LOCK_WAIT)?;
+    let marker = retired_marker(request, &partition_dir)?;
+    let (report, collectible) = select_retired(request, &partition_dir, &marker)?;
+    let mut tombstoned = Vec::with_capacity(collectible.len());
+    for (generation, manifest_path) in collectible {
+        lock.verify()?;
+        layout::rename(
+            &manifest_path,
+            &layout::tombstone_path(&partition_dir, generation),
+        )?;
+        tombstoned.push(generation);
+    }
+    drop(lock);
+    DeferredSweep {
+        partition_dir,
+        tombstoned,
+        quarantine_grace_ns: request.quarantine_grace_ns,
+        now_ns: request.now_ns,
+        report,
+        retired: Some(marker.retired_generation),
+    }
+    .finish()
+}
+
+/// What [`gc_retired`] would collect, without touching the partition (no lock;
+/// a plan of a partition that has not moved since names what an apply names).
+///
+/// # Errors
+/// As [`gc_retired`], minus the lock.
+pub fn gc_retired_plan(request: &GcRequest<'_>) -> Result<GcReport, LakeError> {
+    validate_grace(request)?;
+    let partition_dir = layout::partition_dir(request.root, request.dataset, request.partition)?;
+    let marker = retired_marker(request, &partition_dir)?;
+    let (mut report, collectible) = select_retired(request, &partition_dir, &marker)?;
+    report.collected = collectible
+        .into_iter()
+        .map(|(generation, _)| generation)
+        .collect();
+    for (name, expired) in
+        quarantine_verdicts(&partition_dir, request.quarantine_grace_ns, request.now_ns)?
+    {
+        if expired {
+            report.collected_quarantine.push(name);
+        } else {
+            report.retained_quarantine.push(name);
+        }
+    }
+    Ok(report)
+}
+
+/// [`tombstone_planned`] for a retired partition: tombstones `planned` — a
+/// [`gc_retired_plan`]'s selection — under the partition lock, re-checking the
+/// marker, `CURRENT` (still the retired generation, else the conflict) and
+/// `request.pinned`, and returns the deletion as a [`DeferredSweep`] whose
+/// [`DeferredSweep::finish`] may remove the retired generation and `CURRENT`.
+///
+/// # Errors
+/// As [`gc_retired`].
+pub fn tombstone_retired_planned(
+    request: &GcRequest<'_>,
+    planned: &[u64],
+) -> Result<DeferredSweep, LakeError> {
+    validate_grace(request)?;
+    let partition_dir = layout::partition_dir(request.root, request.dataset, request.partition)?;
+    let lock = PartitionLock::acquire(&partition_dir, "gc", layout::LOCK_WAIT)?;
+    let marker = retired_marker(request, &partition_dir)?;
+    let current = retired_current(&partition_dir, &marker)?;
+    let mut report = GcReport {
+        current,
+        ..GcReport::default()
+    };
+    let mut ordered = planned.to_vec();
+    ordered.sort_unstable();
+    ordered.dedup();
+    let mut tombstoned = Vec::with_capacity(ordered.len());
+    for generation in ordered {
+        if generation > marker.retired_generation {
+            continue;
+        }
+        if request.pinned.contains(&generation) {
+            report.retained_pinned.push(generation);
+            continue;
+        }
+        let manifest_path = layout::manifest_path(&partition_dir, generation);
+        if !manifest_path.exists() {
+            continue;
+        }
+        lock.verify()?;
+        layout::rename(
+            &manifest_path,
+            &layout::tombstone_path(&partition_dir, generation),
+        )?;
+        tombstoned.push(generation);
+    }
+    drop(lock);
+    Ok(DeferredSweep {
+        partition_dir,
+        tombstoned,
+        quarantine_grace_ns: request.quarantine_grace_ns,
+        now_ns: request.now_ns,
+        report,
+        retired: Some(marker.retired_generation),
+    })
+}
+
+fn retired_marker(
+    request: &GcRequest<'_>,
+    partition_dir: &Path,
+) -> Result<crate::retire::RetiredMarker, LakeError> {
+    crate::retire::read_marker(partition_dir)?.ok_or_else(|| LakeError::InvalidArgument {
+        field: "partition".to_string(),
+        reason: format!(
+            "{}/{} is not retired — the retired gc collects retired partitions only",
+            request.dataset, request.partition
+        ),
+    })
+}
+
+/// `CURRENT` of a retired partition: the marker's generation, or none once the
+/// sweep finished. Anything else is a commit after the retirement.
+fn retired_current(
+    partition_dir: &Path,
+    marker: &crate::retire::RetiredMarker,
+) -> Result<Option<u64>, LakeError> {
+    let current = layout::read_current(partition_dir)?;
+    match current {
+        Some(current) if current != marker.retired_generation => {
+            Err(LakeError::GenerationConflict {
+                expected: marker.retired_generation,
+                found: Some(current),
+                quarantined: None,
+                single_writer_violation: true,
+            })
+        }
+        _ => Ok(current),
+    }
+}
+
+/// The selection of [`gc_retired`] (its doc), with no mutation.
+fn select_retired(
+    request: &GcRequest<'_>,
+    partition_dir: &Path,
+    marker: &crate::retire::RetiredMarker,
+) -> Result<(GcReport, Vec<(u64, PathBuf)>), LakeError> {
+    let current = retired_current(partition_dir, marker)?;
+    let mut report = GcReport {
+        current,
+        ..GcReport::default()
+    };
+    let manifest_dir = partition_dir.join(layout::MANIFEST_DIR);
+    let mut generations: Vec<u64> = layout::list_dir(&manifest_dir)?
+        .into_iter()
+        .filter(|(name, is_dir)| !is_dir && !name.ends_with(layout::TOMBSTONE_SUFFIX))
+        .filter_map(|(name, _)| layout::parse_manifest_file(&name))
+        .collect();
+    generations.sort_unstable();
+    let mut manifests: BTreeMap<u64, Option<GenerationManifest>> = BTreeMap::new();
+    for &generation in &generations {
+        if generation <= marker.retired_generation {
+            let manifest_path = layout::manifest_path(partition_dir, generation);
+            manifests.insert(
+                generation,
+                crate::manifest::read_manifest(&manifest_path).ok(),
+            );
+        }
+    }
+    let lineage = crate::price_basis::lineage_generations(
+        &manifests
+            .iter()
+            .map(|(generation, manifest)| {
+                (
+                    *generation,
+                    manifest.as_ref().map(|m| m.source_revisions().to_vec()),
+                )
+            })
+            .collect(),
+    );
+    let mut collectible = Vec::new();
+    for generation in generations {
+        if generation > marker.retired_generation {
+            report.skipped_uncommitted.push(generation);
+            continue;
+        }
+        if request.pinned.contains(&generation) {
+            report.retained_pinned.push(generation);
+            continue;
+        }
+        if lineage.contains(&generation) {
+            report.retained_lineage.push(generation);
+            continue;
+        }
+        let Some(manifest) = manifests.get(&generation).and_then(Option::as_ref) else {
+            report.skipped_corrupt.push(generation);
+            continue;
+        };
+        let since = if generation == marker.retired_generation {
+            marker.retired_at_ns
+        } else {
+            manifest.committed_at_ns()
+        };
+        if since.saturating_add(request.grace_ns) >= request.now_ns {
+            report.retained_in_grace.push(generation);
+            continue;
+        }
+        collectible.push((generation, layout::manifest_path(partition_dir, generation)));
+    }
+    Ok((report, collectible))
+}
+
+/// No live manifest and no generation directory left in the partition.
+fn no_generation_left(partition_dir: &Path) -> Result<bool, LakeError> {
+    let live_manifest = layout::list_dir(&partition_dir.join(layout::MANIFEST_DIR))?
+        .into_iter()
+        .any(|(name, is_dir)| {
+            !is_dir
+                && !name.ends_with(layout::TOMBSTONE_SUFFIX)
+                && layout::parse_manifest_file(&name).is_some()
+        });
+    let generation_dir = layout::list_dir(partition_dir)?
+        .into_iter()
+        .any(|(name, is_dir)| is_dir && layout::parse_generation_dir(&name).is_some());
+    Ok(!live_manifest && !generation_dir)
 }
 
 /// Tombstones of a partition a purge would remove, and why the rest stay.

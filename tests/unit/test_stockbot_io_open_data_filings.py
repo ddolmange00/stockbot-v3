@@ -229,12 +229,14 @@ def test_fsds_without_period_takes_published_quarters_and_resumes_from_the_ledge
 
 
 def test_sec_listing_without_quarter_links_is_a_failure_not_an_empty_list(tmp_path):
-    router = Router({"www.sec.gov/data-research/sec-markets-data/form-n-port-data-sets": "<html>maintenance</html>"})
-    assert run(tmp_path, router, "--source", "sec_nport", now=RUN, environ=SEC_ENV) == 2
+    router = Router(
+        {"www.sec.gov/data-research/sec-markets-data/financial-statement-data-sets": "<html>maintenance</html>"}
+    )
+    assert run(tmp_path, router, "--source", "sec_fsds", now=RUN, environ=SEC_ENV) == 2
     [manifest] = manifests(tmp_path)
     assert "zip 링크가 없다" in manifest["error"]
     assert zip_calls(router) == []
-    assert quarter_ledger(tmp_path, "sec_nport") is None
+    assert quarter_ledger(tmp_path, "sec_fsds") is None
 
 
 @pytest.mark.parametrize(
@@ -258,96 +260,6 @@ def test_plan_quarters(today, listed, unpublished, todo):
     capped = plan_quarters("sec_fsds", listed, set(), today=date(*today), backfill=8, max_per_run=1)
     assert capped.todo == todo[:1]
     assert ("다음 실행" in capped.notes[-1]) == (len(todo) > 1)
-
-
-# ── SEC N-PORT ───────────────────────────────────────────────────────────
-
-LOSER, WINNER, MUTUAL = "0000000001-26-000001", "0000000001-26-000002", "0000000002-26-000001"
-HOLD_HEADER = ["ACCESSION_NUMBER", "HOLDING_ID", "ISSUER_NAME", "ISSUER_LEI", "ISSUER_TITLE", "ISSUER_CUSIP",
-               "BALANCE", "UNIT", "CURRENCY_CODE", "CURRENCY_VALUE", "PERCENTAGE", "PAYOFF_PROFILE", "ASSET_CAT",
-               "ISSUER_TYPE", "INVESTMENT_COUNTRY"]  # fmt: skip
-
-
-def nport_zip() -> bytes:
-    # 날짜 = SEC 데이터셋 실표기 ``DD-MON-YYYY``(2026q2 zip 실측). 글자 순서로는 LOSER(30-JUL)가 WINNER(02-AUG)보다 뒤라
-    # 날짜로 읽지 않으면 앞선 제출이 승자가 된다(DAT-24d 전: 보고일을 못 읽어 집계 0).
-    return zip_bytes({
-        "SUBMISSION.tsv": tsv(
-            ["ACCESSION_NUMBER", "FILING_DATE", "SUB_TYPE", "REPORT_ENDING_PERIOD", "REPORT_DATE", "IS_LAST_FILING"],
-            [[LOSER, "30-JUL-2026", "NPORT-P", "31-DEC-2026", "30-JUN-2026", "N"],
-             [WINNER, "02-AUG-2026", "NPORT-P/A", "31-DEC-2026", "30-JUN-2026", "N"],
-             [MUTUAL, "21-AUG-2026", "NPORT-P", "31-DEC-2026", "30-JUN-2026", "N"]],
-        ),
-        "REGISTRANT.tsv": tsv(["ACCESSION_NUMBER", "CIK", "REGISTRANT_NAME"],
-                              [[LOSER, "1", "SPDR Trust"], [WINNER, "1", "SPDR Trust"], [MUTUAL, "2", "Vanguard"]]),
-        "FUND_REPORTED_INFO.tsv": tsv(
-            ["ACCESSION_NUMBER", "SERIES_NAME", "SERIES_ID", "NET_ASSETS"],
-            [[LOSER, "SPDR S&P 500", "S000002277", "1"], [WINNER, "SPDR S&P 500", "S000002277", "1"],
-             [MUTUAL, "500 Index", "S000009999", "1"]],
-        ),
-        "FUND_REPORTED_HOLDING.tsv": tsv(HOLD_HEADER, [
-            [LOSER, "1", "Apple Inc", "", "Common", "037833100", "1000", "NS", "USD", "230000", "7.0", "Long", "EC", "CORP", "US"],
-            [WINNER, "11", "Apple Inc", "", "Common", "037833100", "1100", "NS", "USD", "253000", "7.1", "Long", "EC", "CORP", "US"],
-            [WINNER, "12", "US Treasury", "", "Note", "912828XX0", "1000000", "PA", "USD", "990000", "30.0", "Long", "DBT", "UST", "US"],
-            [MUTUAL, "21", "Apple Inc", "", "Common", "037833100", "500", "NS", "USD", "115000", "0.5", "Long", "EC", "CORP", "US"],
-        ]),
-        "IDENTIFIERS.tsv": tsv(["HOLDING_ID", "IDENTIFIERS_ID", "IDENTIFIER_ISIN", "IDENTIFIER_TICKER"],
-                               [["1", "1", "US0378331005", "AAPL"], ["11", "2", "US0378331005", "AAPL"],
-                                ["21", "3", "US0378331005", "aapl "]]),
-    })  # fmt: skip
-
-
-def test_nport_edges_for_resolved_funds_and_issuer_aggregates(tmp_path):
-    lm = "Wed, 30 Sep 2026 12:00:00 GMT"
-    router = Router({
-        "www.sec.gov/files/company_tickers_mf.json": {
-            "fields": ["cik", "seriesId", "classId", "symbol"],
-            "data": [[1, "S000002277", "C000006098", "SPY"], [2, "S000009999", "C000000001", "VFIAX"]],
-        },
-        "www.sec.gov/files/dera/data/form-n-port-data-sets/2026q3_nport.zip":
-            httpx.Response(200, content=nport_zip(), headers={"Last-Modified": lm}),
-    })  # fmt: skip
-    assert (
-        run(
-            tmp_path,
-            router,
-            "--source",
-            "sec_nport",
-            "--period",
-            "2026q3",
-            now=RUN,
-            environ=SEC_ENV,
-        )
-        == 0
-    )
-    published = ns(datetime(2026, 9, 30, 12, 0, tzinfo=UTC))
-    edges = rows(tmp_path, "relations", "source=sec_nport/period=2026")
-    got = {e["source_edge_id"]: e for e in edges}
-    assert set(got) == {f"{WINNER}:11", f"{WINNER}:12"}  # 정정판만 · 판정된 펀드(SPY)만
-    apple = got[f"{WINNER}:11"]
-    assert (apple["relation_kind"], apple["src_node"], apple["src_instrument_id"]) == (
-        "STAKE",
-        "nport_series:S000002277",
-        "US-000000018",
-    )
-    assert (apple["dst_node"], apple["dst_instrument_id"]) == ("cusip:037833100", "US-000000015")
-    assert (apple["weight_raw"], apple["weight_scale"], apple["period"]) == (71, 1, "2026-06-30")
-    assert apple["available_at_ns"] == published
-    treasury = got[f"{WINNER}:12"]
-    assert (treasury["dst_node"], treasury["dst_instrument_id"]) == ("cusip:912828XX0", None)
-    agg = {
-        r["feature_id"]: r
-        for r in rows(
-            tmp_path, "features", "market=US/scope=INSTRUMENT/set=us_nport/period=2026-06"
-        )
-    }
-    assert agg["us_nport__fund_holders"]["value_raw"] == 2  # SPY 정정판 + VFIAX(앞선 제출은 빠짐)
-    assert agg["us_nport__balance_shares_sum"]["value_raw"] == 1600
-    assert agg["us_nport__value_sum"]["value_raw"] == 368000
-    assert agg["us_nport__value_sum"]["ts_ns"] == ns(datetime(2026, 6, 30, 16, 0, tzinfo=NY))
-    lines = [line for m in manifests(tmp_path) for line in m["skipped"]]
-    assert any("앞선 제출 1건" in line for line in lines)
-    assert not list((tmp_path / "state" / "open_data" / "sec_nport").iterdir())  # zip·SQLite 정리
 
 
 # ── Hoberg-Phillips ──────────────────────────────────────────────────────

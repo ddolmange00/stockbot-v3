@@ -111,15 +111,16 @@ def test_regular_session_values(tmp_path: Path) -> None:
 
 
 def _edge(edge: str, weight: int, *, at: int) -> dict:
+    # A year-partitioned source (sec_nport is filed by quarter, ``QUARTERLY_RELATION_SOURCES``).
     return relation_row(
-        source_id="sec_nport", source_edge_id=edge, relation_kind="STAKE", source_relation_kind="NPORT_HOLDING",
+        source_id="hp_tnic3", source_edge_id=edge, relation_kind="STAKE", source_relation_kind="NPORT_HOLDING",
         src_node=node("sec_series", "S000001"), dst_node=node("ticker", "AAPL"), period="2026", attrs={"n": 1},
         ingested_at_ns=at, available_at_ns=at, dst_instrument_id="US-000000001", weight=(weight, 2),
     )  # fmt: skip
 
 
 def test_relations(tmp_path: Path) -> None:
-    partition = stockcore.relations_partition("sec_nport", "2026")
+    partition = stockcore.relations_partition("hp_tnic3", "2026")
     t0 = 1_790_000_000_000_000_000
     _parity(tmp_path, "relations", partition, [
         [_edge("e1", 100, at=t0), _edge("e2", 200, at=t0)],

@@ -23,6 +23,8 @@ stock-analysis = { path = "../stock-analysis" }
 stock-lake = { path = "../stock-lake" }
 # The explicit-path env file reader (`config::EnvFile`): the IR notices read `DART_API_KEY` alone.
 stock-stream = { path = "../stock-stream" }
+# The US symbol master: N-PORT fund class tickers and holding tickers resolve through it.
+stock-symbol = { path = "../stock-symbol" }
 arrow = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
@@ -35,3 +37,6 @@ reqwest = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# N-PORT staging (`sec_nport`): the data set's tables in a SQLite file, joined with the
+# Python's own SQL (millions of holding rows never held in memory).
+rusqlite = { workspace = true }
