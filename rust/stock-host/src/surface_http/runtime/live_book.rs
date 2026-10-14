@@ -948,7 +948,7 @@ pub fn live_book_for(
         }
         Ok(snapshot) => Observed::Fresh(snapshot.observed_us),
     };
-    let broker = match &checked {
+    let mut broker = match &checked {
         Ok(snapshot) => json!({
             "observed_at": account_toss::at_us(snapshot.observed_us),
             "status": if matches!(observed, Observed::Fresh(_)) { "LIVE" } else { "STALE" },
@@ -962,6 +962,18 @@ pub fn live_book_for(
             "blank_reason": why,
         }),
     };
+    reason_nulls(&mut broker, |key| match key {
+        "orders_read_at" => unjudgeable(
+            "브로커 뷰가 토스 주문 이력을 끝까지 읽은 시각을 기록하지 않음 — 아직 한 번도 성공하지 않았거나 그 기록 전 빌드",
+            "토스 계좌 저장소 meta",
+            "기록 없음",
+        ),
+        _ => unjudgeable(
+            format!("토스 계좌 스냅샷에 {key} 없음"),
+            "토스 계좌 스냅샷",
+            "값 없음",
+        ),
+    });
 
     // Holdings: the account's lots and Toss's positions of its market, by symbol.
     let mut holdings: BTreeMap<String, Holding<'_>> = BTreeMap::new();
