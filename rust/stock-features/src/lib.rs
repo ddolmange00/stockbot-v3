@@ -22,12 +22,14 @@
 //! available, its latest revision; a value the layer cannot vouch for is undecidable with its
 //! cause, never zero or false.
 //!
-//! # Skeleton (the S6 compile contract)
+//! # Families
 //!
 //! The catalogue names every column the predicate table supplies, with its kind and its U
-//! meaning's cause; the families fill their values before the S7 replay. Until then a column
-//! answers undecidable with `FEATURE_NOT_BUILT{feature=<name>}` — a gap that says what it is,
-//! never a value.
+//! meaning's cause; a family fills a column's cells from the [`Sources`] (`families`), and a
+//! column whose family is not built yet answers undecidable with
+//! `FEATURE_NOT_BUILT{feature=<name>}` — a gap that says what it is, never a value. Built:
+//! `atr_14`, the session's VWAP and RVOL, the market-event age, the nine invalidation conditions
+//! and the two values PB-MOM and PB-EVT freeze.
 //!
 //! # What is not here
 //!
@@ -38,10 +40,14 @@
 
 pub mod anchors;
 pub mod catalogue;
+mod families;
 pub mod plan;
+pub mod sources;
 pub mod supply;
 
-pub use anchors::{BreakoutBar, BrokenBand, Subject, SubjectAnchors};
+pub use anchors::{BreakoutBar, BrokenBand, Subject, SubjectAnchors, params};
 pub use catalogue::{CATALOGUE, ColumnKind, ColumnSpec, NumberScale, Provision, spec};
+pub use families::volume;
 pub use plan::plan;
-pub use supply::{AsOf, FeatureError, FeatureLayer, Sources, Supplied};
+pub use sources::{HeldBar, SessionActivity, Sources};
+pub use supply::{AsOf, FeatureError, FeatureLayer, Supplied};

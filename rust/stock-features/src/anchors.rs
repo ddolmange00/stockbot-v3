@@ -5,6 +5,8 @@
 //! bar's follow-through, the session the entry filled in). The layer reads the value and nothing
 //! else of the state; it never writes it.
 
+use std::collections::BTreeMap;
+
 use chrono::NaiveDate;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
@@ -23,6 +25,18 @@ pub struct Subject {
     pub session: Option<String>,
     /// The anchors its windows start from.
     pub anchors: SubjectAnchors,
+    /// The package parameters its kernel columns read, by [`params`] key: the axis values the
+    /// host resolves for the subject — the same values the judgment layer's parameter columns
+    /// carry (one source).
+    pub params: BTreeMap<&'static str, i64>,
+}
+
+/// The keys of [`Subject::params`].
+pub mod params {
+    /// The package's invalidation buffer in bp (`invalidation.buffer_bps`) — PB-RET P3's
+    /// `level × (1 − b)`. The host states 0 for a package without an invalidation policy (the
+    /// tag's reading); none stated is the package input missing.
+    pub const INVALIDATION_BUFFER_BPS: &str = "invalidation_buffer_bps";
 }
 
 /// The breakout bar a PB-BRK scenario stands on (`BreakoutBar::Found`).
