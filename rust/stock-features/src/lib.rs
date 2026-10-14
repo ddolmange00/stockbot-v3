@@ -34,7 +34,10 @@
 //!
 //! The completed-bar history the kernels read ([`lanes`]: the bar store, the derived and weekly
 //! lanes) takes its facts through [`lanes::BarFact`] — what the lanes read of a fact, which the
-//! host implements over its stream facts — so the layer never names the stream's types.
+//! host implements over its stream facts — so the layer never names the stream's types. The
+//! regular-volume lane ([`regular_sessions`]: past sessions' regular totals, the RVOL baselines
+//! and the X-1 floors) reads past sessions through [`regular_sessions::RegularSessionSource`],
+//! which the host implements over its lake.
 //!
 //! # What is not here
 //!
@@ -48,6 +51,7 @@ pub mod catalogue;
 mod families;
 pub mod lanes;
 pub mod plan;
+pub mod regular_sessions;
 pub mod sources;
 pub mod supply;
 
