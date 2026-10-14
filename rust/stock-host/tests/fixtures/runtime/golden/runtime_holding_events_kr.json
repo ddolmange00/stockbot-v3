@@ -27,6 +27,7 @@
         ],
         "source": "test",
         "status": "LIVE",
+        "uncovered_causes": {},
         "uncovered_symbols": []
       },
       "ex_dividend": {

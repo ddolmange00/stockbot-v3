@@ -57,6 +57,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-llm", type=int, default=4)
     parser.add_argument("--model", default=DEFAULT_LOCAL_LLM_MODEL)
     parser.add_argument("--no-llm", action="store_true")
+    # The runner's deployments (pairs, in order): its holdings and open candidates pick the KR
+    # earnings rows (kr_earnings_calendar.v2 holds every KR instrument).
+    parser.add_argument("--runtime-state", action="append", default=[])
+    parser.add_argument("--shadow-config", action="append", default=[])
     return parser
 
 
@@ -76,10 +80,15 @@ def main(argv: list[str] | None = None) -> int:
                    if args.no_llm else probe(args.model))
             if not llm.available:
                 log(f"[{JOB}] 로컬 LLM 사용 불가 — {llm.reason} (발표 해석 칸은 사유로 남는다)")
+            if len(args.runtime_state) != len(args.shadow_config):
+                log(f"[{JOB}] --runtime-state 와 --shadow-config 의 수가 다르다 — 러너 보유·후보 없이 진행")
+                deployments: list[tuple[Path, tuple[Path, ...]]] = []
+            else:
+                deployments = [(Path(s), (Path(c),)) for s, c in zip(args.runtime_state, args.shadow_config, strict=True)]
             result = calendar.run(
                 state_dir=state_dir, observe_dir=_anchored(args.observe_dir), now=now(), llm=llm,
                 release_days=args.release_days, max_llm=args.max_llm, log=log,
-                chat_fn=session.chat,
+                chat_fn=session.chat, deployments=deployments,
             )
     except RuntimeError as exc:
         log(f"[{JOB}] {exc}")

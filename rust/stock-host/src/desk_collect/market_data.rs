@@ -26,8 +26,8 @@
 //! | `linked_ideas` | 5 min | `linked_ideas.json` | [`linked_ideas`] |
 //!
 //! The keyed axes read their producer keys ([`super::producer`]); `kr_earnings` reads the
-//! runner's deployments (`--runtime-state` / `--shadow-config`), `public_figures` and
-//! `linked_ideas` the config directory's registries.
+//! analysis lake (`--analysis-root`, no network), `public_figures` and `linked_ideas` the config
+//! directory's registries.
 
 use std::path::{Path, PathBuf};
 
@@ -249,7 +249,7 @@ async fn run_axis<H: PublicJson, A>(
     match name {
         "us_market_brief" => super::us_market_brief::us_market_brief(ctx, now).await,
         "kr_market_news" => super::kr_market_news::kr_market_news(ctx, now).await,
-        "kr_earnings" => super::kr_earnings::kr_earnings(ctx, now).await,
+        "kr_earnings" => super::kr_earnings::kr_earnings(ctx, now),
         "public_figures" => super::public_figures::public_figures(ctx, now).await,
         "open_gap_forecast" => open_gap_forecast(&state_dir, now),
         "linked_ideas" => {

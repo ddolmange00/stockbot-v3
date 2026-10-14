@@ -61,6 +61,12 @@ struct Built {
     ai: AiDate,
 }
 
+/// The runner's KR interest the calendar shows earnings for: every symbol of the fixture's
+/// `kr_earnings.by_symbol` (the materializer reads it from the runner's statements).
+fn kr_interest() -> Vec<String> {
+    ["005930", "000660", "035720"].map(String::from).to_vec()
+}
+
 fn build(importer: &Importer, now: i64) -> Built {
     let ctx = Context::new(importer, &FixedProcess::gone(), now);
     let s = &importer.sources;
@@ -75,7 +81,7 @@ fn build(importer: &Importer, now: i64) -> Built {
     Built {
         briefing: briefing_out,
         sector_flow: briefing::sector_flow(&view),
-        calendar: briefing::calendar(&view),
+        calendar: briefing::calendar(&view, &kr_interest()),
         events: briefing::event_radar(&view),
         automation: briefing::automation(&view),
         top5: briefing::candidates(&view, Some(briefing::TOP_CANDIDATES)),

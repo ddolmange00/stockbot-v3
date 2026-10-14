@@ -419,12 +419,14 @@ fn models_of(importer: &Importer, now_us: i64) -> Vec<(&'static str, Value)> {
     let names = NameIndex::build(&s.kr_master.outcome, &s.us_master.outcome);
     let view = View::new(&ctx, &names);
     let data = |output: ModelOutput| output.data;
+    // The runner's KR interest (the materializer reads it from the runner's statements).
+    let kr_interest = ["005930", "252990"].map(String::from);
     vec![
         ("safety", data(models::safety(&ctx))),
         ("index_strip", data(models::index_strip(&ctx))),
         ("briefing", data(briefing::briefing(&view))),
         ("sector_flow", data(briefing::sector_flow(&view))),
-        ("calendar", data(briefing::calendar(&view))),
+        ("calendar", data(briefing::calendar(&view, &kr_interest))),
         ("event_radar", data(briefing::event_radar(&view))),
         ("automation", data(briefing::automation(&view))),
         ("candidates", data(briefing::candidates(&view, None))),

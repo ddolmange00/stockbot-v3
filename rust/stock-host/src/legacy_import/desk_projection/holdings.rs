@@ -10,7 +10,7 @@
 //!
 //! | axis | KR source | US |
 //! |---|---|---|
-//! | `earnings` | `kr_earnings_calendar.json` (DART pattern backcast L3 / statutory L4, labels kept) | `ABSENT` |
+//! | `earnings` | `kr_earnings_calendar.json` v2 by symbol (`desk_collect::kr_earnings`: filing pattern L3 / statutory L4) — the held symbols picked, each uncovered one with its cause | `ABSENT` |
 //! | `management_designation`, `trading_halt` | `kr_holding_status.v1.json` (KIS `inquire-price` status per held symbol) | `UNSUPPORTED` |
 //! | `ex_dividend` | canonical lake `corporate_actions` `DIVIDEND` rows (depository schedule `kis_ksd` · DART 현금ㆍ현물배당결정), as known now ([`DividendSource`], `stock_data::adjust::dividends`) — ex-date placed on the exchange calendar | the same ledger (Massive · Tiingo · KIS overseas rights) |
 //! | `accumulate_review` | `ABSENT` (no §7-2 review deadline in the runner's book) | `ABSENT` |
@@ -293,7 +293,7 @@ fn kr_earnings(read: &JsonRead, symbols: &[String], today: &str) -> (Value, Valu
         JsonRead::Missing => {
             return (
                 json!({"status": "MISSING", "rows": null,
-                       "blank_reason": "실적 캘린더 캐시 없음 — kr_earnings 수집 첫 배치 전 또는 DART_API_KEY 미배선"}),
+                       "blank_reason": "실적 캘린더 캐시 없음 — desk-collect 의 kr_earnings 첫 실행 전"}),
                 Value::Null,
             );
         }
@@ -320,24 +320,22 @@ fn kr_earnings(read: &JsonRead, symbols: &[String], today: &str) -> (Value, Valu
             }
         },
     };
-    let wanted: BTreeSet<&str> = symbols.iter().map(String::as_str).collect();
-    let calendar: Vec<&Map<String, Value>> = raw
-        .get("rows")
-        .and_then(Value::as_array)
-        .map(|rows| rows.iter().filter_map(Value::as_object).collect())
-        .unwrap_or_default();
-    let covered: BTreeSet<&str> = calendar
+    // `kr_earnings_calendar.v2`: every KR instrument by symbol (`desk_collect::kr_earnings`) — this
+    // view picks the holdings. A file of the earlier shape (a candidate list's rows) is not read.
+    if raw.get("schema").and_then(Value::as_str)
+        != Some(crate::desk_collect::kr_earnings::KR_EARNINGS_CALENDAR_SCHEMA)
+    {
+        return (
+            json!({"status": "STALE", "rows": null,
+                   "blank_reason": "실적 캘린더가 이전 판(후보 목록의 행) — 다음 수집이 종목별 판으로 다시 씀"}),
+            Value::Null,
+        );
+    }
+    let by_symbol = raw.get("by_symbol").and_then(Value::as_object);
+    let unavailable = raw.get("unavailable").and_then(Value::as_object);
+    let mut rows: Vec<&Map<String, Value>> = symbols
         .iter()
-        .filter_map(|row| row.get("symbol").and_then(Value::as_str))
-        .collect();
-    let mut rows: Vec<&Map<String, Value>> = calendar
-        .iter()
-        .copied()
-        .filter(|row| {
-            row.get("symbol")
-                .and_then(Value::as_str)
-                .is_some_and(|s| wanted.contains(s))
-        })
+        .filter_map(|symbol| by_symbol?.get(symbol)?.as_object())
         .collect();
     let text = |row: &Map<String, Value>, key: &str| {
         row.get(key)
@@ -357,7 +355,23 @@ fn kr_earnings(read: &JsonRead, symbols: &[String], today: &str) -> (Value, Valu
     let uncovered: Vec<&str> = symbols
         .iter()
         .map(String::as_str)
-        .filter(|s| !covered.contains(s))
+        .filter(|s| by_symbol.is_none_or(|rows| !rows.contains_key(*s)))
+        .collect();
+    // Why each: the axis' cause, else the instrument has no filed periods in the lake at all (no
+    // periodic report received either).
+    let uncovered_causes: Map<String, Value> = uncovered
+        .iter()
+        .map(|symbol| {
+            let cause = unavailable
+                .and_then(|causes| causes.get(*symbol))
+                .cloned()
+                .unwrap_or_else(|| {
+                    json!({"owner": crate::desk_collect::kr_earnings::CAUSE_OWNER,
+                           "code": crate::desk_collect::kr_earnings::NO_PERIODIC_FILING,
+                           "args": {}})
+                });
+            ((*symbol).to_string(), cause)
+        })
         .collect();
     let kst_date = raw.get("kst_date").and_then(Value::as_str);
     let (fresh, stale) = freshness(kst_date, today);
@@ -379,7 +393,7 @@ fn kr_earnings(read: &JsonRead, symbols: &[String], today: &str) -> (Value, Valu
         (
             "PARTIAL",
             Some(format!(
-                "실적 캘린더가 보유 {}종목을 다루지 않음({}) — '실적 없음'이 아니라 '조회 안 됨'",
+                "보유 {}종목의 다음 정기보고서 제출일이 없음({})",
                 uncovered.len(),
                 uncovered.join(", ")
             )),
@@ -404,6 +418,7 @@ fn kr_earnings(read: &JsonRead, symbols: &[String], today: &str) -> (Value, Valu
             "blank_reason": reason,
             "rows": projected,
             "uncovered_symbols": uncovered,
+            "uncovered_causes": uncovered_causes,
             "kst_date": kst_date,
             "source": str_only(raw.get("source")),
             "freshness": fresh,
@@ -783,8 +798,10 @@ mod tests {
     fn a_held_symbol_the_calendar_skipped_is_uncovered_not_eventless() {
         let book = Book::Held(vec![held("005930"), held("000660")]);
         let earnings = JsonRead::Loaded(json!({
+            "schema": crate::desk_collect::kr_earnings::KR_EARNINGS_CALENDAR_SCHEMA,
             "kst_date": "2026-10-05", "source": "test",
-            "rows": [{"symbol": "005930", "date": "2026-10-05", "basis": "statutory"}],
+            "by_symbol": {"005930": {"symbol": "005930", "date": "2026-10-05", "basis": "statutory"}},
+            "unavailable": {},
         }));
         let status = JsonRead::Missing;
         let out = project(
@@ -800,6 +817,11 @@ mod tests {
         let axis = &out["axes"]["earnings"];
         assert_eq!(axis["status"], "PARTIAL");
         assert_eq!(axis["uncovered_symbols"], json!(["000660"]));
+        // Neither a row nor a cause from the axis: the instrument has no filed periods at all.
+        assert_eq!(
+            axis["uncovered_causes"]["000660"]["code"],
+            crate::desk_collect::kr_earnings::NO_PERIODIC_FILING
+        );
         // A statutory deadline is not an announcement date.
         assert_eq!(out["earnings_today"], json!([]));
     }

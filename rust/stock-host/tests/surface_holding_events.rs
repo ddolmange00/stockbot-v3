@@ -100,13 +100,15 @@ fn collect(root: &Path) {
         root,
         "kr_earnings_calendar.json",
         &json!({
+            "schema": "kr_earnings_calendar.v2",
             "kst_date": today, "generated_at_utc": "2023-11-14T21:00:00+00:00", "source": "test",
-            "rows": [
-                {"symbol": "000660", "date": today, "basis": "pattern", "estimated": true,
-                 "n_samples": 8, "deadline": "2024-01-14"},
-                {"symbol": "005930", "date": today, "basis": "pattern", "estimated": true,
-                 "n_samples": 8, "deadline": "2024-01-14"},
-            ],
+            "by_symbol": {
+                "000660": {"symbol": "000660", "date": today, "basis": "pattern", "estimated": true,
+                           "n_samples": 8, "deadline": "2024-01-14"},
+                "005930": {"symbol": "005930", "date": today, "basis": "pattern", "estimated": true,
+                           "n_samples": 8, "deadline": "2024-01-14"},
+            },
+            "unavailable": {},
         }),
     );
     write(

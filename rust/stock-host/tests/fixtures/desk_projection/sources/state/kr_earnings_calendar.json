@@ -1,65 +1,103 @@
 {
+  "schema": "kr_earnings_calendar.v2",
   "kst_date": "2026-10-03",
   "generated_at_utc": "2026-10-02T15:00:54.535765+00:00",
-  "source": "DART pattern-backcast (L3) + statutory fallback (L4) — L1 KIND/L2 IR 미배선",
-  "rows": [
-    {
+  "source": "정기보고서 접수일 패턴(L3) · 법정 기한(L4) — 분석 lake 재무 기간 · KIS 마스터 결산월, 잠정실적 · IR 공시는 읽지 않음",
+  "inputs": {
+    "periods_generation": 3,
+    "kst_date": "2026-10-03",
+    "utc_date": "2026-10-02"
+  },
+  "row_count": 7,
+  "by_symbol": {
+    "252990": {
       "symbol": "252990",
       "date": "2026-11-11",
+      "deadline": "2026-11-14",
       "basis": "pattern",
       "estimated": true,
       "n_samples": 12,
-      "deadline": "2026-11-14"
+      "report": "분기보고서 (3분기)",
+      "period_end": "2026-09-30",
+      "overdue": false
     },
-    {
+    "149950": {
       "symbol": "149950",
       "date": "2026-11-11",
+      "deadline": "2026-11-14",
       "basis": "pattern",
       "estimated": true,
       "n_samples": 11,
-      "deadline": "2026-11-14"
+      "report": "분기보고서 (3분기)",
+      "period_end": "2026-09-30",
+      "overdue": false
     },
-    {
+    "046890": {
       "symbol": "046890",
       "date": "2026-11-11",
+      "deadline": "2026-11-14",
       "basis": "pattern",
       "estimated": true,
       "n_samples": 17,
-      "deadline": "2026-11-14"
+      "report": "분기보고서 (3분기)",
+      "period_end": "2026-09-30",
+      "overdue": false
     },
-    {
+    "005690": {
       "symbol": "005690",
       "date": "2026-11-12",
+      "deadline": "2026-11-14",
       "basis": "pattern",
       "estimated": true,
       "n_samples": 7,
-      "deadline": "2026-11-14"
+      "report": "분기보고서 (3분기)",
+      "period_end": "2026-09-30",
+      "overdue": false
     },
-    {
+    "103590": {
       "symbol": "103590",
       "date": "2026-11-13",
+      "deadline": "2026-11-14",
       "basis": "pattern",
       "estimated": true,
       "n_samples": 6,
-      "deadline": "2026-11-14"
+      "report": "분기보고서 (3분기)",
+      "period_end": "2026-09-30",
+      "overdue": false
     },
-    {
+    "080220": {
       "symbol": "080220",
       "date": "2026-11-13",
+      "deadline": "2026-11-14",
       "basis": "pattern",
       "estimated": true,
       "n_samples": 6,
-      "deadline": "2026-11-14"
+      "report": "분기보고서 (3분기)",
+      "period_end": "2026-09-30",
+      "overdue": false
     },
-    {
+    "005930": {
       "symbol": "005930",
-      "date": "2026-10-28",
-      "basis": "statutory",
-      "estimated": false,
-      "n_samples": null,
+      "date": "2026-11-14",
       "deadline": "2026-11-14",
-      "extra": "dropped"
+      "basis": "statutory",
+      "estimated": true,
+      "n_samples": 0,
+      "report": "분기보고서 (3분기)",
+      "period_end": "2026-09-30",
+      "overdue": false
+    }
+  },
+  "unavailable": {
+    "000660": {
+      "owner": "collect",
+      "code": "COLLECT_FISCAL_MONTH_MISSING",
+      "args": {}
     },
-    "not a row"
-  ]
+    "035720": {
+      "owner": "collect",
+      "code": "COLLECT_NO_PERIODIC_FILING",
+      "args": {}
+    }
+  }
 }

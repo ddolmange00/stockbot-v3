@@ -401,19 +401,6 @@ mod tests {
             });
             async move { answer }
         }
-
-        fn get_bytes_keyed(
-            &self,
-            url: &str,
-            _params: &[(&str, &str)],
-            _timeout: Duration,
-        ) -> impl std::future::Future<Output = Result<Vec<u8>, PublicHttpError>> + Send {
-            let answer = Err(PublicHttpError {
-                kind: "ConnectError",
-                detail: format!("no binary call expected to {url}"),
-            });
-            async move { answer }
-        }
     }
 
     fn bybit_context(http: BybitHttp, now: &str) -> DeskContext<BybitHttp, ScriptedKis> {

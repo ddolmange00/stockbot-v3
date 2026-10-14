@@ -775,7 +775,7 @@
         "at": null,
         "at_blank_reason": {
           "code": "UNJUDGEABLE",
-          "input": "kr_earnings_calendar.json rows[].date",
+          "input": "kr_earnings_calendar.json by_symbol[].date",
           "quality": "시각 없음",
           "text": "실적 일정 원천이 날짜만 줌 — 발표 시각 없음"
         },
@@ -787,21 +787,21 @@
           "deadline": null,
           "deadline_blank_reason": {
             "code": "UNJUDGEABLE",
-            "input": "kr_earnings_calendar.json rows[].deadline",
+            "input": "kr_earnings_calendar.json by_symbol[].deadline",
             "quality": "값 없음",
             "text": "실적 일정 원천 행에 법정 공시 기한(deadline) 없음"
           },
           "estimated": null,
           "estimated_blank_reason": {
             "code": "UNJUDGEABLE",
-            "input": "kr_earnings_calendar.json rows[].estimated",
+            "input": "kr_earnings_calendar.json by_symbol[].estimated",
             "quality": "값 없음",
             "text": "실적 일정 원천 행에 추정일 여부(estimated) 없음"
           },
           "n_samples": null,
           "n_samples_blank_reason": {
             "code": "UNJUDGEABLE",
-            "input": "kr_earnings_calendar.json rows[].n_samples",
+            "input": "kr_earnings_calendar.json by_symbol[].n_samples",
             "quality": "값 없음",
             "text": "실적 일정 원천 행에 패턴 추정 표본 수(n_samples) 없음"
           }
@@ -815,7 +815,7 @@
         "importance": null,
         "importance_blank_reason": {
           "code": "UNJUDGEABLE",
-          "input": "kr_earnings_calendar.json rows[]",
+          "input": "kr_earnings_calendar.json by_symbol[]",
           "quality": "등급 없음",
           "text": "실적 일정에 중요도 없음 — 생산자가 등급을 매기지 않음"
         },
@@ -952,7 +952,7 @@
         "at": null,
         "at_blank_reason": {
           "code": "UNJUDGEABLE",
-          "input": "kr_earnings_calendar.json rows[].date",
+          "input": "kr_earnings_calendar.json by_symbol[].date",
           "quality": "시각 없음",
           "text": "실적 일정 원천이 날짜만 줌 — 발표 시각 없음"
         },
@@ -974,7 +974,7 @@
         "importance": null,
         "importance_blank_reason": {
           "code": "UNJUDGEABLE",
-          "input": "kr_earnings_calendar.json rows[]",
+          "input": "kr_earnings_calendar.json by_symbol[]",
           "quality": "등급 없음",
           "text": "실적 일정에 중요도 없음 — 생산자가 등급을 매기지 않음"
         },
@@ -1043,7 +1043,7 @@
         "at": null,
         "at_blank_reason": {
           "code": "UNJUDGEABLE",
-          "input": "kr_earnings_calendar.json rows[].date",
+          "input": "kr_earnings_calendar.json by_symbol[].date",
           "quality": "시각 없음",
           "text": "실적 일정 원천이 날짜만 줌 — 발표 시각 없음"
         },
@@ -1054,28 +1054,28 @@
           "basis": null,
           "basis_blank_reason": {
             "code": "UNJUDGEABLE",
-            "input": "kr_earnings_calendar.json rows[].basis",
+            "input": "kr_earnings_calendar.json by_symbol[].basis",
             "quality": "값 없음",
             "text": "실적 일정 원천 행에 발표일 추정 근거(basis — 패턴·법정 기한) 없음"
           },
           "deadline": null,
           "deadline_blank_reason": {
             "code": "UNJUDGEABLE",
-            "input": "kr_earnings_calendar.json rows[].deadline",
+            "input": "kr_earnings_calendar.json by_symbol[].deadline",
             "quality": "값 없음",
             "text": "실적 일정 원천 행에 법정 공시 기한(deadline) 없음"
           },
           "estimated": null,
           "estimated_blank_reason": {
             "code": "UNJUDGEABLE",
-            "input": "kr_earnings_calendar.json rows[].estimated",
+            "input": "kr_earnings_calendar.json by_symbol[].estimated",
             "quality": "값 없음",
             "text": "실적 일정 원천 행에 추정일 여부(estimated) 없음"
           },
           "n_samples": null,
           "n_samples_blank_reason": {
             "code": "UNJUDGEABLE",
-            "input": "kr_earnings_calendar.json rows[].n_samples",
+            "input": "kr_earnings_calendar.json by_symbol[].n_samples",
             "quality": "값 없음",
             "text": "실적 일정 원천 행에 패턴 추정 표본 수(n_samples) 없음"
           }
@@ -1089,7 +1089,7 @@
         "importance": null,
         "importance_blank_reason": {
           "code": "UNJUDGEABLE",
-          "input": "kr_earnings_calendar.json rows[]",
+          "input": "kr_earnings_calendar.json by_symbol[]",
           "quality": "등급 없음",
           "text": "실적 일정에 중요도 없음 — 생산자가 등급을 매기지 않음"
         },

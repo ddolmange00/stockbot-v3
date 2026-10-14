@@ -1639,8 +1639,10 @@ struct Event {
 }
 
 /// `ui.calendar.v1` — every scheduled item of both markets (and the foreign
-/// schedule), ordered by `date` then `at`, then market and id.
-pub fn calendar(view: &View<'_>) -> ModelOutput {
+/// schedule), ordered by `date` then `at`, then market and id. `kr_interest`: the KR symbols whose
+/// next periodic report is shown — the runner's holdings, then its open candidates
+/// (`runtime::interest_symbols`; lead 6e 2026-10-14).
+pub fn calendar(view: &View<'_>, kr_interest: &[String]) -> ModelOutput {
     let mut events: Vec<Event> = Vec::new();
     let (us, us_state) = view.state("us_market");
     let (analysis, analysis_state) = view.state("macro_release_analysis");
@@ -1823,14 +1825,24 @@ pub fn calendar(view: &View<'_>) -> ModelOutput {
         });
     }
 
+    // Every KR instrument's next filing is in the file (`kr_earnings_calendar.v2`); the calendar
+    // shows `kr_interest`'s.
     let (kr_earnings, kr_earnings_state) = view.state("kr_earnings");
-    for earning in rows_of(kr_earnings, "rows") {
-        events.push(earnings_event(
-            view,
-            "KR",
-            earning,
-            &["basis", "estimated", "n_samples", "deadline"],
-        ));
+    let by_symbol = kr_earnings
+        .and_then(|section| section.get("by_symbol"))
+        .and_then(Value::as_object);
+    for symbol in kr_interest {
+        if let Some(earning) = by_symbol
+            .and_then(|rows| rows.get(symbol))
+            .and_then(Value::as_object)
+        {
+            events.push(earnings_event(
+                view,
+                "KR",
+                earning,
+                &["basis", "estimated", "n_samples", "deadline"],
+            ));
+        }
     }
     for earning in rows_of(us, "earnings") {
         events.push(earnings_event(
@@ -2284,7 +2296,7 @@ fn reason_kr_macro(row: &mut Value, macro_row: &Map<String, Value>) {
 /// the calendar row does not state (`kr_earnings_calendar.json` / `us_market_brief.json`).
 fn reason_earnings_facts(facts: &mut Value, market: &str, earning: &Map<String, Value>) {
     let source = if market == "KR" {
-        "kr_earnings_calendar.json rows[]"
+        "kr_earnings_calendar.json by_symbol[]"
     } else {
         "us_market earnings"
     };
@@ -2330,7 +2342,7 @@ fn reason_earnings(
     name_reason: Option<&str>,
 ) {
     let source = if market == "KR" {
-        "kr_earnings_calendar.json rows[]"
+        "kr_earnings_calendar.json by_symbol[]"
     } else {
         "us_market earnings"
     };

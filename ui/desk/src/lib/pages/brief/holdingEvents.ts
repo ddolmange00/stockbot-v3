@@ -6,9 +6,11 @@
  *   "지났는지"뿐).
  * - 보유를 못 읽었으면(러너 미가동 등) 표지 없이 서버 사유 한 줄. "일정 없음"으로 보이지 않는다.
  * - LIVE · EMPTY 가 아닌 축(원천 없음·미지원·낡음·일부·손상)은 사유를 모아 한 표지로 — 표지 글자는 상태 사전, 사유는 서버 원문.
+ *   실적일 축의 제출일 없는 보유 종목은 종목마다 서버 원인(사유 레지스트리 말)을 붙인다.
  */
 import { NO_REASON } from '../../blank';
 import { say } from '../../glossary';
+import { reasonTerm } from '../../reasons.svelte';
 import type { AxisStatus, ExDividendRow, HoldingEventAxisKey, HoldingEventsData } from '../../data/holdingEvents';
 import { HOLDING_EVENT_AXES } from '../../data/holdingEvents';
 
@@ -115,6 +117,8 @@ export function holdingEventsView(d: HoldingEventsData): HoldingEventsView {
     if (axis === 'ex_dividend' && d.axes.ex_dividend.symbols_without_ledger_rows.length > 0) {
       why += ` (원장에 배당 행이 없는 보유: ${d.axes.ex_dividend.symbols_without_ledger_rows.join(', ')})`;
     }
+    const causes = axis === 'earnings' ? Object.entries(d.axes.earnings.uncovered_causes) : [];
+    if (causes.length > 0) why += ` (${causes.map(([symbol, ref]) => `${symbol} ${reasonTerm(ref).text}`).join(' · ')})`;
     const word = a.status === 'LIVE' ? '' : ` ${say('status', a.status)}`;
     notes.push({ axis, status: a.status, line: `${AXIS_LABEL[axis]}${word} — ${why}` });
   }

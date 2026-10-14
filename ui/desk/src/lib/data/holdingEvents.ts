@@ -95,6 +95,15 @@ export interface EarningsAxis extends AxisBase {
   rows: EarningsRow[] | null;
   /** 캘린더가 다루지 않은 보유 종목 — "실적 없음"이 아니라 "조회 안 됨". */
   uncovered_symbols: string[];
+  /** 그 종목별 원인(사유 레지스트리 `{owner, code, args}` — 결산월 원천 없음 · 접수된 정기보고서 없음). */
+  uncovered_causes: Readonly<Record<string, UncoveredCause>>;
+}
+
+/** 사유 레지스트리 한 건(서버가 낸 그대로). */
+export interface UncoveredCause {
+  owner: string;
+  code: string;
+  args: Readonly<Record<string, unknown>>;
 }
 
 export interface StatusAxis extends AxisBase {
@@ -278,6 +287,24 @@ function axisBase(o: Obj, path: string): AxisBase {
   };
 }
 
+function optCauses(o: Obj, key: string, path: string): Record<string, UncoveredCause> {
+  const v = opt(o, key);
+  if (v === undefined || v === null) return {};
+  const m = obj(v, `${path}.${key}`);
+  const out: Record<string, UncoveredCause> = {};
+  for (const [symbol, raw] of Object.entries(m)) {
+    const p = `${path}.${key}.${symbol}`;
+    const c = obj(raw, p);
+    const args = opt(c, 'args');
+    out[symbol] = {
+      owner: str(has(c, 'owner', p), `${p}.owner`),
+      code: str(has(c, 'code', p), `${p}.code`),
+      args: args === undefined || args === null ? {} : obj(args, `${p}.args`),
+    };
+  }
+  return out;
+}
+
 function optStrList(o: Obj, key: string, path: string): string[] {
   const v = opt(o, key);
   return v === undefined || v === null ? [] : strList(v, `${path}.${key}`);
@@ -330,7 +357,12 @@ function parseAxes(value: unknown, path: string, sink: RowDefect[]): HoldingEven
     },
     management_designation: status('management_designation'),
     trading_halt: status('trading_halt'),
-    earnings: { ...axisBase(e, ep), rows: rowsOrNull(e, ep, parseEarningsRow, sink), uncovered_symbols: optStrList(e, 'uncovered_symbols', ep) },
+    earnings: {
+      ...axisBase(e, ep),
+      rows: rowsOrNull(e, ep, parseEarningsRow, sink),
+      uncovered_symbols: optStrList(e, 'uncovered_symbols', ep),
+      uncovered_causes: optCauses(e, 'uncovered_causes', ep),
+    },
     accumulate_review: opaque('accumulate_review'),
   };
 }

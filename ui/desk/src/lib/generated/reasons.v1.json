@@ -3517,6 +3517,56 @@
       "legacy": true
     },
     {
+      "owner": "collect",
+      "code": "COLLECT_FISCAL_MONTH_MISSING",
+      "ko": "결산월 원천 없음 — 다음 정기보고서 제출일을 추정하지 않음",
+      "detail": "1단 분석이 적는 결산월(KIS 마스터 · SEC 영수증)이 이 종목에 없다 — 결산월 없이는 보고서 기간과 법정 기한을 정하지 못한다",
+      "kind": "data_gap",
+      "severity": "info",
+      "family": "input_state",
+      "input_state": "MISSING",
+      "input": "company_profile",
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [
+        "KR"
+      ],
+      "market_note": "국장 정기보고서 제출일 계산의 원인(미장 실적일은 Finnhub 일정)",
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "collect",
+      "code": "COLLECT_NO_PERIODIC_FILING",
+      "ko": "접수된 정기보고서 없음 — 다음 제출일을 추정하지 않음",
+      "detail": "분석 lake 의 재무 기간에 이 종목의 정기보고서 접수일이 없다(그 시점까지 알려진 것 기준)",
+      "kind": "data_gap",
+      "severity": "info",
+      "family": "input_state",
+      "input_state": "MISSING",
+      "input": "financials",
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [
+        "KR"
+      ],
+      "market_note": "국장 정기보고서 제출일 계산의 원인(미장 실적일은 Finnhub 일정)",
+      "retired": null,
+      "legacy": false
+    },
+    {
       "owner": "desk",
       "code": "CUT_BEFORE_SESSION",
       "ko": "그 세션 직전에 시계열이 잘려 포착 측정에서 뺌",

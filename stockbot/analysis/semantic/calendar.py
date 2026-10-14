@@ -26,7 +26,7 @@ Output: ``<observe>/semantic/calendar_semantic.json`` (``calendar_semantic.v1``)
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -234,6 +234,7 @@ def run(
     release_days: int = 14,
     max_llm: int = 4,
     log: Callable[[str], None] = print,
+    deployments: Sequence[tuple[Path, Sequence[Path]]] = (),
 ) -> RunResult:
     now_utc = now.astimezone(UTC)
     now_iso = now_utc.isoformat()
@@ -286,12 +287,23 @@ def run(
         inputs["kr_macro_calendar"] = {"status": "MISSING" if not (state_dir / "kr_macro_calendar.json").exists() else "UNREADABLE"}
 
     kr_earn = read_json_or_none(state_dir / "kr_earnings_calendar.json")
-    if isinstance(kr_earn, dict):
-        rows = [r for r in kr_earn.get("rows") or [] if isinstance(r, Mapping)]
-        inputs["kr_earnings_calendar"] = {"status": "READ", "rows": len(rows)}
+    if isinstance(kr_earn, dict) and kr_earn.get("schema") == "kr_earnings_calendar.v2":
+        # Every KR instrument by symbol (the Rust desk-collect kr_earnings axis): the runner's own
+        # interest - its holdings, then its open candidates - picks (lead 6e 2026-10-14).
+        from stockbot.analysis.analysis_refresh_universe import runner_symbols
+
+        held, live, notes = (
+            runner_symbols(deployments, "KR") if deployments
+            else ([], [], ["러너 배포 미지정(--runtime-state · --shadow-config) — 고를 보유·후보 종목 없음"])
+        )
+        by_symbol = kr_earn.get("by_symbol") if isinstance(kr_earn.get("by_symbol"), Mapping) else {}
+        rows = [by_symbol[s] for s in dict.fromkeys([*held, *live]) if isinstance(by_symbol.get(s), Mapping)]
+        inputs["kr_earnings_calendar"] = {"status": "READ", "rows": len(rows), **({"notes": notes} if notes else {})}
         for row in rows:
             symbol = str(row.get("symbol") or "")
             put(f"KR:EARN:{symbol}:{_date(row.get('date')) or ''}", "KR", "EARNINGS", symbol or None)
+    elif isinstance(kr_earn, dict):
+        inputs["kr_earnings_calendar"] = {"status": "STALE_SHAPE", "reason": "이전 판(후보 목록의 행) — 다음 수집이 종목별 판으로 다시 씀"}
     else:
         inputs["kr_earnings_calendar"] = {"status": "MISSING" if not (state_dir / "kr_earnings_calendar.json").exists() else "UNREADABLE"}
 

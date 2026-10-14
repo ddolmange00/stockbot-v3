@@ -146,7 +146,7 @@ axum = { workspace = true }
 reqwest = { workspace = true }
 brotli = { workspace = true }
 flate2 = { workspace = true }
-# desk_collect::xmltree: the market-data axes' XML (public figure feeds, DART CORPCODE.xml).
+# desk_collect::xmltree: the public figure feeds' XML (RSS / Atom).
 quick-xml = { workspace = true }
 
 [dev-dependencies]

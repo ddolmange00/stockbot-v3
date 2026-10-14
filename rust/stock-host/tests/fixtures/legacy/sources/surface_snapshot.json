@@ -602,8 +602,8 @@
     "error_code": null
   },
   "kr_earnings": {
-    "rows": [
-      {
+    "by_symbol": {
+      "005930": {
         "symbol": "005930",
         "date": "2026-10-08",
         "basis": "statutory",
@@ -611,7 +611,7 @@
         "n_samples": null,
         "deadline": null
       },
-      {
+      "000660": {
         "symbol": "000660",
         "date": "2026-10-23",
         "basis": "pattern",
@@ -619,7 +619,7 @@
         "n_samples": 8,
         "deadline": "2026-11-14"
       },
-      {
+      "035720": {
         "symbol": "035720",
         "date": "2026-11-06",
         "basis": null,
@@ -627,7 +627,8 @@
         "n_samples": null,
         "deadline": null
       }
-    ],
+    },
+    "unavailable": {},
     "kst_date": "2026-09-23",
     "source": "DART+pattern",
     "blank_reason": null,

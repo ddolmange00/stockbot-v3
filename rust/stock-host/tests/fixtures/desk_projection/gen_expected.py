@@ -43,6 +43,11 @@ Hand edits since the freeze (each a contract change, not Python output):
   a time, the envelope's ``as_of`` (``full_a``, ``full_b``); ``empty`` has no store rows, so its
   ``fetched_at_utc`` is ``null`` with ``fetched_at_utc_blank_reason`` (``NOT_READY``: the job has
   not published its facts — the section is never dated by the heartbeat). Nothing else moved.
+* 2026-10-14 (lead 6e, 84): ``kr_earnings_calendar.v2`` — the collector's file
+  (``sources/state/kr_earnings_calendar.json``) holds every KR instrument by symbol with the causes
+  of those without a next filing; the ``kr_earnings`` section keeps ``by_symbol`` and
+  ``unavailable`` whole (no ``rows``; the consumers pick their symbols) and the missing file's
+  ``blank_reason`` names the desk-collect axis (``empty``). Nothing else moved.
 """
 from __future__ import annotations
 

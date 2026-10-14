@@ -125,14 +125,6 @@ pub trait PublicJson {
         headers: &[(&str, &str)],
         timeout: Duration,
     ) -> impl std::future::Future<Output = Result<Value, PublicHttpError>> + Send;
-    /// `GET url?params` within `timeout` with a producer key in the query: a 2xx answer's bytes
-    /// (the DART `corpCode.xml` ZIP of `kr_earnings`).
-    fn get_bytes_keyed(
-        &self,
-        url: &str,
-        params: &[(&str, &str)],
-        timeout: Duration,
-    ) -> impl std::future::Future<Output = Result<Vec<u8>, PublicHttpError>> + Send;
 }
 
 impl PublicJson for PublicHttp {
@@ -172,15 +164,6 @@ impl PublicJson for PublicHttp {
     ) -> impl std::future::Future<Output = Result<Value, PublicHttpError>> + Send {
         PublicHttp::get_json_keyed(self, url, params, headers, timeout)
     }
-
-    fn get_bytes_keyed(
-        &self,
-        url: &str,
-        params: &[(&str, &str)],
-        timeout: Duration,
-    ) -> impl std::future::Future<Output = Result<Vec<u8>, PublicHttpError>> + Send {
-        PublicHttp::get_bytes_keyed(self, url, params, timeout)
-    }
 }
 
 /// The clock the axes stamp their values with (`utc_now()` in Python): the wall clock in
@@ -208,10 +191,9 @@ pub struct DeskContext<H, A> {
     pub config_dir: PathBuf,
     /// The producer API keys of the market-data axes ([`producer::PRODUCER_KEYS`] only).
     pub producer: producer::ProducerKeys,
-    /// The Rust Shadow runner's deployments (`--runtime-state` + `--shadow-config` pairs): the
-    /// state directory whose `runtime.sqlite` is read (read-only) for the held KR symbols, and
-    /// that deployment's `shadow_config.v1` files; empty = not given.
-    pub runtime_deployments: Vec<(PathBuf, Vec<PathBuf>)>,
+    /// The analysis lake (`data/lake/analysis`): the filed periods and fiscal months `kr_earnings`
+    /// reads; empty = not given.
+    pub analysis_root: PathBuf,
     clock: Clock,
 }
 
@@ -237,7 +219,7 @@ impl<H, A> DeskContext<H, A> {
             us_calendar,
             config_dir: PathBuf::new(),
             producer: producer::ProducerKeys::absent("--producer-env-file not given"),
-            runtime_deployments: Vec::new(),
+            analysis_root: PathBuf::new(),
             clock,
         }
     }

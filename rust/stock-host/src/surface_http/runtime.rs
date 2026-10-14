@@ -1752,6 +1752,33 @@ pub(super) fn market_candidates<'r>(
         .collect()
 }
 
+/// The runner's own interest in `market` (lead 6e 2026-10-14: interest is read only from the
+/// runner's statements): the instruments it holds (open positions), then its open candidates,
+/// each venue symbol once — what a company's dated events on the desk pick (the briefing's
+/// calendar). A stopped runner's last statement is what its database holds.
+pub(super) fn interest_symbols(read: &RuntimeRead, market: &str) -> Vec<String> {
+    let held = read
+        .deployments
+        .iter()
+        .filter_map(|d| d.facts.as_ref())
+        .flat_map(|facts| facts.positions.iter().map(|p| p.instrument_id.as_str()));
+    let open = market_candidates(read, market, true)
+        .into_iter()
+        .map(|(candidate, _)| candidate.instrument_id.as_str());
+    let mut out: Vec<String> = Vec::new();
+    for id in held.chain(open) {
+        if read.market_of(id) != Some(market) {
+            continue;
+        }
+        if let Some(symbol) = read.instruments.symbol(id)
+            && !out.iter().any(|known| known == symbol)
+        {
+            out.push(symbol.to_owned());
+        }
+    }
+    out
+}
+
 pub(super) fn lanes_json(read: &RuntimeRead, market: &str) -> Value {
     let mut open: BTreeMap<(usize, usize), i64> = BTreeMap::new();
     for (candidate, _) in market_candidates(read, market, true) {

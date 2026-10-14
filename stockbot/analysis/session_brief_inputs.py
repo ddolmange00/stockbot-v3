@@ -747,9 +747,22 @@ def read_kr_calendar(days: Sequence[date], roots: Roots, now_ns: int, *, role: s
         reasons.append("실적 일정 " + ("캐시 없음" if error == "MISSING" else error))
     elif isinstance(earnings, dict) and _written_after(earnings.get("generated_at_utc"), now_ns):
         reasons.append("실적 일정 " + FUTURE_FILE)
+    elif isinstance(earnings, dict) and earnings.get("schema") != "kr_earnings_calendar.v2":
+        reasons.append("실적 일정 이전 판(후보 목록의 행) — 다음 수집이 종목별 판으로 다시 씀")
     elif isinstance(earnings, dict):
+        # Every KR instrument by symbol (the Rust desk-collect kr_earnings axis): the runner's own
+        # interest - its holdings, then its open candidates - picks (lead 6e 2026-10-14).
+        from stockbot.analysis.analysis_refresh_universe import runner_symbols
+
         stamps.append(parse_instant(earnings.get("generated_at_utc")) or 0)
-        for row in earnings.get("rows") or []:
+        held, live, notes = (
+            runner_symbols(roots.deployments, "KR") if roots.deployments
+            else ([], [], ["러너 배포 미지정 — 실적 일정을 고를 보유·후보 종목 없음"])
+        )
+        reasons.extend(f"실적 일정 {note}" for note in notes)
+        by_symbol = earnings.get("by_symbol") if isinstance(earnings.get("by_symbol"), dict) else {}
+        for symbol in dict.fromkeys([*held, *live]):
+            row = by_symbol.get(symbol)
             if not isinstance(row, dict):
                 continue
             day = _parse_day(row.get("date"))
