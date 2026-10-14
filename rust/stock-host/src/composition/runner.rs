@@ -8717,6 +8717,7 @@ impl Runner {
             quantity,
             order,
             stop_line,
+            tp_line,
             playbook,
             confirm_high_value,
             expires_at_ns,
@@ -8783,6 +8784,11 @@ impl Runner {
                 "PRICE_SCALE: the order's amounts are no price or quantity".to_owned(),
             )));
         };
+        let Ok(tp_line) = tp_line.map(price).transpose() else {
+            return Ok(refused(unplaceable(
+                "PRICE_SCALE: the take-profit line is no price".to_owned(),
+            )));
+        };
         // A market buy's reservation: the best ask the gates read. A `LIMIT` buy reserves on
         // its limit and reads none.
         let ask = if limit.is_some() {
@@ -8812,6 +8818,7 @@ impl Runner {
             limit,
             tif: human::time_in_force(order.tif),
             stop_line: stop,
+            tp_line,
             playbook: *playbook,
             confirm_high_value: *confirm_high_value,
             expires_at_ns: *expires_at_ns,
@@ -8907,6 +8914,7 @@ impl Runner {
                 atr: decided.and_then(entry_atr),
                 starter: None,
                 playbook: entry.playbook,
+                take_profit: entry.take_profit,
             },
             self.composition.boot.calendar(market),
             &mut seq,
@@ -12056,6 +12064,7 @@ impl Runner {
                         // A setup ladder's legs ride on its lot (`plan.rs` "Setup entries").
                         starter: batch.setup_ladders.get(&intent_id),
                         playbook: None,
+                        take_profit: None,
                     },
                     self.composition.boot.calendar(market),
                     &mut seq,
@@ -12533,6 +12542,7 @@ impl Runner {
                     // A setup ladder's legs ride on its lot (`plan.rs` "Setup entries").
                     starter: batch.setup_ladders.get(&intent_id),
                     playbook: None,
+                    take_profit: None,
                 },
                 self.composition.boot.calendar(market),
                 &mut seq,
@@ -13096,6 +13106,7 @@ impl Runner {
                     atr,
                     starter: Some(&grant.starter),
                     playbook: None,
+                    take_profit: None,
                 },
                 self.composition.boot.calendar(market),
                 &mut seq,

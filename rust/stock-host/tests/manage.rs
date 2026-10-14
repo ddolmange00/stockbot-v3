@@ -441,6 +441,9 @@ struct Harness {
     context: ForecastContext,
     /// The account the next lot opens in ([`Harness::open_in`]; [`ACCOUNT`] otherwise).
     opening: &'static str,
+    /// A person's take-profit line the next lot opens with (`EntryOpening::take_profit`, §9-3
+    /// U9); taken by that opening.
+    take_profit: Option<i64>,
 }
 
 impl Harness {
@@ -499,6 +502,7 @@ impl Harness {
             ledger_pins: BTreeMap::new(),
             context: ForecastContext::default(),
             opening: ACCOUNT,
+            take_profit: None,
         }
     }
 
@@ -763,6 +767,7 @@ impl Harness {
                 atr: open.atr.map(price),
                 starter,
                 playbook: None,
+                take_profit: self.take_profit.take().map(price),
             },
             &self.calendar,
             &mut self.seq,
@@ -9412,4 +9417,97 @@ fn a_persons_correction_refused_by_the_venue_is_not_asked_again_nor_taken_over_a
         None,
         "no mark"
     );
+}
+
+/// The person's take-profit plans of `batch` (`HUMAN_TP`).
+fn take_profits(batch: &ManageBatch) -> Vec<ExecutionPlan> {
+    plans(batch)
+        .into_iter()
+        .filter(|(_, cause, _)| *cause == Cause::HumanTp)
+        .map(|(_, _, plan)| plan)
+        .collect()
+}
+
+/// §9-3 U9 (lead 6e 10-14, 10-15): a person's take-profit line rests as one `LIMIT` `DAY` `REDUCE`
+/// of the lot's whole quantity at the line, actor `HUMAN`, under `HUMAN_TP` — not while the
+/// lot's entry still works (no sell beside a buy of the pair), and once: the next clock call
+/// sends nothing beside it. Its `DAY` end returns the shares and the next session's clock places
+/// it again; refused by the venue, it waits out that session and is placed in the next, the
+/// lot's protection never backed off for it.
+#[test]
+fn a_persons_take_profit_rests_once_the_lot_holds_shares_and_again_each_session() {
+    let mut h = Harness::new(&CANONICAL);
+    h.take_profit = Some(1_700);
+    let lot = h.open(&CANONICAL, Open::parity("TP"));
+    assert_eq!(h.lot(&lot).memory().human_tp(), Some(price(1_700)));
+    let at = h.at(0, "10:00:00");
+    h.submit(&lot.entry, at);
+    assert!(
+        take_profits(&h.clock(at + NS)).is_empty(),
+        "no sell beside the working entry"
+    );
+
+    h.fill(&lot.entry, "fill-tp-entry", 100, 1_500, at + 2 * NS);
+    let placed = take_profits(&h.clock(at + 3 * NS));
+    assert_eq!(placed.len(), 1, "{placed:?}");
+    let plan = &placed[0];
+    assert_eq!(sell(plan), (Purpose::Reduce, 100, Some(1_700)));
+    assert_eq!(plan.tif, TimeInForce::Day);
+    assert_eq!(
+        plan.intents[0]
+            .provenance()
+            .map(|provenance| provenance.actor),
+        Some(ActionActor::Human)
+    );
+    let resting = intent_of(plan);
+    h.submit(&resting, at + 4 * NS);
+    assert!(
+        take_profits(&h.clock(at + 5 * NS)).is_empty(),
+        "one at a time"
+    );
+
+    // The session ends with it unfilled: its shares come back, and the next session places it.
+    let close = h.at(0, "15:31:00");
+    let facts = [h.fact(
+        &resting,
+        OrderEvent::CancelAck {
+            cancelled_qty: shares(100),
+        },
+        close,
+    )];
+    h.exec(&facts);
+    let next = h.at(1, "09:10:00");
+    let again = take_profits(&h.clock(next));
+    assert_eq!(again.len(), 1, "placed again the next session: {again:?}");
+    assert_eq!(sell(&again[0]), (Purpose::Reduce, 100, Some(1_700)));
+
+    // Refused by the venue: not again this session, and no backoff for the lot's protection.
+    let refused = intent_of(&again[0]);
+    h.submit(&refused, next + NS);
+    let facts = [h.fact(
+        &refused,
+        OrderEvent::Rejected {
+            reason: "PRICE_BAND".to_owned(),
+        },
+        next + 2 * NS,
+    )];
+    h.exec(&facts);
+    assert!(
+        take_profits(&h.clock(next + 3 * NS)).is_empty(),
+        "refused: not again this session"
+    );
+    let breach = h.mark(INSTRUMENT, next + 4 * NS, 1_390);
+    assert_eq!(
+        sell(&only_plan(&breach).1),
+        (Purpose::ProtectiveExit, 100, None),
+        "the protection goes at once"
+    );
+}
+
+/// §9-3 U9: a take-profit line at or under what the lot pays is refused at the opening.
+#[test]
+fn a_take_profit_line_not_above_the_entry_is_refused_at_the_opening() {
+    let mut h = Harness::new(&CANONICAL);
+    h.take_profit = Some(1_500);
+    assert!(h.try_open(&CANONICAL, Open::parity("TP_LOW")).is_err());
 }

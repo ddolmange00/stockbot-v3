@@ -713,6 +713,7 @@ impl Lot {
                     atr: Some(Fixed::new(400, 0).expect("atr")),
                     starter: Some(&starter_plan),
                     playbook: None,
+                    take_profit: None,
                 },
                 &calendar,
                 &mut seq,

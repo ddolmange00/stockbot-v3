@@ -42,7 +42,7 @@
 //! breakout pivot is `E`, and so is its core invalidation's level.
 
 use rusqlite::Connection;
-use stock_data::tick::round_to_market_tick;
+use stock_data::tick::{is_tick_aligned, round_to_market_tick};
 use stock_domain::candidate::CandidateId;
 use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::human::{ActionActor, ActionProvenance, EconomicBook};
@@ -660,6 +660,8 @@ pub struct EntryAsk<'a> {
     pub tif: TimeInForce,
     /// The person's stop line: the lot's `H`.
     pub stop_line: Price,
+    /// The person's take-profit line (`HUMAN_TP`, §9-3 U9); `None` = none.
+    pub tp_line: Option<Price>,
     /// The playbook the person chose; `None` = the non-playbook management.
     pub playbook: Option<HumanPlaybook>,
     /// The popup's second amount confirmation.
@@ -719,6 +721,8 @@ pub struct HumanEntry {
     pub ceiling: Option<Price>,
     /// The playbook the person chose: the lot's (`EntryOpening::playbook`).
     pub playbook: Option<Playbook>,
+    /// The person's take-profit line: the lot's (`EntryOpening::take_profit`).
+    pub take_profit: Option<Price>,
 }
 
 /// The entry `ask` opens for `terms`' account, keyed from `seq` (the engine sequence): its draft,
@@ -777,6 +781,34 @@ pub fn entry(
     // A person's own limit inside the session's daily limits (a market buy's ceiling is clamped).
     if ask.limit.is_some() {
         limit_in_band(limit, terms.price_band)?;
+    }
+    // The person's take-profit line (§9-3 U9): above the most the lot pays (its limit, a market
+    // buy's ceiling), on the market's tick grid at the order's scale — a resting `LIMIT` sell of
+    // the lot once it holds shares, which the venue would refuse off the grid.
+    if let Some(tp) = ask.tp_line {
+        if tp.scale() != limit.scale() {
+            return Err(unplaceable(format!(
+                "PRICE_SCALE: the take-profit line is at scale {}, the order's prices at {}",
+                tp.scale(),
+                limit.scale()
+            )));
+        }
+        if tp.raw() <= limit.raw() {
+            return Err(unplaceable(format!(
+                "TP_NOT_ABOVE_ENTRY: the take-profit line {} is not above the order's limit {}",
+                decimal(tp),
+                decimal(limit)
+            )));
+        }
+        if !is_tick_aligned(market, tp)
+            .map_err(|error| unplaceable(format!("TP_REFUSED: {error}")))?
+        {
+            return Err(unplaceable(format!(
+                "TP_OFF_TICK: the take-profit line {} is off the {} tick grid",
+                decimal(tp),
+                market.code()
+            )));
+        }
     }
     if ask.stop_line.raw() >= reservation.raw() {
         return Err(unplaceable(format!(
@@ -968,6 +1000,7 @@ pub fn entry(
             reservation,
             ceiling,
             playbook: ask.playbook.map(strategy_playbook),
+            take_profit: ask.tp_line,
         },
         cursor,
     ))
