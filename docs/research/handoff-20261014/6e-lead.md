@@ -23,6 +23,7 @@
 - 배정: 리드 서브에이전트 ① `stock-broker-toss` crate(C:\t\6e-toss, wk/6e-toss — broker-view 의 토스 OAuth·요율을 이 crate 로 모음, 주문은 feature `order-submit`) ② execd 통합(C:\t\6e-livex, wk/6e-livex — venue 일반화·승인 증거 소비·집행 세대 8→9·토스 BrokerAdapter·별도 실거래 execd 인스턴스·`[[live]]`·브로커 백업 손절) · de = 사람 명령 evaluate(NEW_ENTRY·ADD·REDUCE·EXIT·LIVE_ENABLE·LIVE_DISABLE)·사람 lot(V4 축·stop_line·HUMAN_TP)·승인 이벤트 생산자 · 84 = 주문 팝업(종목분석 화면 위 접고 펴는 창, 차트 선)·명령 표면 확장·자동매매 페이지 ON 패널.
 - 마지막 빌드 전: safety-auditor 검수(주문 권한·킬·멱등·UNKNOWN·보호 매도 불간섭) 필수.
 - 설치 때 정민님 몫: `[[live]]` 계좌 선언(시드·주문당 명목 상한·일 신규 위험 상한) · 실거래 execd 격리 Windows 계정(safety.rs 계약 유지) · ON.
+- 토스 crate 완료(wk/6e-toss 3f6beaa3e·b81c095a9·a68aa3798·582e33961·9110d825b·760fe5257 → 병합 a404792c2): 토큰 공유 = `<repo>/data/state/toss_token/toss_token.<fp16>.json` + `.lock`(std File::try_lock), 401 expired/revoked/invalid → 재판독 → 잠금 아래서만 재발급. 설치·리허설 확인: ① 두 실제 프로세스(브로커 뷰·실거래 execd, 다른 Windows 계정)가 같은 폴더에서 잠금·rename 동작 ② 격리 계정에 그 폴더 읽기·쓰기·생성 권한 ③ 이 client id 로 토큰을 따로 발급하는 것이 없음(옛 파이썬 폴러·수동 broker-view --once 다른 --repo-root 금지) ④ token-revoked 회복 실측. 빌드: stock-broker-toss 3구성(기본·net·order-submit) · broker-view --all-targets · stock-host ± toss-live-order. 후속: 브로커 뷰 health 에 토큰 카운터 표시.
 
 ## 1. 편성
 - 작업 세션 3개(정민님이 메모리 때문에 3개만 띄움): **de = b6 + c2**(주문·안전·보유관리), **84 = ec + 02**(데스크·발굴·수집), **8f = 5a + af**(기업 리포트·측정·데이터·레벨). 각 세션은 cargo 를 돌리지 않고 리드에게 머리 해시·시험 줄을 보낸다. 세션 안 coder 서브에이전트는 파일이 겹치지 않을 때만.
