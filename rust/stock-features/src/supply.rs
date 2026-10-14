@@ -1,20 +1,68 @@
 //! The supply to the judgment layer: one column per name over a tick's subjects, with the cause of
 //! every undecidable cell (`stock_judge::matrix::MatrixInput` — the host builds its `ColumnInput`
-//! from the columns and keeps the causes as they are).
+//! from the columns and keeps the causes as they are), and what each subject's kernels recorded
+//! (the decision row's explanation).
 
 use std::collections::{BTreeMap, HashMap};
 
+use stock_data::structure::playbook_entry::Record;
+use stock_strategy::disclosure::Hit;
 use stock_strategy::eval::{Column, Kleene};
+use stock_strategy::playbook::score::ScoreCard;
 
 use crate::anchors::Subject;
 use crate::catalogue::{CATALOGUE, ColumnKind};
-use crate::families::{self, Cell, Ctx, Value, not_built, undefined};
+use crate::families::{self, Cell, Ctx, Memo, Value, not_built, undefined};
 use crate::plan::plan;
 use crate::sources::Sources;
 
 /// The columns of one supply and the cause of each undecidable cell, by `(name, subject)` — an
 /// `INPUT_*` or `FEATURE_*` family code of the reason registry.
 pub type Supplied = (Vec<(String, Column)>, BTreeMap<(String, usize), String>);
+
+/// One supply: its columns, the cause of each undecidable cell and each subject's explanation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Supply {
+    /// The columns, in the order asked, each once.
+    pub columns: Vec<(String, Column)>,
+    /// The cause of each undecidable cell, by `(name, subject)`.
+    pub causes: BTreeMap<(String, usize), String>,
+    explanations: Vec<Option<SubjectExplanation>>,
+}
+
+impl Supply {
+    /// What subject `subject`'s kernels recorded in this supply; `None` when no column asked
+    /// computed an entry verdict or a score card for it.
+    pub fn explanation(&self, subject: usize) -> Option<&SubjectExplanation> {
+        self.explanations.get(subject).and_then(Option::as_ref)
+    }
+}
+
+/// What a subject's kernels recorded for the decision row (never a filter).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SubjectExplanation {
+    /// The entry verdict's records (`chase_exceeded` …; none from the timing kernel); `None` = no
+    /// verdict (not asked, or the bars could not decide).
+    pub entry_records: Option<Vec<Record>>,
+    /// The playbook score card; `None` = not asked, or no table.
+    pub score: Option<ScoreCard>,
+    /// What the disclosure verdicts fired on; `None` = none asked fired or was unknown.
+    pub disclosure: Option<DisclosureExplanation>,
+}
+
+/// The filings a subject's disclosure verdicts fired on, each with the source read
+/// (`dart_list_poll`, `sec_8k_events` or the snapshot's id), and why the gate could not clear.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DisclosureExplanation {
+    /// `disclosure_gate` `BLOCKED`: the block filing.
+    pub blocked: Option<(String, Hit)>,
+    /// `disclosure_gate` `UNKNOWN`: why, named by the source read.
+    pub unknown: Option<String>,
+    /// `adverse_disclosure`: the exit filing.
+    pub exit: Option<(String, Hit)>,
+    /// `disclosure_freeze`: the 감자·유증 filing.
+    pub freeze: Option<(String, Hit)>,
+}
 
 /// The instant a supply is as of: every value as the system knew it then (a bar once completed and
 /// available, a fact once available, its latest revision) — the same in a live tick and its replay.
@@ -55,23 +103,38 @@ impl FeatureLayer {
         FeatureLayer { sources }
     }
 
-    /// The columns `names` over `subjects` as of `as_of`, in the order asked, each once, and the
-    /// cause of each undecidable cell. A name the catalogue does not have refuses.
-    ///
-    /// Every column is made after the columns it reads (the plan), each once; a column whose
-    /// family is not built yet is undecidable with `FEATURE_NOT_BUILT{feature=<name>}`.
+    /// [`FeatureLayer::supply`]'s columns and causes.
     pub fn subject_columns(
         &self,
         names: &[&str],
         subjects: &[Subject],
         as_of: AsOf,
     ) -> Result<Supplied, FeatureError> {
+        self.supply(names, subjects, as_of)
+            .map(|supply| (supply.columns, supply.causes))
+    }
+
+    /// The columns `names` over `subjects` as of `as_of`, in the order asked, each once, the
+    /// cause of each undecidable cell and each subject's explanation. A name the catalogue does
+    /// not have refuses.
+    ///
+    /// Every column is made after the columns it reads (the plan), each once; a column whose
+    /// family is not built yet is undecidable with `FEATURE_NOT_BUILT{feature=<name>}`. A kernel
+    /// several columns read runs once per subject.
+    pub fn supply(
+        &self,
+        names: &[&str],
+        subjects: &[Subject],
+        as_of: AsOf,
+    ) -> Result<Supply, FeatureError> {
         let mut made: HashMap<&'static str, Vec<Cell>> = HashMap::new();
+        let memo = Memo::default();
         for spec in plan(CATALOGUE, names)? {
             let ctx = Ctx {
                 sources: &self.sources,
                 as_of: as_of.at_ns,
                 made: &made,
+                memo: &memo,
             };
             let cells = families::make(spec.name, &ctx, subjects)
                 .unwrap_or_else(|| vec![Err(not_built(spec.name)); subjects.len()]);
@@ -96,7 +159,16 @@ impl FeatureLayer {
                 causes.insert(((*name).to_owned(), subject), cause);
             }
         }
-        Ok((columns, causes))
+        let explanations = subjects
+            .iter()
+            .enumerate()
+            .map(|(i, subject)| memo.explanation(i, subject))
+            .collect();
+        Ok(Supply {
+            columns,
+            causes,
+            explanations,
+        })
     }
 }
 
@@ -163,6 +235,8 @@ mod tests {
                 session: None,
                 anchors: SubjectAnchors::default(),
                 params: std::collections::BTreeMap::new(),
+                setup: None,
+                score: None,
             })
             .collect()
     }

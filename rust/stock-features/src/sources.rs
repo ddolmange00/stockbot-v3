@@ -16,11 +16,15 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use chrono::NaiveDate;
 use stock_data::bar::Bar;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, Price};
 use stock_domain::quality::Quality;
+use stock_strategy::accumulate::thesis::Disclosure;
+use stock_strategy::accumulate::{Feed, Input};
+use stock_strategy::disclosure::PolledFiling;
 
 /// A completed bar and its end, UTC ns.
 pub type HeldBar = (Bar, i64);
@@ -127,6 +131,49 @@ pub struct FactSnapshot {
     pub flags: BTreeMap<String, bool>,
 }
 
+/// An instrument's disclosure inputs (the A11 gate's, the §7-1 ⑤ exit's and the §7-1c freeze's).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DisclosureSource {
+    /// The date feed.
+    pub feed: DisclosureFeed,
+    /// The filings a poll saw (KR `dart_list_poll`, the US 8-K events), each usable from its first
+    /// sight.
+    pub polled: Vec<PolledFiling>,
+}
+
+/// An instrument's dated disclosure list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DisclosureFeed {
+    /// KR: the `acc_inputs.v1` snapshot admissible at the instant (`AccInputBook::admissible`),
+    /// its list of the instrument.
+    Snapshot {
+        /// The snapshot's id.
+        id: String,
+        /// Its `disclosures` input of the instrument.
+        feed: Input<Feed<Disclosure>>,
+    },
+    /// KR: no snapshot is admissible (why).
+    NoSnapshot(String),
+    /// The US: the filer's SEC fetch receipts — the layer reads the 8-K list's coverage from them.
+    SecReceipts(Vec<SecReceipt>),
+}
+
+/// One SEC fetch of a filer's submissions (`runner_inputs::SecReceipt`, the fields the coverage
+/// reads).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SecReceipt {
+    /// The window start the read asked for (US date).
+    pub since: NaiveDate,
+    /// Older filings sit in pages the read did not open.
+    pub truncated: bool,
+    /// The oldest acceptance in `filings.recent`; `None` = the list was empty.
+    pub recent_from_ns: Option<i64>,
+    /// When the response was received, UTC ns.
+    pub fetched_at_ns: i64,
+    /// Our commit of it: usable from then on, UTC ns.
+    pub knowable_ns: i64,
+}
+
 /// One extended-session minute (the host's `bars_rest_ext` / `bars_nxt` rows, the fields the low
 /// reads).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -172,6 +219,8 @@ pub struct Sources {
     designation: HashMap<(MarketId, String), DesignationSource>,
     extended: HashMap<(MarketId, String, String), ExtendedTape>,
     facts: HashMap<(MarketId, String, String), FactSnapshot>,
+    sessions: HashMap<MarketId, Vec<(i64, i64)>>,
+    disclosures: HashMap<(MarketId, String), DisclosureSource>,
 }
 
 impl Sources {
@@ -268,6 +317,24 @@ impl Sources {
             .insert((market, instrument.to_owned(), capability.to_owned()), fact);
     }
 
+    /// The market's regular sessions `(start, end)`, UTC ns, ascending — from one at or before
+    /// the earliest candidate's ready through the decision instant's (the calendar's
+    /// `session_interval` per day).
+    pub fn set_sessions(&mut self, market: MarketId, sessions: Vec<(i64, i64)>) {
+        self.sessions.insert(market, sessions);
+    }
+
+    /// The instrument's disclosure inputs at the supply's instant.
+    pub fn set_disclosures(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        disclosures: DisclosureSource,
+    ) {
+        self.disclosures
+            .insert((market, instrument.to_owned()), disclosures);
+    }
+
     /// The instrument's `timeframe` lane, all of it.
     pub(crate) fn bars(
         &self,
@@ -338,6 +405,20 @@ impl Sources {
     ) -> Option<&FactSnapshot> {
         self.facts
             .get(&(market, instrument.to_owned(), capability.to_owned()))
+    }
+
+    /// The instrument's disclosure inputs.
+    pub(crate) fn disclosures(
+        &self,
+        market: MarketId,
+        instrument: &str,
+    ) -> Option<&DisclosureSource> {
+        self.disclosures.get(&(market, instrument.to_owned()))
+    }
+
+    /// The market's regular sessions.
+    pub(crate) fn sessions(&self, market: MarketId) -> Option<&[(i64, i64)]> {
+        self.sessions.get(&market).map(Vec::as_slice)
     }
 
     /// The instrument's last material market event, UTC ns.

@@ -7,6 +7,8 @@
 //!   scale 0 in `(0, occurred]` (`read_breakout`). A detection that ended is false; a fact that
 //!   breaks the shape is unreadable. Whether the package's rule takes the detector is the
 //!   definition's.
+//! * `breakout_detector` — the live detection's detector code (`MOMENTUM_52W`, `RECTANGLE`); no
+//!   live detection has none.
 
 use stock_data::structure::breakout::Detector;
 
@@ -58,6 +60,18 @@ pub(super) fn detection_live(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell
     } else {
         Err(unreadable(INPUT))
     }
+}
+
+/// `breakout_detector` (module doc).
+pub(super) fn breakout_detector(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
+    if !ctx.truth("detection_live", i)? {
+        return Err(undefined("breakout_detector", "no_live_detection"));
+    }
+    ctx.sources
+        .fact(subject.market, &subject.instrument, BREAKOUT)
+        .and_then(|fact| fact.codes.get("breakout_detector"))
+        .map(|code| Value::Code(code.clone()))
+        .ok_or_else(|| unreadable("discovery"))
 }
 
 #[cfg(test)]
@@ -127,5 +141,31 @@ mod tests {
             Err("INPUT_PARTIAL{input=discovery}".to_owned())
         );
         assert_eq!(live(None), Err("INPUT_MISSING{input=discovery}".to_owned()));
+    }
+
+    /// A live detection's detector is its code; an ended one has none.
+    #[test]
+    fn breakout_detector_is_the_live_detections() {
+        let detector = |fact: FactSnapshot| {
+            let mut sources = Sources::default();
+            sources.set_fact(MarketId::Kr, "000001", BREAKOUT, fact);
+            let (columns, causes) = FeatureLayer::new(sources)
+                .subject_columns(&["breakout_detector"], &[lot(0)], AsOf::at(2_000))
+                .expect("supply");
+            let Column::Code(codes) = &columns[0].1 else {
+                panic!("a code column");
+            };
+            codes[0]
+                .clone()
+                .ok_or_else(|| causes[&("breakout_detector".to_owned(), 0)].clone())
+        };
+        assert_eq!(
+            detector(breakout(Quality::Healthy, true, "MOMENTUM_52W")),
+            Ok("MOMENTUM_52W".to_owned())
+        );
+        assert_eq!(
+            detector(breakout(Quality::Healthy, false, "RECTANGLE")),
+            Err("FEATURE_UNDEFINED{feature=breakout_detector,why=no_live_detection}".to_owned())
+        );
     }
 }
