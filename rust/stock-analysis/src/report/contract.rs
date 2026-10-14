@@ -226,6 +226,24 @@ pub struct Context {
     pub text: String,
 }
 
+/// The risks section's disclosure digests (G11): how many of its filings carry the local model's
+/// digest, and — while some wait — why, when the producer says (`DIGEST_PAUSED{since, why}`: an
+/// operator paused it; `DIGEST_PRODUCER_IDLE{last_run_at}`: it has not run; `DIGEST_LLM_UNAVAILABLE`:
+/// it ran without its model). No cause = the producer runs and the rest wait their turn or sit below
+/// its importance floor (each row says which).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisclosureDigest {
+    /// The filings the section shows.
+    pub total: u32,
+    /// Those with a digest.
+    pub digested: u32,
+    /// Those without one.
+    pub pending: u32,
+    /// Why some wait, when the producer says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<Cause>,
+}
+
 /// The public-data bundle (`company_report_bundle.v1`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Bundle {
@@ -252,6 +270,10 @@ pub struct Bundle {
     /// Readable, never citable context.
     #[serde(default)]
     pub context: Vec<Context>,
+    /// The risks section's digest state (G11) — the producer's, not the company's: outside the
+    /// content id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disclosure_digest: Option<DisclosureDigest>,
 }
 
 impl Bundle {

@@ -613,6 +613,7 @@ async fn data_route(
                     "evidence": bundle.evidence,
                     "tables": bundle.tables,
                     "context": bundle.context,
+                    "disclosure_digest": bundle.disclosure_digest,
                 });
                 Published::build_kind(
                     SOURCE_KIND,

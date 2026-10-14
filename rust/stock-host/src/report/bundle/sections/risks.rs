@@ -6,11 +6,11 @@
 //! runner's state (holdings, lots) enters the bundle.
 
 use serde_json::Value;
-use stock_analysis::report::contract::{Cause, Grade, Unit};
+use stock_analysis::report::contract::{Cause, DisclosureDigest, Grade, Unit};
 use stock_strategy::disclosure::{Classification, classify, classify_8k};
 
 use super::{doc_array, str_of};
-use crate::report::bundle::sources::{Sources, filed_instant_ns};
+use crate::report::bundle::sources::{DigestProducer, Sources, filed_instant_ns};
 use crate::report::bundle::{Builder, cause, row, table};
 
 /// The kernel's effect of a classification, in words.
@@ -40,6 +40,41 @@ fn effect(c: &Classification) -> String {
     parts.join(" · ")
 }
 
+/// A producer silent this long has stopped: its schedule (KR and US, `plan/UI.md` semantic table)
+/// never leaves a weekend or a one-market holiday this long without a run.
+const DIGEST_IDLE_AFTER_NS: i64 = 72 * 3_600 * 1_000_000_000;
+
+/// Why filings wait for their digest, when the producer says (`DisclosureDigest::cause`).
+fn digest_cause(producer: &DigestProducer, now_ns: i64) -> Option<Cause> {
+    if let Some((since, why)) = &producer.paused {
+        return Some(cause(
+            "DIGEST_PAUSED",
+            format!("공시 요지 작업(로컬 모델) 정지 — {since}부터 · {why}"),
+        ));
+    }
+    match producer.last_run_ns {
+        None => Some(cause(
+            "DIGEST_PRODUCER_IDLE",
+            "공시 요지 작업의 산출이 없음",
+        )),
+        Some(at) if now_ns.saturating_sub(at) > DIGEST_IDLE_AFTER_NS => Some(cause(
+            "DIGEST_PRODUCER_IDLE",
+            format!(
+                "공시 요지 작업의 마지막 산출 {} — 72시간 넘게 돌지 않음",
+                crate::report::bundle::rfc3339_ns(at)
+            ),
+        )),
+        Some(_) if producer.llm_status.as_deref() != Some("AVAILABLE") => Some(cause(
+            "DIGEST_LLM_UNAVAILABLE",
+            format!(
+                "공시 요지 작업의 마지막 실행에 로컬 모델 없음 ({})",
+                producer.llm_status.as_deref().unwrap_or("상태 미표기")
+            ),
+        )),
+        Some(_) => None,
+    }
+}
+
 pub(super) fn fill(b: &mut Builder, s: &Sources) {
     b.missing(
         "risk_factors",
@@ -54,6 +89,7 @@ pub(super) fn fill(b: &mut Builder, s: &Sources) {
     let mut rows = Vec::new();
     let disclosures = doc_array(doc, &["disclosures"]);
     let mut seen = std::collections::BTreeSet::new();
+    let (mut shown, mut digested) = (0u32, 0u32);
     for d in &disclosures {
         if rows.len() == 14 {
             break;
@@ -123,6 +159,8 @@ pub(super) fn fill(b: &mut Builder, s: &Sources) {
                 summary,
             );
         }
+        shown += 1;
+        digested += u32::from(digest.is_some());
         let digest_state = match digest {
             Some(_) => "요지 있음".to_owned(),
             None => match str_of(d, "llm_status") {
@@ -149,6 +187,14 @@ pub(super) fn fill(b: &mut Builder, s: &Sources) {
     } else {
         b.ok("disclosures");
     }
+    b.set_disclosure_digest(DisclosureDigest {
+        total: shown,
+        digested,
+        pending: shown - digested,
+        cause: (digested < shown)
+            .then(|| digest_cause(&s.digests, s.as_of_ns))
+            .flatten(),
+    });
     let news = doc_array(doc, &["news"]);
     let not_a_filing = || -> Result<String, Cause> {
         Err(cause("NOT_APPLICABLE", "뉴스 — 공시 커널이 읽지 않음"))
@@ -217,4 +263,38 @@ pub(super) fn fill(b: &mut Builder, s: &Sources) {
                 .into(),
         ),
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_digest_cause_names_the_pause_first_then_silence_then_the_model() {
+        let now = 100 * 3_600 * 1_000_000_000;
+        let mut producer = DigestProducer {
+            last_run_ns: Some(now - 1),
+            llm_status: Some("AVAILABLE".into()),
+            paused: None,
+        };
+        assert_eq!(
+            digest_cause(&producer, now),
+            None,
+            "running: the rest wait their turn"
+        );
+        producer.llm_status = Some("UNAVAILABLE".into());
+        assert_eq!(
+            digest_cause(&producer, now).map(|c| c.code),
+            Some("DIGEST_LLM_UNAVAILABLE".to_owned())
+        );
+        producer.last_run_ns = Some(now - DIGEST_IDLE_AFTER_NS - 1);
+        assert_eq!(
+            digest_cause(&producer, now).map(|c| c.code),
+            Some("DIGEST_PRODUCER_IDLE".to_owned())
+        );
+        producer.paused = Some(("2026-10-05T02:10:04Z".into(), "개발 기간 정지".into()));
+        let paused = digest_cause(&producer, now).expect("paused");
+        assert_eq!(paused.code, "DIGEST_PAUSED");
+        assert!(paused.detail.contains("2026-10-05") && paused.detail.contains("개발 기간 정지"));
+    }
 }

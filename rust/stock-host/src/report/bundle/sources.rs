@@ -116,6 +116,58 @@ pub struct Sources {
     /// The desk pattern's facts on the last completed D1 bar ([`super::chart::desk_pattern`]),
     /// or why none (`DESK_PATTERN_NOT_CONFIGURED`: the worker was given no deployment).
     pub pattern: Result<Value, Cause>,
+    /// The disclosure digest producer's state (G11).
+    pub digests: DigestProducer,
+}
+
+/// The disclosure digest producer's output, below the repository root
+/// (`stockbot.analysis.semantic.disclosures`).
+pub const DIGEST_OUTPUT: &str = "data/observe/semantic/disclosure_semantic.json";
+/// The operator's pause of the local-model jobs (`scripts/ops/llm_jobs.ps1`): `{since, why}`.
+pub const DIGEST_PAUSE_MARKER: &str = "data/state/semantic/llm_paused.json";
+
+/// The disclosure digest producer's state (G11): its last output, its model then, the operator's
+/// pause.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DigestProducer {
+    /// The last output's instant, UTC ns.
+    pub last_run_ns: Option<i64>,
+    /// The local model's state in that run (`AVAILABLE`, `UNAVAILABLE` …).
+    pub llm_status: Option<String>,
+    /// The operator's pause: (since, why).
+    pub paused: Option<(String, String)>,
+}
+
+/// [`DigestProducer`] below `root`: what the files say (an unreadable file states nothing).
+fn read_digest_producer(root: &Path) -> DigestProducer {
+    #[derive(serde::Deserialize)]
+    struct Output {
+        generated_at_utc: Option<String>,
+        llm: Option<Llm>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Llm {
+        status: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Pause {
+        since: String,
+        why: String,
+    }
+    fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+        let file = std::fs::File::open(path).ok()?;
+        serde_json::from_reader(std::io::BufReader::new(file)).ok()
+    }
+    let output: Option<Output> = read(&root.join(DIGEST_OUTPUT));
+    let paused: Option<Pause> = read(&root.join(DIGEST_PAUSE_MARKER));
+    DigestProducer {
+        last_run_ns: output
+            .as_ref()
+            .and_then(|o| o.generated_at_utc.as_deref())
+            .and_then(filed_instant_ns),
+        llm_status: output.and_then(|o| o.llm).and_then(|l| l.status),
+        paused: paused.map(|p| (p.since, p.why)),
+    }
 }
 
 /// What a build reads beyond the stored analysis and its filed periods (always read): every
@@ -394,6 +446,7 @@ impl Sources {
             peers_as_of,
             dividends,
             pattern,
+            digests: read_digest_producer(root),
         })
     }
 }

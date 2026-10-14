@@ -36,8 +36,8 @@ use std::process::ExitCode;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use stock_analysis::report::contract::{
-    BUNDLE_SCHEMA, Bundle, Cause, Cell, Column, Context, Evidence, EvidenceValue, Grade,
-    InputState, Row, Table, Unit,
+    BUNDLE_SCHEMA, Bundle, Cause, Cell, Column, Context, DisclosureDigest, Evidence, EvidenceValue,
+    Grade, InputState, Row, Table, Unit,
 };
 use stock_analysis::report::layout;
 
@@ -75,6 +75,7 @@ pub struct Builder {
     inputs: BTreeMap<String, InputState>,
     tables: Vec<Table>,
     context: Vec<Context>,
+    disclosure_digest: Option<DisclosureDigest>,
 }
 
 fn rfc3339_ns(ns: i64) -> String {
@@ -125,6 +126,7 @@ impl Builder {
             inputs: BTreeMap::new(),
             tables: Vec::new(),
             context: Vec::new(),
+            disclosure_digest: None,
         }
     }
 
@@ -251,6 +253,11 @@ impl Builder {
         self.tables.push(table);
     }
 
+    /// States the risks section's digest state (G11).
+    pub fn set_disclosure_digest(&mut self, digest: DisclosureDigest) {
+        self.disclosure_digest = Some(digest);
+    }
+
     /// The finished bundle: in the report's layout (module doc, "Layout"), content-addressed;
     /// refused if it departs from the layout or a forbidden key slipped in.
     pub fn finish(self) -> Result<Bundle, String> {
@@ -266,6 +273,7 @@ impl Builder {
             evidence: self.evidence,
             tables: self.tables,
             context: self.context,
+            disclosure_digest: self.disclosure_digest,
         };
         layout::shape(&mut bundle);
         let violations = layout::conform(&bundle);
@@ -455,6 +463,9 @@ fn select(mut bundle: Bundle, sections: &[&str]) -> Result<Bundle, String> {
         .flat_map(|table| table.inputs.iter().cloned())
         .collect();
     bundle.inputs.retain(|input| read.contains(&input.id));
+    if !sections.contains(&"risks") {
+        bundle.disclosure_digest = None;
+    }
     bundle.bundle_id = content_id(&bundle)?;
     Ok(bundle)
 }
