@@ -94,6 +94,17 @@ stock-host     → 위 전부 (스케줄러·입출력·영속만)
 | V1·V4·V6·V7·V9·V10·V11·V12·V14·V15·V18·V22·V24·V25 | 특징 층 '값 합침'(중복 구현 정본화)으로 값이 달라지는 곳 — 연장 이탈 ext_low·소수 척도 ULP·등급/계획 ATR 창·평탄 RSI 50·점수 52주 1봉·US 저녁 봉 날짜(UTC 버그)·조기 폐장 세션 등 | 8f 술어 표 §5 · 특징 층 설계 `docs/research/2026-10-14-feature-layer-design.md`(8e8420352) |
 | G4 | 밸류에이션 하나(Rust valuation::basis, Python 은 바인딩으로 호출): 기준 가격 = pit_cutoff 기준 마지막 완료 종가+날짜(심층 생산자의 completed_daily_series 마지막 종가 MarketSnapshot.completed_close — 없으면 밸류에이션 안 만듦, missing=valuation_completed_close), EPS = 최근 회계연도 지배 EPS(eps_period 표기 — TTM 은 Q4 행이 0 이라 불가, RPT-N1 뒤), BPS = **최근 재무상태표(분기 포함)** 자본 ÷ 주식수 — KR = ifrs-full_Equity(자본총계, 비지배 포함), US = SEC StockholdersEquity(지배주주 자본), 각각 그렇게 표기. US PBR 출처 sec → self(Finnhub 연간 PBR 은 SEC 미덮음 폴백에서만). KR 1단 PER 정의가 시총÷순이익(비지배 포함) → 종가÷지배 EPS 로 바뀜(지주·슬리브 임계 ≤25·≤12 영향), 08-07 'KIS PBR 주값' 결정 뒤집음(KIS 는 참고 행) | 8f 공백 설계 docs/research/2026-10-14-report-gaps-design.md · 리드 10-14 (a) |
 | 기록만 늘어남 | ZONE_TP_GIVEN_UP · 불타기 거절 11 · Accumulate·ladder 보류 기록 · EXT_BREACH_RECOVERED_AT_OPEN · STARTER_SUPERSEDED_BY_TRIGGER · `<코드>_SUPERSEDED` | 결정 행동은 같음 |
+| J-S6-1 | 체결가 사건의 묶인 lot(contradicted·UNKNOWN_RECOVERY) 기록: 보유·비청산 lot (LATTICE, 사유) 구간당 1회는 같음, EXIT_BY_AVG lot 재시도의 같은 사유 중복 기록(원인 EXIT_BY_AVG)은 없어짐 | 관문 합침 M1(de 대응표 A.3 M2) — 동결 lot 은 판단하지 않는 스케줄러 규칙 하나 |
+| J-S6-2 | 손절 이탈 + LIVE-12 잠정 자본행위(매도 상한 0): 태그 = 격자에 가격이 먼저 들어가 lot EXITING → emit_exit 가 CORPORATE_ACTION_PENDING 보류(EXITING 인데 매도 없음), 새 = reducer 사건 전 gate g7 보류, lot OPEN + 시한 무장. 매도 없음은 같음 | 합침 M3(A1.3), 태그 쪽 '매도 없는 EXITING' 결함 |
+| J-S6-3 | 1R 없는 lot(평단 ≤ 초기 손절)의 봉 위 손절 이탈: 태그 봉 경로 = 기록 없음, 새 = 매도 진행 중·물러남 관문을 먼저 지나 EXIT_WORKING·REISSUE_BACKOFF 기록·cancel_first 가능. 시한 무장은 같음 | 사건마다 다른 순서 → 체결가 경로 순서 하나(g20i 마지막). 해당 lot 사실상 없음 |
+| J-S6-4 | LEDGER_BEHIND 확대를 다른 관문에 보류된 매도 요청에서도 기록(구간당 1회). 태그 = 다른 관문 통과 뒤에만 ledger_check | gate g20x 독립 행, 기록 시점만 |
+| J-S6-5 | 재량 매도에서 broker truth·시장 사건 나이를 못 읽으면 UNJUDGED 보류(원인 명시). 태그 = TRUTH_NOT_FRESH·STALE_ESCALATION. 매도 안 함은 같음 | 모름을 정상으로 바꾸지 않음(AGENTS §3·10-13 원인 명시) |
+| J-S6-6 | 같은 체결가에서 시작 lot 무효화 매도(x6)·EXIT_BY_AVG 재시도(x8)가 사다리 철회(withdraw_losing_add·withdraw_held_entry)보다 먼저 판단. 매도가 진행 중 매수를 회수하는 결과는 같음 | 기계별 판단 → compose 순서 |
+| J-S6-7 | 조건이 바뀐 재발행 물러남을 lot 의 첫 보호 요청에서 해제(태그 = 앞 관문 통과 때만). 해제 조건은 같음 | backoff_holds 를 관문 입력으로 미리 읽음 |
+
+- **재생 비교의 열 구분**: 결정 열(주문 방향·수량·지정가·세션, 손절선, 불타기, 청산, 시한 무장, lot 상태) vs 기록 열(보류·거절 사유 코드와 그 시점). J-S6-* 와 '기록만 늘어남'·관문 합침은 기록 열 차이만 설명한다 — 결정 열 차이를 이 줄들로 설명하면 안 된다(J-S6-2 의 lot 상태 EXITING→OPEN 은 예외로 명시).
+- de 가 S6 에서 고친 표 초안 결함 3건(③ 0주·청산 중 lot 시한 무장, LIVE-12 의심 시세 때 ③·대체 매도, 세션 닫힘 vs 자료 불량 순서)은 태그대로 되돌린 것 — 재생 차이 없음.
+- designation: 63c59ca06 designation_unknown = UNKNOWN ∨ NO_SOURCE ∨ NO_OBSERVATION, designation_unobserved = NO_SOURCE ∨ NO_OBSERVATION(옛 DesignationGate::Unknown{observed:false}), g13d·g13ed 재생 면제 = plan.rs gate 3·runner 불타기 차단과 같음 — 차이 없음.
 
 - 이미 태그 96f3731d4 에 들어 있어 차이를 만들지 않는 것: A5·A6·A8·A9·A10·A11·A12·D7/NXT ⑦·D8·D9 (de 가 merge-base 로 확인). US 사다리(프로필 시장 목록)의 태그 포함 여부는 재생 준비 때 확인.
 
