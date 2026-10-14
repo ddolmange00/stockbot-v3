@@ -390,6 +390,38 @@ pub fn market_ceiling_under(
     })
 }
 
+/// A person's `LIMIT` buy inside the session's daily limits (lead 6e 10-15, the audit #4 L7
+/// symptom for a `LIMIT`): above the upper limit (상한가) it is `LIMIT_ABOVE_UPPER_LIMIT`, below
+/// the lower (하한가) `LIMIT_BELOW_LOWER_LIMIT` — preflight's check 10, stated before the order
+/// is issued rather than burned on it. `None` (a US instrument, or KR limits not known) leaves it
+/// to preflight.
+pub fn limit_in_band(limit: Price, band: Option<PriceBand>) -> Result<(), HumanRefusal> {
+    let Some(band) = band else {
+        return Ok(());
+    };
+    let at = |price: Price| {
+        price
+            .normalize_to(limit.scale())
+            .map_err(|error| unplaceable(format!("PRICE_SCALE: {error}")))
+    };
+    let (upper, lower) = (at(band.upper)?, at(band.lower)?);
+    if limit.raw() > upper.raw() {
+        return Err(unplaceable(format!(
+            "LIMIT_ABOVE_UPPER_LIMIT: the limit {} is above the session's upper limit {}",
+            limit.raw(),
+            upper.raw()
+        )));
+    }
+    if limit.raw() < lower.raw() {
+        return Err(unplaceable(format!(
+            "LIMIT_BELOW_LOWER_LIMIT: the limit {} is below the session's lower limit {}",
+            limit.raw(),
+            lower.raw()
+        )));
+    }
+    Ok(())
+}
+
 /// `HUMAN_MANUAL`'s chase cap as the registry's active set states it, for a reader without the
 /// runner's loaded set (the desk's preview): the active member's registered package, its cap read
 /// once per package ([`chase_cap_ppm`]) — a package is recompiled only when the active one
@@ -715,6 +747,10 @@ pub fn entry(
             ask.stop_line.scale(),
             terms.money_scale
         )));
+    }
+    // A person's own limit inside the session's daily limits (a market buy's ceiling is clamped).
+    if ask.limit.is_some() {
+        limit_in_band(limit, terms.price_band)?;
     }
     if ask.stop_line.raw() >= reservation.raw() {
         return Err(unplaceable(format!(

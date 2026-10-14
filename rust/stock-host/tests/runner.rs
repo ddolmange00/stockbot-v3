@@ -6076,7 +6076,25 @@ fn person_entry(rig: &Rig, command: &str, expires_at_ns: i64) {
 /// [`person_entry`] on `account`: the handoff, its receipt and its row all
 /// name it.
 fn person_entry_on(rig: &Rig, account: &str, command: &str, expires_at_ns: i64) {
-    use stock_runtime::human::{HumanHandoff, HumanOrder, HumanOrderType, HumanTif};
+    use stock_runtime::human::{HumanOrder, HumanOrderType, HumanTif};
+
+    let order = HumanOrder {
+        order_type: HumanOrderType::Limit,
+        limit_price: Some(fixed(PERSON_LIMIT)),
+        tif: HumanTif::Day,
+    };
+    person_entry_with(rig, account, command, order, expires_at_ns);
+}
+
+/// [`person_entry_on`] priced by `order`.
+fn person_entry_with(
+    rig: &Rig,
+    account: &str,
+    command: &str,
+    order: stock_runtime::human::HumanOrder,
+    expires_at_ns: i64,
+) {
+    use stock_runtime::human::HumanHandoff;
     use stock_surface::{AccountId, CommandId};
 
     let handoff = HumanHandoff::Entry {
@@ -6084,11 +6102,7 @@ fn person_entry_on(rig: &Rig, account: &str, command: &str, expires_at_ns: i64) 
         account: AccountId::new(account).expect("account id"),
         instrument_id: INSTRUMENT.to_owned(),
         quantity: fixed(PERSON_SHARES),
-        order: HumanOrder {
-            order_type: HumanOrderType::Limit,
-            limit_price: Some(fixed(PERSON_LIMIT)),
-            tif: HumanTif::Day,
-        },
+        order,
         stop_line: fixed(PERSON_STOP),
         tp_line: None,
         playbook: None,
@@ -6696,5 +6710,80 @@ fn a_persons_entry_waits_for_fresh_broker_truth_and_is_issued_once_it_arrives() 
         !after.contains(&(DemandReason::PendingEntry, Some(HUMAN_MANUAL.to_owned())))
             && after.contains(&(DemandReason::PendingOrder, Some(HUMAN_MANUAL.to_owned()))),
         "the lot's working entry claims it now: {after:?}"
+    );
+}
+
+/// Lead 6e 10-15: a person's `MARKET` entry with no usable ask — the book a minute old — waits for
+/// one, as an add does, instead of being refused at once: the deciding tick commits, issues nothing
+/// and states the wait (`HUMAN_QUOTE_UNUSABLE`, `QUOTE_UNUSABLE`). Past its TTL, still without one,
+/// it is `REFUSED` with that code and cause, never `EXPIRY`, and nothing of the person's went out.
+#[test]
+fn a_persons_market_entry_waits_for_a_usable_ask() {
+    use stock_host::composition::human::{HUMAN_QUOTE_UNUSABLE, QUOTE_UNUSABLE};
+    use stock_runtime::human::{HumanOrder, HumanOrderType, HumanTif};
+
+    const WAITING: &str = "cmd_person_market";
+    let lake = lake();
+    let mut rig = Rig::with_human(&lake.0);
+    let mut config = rig.config();
+    config.quotes = Box::new(StaleBook);
+    rig.boot_with(config, day(8, 55, 0))
+        .expect("the runner boots");
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        rig.tick(at);
+    }
+
+    // 09:05, a deciding tick, the broker's truth fresh and the book a minute old.
+    let waits_at = day(9, 5, 0);
+    let market = HumanOrder {
+        order_type: HumanOrderType::Market,
+        limit_price: None,
+        tif: HumanTif::Day,
+    };
+    person_entry_with(&rig, ACCOUNT, WAITING, market, day(9, 10, 0));
+    rig.reconcile(0, Vec::new(), waits_at - NS / 2);
+    let report = rig.tick(waits_at);
+    assert!(
+        report.refused.is_none(),
+        "{:?}\n{}",
+        report.refused,
+        explain(&rig)
+    );
+    assert!(
+        !report.exits_first && !report.catching_up,
+        "a deciding tick: {report:?}"
+    );
+    let waits = rig
+        .runtime()
+        .human_handoff_waits()
+        .expect("the waits are read");
+    let wait = waits
+        .get(WAITING)
+        .expect("the tick states what it waits on");
+    assert_eq!(
+        (wait.code.as_str(), wait.cause.as_str()),
+        (HUMAN_QUOTE_UNUSABLE, QUOTE_UNUSABLE)
+    );
+
+    // 09:10:01, past its TTL and the book still stale: that wait's refusal.
+    let report = rig.tick(day(9, 10, 1));
+    assert!(report.refused.is_none(), "{:?}", report.refused);
+    let refused = resolved(&rig, WAITING);
+    assert_eq!(
+        (
+            refused.resolution.as_str(),
+            refused.code.as_deref(),
+            refused.cause.as_str()
+        ),
+        ("REFUSED", Some(HUMAN_QUOTE_UNUSABLE), QUOTE_UNUSABLE),
+        "{refused:?}"
+    );
+    assert_eq!(
+        rig.count(
+            "SELECT count(*) FROM execution_intents \
+             WHERE instr(intent_id, ':HUMAN_MANUAL@') > 0"
+        ),
+        0,
+        "nothing of the person's went out"
     );
 }

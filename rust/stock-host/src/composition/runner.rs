@@ -8153,7 +8153,8 @@ impl Runner {
     /// kill, a pause, a drain; one that clears by itself holds it back, its TTL permitting
     /// ([`Placing::Waits`], lead 6e 10-15) — the clock blocking new risk, the account's new
     /// risk not ready otherwise (its broker cash, its tradable list, the instrument's broker
-    /// truth not fresh), its link taking no frame this tick.
+    /// truth not fresh), a market buy's usable ask, its link taking no frame this tick. A `LIMIT`
+    /// outside the session's known daily limits is refused ([`super::human::limit_in_band`]).
     #[allow(clippy::too_many_arguments)]
     fn place_entry(
         &mut self,
@@ -8167,8 +8168,8 @@ impl Runner {
     ) -> Result<Placing> {
         use super::human::{
             self, CASH_SHORT, EntryAsk, EntryTerms, HUMAN_MANUAL, HUMAN_ORDER_ISSUED,
-            HUMAN_ORDER_UNPLACEABLE, HUMAN_PACKAGE_NOT_ACTIVE, HumanRefusal, OUTBOX_BACKPRESSURE,
-            QUOTE_ABSENT,
+            HUMAN_ORDER_UNPLACEABLE, HUMAN_PACKAGE_NOT_ACTIVE, HUMAN_QUOTE_UNUSABLE, HumanRefusal,
+            OUTBOX_BACKPRESSURE, QUOTE_ABSENT,
         };
         use stock_strategy::ir::RuntimeState;
         let stock_runtime::human::HumanHandoff::Entry {
@@ -8250,6 +8251,16 @@ impl Runner {
         } else {
             self.human_ask(read, instrument_id, now_ns, report)
         };
+        // A market buy with no usable ask waits for one, its TTL permitting (lead 6e 10-15), as
+        // an add does: the HOT demand claims the instrument, so the socket's book comes.
+        if limit.is_none()
+            && let Err(cause) = ask
+        {
+            return Ok(Placing::Waits(HumanRefusal::new(
+                HUMAN_QUOTE_UNUSABLE,
+                cause,
+            )));
+        }
         // The cash the account has free after the tick's earlier buys (`spent`).
         let view = spent(&spent(&read.view, &gathered.exits)?, &gathered.entries)?;
         let decided = views.iter().find(|view| view.instrument == *instrument_id);
@@ -8619,9 +8630,17 @@ impl Runner {
                 )));
             }
         };
+        // The session's daily limits, when known (KR): a person's `LIMIT` inside them, a market
+        // add's ceiling at most the upper (audit #4 L7, lead 6e 10-15).
+        let band = self.price_band(market, instrument, now_ns).ok();
         // A market buy goes as a `LIMIT` at its ceiling (lead 6e X2), as an entry does.
         let (limit, evidence) = match limit {
-            Some(limit) => (limit, Vec::new()),
+            Some(limit) => {
+                if let Err(refusal) = human::limit_in_band(limit, band) {
+                    return Ok(refused(refusal));
+                }
+                (limit, Vec::new())
+            }
             None => {
                 let best = quote.ask();
                 let Some(cap) = self
@@ -8633,13 +8652,8 @@ impl Runner {
                 else {
                     return Ok(refused(unplaceable(HUMAN_PACKAGE_NOT_ACTIVE.to_owned())));
                 };
-                // At most the session's upper limit (KR 상한가, audit #4 L7).
-                let upper = self
-                    .price_band(market, instrument, now_ns)
-                    .ok()
-                    .map(|band| band.upper);
                 let ceiling = match cap.and_then(|cap| {
-                    human::market_ceiling_under(market, best, cap, upper)
+                    human::market_ceiling_under(market, best, cap, band.map(|band| band.upper))
                         .map(|ceiling| (ceiling, cap))
                 }) {
                     Ok(ceiling) => ceiling,

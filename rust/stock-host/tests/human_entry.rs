@@ -13,7 +13,7 @@ use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Price, Qty};
 use stock_domain::quality::Quality;
-use stock_execution::{AccountKey, FeeSchedule, TimeInForce};
+use stock_execution::{AccountKey, FeeSchedule, PriceBand, TimeInForce};
 use stock_host::composition::TruthView;
 use stock_host::composition::human::{
     self, EntryAsk, EntryTerms, HUMAN_ORDER_UNPLACEABLE, HUMAN_PLAYBOOK_X_NOT_ABOVE_STOP,
@@ -162,6 +162,29 @@ fn a_market_buys_ceiling_stops_at_the_sessions_upper_limit() {
         refused.cause.starts_with("ASK_ABOVE_UPPER_LIMIT: "),
         "{refused:?}"
     );
+}
+
+/// Lead 6e 10-15: a person's `LIMIT` buy outside the session's known daily limits is refused
+/// before it is issued — above 71,500 `LIMIT_ABOVE_UPPER_LIMIT`, below 50,500
+/// `LIMIT_BELOW_LOWER_LIMIT`; at either limit, or with no band known, it passes to preflight.
+#[test]
+fn a_persons_limit_buy_outside_the_daily_limits_is_refused() {
+    let band = Some(PriceBand {
+        lower: won(50_500),
+        upper: won(71_500),
+    });
+    for limit in [50_500, 60_000, 71_500] {
+        assert_eq!(human::limit_in_band(won(limit), band), Ok(()), "{limit}");
+    }
+    assert_eq!(human::limit_in_band(won(80_000), None), Ok(()));
+    for (limit, code) in [
+        (71_600, "LIMIT_ABOVE_UPPER_LIMIT: "),
+        (50_400, "LIMIT_BELOW_LOWER_LIMIT: "),
+    ] {
+        let refused = human::limit_in_band(won(limit), band).expect_err("outside the band");
+        assert_eq!(refused.code, human::HUMAN_ORDER_UNPLACEABLE);
+        assert!(refused.cause.starts_with(code), "{limit}: {refused:?}");
+    }
 }
 
 /// §9-3: a person's candidate scope is the command id with what a scope does not take replaced; the
