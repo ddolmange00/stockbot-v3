@@ -15,7 +15,16 @@
 //! | `CLS` only US + `LIMIT`; `OPG` only KR | `…timeInForce` description |
 //! | modify: KR `quantity` required (positive integer), US `quantity` forbidden | `OrderModifyRequest` |
 //! | conditional: `expireDate` `YYYY-MM-DD`; SINGLE one leg, OCO/OTO two legs and `LIMIT` only; OCO both `SELL` with `first` trigger above `second`; OTO `first` `BUY`, `second` `SELL` | `#/paths/~1api~1v1~1conditional-orders/post/description` |
-//! | `confirmHighValueOrder` sent only when the caller passes it | `…confirmHighValueOrder` (STAGE-BOUNDARIES §9-4: a human command's flag only) |
+//! | `confirmHighValueOrder` sent only when the caller passes it | `…confirmHighValueOrder` (who passes what: below) |
+//!
+//! `confirmHighValueOrder` — the spec: "1억원 이상의 주문 시 `true`가 아니면
+//! `400 confirm-high-value-required`", with no side qualifier — is the
+//! caller's to state; this crate never defaults it. The caller's rule is
+//! `STAGE-BOUNDARIES.md` §9-3: a risk-reducing order (an exit, a protective
+//! `SELL`) and a backup conditional always `true`, so an exit is never refused
+//! for it; an automatic new-risk order `true`, the owner's declared per-order
+//! cap being the acknowledgment of its size; a human new-risk order the
+//! human command's own flag.
 //!
 //! Two local rules are stricter than the spec and say so: a `clientOrderId` is
 //! **required** here (the spec makes it optional; without it there is no
@@ -238,8 +247,9 @@ pub struct NewOrder {
     pub size: OrderSize,
     /// 지정가 (`LIMIT` only).
     pub price: Option<TossDecimal>,
-    /// `confirmHighValueOrder`, sent only when `Some` — a human command's
-    /// explicit confirmation (STAGE-BOUNDARIES §9-4), never a default.
+    /// `confirmHighValueOrder`, sent only when `Some` — the caller's
+    /// statement by `STAGE-BOUNDARIES.md` §9-3 (module doc), never a default
+    /// here.
     pub confirm_high_value_order: Option<bool>,
 }
 

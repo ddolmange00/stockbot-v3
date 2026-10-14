@@ -473,7 +473,7 @@ pub fn order_origin(order: &BookedOrder) -> OrderOrigin {
     }
 }
 
-/// `confirmHighValueOrder` of `order` (finding 7; `STAGE-BOUNDARIES.md` §9-4).
+/// `confirmHighValueOrder` of `order` (finding 7; `STAGE-BOUNDARIES.md` §9-3).
 /// Spec (`OrderCreateQuantityBased`, `OrderModifyRequest`,
 /// `ConditionalOrderCreateRequest`): "1억원 이상의 주문 시 `true`가 아니면
 /// `400 confirm-high-value-required`" — no side qualifier, so an exit of ₩1억
@@ -502,9 +502,10 @@ pub fn confirm_high_value(order: &OrderIntent, origin: OrderOrigin) -> Option<bo
 }
 
 /// The human command's `confirm_high_value` flag of a human-origin new-risk
-/// order — **the one place the venue reads it** (finding 7). The
-/// `OrderIntent` does not carry it yet (de's H2 adds it, and this function
-/// reads it then); until then `None`, so a human `BUY` of ₩1억 or more is
+/// order — **the one place the venue reads it** (finding 7): the
+/// `OrderIntent` carries it ([`OrderIntent::high_value_confirmed`], set only
+/// on a human-origin new-risk order whose command carried it). Stated, it is
+/// `Some(true)`; not stated, `None` — a human `BUY` of ₩1억 or more is then
 /// refused `400 confirm-high-value-required` rather than sent confirmed
 /// without the owner having said so.
 pub fn human_confirm_high_value(order: &OrderIntent) -> Option<bool> {
