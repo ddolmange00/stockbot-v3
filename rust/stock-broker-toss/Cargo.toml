@@ -1,0 +1,41 @@
+[package]
+name = "stock-broker-toss"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "stock_broker_toss"
+path = "src/lib.rs"
+
+[features]
+default = []
+# The HTTP client (OAuth token, the read GETs) and the `realtime-order`
+# websocket. Without it the crate is the pure kernel: the credential loader,
+# the host check, the request builders and their validation, the response and
+# error decoders, the rate-limit buckets, the idempotency rule, the
+# reconciliation matcher and the realtime frame parser.
+net = ["dep:reqwest", "dep:tokio", "dep:tokio-tungstenite", "dep:futures-util"]
+# The order writes: createOrder, modifyOrder, cancelOrder and the three
+# conditional-order writes. Separate from `net` so a read-only consumer is
+# compiled without any code that can send an order (`ORDER_SUBMIT_COMPILED`).
+# The execd build turns it on through stock-host's `toss-live-order`
+# (plan/impl/STAGE-BOUNDARIES.md §9-4) — never the default build.
+order-submit = ["net"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+chrono = { workspace = true }
+reqwest = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+tokio-tungstenite = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The scripted-transport tests of the `net` client run on a current-thread runtime.
+tokio = { workspace = true }
