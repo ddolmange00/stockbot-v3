@@ -24,6 +24,29 @@ pub struct HumanRequest {
     pub intake_revision: u64,
 }
 
+/// The one live venue (`plan/impl/STAGE-BOUNDARIES.md` §9-4): what an OFF of an
+/// account the deployment no longer declares is recorded against.
+pub const LIVE_VENUE: &str = "TOSS";
+
+/// What the host states of the command's account when it evaluates a
+/// `LIVE_ENABLE` or a `LIVE_DISABLE` (§9-2): the live declaration the ON is
+/// given for, and why the account may not be turned on now. `None` given to
+/// [`evaluate`] = the account is not a declared live account with the live
+/// link open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveOn {
+    /// The venue it is declared on (`[[live]]`).
+    pub venue: String,
+    /// The sha256 of its declaration (`LiveVenueDecl::declaration_sha256`): an ON
+    /// is ON for this declaration only.
+    pub declaration_sha256: String,
+    /// `CODE: detail` of the first reason the account may not be turned on —
+    /// the live execd's status as the host read it, deny-only (lead 6e
+    /// decision 1); `None` = nothing the host read refuses it. Never read for an
+    /// OFF.
+    pub refused: Option<String>,
+}
+
 /// Binds the actual peer credential, never a caller-provided issued_by field.
 /// The transport verifies the principal; actor ids in this host are OS SIDs.
 pub fn bind_peer(request: &HumanRequest, peer: &ActorAuth) -> bool {
@@ -206,6 +229,22 @@ pub enum HumanEffect {
     Stop,
     /// Execution request recorded for execd; never a live-order permission.
     Handoff(HumanHandoff),
+    /// Turn the account's ON on (§9-2): the approval row human.sqlite's
+    /// writer appends with this receipt (`live_account_approvals`), for this
+    /// declaration. No account control row moves.
+    LiveEnable {
+        /// The venue the account is declared on.
+        venue: String,
+        /// Its declaration's sha256 (lowercase hex).
+        declaration_sha256: String,
+    },
+    /// Turn the account's ON off (§9-2): its new risk stops, its protection
+    /// goes on. No account control row moves.
+    LiveDisable {
+        /// The venue the account is declared on, or [`LIVE_VENUE`] for one the
+        /// deployment no longer declares (an ON of it could come back with it).
+        venue: String,
+    },
 }
 
 /// Stored atomically with the effect. Returning an existing receipt precedes
@@ -234,12 +273,15 @@ pub fn refusal(detail: &str) -> Result<Rejection, stock_surface::SurfaceError> {
 
 /// Apply-time revalidation uses the original intake and the actual runtime
 /// revision. Protection may waive a stale revision, but never expiry or auth.
+/// `live` is the host's statement of the account's live declaration
+/// ([`LiveOn`]), read by a `LIVE_ENABLE` and a `LIVE_DISABLE` alone.
 pub fn evaluate(
     request: &HumanRequest,
     peer: &ActorAuth,
     now_ns: i64,
     revision: u64,
     position: Option<&PositionControl>,
+    live: Option<&LiveOn>,
 ) -> Result<HumanReceipt, stock_surface::SurfaceError> {
     let mut kernel = CommandLedger::new();
     let intake = kernel.intake(
@@ -264,8 +306,10 @@ pub fn evaluate(
         )?)
     } else if let Some(rejected) = dispatch.rejection() {
         Err(rejected.clone())
+    } else if let Some(refused) = live_refusal(request, live) {
+        Err(refusal(&refused)?)
     } else {
-        match effect(request, position) {
+        match effect(request, position, live) {
             Ok(effect) => Ok(effect),
             Err(why) => Err(refusal(why)?),
         }
@@ -320,15 +364,42 @@ fn scope_target(request: &HumanRequest) -> Result<KillScope, &'static str> {
     Ok(KillScope { kind, id })
 }
 
+/// Why a `LIVE_ENABLE` may not turn its account on (§9-2, lead 6e decision 1):
+/// the account is no declared live account with the live link open
+/// (`LIVE_ACCOUNT_UNDECLARED`), or the host read a reason in the live execd's
+/// status ([`LiveOn::refused`], its code passed through). Every other command
+/// — a `LIVE_DISABLE` included — is never refused here.
+fn live_refusal(request: &HumanRequest, live: Option<&LiveOn>) -> Option<String> {
+    if request.command.kind() != HumanCommandKind::RiskIncreasing(RiskIncreasing::LiveEnable) {
+        return None;
+    }
+    match live {
+        None => Some(format!(
+            "LIVE_ACCOUNT_UNDECLARED: {} is not a live account the deployment declares with \
+             the live link open",
+            request.account.as_str()
+        )),
+        Some(live) => live.refused.clone(),
+    }
+}
+
 fn effect(
     request: &HumanRequest,
     position: Option<&PositionControl>,
+    live: Option<&LiveOn>,
 ) -> Result<HumanEffect, &'static str> {
     let command = &request.command;
     let kind = match command.kind() {
         HumanCommandKind::RiskReducing(RiskReducing::KillScopeActivate) => {
             return Ok(HumanEffect::KillScopeActivate {
                 scope: scope_target(request)?,
+            });
+        }
+        // §9-2: OFF never reads the live execd's status — a brake.
+        HumanCommandKind::RiskReducing(RiskReducing::LiveDisable) => {
+            account_target(request)?;
+            return Ok(HumanEffect::LiveDisable {
+                venue: live.map_or_else(|| LIVE_VENUE.to_owned(), |live| live.venue.clone()),
             });
         }
         HumanCommandKind::RiskReducing(kind) => kind,
@@ -348,13 +419,19 @@ fn effect(
                 scope: scope_target(request)?,
             });
         }
-        HumanCommandKind::RiskIncreasing(
-            RiskIncreasing::Add | RiskIncreasing::NewEntry | RiskIncreasing::LiveEnable,
-        )
+        // §9-2: all five axes bound and the revision unmoved (the kernel's), the account
+        // a declared live one and nothing the host read refusing it (`live_refusal`).
+        HumanCommandKind::RiskIncreasing(RiskIncreasing::LiveEnable) => {
+            account_target(request)?;
+            let live = live.ok_or("live enable without the account's live declaration")?;
+            return Ok(HumanEffect::LiveEnable {
+                venue: live.venue.clone(),
+                declaration_sha256: live.declaration_sha256.clone(),
+            });
+        }
+        HumanCommandKind::RiskIncreasing(RiskIncreasing::Add | RiskIncreasing::NewEntry)
         | HumanCommandKind::Neutral(_) => {
-            return Err(
-                "risk-increasing and unsupported commands are disabled; live enable is refused",
-            );
+            return Err("risk-increasing and unsupported commands are disabled");
         }
     };
     // Account-scoped commands, matched exhaustively: a new brake cannot inherit
@@ -373,6 +450,8 @@ fn effect(
         RiskReducing::KillScopeActivate => {
             return Err("scoped kill reached the account arm");
         }
+        // Answered above.
+        RiskReducing::LiveDisable => return Err("live disable reached the account arm"),
     };
     if let Some(effect) = account_scoped {
         account_target(request)?;

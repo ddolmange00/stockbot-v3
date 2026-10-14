@@ -249,6 +249,7 @@ impl DurableExecution {
         &mut self,
         request: &HumanRequest,
         peer: &ActorAuth,
+        live: Option<&stock_runtime::human::LiveOn>,
         now: Time,
     ) -> Result<HumanReceipt> {
         if self.kind != ServiceKind::Runtime || !bind_peer(request, peer) {
@@ -269,7 +270,7 @@ impl DurableExecution {
             let existing=account(tx,&request.account)?;
             let target=position(tx,request)?;
             let revision=if request.command.target().kind()==EntityKind::Position {target.as_ref().map_or(0,|p|p.revision)} else {existing.as_ref().map_or(0,|s|s.revision)};
-            let mut receipt=evaluate(request,peer,now.unix_ns,revision,target.as_ref()).map_err(invalid)?;
+            let mut receipt=evaluate(request,peer,now.unix_ns,revision,target.as_ref(),live).map_err(invalid)?;
             if let Ok(HumanEffect::Handoff(HumanHandoff::Protect {position,..}))=&receipt.result {
                 // A handoff whose TTL has run out can no longer be acted on by
                 // anyone, so it stops holding its lot here, in this
@@ -311,11 +312,13 @@ impl DurableExecution {
             if let Some(why)=refused {
                 receipt.result=Err(refusal(why).map_err(invalid)?);
             }
+            // An ON or OFF (§9-2) is human.sqlite's approval row, written with the receipt by its
+            // own writer (stock-human): it moves no account control state either.
             // A lifecycle command changes no account control state: DRAIN/STOP
             // are carried out by this process now, and latching them into the
             // control row would make a later boot inherit a shutdown nobody
             // asked it for. The receipt is the whole durable record.
-            if let Ok(effect)=&receipt.result && !matches!(effect,HumanEffect::Drain|HumanEffect::Stop) {
+            if let Ok(effect)=&receipt.result && !matches!(effect,HumanEffect::Drain|HumanEffect::Stop|HumanEffect::LiveEnable{..}|HumanEffect::LiveDisable{..}) {
                 // STRATEGY.md §8 부재=inactive: an account nobody ever put a
                 // control on is at its open state — kill off, no pause — and
                 // the first control command starts from exactly that, not from
@@ -338,7 +341,7 @@ impl DurableExecution {
                     HumanEffect::Handoff(HumanHandoff::Reconcile {..})=>control.reconcile_requested=true,
                     HumanEffect::Handoff(HumanHandoff::Protect {..})=>{}
                     // Excluded by the guard above; no control row is written.
-                    HumanEffect::Drain|HumanEffect::Stop=>{}
+                    HumanEffect::Drain|HumanEffect::Stop|HumanEffect::LiveEnable{..}|HumanEffect::LiveDisable{..}=>{}
                 }
                 control.revision=control.revision.checked_add(1).ok_or_else(||invalid("account revision overflow"))?;
                 control.updated_at_ns=now.unix_ns;

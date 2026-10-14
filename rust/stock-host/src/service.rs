@@ -468,6 +468,9 @@ pub struct HostService {
     /// Runtime: the live execd's link ([`HostService::enable_live_link`]);
     /// `None` without one.
     live_link: Option<LiveLink>,
+    /// Runtime: each declared live account's ON terms
+    /// ([`HostService::declare_live_on`]); empty without the live link.
+    live_on: std::collections::BTreeMap<String, crate::live_on::LiveDeclared>,
 }
 
 impl HostService {
@@ -675,6 +678,7 @@ impl HostService {
             driver_stall: None,
             broker_cash: std::collections::BTreeMap::new(),
             live_link: None,
+            live_on: std::collections::BTreeMap::new(),
         };
         host.refresh_counts()?;
         host.observe(Vec::new(), now)?;
@@ -994,6 +998,54 @@ impl HostService {
             .declare_live_accounts(accounts.into_iter().collect());
     }
 
+    /// Runtime: the ON terms of each declared live account (§9-2) — its venue,
+    /// its declaration's sha256 and its cash validity — replacing any earlier
+    /// set. A `LIVE_ENABLE` of an account not here is refused
+    /// `LIVE_ACCOUNT_UNDECLARED`; one here is evaluated against the live execd's
+    /// status file beside this runtime, deny-only (`crate::live_on`). The
+    /// deployment states them with the live link open, as it declares the
+    /// accounts ([`HostService::declare_live_accounts`]).
+    pub fn declare_live_on(
+        &mut self,
+        accounts: impl IntoIterator<Item = (String, crate::live_on::LiveDeclared)>,
+    ) {
+        self.live_on = accounts.into_iter().collect();
+    }
+
+    /// What a `LIVE_ENABLE` or `LIVE_DISABLE` of `request`'s account is evaluated
+    /// with ([`stock_runtime::human::LiveOn`]): its declared terms and — for an
+    /// ON alone — the first refusal the live execd's status file states at
+    /// `now` (deny-only, `crate::live_on`). `None` = not a declared live account,
+    /// or another command.
+    fn live_on_of(
+        &self,
+        request: &stock_runtime::human::HumanRequest,
+        now: Time,
+    ) -> Option<stock_runtime::human::LiveOn> {
+        use stock_surface::{HumanCommandKind, RiskIncreasing, RiskReducing};
+        let enable = match request.command.kind() {
+            HumanCommandKind::RiskIncreasing(RiskIncreasing::LiveEnable) => true,
+            HumanCommandKind::RiskReducing(RiskReducing::LiveDisable) => false,
+            _ => return None,
+        };
+        let account = request.account.as_str();
+        let declared = self.live_on.get(account)?;
+        Some(stock_runtime::human::LiveOn {
+            venue: declared.venue.clone(),
+            declaration_sha256: declared.declaration_sha256.clone(),
+            refused: enable
+                .then(|| {
+                    crate::live_on::refusal(
+                        &crate::live_on::status_file(&self.directory),
+                        account,
+                        declared,
+                        now.unix_ns,
+                    )
+                })
+                .flatten(),
+        })
+    }
+
     /// Execd: reconcile broker holdings across the capital actions of the canonical lake
     /// at `root` (`plan/LIVE.md` LIVE-12) — the deployment's lake root, which execd reads
     /// already. The accounts of `settlements` (the paper contest accounts) take them on
@@ -1220,7 +1272,8 @@ impl HostService {
             return Err(HostError::Contract("runtime is draining"));
         }
         crate::human::read_dispatched(&self.directory.join("human.sqlite"), request)?;
-        let result = self.durable.apply_human(request, peer, now);
+        let live = self.live_on_of(request, now);
+        let result = self.durable.apply_human(request, peer, live.as_ref(), now);
         let receipt = self.storage_result(result)?;
         // Durable-before-action: the receipt above is committed, so the audited
         // shutdown starts only once the evidence of who asked for it exists.
