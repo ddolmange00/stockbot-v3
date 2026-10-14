@@ -42,6 +42,7 @@ interface RegistryDoc {
   owners: { id: string; ko: string }[];
   families: { id: string; ko: string; detail: string | null }[];
   inputs: { id: string; ko: string; source: string[] }[];
+  sources: { id: string; ko: string }[];
   reasons: ReasonEntry[];
 }
 
@@ -52,6 +53,7 @@ interface Index {
   byCode: Map<string, ReasonEntry[]>;
   owners: Map<string, string>;
   inputs: Map<string, string>;
+  sources: Map<string, string>;
   families: Map<string, { id: string; ko: string; detail: string | null }>;
 }
 
@@ -81,6 +83,7 @@ export function installRegistry(doc: unknown): void {
     byCode,
     owners: new Map(registry.owners.map((o) => [o.id, o.ko])),
     inputs: new Map(registry.inputs.map((i) => [i.id, i.ko])),
+    sources: new Map(registry.sources.map((x) => [x.id, x.ko])),
     families: new Map(registry.families.map((f) => [f.id, f])),
   };
   status = 'ready';
@@ -140,6 +143,28 @@ export function ownerName(id: string): string | null {
 export function inputName(id: string): string | null {
   return index?.inputs.get(id) ?? null;
 }
+/** 원천 id 의 화면 이름(백엔드 공백 G8 — 레지스트리 `_inputs.toml` [[source]]). */
+export function sourceName(id: string): string | null {
+  return index?.sources.get(id) ?? null;
+}
+
+/**
+ * `a+b+c` 꼴 원천 칸 → 화면 글자(이름을 " · " 로). 사전에 없는 id 는 "이름 없는 원천 n" 으로 세고(원 id 는 호출자가 툴팁에),
+ * 칸이 비면 "—".
+ */
+export function sourceText(raw: string | null): string {
+  if (raw === null || raw === '') return '—';
+  const names: string[] = [];
+  let unnamed = 0;
+  for (const id of raw.split('+').map((x) => x.trim()).filter(Boolean)) {
+    const n = sourceName(id);
+    if (n) names.push(n);
+    else unnamed += 1;
+  }
+  if (!names.length && !unnamed) return '—';
+  return [...names, ...(unnamed ? [`이름 없는 원천 ${unnamed}`] : [])].join(' · ');
+}
+
 export function familyName(id: string): string | null {
   return index?.families.get(id)?.ko ?? null;
 }

@@ -10,7 +10,7 @@
   import Term from '../../../widgets/Term.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
   import SourceNote from '../SourceNote.svelte';
-  import { sourceText } from './sourceNames';
+  import { sourceText } from '../../../reasons.svelte';
   import ValueView from '../../brief/ValueView.svelte';
   import { EVIDENCE_SECTION_LABEL, field } from '../view';
 

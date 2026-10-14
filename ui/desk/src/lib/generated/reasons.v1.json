@@ -509,6 +509,260 @@
       ]
     }
   ],
+  "sources": [
+    {
+      "id": "opendart_company",
+      "ko": "전자공시 기업 개황"
+    },
+    {
+      "id": "kis_sector_taxonomy",
+      "ko": "KIS 업종 분류"
+    },
+    {
+      "id": "kis_daily_market_cap",
+      "ko": "KIS 일별 시가총액"
+    },
+    {
+      "id": "opendart_document",
+      "ko": "전자공시 사업보고서 원문"
+    },
+    {
+      "id": "opendart_full_financial",
+      "ko": "전자공시 전체 재무제표"
+    },
+    {
+      "id": "opendart_multi_account",
+      "ko": "전자공시 주요 계정"
+    },
+    {
+      "id": "sec_edgar_companyfacts",
+      "ko": "SEC 재무 사실"
+    },
+    {
+      "id": "sec_companyfacts_book",
+      "ko": "SEC 자본 · 주식 수"
+    },
+    {
+      "id": "sec_facts_compact",
+      "ko": "SEC 요약 재무"
+    },
+    {
+      "id": "opendart_disclosure_list",
+      "ko": "전자공시 공시 목록"
+    },
+    {
+      "id": "structured_endpoints",
+      "ko": "전자공시 구조화 공시"
+    },
+    {
+      "id": "sec_edgar_submissions",
+      "ko": "SEC 제출 목록"
+    },
+    {
+      "id": "elestock",
+      "ko": "임원·주요주주 소유 보고"
+    },
+    {
+      "id": "majorstock",
+      "ko": "대량보유 보고"
+    },
+    {
+      "id": "tsstkAqDecsn",
+      "ko": "자기주식 취득 결정"
+    },
+    {
+      "id": "tsstkDpDecsn",
+      "ko": "자기주식 처분 결정"
+    },
+    {
+      "id": "cvbdIsDecsn",
+      "ko": "전환사채 발행 결정"
+    },
+    {
+      "id": "bdwtIsDecsn",
+      "ko": "신주인수권부사채 발행 결정"
+    },
+    {
+      "id": "piicDecsn",
+      "ko": "유상증자 결정"
+    },
+    {
+      "id": "naver_news_search",
+      "ko": "네이버 뉴스 검색"
+    },
+    {
+      "id": "kis_quote_and_daily_history",
+      "ko": "KIS 시세 · 일봉"
+    },
+    {
+      "id": "derived_from_pinned_bars",
+      "ko": "고정된 일봉에서 계산"
+    },
+    {
+      "id": "lake_bars_m1",
+      "ko": "저장소 1분봉"
+    },
+    {
+      "id": "investor_flows",
+      "ko": "투자자별 매매(정산)"
+    },
+    {
+      "id": "krx_short_interest",
+      "ko": "KRX 공매도 잔고"
+    },
+    {
+      "id": "finra_short_interest",
+      "ko": "FINRA 공매도 잔고"
+    },
+    {
+      "id": "FHPST04830000",
+      "ko": "KIS 공매도 일별"
+    },
+    {
+      "id": "HHPST074500C0",
+      "ko": "KIS 대차 잔고"
+    },
+    {
+      "id": "finra_short_volume",
+      "ko": "FINRA 공매도 거래"
+    },
+    {
+      "id": "kis_FHPST04760000",
+      "ko": "KIS 신용잔고"
+    },
+    {
+      "id": "FHKST663300C0",
+      "ko": "KIS 증권사 의견"
+    },
+    {
+      "id": "FHKST663400C0",
+      "ko": "KIS 목표가 이력"
+    },
+    {
+      "id": "kis_value_master",
+      "ko": "KIS 밸류 자료"
+    },
+    {
+      "id": "krx_openapi_daily",
+      "ko": "KRX 일별 자료"
+    },
+    {
+      "id": "nasdaq_screener",
+      "ko": "나스닥 종목 자료"
+    },
+    {
+      "id": "nxt_minutes",
+      "ko": "넥스트레이드 연장 세션 분봉"
+    },
+    {
+      "id": "us_extended_minutes",
+      "ko": "미장 연장 세션 분봉"
+    },
+    {
+      "id": "quotes.v3",
+      "ko": "실시간 호가 · 체결"
+    },
+    {
+      "id": "BREADTH",
+      "ko": "시장 폭 계산(상승 · 하락 종목 수)"
+    },
+    {
+      "id": "REGIME.COMPOSITE",
+      "ko": "시장 레짐 합성 판정"
+    },
+    {
+      "id": "sector_index_basis",
+      "ko": "섹터 지수 기준 표"
+    },
+    {
+      "id": "kis_benchmark_daily",
+      "ko": "KIS 기준 지수 일봉"
+    },
+    {
+      "id": "kis_rank_lists",
+      "ko": "KIS 순위 목록"
+    },
+    {
+      "id": "kis_vi_status",
+      "ko": "KIS 변동성 완화 장치 상태"
+    },
+    {
+      "id": "kis_program_trade",
+      "ko": "KIS 프로그램 매매"
+    },
+    {
+      "id": "features",
+      "ko": "특징 레이크"
+    },
+    {
+      "id": "usdkrw",
+      "ko": "원 · 달러 환율"
+    },
+    {
+      "id": "corporate_actions",
+      "ko": "기업행동 원장"
+    },
+    {
+      "id": "kis_master",
+      "ko": "KIS 종목 마스터"
+    },
+    {
+      "id": "nasdaq_otherlisted",
+      "ko": "나스닥 기타 상장 목록"
+    },
+    {
+      "id": "universe_versions",
+      "ko": "유니버스 판본 기록"
+    },
+    {
+      "id": "theme_taxonomy.v1",
+      "ko": "테마 분류 표"
+    },
+    {
+      "id": "regular_session_values.v1",
+      "ko": "정규장 거래량 · 거래대금 표"
+    },
+    {
+      "id": "volume_profiles",
+      "ko": "시간대별 거래량 윤곽"
+    },
+    {
+      "id": "instrument_reference",
+      "ko": "종목 기준 정보"
+    },
+    {
+      "id": "daily_values",
+      "ko": "일별 거래대금 · 시총 표"
+    },
+    {
+      "id": "ntp",
+      "ko": "외부 시각 서버(NTP)"
+    },
+    {
+      "id": "kr_status",
+      "ko": "거래소 종목 상태 · 지정"
+    },
+    {
+      "id": "kis_lending",
+      "ko": "KIS 대차 잔고"
+    },
+    {
+      "id": "night_futures",
+      "ko": "야간 선물 시세"
+    },
+    {
+      "id": "tokenized_markets",
+      "ko": "토큰화 주식 시세"
+    },
+    {
+      "id": "fed_fomc_calendar",
+      "ko": "연준 FOMC 일정"
+    },
+    {
+      "id": "macro_release",
+      "ko": "거시 지표 발표 일정"
+    }
+  ],
   "fields": [],
   "reasons": [
     {

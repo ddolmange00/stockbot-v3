@@ -129,6 +129,16 @@ struct Family {
 #[serde(deny_unknown_fields)]
 struct Inputs {
     input: Vec<Input>,
+    /// Source ids (read models' `source` values) and their screen names (G8).
+    #[serde(default)]
+    source: Vec<SourceDecl>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceDecl {
+    id: String,
+    ko: String,
 }
 
 #[derive(Deserialize)]
@@ -255,6 +265,30 @@ fn main() {
     }
     for i in &inputs.input {
         check_ko(&i.ko, "_inputs.toml", &i.id, &BTreeMap::new());
+    }
+    // Every source an input names has a screen name, and every named source feeds an input.
+    let source_ids: BTreeSet<&str> = inputs.source.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(
+        source_ids.len(),
+        inputs.source.len(),
+        "_inputs.toml: source id 중복"
+    );
+    for s in &inputs.source {
+        check_ko(&s.ko, "_inputs.toml", &s.id, &BTreeMap::new());
+        assert!(
+            inputs.input.iter().any(|i| i.source.contains(&s.id)),
+            "_inputs.toml: 원천 {} 을 쓰는 입력이 없음",
+            s.id
+        );
+    }
+    for i in &inputs.input {
+        for s in &i.source {
+            assert!(
+                source_ids.contains(s.as_str()),
+                "_inputs.toml {}: 원천 {s} 의 이름([[source]])이 없음",
+                i.id
+            );
+        }
     }
 
     let mut owners: Vec<OwnerFile> = Vec::new();
@@ -674,6 +708,20 @@ fn generate(owners: &[OwnerFile], families: &Families, inputs: &Inputs) -> Strin
             "    InputRow {{ id: {}, ko: {}, source: &[{src}] }},",
             lit(&i.id),
             lit(&i.ko)
+        );
+    }
+    let _ = writeln!(g, "];\n");
+    let _ = writeln!(
+        g,
+        "pub(crate) static SOURCES: [SourceRow; {}] = [",
+        inputs.source.len()
+    );
+    for s in &inputs.source {
+        let _ = writeln!(
+            g,
+            "    SourceRow {{ id: {}, ko: {} }},",
+            lit(&s.id),
+            lit(&s.ko)
         );
     }
     let _ = writeln!(g, "];\n");

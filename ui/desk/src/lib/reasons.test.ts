@@ -3,7 +3,7 @@ import doc from './generated/reasons.v1.json';
 import { NO_TRADE_REASONS } from './data/runtime';
 import { term } from './glossary';
 import { reportSay } from './glossary-report';
-import { inputName, reasonByCode, reasonCount, reasonEntry, reasonTerm, registryStatus } from './reasons.svelte';
+import { inputName, reasonByCode, reasonCount, reasonEntry, reasonTerm, registryStatus, sourceText } from './reasons.svelte';
 
 describe('사유 사전(rust/stock-reasons 생성본)', () => {
   it('스키마와 행을 읽었다', () => {
@@ -49,6 +49,12 @@ describe('사유 사전(rust/stock-reasons 생성본)', () => {
     expect(t.text).toContain('(인자 없음)');
     expect(reasonTerm({ owner: 'judge', code: 'NOT_A_CODE' })).toMatchObject({ text: 'NOT_A_CODE', known: false });
     expect(reasonEntry('no_such_owner', 'UNJUDGED')).toBeNull();
+  });
+
+  it('원천 칸 = 레지스트리 원천 이름(G8), 이름 없는 id 는 세기만', () => {
+    expect(sourceText('opendart_company+kis_sector_taxonomy')).toBe('전자공시 기업 개황 · KIS 업종 분류');
+    expect(sourceText('opendart_company+no_such_source')).toBe('전자공시 기업 개황 · 이름 없는 원천 1');
+    expect(sourceText(null)).toBe('—');
   });
 
   it('소유 없는 철자는 한 소유만 가질 때만 옮긴다', () => {

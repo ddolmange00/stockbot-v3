@@ -182,6 +182,15 @@ pub struct InputRow {
     pub source: &'static [&'static str],
 }
 
+/// A source id and its screen name (G8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceRow {
+    /// Source id (a read model's `source` value).
+    pub id: &'static str,
+    /// Screen name.
+    pub ko: &'static str,
+}
+
 /// One registry row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Entry {
@@ -369,6 +378,11 @@ pub fn field_owner(path: &str) -> Option<Owner> {
     FIELDS.iter().find(|(p, _)| *p == path).map(|(_, o)| *o)
 }
 
+/// The screen name of a source id (`None` for an id the registry does not name).
+pub fn source_name(id: &str) -> Option<&'static str> {
+    SOURCES.iter().find(|s| s.id == id).map(|s| s.ko)
+}
+
 /// Schema of [`registry_document`].
 pub const DOCUMENT_SCHEMA: &str = "reasons.v1";
 
@@ -383,6 +397,8 @@ pub struct RegistryDocument {
     pub families: Vec<FamilyDoc>,
     /// Inputs.
     pub inputs: Vec<InputDoc>,
+    /// Source ids and their screen names.
+    pub sources: Vec<SourceDoc>,
     /// Read-model fields and the owner that resolves their code strings.
     pub fields: Vec<FieldDoc>,
     /// Reasons.
@@ -416,6 +432,15 @@ pub struct FamilyDoc {
     pub ko: &'static str,
     /// What the spellings share.
     pub detail: Option<&'static str>,
+}
+
+/// One source in the document.
+#[derive(Clone, Debug, Serialize)]
+pub struct SourceDoc {
+    /// Id.
+    pub id: &'static str,
+    /// Screen name.
+    pub ko: &'static str,
 }
 
 /// One input in the document.
@@ -520,6 +545,10 @@ pub fn registry_document() -> RegistryDocument {
                 ko: i.ko,
                 source: i.source.to_vec(),
             })
+            .collect(),
+        sources: SOURCES
+            .iter()
+            .map(|s| SourceDoc { id: s.id, ko: s.ko })
             .collect(),
         fields: FIELDS
             .iter()
