@@ -556,9 +556,10 @@ impl Case {
 
     /// `instrument`'s A11 verdict, and the input it is read from.
     fn set_disclosure(&mut self, instrument: &str, gate: DisclosureGate) {
+        let market = self.facts(instrument).market;
         self.raw.disclosures.insert(
             instrument.to_owned(),
-            entry_gate::disclosure_source(&gate, self.at),
+            entry_gate::disclosure_source(&gate, market, self.at),
         );
         self.facts(instrument).disclosure = gate;
     }

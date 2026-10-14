@@ -155,9 +155,30 @@ pub fn clear_disclosures(market: MarketId, at: i64) -> DisclosureSource {
     }
 }
 
-/// The disclosure input a KR verdict is read from at `at` (module doc): a block's filing in an
-/// admissible snapshot's list, an unknown's missing snapshot, a clear window otherwise.
-pub fn disclosure_source(gate: &DisclosureGate, at: i64) -> DisclosureSource {
+/// The raw answers each instrument's stated verdicts are read from ([`vi_source`],
+/// [`designation_source`], [`disclosure_source`]) — for a case that states its scenario as the
+/// verdicts of its facts.
+pub fn raw_of(market: &PlanMarket, at: i64) -> Raw {
+    let mut raw = Raw::default();
+    for (instrument, facts) in &market.instruments {
+        if let Some(vi) = vi_source(facts.vi, at) {
+            raw.vi.insert(instrument.clone(), vi);
+        }
+        if let Some(designation) = designation_source(&facts.designation) {
+            raw.designation.insert(instrument.clone(), designation);
+        }
+        raw.disclosures.insert(
+            instrument.clone(),
+            disclosure_source(&facts.disclosure, facts.market, at),
+        );
+    }
+    raw
+}
+
+/// The disclosure input a verdict on `market` is read from at `at` (module doc): a block's
+/// filing in an admissible snapshot's list, an unknown's missing snapshot, a clear window
+/// otherwise.
+pub fn disclosure_source(gate: &DisclosureGate, market: MarketId, at: i64) -> DisclosureSource {
     match gate {
         DisclosureGate::Blocked { hit, .. } => {
             let mut source = clear_disclosures(MarketId::Kr, at);
@@ -179,7 +200,7 @@ pub fn disclosure_source(gate: &DisclosureGate, at: i64) -> DisclosureSource {
             polled: Vec::new(),
         },
         DisclosureGate::NotApplicable | DisclosureGate::Clear { .. } => {
-            clear_disclosures(MarketId::Kr, at)
+            clear_disclosures(market, at)
         }
     }
 }

@@ -11044,6 +11044,16 @@ impl Runner {
         let prints = CapabilityId(PRINTS.to_owned());
         let mut starters = Vec::new();
         let mut facts = PlanMarket::default();
+        // The gate table's inputs (`plan::GateInput::sources`): the account's, then each
+        // starter's instrument's, read where its facts are.
+        let mut sources = Sources::default();
+        self.account_sources(
+            &mut sources,
+            market,
+            view,
+            (policy.quote_max_age_ns, None),
+            now_ns,
+        );
         // A paper account waits on the candidates as the scan left them, and
         // starts only what its tradable list holds.
         let registry = match triggered {
@@ -11206,12 +11216,24 @@ impl Runner {
             let scale = scenario.coordinates().entry().scale();
             let instrument_facts =
                 self.instrument_facts(view, instrument, scale, family, now_ns)?;
+            let vi =
+                (market == MarketId::Kr).then(|| self.quotes.vi_source(market, instrument, now_ns));
+            let polled = self.polled_of(market, instrument, now_ns);
+            self.gate_sources(
+                &mut sources,
+                market,
+                instrument,
+                (instrument_facts.quote, vi, polled),
+                now_ns,
+            );
             facts
                 .instruments
                 .insert(instrument.to_owned(), instrument_facts);
             starters.push(StarterDraft {
                 draft,
                 price,
+                price_quality: print.quality,
+                price_at_ns: print.occurred_at_ns,
                 supports_below: supports,
                 supports_absent,
                 atr: atr.map(|atr| i128::from(atr.raw())),
@@ -11248,6 +11270,11 @@ impl Runner {
                             open: &open,
                         },
                     },
+                    &GateInput {
+                        judgment: self.scan.judgment(),
+                        sources: &sources,
+                        holds: None,
+                    },
                     &mut seq,
                 )
                 .map(|batch| (batch, seq))
@@ -11274,6 +11301,15 @@ impl Runner {
             }
         };
         *room = room.saturating_sub(batch.grants.len());
+        // A defect of the gate refused these starters alone (`plan::gate`, "Parity"): said
+        // loudly — each is skipped `STARTER_REFUSED` too.
+        for (candidate, code, condition) in &batch.defects {
+            report.refuse(
+                "plan.gate",
+                code,
+                format!("{account} {candidate}: {condition}"),
+            );
+        }
         if shadow {
             report.skipped.extend(batch.skipped);
         } else {

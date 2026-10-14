@@ -375,6 +375,8 @@ impl Starter {
         let starters = [StarterDraft {
             draft,
             price: price(10_000),
+            price_quality: Quality::Healthy,
+            price_at_ns: self.at - NS,
             supports_below: self.supports.clone(),
             supports_absent: self.supports_absent,
             atr: Some(400),
@@ -390,19 +392,32 @@ impl Starter {
                 facts(self.at, Some(book(self.at))),
             )]),
         };
+        let (account, policy) = (account(), policy());
+        let sources = entry_gate::sources(
+            &account,
+            &market,
+            policy.quote_max_age_ns,
+            self.at,
+            &entry_gate::raw_of(&market, self.at),
+        );
         plan_starters(
             &StarterInput {
                 starters: &starters,
                 candidates: &registry,
                 active: &active,
-                account: &account(),
+                account: &account,
                 market: &market,
-                policy: &policy(),
+                policy: &policy,
                 mode: ExecutionMode::Shadow,
                 at: pit(self.at),
                 frame_budget: 64,
                 started: &BTreeSet::new(),
                 setup: SetupCapital::none(),
+            },
+            &GateInput {
+                judgment: entry_gate::judgment(),
+                sources: &sources,
+                holds: None,
             },
             &mut seq,
         )

@@ -369,7 +369,7 @@ fn a_draft_that_no_longer_stands_is_skipped_first() {
 /// | 1 | an unsupported risk budget and a closed session | g10b (the package before the session) |
 /// | 2 | taken earlier this tick and no price stop | g12t: INSTRUMENT_TAKEN (the tag's gate 3) |
 /// | 3 | taken earlier this tick and a quote to hold for | g12t (never held: the tag released it) |
-/// | 4 | a starter taken by a trigger | passes the gate (the arbitration's a1) |
+/// | 4 | a starter taken by an earlier starter of its batch | g12t (`plan_starters`' gate 3) |
 #[test]
 fn two_refusals_at_once_leave_the_tags_code() {
     let catalogue = catalogue();
@@ -417,7 +417,7 @@ fn two_refusals_at_once_leave_the_tags_code() {
     let atoms = AtomMatrix::build(&catalogue, &input, &gate.predicates()).expect("atoms");
     let out = decide_batch(&gate, &subjects, &atoms).expect("decided");
     let rows: Vec<String> = out.iter().map(chain_row).collect();
-    assert_eq!(rows, ["g8be", "g10b", "g12t", "g12t", "default"]);
+    assert_eq!(rows, ["g8be", "g10b", "g12t", "g12t", "g12t"]);
     assert_eq!(decision_actions(&out[2]), ["Record(INSTRUMENT_TAKEN)"]);
 }
 

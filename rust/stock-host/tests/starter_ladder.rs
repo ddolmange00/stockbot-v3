@@ -24,6 +24,8 @@
 //! | requested | 1,110,000 + 277 = 1,110,277 |
 //! | conditional claim | 83 × 10,500 + 111 × 9,850 + 111 × 9,750 = 3,047,100 |
 
+#[path = "support/entry_gate.rs"]
+mod entry_gate;
 #[path = "support/world.rs"]
 mod world;
 
@@ -61,7 +63,7 @@ use stock_host::composition::manage::{
 };
 use stock_host::composition::manage::{CorporateFacts, CorporateWatch, LotActionRequest};
 use stock_host::composition::plan::{
-    DesignationGate, InstrumentFacts, MacroDial, PlanAccount, PlanMarket, PlanPolicy,
+    DesignationGate, GateInput, InstrumentFacts, MacroDial, PlanAccount, PlanMarket, PlanPolicy,
     SUPPORTS_NONE_BELOW, SetupCapital, SizingContext, StarterBatch, StarterDraft, StarterInput,
     plan_starters, starter_draft, starter_intent_id, starter_lot_id,
 };
@@ -389,6 +391,8 @@ impl Starter {
         let starters = [StarterDraft {
             draft,
             price: price(self.price),
+            price_quality: Quality::Healthy,
+            price_at_ns: self.at - NS,
             supports_below: self.supports.clone(),
             supports_absent: self.supports_absent,
             atr: Some(400),
@@ -399,6 +403,14 @@ impl Starter {
             CandidateRegistry::restore(vec![record(self.at, self.entry)]).expect("registry");
         let active = active();
         let policy = policy();
+        // The gate's inputs: the case's facts in the feature layer's shape, its verdicts' answers.
+        let sources = entry_gate::sources(
+            &self.account,
+            &self.market,
+            policy.quote_max_age_ns,
+            self.at,
+            &entry_gate::raw_of(&self.market, self.at),
+        );
         let batch = plan_starters(
             &StarterInput {
                 starters: &starters,
@@ -412,6 +424,11 @@ impl Starter {
                 frame_budget: 64,
                 started: &self.started,
                 setup: SetupCapital::none(),
+            },
+            &GateInput {
+                judgment: entry_gate::judgment(),
+                sources: &sources,
+                holds: None,
             },
             &mut seq,
         )
