@@ -56,6 +56,12 @@
 //!                        Finnhub earnings reads, KR the KIS opinions kis-consensus keeps and the
 //!                        KIS estimate snapshots of the features set kr_est)
 //!
+//! stock-analysis dilution --market KR --data-root <data> [--as-of-ns N] [--mode dry-run|commit]
+//!                        [--json <file>] [--lake-root <analysis>]
+//!                        (RPT-N4: the KR bonds' dilution ledger of the kept DS005 decisions and
+//!                        exchange filings stock-filings dart-dilution keeps -> dilution.v1, one
+//!                        partition per instrument bucket, replaced whole; no network)
+//!
 //! stock-analysis ownership --market KR|US --data-root <data> [--as-of-ns N] [--mode dry-run|commit]
 //!                        [--json <file>] [--lake-root <analysis>]
 //!                        (RPT-N5: who holds and trades the shares, of the filings stock-filings
@@ -1673,6 +1679,54 @@ fn consensus(args: &Args) -> Result<(), (u8, String)> {
     Ok(())
 }
 
+/// `dilution` (module doc): the kept decisions and exchange filings -> `dilution.v1`.
+fn dilution(args: &Args) -> Result<(), (u8, String)> {
+    use stock_analysis::dilution;
+    if args.market != "KR" {
+        return Err((1, format!("dilution --market {}: KR", args.market)));
+    }
+    let started = Instant::now();
+    let lake = args.lake();
+    let now = args.as_of_ns.unwrap_or_else(now_ns);
+    let commit = args.mode == "commit";
+    let run = dilution::produce(&lake, now, commit).map_err(|e| (2, e.to_string()))?;
+    log(&format!(
+        "dilution KR as_of_ns={now} mode={} rule={}",
+        args.mode,
+        dilution::RULE_VERSION
+    ));
+    log(&format!(
+        "  decisions={} documents={} unmapped={} not_read={:?} instruments={} rows={}",
+        run.decisions, run.documents, run.unmapped, run.not_read, run.instruments, run.rows
+    ));
+    log(&format!(
+        "  commits={} written={}",
+        run.commits.len(),
+        run.commits.iter().filter(|c| c.written).count()
+    ));
+    if let Some(path) = &args.json_out {
+        let doc = serde_json::json!({
+            "market": "KR",
+            "as_of_ns": now,
+            "mode": args.mode,
+            "rule_version": dilution::RULE_VERSION,
+            "decisions": run.decisions,
+            "documents": run.documents,
+            "unmapped": run.unmapped,
+            "not_read": run.not_read,
+            "instruments": run.instruments,
+            "rows": run.rows,
+            "commits": run.commits.iter().map(|c| serde_json::json!({
+                "partition": c.partition, "generation": c.generation, "written": c.written,
+            })).collect::<Vec<_>>(),
+        });
+        let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| (2, e.to_string()))?;
+        std::fs::write(path, bytes).map_err(|e| (2, format!("{}: {e}", path.display())))?;
+    }
+    log(&format!("  done ({:.2}s)", started.elapsed().as_secs_f64()));
+    Ok(())
+}
+
 /// `ownership` (module doc): the kept ownership filings -> `ownership.v1`.
 fn ownership(args: &Args) -> Result<(), (u8, String)> {
     use stock_analysis::ownership;
@@ -2271,6 +2325,7 @@ fn main() -> ExitCode {
         "statements" => statements(&args),
         "consensus" => consensus(&args),
         "ownership" => ownership(&args),
+        "dilution" => dilution(&args),
         _ => return usage(),
     };
     if let Some(peak) = peak_memory_mib() {

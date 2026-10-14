@@ -667,7 +667,9 @@ fn the_symbol_master_dataset_is_registered() {
             // RPT-N3: the analysts' consensus.
             "consensus",
             // RPT-N5: who holds and trades the shares.
-            "ownership"
+            "ownership",
+            // RPT-N4: the KR bonds' dilution ledger.
+            "dilution"
         ]
     );
     schema::check_schema_version("symbol_master", schema::SYMBOL_MASTER_V1)
