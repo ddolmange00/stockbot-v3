@@ -232,6 +232,7 @@ legacy = true
 
 [[reason]]
 code = "SETUP_PAIR_UNKNOWN"
+same_as = "scenario:SETUP_PAIR_UNKNOWN"
 ko = "셋업 쌍을 찾지 못함"
 kind = "data_gap"
 severity = "notice"

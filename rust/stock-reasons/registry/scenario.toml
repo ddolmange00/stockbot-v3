@@ -359,6 +359,17 @@ args = { input = "input?", detail = "text?" }
 legacy = true
 
 [[reason]]
+code = "SETUP_PAIR_UNKNOWN"
+same_as = "scan:SETUP_PAIR_UNKNOWN"
+ko = "관찰 중인 셋업 후보의 범위가 패키지 규칙의 쌍이 아님 — 시나리오를 만들지 않음"
+detail = "복원한 등록과 패키지 규칙이 어긋난 구성 오류(리드 결정 5) — 스캔은 같은 이름으로 그 패키지를 거부한다"
+kind = "fault"
+severity = "warn"
+measure = ["entry_funnel", "ops_alert"]
+args = { detail = "text?" }
+name_exempt = "같은 뜻의 스캔 코드(scan:SETUP_PAIR_UNKNOWN) 철자 그대로 — de efccbe3ba 발견 고장"
+
+[[reason]]
 code = "ATR_UNREADABLE"
 ko = "일봉 변동폭 특징을 읽지 못함"
 kind = "data_gap"
