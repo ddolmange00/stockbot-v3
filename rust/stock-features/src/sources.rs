@@ -8,8 +8,9 @@
 //! What a source holds is as the system knows it: a lane's bars completed, available and at the
 //! instrument's price scale (the host's `readable_bars`), a session's activity of the session of
 //! the supply's instant (the host's session check, until the calendars move here with the lanes),
-//! the account's broker reconciliation rows, the quotes, the VI answers and the designation fields
-//! as the runner's readers answer them (their types here, the host maps).
+//! the account's broker reconciliation rows, the quotes, the VI answers, the designation fields and
+//! the extended sessions' minutes as the runner's readers answer them (their types here, the host
+//! maps).
 //! The supply reads a lane only up to its instant ([`crate::AsOf`]): a bar ending after it is not
 //! read.
 
@@ -18,7 +19,7 @@ use std::collections::HashMap;
 use stock_data::bar::Bar;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
-use stock_domain::numeric::Fixed;
+use stock_domain::numeric::{Fixed, Price};
 use stock_domain::quality::Quality;
 
 /// A completed bar and its end, UTC ns.
@@ -108,6 +109,38 @@ pub enum DesignationSource {
     NoObservation,
 }
 
+/// One extended-session minute (the host's `bars_rest_ext` / `bars_nxt` rows, the fields the low
+/// reads).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExtendedMinute {
+    /// The minute's start, UTC ns.
+    pub ts_ns: i64,
+    /// Its low.
+    pub low: Price,
+    /// Its volume.
+    pub volume: i64,
+    /// When this process received it (its ingestion, else its generation's commit), UTC ns.
+    pub received_ns: i64,
+    /// Its correction count.
+    pub revision: u32,
+}
+
+/// What the runner reads of an instrument's extended session.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ExtendedTape {
+    /// The session's start and its minutes.
+    Minutes {
+        /// The session's start, UTC ns.
+        start_ns: i64,
+        /// Its minutes, any order.
+        minutes: Vec<ExtendedMinute>,
+    },
+    /// The session's tape is not collected (`NXT_NOT_COLLECTED`).
+    NotCollected,
+    /// The last read of the tape failed (`EXT_TAPE_NOT_READ`).
+    Unreadable,
+}
+
 /// The lanes and facts of one supply (module doc).
 #[derive(Clone, Debug, Default)]
 pub struct Sources {
@@ -119,6 +152,7 @@ pub struct Sources {
     quote_max_age_ns: Option<i64>,
     vi: HashMap<(MarketId, String), ViSource>,
     designation: HashMap<(MarketId, String), DesignationSource>,
+    extended: HashMap<(MarketId, String, String), ExtendedTape>,
 }
 
 impl Sources {
@@ -190,6 +224,19 @@ impl Sources {
             .insert((market, instrument.to_owned()), designation);
     }
 
+    /// The instrument's extended `session` (`KRX_AFTER_MARKET`, `NXT_PRE`, `NXT_AFTER`, `US_PRE`,
+    /// `US_AFTER`) — its minutes or why none.
+    pub fn set_extended(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        session: &str,
+        tape: ExtendedTape,
+    ) {
+        self.extended
+            .insert((market, instrument.to_owned(), session.to_owned()), tape);
+    }
+
     /// The instrument's `timeframe` lane, all of it.
     pub(crate) fn bars(
         &self,
@@ -238,6 +285,17 @@ impl Sources {
         instrument: &str,
     ) -> Option<&DesignationSource> {
         self.designation.get(&(market, instrument.to_owned()))
+    }
+
+    /// The instrument's extended session.
+    pub(crate) fn extended(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        session: &str,
+    ) -> Option<&ExtendedTape> {
+        self.extended
+            .get(&(market, instrument.to_owned(), session.to_owned()))
     }
 
     /// The instrument's last material market event, UTC ns.
