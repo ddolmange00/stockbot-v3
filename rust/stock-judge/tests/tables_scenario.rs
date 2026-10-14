@@ -69,6 +69,7 @@ when = "TRUE"
 /// | 5 | Support | zone_strengthen | — | s5 → Support (new legs) |
 /// | 6 | Own | zone_weaken | — | s6 |
 /// | 7 | Own | entry_wait | X model, the first break under the trigger line | s7 |
+/// | 8 | Own | discovery | as 0, but the pair is not PB-BRK (`scan::after_breakout`'s first leg) | — |
 #[test]
 fn the_revisions_follow_the_traced_scenarios() {
     let catalogue = catalogue();
@@ -88,23 +89,25 @@ fn the_revisions_follow_the_traced_scenarios() {
         subject(ScenarioState::Support, "zone_strengthen"),
         subject(ScenarioState::Own, "zone_weaken"),
         subject(ScenarioState::Own, "entry_wait"),
+        subject(ScenarioState::Own, "discovery"),
     ];
     let input = MatrixInput {
         columns: ColumnInput::new(
-            8,
+            9,
             [
-                ("revisable_setup", pattern("TTTTT---")),
-                ("first_revision", pattern("TTTFT---")),
-                ("has_support", pattern("FFFFF---")),
-                ("after_breakout_now", pattern("TTTTT---")),
-                ("after_breakout_at_ready", pattern("FFFFT---")),
-                ("brkpb_revision_ok", pattern("TFFFT---")),
-                ("brkpb_revision_refused", pattern("FTTFF---")),
-                ("next_support_found", pattern("FTFTF---")),
-                ("structure_floor_known", pattern("TTTTT---")),
-                ("x_close_broken_since_ready", pattern("FFFTF---")),
-                ("x_model", pattern("-------T")),
-                ("trigger_break_first", pattern("-------T")),
+                ("revisable_setup", pattern("TTTTT---T")),
+                ("first_revision", pattern("TTTFT---T")),
+                ("has_support", pattern("FFFFF---F")),
+                ("pair_brk", pattern("TTTTT---F")),
+                ("after_breakout_now", pattern("TTTTT---T")),
+                ("after_breakout_at_ready", pattern("FFFFT---F")),
+                ("brkpb_revision_ok", pattern("TFFFT---T")),
+                ("brkpb_revision_refused", pattern("FTTFF---F")),
+                ("next_support_found", pattern("FTFTF---F")),
+                ("structure_floor_known", pattern("TTTTT---T")),
+                ("x_close_broken_since_ready", pattern("FFFTF---F")),
+                ("x_model", pattern("-------T-")),
+                ("trigger_break_first", pattern("-------T-")),
             ],
         )
         .expect("columns"),
@@ -115,7 +118,9 @@ fn the_revisions_follow_the_traced_scenarios() {
     let rows: Vec<String> = out.iter().map(chain_row).collect();
     assert_eq!(
         rows,
-        ["s1", "s2s", "s2c", "s3", "default", "s5", "s6", "s7"]
+        [
+            "s1", "s2s", "s2c", "s3", "default", "s5", "s6", "s7", "default"
+        ]
     );
     let next = |index: usize| match &out[index].chain {
         Outcome::Decided(decision) => decision.next,

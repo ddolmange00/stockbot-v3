@@ -1861,6 +1861,12 @@ owner = "de"
 note = "the scenario is a support scenario (coordinates.support)"
 
 [[predicate]]
+name = "pair_brk"
+unknown = "skip"
+owner = "de"
+note = "the candidate's setup pair trades PB-BRK (playbook::of_pair(setup, timing) == Brk, from the host's SetupContext): scan::after_breakout's first leg, which the feature columns after_breakout_* leave to the row (8f 25fc490a6)"
+
+[[predicate]]
 name = "structure_floor_known"
 unknown = "skip"
 owner = "de"
