@@ -87,25 +87,26 @@ use crate::analysis_schema::{
     ANALYSIS_DEEP_DATASET, ANALYSIS_DEEP_V1, ANALYSIS_EVALUATIONS_DATASET, ANALYSIS_EVALUATIONS_V1,
     ANALYSIS_SCORES_DATASET, ANALYSIS_SCORES_HISTORY_DATASET, ANALYSIS_SCORES_HISTORY_V1,
     ANALYSIS_SCORES_V1, ANALYSIS_UNIVERSE_DATASET, ANALYSIS_UNIVERSE_V1, ANALYSIS_UNIVERSE_V2,
-    ANALYSIS_UNIVERSE_V3, CHART_LATEST_DATASET, CHART_LATEST_V1, CHART_SERIES_DATASET,
-    CHART_SERIES_V1, COMPANY_REPORT_DATASET, COMPANY_REPORT_V1, CORE_SCREEN_DATASET,
-    CORE_SCREEN_ROWS_DATASET, CORE_SCREEN_ROWS_V1, CORE_SCREEN_V1, EDGE_EVENTS_DATASET,
-    EDGE_EVENTS_V1, EDGE_STATS_DATASET, EDGE_STATS_V1, FILING_DIGESTS_DATASET, FILING_DIGESTS_V1,
-    FILING_DOCUMENTS_DATASET, FILING_DOCUMENTS_V1, FUNDAMENTAL_PERIODS_DATASET,
+    ANALYSIS_UNIVERSE_V3, ANALYSIS_UNIVERSE_V4, CHART_LATEST_DATASET, CHART_LATEST_V1,
+    CHART_SERIES_DATASET, CHART_SERIES_V1, COMPANY_REPORT_DATASET, COMPANY_REPORT_V1,
+    CORE_SCREEN_DATASET, CORE_SCREEN_ROWS_DATASET, CORE_SCREEN_ROWS_V1, CORE_SCREEN_V1,
+    EDGE_EVENTS_DATASET, EDGE_EVENTS_V1, EDGE_STATS_DATASET, EDGE_STATS_V1, FILING_DIGESTS_DATASET,
+    FILING_DIGESTS_V1, FILING_DOCUMENTS_DATASET, FILING_DOCUMENTS_V1, FUNDAMENTAL_PERIODS_DATASET,
     FUNDAMENTAL_PERIODS_V1, FUNDAMENTAL_PERIODS_V2, INSTRUMENT_REFERENCE_DATASET,
-    INSTRUMENT_REFERENCE_V1, INSTRUMENT_REFERENCE_V2, KNOWLEDGE_EVENTS_DATASET,
-    KNOWLEDGE_EVENTS_V1, MOVER_CAPTURE_DATASET, MOVER_CAPTURE_V1, PROVIDER_CACHE_DATASET,
-    PROVIDER_CACHE_V1, SETUP_EVENTS_DATASET, SETUP_EVENTS_V1, TAG_EDGE_OBS_DATASET,
-    TAG_EDGE_OBS_V1, TAG_EDGE_STATS_DATASET, TAG_EDGE_STATS_V1, acc_inputs_rows_schema_v1,
-    analysis_artifacts_schema_v1, analysis_deep_schema_v1, analysis_evaluations_schema_v1,
-    analysis_scores_schema_v1, analysis_universe_schema_v1, analysis_universe_schema_v2,
-    analysis_universe_schema_v3, chart_latest_schema_v1, chart_series_schema_v1,
-    company_report_schema_v1, core_screen_rows_schema_v1, core_screen_schema_v1,
-    edge_events_schema_v1, edge_stats_schema_v1, filing_digests_schema_v1,
-    filing_documents_schema_v1, fundamental_periods_schema_v1, fundamental_periods_schema_v2,
-    instrument_reference_schema_v1, instrument_reference_schema_v2, knowledge_events_schema_v1,
-    mover_capture_schema_v1, provider_cache_schema_v1, setup_events_schema_v1,
-    tag_edge_obs_schema_v1, tag_edge_stats_schema_v1,
+    INSTRUMENT_REFERENCE_V1, INSTRUMENT_REFERENCE_V2, INSTRUMENT_REFERENCE_V3,
+    KNOWLEDGE_EVENTS_DATASET, KNOWLEDGE_EVENTS_V1, MOVER_CAPTURE_DATASET, MOVER_CAPTURE_V1,
+    PROVIDER_CACHE_DATASET, PROVIDER_CACHE_V1, SETUP_EVENTS_DATASET, SETUP_EVENTS_V1,
+    TAG_EDGE_OBS_DATASET, TAG_EDGE_OBS_V1, TAG_EDGE_STATS_DATASET, TAG_EDGE_STATS_V1,
+    acc_inputs_rows_schema_v1, analysis_artifacts_schema_v1, analysis_deep_schema_v1,
+    analysis_evaluations_schema_v1, analysis_scores_schema_v1, analysis_universe_schema_v1,
+    analysis_universe_schema_v2, analysis_universe_schema_v3, analysis_universe_schema_v4,
+    chart_latest_schema_v1, chart_series_schema_v1, company_report_schema_v1,
+    core_screen_rows_schema_v1, core_screen_schema_v1, edge_events_schema_v1, edge_stats_schema_v1,
+    filing_digests_schema_v1, filing_documents_schema_v1, fundamental_periods_schema_v1,
+    fundamental_periods_schema_v2, instrument_reference_schema_v1, instrument_reference_schema_v2,
+    instrument_reference_schema_v3, knowledge_events_schema_v1, mover_capture_schema_v1,
+    provider_cache_schema_v1, setup_events_schema_v1, tag_edge_obs_schema_v1,
+    tag_edge_stats_schema_v1,
 };
 use crate::error::LakeError;
 
@@ -266,7 +267,11 @@ pub const KNOWN: [(&str, &[&str]); 51] = [
     (STREAM_COVERAGE_DATASET, &[STREAM_COVERAGE_V1]),
     (
         INSTRUMENT_REFERENCE_DATASET,
-        &[INSTRUMENT_REFERENCE_V1, INSTRUMENT_REFERENCE_V2],
+        &[
+            INSTRUMENT_REFERENCE_V1,
+            INSTRUMENT_REFERENCE_V2,
+            INSTRUMENT_REFERENCE_V3,
+        ],
     ),
     (
         FUNDAMENTAL_PERIODS_DATASET,
@@ -278,6 +283,7 @@ pub const KNOWN: [(&str, &[&str]); 51] = [
             ANALYSIS_UNIVERSE_V1,
             ANALYSIS_UNIVERSE_V2,
             ANALYSIS_UNIVERSE_V3,
+            ANALYSIS_UNIVERSE_V4,
         ],
     ),
     (ANALYSIS_EVALUATIONS_DATASET, &[ANALYSIS_EVALUATIONS_V1]),
@@ -728,6 +734,9 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         (INSTRUMENT_REFERENCE_DATASET, INSTRUMENT_REFERENCE_V2) => {
             Ok(instrument_reference_schema_v2())
         }
+        (INSTRUMENT_REFERENCE_DATASET, INSTRUMENT_REFERENCE_V3) => {
+            Ok(instrument_reference_schema_v3())
+        }
         (FUNDAMENTAL_PERIODS_DATASET, FUNDAMENTAL_PERIODS_V1) => {
             Ok(fundamental_periods_schema_v1())
         }
@@ -737,6 +746,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         (ANALYSIS_UNIVERSE_DATASET, ANALYSIS_UNIVERSE_V1) => Ok(analysis_universe_schema_v1()),
         (ANALYSIS_UNIVERSE_DATASET, ANALYSIS_UNIVERSE_V2) => Ok(analysis_universe_schema_v2()),
         (ANALYSIS_UNIVERSE_DATASET, ANALYSIS_UNIVERSE_V3) => Ok(analysis_universe_schema_v3()),
+        (ANALYSIS_UNIVERSE_DATASET, ANALYSIS_UNIVERSE_V4) => Ok(analysis_universe_schema_v4()),
         (ANALYSIS_DEEP_DATASET, ANALYSIS_DEEP_V1) => Ok(analysis_deep_schema_v1()),
         (FILING_DOCUMENTS_DATASET, FILING_DOCUMENTS_V1) => Ok(filing_documents_schema_v1()),
         (FILING_DIGESTS_DATASET, FILING_DIGESTS_V1) => Ok(filing_digests_schema_v1()),

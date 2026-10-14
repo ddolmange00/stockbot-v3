@@ -50,8 +50,8 @@ use stock_data::structure::nearest_swing_levels;
 use stock_domain::numeric::Price;
 use stock_lake::analysis_schema::{
     ANALYSIS_EVALUATIONS_DATASET, ANALYSIS_EVALUATIONS_V1, ANALYSIS_UNIVERSE_DATASET,
-    ANALYSIS_UNIVERSE_V3, FUNDAMENTAL_PERIODS_DATASET, INSTRUMENT_REFERENCE_DATASET,
-    PIOTROSKI_CRITERIA, analysis_evaluations_schema_v1, analysis_universe_schema_v3,
+    ANALYSIS_UNIVERSE_V4, FUNDAMENTAL_PERIODS_DATASET, INSTRUMENT_REFERENCE_DATASET,
+    PIOTROSKI_CRITERIA, analysis_evaluations_schema_v1, analysis_universe_schema_v4,
 };
 use stock_lake::commit::{CommitRequest, commit_partition};
 use stock_lake::layout;
@@ -149,6 +149,8 @@ struct Identity {
     industry: Option<String>,
     board: Option<String>,
     issuer_code: Option<String>,
+    /// The fiscal month the reference states (KR, the KIS master's).
+    fiscal_month: Option<i32>,
     sources: Vec<String>,
     listed_shares: Option<(f64, String, i32)>,
     market_cap_ref: Option<(f64, String, i32)>,
@@ -229,6 +231,7 @@ fn resolve_identity(market: &str, rows: &[&ReferenceRow]) -> Identity {
             }
         }
         if let Some(row) = latest.get("kis_value_master") {
+            id.fiscal_month = row.fiscal_month;
             if id.market_cap_ref.is_none()
                 && let Some(cap) = row.number("market_cap")
             {
@@ -1153,7 +1156,7 @@ pub fn compute_with(inputs: &Inputs<'_>, basis: &MarketBasis) -> Result<Output> 
     }
     universe.sort();
 
-    let table = Table::new(analysis_universe_schema_v3());
+    let table = Table::new(analysis_universe_schema_v4());
     let mut rows: Vec<Row> = Vec::with_capacity(universe.len());
     let mut stats: BTreeMap<String, usize> = BTreeMap::new();
     let mut count = |key: &str| *stats.entry(key.to_string()).or_default() += 1;
@@ -1575,6 +1578,15 @@ pub fn compute_with(inputs: &Inputs<'_>, basis: &MarketBasis) -> Result<Output> 
             .get(symbol.as_str())
             .map_or(&[][..], Vec::as_slice);
         let periods = select_periods_for(period_rows, known_day);
+        set(
+            &table,
+            &mut cells,
+            "fiscal_month",
+            Cell::opt_i32(
+                crate::fiscal_calendar::fiscal_month_of(id.fiscal_month, &periods)
+                    .and_then(|m| i32::try_from(m).ok()),
+            ),
+        )?;
         let annual: Vec<&PeriodRow> = {
             let mut a: Vec<&PeriodRow> = periods
                 .iter()
@@ -2439,7 +2451,7 @@ pub fn commit_outputs(
         commit_one(
             root,
             ANALYSIS_UNIVERSE_DATASET,
-            ANALYSIS_UNIVERSE_V3,
+            ANALYSIS_UNIVERSE_V4,
             &partition,
             output.universe,
             &["instrument_id", "as_of_date"],

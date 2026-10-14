@@ -2806,6 +2806,7 @@ fn stage1_layer_serves_instruments_without_a_deep_analysis() {
         shares_basis: None,
         shares_as_of: None,
         equity_as_of: None,
+        fiscal_month: None,
         available_at_ns: None,
         ingested_at_ns: 1,
         quality: "HEALTHY".into(),

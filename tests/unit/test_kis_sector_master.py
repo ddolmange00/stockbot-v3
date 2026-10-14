@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import io
+import json
 import zipfile
 
 import pytest
@@ -665,6 +666,25 @@ def test_value_snapshot_roundtrip_preserves_metrics_and_reasons(tmp_path):
     assert row.metrics.sales_yield == pytest.approx(0.4)
     assert row.metrics.book_to_price == pytest.approx(1.2)
     assert row.metrics.roe_pct == 10.0
+    assert row.settle_month == 12
+
+
+def test_value_cache_written_before_the_settle_month_still_reads(tmp_path):
+    """결산월을 싣기 전의 캐시(필드 하나 적은 행) — 행은 그대로, 결산월만 None."""
+    path = tmp_path / "value.json"
+    snapshot = build_value_snapshot(
+        {"KOSPI": parse_master_mst(_value_master(), "KOSPI")},
+        fetched_at_utc="2026-08-04T00:00:00Z", asof="20260804",
+    )
+    save_value_master_cache(path, snapshot)
+    envelope = json.loads(path.read_text(encoding="utf-8"))
+    envelope["rows"] = {code: raw[:-1] for code, raw in envelope["rows"].items()}
+    path.write_text(json.dumps(envelope), encoding="utf-8")
+
+    loaded = load_value_master_cache(path)
+    assert loaded is not None
+    assert loaded.rows["005930"].settle_month is None
+    assert loaded.rows["005930"].market_cap_100m == 1_000
 
 
 def test_value_snapshot_omits_rows_without_any_value_axis(tmp_path):

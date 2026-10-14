@@ -339,6 +339,7 @@ def kr_collect(
                     "roe_pct": m.roe_pct,
                     "book_equity": m.equity_100m * 1e8 if m.equity_100m is not None else None,
                     "fiscal_period_end": row.fiscal_period_end or None,
+                    "fiscal_month": row.settle_month,
                 },
                 ingested_at_ns=ingested, available_at_ns=fetched,
                 quality="DEGRADED" if m.blank_reasons else "HEALTHY",

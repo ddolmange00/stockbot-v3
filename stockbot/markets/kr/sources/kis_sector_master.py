@@ -267,6 +267,7 @@ class KisValueRow:
     market_cap_100m: int | None
     fiscal_period_end: str
     metrics: ValueMetrics
+    settle_month: int | None = None          # 결산월(1~12) — 1단 identity.fiscal_month 의 KR 원천
 
 
 @dataclass(frozen=True)
@@ -285,7 +286,7 @@ class KisValueSnapshot:
 _VALUE_ROW_FIELDS: tuple[str, ...] = (
     "name", "market", "market_cap_100m", "fiscal_period_end", "months_accumulated",
     "earnings_yield", "sales_yield", "operating_yield", "book_to_price", "roe_pct",
-    "equity_100m", "blank_reasons",
+    "equity_100m", "blank_reasons", "settle_month",
 )
 
 
@@ -781,6 +782,7 @@ def build_value_snapshot(
                 market_cap_100m=row.market_cap_100m,
                 fiscal_period_end=row.fiscal_period_end,
                 metrics=metrics,
+                settle_month=row.settle_month,
             )
     return KisValueSnapshot(rows=rows, fetched_at_utc=fetched_at_utc, asof=asof)
 
@@ -802,6 +804,7 @@ def save_value_master_cache(path: str | Path, snapshot: KisValueSnapshot) -> Non
             _round_or_none(row.metrics.roe_pct, 2),
             _round_or_none(row.metrics.equity_100m, 1),
             list(row.metrics.blank_reasons),
+            row.settle_month,
         ]
         for code, row in snapshot.rows.items()
     }
@@ -811,15 +814,20 @@ def save_value_master_cache(path: str | Path, snapshot: KisValueSnapshot) -> Non
 
 
 def load_value_master_cache(path: str | Path) -> KisValueSnapshot | None:
-    """밸류 스냅샷 판독(소비자 진입점). 부재·구버전·손상 → None(빈 스냅샷으로 위장 금지)."""
+    """밸류 스냅샷 판독(소비자 진입점). 부재·구버전·손상 → None(빈 스냅샷으로 위장 금지).
+
+    결산월(``settle_month``)을 싣기 전의 캐시 행(필드 하나 적음)도 읽는다 — 결산월만 None 이고, 다음
+    마스터 갱신(하루 한 번)에 채워진다.
+    """
     body, fetched_at, asof = _load_envelope(path, "rows")
     if not body:
         return None
     rows: dict[str, KisValueRow] = {}
     for code, raw in body.items():
-        if not isinstance(raw, list) or len(raw) != len(_VALUE_ROW_FIELDS):
+        if not isinstance(raw, list) or len(raw) not in (len(_VALUE_ROW_FIELDS), len(_VALUE_ROW_FIELDS) - 1):
             continue
-        name, market, mcap, fiscal, months, ep, sp, opp, bp, roe, equity, reasons = raw
+        name, market, mcap, fiscal, months, ep, sp, opp, bp, roe, equity, reasons, *rest = raw
+        settle = rest[0] if rest else None
         rows[str(code)] = KisValueRow(
             code=str(code), name=str(name), market=str(market),
             market_cap_100m=mcap if isinstance(mcap, int) else None,
@@ -830,6 +838,10 @@ def load_value_master_cache(path: str | Path) -> KisValueSnapshot | None:
                 roe_pct=_as_float(roe), equity_100m=_as_float(equity),
                 months_accumulated=months if isinstance(months, int) else None,
                 blank_reasons=tuple(str(x) for x in reasons) if isinstance(reasons, list) else (),
+            ),
+            settle_month=(
+                settle if isinstance(settle, int) and not isinstance(settle, bool) and 1 <= settle <= 12
+                else None
             ),
         )
     if not rows:
