@@ -217,3 +217,43 @@ fn a_documents_edges_are_the_oracles() {
         assert!(statuses.contains(&status), "{status}");
     }
 }
+
+/// The cut dart-business keeps: sections 2–4 of II. 사업의 내용 only (not 1, 5 위험관리 및 파생거래
+/// or 7), and the cover's form, filer and period.
+#[test]
+fn the_business_sections_and_the_cover_are_cut() {
+    let document = r#"<DOCUMENT-NAME ACODE="11011">사업보고서</DOCUMENT-NAME>
+<COMPANY-NAME AREGCIK="00157681">롯데정밀화학(주)</COMPANY-NAME>
+<TU AUNIT="PERIODFROM" AUNITVALUE="20250101">2025.01.01</TU><TU AUNIT="PERIODTO" AUNITVALUE="20251231">2025.12.31</TU>
+<SECTION-1><TITLE>I. 회사의 개요</TITLE></SECTION-1>
+<SECTION-1><TITLE ATOC="Y">II. 사업의 내용</TITLE>
+<SECTION-2><TITLE>1. 사업의 개요</TITLE><P>개요</P></SECTION-2>
+<SECTION-2><TITLE>2. 주요 제품 및 서비스</TITLE><P>제품</P></SECTION-2>
+<SECTION-2><TITLE>3. 원재료 및 생산설비</TITLE><P>원재료</P></SECTION-2>
+<SECTION-2><TITLE>4. 매출 및 수주상황</TITLE><P>매출</P></SECTION-2>
+<SECTION-2><TITLE>5. 위험관리 및 파생거래</TITLE><P>스왑</P></SECTION-2>
+</SECTION-1>
+<SECTION-1><TITLE>III. 재무에 관한 사항</TITLE><SECTION-2><TITLE>4. 매출 및 수주상황</TITLE></SECTION-2></SECTION-1>"#;
+    assert_eq!(
+        super::business_sections(document).as_deref(),
+        Some(
+            "<SECTION-2><TITLE>2. 주요 제품 및 서비스</TITLE><P>제품</P></SECTION-2>\n\
+<SECTION-2><TITLE>3. 원재료 및 생산설비</TITLE><P>원재료</P></SECTION-2>\n\
+<SECTION-2><TITLE>4. 매출 및 수주상황</TITLE><P>매출</P></SECTION-2>"
+        )
+    );
+    assert_eq!(
+        super::cover(document),
+        Some(super::Cover {
+            form_code: "11011".to_owned(),
+            corp_code: "00157681".to_owned(),
+            corp_name: "롯데정밀화학(주)".to_owned(),
+            period_from: Some("20250101".to_owned()),
+            period_to: "20251231".to_owned(),
+        })
+    );
+    assert_eq!(
+        super::business_sections("<SECTION-1><TITLE>I. 회사의 개요</TITLE></SECTION-1>"),
+        None
+    );
+}

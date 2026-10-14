@@ -1202,6 +1202,116 @@ pub fn commit(root: &Path, edges: &[EdgeDraft], dry_run: bool) -> Result<Vec<Edg
     Ok(out)
 }
 
+/// The II. 사업의 내용 sections the relations rules read (title keys, numbering removed).
+pub const BUSINESS_SECTIONS: [&str; 3] = ["주요제품및서비스", "원재료및생산설비", "매출및수주상황"];
+
+/// A `TITLE`'s key: its words (tags removed, entities decoded, line breaks dropped) without spaces
+/// or punctuation, its leading numbering (`II.`, `4.`) removed.
+fn title_key(inner: &str) -> String {
+    let mut text = String::new();
+    let mut in_tag = false;
+    for c in inner.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' if in_tag => {
+                in_tag = false;
+                text.push(' ');
+            }
+            '\r' | '\n' => {}
+            _ if !in_tag => text.push(c),
+            _ => {}
+        }
+    }
+    let key = crate::dart_tables::key(&crate::dart_tables::unescape(&text));
+    key.trim_start_matches(|c: char| {
+        c.is_ascii_alphanumeric() || ('\u{2160}'..='\u{217F}').contains(&c)
+    })
+    .to_owned()
+}
+
+/// The span of the `SECTION-<n>` around the first `TITLE` in `document[from..to]` whose
+/// [`title_key`] is `wanted`.
+fn section_span(document: &str, wanted: &str, from: usize, to: usize) -> Option<(usize, usize)> {
+    let mut pos = from;
+    while let Some(at) = document[pos..to].find("<TITLE").map(|i| pos + i) {
+        let gt = document[at..to].find('>').map(|i| at + i)?;
+        let close = document[gt..to].find("</TITLE>").map(|i| gt + i)?;
+        if title_key(&document[gt + 1..close]) == wanted {
+            let start = document[..at].rfind("<SECTION-")?;
+            let level: String = document[start + "<SECTION-".len()..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            let end_tag = format!("</SECTION-{level}>");
+            let end = document[close..].find(&end_tag).map(|i| close + i)?;
+            return Some((start, end + end_tag.len()));
+        }
+        pos = close;
+    }
+    None
+}
+
+/// The [`BUSINESS_SECTIONS`] of a periodic report's II. 사업의 내용, verbatim, joined by a line
+/// break — what `stock-filings dart-business` keeps (`business`); `None` when the report has
+/// none of them.
+pub fn business_sections(document: &str) -> Option<String> {
+    let (start, end) = section_span(document, "사업의내용", 0, document.len())?;
+    let parts: Vec<&str> = BUSINESS_SECTIONS
+        .iter()
+        .filter_map(|wanted| section_span(document, wanted, start, end))
+        .filter_map(|(s, e)| document.get(s..e))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
+/// A periodic report's cover (`document_meta`): the form's `ACODE`, the filer's corp code and
+/// name, the fiscal period (`YYYYMMDD`), read from the document's first 200,000 bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cover {
+    /// `ACODE` (`11011` 사업보고서).
+    pub form_code: String,
+    /// `AREGCIK`.
+    pub corp_code: String,
+    /// The company's name on the cover.
+    pub corp_name: String,
+    /// `PERIODFROM`.
+    pub period_from: Option<String>,
+    /// `PERIODTO`.
+    pub period_to: String,
+}
+
+/// The cover of `document` (`_ACODE`, `_COMPANY`, `_PERIOD`); `None` when it is not a periodic
+/// report's or names no filer or period end.
+pub fn cover(document: &str) -> Option<Cover> {
+    let mut end = document.len().min(200_000);
+    while !document.is_char_boundary(end) {
+        end -= 1;
+    }
+    let head = &document[..end];
+    // _ACODE = re.compile(r'<DOCUMENT-NAME\s+ACODE="(\d+)"')
+    static ACODE: LazyLock<Regex> = LazyLock::new(|| re(r#"<DOCUMENT-NAME\s+ACODE="(\d+)""#));
+    // _COMPANY = re.compile(r'<COMPANY-NAME\s+AREGCIK="(\d{8})"\s*>([^<]*)<')
+    static COMPANY: LazyLock<Regex> =
+        LazyLock::new(|| re(r#"<COMPANY-NAME\s+AREGCIK="(\d{8})"\s*>([^<]*)<"#));
+    // _PERIOD = re.compile(r'AUNIT="PERIOD(FROM|TO)"\s+AUNITVALUE="(\d{8})"')
+    static PERIOD: LazyLock<Regex> =
+        LazyLock::new(|| re(r#"AUNIT="PERIOD(FROM|TO)"\s+AUNITVALUE="(\d{8})""#));
+    let form_code = ACODE.captures(head)?.get(1)?.as_str().to_owned();
+    form_of(&form_code)?;
+    let company = COMPANY.captures(head)?;
+    let mut periods: HashMap<String, String> = HashMap::new();
+    for caps in PERIOD.captures_iter(head) {
+        periods.insert(caps[1].to_owned(), caps[2].to_owned());
+    }
+    Some(Cover {
+        form_code,
+        corp_code: company.get(1)?.as_str().to_owned(),
+        corp_name: clean(company.get(2)?.as_str()),
+        period_from: periods.get("FROM").cloned(),
+        period_to: periods.get("TO").cloned()?,
+    })
+}
+
 /// The periodic forms a cover's `ACODE` names (`FORMS`): (name, fiscal kind).
 pub fn form_of(code: &str) -> Option<(&'static str, &'static str)> {
     match code {
