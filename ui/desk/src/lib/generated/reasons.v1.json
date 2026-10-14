@@ -26739,6 +26739,46 @@
       "legacy": true
     },
     {
+      "owner": "judge",
+      "code": "UNKNOWN_PASSED",
+      "ko": "{cause} — 판단 못 한 조건을 지나 매도 통과",
+      "detail": "보호 매도 요청의 관문에서 이 조건의 참·거짓이 정해지지 않았지만(U), 그 조건의 태그가 막지 않던 자리라 통과시켰다는 기록 — 원인 라벨은 그 원인 코드의 라벨에 입력 이름을 넣어 만든다",
+      "kind": "record",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "exit_attribution"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "atom",
+          "type": "atom"
+        },
+        {
+          "name": "cause",
+          "type": "reason"
+        },
+        {
+          "name": "input",
+          "type": "input?"
+        },
+        {
+          "name": "row",
+          "type": "row"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
       "owner": "ladder",
       "code": "LADDER_LEG",
       "ko": "스타터 보유분의 계획 다리를 그 가격에 대기",

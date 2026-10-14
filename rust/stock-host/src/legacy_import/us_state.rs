@@ -4,10 +4,6 @@
 //!   positions, counted the way `UsEntryDenyReader._book` (pending legs are
 //!   the dict rows) and `UsShadowPerfReader._open_rows` (positions are the
 //!   dict entries with a non-empty string `symbol`) count them.
-//!
-//! The latest US candidate file (`data/us/observe/candidates/US_*.json`) was
-//! read here until STR-25 S4 (2026-10-03) retired its producer, the legacy US
-//! display scan: the desk's US discovery is the Rust runner's own.
 
 use std::collections::BTreeMap;
 
