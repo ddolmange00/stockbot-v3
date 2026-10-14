@@ -72,6 +72,7 @@ pub mod lock;
 pub mod log_capture;
 pub mod scheduling;
 pub mod stack;
+pub mod standalone;
 // Also read by the legacy importer's runner liveness rule (`legacy_import::rules`).
 pub(crate) mod os;
 

@@ -52,6 +52,11 @@ path = "src/bin/verify_platform_100.rs"
 name = "stockctl"
 path = "src/bin/stockctl.rs"
 
+# One stockctl child (collector or Toss reader) kept up without the stack (`supervisor::standalone`).
+[[bin]]
+name = "stock-standalone"
+path = "src/bin/stock-standalone.rs"
+
 # Scheduled-task launcher: runs a wrapper without a window and returns its exit
 # code (`conhost --headless` returned 0 for every child). std only.
 [[bin]]
