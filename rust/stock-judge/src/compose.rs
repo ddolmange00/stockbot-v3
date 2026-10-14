@@ -160,7 +160,9 @@ impl ComposeOrder {
             };
             for action in actions {
                 let (list, what) = match action.verb {
-                    Verb::SellProtective | Verb::SellDiscretionary => (&self.sells, "sell"),
+                    Verb::SellProtective | Verb::SellDiscretionary | Verb::SellReduce => {
+                        (&self.sells, "sell")
+                    }
                     Verb::RaiseStop => (&self.raises, "raise"),
                     Verb::AskAdd => (&self.adds, "add"),
                     _ => continue,
@@ -332,7 +334,10 @@ pub fn settle(
     let mut sells: Vec<(usize, &Decided, &Action)> = Vec::new();
     for &row in &decided {
         for action in &row.actions {
-            if matches!(action.verb, Verb::SellProtective | Verb::SellDiscretionary) {
+            if matches!(
+                action.verb,
+                Verb::SellProtective | Verb::SellDiscretionary | Verb::SellReduce
+            ) {
                 let rank = rank(&order.sells, &row.row, "sell")?;
                 sells.push((rank, row, action));
             }
@@ -413,7 +418,10 @@ pub fn settle(
     for &row in &decided {
         for action in &row.actions {
             match action.verb {
-                Verb::SellProtective | Verb::SellDiscretionary | Verb::RaiseStop => {}
+                Verb::SellProtective
+                | Verb::SellDiscretionary
+                | Verb::SellReduce
+                | Verb::RaiseStop => {}
                 Verb::AskAdd => {
                     if sell.is_none() {
                         asks.push((row.row.clone(), action.clone(), row.code.clone()));

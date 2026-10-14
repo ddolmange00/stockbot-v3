@@ -1,0 +1,59 @@
+# How one lot's machines settle a tick (design 3, 3-1; rust/stock-judge/src/compose.rs).
+# Every row that sells, raises or asks for an add is ranked here, or its table is refused
+# (property 2). The sell order is design 3-1: protective triggers first, then the
+# discretionary exits; a human command last (the effector binds it to the working exit).
+
+[compose]
+version = "compose.2026-10-14.1"
+
+sell = [
+  "exit.x1",
+  "exit.x2e",
+  "exit.x2",
+  "exit.x3",
+  "extended.e3",
+  "exit.x4",
+  "zone.resist.r3",
+  "zone.resist.r10",
+  "pm.v1",
+  "exit.x5",
+  "exit.x6",
+  "exit.x7l",
+  "exit.x7t",
+  "exit.x8l",
+  "exit.x8t",
+  "exit.x9f",
+  "exit.x9p",
+]
+
+# Equal raise levels go to the earlier row: the structure level before break-even
+# (raise_candidate keeps it unless break-even is strictly higher).
+raise = [
+  "pm.v2",
+  "pm.v3",
+  "pm.b1",
+  "pm.b2",
+  "pm.b3",
+  "pm.b4",
+  "zone.resist.r1",
+  "zone.resist.r5",
+  "invalid.brk_b2",
+  "invalid.rev_r2",
+  "invalid.mom_m2",
+]
+
+# One add a tick: the zone's request before the playbook variant's, then the structural add;
+# a starter lot's main entry, then the ladder legs.
+add = [
+  "zone.add.a2",
+  "pm.b5_pull",
+  "pm.b5_brk",
+  "pm.b5_mom",
+  "pm.v4",
+  "ladder.l12",
+  "ladder.l9",
+  "ladder.l11",
+]
+
+strengthen = ["zone.resist.r1"]
+weaken = ["zone.resist.r3", "zone.resist.r4", "zone.resist.r5"]

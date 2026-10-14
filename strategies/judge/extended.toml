@@ -1,0 +1,70 @@
+# The extended machine (design appendix C e1-e6; 정민님 결정 7, D6 2026-10-14). The subject is
+# (lot, extended session): KRX after-hours and NXT after overlap from 16:00, each session judged
+# apart (D7). A Shadow account orders in the session: the breach sells there, the gate holding it
+# while the session's window is closed (the deadline armed). A KIS paper account cannot order in
+# an extended session (D6): the breach is recorded and the first regular print judges it again -
+# at or under the stop the exit machine sells (x3), above it the breach is recorded recovered. The
+# deadline is not armed for it (unlike Shadow).
+#
+# States: Quiet - Breached (a sell asked in the session) - BreachedUnorderable (D6, waiting for
+# the open). Events: ext (an observation of the session), first_regular_mark (the first print of
+# the next regular session).
+
+[table]
+machine = "extended"
+version = "extended.2026-10-14.1"
+events = ["ext", "first_regular_mark"]
+
+[[row]]
+id = "e1"
+state = ["Quiet"]
+event = "ext"
+when = "ext_low_present AND NOT atr_at_entry_known"
+do = ["hold(EXT_ATR_UNKNOWN)"]
+code = "EXT_ATR_UNKNOWN"
+
+[[row]]
+id = "e2"
+state = ["Quiet"]
+event = "ext"
+when = "ext_low_lt_stop_less_buffer AND NOT ext_session_known"
+do = ["hold(NXT_NOT_SUPPORTED)"]
+code = "NXT_NOT_SUPPORTED"
+
+[[row]]
+id = "e4"
+state = ["Quiet"]
+event = "ext"
+when = "ext_low_lt_stop_less_buffer AND NOT account_orders_session"
+next = "BreachedUnorderable"
+do = ["hold(EXT_SESSION_ORDER_UNSUPPORTED)"]
+code = "EXT_SESSION_ORDER_UNSUPPORTED"
+
+[[row]]
+id = "e3"
+state = ["Quiet"]
+event = "ext"
+when = "ext_low_lt_stop_less_buffer AND account_orders_session"
+next = "Breached"
+do = ["sell.protective"]
+code = "AFTER_H_BREACH"
+
+[[row]]
+id = "e5"
+state = ["BreachedUnorderable"]
+event = "first_regular_mark"
+when = "price_le_stop"
+next = "Quiet"
+
+[[row]]
+id = "e6"
+state = ["BreachedUnorderable"]
+event = "first_regular_mark"
+when = "NOT price_le_stop"
+next = "Quiet"
+do = ["record(EXT_BREACH_RECOVERED_AT_OPEN)"]
+code = "EXT_BREACH_RECOVERED_AT_OPEN"
+
+[[row]]
+id = "default"
+when = "TRUE"

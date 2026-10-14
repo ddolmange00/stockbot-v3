@@ -1,0 +1,180 @@
+# The exit machine (design appendix C; the section 3-1 sell order is compose.toml's).
+# Protective triggers are protective rows: each a sub-machine of its own, judged apart
+# (property 9), its skip atoms with a basis (property 5). Which sell goes is compose's.
+#
+# States: Holding - XBrokenLoss / XBrokenProfit (the X close confirmed, the decision kept:
+# EXIT_BY_AVG_STOP_LOSS / _TAKE_PROFIT, tried again on each print until it goes) -
+# StarterExitWanted (a starter lot whose candidate was invalidated).
+# Events: bar (the trigger timeframe's closed bar), mark (a print), ext (an extended-session
+# observation), clock, close_window (a print of the closing judgement), disclosure, human,
+# d1_settled (the judged day's D1 close became actionable).
+
+[table]
+machine = "exit"
+version = "exit.2026-10-14.1"
+params = ["anticipatory_rvol_min"]
+events = ["bar", "mark", "ext", "clock", "close_window", "disclosure", "human", "d1_settled"]
+
+# ── protective triggers (section 3-1, 1-5) ────────────────────────────────────
+
+[[row]]
+id = "x1"
+protective = true
+event = "disclosure"
+when = "adverse_disclosure"
+do = ["sell.protective"]
+code = "ADVERSE_DISCLOSURE"
+
+[[row]]
+id = "x2e"
+protective = true
+event = "ext"
+when = "deadline_passed"
+do = ["sell.protective"]
+code = "AFTER_H_BREACH"
+
+[[row]]
+id = "x2"
+protective = true
+event = ["bar", "mark", "clock"]
+when = "deadline_passed"
+do = ["sell.protective"]
+code = "PROTECTION_DEADLINE"
+
+[[row]]
+id = "x3"
+protective = true
+event = ["bar", "mark"]
+when = "price_le_stop AND mark_actionable AND pm_inputs_ready"
+do = ["sell.protective"]
+code = "PROTECTIVE_STOP"
+
+# The breach the lattice cannot act on (no 1R left): the deadline only (mark_step 13).
+[[row]]
+id = "x3a"
+independent = true
+event = ["bar", "mark"]
+when = "price_le_stop AND mark_actionable AND NOT pm_inputs_ready"
+do = ["arm_deadline"]
+
+# The breach on a print that cannot be acted on: the deadline, and the hold that says why.
+[[row]]
+id = "x3u"
+independent = true
+event = ["bar", "mark"]
+when = "price_le_stop_raw AND NOT mark_actionable"
+do = ["arm_deadline", "hold(DATA_NOT_ACTIONABLE)"]
+code = "DATA_NOT_ACTIONABLE"
+
+[[row]]
+id = "x4"
+protective = true
+event = "bar"
+when = "failed_breakout_applies AND breakout_failed"
+do = ["sell.protective"]
+code = "FAILED_BREAKOUT"
+
+# ── discretionary exits ─────────────────────────────────────────────────────────
+
+[[row]]
+id = "x5"
+independent = true
+state = ["Holding"]
+event = "bar"
+when = "NOT uses_core_invalidation AND x_focus AND x_known AND below_streak_ge_confirm AND rvol_session_ge_anticipatory_min"
+do = ["sell.discretionary(THESIS_INVALIDATED)"]
+code = "ANTICIPATORY_STOP"
+
+[[row]]
+id = "x6"
+independent = true
+state = ["StarterExitWanted"]
+event = "mark"
+when = "TRUE"
+do = ["sell.discretionary(THESIS_INVALIDATED)"]
+code = "THESIS_INVALIDATED"
+
+# The X close confirmed: the whole lot goes by the print against the average, the decision
+# kept (XBroken*) and tried again until it goes; the candidate is invalidated and the unsent
+# rungs are written off.
+[[row]]
+id = "x7l"
+state = ["Holding"]
+event = "close_window"
+when = "in_close_judgement_span AND close_window_print_actionable AND x_confirmed AND close_window_print_lt_avg"
+next = "XBrokenLoss"
+do = ["sell.discretionary(BY_AVG)", "candidate.invalidate", "ladder.discard_unsent"]
+code = "EXIT_BY_AVG_STOP_LOSS"
+
+[[row]]
+id = "x7t"
+state = ["Holding"]
+event = "close_window"
+when = "in_close_judgement_span AND close_window_print_actionable AND x_confirmed AND NOT close_window_print_lt_avg"
+next = "XBrokenProfit"
+do = ["sell.discretionary(BY_AVG)", "candidate.invalidate", "ladder.discard_unsent"]
+code = "EXIT_BY_AVG_TAKE_PROFIT"
+
+[[row]]
+id = "x7u"
+state = ["Holding"]
+event = "close_window"
+when = "in_close_judgement_span AND x_judged_once_a_day AND NOT close_window_print_actionable AND NOT x_judged_today"
+do = ["hold(X_CONFIRM_NOT_READY)"]
+code = "X_CONFIRM_NOT_READY"
+
+[[row]]
+id = "x7k"
+state = ["Holding"]
+event = "close_window"
+when = "in_close_judgement_span AND NOT x_judged_once_a_day AND NOT close_window_print_actionable"
+do = ["hold(DATA_NOT_ACTIONABLE)"]
+code = "DATA_NOT_ACTIONABLE"
+
+[[row]]
+id = "x8l"
+state = ["XBrokenLoss"]
+event = ["mark", "bar"]
+when = "TRUE"
+do = ["sell.discretionary(BY_AVG)"]
+code = "EXIT_BY_AVG_STOP_LOSS"
+
+[[row]]
+id = "x8t"
+state = ["XBrokenProfit"]
+event = ["mark", "bar"]
+when = "TRUE"
+do = ["sell.discretionary(BY_AVG)"]
+code = "EXIT_BY_AVG_TAKE_PROFIT"
+
+# ── the human's protective command (bound to a working exit by the effector) ───
+
+[[row]]
+id = "x9f"
+protective = true
+event = "human"
+when = "human_protect_full"
+do = ["sell.protective"]
+code = "HUMAN_PROTECT"
+
+[[row]]
+id = "x9p"
+protective = true
+event = "human"
+when = "human_protect_partial AND NOT human_protect_full"
+do = ["sell.reduce"]
+code = "HUMAN_REDUCE"
+
+# ── records ─────────────────────────────────────────────────────────────────────
+
+[[row]]
+id = "x10"
+independent = true
+event = "d1_settled"
+when = "x_close_to_record"
+do = ["record(INVALIDATION_JUDGEMENT)", "emit(x_judged_print)", "emit(x_actual_close)", "emit(x_close_gap_bp)"]
+code = "INVALIDATION_JUDGEMENT"
+
+[[row]]
+id = "default"
+when = "TRUE"

@@ -39,6 +39,8 @@ pub enum Verb {
     SellProtective,
     /// A discretionary full sell, with its exit reason.
     SellDiscretionary,
+    /// A protective partial sell of the commanded quantity (a human reduce command).
+    SellReduce,
     /// Ask for an add: a structural, ladder-leg or main entry, or a playbook trigger code.
     AskAdd,
     /// Withdraw the lot's planned and resting legs, with the cause.
@@ -78,11 +80,12 @@ pub enum Verb {
 
 impl Verb {
     /// Every verb.
-    pub const ALL: [Verb; 21] = [
+    pub const ALL: [Verb; 22] = [
         Verb::RaiseStop,
         Verb::SetX,
         Verb::SellProtective,
         Verb::SellDiscretionary,
+        Verb::SellReduce,
         Verb::AskAdd,
         Verb::WithdrawLegs,
         Verb::DiscardRung,
@@ -109,6 +112,7 @@ impl Verb {
             Verb::SetX => "set_x",
             Verb::SellProtective => "sell.protective",
             Verb::SellDiscretionary => "sell.discretionary",
+            Verb::SellReduce => "sell.reduce",
             Verb::AskAdd => "ask_add",
             Verb::WithdrawLegs => "withdraw_legs",
             Verb::DiscardRung => "discard_rung",
@@ -133,6 +137,7 @@ impl Verb {
         match self {
             Verb::RaiseStop | Verb::SetX | Verb::Freeze | Verb::LadderRevise => Args::Level,
             Verb::SellProtective
+            | Verb::SellReduce
             | Verb::RearmRung
             | Verb::ArmDeadline
             | Verb::CandidateInvalidate

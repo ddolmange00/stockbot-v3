@@ -1,0 +1,277 @@
+# The judgment layer's catalogue (docs/research/2026-10-14-judgment-layer-design.md §5-0, §6;
+# the feature layer's predicate table docs/research/2026-10-14-feature-predicates.md, 8f).
+#
+# One namespace. A value is a feature column (owner 8f), an axis parameter or a judgment-state
+# value (owner de, levels included: a level function's value for the subject is a state
+# column). A predicate is what a table row reads: defined by a guard-language expression over
+# values (every comparison lives here, once), or supplied as a boolean column. `unknown` is
+# what its U means: hold (the machine stops at the row: UNJUDGED), skip (false by definition),
+# skip+note (false, the cause kept). A protective trigger that reads U as false names the
+# canonical rule that lets it (protective_skip_basis; lead 6e 2026-10-14).
+#
+# Grown machine by machine with the tables (S4): exit and extended first.
+
+[catalogue]
+version = "judge-catalogue.2026-10-14.1"
+
+# ── prices and lines ───────────────────────────────────────────────────────────
+
+[[value]]
+name = "mark"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "the last print the lot may act on (actionable quality, the lot's scale, the session's); absent otherwise"
+
+[[value]]
+name = "mark_raw"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "the last print whatever its quality: only to see that a breach happened while the mark cannot be acted on (design appendix C x3u)"
+
+[[value]]
+name = "stop"
+kind = "state"
+type = "number"
+owner = "de"
+
+[[value]]
+name = "avg_price"
+kind = "state"
+type = "number"
+owner = "de"
+
+[[value]]
+name = "close_window_print"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "KR the latest print of the closing call (+ the 2-minute close VI) / US the print after 15:55 ET"
+
+[[value]]
+name = "ext_low_session"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "per (lot, extended session): the lowest print of the session's traded minutes so far (D7: KRX after-hours and NXT after overlap from 16:00, each judged apart)"
+
+[[value]]
+name = "ext_breach_line"
+kind = "state"
+type = "number"
+owner = "de"
+note = "level: stop - ceil(atr_at_entry * 300000 / 10^6) (EXT_BREACH_ATR_PPM)"
+
+[[value]]
+name = "rvol_session"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "SESSION.ACTIVITY tick_rvol of the current session, actionable and available by now"
+
+[[value]]
+name = "anticipatory_rvol_min"
+kind = "param"
+type = "number"
+owner = "de"
+note = "package axis: anticipatory.rvol_min"
+
+# ── exit ───────────────────────────────────────────────────────────────────────
+
+[[predicate]]
+name = "adverse_disclosure"
+unknown = "skip+note"
+protective_skip_basis = "STRATEGY.md 7-1 5: assessment 없음 = 절대 발동 안 함 (disclosure.rs: an exit never fires on unknown input)"
+owner = "8f"
+note = "kernel stock_strategy::disclosure::exit_trigger_polled since the lot's entry date"
+
+[[predicate]]
+name = "deadline_passed"
+unknown = "hold"
+owner = "de"
+note = "the PM_PROTECTION deadline armed and now past it"
+
+[[predicate]]
+name = "price_le_stop"
+definition = "mark <= stop"
+unknown = "hold"
+owner = "8f"
+
+[[predicate]]
+name = "price_le_stop_raw"
+definition = "mark_raw <= stop"
+unknown = "hold"
+owner = "8f"
+
+[[predicate]]
+name = "mark_actionable"
+unknown = "skip"
+protective_skip_basis = "an unknown mark is a mark that cannot be acted on: x3 does not sell on it and x3u arms the deadline (mark_step today: DATA_NOT_ACTIONABLE and the deadline armed)"
+owner = "8f"
+
+[[predicate]]
+name = "pm_inputs_ready"
+unknown = "hold"
+owner = "de"
+note = "the lot can be judged: live, qty > 0, a stop and an initial stop, risk > 0, actionable quality (StrategyPolicy inputs)"
+
+[[predicate]]
+name = "breakout_failed"
+unknown = "skip+note"
+protective_skip_basis = "today failed_breakout needs the frozen breakout bar (Found) and M15 bars after it; without them nothing is judged and BREAKOUT_BAR:M1_LANE_EMPTY is noted"
+owner = "8f"
+note = "kernel stock_data::confirm::failed_breakout == Confirmed"
+
+[[predicate]]
+name = "failed_breakout_applies"
+unknown = "skip"
+protective_skip_basis = "without an invalidation model or a frozen breakout mark there is no failed-breakout judgement at all (bar_step S22 today)"
+owner = "de"
+note = "the package states an invalidation model and the lot froze a breakout mark"
+
+[[predicate]]
+name = "uses_core_invalidation"
+unknown = "skip"
+owner = "de"
+note = "a playbook lot: core invalidation replaces the anticipatory stop and the reverse signal"
+
+[[predicate]]
+name = "x_focus"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "x_known"
+unknown = "skip"
+owner = "de"
+note = "the lot froze its structure level X (entry_structure_lo)"
+
+[[predicate]]
+name = "below_streak_ge_confirm"
+unknown = "skip"
+owner = "de"
+note = "below_streak >= anticipatory.confirm"
+
+[[predicate]]
+name = "rvol_session_ge_anticipatory_min"
+definition = "rvol_session >= anticipatory_rvol_min"
+unknown = "skip"
+owner = "8f"
+note = "today an absent or unactionable activity leaves the anticipatory stop unfired"
+
+[[predicate]]
+name = "in_close_judgement_span"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "close_window_print_actionable"
+unknown = "skip"
+owner = "8f"
+
+[[predicate]]
+name = "x_confirmed"
+unknown = "skip"
+owner = "de"
+note = "the close-window print under X by the buffer on confirm_bars judged days in a row"
+
+[[predicate]]
+name = "close_window_print_lt_avg"
+definition = "close_window_print < avg_price"
+unknown = "hold"
+owner = "8f"
+
+[[predicate]]
+name = "x_judged_today"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "x_judged_once_a_day"
+unknown = "skip"
+owner = "de"
+note = "market axis capability: the US judges X once a day (15:55 ET) and says NOT_READY; KR judges every print of the call"
+
+[[predicate]]
+name = "human_protect_full"
+unknown = "skip"
+protective_skip_basis = "no human command = nothing to act on"
+owner = "de"
+
+[[predicate]]
+name = "human_protect_partial"
+unknown = "skip"
+protective_skip_basis = "no human command = nothing to act on"
+owner = "de"
+
+[[predicate]]
+name = "x_close_to_record"
+unknown = "skip"
+owner = "de"
+note = "the latest judged print has no actual D1 close beside it yet and that day's D1 close is actionable"
+
+# ── extended ───────────────────────────────────────────────────────────────────
+
+[[predicate]]
+name = "ext_low_present"
+unknown = "skip"
+owner = "8f"
+
+[[predicate]]
+name = "atr_at_entry_known"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "ext_session_known"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "ext_low_lt_stop_less_buffer"
+definition = "ext_low_session < ext_breach_line"
+unknown = "skip+note"
+protective_skip_basis = "no print of the session yet = no breach (ext_step decides nothing without ext_low; EXT_NO_PRINTS_YET is not recorded)"
+owner = "8f"
+
+[[predicate]]
+name = "account_orders_session"
+unknown = "skip"
+owner = "de"
+note = "account axis capability: the account takes orders in this extended session (Shadow yes, KIS paper no - D6)"
+
+# ── level functions (design 7-2) ──────────────────────────────────────────────
+
+[[level]]
+name = "h_prime"
+
+[[level]]
+name = "hl_less_cushion"
+
+[[level]]
+name = "breakeven"
+
+[[level]]
+name = "trail_swing_low"
+
+[[level]]
+name = "d1_ema_switch"
+
+[[level]]
+name = "mom_day_low"
+
+[[level]]
+name = "m15_swing_low_since_fill"
+
+[[level]]
+name = "x_prime"
+
+[[level]]
+name = "entry_bar_low"
+
+[[level]]
+name = "x_line"
+
+[[level]]
+name = "brk_b2_raise"

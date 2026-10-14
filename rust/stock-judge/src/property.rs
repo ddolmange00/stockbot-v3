@@ -118,10 +118,11 @@ fn covers<M: Machine>(earlier: &Row<M>, later: &Row<M>) -> bool {
                 .states
                 .iter()
                 .all(|state| earlier.states.contains(state)));
-    let event = match (&earlier.event, &later.event) {
-        (None, _) => true,
-        (Some(earlier), Some(later)) => earlier == later,
-        (Some(_), None) => false,
-    };
+    let event = earlier.events.is_empty()
+        || (!later.events.is_empty()
+            && later
+                .events
+                .iter()
+                .all(|event| earlier.events.contains(event)));
     unconditional && states && event
 }

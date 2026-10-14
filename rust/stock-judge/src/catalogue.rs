@@ -376,3 +376,126 @@ impl Binder for PredicateBinder<'_> {
         }
     }
 }
+
+// ── the catalogue document ──────────────────────────────────────────────────
+
+/// The catalogue as data (`strategies/judge/catalogue.toml`): one `[[value]]` per feature,
+/// parameter and judgment-state value, one `[[predicate]]` per predicate, one `[[level]]` per
+/// level function. `owner` and `note` are for people (the feature layer's or the judgment
+/// layer's name); the loader reads what decides.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CatalogueDoc {
+    catalogue: CatalogueHeader,
+    #[serde(default)]
+    value: Vec<ValueDoc>,
+    #[serde(default)]
+    predicate: Vec<PredicateDoc>,
+    #[serde(default)]
+    level: Vec<LevelDoc>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CatalogueHeader {
+    version: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ValueDoc {
+    name: String,
+    kind: String,
+    #[serde(rename = "type")]
+    ty: String,
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PredicateDoc {
+    name: String,
+    #[serde(default)]
+    definition: Option<String>,
+    unknown: String,
+    #[serde(default)]
+    protective_skip_basis: Option<String>,
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LevelDoc {
+    name: String,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+impl Catalogue {
+    /// Loads the catalogue document (`strategies/judge/catalogue.toml`) through the builder:
+    /// the same refusals as [`CatalogueBuilder::build`], and a kind, type or U meaning the
+    /// document misspells.
+    pub fn load(source: &str) -> Result<Catalogue, JudgeError> {
+        let doc: CatalogueDoc =
+            toml::from_str(source).map_err(|error| JudgeError::Document(error.to_string()))?;
+        let _ = (&doc.catalogue.version, &doc.level);
+        let mut builder = Catalogue::builder();
+        for value in &doc.value {
+            let _ = (&value.owner, &value.note);
+            let ty = match value.ty.as_str() {
+                "bool" => ValueType::Bool,
+                "number" => ValueType::Number,
+                "code" => ValueType::Code,
+                other => {
+                    return Err(JudgeError::Document(format!(
+                        "value `{}` has type `{other}`: bool, number or code",
+                        value.name
+                    )));
+                }
+            };
+            builder = match value.kind.as_str() {
+                "feature" => builder.feature(&value.name, ty),
+                "param" => builder.param(&value.name, ty),
+                "state" => builder.state(&value.name, ty),
+                other => {
+                    return Err(JudgeError::Document(format!(
+                        "value `{}` has kind `{other}`: feature, param or state",
+                        value.name
+                    )));
+                }
+            };
+        }
+        for predicate in &doc.predicate {
+            let _ = (&predicate.owner, &predicate.note);
+            let unknown = match predicate.unknown.as_str() {
+                "hold" => UnknownMeaning::Hold,
+                "skip" => UnknownMeaning::Skip,
+                "skip+note" => UnknownMeaning::SkipNote,
+                other => {
+                    return Err(JudgeError::Document(format!(
+                        "predicate `{}` has U meaning `{other}`: hold, skip or skip+note",
+                        predicate.name
+                    )));
+                }
+            };
+            builder = match &predicate.definition {
+                Some(definition) => builder.defined(&predicate.name, definition, unknown),
+                None => builder.supplied(&predicate.name, unknown),
+            };
+            if let Some(basis) = &predicate.protective_skip_basis {
+                builder = builder.protective_skip_basis(&predicate.name, basis);
+            }
+        }
+        for level in &doc.level {
+            let _ = &level.note;
+            builder = builder.level(&level.name);
+        }
+        builder.build()
+    }
+}

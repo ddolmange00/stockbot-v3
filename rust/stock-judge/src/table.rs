@@ -10,7 +10,7 @@
 //! [[row]]                                 # order = priority
 //! id    = "r1"
 //! state = ["Watching", "Touched"]         # absent = every state
-//! event = "bar.M15"                       # absent = every event
+//! event = "bar.M15"                       # or a list; absent = every event
 //! when  = "m15_fresh AND m15_close_gt_band_hi AND rvol_session_ge_min"
 //! next  = "Idle"                          # absent = stays
 //! do    = ["raise_stop(h_prime)", "withdraw_legs(LEGS_WITHDRAWN_ON_ZONE_BREAKOUT)"]
@@ -69,8 +69,8 @@ pub struct Row<M: Machine> {
     pub id: String,
     /// The states it applies in; empty = every state.
     pub states: Vec<M::State>,
-    /// The event it applies to; `None` = every event.
-    pub event: Option<String>,
+    /// The events it applies to; empty = every event.
+    pub events: Vec<String>,
     /// The condition: boolean over predicate names.
     pub condition: Program<String>,
     /// The next state; `None` = stays.
@@ -95,18 +95,15 @@ impl<M: Machine> Row<M> {
     /// Whether the row applies to a subject in `state` judged on `event`.
     pub fn applies(&self, state: M::State, event: Option<&str>) -> bool {
         let state_ok = self.states.is_empty() || self.states.contains(&state);
-        let event_ok = match (&self.event, event) {
-            (None, _) => true,
-            (Some(row), Some(event)) => row == event,
-            (Some(_), None) => false,
-        };
+        let event_ok = self.events.is_empty()
+            || event.is_some_and(|event| self.events.iter().any(|row| row == event));
         state_ok && event_ok
     }
 
     /// Whether this is the default row: every state, every event, `TRUE`, no change.
     pub fn is_default(&self) -> bool {
         self.states.is_empty()
-            && self.event.is_none()
+            && self.events.is_empty()
             && self.condition.source().trim().eq_ignore_ascii_case("TRUE")
             && self.next.is_none()
             && self.actions.is_empty()
@@ -145,6 +142,23 @@ struct HeaderDoc {
     events: Vec<String>,
 }
 
+/// One event or a list of them.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Events {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl Events {
+    fn list(&self) -> Vec<String> {
+        match self {
+            Events::One(event) => vec![event.clone()],
+            Events::Many(events) => events.clone(),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RowDoc {
@@ -152,7 +166,7 @@ struct RowDoc {
     #[serde(default)]
     state: Vec<String>,
     #[serde(default)]
-    event: Option<String>,
+    event: Option<Events>,
     when: String,
     #[serde(default)]
     next: Option<String>,
@@ -278,9 +292,8 @@ fn compile_row<M: Machine>(
         .iter()
         .map(|name| state_named::<M>(name))
         .collect::<Result<Vec<_>, _>>()?;
-    if let Some(event) = &row.event
-        && !events.contains(event)
-    {
+    let row_events = row.event.as_ref().map_or_else(Vec::new, Events::list);
+    if let Some(event) = row_events.iter().find(|event| !events.contains(*event)) {
         return Err(JudgeError::UnknownEvent {
             name: event.clone(),
         });
@@ -321,7 +334,7 @@ fn compile_row<M: Machine>(
     Ok(Row {
         id: row.id.clone(),
         states,
-        event: row.event.clone(),
+        events: row_events,
         condition,
         next,
         actions,
@@ -357,7 +370,10 @@ fn table_hash(doc: &TableDoc) -> TableHash {
             "row\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1e}",
             row.id,
             row.state.join("\u{1d}"),
-            row.event.as_deref().unwrap_or(""),
+            row.event
+                .as_ref()
+                .map_or_else(Vec::new, Events::list)
+                .join("\u{1d}"),
             row.when.trim(),
             row.next.as_deref().unwrap_or(""),
             row.actions
