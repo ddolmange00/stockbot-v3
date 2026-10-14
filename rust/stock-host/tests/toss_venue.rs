@@ -2558,10 +2558,11 @@ fn refused_beside_a_kept_buy(outcome: BrokerSubmitOutcome) -> String {
 }
 
 /// Safety audit #6 LOW-2 (§9-3: a person's order never cancels another order):
-/// a person's priced `EXIT` beside a `BUY` a person placed — or one whose plan
-/// states no origin — is not sent and cancels nothing: refused
-/// `OPPOSITE_ORDER_PENDING` under `OPPOSITE_BUY_KEPT`, naming the `BUY`. The
-/// system's protective exit beside the same `BUY` still cancels it first.
+/// a person's priced `EXIT` — or their market one, admitted as a protective
+/// exit — beside a `BUY` a person placed, or one whose plan states no origin,
+/// is not sent and cancels nothing: refused `OPPOSITE_ORDER_PENDING` under
+/// `OPPOSITE_BUY_KEPT`, naming the `BUY`. The system's protective exit beside
+/// the same `BUY` still cancels it first.
 #[test]
 fn a_persons_sell_never_cancels_a_persons_buy_and_a_protective_exit_still_does() {
     use stock_host::execution::toss_venue::OrderOrigin;
@@ -2576,13 +2577,25 @@ fn a_persons_sell_never_cancels_a_persons_buy_and_a_protective_exit_still_does()
         40,
     );
     let sent = io.with(|s| s.creates.len());
-    for (tag, origin, seq) in [
-        ("t-exit-person", OrderOrigin::Human, 41),
-        ("t-exit-unstated", OrderOrigin::Unstated, 42),
+    for (tag, origin, purpose, seq) in [
+        ("t-exit-person", OrderOrigin::Human, Purpose::Reduce, 41),
+        (
+            "t-exit-person-market",
+            OrderOrigin::Human,
+            Purpose::ProtectiveExit,
+            42,
+        ),
+        (
+            "t-exit-unstated",
+            OrderOrigin::Unstated,
+            Purpose::Reduce,
+            43,
+        ),
     ] {
         venue.note_origin("t-buy-person", origin);
         let exit = person_sell(tag, "lot-1", 5, seq);
         venue.note_origin(exit.intent_id(), OrderOrigin::Human);
+        venue.admit_planned(&exit, purpose, None).unwrap();
         let why = refused_beside_a_kept_buy(venue.submit(&exit, WALL_NS + 1));
         assert!(
             why.contains("t-buy-person") && why.contains("ord-1"),
@@ -2593,10 +2606,74 @@ fn a_persons_sell_never_cancels_a_persons_buy_and_a_protective_exit_still_does()
     assert_eq!(io.with(|s| s.creates.len()), sent, "nothing sent");
     // The system's protective exit beside the person's BUY: cancelled first.
     venue.note_origin("t-buy-person", OrderOrigin::Human);
-    let protect = exit_order("t-protect-beside", 5, 43);
+    let protect = exit_order("t-protect-beside", 5, 44);
     venue.note_origin(protect.intent_id(), OrderOrigin::Auto);
+    venue
+        .admit_planned(&protect, Purpose::ProtectiveExit, None)
+        .unwrap();
     assert!(matches!(
         venue.submit(&protect, WALL_NS + 2),
+        BrokerSubmitOutcome::Withdrawn { .. }
+    ));
+    assert_eq!(io.with(|s| s.cancels.clone()), ["ord-1".to_string()]);
+}
+
+/// Safety audit #6 LOW-2 (lead 2026-10-15): only the system's protective exit
+/// cancels a `BUY` a person placed (AGENTS §2). The system's discretionary
+/// `EXIT` or `REDUCE` beside one is refused `OPPOSITE_BUY_KEPT` and cancels
+/// nothing — the runtime's back-off and escalation then put the conflict to
+/// the owner — while beside the system's own `BUY` it cancels that first and
+/// waits, as a person's sell does.
+#[test]
+fn an_automatic_discretionary_exit_never_cancels_a_persons_buy() {
+    use stock_host::execution::toss_venue::OrderOrigin;
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    working_buy(
+        &mut venue,
+        &io,
+        "t-buy-person-beside",
+        "ord-1",
+        OrderOrigin::Human,
+        70,
+    );
+    let sent = io.with(|s| s.creates.len());
+    for (tag, purpose, seq) in [
+        ("t-exit-auto", Purpose::Exit, 71),
+        ("t-trim-auto", Purpose::Reduce, 72),
+    ] {
+        let exit = order_of(
+            &limit_plan(tag, "lot-1", Side::Sell, 5, purpose, 0, seq),
+            TimeInForce::Day,
+        );
+        venue.note_origin(exit.intent_id(), OrderOrigin::Auto);
+        venue.admit_planned(&exit, purpose, None).unwrap();
+        let why = refused_beside_a_kept_buy(venue.submit(&exit, WALL_NS + 1));
+        assert!(
+            why.contains("t-buy-person-beside") && why.contains("discretionary"),
+            "{tag}: {why}"
+        );
+    }
+    assert!(io.with(|s| s.cancels.is_empty()), "nothing cancelled");
+    assert_eq!(io.with(|s| s.creates.len()), sent, "nothing sent");
+    // Beside the system's own BUY only: that BUY is cancelled first.
+    venue.note_origin("t-buy-person-beside", OrderOrigin::Auto);
+    let exit = order_of(
+        &limit_plan(
+            "t-exit-auto-2",
+            "lot-1",
+            Side::Sell,
+            5,
+            Purpose::Exit,
+            0,
+            73,
+        ),
+        TimeInForce::Day,
+    );
+    venue.note_origin(exit.intent_id(), OrderOrigin::Auto);
+    venue.admit_planned(&exit, Purpose::Exit, None).unwrap();
+    assert!(matches!(
+        venue.submit(&exit, WALL_NS + 2),
         BrokerSubmitOutcome::Withdrawn { .. }
     ));
     assert_eq!(io.with(|s| s.cancels.clone()), ["ord-1".to_string()]);

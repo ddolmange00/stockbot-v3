@@ -192,11 +192,13 @@ pub const OPPOSITE_PENDING_ORDER_EXISTS: &str = "opposite-pending-order-exists";
 pub const OPPOSITE_ORDER_PENDING: &str = "OPPOSITE_ORDER_PENDING";
 /// The code of a `SELL` this venue did not send because a `BUY` it must not
 /// cancel works on the symbol (safety audit #6 LOW-2, `STAGE-BOUNDARIES.md`
-/// §9-3): a person's `REDUCE` / `EXIT` beside a `BUY` a person placed (or one
-/// whose plan states no origin) — a person's order never cancels another
-/// order — or a person's take-profit touch order beside any `BUY`. Refused
-/// under [`BrokerRefusal::OppositeOrderPending`], the refusal Toss itself
-/// answers there (`409`), its message naming the `BUY`; nothing is sent.
+/// §9-3): a person's `REDUCE` / `EXIT`, or the system's discretionary one,
+/// beside a `BUY` a person placed (or one whose plan states no origin) — a
+/// person's order never cancels another order, and only the system's
+/// protective exit cancels a person's `BUY` (AGENTS §2) — or a person's
+/// take-profit touch order beside any `BUY`. Refused under
+/// [`BrokerRefusal::OppositeOrderPending`], the refusal Toss itself answers
+/// there (`409`), its message naming the `BUY`; nothing is sent.
 pub const OPPOSITE_BUY_KEPT: &str = "OPPOSITE_BUY_KEPT";
 /// Toss's `error.code` of an order over its per-order maximum (`422`; spec,
 /// `OrderModifyRequest.confirmHighValueOrder`: "30억원 이상의 주문은 본 플래그와
@@ -1711,6 +1713,12 @@ pub struct TossLiveVenue {
     /// ([`BrokerAdapter::admit_planned`], `&self`), for the daily tally when
     /// it leaves (taken then).
     reserved_at: std::sync::Mutex<BTreeMap<String, Price>>,
+    /// The plan purpose each `SELL` intent was admitted under
+    /// ([`BrokerAdapter::admit_planned`], `&self`: the chain states it before
+    /// every send, a resend included), taken at its send — what tells the
+    /// system's protective exit from its discretionary `REDUCE` / `EXIT`
+    /// ([`Seller`], safety audit #6 LOW-2).
+    sell_purposes: std::sync::Mutex<BTreeMap<String, Purpose>>,
     /// The latest instant the venue was told of (poll, submit).
     clock_ns: i64,
     /// The live execd meets the credential-ownership contract
@@ -1846,6 +1854,7 @@ impl TossLiveVenue {
             published: None,
             new_risk_counted: BTreeMap::new(),
             reserved_at: std::sync::Mutex::new(BTreeMap::new()),
+            sell_purposes: std::sync::Mutex::new(BTreeMap::new()),
             clock_ns: 0,
             ownership_ok: false,
             backups: BTreeMap::new(),
@@ -3381,6 +3390,12 @@ impl BrokerAdapter for TossLiveVenue {
             return Err(VenueDeny::new(code, reason, !adds_risk));
         }
         if !adds_risk {
+            // Audit #6 LOW-2: the SELL's purpose for its send (`Seller`).
+            if order.side() == Side::Sell
+                && let Ok(mut held) = self.sell_purposes.lock()
+            {
+                held.insert(order.intent_id().to_string(), purpose);
+            }
             return Ok(());
         }
         let notional =
@@ -3435,6 +3450,12 @@ impl BrokerAdapter for TossLiveVenue {
 
     fn submit(&mut self, order: &OrderIntent, now_ns: i64) -> BrokerSubmitOutcome {
         self.clock_ns = self.clock_ns.max(now_ns);
+        // The purpose this send was admitted under (`admit_planned`).
+        let purpose = self
+            .sell_purposes
+            .get_mut()
+            .ok()
+            .and_then(|held| held.remove(order.intent_id()));
         let request = match self.new_order(order) {
             Ok(request) => request,
             Err(reason) => return BrokerSubmitOutcome::NotSent { reason },
@@ -3446,12 +3467,13 @@ impl BrokerAdapter for TossLiveVenue {
         // symbol. The working BUYs there this SELL may cancel are cancelled
         // first and the SELL waits, proven unsent (`Withdrawn`), until their
         // rows say they ended — the system's protective exit is never refused
-        // for a BUY that could have been cancelled. A person's SELL never
-        // cancels a BUY a person placed, and a take-profit touch order no BUY
-        // at all (safety audit #6 LOW-2, §9-3): beside one, the SELL is not
-        // sent and says which BUY holds it.
+        // for a BUY that could have been cancelled. Only it cancels a BUY a
+        // person placed: a person's SELL, the system's discretionary REDUCE /
+        // EXIT and a take-profit touch order (which cancels no BUY at all) are
+        // not sent beside one, and say which BUY holds them (safety audit #6
+        // LOW-2, §9-3).
         if order.side() == Side::Sell {
-            match self.clear_working_buys(order, now_ns) {
+            match self.clear_working_buys(order, purpose, now_ns) {
                 SellGate::Clear => {}
                 SellGate::Wait(reason) => {
                     self.unsent
@@ -3559,7 +3581,7 @@ impl BrokerAdapter for TossLiveVenue {
                 message,
             } if code == OPPOSITE_PENDING_ORDER_EXISTS => {
                 if order.side() == Side::Sell {
-                    let buys = match self.clear_working_buys(order, now_ns) {
+                    let buys = match self.clear_working_buys(order, purpose, now_ns) {
                         SellGate::Refuse(why) => format!("nothing is cancelled for it: {why}"),
                         SellGate::Clear | SellGate::Wait(_) => {
                             "the account's BUYs there this SELL may cancel are being cancelled"
@@ -3670,18 +3692,27 @@ impl BrokerAdapter for TossLiveVenue {
     }
 }
 
-/// Whose `SELL` it is, as far as the account's `BUY`s working on its symbol
-/// go (safety audit #6 LOW-2, `STAGE-BOUNDARIES.md` §9-3).
+/// Whose `SELL` it is and what for, as far as the account's `BUY`s working on
+/// its symbol go (safety audit #6 LOW-2, `STAGE-BOUNDARIES.md` §9-3, AGENTS
+/// §2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Seller {
-    /// The system's own — a protective exit above all — or one whose plan
-    /// states no origin: every working `BUY` there is cancelled first
-    /// (CRIT-4).
-    System,
-    /// A person's `REDUCE` / `EXIT`: a person's order never cancels another
-    /// order. Only a system `BUY` — which the runtime holds beside a person's
-    /// sell (`HUMAN_SELL_RESTING`) — is cancelled for it; a `BUY` a person
-    /// placed, or one whose plan states no origin, holds it back unsent.
+    /// The system's protective exit — purpose `PROTECTIVE_EXIT`, actor not
+    /// `HUMAN` (its plan's origin automatic or unstated) — or such a `SELL`
+    /// whose purpose was not stated to the venue: every working `BUY` there is
+    /// cancelled first (CRIT-4) — a protective exit is never held for a `BUY`
+    /// that could be cancelled.
+    Protective,
+    /// The system's discretionary `REDUCE` / `EXIT` (any other purpose, actor
+    /// not `HUMAN`): only a system `BUY` is cancelled for it; a `BUY` a person
+    /// placed, or one whose plan states no origin, holds it back unsent — the
+    /// runtime's back-off and escalation then put the conflict to the owner.
+    Discretionary,
+    /// A person's `REDUCE` / `EXIT`, whatever its purpose: a person's order
+    /// never cancels another order. Only a system `BUY` — which the runtime
+    /// holds beside a person's sell (`HUMAN_SELL_RESTING`) — is cancelled for
+    /// it; a `BUY` a person placed, or one whose plan states no origin, holds
+    /// it back unsent.
     Person,
     /// A person's take-profit touch order (`pm:<lot>:HUMAN_TP:<ns>`): it
     /// cancels no `BUY` at all — management never sends it beside one.
@@ -3704,30 +3735,40 @@ enum SellGate {
 }
 
 impl TossLiveVenue {
-    /// Whose `SELL` `sell` is ([`Seller`]): a take-profit touch order by its
-    /// intent's spelling (`composition::manage::is_take_profit_intent`), a
-    /// person's by its plan's origin as noted ([`OrderOrigin::Human`]), the
-    /// system's otherwise.
-    fn seller(&self, sell: &OrderIntent) -> Seller {
+    /// Whose `SELL` `sell` is and what for ([`Seller`]): a take-profit touch
+    /// order by its intent's spelling
+    /// (`composition::manage::is_take_profit_intent`), a person's by its
+    /// plan's origin as noted ([`OrderOrigin::Human`]), else the system's —
+    /// protective by the `purpose` its send was admitted under
+    /// (`PROTECTIVE_EXIT`, or none stated), discretionary otherwise.
+    fn seller(&self, sell: &OrderIntent, purpose: Option<Purpose>) -> Seller {
         if crate::composition::manage::is_take_profit_intent(sell.intent_id()) {
             Seller::TakeProfit
         } else if self.origins.get(sell.intent_id()) == Some(&OrderOrigin::Human) {
             Seller::Person
+        } else if purpose.is_none_or(|purpose| purpose == Purpose::ProtectiveExit) {
+            Seller::Protective
         } else {
-            Seller::System
+            Seller::Discretionary
         }
     }
 
     /// The account's BUYs working at the broker on `sell`'s instrument
-    /// (CRIT-4), judged by who sells ([`Seller`], safety audit #6 LOW-2). The
-    /// ones the `SELL` may cancel are each asked to cancel once — its row then
-    /// ends it in execd's book ([`TossLiveVenue::check_working`], a seal
-    /// without a cancel episode of the runner's) — and the `SELL` waits while
-    /// any works ([`SellGate::Wait`]); one it must not cancel refuses it, and
-    /// then nothing is cancelled ([`SellGate::Refuse`]). A BUY whose create is
+    /// (CRIT-4), judged by who sells and what for ([`Seller`], safety audit #6
+    /// LOW-2; `purpose` the one its send was admitted under). The ones the
+    /// `SELL` may cancel are each asked to cancel once — its row then ends it
+    /// in execd's book ([`TossLiveVenue::check_working`], a seal without a
+    /// cancel episode of the runner's) — and the `SELL` waits while any works
+    /// ([`SellGate::Wait`]); one it must not cancel refuses it, and then
+    /// nothing is cancelled ([`SellGate::Refuse`]). A BUY whose create is
     /// UNKNOWN (no order id) cannot be cancelled and does not hold the SELL:
     /// Toss's own refusal answers then.
-    fn clear_working_buys(&mut self, sell: &OrderIntent, now_ns: i64) -> SellGate {
+    fn clear_working_buys(
+        &mut self,
+        sell: &OrderIntent,
+        purpose: Option<Purpose>,
+        now_ns: i64,
+    ) -> SellGate {
         let working: Vec<(String, String)> = self
             .working_buys()
             .into_iter()
@@ -3742,11 +3783,13 @@ impl TossLiveVenue {
         if working.is_empty() {
             return SellGate::Clear;
         }
-        let seller = self.seller(sell);
+        let seller = self.seller(sell, purpose);
         let (cancellable, kept): (Vec<(String, String)>, Vec<(String, String)>) =
             working.into_iter().partition(|(intent, _)| match seller {
-                Seller::System => true,
-                Seller::Person => self.origins.get(intent) == Some(&OrderOrigin::Auto),
+                Seller::Protective => true,
+                Seller::Person | Seller::Discretionary => {
+                    self.origins.get(intent) == Some(&OrderOrigin::Auto)
+                }
                 Seller::TakeProfit => false,
             });
         if !kept.is_empty() {
@@ -3764,7 +3807,11 @@ impl TossLiveVenue {
                 .join(", ");
             let rule = match seller {
                 Seller::TakeProfit => "a take-profit touch order never cancels a BUY",
-                Seller::Person | Seller::System => {
+                Seller::Discretionary => {
+                    "only the system's protective exit cancels a BUY a person placed or one of \
+                     unstated origin, and this is its discretionary REDUCE / EXIT"
+                }
+                Seller::Person | Seller::Protective => {
                     "a person's SELL never cancels a BUY a person placed or one of unstated \
                      origin (§9-3)"
                 }
