@@ -1691,6 +1691,30 @@ pub struct ProtectRequest {
     pub quantity: Qty,
     /// The command's expiry.
     pub expires_at_ns: i64,
+    /// How the person priced and timed the sell (§9-3 `order_type`, `limit_price`, `tif`);
+    /// `None` = the marketable protective sell, for the day.
+    pub sell: Option<HumanSell>,
+}
+
+/// A person's sell as they priced and timed it (`plan/impl/STAGE-BOUNDARIES.md` §9-3
+/// `REDUCE` / `EXIT` order fields). Priced or timed, it rests as a reduce of the shares it names
+/// — the whole lot for an `EXIT` — which every protective decision cancels first
+/// (`cancel_first`, as a take-profit's) and which never stops one; at the market for the day it
+/// is the protective sell it always was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HumanSell {
+    /// The limit price, at the market's price scale; `None` = at the market.
+    pub limit: Option<Price>,
+    /// Its time in force (`DAY`, KR `OPG`, US `CLS`).
+    pub tif: TimeInForce,
+}
+
+impl HumanSell {
+    /// Priced (a `LIMIT`) or timed (not the day): placed as the person stated, not as the
+    /// protective chain's market sell.
+    pub const fn rests(&self) -> bool {
+        self.limit.is_some() || !matches!(self.tif, TimeInForce::Day)
+    }
 }
 
 /// The exit forecast one bar decision read ([`exit_forecast`]): the lean the
@@ -6252,6 +6276,7 @@ struct Sell {
     purpose: Purpose,
     registered: Purpose,
     stop_to: Option<Price>,
+    tif: TimeInForce,
 }
 
 /// Turns a decision's transition into its outputs: the sell it emitted or the
@@ -6291,6 +6316,7 @@ fn absorb_noting(
                     purpose: *purpose,
                     registered: *purpose,
                     stop_to: None,
+                    tif: TimeInForce::Day,
                 };
                 if sell.replace(emitted).is_some() {
                     return Err(ManageError::Internal("one decision emitted two sells"));
@@ -6517,7 +6543,7 @@ fn emit_exit(
         expected_account_revision: decision.account.account_revision,
         expected_position_revision: position_revision,
         purpose: sell.purpose,
-        tif: TimeInForce::Day,
+        tif: sell.tif,
         reservation_price: reservation,
         fee_budget: Money::new(0, reservation.scale())?,
         decision: step,

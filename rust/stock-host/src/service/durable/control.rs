@@ -1,13 +1,18 @@
 use rusqlite::{Connection, OptionalExtension, params};
+use stock_domain::execution::OrderState;
+use stock_domain::human::ActionActor;
 use stock_domain::{error::DomainError, numeric::Fixed};
+use stock_execution::OrderKind;
+use stock_position::Side;
 use stock_runtime::human::{
-    AccountControl, HumanEffect, HumanHandoff, HumanReceipt, HumanRequest, PositionControl,
-    bind_peer, evaluate, refusal,
+    AccountControl, HumanEffect, HumanHandoff, HumanOrderType, HumanReceipt, HumanRequest,
+    HumanSide, OrderControl, PositionControl, bind_peer, evaluate, refusal,
 };
 use stock_runtime::lifecycle::ServiceKind;
 use stock_surface::{AccountId, ActorAuth, EntityKind};
 
 use super::DurableExecution;
+use super::chain::{cancel_attempts, refused_cancels};
 use crate::execution::{KillView, Resolution, resolve_protect_handoffs};
 use crate::human::{invalid, json, parse};
 use crate::service::{HostError, Result, Time, Wire};
@@ -162,6 +167,77 @@ fn account(
 /// authoritative mutation — not `updated_at_ns`. Wall time repeats and steps
 /// backwards, and an operator card holding a repeated or superseded instant
 /// would read as current again (`GPT-AUTO-CHECK-0056` P0-3).
+/// The order an `ORDER` command targets (§9-3 `ORDER_CANCEL`, `ORDER_MODIFY`) as this
+/// transaction reads it: its intent and record, whether a cancel of it is in flight (an attempt
+/// the venue has not refused, `DurableExecution::working_orders`' rule), and whether its plan is
+/// a person's (`ActionActor::Human` on every intent). `None` for another target, or an id this
+/// runtime holds no order of.
+fn order(
+    conn: &Connection,
+    request: &HumanRequest,
+) -> std::result::Result<Option<OrderControl>, DomainError> {
+    if request.command.target().kind() != EntityKind::Order {
+        return Ok(None);
+    }
+    let id = request.command.target().id().as_str();
+    let held: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM execution_intents WHERE intent_id=?1)",
+        [id],
+        |r| r.get(0),
+    )?;
+    if !held {
+        return Ok(None);
+    }
+    let (handoff, record) = crate::execution::load(conn, id)?;
+    let order = &handoff.order;
+    let attempts = u32::try_from(cancel_attempts(conn, id)?.len())
+        .map_err(|_| invalid("cancel attempts exceed u32"))?;
+    let cancelling = attempts > refused_cancels(conn, id)?;
+    let working = !cancelling
+        && matches!(
+            record.state(),
+            OrderState::Intent
+                | OrderState::Preflight
+                | OrderState::Submitted
+                | OrderState::Ack
+                | OrderState::Partial
+        );
+    let intents = &handoff.plan.intents;
+    let human = !intents.is_empty()
+        && intents.iter().all(|intent| {
+            intent
+                .provenance()
+                .is_some_and(|provenance| provenance.actor == ActionActor::Human)
+        });
+    let lot = intents
+        .first()
+        .and_then(|intent| intent.lot_id())
+        .ok_or_else(|| invalid("an order's plan names no lot"))?;
+    let filled = record.cumulative_filled();
+    Ok(Some(OrderControl {
+        intent_id: id.to_owned(),
+        account: AccountId::new(order.account_id()).map_err(invalid)?,
+        instrument_id: order.instrument_id().as_str().to_owned(),
+        position_id: format!("{}:{}", order.account_id(), lot.as_str()),
+        side: match order.side() {
+            Side::Buy => HumanSide::Buy,
+            Side::Sell => HumanSide::Sell,
+        },
+        order_type: match order.kind() {
+            OrderKind::Market => HumanOrderType::Market,
+            OrderKind::Limit => HumanOrderType::Limit,
+        },
+        limit_price: order
+            .limit_price()
+            .map(|limit| Fixed::new(limit.raw(), limit.scale()))
+            .transpose()?,
+        quantity: Fixed::new(order.qty().raw(), order.qty().scale())?,
+        filled: Fixed::new(filled.raw(), filled.scale())?,
+        working,
+        human,
+    }))
+}
+
 fn position(
     conn: &Connection,
     request: &HumanRequest,
@@ -269,8 +345,9 @@ impl DurableExecution {
             if now.unix_ns<request.received_at_ns {return Err(invalid("runtime clock precedes intake"));}
             let existing=account(tx,&request.account)?;
             let target=position(tx,request)?;
+            let order=order(tx,request)?;
             let revision=if request.command.target().kind()==EntityKind::Position {target.as_ref().map_or(0,|p|p.revision)} else {existing.as_ref().map_or(0,|s|s.revision)};
-            let mut receipt=evaluate(request,peer,now.unix_ns,revision,target.as_ref(),live).map_err(invalid)?;
+            let mut receipt=evaluate(request,peer,now.unix_ns,revision,target.as_ref(),order.as_ref(),live).map_err(invalid)?;
             if let Ok(HumanEffect::Handoff(HumanHandoff::Protect {position,..}))=&receipt.result {
                 // A handoff whose TTL has run out can no longer be acted on by
                 // anyone, so it stops holding its lot here, in this
@@ -318,7 +395,10 @@ impl DurableExecution {
             // are carried out by this process now, and latching them into the
             // control row would make a later boot inherit a shutdown nobody
             // asked it for. The receipt is the whole durable record.
-            if let Ok(effect)=&receipt.result && !matches!(effect,HumanEffect::Drain|HumanEffect::Stop|HumanEffect::LiveEnable{..}|HumanEffect::LiveDisable{..}) {
+            // A person's order (§9-3) moves no account control state either: the runner places
+            // it, and the account's brakes stay what they were.
+            let order_handoff=matches!(&receipt.result,Ok(HumanEffect::Handoff(HumanHandoff::Entry{..}|HumanHandoff::Add{..}|HumanHandoff::Cancel{..}|HumanHandoff::Modify{..})));
+            if let Ok(effect)=&receipt.result && !order_handoff && !matches!(effect,HumanEffect::Drain|HumanEffect::Stop|HumanEffect::LiveEnable{..}|HumanEffect::LiveDisable{..}) {
                 // STRATEGY.md §8 부재=inactive: an account nobody ever put a
                 // control on is at its open state — kill off, no pause — and
                 // the first control command starts from exactly that, not from
@@ -340,6 +420,8 @@ impl DurableExecution {
                     HumanEffect::KillScopeRelease{scope}=>{tx.execute("UPDATE kill_scopes SET engaged=0,reason=?4,engaged_at_unix_s=0,actor=?5,updated_at_ns=?6 WHERE account_id=?1 AND scope_kind=?2 AND scope_id=?3",params![request.account.as_str(),scope.kind.code(),scope.id.as_str(),format!("HUMAN_COMMAND:{id}"),peer.principal(),now.unix_ns])?;}
                     HumanEffect::Handoff(HumanHandoff::Reconcile {..})=>control.reconcile_requested=true,
                     HumanEffect::Handoff(HumanHandoff::Protect {..})=>{}
+                    // Excluded above (`order_handoff`); no control row is written.
+                    HumanEffect::Handoff(HumanHandoff::Entry{..}|HumanHandoff::Add{..}|HumanHandoff::Cancel{..}|HumanHandoff::Modify{..})=>{}
                     // Excluded by the guard above; no control row is written.
                     HumanEffect::Drain|HumanEffect::Stop|HumanEffect::LiveEnable{..}|HumanEffect::LiveDisable{..}=>{}
                 }

@@ -348,6 +348,7 @@ impl DurableExecution {
                     position,
                     quantity,
                     expires_at_ns,
+                    order,
                 } = parse::<HumanHandoff>(&row)?
                 {
                     handoffs.push(ProtectHandoff {
@@ -356,6 +357,7 @@ impl DurableExecution {
                         position,
                         quantity,
                         expires_at_ns,
+                        order,
                     });
                 }
             }

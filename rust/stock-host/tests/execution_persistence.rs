@@ -1121,6 +1121,7 @@ fn a_fill_that_discharges_a_protective_handoff_releases_its_claim() {
         },
         quantity: Fixed::new(4, scale).unwrap(),
         expires_at_ns: i64::MAX,
+        order: None,
     };
     {
         let db = world.db(K::Runtime);
