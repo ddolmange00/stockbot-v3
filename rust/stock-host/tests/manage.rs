@@ -6687,7 +6687,7 @@ fn a_print_enters_the_stop_zone_and_only_a_close_outside_leaves_it() {
     );
     assert!(plans(&close).is_empty());
     assert!(h.lot(&lot).memory().focus().is_empty());
-    let sidecar = h.lot(&lot).sidecar().expect("sidecar");
+    let sidecar = older_sidecar(h.lot(&lot).sidecar().expect("sidecar"));
     assert!(
         sidecar.get("focus").is_none(),
         "an empty focus is not written"
@@ -6700,9 +6700,7 @@ fn a_print_enters_the_stop_zone_and_only_a_close_outside_leaves_it() {
         vec![(FocusEvent::Enter, LevelKind::Invalidation, 1_450, 1_449)]
     );
     assert!(
-        h.lot(&lot)
-            .sidecar()
-            .expect("sidecar")
+        older_sidecar(h.lot(&lot).sidecar().expect("sidecar"))
             .get("focus")
             .is_some()
     );
@@ -6717,9 +6715,7 @@ fn a_print_enters_the_stop_zone_and_only_a_close_outside_leaves_it() {
     let batch = v1.mark(INSTRUMENT, v1.at(0, "09:05:00"), 1_405);
     assert!(focus_notes(&batch).is_empty());
     assert!(
-        v1.lot(&v1_lot)
-            .sidecar()
-            .expect("sidecar")
+        older_sidecar(v1.lot(&v1_lot).sidecar().expect("sidecar"))
             .get("focus")
             .is_none()
     );
@@ -8135,10 +8131,154 @@ fn zone_lot(legs: &[(i64, i64)]) -> (Harness, Lot) {
     (h, lot)
 }
 
+/// Judgment-layer design §12-1 C: a lot's sidecar is the judgment layer's shape — `judge`, its
+/// machines' states and memory (`pm`, `exit` …), beside the effector's and the ledger's fields as
+/// they are, and no `legacy` for a lot opened since — and a restart reads it back to the same
+/// memory and writes the same document again.
+#[test]
+fn a_lots_sidecar_is_the_judgment_layers_shape_and_reads_back_the_same() {
+    let (mut h, lot) = parity();
+    let sidecar = h.lot(&lot).sidecar().expect("sidecar");
+    let machines = sidecar["judge"]["machines"]
+        .as_object()
+        .expect("the machines");
+    assert!(
+        machines.contains_key("pm") && machines.contains_key("exit"),
+        "{sidecar}"
+    );
+    assert_eq!(sidecar["judge"]["machines"]["exit"]["state"], "Holding");
+    for owned in [
+        "stage",
+        "high_water",
+        "sessions_seen",
+        "entry_date",
+        "entry_structure_lo",
+    ] {
+        assert!(
+            sidecar.get(owned).is_none(),
+            "{owned} is the machines' ({sidecar})"
+        );
+    }
+    for kept in ["market", "book", "candidate_id", "entry", "buys", "exits"] {
+        assert!(
+            sidecar.get(kept).is_some(),
+            "{kept} stays as it is ({sidecar})"
+        );
+    }
+    assert!(
+        sidecar.get("legacy").is_none(),
+        "a lot opened since has no legacy"
+    );
+    let before = h.lot(&lot).memory().clone();
+    h.restart();
+    assert_eq!(h.lot(&lot).memory(), &before);
+    assert_eq!(h.lot(&lot).sidecar().expect("sidecar"), sidecar);
+}
+
+/// Design §14-2 G13: a held lot's `judge_view` rows are its machines', in machine order — the
+/// judgment part's (`exit`, `pm`), `extended` and `gate.freeze` — each naming its table's hash,
+/// with no last decision and nothing waited for until the effector states them; the same lot is
+/// the same bytes twice and after a restart; a warn freeze is stated with its filing, since its
+/// receipt.
+#[test]
+fn a_held_lots_judge_view_is_its_machines_in_order_and_the_same_bytes_again() {
+    use stock_host::composition::manage::{FREEZE_CLEAR, FREEZE_FROZEN, FREEZE_MACHINE, LotFreeze};
+    use stock_host::execution::{JudgeEntityKind, JudgeViewRow};
+
+    let (mut h, lot) = parity();
+    let tables = h.manage.table_hashes();
+    let at = h.at(0, "09:10:00");
+    let rows = h.lot(&lot).judge_view(&tables, None, at).expect("the rows");
+    let machines: Vec<&str> = rows.iter().map(|row| row.machine.as_str()).collect();
+    let mut sorted = machines.clone();
+    sorted.sort_unstable();
+    assert_eq!(machines, sorted, "one row a machine, in machine order");
+    for machine in ["exit", "extended", FREEZE_MACHINE, "pm"] {
+        assert!(machines.contains(&machine), "{machine}: {machines:?}");
+    }
+    for row in &rows {
+        assert_eq!(row.entity_kind, JudgeEntityKind::Lot);
+        assert_eq!(row.entity_id, lot.position_id);
+        assert_eq!(row.decided_at_ns, at);
+        assert!(row.last.is_none(), "no last decision is invented");
+        assert_eq!(row.waiting, serde_json::json!([]));
+        assert!(row.state_args.is_object() && row.memory.is_object());
+        assert_eq!(row.table_hash.len(), 64);
+    }
+    let row = |rows: &[JudgeViewRow], machine: &str| -> JudgeViewRow {
+        rows.iter()
+            .find(|row| row.machine == machine)
+            .cloned()
+            .expect(machine)
+    };
+    assert_eq!(row(&rows, "extended").state, "Quiet");
+    assert_eq!(row(&rows, "exit").state, "Holding");
+    assert_eq!(row(&rows, "pm").table_hash, tables["pm"]);
+    let clear = row(&rows, FREEZE_MACHINE);
+    assert_eq!(clear.state, FREEZE_CLEAR);
+    assert_eq!(clear.state_args, serde_json::json!({}));
+    assert_eq!(clear.table_hash, tables["gate"]);
+
+    let again = h.lot(&lot).judge_view(&tables, None, at).expect("again");
+    assert_eq!(
+        serde_json::to_string(&again).expect("json"),
+        serde_json::to_string(&rows).expect("json"),
+        "the same lot is the same bytes"
+    );
+    h.restart();
+    assert_eq!(
+        h.lot(&lot)
+            .judge_view(&h.manage.table_hashes(), None, at)
+            .expect("after a restart"),
+        rows
+    );
+
+    let freeze = LotFreeze {
+        filing: "20261014000123".to_owned(),
+        receipt_date: NaiveDate::from_ymd_opt(2026, 10, 14).expect("date"),
+        title: "rights issue".to_owned(),
+        category: "rights_issue".to_owned(),
+        severity: -40,
+        source: "dart_list_poll".to_owned(),
+    };
+    let frozen = h
+        .lot(&lot)
+        .judge_view(&tables, Some(&freeze), at)
+        .expect("frozen");
+    let frozen = row(&frozen, FREEZE_MACHINE);
+    assert_eq!(frozen.state, FREEZE_FROZEN);
+    assert_eq!(
+        frozen.state_args,
+        serde_json::json!({
+            "filing": "20261014000123",
+            "receipt_date": "2026-10-14",
+            "title": "rights issue",
+            "category": "rights_issue",
+            "severity": -40,
+            "source": "dart_list_poll",
+        })
+    );
+}
+
 /// The zone machine's record of `lot` as the sidecar keeps it — with `touched`, `take_profit`
-/// and `noted`, which `ZoneView` does not show; each is absent while unset.
+/// and `noted`, which `ZoneView` does not show; each is absent while unset — in the older
+/// document's spelling ([`older_sidecar`]).
 fn zone_record(h: &Harness, lot: &Lot) -> serde_json::Value {
-    h.lot(lot).sidecar().expect("sidecar")["zone"].clone()
+    older_sidecar(h.lot(lot).sidecar().expect("sidecar"))["zone"].clone()
+}
+
+/// A stored sidecar (the judgment layer's shape, judgment-layer design §12-1 C) as the older
+/// `ManageMemory` document it rebuilds to (`stock_judge::migrate::to_manage_memory`): what a
+/// test of one field reads it in.
+fn older_sidecar(mut sidecar: serde_json::Value) -> serde_json::Value {
+    let doc = sidecar.as_object_mut().expect("the sidecar is an object");
+    doc.remove(stock_host::composition::manage::SIDECAR_LEGACY);
+    let judge = doc
+        .remove(stock_host::composition::manage::SIDECAR_JUDGE)
+        .expect("the judgment part");
+    let judge: stock_judge::migrate::JudgeMemory =
+        serde_json::from_value(judge).expect("the judgment memory");
+    stock_judge::migrate::to_manage_memory(&judge, &sidecar).expect("rebuilds")
 }
 
 /// The number `label` of `link`'s item.

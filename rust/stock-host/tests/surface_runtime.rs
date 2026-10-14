@@ -819,6 +819,8 @@ fn fixture() -> Fixture {
         cancels: Vec::new(),
         holds: Vec::new(),
         human: Vec::new(),
+        human_waits: Vec::new(),
+        judge_view: Vec::new(),
     };
     let now = world.tick();
     let mut tick = tick;

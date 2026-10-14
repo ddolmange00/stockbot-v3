@@ -3495,8 +3495,9 @@ fn the_frozen_structure_level_fires_the_reverse_signal_on_the_runner_across_a_re
         panic!("one lot: {sidecars:?}");
     };
     let sidecar: Value = serde_json::from_str(sidecar).expect("sidecar");
+    // The judgment layer's shape (design §12-1 C): `pm` keeps the frozen level.
     assert_eq!(
-        sidecar["entry_structure_lo"],
+        sidecar["judge"]["machines"]["pm"]["values"]["entry_structure_lo"],
         json!({"raw": STRUCTURE_FLOOR, "scale": 0}),
         "{sidecar}"
     );
@@ -3517,9 +3518,22 @@ fn the_frozen_structure_level_fires_the_reverse_signal_on_the_runner_across_a_re
     plain.make = no_floor_config;
     let plain_day = reverse_day(&mut plain, Restarts::None);
     assert_eq!(admitted(&plain_day), None, "no level, no reverse signal");
+    // The judgment layer's display (design §14-2): the held lot's rows, one a machine.
+    let machines = plain.strings(
+        "SELECT machine FROM judge_view WHERE entity_kind = 'LOT' ORDER BY entity_id, machine",
+    );
+    for machine in ["exit", "extended", "gate.freeze", "pm"] {
+        assert!(
+            machines.contains(&machine.to_owned()),
+            "{machine}: {machines:?}"
+        );
+    }
     let sidecars = plain.strings("SELECT sidecar_json FROM position_state");
     let sidecar: Value = serde_json::from_str(&sidecars[0]).expect("sidecar");
-    assert!(sidecar["entry_structure_lo"].is_null(), "{sidecar}");
+    assert!(
+        sidecar["judge"]["machines"]["pm"]["values"]["entry_structure_lo"].is_null(),
+        "{sidecar}"
+    );
 }
 
 // ── §7-1 ③ 종가확정 이탈 on the runner ──────────────────────────────────────

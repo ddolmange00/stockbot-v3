@@ -646,6 +646,14 @@ use super::{BarStore, CompletedBar, TruthView, bar_timeframe};
 use crate::execution::ExecutionPlan;
 
 pub(in crate::composition) mod judge;
+mod sidecar;
+mod view;
+
+pub use sidecar::{
+    SIDECAR_ALREADY_CONVERTED, SIDECAR_CONVERTED, SIDECAR_JUDGE, SIDECAR_LEGACY, SidecarConversion,
+    SidecarRefusal, convert_sidecar,
+};
+pub use view::{FREEZE_CLEAR, FREEZE_FROZEN, FREEZE_MACHINE, LotFreeze};
 
 // ── constants ────────────────────────────────────────────────────────────────
 
@@ -3014,8 +3022,15 @@ struct HoldMark {
 /// The runner's management memory beside a lot's reducer state — the
 /// `position_state` sidecar: what the §7-1 lattice needs that the reducer does
 /// not carry, and the lot's order and tape bookkeeping.
+///
+/// The fields are the runtime's working view. The document is the judgment layer's shape
+/// (judgment-layer design §12-1 C, `manage/sidecar.rs`): `judge` — the machines' states and memory
+/// (`stock_judge::migrate::JudgeMemory`, preservation map §L (1)) — beside every other field as
+/// it is (§L (2), (3): the effector's and the ledger's), and `legacy` — the document a lot's
+/// memory was converted from. A document from before the shape still reads, as it always did;
+/// the derive below (`remote = "Self"`) is that older shape, the conversion's input and output.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct ManageMemory {
     market: MarketId,
     book: EconomicBook,
@@ -3049,7 +3064,9 @@ pub struct ManageMemory {
     last_hold: Option<HoldMark>,
     /// Human protective commands acted on, each with the sell that answers
     /// it; a command whose sell ends unfilled is dropped from here and acted
-    /// on again when the runner presents it.
+    /// on again when the runner presents it. Absent while none (the judgment layer's shape keeps
+    /// it as it is, design §12-1 C); a document without it reads as none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     protect_commands: BTreeMap<String, String>,
     /// Execution facts that arrived while broker truth was unknown, in
     /// arrival order, applied once a reconciliation resolves it.
@@ -3190,6 +3207,13 @@ pub struct ManageMemory {
     /// for the system's, so every sidecar written before it reads and writes as it did.
     #[serde(default, skip_serializing_if = "LotOrigin::is_auto")]
     origin: LotOrigin,
+    /// The sidecar document this memory was converted from into the judgment layer's shape
+    /// (design §12-1 C: kept for the way back, no expiry) — set by `stockctl lots
+    /// migrate-memory` or by the first read of a document from before the shape, carried
+    /// unchanged by every later write; `None` for a lot opened since. Not a field of the older
+    /// shape: `manage/sidecar.rs` writes it beside `judge`.
+    #[serde(skip)]
+    legacy: Option<serde_json::Value>,
 }
 
 /// Who opened a lot (`plan/impl/STAGE-BOUNDARIES.md` §9-3: "lot 에 origin HUMAN|AUTO", lead 6e):
@@ -7925,6 +7949,8 @@ fn open_lot(
             })
             .map(|playbook| playbook.code().to_owned()),
         mom_day_low: None,
+        // A lot opened in the judgment layer's shape has no older document (design §12-1 C).
+        legacy: None,
         unjudged: BTreeMap::new(),
         origin: if provenance.actor == ActionActor::Human {
             LotOrigin::Human
