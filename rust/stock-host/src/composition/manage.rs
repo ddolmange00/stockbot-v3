@@ -962,11 +962,17 @@ pub enum HoldReason {
     /// buy holds (gate `g17h`); a person's waits, its TTL permitting.
     #[serde(rename = "HUMAN_SELL_RESTING")]
     HumanSellResting,
+    /// The judgment layer's shape cannot carry the lot's memory (lead 6e 10-15, the containment):
+    /// its sidecar is written in the older document, which still reads, and this is escalated
+    /// once — the call, the snapshot and the tick go on, every other lot's protection with them.
+    /// The refusal as detail.
+    #[serde(rename = "SIDECAR_UNREPRESENTABLE")]
+    SidecarUnrepresentable,
 }
 
 impl HoldReason {
     /// Every reason, in declaration order.
-    pub const ALL: [HoldReason; 36] = [
+    pub const ALL: [HoldReason; 37] = [
         HoldReason::DataNotActionable,
         HoldReason::TruthNotFresh,
         HoldReason::ExitWorking,
@@ -1003,6 +1009,7 @@ impl HoldReason {
         HoldReason::ProtectionOverdue,
         HoldReason::Unjudged,
         HoldReason::HumanSellResting,
+        HoldReason::SidecarUnrepresentable,
     ];
 
     /// Stable contract string.
@@ -1044,6 +1051,7 @@ impl HoldReason {
             HoldReason::ProtectionOverdue => "PROTECTION_OVERDUE",
             HoldReason::Unjudged => "UNJUDGED",
             HoldReason::HumanSellResting => "HUMAN_SELL_RESTING",
+            HoldReason::SidecarUnrepresentable => "SIDECAR_UNREPRESENTABLE",
         }
     }
 }
@@ -3265,6 +3273,11 @@ pub struct ManageMemory {
     /// shape: `manage/sidecar.rs` writes it beside `judge`.
     #[serde(skip)]
     legacy: Option<serde_json::Value>,
+    /// The judgment layer's shape could not carry this memory and it was written in the older
+    /// document — escalated once (`SIDECAR_UNREPRESENTABLE`, the containment, lead 6e 10-15);
+    /// cleared once a write splits again. Absent while false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    sidecar_contained: bool,
 }
 
 /// Who opened a lot (`plan/impl/STAGE-BOUNDARIES.md` §9-3: "lot 에 origin HUMAN|AUTO", lead 6e):
@@ -5322,6 +5335,29 @@ impl ManageRuntime {
             .filter(|(id, lot)| self.book.lots.get(*id) != Some(*lot))
             .map(|(id, _)| id.clone())
             .collect();
+        // The containment (lead 6e 10-15): a changed lot the judgment layer's shape cannot carry
+        // is written in the older document — escalated once an episode, never refusing the call.
+        for id in &batch.changed {
+            let Some(lot) = book.lots.get_mut(id) else {
+                continue;
+            };
+            match sidecar::split_refusal(&lot.memory) {
+                Some(why) if !lot.memory.sidecar_contained => {
+                    lot.memory.sidecar_contained = true;
+                    batch.outputs.push(ManageOutput::Held {
+                        position_id: id.clone(),
+                        cause: Cause::Lattice,
+                        reason: HoldReason::SidecarUnrepresentable,
+                        detail: Some(format!(
+                            "{why} - the sidecar is written in the older document"
+                        )),
+                        evidence: HoldEvidence::default(),
+                    });
+                }
+                Some(_) => {}
+                None => lot.memory.sidecar_contained = false,
+            }
+        }
         if cursor != *seq {
             book.issued_seq = cursor;
         }
@@ -7790,6 +7826,7 @@ fn open_lot(
         mom_day_low: None,
         // A lot opened in the judgment layer's shape has no older document (design §12-1 C).
         legacy: None,
+        sidecar_contained: false,
         unjudged: BTreeMap::new(),
         origin: if provenance.actor == ActionActor::Human {
             LotOrigin::Human
