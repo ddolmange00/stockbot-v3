@@ -1,0 +1,22 @@
+T	31
+C	SUPPLIER	㈜포스코	False	CORP_MARK	3	1	주요 매입처	-	-	14,602	3. 원재료 및 생산설비	HEAD	㈜포스코 등
+C	SUPPLIER	㈜LG화학	False	CORP_MARK	3	2	주요 매입처	-	-	8,077	3. 원재료 및 생산설비	HEAD	㈜LG화학 등
+C	SUPPLIER	Golden Dragon	False	LATIN	3	3	주요 매입처	-	-	-	3. 원재료 및 생산설비	HEAD	Golden Dragon, Naile 등
+C	SUPPLIER	Naile	False	LATIN	3	3	주요 매입처	-	-	-	3. 원재료 및 생산설비	HEAD	Golden Dragon, Naile 등
+C	SUPPLIER	엘지디스플레이㈜	False	CORP_MARK	3	6	주요 매입처	-	-	-	3. 원재료 및 생산설비	HEAD	엘지디스플레이㈜, BOE 등
+C	SUPPLIER	BOE	False	LATIN	3	6	주요 매입처	-	-	-	3. 원재료 및 생산설비	HEAD	엘지디스플레이㈜, BOE 등
+C	SUPPLIER	Realtek	False	LATIN	3	7	주요 매입처	-	-	-	3. 원재료 및 생산설비	HEAD	Realtek, MediaTek 등
+C	SUPPLIER	MediaTek	False	LATIN	3	7	주요 매입처	-	-	-	3. 원재료 및 생산설비	HEAD	Realtek, MediaTek 등
+C	SUPPLIER	엘지디스플레이㈜	False	CORP_MARK	3	10	주요 매입처	-	-	6,901	3. 원재료 및 생산설비	HEAD	엘지디스플레이㈜ 등
+C	SUPPLIER	NXP	False	LATIN	3	11	주요 매입처	-	-	-	3. 원재료 및 생산설비	HEAD	NXP, Qualcomm 등
+C	SUPPLIER	Qualcomm	False	LATIN	3	11	주요 매입처	-	-	-	3. 원재료 및 생산설비	HEAD	NXP, Qualcomm 등
+C	SUPPLIER	㈜포스코	False	CORP_MARK	3	14	주요 매입처	-	-	813	3. 원재료 및 생산설비	HEAD	㈜포스코 등
+C	SUPPLIER	㈜LG화학	False	CORP_MARK	3	15	주요 매입처	-	-	1,435	3. 원재료 및 생산설비	HEAD	㈜LG화학 등
+C	SUPPLIER	Hailiang	False	LATIN	3	16	주요 매입처	-	-	-	3. 원재료 및 생산설비	HEAD	Hailiang, Jintian 등
+C	SUPPLIER	Jintian	False	LATIN	3	16	주요 매입처	-	-	-	3. 원재료 및 생산설비	HEAD	Hailiang, Jintian 등
+C	SUPPLIER	Sony	False	LATIN	3	19	주요 매입처	-	-	-	3. 원재료 및 생산설비	HEAD	Sony, ST Micro 등
+C	SUPPLIER	ST Micro	False	LATIN	3	19	주요 매입처	-	-	-	3. 원재료 및 생산설비	HEAD	Sony, ST Micro 등
+C	SUPPLIER	Largan	False	LATIN	3	20	주요 매입처	-	-	-	3. 원재료 및 생산설비	HEAD	Largan, Genius 등
+C	SUPPLIER	Genius	False	LATIN	3	20	주요 매입처	-	-	-	3. 원재료 및 생산설비	HEAD	Largan, Genius 등
+C	SUPPLIER	Alps	False	LATIN	3	21	주요 매입처	-	-	-	3. 원재료 및 생산설비	HEAD	Alps, Mitsumi 등
+C	SUPPLIER	Mitsumi	False	LATIN	3	21	주요 매입처	-	-	-	3. 원재료 및 생산설비	HEAD	Alps, Mitsumi 등

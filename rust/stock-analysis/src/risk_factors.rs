@@ -1416,21 +1416,6 @@ pub struct RiskRun {
     pub commits: Vec<CommitReport>,
 }
 
-/// Every cache entry of `source` / `kind` of the analysis lake `lake`.
-fn cached(lake: &Path, source: &str, kind: &str) -> Result<Vec<crate::provider_cache::CacheRow>> {
-    let mut out = Vec::new();
-    for bucket in 0..crate::provider_cache::buckets_of(kind) {
-        let partition = format!("source={source}/kind={kind}/bucket={bucket:04}");
-        let (_, rows) = crate::docstore::read::<crate::provider_cache::CacheRow>(
-            lake,
-            &crate::provider_cache::CACHE_SPEC,
-            &partition,
-        )?;
-        out.extend(rows);
-    }
-    Ok(out)
-}
-
 /// The run of `market` (module doc): the kept sections of the analysis lake `lake`, each at every
 /// instrument of its filer (KR the `opendart_corp_code` references, US the SEC CIK references, as
 /// of `now_ns`), committed one bucket at a time when `commit_rows`.
@@ -1463,7 +1448,8 @@ pub fn produce(market: &str, lake: &Path, now_ns: i64, commit_rows: bool) -> Res
     };
     let mut by_bucket: BTreeMap<u32, Vec<RiskRow>> = BTreeMap::new();
     let mut instruments: BTreeSet<String> = BTreeSet::new();
-    for entry in cached(lake, source, kind)? {
+    for entry in crate::provider_cache::entries(lake, source, kind) {
+        let entry = entry?;
         run.entries += 1;
         let Ok(record) = serde_json::from_str::<Value>(&entry.record) else {
             *run.unreadable.entry("JSON".to_owned()).or_default() += 1;

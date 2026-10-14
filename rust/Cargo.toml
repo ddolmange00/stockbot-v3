@@ -83,6 +83,9 @@ base64 = "0.22"
 # The desk's market-data axes (lead 6e 2026-10-14): the public figures' RSS / Atom feeds read as
 # ElementTree reads them (`stock-host` `desk_collect::xmltree`).
 quick-xml = "0.41.0"
+# stock-analysis RPT-N8 (lead 2026-10-15): the KR relations port's rules (the Python oracle's
+# regexes). Already in the lock through other crates; default features add no package.
+regex = "=1.13.1"
 
 # Build profile (8c·a4 합의 2026-09-21): dev/test 는 워크스페이스 crate 만 line-table
 # debug(=1), 의존성은 debug 0 — 공용 `rust/target` 크기·링크 시간을 줄인다. release 는

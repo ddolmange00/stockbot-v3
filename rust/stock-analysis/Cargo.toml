@@ -35,6 +35,9 @@ serde = { workspace = true }
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 # `ownership` (RPT-N5): SEC Form 4's ownershipDocument.
 quick-xml = { workspace = true }
+# `relations_kr` (RPT-N8): the business tables' counterparty rules, regex for regex with the Python
+# oracle (`dart_business_tables.py`).
+regex = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 chrono = { workspace = true }

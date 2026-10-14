@@ -1,0 +1,1300 @@
+<TABLE-GROUP ACLASS="{XBRL}NT_C_D823180" ADELETETABLE="N">
+<TITLE ATOC="Y" ENG="15. Intangible assets (Consolidated)" ATOCID="183">15. 무형자산 (연결)</TITLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="591" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Disclosure of detailed information about intangible assets [text block]" VALIGN="MIDDLE" WIDTH="591" AUPDATECONT="N" HEIGHT="23">무형자산에 대한 세부 정보 공시</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="300"></COL>
+<COL WIDTH="300"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Disclosure of detailed information about intangible assets" VALIGN="MIDDLE" WIDTH="591" AUPDATECONT="N" COLSPAN="2" HEIGHT="23">무형자산에 대한 세부 정보 공시</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Current Fiscal Year" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="23">당기</TE>
+<TE ENG="(Unit : KRW)" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="23">(단위 : 원)</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="1" FRAME="BORDER" RULES="ALL">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="171"></COL>
+<COL WIDTH="143"></COL>
+<COL WIDTH="143"></COL>
+<COL WIDTH="143"></COL>
+</COLGROUP>
+
+<THEAD>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="53">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="162" HEIGHT="46">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="134" ENG="Gross carrying amount" HEIGHT="46">총장부금액</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="134" ENG="Accumulated depreciation and amortisation" HEIGHT="46">감가상각누계액 및 상각누계액</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="134" ENG="Total of Carrying amount" HEIGHT="46">장부금액  합계</TH>
+</TR>
+</THEAD>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Copyrights, patents and other industrial property rights, service and operating rights" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="162" HEIGHT="23">산업재산권</TE>
+<TE ACODE="ifrs-full_CopyrightsPatentsAndOtherIndustrialPropertyRightsServiceAndOperatingRights" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_CarryingAmountAccumulatedDepreciationAmortisationAndImpairmentAndGrossCarryingAmountAxis_ifrs-full_GrossCarryingAmountMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="134" HEIGHT="23">19,611,996,784</TE>
+<TE ACODE="ifrs-full_CopyrightsPatentsAndOtherIndustrialPropertyRightsServiceAndOperatingRights" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_CarryingAmountAccumulatedDepreciationAmortisationAndImpairmentAndGrossCarryingAmountAxis_ifrs-full_AccumulatedDepreciationAndAmortisationMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="134" HEIGHT="23">(1,545,655,228)</TE>
+<TE ACODE="ifrs-full_CopyrightsPatentsAndOtherIndustrialPropertyRightsServiceAndOperatingRights" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="134" HEIGHT="23">18,066,341,556</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Computer software" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="162" HEIGHT="23">소프트웨어</TE>
+<TE ACODE="ifrs-full_ComputerSoftware" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_CarryingAmountAccumulatedDepreciationAmortisationAndImpairmentAndGrossCarryingAmountAxis_ifrs-full_GrossCarryingAmountMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="134" HEIGHT="23">3,236,792,392</TE>
+<TE ACODE="ifrs-full_ComputerSoftware" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_CarryingAmountAccumulatedDepreciationAmortisationAndImpairmentAndGrossCarryingAmountAxis_ifrs-full_AccumulatedDepreciationAndAmortisationMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="134" HEIGHT="23">(2,968,837,019)</TE>
+<TE ACODE="ifrs-full_ComputerSoftware" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="134" HEIGHT="23">267,955,373</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Intangible assets under development" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="162" HEIGHT="23">개발 중인 무형자산</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsUnderDevelopment" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_CarryingAmountAccumulatedDepreciationAmortisationAndImpairmentAndGrossCarryingAmountAxis_ifrs-full_GrossCarryingAmountMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="134" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsUnderDevelopment" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_CarryingAmountAccumulatedDepreciationAmortisationAndImpairmentAndGrossCarryingAmountAxis_ifrs-full_AccumulatedDepreciationAndAmortisationMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="134" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsUnderDevelopment" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="134" HEIGHT="23">0</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Goodwill" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="162" HEIGHT="23">영업권</TE>
+<TE ACODE="ifrs-full_Goodwill" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_CarryingAmountAccumulatedDepreciationAmortisationAndImpairmentAndGrossCarryingAmountAxis_ifrs-full_GrossCarryingAmountMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="134" HEIGHT="23">3,253,869,558</TE>
+<TE ACODE="ifrs-full_Goodwill" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_CarryingAmountAccumulatedDepreciationAmortisationAndImpairmentAndGrossCarryingAmountAxis_ifrs-full_AccumulatedDepreciationAndAmortisationMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="134" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_Goodwill" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="134" HEIGHT="23">3,253,869,558</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Total intangible assets and goodwill" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="162" HEIGHT="23">무형자산과 영업권 합계</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsAndGoodwill" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_CarryingAmountAccumulatedDepreciationAmortisationAndImpairmentAndGrossCarryingAmountAxis_ifrs-full_GrossCarryingAmountMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="134" HEIGHT="23">26,102,658,734</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsAndGoodwill" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_CarryingAmountAccumulatedDepreciationAmortisationAndImpairmentAndGrossCarryingAmountAxis_ifrs-full_AccumulatedDepreciationAndAmortisationMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="134" HEIGHT="23">(4,514,492,247)</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsAndGoodwill" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="134" HEIGHT="23">21,588,166,487</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="591" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="300"></COL>
+<COL WIDTH="300"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Last Fiscal Year" VALIGN="MIDDLE" WIDTH="291" AUPDATECONT="N" HEIGHT="23">전기</TE>
+<TE ENG="(Unit : KRW)" ALIGN="RIGHT" VALIGN="MIDDLE" WIDTH="291" AUPDATECONT="N" HEIGHT="23">(단위 : 원)</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="1" FRAME="BORDER" RULES="ALL">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="169"></COL>
+<COL WIDTH="144"></COL>
+<COL WIDTH="144"></COL>
+<COL WIDTH="143"></COL>
+</COLGROUP>
+
+<THEAD>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="53">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="160" HEIGHT="46">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="135" ENG="Gross carrying amount" HEIGHT="46">총장부금액</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="135" ENG="Accumulated depreciation and amortisation" HEIGHT="46">감가상각누계액 및 상각누계액</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="134" ENG="Total of Carrying amount" HEIGHT="46">장부금액  합계</TH>
+</TR>
+</THEAD>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Copyrights, patents and other industrial property rights, service and operating rights" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="160" HEIGHT="23">산업재산권</TE>
+<TE ACODE="ifrs-full_CopyrightsPatentsAndOtherIndustrialPropertyRightsServiceAndOperatingRights" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_CarryingAmountAccumulatedDepreciationAmortisationAndImpairmentAndGrossCarryingAmountAxis_ifrs-full_GrossCarryingAmountMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="135" HEIGHT="23">21,819,195,045</TE>
+<TE ACODE="ifrs-full_CopyrightsPatentsAndOtherIndustrialPropertyRightsServiceAndOperatingRights" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_CarryingAmountAccumulatedDepreciationAmortisationAndImpairmentAndGrossCarryingAmountAxis_ifrs-full_AccumulatedDepreciationAndAmortisationMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="135" HEIGHT="23">(1,486,693,497)</TE>
+<TE ACODE="ifrs-full_CopyrightsPatentsAndOtherIndustrialPropertyRightsServiceAndOperatingRights" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="134" HEIGHT="23">20,332,501,548</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Computer software" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="160" HEIGHT="23">소프트웨어</TE>
+<TE ACODE="ifrs-full_ComputerSoftware" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_CarryingAmountAccumulatedDepreciationAmortisationAndImpairmentAndGrossCarryingAmountAxis_ifrs-full_GrossCarryingAmountMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="135" HEIGHT="23">3,026,343,496</TE>
+<TE ACODE="ifrs-full_ComputerSoftware" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_CarryingAmountAccumulatedDepreciationAmortisationAndImpairmentAndGrossCarryingAmountAxis_ifrs-full_AccumulatedDepreciationAndAmortisationMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="135" HEIGHT="23">(2,874,082,083)</TE>
+<TE ACODE="ifrs-full_ComputerSoftware" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="134" HEIGHT="23">152,261,413</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Intangible assets under development" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="160" HEIGHT="23">개발 중인 무형자산</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsUnderDevelopment" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_CarryingAmountAccumulatedDepreciationAmortisationAndImpairmentAndGrossCarryingAmountAxis_ifrs-full_GrossCarryingAmountMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="135" HEIGHT="23">93,779,154</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsUnderDevelopment" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_CarryingAmountAccumulatedDepreciationAmortisationAndImpairmentAndGrossCarryingAmountAxis_ifrs-full_AccumulatedDepreciationAndAmortisationMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="135" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsUnderDevelopment" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="134" HEIGHT="23">93,779,154</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Goodwill" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="160" HEIGHT="23">영업권</TE>
+<TE ACODE="ifrs-full_Goodwill" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_CarryingAmountAccumulatedDepreciationAmortisationAndImpairmentAndGrossCarryingAmountAxis_ifrs-full_GrossCarryingAmountMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="135" HEIGHT="23">3,253,869,558</TE>
+<TE ACODE="ifrs-full_Goodwill" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_CarryingAmountAccumulatedDepreciationAmortisationAndImpairmentAndGrossCarryingAmountAxis_ifrs-full_AccumulatedDepreciationAndAmortisationMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="135" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_Goodwill" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="134" HEIGHT="23">3,253,869,558</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Total intangible assets and goodwill" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="160" HEIGHT="23">무형자산과 영업권 합계</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsAndGoodwill" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_CarryingAmountAccumulatedDepreciationAmortisationAndImpairmentAndGrossCarryingAmountAxis_ifrs-full_GrossCarryingAmountMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="135" HEIGHT="23">28,193,187,253</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsAndGoodwill" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_CarryingAmountAccumulatedDepreciationAmortisationAndImpairmentAndGrossCarryingAmountAxis_ifrs-full_AccumulatedDepreciationAndAmortisationMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="135" HEIGHT="23">(4,360,775,580)</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsAndGoodwill" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="134" HEIGHT="23">23,832,411,673</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="591" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Disclosure of reconciliation of changes in intangible assets and goodwill [text block]" VALIGN="MIDDLE" WIDTH="591" AUPDATECONT="N" HEIGHT="23">무형자산 및 영업권의 변동내역에 대한 공시</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="840" BORDER="0">
+
+<COLGROUP WIDTH="840">
+<COL WIDTH="420"></COL>
+<COL WIDTH="420"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Disclosure of reconciliation of changes in intangible assets and goodwill" VALIGN="MIDDLE" WIDTH="831" AUPDATECONT="N" COLSPAN="2" HEIGHT="23">무형자산 및 영업권의 변동내역에 대한 공시</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Current Fiscal Year" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="411" HEIGHT="23">당기</TE>
+<TE ENG="(Unit : KRW)" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="411" HEIGHT="23">(단위 : 원)</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="840" BORDER="1" FRAME="BORDER" RULES="ALL">
+
+<COLGROUP WIDTH="840">
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+</COLGROUP>
+
+<THEAD>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="53">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="46">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="46">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" ENG="industrial property rights" HEIGHT="46">산업재산권</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" ENG="Computer software" HEIGHT="46">소프트웨어</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" ENG="Intangible assets under development" HEIGHT="46">개발 중인 무형자산</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" ENG="Goodwill" HEIGHT="46">영업권</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" ENG="Total of Intangible assets and goodwill" HEIGHT="46">무형자산 및 영업권  합계</TH>
+</TR>
+</THEAD>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Reconciliation of changes in intangible assets and goodwill [abstract]" VALIGN="MIDDLE" AUPDATECONT="N" COLSPAN="2" WIDTH="231" HEIGHT="23">무형자산 및 영업권의 변동내역 </TE>
+<TE ACODE="ifrs-full_ReconciliationOfChangesInIntangibleAssetsAndGoodwillAbstract" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">　</TE>
+<TE ACODE="ifrs-full_ReconciliationOfChangesInIntangibleAssetsAndGoodwillAbstract" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">　</TE>
+<TE ACODE="ifrs-full_ReconciliationOfChangesInIntangibleAssetsAndGoodwillAbstract" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">　</TE>
+<TE ACODE="ifrs-full_ReconciliationOfChangesInIntangibleAssetsAndGoodwillAbstract" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">　</TE>
+<TE ACODE="ifrs-full_ReconciliationOfChangesInIntangibleAssetsAndGoodwillAbstract" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">　</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="53">
+<TE ENG="Reconciliation of changes in intangible assets and goodwill [abstract]" VALIGN="MIDDLE" AUPDATECONT="N" ROWSPAN="6" WIDTH="111" HEIGHT="380">무형자산 및 영업권의 변동내역 </TE>
+<TE ENG="Intangible assets and goodwill at beginning of period" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">기초의 무형자산 및 영업권</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsAndGoodwill" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_CopyrightsPatentsAndOtherIndustrialPropertyRightsServiceAndOperatingRightsMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">20,332,501,548</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsAndGoodwill" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_ComputerSoftwareMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">152,261,413</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsAndGoodwill" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_IntangibleAssetsUnderDevelopmentMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">93,779,154</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsAndGoodwill" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_GoodwillMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">3,253,869,558</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsAndGoodwill" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">23,832,411,673</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="99">
+<TE ENG="Additions other than through business combinations, intangible assets other than goodwill" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="92">사업결합을 통한 취득 이외의 증가, 영업권 이외의 무형자산</TE>
+<TE ACODE="ifrs-full_AdditionsOtherThanThroughBusinessCombinationsIntangibleAssetsOtherThanGoodwill" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_CopyrightsPatentsAndOtherIndustrialPropertyRightsServiceAndOperatingRightsMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="92">78,404,204</TE>
+<TE ACODE="ifrs-full_AdditionsOtherThanThroughBusinessCombinationsIntangibleAssetsOtherThanGoodwill" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_ComputerSoftwareMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="92">92,447,409</TE>
+<TE ACODE="ifrs-full_AdditionsOtherThanThroughBusinessCombinationsIntangibleAssetsOtherThanGoodwill" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_IntangibleAssetsUnderDevelopmentMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="92">14,195,000</TE>
+<TE ACODE="ifrs-full_AdditionsOtherThanThroughBusinessCombinationsIntangibleAssetsOtherThanGoodwill" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_GoodwillMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="92">0</TE>
+<TE ACODE="ifrs-full_AdditionsOtherThanThroughBusinessCombinationsIntangibleAssetsOtherThanGoodwill" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="92">185,046,613</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="76">
+<TE ENG="Disposals and retirements, intangible assets and goodwill" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="69">처분과 폐기, 무형자산 및 영업권</TE>
+<TE ACODE="ifrs-full_DisposalsAndRetirementsIntangibleAssetsAndGoodwill" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_CopyrightsPatentsAndOtherIndustrialPropertyRightsServiceAndOperatingRightsMember" ADECIMAL="0" ANEGATED="Y" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="69">0</TE>
+<TE ACODE="ifrs-full_DisposalsAndRetirementsIntangibleAssetsAndGoodwill" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_ComputerSoftwareMember" ADECIMAL="0" ANEGATED="Y" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="69">0</TE>
+<TE ACODE="ifrs-full_DisposalsAndRetirementsIntangibleAssetsAndGoodwill" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_IntangibleAssetsUnderDevelopmentMember" ADECIMAL="0" ANEGATED="Y" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="69">0</TE>
+<TE ACODE="ifrs-full_DisposalsAndRetirementsIntangibleAssetsAndGoodwill" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_GoodwillMember" ADECIMAL="0" ANEGATED="Y" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="69">0</TE>
+<TE ACODE="ifrs-full_DisposalsAndRetirementsIntangibleAssetsAndGoodwill" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="Y" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="69">0</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Amortisation expense" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">무형자산상각비</TE>
+<TE ACODE="ifrs-full_AmortisationExpense" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_CopyrightsPatentsAndOtherIndustrialPropertyRightsServiceAndOperatingRightsMember" ADECIMAL="0" ANEGATED="Y" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">(2,344,564,196)</TE>
+<TE ACODE="ifrs-full_AmortisationExpense" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_ComputerSoftwareMember" ADECIMAL="0" ANEGATED="Y" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">(84,727,603)</TE>
+<TE ACODE="ifrs-full_AmortisationExpense" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_IntangibleAssetsUnderDevelopmentMember" ADECIMAL="0" ANEGATED="Y" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_AmortisationExpense" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_GoodwillMember" ADECIMAL="0" ANEGATED="Y" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_AmortisationExpense" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="Y" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">(2,429,291,799)</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="76">
+<TE ENG="Increase (decrease) through transfers, intangible assets and goodwill" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="69">대체에 따른 증가(감소), 무형자산 및 영업권</TE>
+<TE ACODE="ifrs-full_IncreaseDecreaseThroughTransfersIntangibleAssetsAndGoodwill" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_CopyrightsPatentsAndOtherIndustrialPropertyRightsServiceAndOperatingRightsMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="69">0</TE>
+<TE ACODE="ifrs-full_IncreaseDecreaseThroughTransfersIntangibleAssetsAndGoodwill" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_ComputerSoftwareMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="69">107,974,154</TE>
+<TE ACODE="ifrs-full_IncreaseDecreaseThroughTransfersIntangibleAssetsAndGoodwill" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_IntangibleAssetsUnderDevelopmentMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="69">(107,974,154)</TE>
+<TE ACODE="ifrs-full_IncreaseDecreaseThroughTransfersIntangibleAssetsAndGoodwill" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_GoodwillMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="69">0</TE>
+<TE ACODE="ifrs-full_IncreaseDecreaseThroughTransfersIntangibleAssetsAndGoodwill" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="69">0</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="53">
+<TE ENG="Intangible assets and goodwill at beginning of period" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">기말의 무형자산 및 영업권</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsAndGoodwill" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_CopyrightsPatentsAndOtherIndustrialPropertyRightsServiceAndOperatingRightsMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">18,066,341,556</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsAndGoodwill" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_ComputerSoftwareMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">267,955,373</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsAndGoodwill" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_IntangibleAssetsUnderDevelopmentMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">0</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsAndGoodwill" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_GoodwillMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">3,253,869,558</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsAndGoodwill" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">21,588,166,487</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="840" BORDER="0">
+
+<COLGROUP WIDTH="840">
+<COL WIDTH="840"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="831" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="840" BORDER="0">
+
+<COLGROUP WIDTH="840">
+<COL WIDTH="420"></COL>
+<COL WIDTH="420"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Last Fiscal Year" VALIGN="MIDDLE" WIDTH="411" AUPDATECONT="N" HEIGHT="23">전기</TE>
+<TE ENG="(Unit : KRW)" ALIGN="RIGHT" VALIGN="MIDDLE" WIDTH="411" AUPDATECONT="N" HEIGHT="23">(단위 : 원)</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="840" BORDER="1" FRAME="BORDER" RULES="ALL">
+
+<COLGROUP WIDTH="840">
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+</COLGROUP>
+
+<THEAD>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="53">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="46">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="46">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" ENG="industrial property rights" HEIGHT="46">산업재산권</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" ENG="Computer software" HEIGHT="46">소프트웨어</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" ENG="Intangible assets under development" HEIGHT="46">개발 중인 무형자산</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" ENG="Goodwill" HEIGHT="46">영업권</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" ENG="Total of Intangible assets and goodwill" HEIGHT="46">무형자산 및 영업권  합계</TH>
+</TR>
+</THEAD>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Reconciliation of changes in intangible assets and goodwill [abstract]" VALIGN="MIDDLE" AUPDATECONT="N" COLSPAN="2" WIDTH="231" HEIGHT="23">무형자산 및 영업권의 변동내역 </TE>
+<TE ACODE="ifrs-full_ReconciliationOfChangesInIntangibleAssetsAndGoodwillAbstract" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">　</TE>
+<TE ACODE="ifrs-full_ReconciliationOfChangesInIntangibleAssetsAndGoodwillAbstract" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">　</TE>
+<TE ACODE="ifrs-full_ReconciliationOfChangesInIntangibleAssetsAndGoodwillAbstract" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">　</TE>
+<TE ACODE="ifrs-full_ReconciliationOfChangesInIntangibleAssetsAndGoodwillAbstract" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">　</TE>
+<TE ACODE="ifrs-full_ReconciliationOfChangesInIntangibleAssetsAndGoodwillAbstract" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">　</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="53">
+<TE ENG="Reconciliation of changes in intangible assets and goodwill [abstract]" VALIGN="MIDDLE" AUPDATECONT="N" ROWSPAN="6" WIDTH="111" HEIGHT="380">무형자산 및 영업권의 변동내역 </TE>
+<TE ENG="Intangible assets and goodwill at beginning of period" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">기초의 무형자산 및 영업권</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsAndGoodwill" ACONTEXT="BPFY2023eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_CopyrightsPatentsAndOtherIndustrialPropertyRightsServiceAndOperatingRightsMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">22,605,613,534</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsAndGoodwill" ACONTEXT="BPFY2023eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_ComputerSoftwareMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">205,730,364</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsAndGoodwill" ACONTEXT="BPFY2023eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_IntangibleAssetsUnderDevelopmentMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">0</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsAndGoodwill" ACONTEXT="BPFY2023eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_GoodwillMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">3,253,869,558</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsAndGoodwill" ACONTEXT="BPFY2023eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">26,065,213,456</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="99">
+<TE ENG="Additions other than through business combinations, intangible assets other than goodwill" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="92">사업결합을 통한 취득 이외의 증가, 영업권 이외의 무형자산</TE>
+<TE ACODE="ifrs-full_AdditionsOtherThanThroughBusinessCombinationsIntangibleAssetsOtherThanGoodwill" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_CopyrightsPatentsAndOtherIndustrialPropertyRightsServiceAndOperatingRightsMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="92">78,623,781</TE>
+<TE ACODE="ifrs-full_AdditionsOtherThanThroughBusinessCombinationsIntangibleAssetsOtherThanGoodwill" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_ComputerSoftwareMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="92">8,062,287</TE>
+<TE ACODE="ifrs-full_AdditionsOtherThanThroughBusinessCombinationsIntangibleAssetsOtherThanGoodwill" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_IntangibleAssetsUnderDevelopmentMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="92">93,779,154</TE>
+<TE ACODE="ifrs-full_AdditionsOtherThanThroughBusinessCombinationsIntangibleAssetsOtherThanGoodwill" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_GoodwillMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="92">0</TE>
+<TE ACODE="ifrs-full_AdditionsOtherThanThroughBusinessCombinationsIntangibleAssetsOtherThanGoodwill" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="92">180,465,222</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="76">
+<TE ENG="Disposals and retirements, intangible assets and goodwill" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="69">처분과 폐기, 무형자산 및 영업권</TE>
+<TE ACODE="ifrs-full_DisposalsAndRetirementsIntangibleAssetsAndGoodwill" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_CopyrightsPatentsAndOtherIndustrialPropertyRightsServiceAndOperatingRightsMember" ADECIMAL="0" ANEGATED="Y" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="69">0</TE>
+<TE ACODE="ifrs-full_DisposalsAndRetirementsIntangibleAssetsAndGoodwill" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_ComputerSoftwareMember" ADECIMAL="0" ANEGATED="Y" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="69">0</TE>
+<TE ACODE="ifrs-full_DisposalsAndRetirementsIntangibleAssetsAndGoodwill" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_IntangibleAssetsUnderDevelopmentMember" ADECIMAL="0" ANEGATED="Y" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="69">0</TE>
+<TE ACODE="ifrs-full_DisposalsAndRetirementsIntangibleAssetsAndGoodwill" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_GoodwillMember" ADECIMAL="0" ANEGATED="Y" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="69">0</TE>
+<TE ACODE="ifrs-full_DisposalsAndRetirementsIntangibleAssetsAndGoodwill" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="Y" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="69">0</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Amortisation expense" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">무형자산상각비</TE>
+<TE ACODE="ifrs-full_AmortisationExpense" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_CopyrightsPatentsAndOtherIndustrialPropertyRightsServiceAndOperatingRightsMember" ADECIMAL="0" ANEGATED="Y" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">(2,351,735,767)</TE>
+<TE ACODE="ifrs-full_AmortisationExpense" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_ComputerSoftwareMember" ADECIMAL="0" ANEGATED="Y" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">(61,531,238)</TE>
+<TE ACODE="ifrs-full_AmortisationExpense" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_IntangibleAssetsUnderDevelopmentMember" ADECIMAL="0" ANEGATED="Y" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_AmortisationExpense" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_GoodwillMember" ADECIMAL="0" ANEGATED="Y" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_AmortisationExpense" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="Y" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">(2,413,267,005)</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="76">
+<TE ENG="Increase (decrease) through transfers, intangible assets and goodwill" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="69">대체에 따른 증가(감소), 무형자산 및 영업권</TE>
+<TE ACODE="ifrs-full_IncreaseDecreaseThroughTransfersIntangibleAssetsAndGoodwill" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_CopyrightsPatentsAndOtherIndustrialPropertyRightsServiceAndOperatingRightsMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="69">0</TE>
+<TE ACODE="ifrs-full_IncreaseDecreaseThroughTransfersIntangibleAssetsAndGoodwill" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_ComputerSoftwareMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="69">0</TE>
+<TE ACODE="ifrs-full_IncreaseDecreaseThroughTransfersIntangibleAssetsAndGoodwill" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_IntangibleAssetsUnderDevelopmentMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="69">0</TE>
+<TE ACODE="ifrs-full_IncreaseDecreaseThroughTransfersIntangibleAssetsAndGoodwill" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_GoodwillMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="69">0</TE>
+<TE ACODE="ifrs-full_IncreaseDecreaseThroughTransfersIntangibleAssetsAndGoodwill" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="69">0</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="53">
+<TE ENG="Intangible assets and goodwill at beginning of period" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">기말의 무형자산 및 영업권</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsAndGoodwill" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_CopyrightsPatentsAndOtherIndustrialPropertyRightsServiceAndOperatingRightsMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">20,332,501,548</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsAndGoodwill" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_ComputerSoftwareMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">152,261,413</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsAndGoodwill" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_IntangibleAssetsUnderDevelopmentMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">93,779,154</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsAndGoodwill" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_ClassesOfIntangibleAssetsAndGoodwillAxis_ifrs-full_GoodwillMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">3,253,869,558</TE>
+<TE ACODE="ifrs-full_IntangibleAssetsAndGoodwill" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">23,832,411,673</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="840" BORDER="0">
+
+<COLGROUP WIDTH="840">
+<COL WIDTH="840"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="831" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="DisclosureOfKeyAssumptionsUsedInEstimatingRecoverableAmountsOfCashGeneratingUnitsToWhichGoodwillHasBeenAllocated[ text block ]" VALIGN="MIDDLE" WIDTH="591" AUPDATECONT="N" HEIGHT="23">현금흐름창출단위별로 배분된 영업권 손상검사에 사용된 주요 평가방법 및 가정</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="591" HEIGHT="23">　</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="300"></COL>
+<COL WIDTH="300"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="DisclosureOfKeyAssumptionsUsedInEstimatingRecoverableAmountsOfCashGeneratingUnitsToWhichGoodwillHasBeenAllocated" VALIGN="MIDDLE" WIDTH="591" AUPDATECONT="N" COLSPAN="2" HEIGHT="23">현금흐름창출단위별로 배분된 영업권 손상검사에 사용된 주요 평가방법 및 가정</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="23">　</TE>
+<TE ENG="(Unit : KRW)" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="23">(단위 : 원)</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="1" FRAME="BORDER" RULES="ALL">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="300"></COL>
+<COL WIDTH="300"></COL>
+</COLGROUP>
+
+<THEAD>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="291" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="291" ENG="FoodBusinessCashGeneratingUnits" HEIGHT="23">식품사업부문</TH>
+</TR>
+</THEAD>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Key valuation methods used in the impairment testing of goodwill allocated to each cash-generating unit" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="23">손상검사에 사용된 주요 평가방법</TE>
+<TE ACODE="entity00130091_KeyValuationMethodsUsedInTheImpairmentTestingOfGoodwillAllocatedToEachCashGeneratingUnitOfKeyValuationMethodsAndAssumptionsUsedInTheImpairmentTestingOfGoodwillAllocatedToEachCashGeneratingUnitOfDisclosureofkeyassumptionsusedinestimatingrecoverableamountsofcashgeneratingunitstowhichgoodwillhasbeenallocatedTableOfItems" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentsAxis_entity00130091_FoodbusinesscashgeneratingunitsOfSegmentsMemberOfDisclosureofkeyassumptionsusedinestimatingrecoverableamountsofcashgeneratingunitstowhichgoodwillhasbeenallocatedTableOfMember" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="23">미래현금흐름할인법</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="76">
+<TE ENG="cash flow" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="69">현금흐름</TE>
+<TE ACODE="entity00130091_CashFlowOfDisclosureofkeyassumptionsusedinestimatingrecoverableamountsofcashgeneratingunitstowhichgoodwillhasbeenallocatedOfDisclosureofkeyassumptionsusedinestimatingrecoverableamountsofcashgeneratingunitstowhichgoodwillhasbeenallocatedTableOfItems" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentsAxis_entity00130091_FoodbusinesscashgeneratingunitsOfSegmentsMemberOfDisclosureofkeyassumptionsusedinestimatingrecoverableamountsofcashgeneratingunitstowhichgoodwillhasbeenallocatedTableOfMember" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="69">현금흐름은 경영진이 승인한 향후 5년간의 재무예산을 바탕으로 과거 경험, 실질적인 영업결과 등을 기초로 추정하였습니다.</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="76">
+<TE ENG="Amortization tax shield" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="69">상각절세효과</TE>
+<TE ACODE="entity00130091_AmortizationTaxShieldOfDisclosureofkeyassumptionsusedinestimatingrecoverableamountsofcashgeneratingunitstowhichgoodwillhasbeenallocatedOfDisclosureofkeyassumptionsusedinestimatingrecoverableamountsofcashgeneratingunitstowhichgoodwillhasbeenallocatedTableOfItems" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentsAxis_entity00130091_FoodbusinesscashgeneratingunitsOfSegmentsMemberOfDisclosureofkeyassumptionsusedinestimatingrecoverableamountsofcashgeneratingunitstowhichgoodwillhasbeenallocatedTableOfMember" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="69">상각절세효과는 각 자산의 상각가능성, 세법상 상각기간 및 법인세율을 고려하여 추정하였습니다.</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="122">
+<TE ENG="Weighted Average Cost of Capital (WACC)" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="115">가중평균자본비용</TE>
+<TE ACODE="entity00130091_WeightedAverageCostOfCapitalWaccOfDisclosureofkeyassumptionsusedinestimatingrecoverableamountsofcashgeneratingunitstowhichgoodwillhasbeenallocatedOfDisclosureofkeyassumptionsusedinestimatingrecoverableamountsofcashgeneratingunitstowhichgoodwillhasbeenallocatedTableOfItems" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentsAxis_entity00130091_FoodbusinesscashgeneratingunitsOfSegmentsMemberOfDisclosureofkeyassumptionsusedinestimatingrecoverableamountsofcashgeneratingunitstowhichgoodwillhasbeenallocatedTableOfMember" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="115">현금창출단위 손상평가를 위한 가중평균자본비용은 평가기준일 현재 국가와 관련된 무위험이자율 및 유사기업의 베타를 이용한 자기자본비용, 회사 신용도를 고려한 회사채 이자율을 이용하여 추정하였습니다.</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="591" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="GrowthAndDiscountRatesUsedToEstimateFutureCashFlows[ text block ]" VALIGN="MIDDLE" WIDTH="591" AUPDATECONT="N" HEIGHT="23">미래현금흐름을 추정하기 위해 사용된 성장률 및 할인율</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="591" HEIGHT="23">　</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="300"></COL>
+<COL WIDTH="300"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="GrowthAndDiscountRatesUsedToEstimateFutureCashFlows" VALIGN="MIDDLE" WIDTH="591" AUPDATECONT="N" COLSPAN="2" HEIGHT="23">미래현금흐름을 추정하기 위해 사용된 성장률 및 할인율</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="23">　</TE>
+<TE ENG="(Unit : KRW)" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="23">(단위 : 원)</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="1" FRAME="BORDER" RULES="ALL">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="150"></COL>
+<COL WIDTH="150"></COL>
+<COL WIDTH="150"></COL>
+<COL WIDTH="150"></COL>
+</COLGROUP>
+
+<THEAD>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="141" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="441" COLSPAN="3" ENG="Segments" HEIGHT="23">부문</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="141" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" COLSPAN="3" ENG="FoodBusinessCashGeneratingUnits" WIDTH="441" HEIGHT="23">식품사업부문</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="141" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" COLSPAN="2" ENG="Ranges" WIDTH="291" HEIGHT="23">범위</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ROWSPAN="2" ENG="Total of Ranges" WIDTH="141" HEIGHT="53">범위  합계</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="141" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="Top of range" WIDTH="141" HEIGHT="23">상위범위</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="Bottom of range" WIDTH="141" HEIGHT="23">하위범위</TH>
+</TR>
+</THEAD>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Weighted Average Cost of Capital (WACC)" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="141" HEIGHT="23">가중평균자본비용</TE>
+<TE ACODE="entity00130091_WeightedAverageCostOfCapitalWaccOfGrowthanddiscountratesusedtoestimatefuturecashflowsOfGrowthanddiscountratesusedtoestimatefuturecashflowsTableOfItems" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentsAxis_entity00130091_AaOfSegmentsMemberOfGrowthanddiscountratesusedtoestimatefuturecashflowsTableOfMember_ifrs-full_RangeAxis_ifrs-full_TopOfRangeMember" ADECIMAL="4" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="141" HEIGHT="23">0.0771</TE>
+<TE ACODE="entity00130091_WeightedAverageCostOfCapitalWaccOfGrowthanddiscountratesusedtoestimatefuturecashflowsOfGrowthanddiscountratesusedtoestimatefuturecashflowsTableOfItems" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentsAxis_entity00130091_AaOfSegmentsMemberOfGrowthanddiscountratesusedtoestimatefuturecashflowsTableOfMember_ifrs-full_RangeAxis_ifrs-full_BottomOfRangeMember" ADECIMAL="4" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="141" HEIGHT="23">0.0771</TE>
+<TE ACODE="entity00130091_WeightedAverageCostOfCapitalWaccOfGrowthanddiscountratesusedtoestimatefuturecashflowsOfGrowthanddiscountratesusedtoestimatefuturecashflowsTableOfItems" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentsAxis_entity00130091_AaOfSegmentsMemberOfGrowthanddiscountratesusedtoestimatefuturecashflowsTableOfMember" ADECIMAL="4" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="141" HEIGHT="23">0.0771</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Terminal growth rate" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="141" HEIGHT="23">영구성장률</TE>
+<TE ACODE="entity00130091_TerminalGrowthRateOfGrowthanddiscountratesusedtoestimatefuturecashflowsOfGrowthanddiscountratesusedtoestimatefuturecashflowsTableOfItems" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentsAxis_entity00130091_AaOfSegmentsMemberOfGrowthanddiscountratesusedtoestimatefuturecashflowsTableOfMember_ifrs-full_RangeAxis_ifrs-full_TopOfRangeMember" ADECIMAL="4" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="141" HEIGHT="23">0.0100</TE>
+<TE ACODE="entity00130091_TerminalGrowthRateOfGrowthanddiscountratesusedtoestimatefuturecashflowsOfGrowthanddiscountratesusedtoestimatefuturecashflowsTableOfItems" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentsAxis_entity00130091_AaOfSegmentsMemberOfGrowthanddiscountratesusedtoestimatefuturecashflowsTableOfMember_ifrs-full_RangeAxis_ifrs-full_BottomOfRangeMember" ADECIMAL="4" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="141" HEIGHT="23">0.0100</TE>
+<TE ACODE="entity00130091_TerminalGrowthRateOfGrowthanddiscountratesusedtoestimatefuturecashflowsOfGrowthanddiscountratesusedtoestimatefuturecashflowsTableOfItems" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentsAxis_entity00130091_AaOfSegmentsMemberOfGrowthanddiscountratesusedtoestimatefuturecashflowsTableOfMember" ADECIMAL="4" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="141" HEIGHT="23">0.0100</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="591" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="591" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+</TABLE-GROUP>
+<!-- group -->
+<TABLE-GROUP ACLASS="{XBRL}NT_C_D871100" ADELETETABLE="N">
+<TITLE ATOC="Y" ENG="29. Operating segments (Consolidated)" ATOCID="197">29. 영업부문 (연결)</TITLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="591" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Disclosure of operating segments [text block]" VALIGN="MIDDLE" WIDTH="591" AUPDATECONT="N" HEIGHT="23">영업부문에 대한 공시</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="GeneralInformationAboutoperating segments" VALIGN="MIDDLE" WIDTH="591" AUPDATECONT="N" HEIGHT="23">영업부문에　대한　일반정보</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="591" HEIGHT="23">　</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="991" BORDER="0">
+
+<COLGROUP WIDTH="991">
+<COL WIDTH="480"></COL>
+<COL WIDTH="511"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Disclosure of operating segments" VALIGN="MIDDLE" WIDTH="982" AUPDATECONT="N" COLSPAN="2" HEIGHT="23">영업부문에 대한 공시</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Current Fiscal Year" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="471" HEIGHT="23">당기</TE>
+<TE ENG="(Unit : KRW)" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="502" HEIGHT="23">(단위 : 원)</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="993" BORDER="1" FRAME="BORDER" RULES="ALL">
+
+<COLGROUP WIDTH="993">
+<COL WIDTH="120"></COL>
+<COL WIDTH="125"></COL>
+<COL WIDTH="125"></COL>
+<COL WIDTH="125"></COL>
+<COL WIDTH="125"></COL>
+<COL WIDTH="125"></COL>
+<COL WIDTH="124"></COL>
+<COL WIDTH="124"></COL>
+</COLGROUP>
+
+<THEAD>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="740" COLSPAN="6" ENG="Entity's total for segment consolidation items" HEIGHT="23">기업 전체 총계</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="115" ROWSPAN="4" ENG="Total of Entity's total for segment consolidation items" HEIGHT="113">기업 전체 총계  합계</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" COLSPAN="3" ENG="Operating segments" WIDTH="366" HEIGHT="23">영업부문</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" COLSPAN="3" ENG="Material reconciling items" WIDTH="365" HEIGHT="23">중요한 조정사항</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" COLSPAN="2" ENG="Segments" WIDTH="241" HEIGHT="23">부문</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ROWSPAN="2" ENG="Total of Segments" WIDTH="116" HEIGHT="53">부문  합계</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" COLSPAN="2" ENG="Segments" WIDTH="241" HEIGHT="23">부문</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ROWSPAN="2" ENG="Total of Segments" WIDTH="115" HEIGHT="53">부문  합계</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="the segment of a holding company" WIDTH="116" HEIGHT="23">지주회사부문</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="the segment of food business" WIDTH="116" HEIGHT="23">식품사업부문</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="the segment of a holding company" WIDTH="116" HEIGHT="23">지주회사부문</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="the segment of food business" WIDTH="116" HEIGHT="23">식품사업부문</TH>
+</TR>
+</THEAD>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Revenue" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">수익(매출액)</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00130091_TheSegmentOfAHoldingCompanyOfSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="116" HEIGHT="23">11,455,326,655</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00130091_TheSegmentOfFoodBusinessOfSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="116" HEIGHT="23">436,669,024,631</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="116" HEIGHT="23">448,124,351,286</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_MaterialReconcilingItemsMember_ifrs-full_SegmentsAxis_entity00130091_TheSegmentOfAHoldingCompanyOfSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="116" HEIGHT="23">(10,781,442,711)</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_MaterialReconcilingItemsMember_ifrs-full_SegmentsAxis_entity00130091_TheSegmentOfFoodBusinessOfSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="116" HEIGHT="23">(28,378,935,615)</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_MaterialReconcilingItemsMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="115" HEIGHT="23">(39,160,378,326)</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="115" HEIGHT="23">408,963,972,960</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Operating income(loss)" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">영업이익(손실)</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00130091_TheSegmentOfAHoldingCompanyOfSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="116" HEIGHT="23">10,075,987,919</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00130091_TheSegmentOfFoodBusinessOfSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="116" HEIGHT="23">25,316,235,254</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="116" HEIGHT="23">35,392,223,173</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_MaterialReconcilingItemsMember_ifrs-full_SegmentsAxis_entity00130091_TheSegmentOfAHoldingCompanyOfSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="116" HEIGHT="23">(13,009,148,175)</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_MaterialReconcilingItemsMember_ifrs-full_SegmentsAxis_entity00130091_TheSegmentOfFoodBusinessOfSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="116" HEIGHT="23">1,759,900,243</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_MaterialReconcilingItemsMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="115" HEIGHT="23">(11,249,247,932)</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="115" HEIGHT="23">24,142,975,241</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="994" BORDER="0">
+
+<COLGROUP WIDTH="994">
+<COL WIDTH="994"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="985" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="993" BORDER="0">
+
+<COLGROUP WIDTH="993">
+<COL WIDTH="480"></COL>
+<COL WIDTH="513"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Last Fiscal Year" VALIGN="MIDDLE" WIDTH="471" AUPDATECONT="N" HEIGHT="23">전기</TE>
+<TE ENG="(Unit : KRW)" ALIGN="RIGHT" VALIGN="MIDDLE" WIDTH="504" AUPDATECONT="N" HEIGHT="23">(단위 : 원)</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="995" BORDER="1" FRAME="BORDER" RULES="ALL">
+
+<COLGROUP WIDTH="995">
+<COL WIDTH="120"></COL>
+<COL WIDTH="125"></COL>
+<COL WIDTH="125"></COL>
+<COL WIDTH="125"></COL>
+<COL WIDTH="125"></COL>
+<COL WIDTH="125"></COL>
+<COL WIDTH="125"></COL>
+<COL WIDTH="125"></COL>
+</COLGROUP>
+
+<THEAD>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="741" COLSPAN="6" ENG="Entity's total for segment consolidation items" HEIGHT="23">기업 전체 총계</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="116" ROWSPAN="4" ENG="Total of Entity's total for segment consolidation items" HEIGHT="113">기업 전체 총계  합계</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" COLSPAN="3" ENG="Operating segments" WIDTH="366" HEIGHT="23">영업부문</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" COLSPAN="3" ENG="Material reconciling items" WIDTH="366" HEIGHT="23">중요한 조정사항</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" COLSPAN="2" ENG="Segments" WIDTH="241" HEIGHT="23">부문</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ROWSPAN="2" ENG="Total of Segments" WIDTH="116" HEIGHT="53">부문  합계</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" COLSPAN="2" ENG="Segments" WIDTH="241" HEIGHT="23">부문</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ROWSPAN="2" ENG="Total of Segments" WIDTH="116" HEIGHT="53">부문  합계</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="the segment of a holding company" WIDTH="116" HEIGHT="23">지주회사부문</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="the segment of food business" WIDTH="116" HEIGHT="23">식품사업부문</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="the segment of a holding company" WIDTH="116" HEIGHT="23">지주회사부문</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="the segment of food business" WIDTH="116" HEIGHT="23">식품사업부문</TH>
+</TR>
+</THEAD>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Revenue" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">수익(매출액)</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00130091_TheSegmentOfAHoldingCompanyOfSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="116" HEIGHT="23">7,093,202,993</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00130091_TheSegmentOfFoodBusinessOfSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="116" HEIGHT="23">436,144,291,032</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="116" HEIGHT="23">443,237,494,025</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_MaterialReconcilingItemsMember_ifrs-full_SegmentsAxis_entity00130091_TheSegmentOfAHoldingCompanyOfSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="116" HEIGHT="23">(6,129,801,407)</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_MaterialReconcilingItemsMember_ifrs-full_SegmentsAxis_entity00130091_TheSegmentOfFoodBusinessOfSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="116" HEIGHT="23">(32,151,844,577)</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_MaterialReconcilingItemsMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="116" HEIGHT="23">(38,281,645,984)</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="116" HEIGHT="23">404,955,848,041</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Operating income(loss)" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">영업이익(손실)</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00130091_TheSegmentOfAHoldingCompanyOfSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="116" HEIGHT="23">5,729,241,770</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00130091_TheSegmentOfFoodBusinessOfSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="116" HEIGHT="23">6,453,546,176</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="116" HEIGHT="23">12,182,787,946</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_MaterialReconcilingItemsMember_ifrs-full_SegmentsAxis_entity00130091_TheSegmentOfAHoldingCompanyOfSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="116" HEIGHT="23">(8,344,018,071)</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_MaterialReconcilingItemsMember_ifrs-full_SegmentsAxis_entity00130091_TheSegmentOfFoodBusinessOfSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="116" HEIGHT="23">2,036,464,404</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_MaterialReconcilingItemsMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="116" HEIGHT="23">(6,307,553,667)</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="116" HEIGHT="23">5,875,234,279</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="960" BORDER="0">
+
+<COLGROUP WIDTH="960">
+<COL WIDTH="960"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="951" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Disclosure of geographical areas [text block]" VALIGN="MIDDLE" WIDTH="591" AUPDATECONT="N" HEIGHT="23">지역에 대한 공시</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="1080" BORDER="0">
+
+<COLGROUP WIDTH="1080">
+<COL WIDTH="540"></COL>
+<COL WIDTH="540"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Disclosure of geographical areas" VALIGN="MIDDLE" WIDTH="1071" AUPDATECONT="N" COLSPAN="2" HEIGHT="23">지역에 대한 공시</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Current Fiscal Year" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="531" HEIGHT="23">당기</TE>
+<TE ENG="(Unit : KRW)" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="531" HEIGHT="23">(단위 : 원)</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="1080" BORDER="1" FRAME="BORDER" RULES="ALL">
+
+<COLGROUP WIDTH="1080">
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+</COLGROUP>
+
+<THEAD>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="831" COLSPAN="7" ENG="Geographical areas" HEIGHT="23">지역</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" ROWSPAN="3" ENG="Total of Geographical areas" HEIGHT="83">지역  합계</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ROWSPAN="2" ENG="Country of domicile" WIDTH="111" HEIGHT="53">한국</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" COLSPAN="6" ENG="Foreign countries" WIDTH="711" HEIGHT="23">외국</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="North America" WIDTH="111" HEIGHT="23">북미</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="Europe" WIDTH="111" HEIGHT="23">유럽</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="southeast asia" WIDTH="111" HEIGHT="23">동남아시아</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="northeast asia" WIDTH="111" HEIGHT="23">동북아시아</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="Oceania" WIDTH="111" HEIGHT="23">오세아니아</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="other erea" WIDTH="111" HEIGHT="23">기타</TH>
+</TR>
+</THEAD>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="53">
+<TE ENG="Revenue from contracts with customers" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">고객과의 계약에서 생기는 수익</TE>
+<TE ACODE="ifrs-full_RevenueFromContractsWithCustomers" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_ifrs-full_CountryOfDomicileMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">341,827,487,800</TE>
+<TE ACODE="ifrs-full_RevenueFromContractsWithCustomers" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00130091_NorthAmericaOfForeignCountriesMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">29,192,749,000</TE>
+<TE ACODE="ifrs-full_RevenueFromContractsWithCustomers" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00130091_EuropeOfForeignCountriesMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">18,397,776,360</TE>
+<TE ACODE="ifrs-full_RevenueFromContractsWithCustomers" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00130091_SoutheastAsiaOfForeignCountriesMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">7,363,727,372</TE>
+<TE ACODE="ifrs-full_RevenueFromContractsWithCustomers" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00130091_NortheastAsiaOfForeignCountriesMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">3,907,451,348</TE>
+<TE ACODE="ifrs-full_RevenueFromContractsWithCustomers" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00130091_OceaniaOfForeignCountriesMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">3,584,594,557</TE>
+<TE ACODE="ifrs-full_RevenueFromContractsWithCustomers" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00130091_OtherEreaOfForeignCountriesMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">3,598,174,642</TE>
+<TE ACODE="ifrs-full_RevenueFromContractsWithCustomers" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">407,871,961,079</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="168">
+<TE ENG="Non-current assets other than financial instruments, deferred tax assets, post-employment benefit assets, and rights arising under insurance contracts" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="161">금융상품, 이연법인세자산, 퇴직급여자산 및 보험계약에서 발생하는 권리의 취득액을 제외한 비유동자산</TE>
+<TE ACODE="ifrs-full_NoncurrentAssetsOtherThanFinancialInstrumentsDeferredTaxAssetsPostemploymentBenefitAssetsAndRightsArisingUnderInsuranceContracts" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_ifrs-full_CountryOfDomicileMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="161">222,471,548,142</TE>
+<TE ACODE="ifrs-full_NoncurrentAssetsOtherThanFinancialInstrumentsDeferredTaxAssetsPostemploymentBenefitAssetsAndRightsArisingUnderInsuranceContracts" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00130091_NorthAmericaOfForeignCountriesMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="161">28,364,889,247</TE>
+<TE ACODE="ifrs-full_NoncurrentAssetsOtherThanFinancialInstrumentsDeferredTaxAssetsPostemploymentBenefitAssetsAndRightsArisingUnderInsuranceContracts" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00130091_EuropeOfForeignCountriesMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="161">2,494,866</TE>
+<TE ACODE="ifrs-full_NoncurrentAssetsOtherThanFinancialInstrumentsDeferredTaxAssetsPostemploymentBenefitAssetsAndRightsArisingUnderInsuranceContracts" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00130091_SoutheastAsiaOfForeignCountriesMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="161">0</TE>
+<TE ACODE="ifrs-full_NoncurrentAssetsOtherThanFinancialInstrumentsDeferredTaxAssetsPostemploymentBenefitAssetsAndRightsArisingUnderInsuranceContracts" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00130091_NortheastAsiaOfForeignCountriesMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="161">3,276,160</TE>
+<TE ACODE="ifrs-full_NoncurrentAssetsOtherThanFinancialInstrumentsDeferredTaxAssetsPostemploymentBenefitAssetsAndRightsArisingUnderInsuranceContracts" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00130091_OceaniaOfForeignCountriesMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="161">0</TE>
+<TE ACODE="ifrs-full_NoncurrentAssetsOtherThanFinancialInstrumentsDeferredTaxAssetsPostemploymentBenefitAssetsAndRightsArisingUnderInsuranceContracts" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00130091_OtherEreaOfForeignCountriesMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="161">0</TE>
+<TE ACODE="ifrs-full_NoncurrentAssetsOtherThanFinancialInstrumentsDeferredTaxAssetsPostemploymentBenefitAssetsAndRightsArisingUnderInsuranceContracts" ACONTEXT="CFY2025eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="161">250,842,208,415</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="1080" BORDER="0">
+
+<COLGROUP WIDTH="1080">
+<COL WIDTH="1080"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="1071" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="1080" BORDER="0">
+
+<COLGROUP WIDTH="1080">
+<COL WIDTH="540"></COL>
+<COL WIDTH="540"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Last Fiscal Year" VALIGN="MIDDLE" WIDTH="531" AUPDATECONT="N" HEIGHT="23">전기</TE>
+<TE ENG="(Unit : KRW)" ALIGN="RIGHT" VALIGN="MIDDLE" WIDTH="531" AUPDATECONT="N" HEIGHT="23">(단위 : 원)</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="1080" BORDER="1" FRAME="BORDER" RULES="ALL">
+
+<COLGROUP WIDTH="1080">
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+</COLGROUP>
+
+<THEAD>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="831" COLSPAN="7" ENG="Geographical areas" HEIGHT="23">지역</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" ROWSPAN="3" ENG="Total of Geographical areas" HEIGHT="83">지역  합계</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ROWSPAN="2" ENG="Country of domicile" WIDTH="111" HEIGHT="53">한국</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" COLSPAN="6" ENG="Foreign countries" WIDTH="711" HEIGHT="23">외국</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="North America" WIDTH="111" HEIGHT="23">북미</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="Europe" WIDTH="111" HEIGHT="23">유럽</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="southeast asia" WIDTH="111" HEIGHT="23">동남아시아</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="northeast asia" WIDTH="111" HEIGHT="23">동북아시아</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="Oceania" WIDTH="111" HEIGHT="23">오세아니아</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="other erea" WIDTH="111" HEIGHT="23">기타</TH>
+</TR>
+</THEAD>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="53">
+<TE ENG="Revenue from contracts with customers" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">고객과의 계약에서 생기는 수익</TE>
+<TE ACODE="ifrs-full_RevenueFromContractsWithCustomers" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_ifrs-full_CountryOfDomicileMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">343,383,674,268</TE>
+<TE ACODE="ifrs-full_RevenueFromContractsWithCustomers" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00130091_NorthAmericaOfForeignCountriesMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">25,669,640,029</TE>
+<TE ACODE="ifrs-full_RevenueFromContractsWithCustomers" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00130091_EuropeOfForeignCountriesMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">15,333,846,096</TE>
+<TE ACODE="ifrs-full_RevenueFromContractsWithCustomers" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00130091_SoutheastAsiaOfForeignCountriesMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">6,688,054,901</TE>
+<TE ACODE="ifrs-full_RevenueFromContractsWithCustomers" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00130091_NortheastAsiaOfForeignCountriesMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">4,244,926,254</TE>
+<TE ACODE="ifrs-full_RevenueFromContractsWithCustomers" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00130091_OceaniaOfForeignCountriesMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">3,800,503,908</TE>
+<TE ACODE="ifrs-full_RevenueFromContractsWithCustomers" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00130091_OtherEreaOfForeignCountriesMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">4,545,928,075</TE>
+<TE ACODE="ifrs-full_RevenueFromContractsWithCustomers" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="46">403,666,573,531</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="168">
+<TE ENG="Non-current assets other than financial instruments, deferred tax assets, post-employment benefit assets, and rights arising under insurance contracts" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="161">금융상품, 이연법인세자산, 퇴직급여자산 및 보험계약에서 발생하는 권리의 취득액을 제외한 비유동자산</TE>
+<TE ACODE="ifrs-full_NoncurrentAssetsOtherThanFinancialInstrumentsDeferredTaxAssetsPostemploymentBenefitAssetsAndRightsArisingUnderInsuranceContracts" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_ifrs-full_CountryOfDomicileMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="161">221,757,946,541</TE>
+<TE ACODE="ifrs-full_NoncurrentAssetsOtherThanFinancialInstrumentsDeferredTaxAssetsPostemploymentBenefitAssetsAndRightsArisingUnderInsuranceContracts" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00130091_NorthAmericaOfForeignCountriesMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="161">28,825,456,935</TE>
+<TE ACODE="ifrs-full_NoncurrentAssetsOtherThanFinancialInstrumentsDeferredTaxAssetsPostemploymentBenefitAssetsAndRightsArisingUnderInsuranceContracts" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00130091_EuropeOfForeignCountriesMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="161">2,178,619</TE>
+<TE ACODE="ifrs-full_NoncurrentAssetsOtherThanFinancialInstrumentsDeferredTaxAssetsPostemploymentBenefitAssetsAndRightsArisingUnderInsuranceContracts" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00130091_SoutheastAsiaOfForeignCountriesMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="161">0</TE>
+<TE ACODE="ifrs-full_NoncurrentAssetsOtherThanFinancialInstrumentsDeferredTaxAssetsPostemploymentBenefitAssetsAndRightsArisingUnderInsuranceContracts" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00130091_NortheastAsiaOfForeignCountriesMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="161">4,629,210</TE>
+<TE ACODE="ifrs-full_NoncurrentAssetsOtherThanFinancialInstrumentsDeferredTaxAssetsPostemploymentBenefitAssetsAndRightsArisingUnderInsuranceContracts" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00130091_OceaniaOfForeignCountriesMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="161">0</TE>
+<TE ACODE="ifrs-full_NoncurrentAssetsOtherThanFinancialInstrumentsDeferredTaxAssetsPostemploymentBenefitAssetsAndRightsArisingUnderInsuranceContracts" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00130091_OtherEreaOfForeignCountriesMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="161">0</TE>
+<TE ACODE="ifrs-full_NoncurrentAssetsOtherThanFinancialInstrumentsDeferredTaxAssetsPostemploymentBenefitAssetsAndRightsArisingUnderInsuranceContracts" ACONTEXT="PFY2024eFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="161">250,590,211,305</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="1080" BORDER="0">
+
+<COLGROUP WIDTH="1080">
+<COL WIDTH="1080"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="1071" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Information about major customers" VALIGN="MIDDLE" WIDTH="591" AUPDATECONT="N" HEIGHT="23">주요 고객에 대한 정보</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="53">
+<TE VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="591" HEIGHT="46">당기와 전기 중 연결회사 매출액의 10% 이상을 차지하는 외부 고객과 관련된 정보는 다음과 같습니다.</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="300"></COL>
+<COL WIDTH="300"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Disclosure of major customers" VALIGN="MIDDLE" WIDTH="591" AUPDATECONT="N" COLSPAN="2" HEIGHT="23">주요 고객에 대한 공시</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Current Fiscal Year" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="23">당기</TE>
+<TE ENG="(Unit : KRW)" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="23">(단위 : 원)</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="1" FRAME="BORDER" RULES="ALL">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="200"></COL>
+<COL WIDTH="200"></COL>
+<COL WIDTH="200"></COL>
+</COLGROUP>
+
+<THEAD>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="191" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="191" ENG="customer1" HEIGHT="23">고객1</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="191" ENG="customer2" HEIGHT="23">고객2</TH>
+</TR>
+</THEAD>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Revenue to major customers" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">주요고객에 대한 수익</TE>
+<TE ACODE="entity00130091_RevenueToMajorCustomersOfDisclosureOfMajorCustomersLineItemsOfDisclosureOfMajorCustomersTableOfItems" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_MajorCustomersAxis_entity00130091_Customer1OfCustomersMemberOfDisclosureOfMajorCustomersTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">67,896,335,238</TE>
+<TE ACODE="entity00130091_RevenueToMajorCustomersOfDisclosureOfMajorCustomersLineItemsOfDisclosureOfMajorCustomersTableOfItems" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_MajorCustomersAxis_entity00130091_Customer2OfCustomersMemberOfDisclosureOfMajorCustomersTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">45,019,123,895</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="591" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="300"></COL>
+<COL WIDTH="300"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Last Fiscal Year" VALIGN="MIDDLE" WIDTH="291" AUPDATECONT="N" HEIGHT="23">전기</TE>
+<TE ENG="(Unit : KRW)" ALIGN="RIGHT" VALIGN="MIDDLE" WIDTH="291" AUPDATECONT="N" HEIGHT="23">(단위 : 원)</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="1" FRAME="BORDER" RULES="ALL">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="200"></COL>
+<COL WIDTH="200"></COL>
+<COL WIDTH="200"></COL>
+</COLGROUP>
+
+<THEAD>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="191" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="191" ENG="customer1" HEIGHT="23">고객1</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="191" ENG="customer2" HEIGHT="23">고객2</TH>
+</TR>
+</THEAD>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Revenue to major customers" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">주요고객에 대한 수익</TE>
+<TE ACODE="entity00130091_RevenueToMajorCustomersOfDisclosureOfMajorCustomersLineItemsOfDisclosureOfMajorCustomersTableOfItems" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_MajorCustomersAxis_entity00130091_Customer1OfCustomersMemberOfDisclosureOfMajorCustomersTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">55,418,033,726</TE>
+<TE ACODE="entity00130091_RevenueToMajorCustomersOfDisclosureOfMajorCustomersLineItemsOfDisclosureOfMajorCustomersTableOfItems" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_MajorCustomersAxis_entity00130091_Customer2OfCustomersMemberOfDisclosureOfMajorCustomersTableOfMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">46,951,770,784</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="591" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="591" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+</TABLE-GROUP>

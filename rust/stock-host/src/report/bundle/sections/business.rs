@@ -1,26 +1,35 @@
 //! Section `business` (사업): the company profile, its segments and its customers and suppliers
 //! (layout `profile`, `segments`, `relations`).
+//!
+//! * Segments (RPT-N8, `segments.v1` as filed): one table — consolidated before separate, the
+//!   latest fiscal year stating a segment revenue, one axis (KR the 영업부문; US business
+//!   segments, else products and services, else geography), one revenue and one operating-profit
+//!   metric (`stock_analysis::segments_lake::REVENUE` / `OPERATING_PROFIT`, the one most members
+//!   state). Members that also state an operating profit when two or more do (a note can repeat
+//!   the revenue under another member list); largest revenue first. Share = of the members'
+//!   positive revenues (intersegment sales may be in them — the note says so); YoY = the same
+//!   member's prior fiscal year; margin = its operating profit over its revenue. An amount in
+//!   another currency than the market's is a blank with its cause.
+//! * Relations (RPT-N8, `relations.v1`): the latest filing's named customers and suppliers of
+//!   the company's own disclosure, customers first, the largest stated share first. KR the
+//!   사업보고서's tables (grade A); US Sampoq's language-model extraction of the 10-K (grade B,
+//!   its CC BY 4.0 attribution and `THIRD_PARTY_EXTRACTION` on every item and in the note).
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 use stock_analysis::report::contract::{Grade, Unit};
+use stock_analysis::segments_lake::{OPERATING_PROFIT, REVENUE};
 use stock_domain::market::MarketId;
 
-use super::{doc_array, doc_at, doc_path, fiscal_month, str_of};
-use crate::report::bundle::sources::Sources;
-use crate::report::bundle::{Builder, cause, row, table};
+use super::{currency, doc_array, doc_at, doc_path, fiscal_month, str_of};
+use crate::report::bundle::sources::{RelationEdge, SegmentFigure, Sources};
+use crate::report::bundle::{Builder, Num, cause, row, table};
 
 pub(super) fn fill(b: &mut Builder, s: &Sources) {
     profile(b, s);
-    b.missing(
-        "segments",
-        "SEGMENTS_NOT_PRODUCED",
-        "부문별 매출·이익(segments.v1, N8)이 아직 생산되지 않음",
-    );
-    b.missing(
-        "relations",
-        "RELATIONS_NOT_PRODUCED",
-        "주요 고객·공급사 관계(relations.v1, N8)가 아직 생산되지 않음",
-    );
+    segments(b, s);
+    relations(b, s);
 }
 
 fn profile(b: &mut Builder, s: &Sources) {
@@ -176,4 +185,581 @@ fn profile(b: &mut Builder, s: &Sources) {
         rows,
         None,
     ));
+}
+
+/// The most rows a keyed table of this section shows (the layout's).
+const SHOWN: usize = 12;
+
+/// A row's identity in a keyed table and in its evidence ids: stable for the same data, never a
+/// `.` (cell addresses are `.`-joined).
+fn tag(text: &str) -> u32 {
+    stock_analysis::docstore::fnv1a32(text.bytes())
+}
+
+/// The table's figures: one scope, one fiscal year, one axis, one revenue and at most one
+/// operating-profit metric.
+struct View<'a> {
+    /// The figures of that scope, year and axis.
+    figures: Vec<&'a SegmentFigure>,
+    /// The revenue metric.
+    revenue: &'static str,
+    /// The operating-profit metric, when the note states one.
+    profit: Option<&'static str>,
+    /// The members' revenue figures, largest first.
+    members: Vec<&'a SegmentFigure>,
+}
+
+/// Of `metrics`, the one most members of `figures` state (ties: the earlier).
+fn most_stated(figures: &[&SegmentFigure], metrics: &[&'static str]) -> Option<&'static str> {
+    let mut best: Option<(&'static str, usize)> = None;
+    for metric in metrics {
+        let members: BTreeSet<&str> = figures
+            .iter()
+            .filter(|f| f.metric == *metric)
+            .map(|f| f.member.as_str())
+            .collect();
+        if !members.is_empty() && best.is_none_or(|(_, n)| members.len() > n) {
+            best = Some((*metric, members.len()));
+        }
+    }
+    best.map(|(metric, _)| metric)
+}
+
+/// The view of `figures` (module doc): consolidated before separate, the latest fiscal year
+/// stating a revenue, the axis the producers keep first (US business segments, then products,
+/// then geography); members that also state the operating profit when two or more do (a note
+/// can repeat revenue under another member list).
+fn view(figures: &[SegmentFigure]) -> Option<View<'_>> {
+    for scope in ["CONSOLIDATED", "SEPARATE"] {
+        let revenue: Vec<&SegmentFigure> = figures
+            .iter()
+            .filter(|f| f.scope == scope && REVENUE.contains(&f.metric.as_str()))
+            .collect();
+        let Some(end) = revenue.iter().map(|f| f.fiscal_end).max() else {
+            continue;
+        };
+        let axes: BTreeSet<&str> = revenue
+            .iter()
+            .filter(|f| f.fiscal_end == end)
+            .map(|f| f.axis.as_str())
+            .collect();
+        let axis: &str = if let Some(a) = stock_analysis::segments_us::AXES
+            .iter()
+            .find(|a| axes.contains(*a))
+        {
+            a
+        } else if let Some(a) = axes.first() {
+            a
+        } else {
+            continue;
+        };
+        let at: Vec<&SegmentFigure> = figures
+            .iter()
+            .filter(|f| f.scope == scope && f.fiscal_end == end && f.axis == axis)
+            .collect();
+        let revenue = most_stated(&at, &REVENUE)?;
+        let profit = most_stated(&at, &OPERATING_PROFIT);
+        // Each member's revenue figure (the latest available when stated twice).
+        let mut by_member: BTreeMap<&str, &SegmentFigure> = BTreeMap::new();
+        for f in at.iter().copied().filter(|f| f.metric == revenue) {
+            if by_member
+                .get(f.member.as_str())
+                .is_none_or(|held| f.available_ns > held.available_ns)
+            {
+                by_member.insert(f.member.as_str(), f);
+            }
+        }
+        let with_profit: Vec<&SegmentFigure> = by_member
+            .values()
+            .copied()
+            .filter(|f| {
+                profit.is_some_and(|p| at.iter().any(|g| g.metric == p && g.member == f.member))
+            })
+            .collect();
+        let mut members: Vec<&SegmentFigure> = if with_profit.len() >= 2 {
+            with_profit
+        } else {
+            by_member.into_values().collect()
+        };
+        members.sort_by(|x, y| y.value.total_cmp(&x.value).then(x.name.cmp(&y.name)));
+        return Some(View {
+            figures: at,
+            revenue,
+            profit,
+            members,
+        });
+    }
+    None
+}
+
+/// The axis in words.
+fn axis_words(axis: &str) -> &str {
+    match axis {
+        "ifrs-full:SegmentsAxis" => "영업부문",
+        "us-gaap:StatementBusinessSegmentsAxis" => "사업 부문",
+        "srt:ProductOrServiceAxis" => "제품 · 서비스",
+        "srt:StatementGeographicalAxis" => "지역",
+        other => other,
+    }
+}
+
+/// The `segments` table (module doc): the latest fiscal year's segments, largest revenue
+/// first — revenue, its share of the segments' total, its YoY against the same member's prior
+/// year, the operating profit and margin.
+fn segments(b: &mut Builder, s: &Sources) {
+    let figures = match &s.segments {
+        Ok(figures) => figures,
+        Err(why) => {
+            b.missing("segments", &why.code, why.detail.clone());
+            return;
+        }
+    };
+    let Some(view) = view(figures) else {
+        b.missing(
+            "segments",
+            "SEGMENTS_NO_REVENUE",
+            format!(
+                "부문 행 {}개에 매출 계정({})이 없음",
+                figures.len(),
+                REVENUE.join(" · ")
+            ),
+        );
+        return;
+    };
+    let Some(first) = view.members.first().copied() else {
+        b.missing("segments", "SEGMENTS_NO_REVENUE", "부문 매출 행이 없음");
+        return;
+    };
+    let unit = currency(s.market);
+    let market_currency = match s.market {
+        MarketId::Kr => "KRW",
+        MarketId::Us => "USD",
+    };
+    let year = stock_analysis::time::date_label(first.fiscal_end);
+    let fy = year.get(..4).unwrap_or(&year).to_owned();
+    let total: f64 = view
+        .members
+        .iter()
+        .map(|f| f.value)
+        .filter(|v| *v > 0.0)
+        .sum();
+    let in_currency = |f: &SegmentFigure| f.currency.as_deref() == Some(market_currency);
+    let source =
+        |f: &SegmentFigure| format!("{} {} 부문 주석 XBRL ({})", f.form, f.filing_id, f.metric);
+    let mut rows = Vec::new();
+    for f in view.members.iter().copied().take(SHOWN) {
+        let key = format!("{:08x}", tag(&format!("{}|{}", f.axis, f.member)));
+        let id = |col: &str| {
+            format!(
+                "SEG-{fy}-{}-{}",
+                key.to_ascii_uppercase(),
+                col.to_ascii_uppercase()
+            )
+        };
+        let name = f.name.as_str();
+        let money = |b: &mut Builder, col: &str, label: &str, g: Option<&SegmentFigure>| match g {
+            Some(g) if in_currency(g) => b
+                .number(Num {
+                    id: id(col),
+                    input: "segments",
+                    label: format!("{name} {label} ({fy})"),
+                    value: g.value,
+                    unit,
+                    decimals: 0,
+                    grade: Grade::A,
+                    source: source(g),
+                    available_ns: g.available_ns,
+                })
+                .ok_or_else(|| cause("NOT_COMPUTABLE", label.to_owned())),
+            Some(g) => Err(cause(
+                "SEGMENTS_CURRENCY",
+                format!(
+                    "{label} 이 {} 로 공시됨 — 이 시장 표 단위({market_currency})와 달라 싣지 않음",
+                    g.currency.as_deref().unwrap_or("통화 미표기")
+                ),
+            )),
+            None => Err(cause(
+                "NOT_STATED",
+                format!("공시 부문 주석에 {label} 없음"),
+            )),
+        };
+        let pct =
+            |b: &mut Builder, col: &str, label: String, value: Option<f64>, at: i64, why: &str| {
+                match value.filter(|v| v.is_finite()) {
+                    Some(value) => b
+                        .number(Num {
+                            id: id(col),
+                            input: "segments",
+                            label: format!("{name} {label} ({fy})"),
+                            value,
+                            unit: Unit::Pct,
+                            decimals: 1,
+                            grade: Grade::A,
+                            source: source(f),
+                            available_ns: at,
+                        })
+                        .ok_or_else(|| cause("NOT_COMPUTABLE", label)),
+                    None => Err(cause("NOT_COMPUTABLE", why.to_owned())),
+                }
+            };
+        let profit = profit_of(&view, &f.member);
+        let before = view_prior(figures, first, &f.member, view.revenue);
+        let share = if f.value > 0.0 && total > 0.0 && in_currency(f) {
+            Some(f.value / total * 100.0)
+        } else {
+            None
+        };
+        let yoy = before
+            .filter(|p| p.value > 0.0 && in_currency(p) && in_currency(f))
+            .map(|p| (f.value - p.value) / p.value * 100.0);
+        let margin = profit
+            .filter(|p| f.value > 0.0 && in_currency(p) && in_currency(f))
+            .map(|p| p.value / f.value * 100.0);
+        let cells = vec![
+            money(b, "revenue", "매출", Some(f)),
+            pct(
+                b,
+                "revenue_share",
+                "매출 비중 (부문 합계 대비)".to_owned(),
+                share,
+                f.available_ns,
+                "매출이 0 이하이거나 부문 합계가 없음",
+            ),
+            pct(
+                b,
+                "revenue_yoy",
+                "매출 YoY".to_owned(),
+                yoy,
+                before.map_or(f.available_ns, |p| p.available_ns.max(f.available_ns)),
+                "같은 부문의 전년 매출이 없거나 0 이하",
+            ),
+            money(b, "operating_profit", "영업이익", profit),
+            pct(
+                b,
+                "operating_margin",
+                "영업이익률".to_owned(),
+                margin,
+                profit.map_or(f.available_ns, |p| p.available_ns.max(f.available_ns)),
+                "영업이익이 공시되지 않았거나 매출이 0 이하",
+            ),
+        ];
+        rows.push(row(&key, name, cells));
+    }
+    let scope = if first.scope == "CONSOLIDATED" {
+        "연결"
+    } else {
+        "별도"
+    };
+    let mut note = format!(
+        "{} {} — {year} 종료 회계연도 {scope}, {} 축. 매출 비중 = 부문 매출 합계 대비(부문 간 내부거래가 들어 있을 수 있음), \
+         YoY = 같은 부문의 전년 값 대비, 영업이익률 = 부문 영업이익 / 부문 매출",
+        first.form,
+        first.filing_id,
+        axis_words(&first.axis)
+    );
+    if view.members.len() > SHOWN {
+        note.push_str(&format!(
+            " · {}개 부문 중 매출 큰 {SHOWN}개",
+            view.members.len()
+        ));
+    }
+    if view.profit.is_none() {
+        note.push_str(" · 부문 영업이익은 공시되지 않음");
+    }
+    b.ok("segments");
+    b.table(table(
+        "segments",
+        "business",
+        "부문별 실적",
+        &["segments"],
+        vec![
+            ("revenue".into(), "매출 (최근 연도)".into()),
+            ("revenue_share".into(), "매출 비중".into()),
+            ("revenue_yoy".into(), "매출 YoY".into()),
+            ("operating_profit".into(), "영업이익".into()),
+            ("operating_margin".into(), "영업이익률".into()),
+        ],
+        rows,
+        Some(note),
+    ));
+}
+
+/// `member`'s operating-profit figure in the view, the latest available.
+fn profit_of<'a>(view: &View<'a>, member: &str) -> Option<&'a SegmentFigure> {
+    let metric = view.profit?;
+    view.figures
+        .iter()
+        .copied()
+        .filter(|f| f.metric == metric && f.member == member)
+        .max_by_key(|f| f.available_ns)
+}
+
+/// `member`'s figure of `metric` for the fiscal year before `current`'s (its end 358–372 days
+/// earlier, same scope and axis), the latest available.
+fn view_prior<'a>(
+    figures: &'a [SegmentFigure],
+    current: &SegmentFigure,
+    member: &str,
+    metric: &str,
+) -> Option<&'a SegmentFigure> {
+    figures
+        .iter()
+        .filter(|f| {
+            f.scope == current.scope
+                && f.axis == current.axis
+                && f.member == member
+                && f.metric == metric
+                && (358..=372).contains(&(current.fiscal_end - f.fiscal_end))
+        })
+        .max_by_key(|f| f.available_ns)
+}
+
+/// The `relations` table (module doc): the latest filing's named customers and suppliers,
+/// customers first, the largest stated share first.
+fn relations(b: &mut Builder, s: &Sources) {
+    let edges = match &s.relations {
+        Ok(edges) => edges,
+        Err(why) => {
+            b.missing("relations", &why.code, why.detail.clone());
+            return;
+        }
+    };
+    let Some(first) = edges.first() else {
+        b.missing(
+            "relations",
+            "RELATIONS_NONE_STATED",
+            "고객 · 공급사 행이 없음",
+        );
+        return;
+    };
+    let mut sorted: Vec<&RelationEdge> = edges.iter().collect();
+    sorted.sort_by(|x, y| {
+        (x.kind != "CUSTOMER")
+            .cmp(&(y.kind != "CUSTOMER"))
+            .then(
+                y.share_pct
+                    .unwrap_or(f64::NEG_INFINITY)
+                    .total_cmp(&x.share_pct.unwrap_or(f64::NEG_INFINITY)),
+            )
+            .then(x.name.cmp(&y.name))
+    });
+    let (grade, source, url) = match s.market {
+        MarketId::Kr => (
+            Grade::A,
+            format!("사업보고서 {} 원재료 · 매출 및 수주 표", first.filing),
+            Some(format!(
+                "https://dart.fss.or.kr/dsaf001/main.do?rcpNo={}",
+                first.filing
+            )),
+        ),
+        MarketId::Us => (
+            Grade::B,
+            format!(
+                "{} — 10-K {} 의 제3자 언어 모델 추출 (THIRD_PARTY_EXTRACTION, 품질 {})",
+                first.attribution.as_deref().unwrap_or("Sampoq"),
+                first.filing,
+                first.quality
+            ),
+            None,
+        ),
+    };
+    let mut rows = Vec::new();
+    for e in sorted.iter().copied().take(SHOWN) {
+        let key = format!("{:08x}", tag(&format!("{}|{}", e.kind, e.counterparty)));
+        let id = |col: &str| {
+            format!(
+                "REL-{}-{}",
+                key.to_ascii_uppercase(),
+                col.to_ascii_uppercase()
+            )
+        };
+        let label = if e.anonymous {
+            format!("{} (이름 비공개)", e.name)
+        } else if let Some(ticker) = &e.ticker {
+            format!("{} ({ticker})", e.name)
+        } else {
+            e.name.clone()
+        };
+        let relation = match (e.kind.as_str(), s.market, e.source_kind.as_deref()) {
+            ("CUSTOMER", MarketId::Kr, Some(head)) => format!("고객 (표: {head})"),
+            ("SUPPLIER", MarketId::Kr, Some(head)) => format!("공급사 (표: {head})"),
+            ("CUSTOMER", _, _) => "고객".to_owned(),
+            _ => "공급사".to_owned(),
+        };
+        let relation_cell = b
+            .text(
+                id("relation"),
+                "relations",
+                format!("{label} 관계"),
+                &relation,
+                Unit::Text,
+                grade,
+                source.clone(),
+                url.clone(),
+                e.available_ns,
+            )
+            .ok_or_else(|| cause("NOT_COMPUTABLE", "관계"));
+        let share_cell = match e.share_pct.filter(|v| v.is_finite()) {
+            Some(value) => b
+                .number(Num {
+                    id: id("share"),
+                    input: "relations",
+                    label: format!("{label} 비중 (공시 그대로)"),
+                    value,
+                    unit: Unit::Pct,
+                    decimals: 2,
+                    grade,
+                    source: source.clone(),
+                    available_ns: e.available_ns,
+                })
+                .ok_or_else(|| cause("NOT_COMPUTABLE", "비중")),
+            None => Err(cause(
+                "NOT_STATED",
+                match s.market {
+                    MarketId::Kr => "공시가 이 거래처 하나의 비중을 적지 않음",
+                    MarketId::Us => "추출 데이터에 비중 없음",
+                },
+            )),
+        };
+        let stated_cell = b
+            .text(
+                id("stated_on"),
+                "relations",
+                format!("{label} 공시일"),
+                &e.stated_on,
+                Unit::Date,
+                grade,
+                source.clone(),
+                url.clone(),
+                e.available_ns,
+            )
+            .ok_or_else(|| cause("NOT_COMPUTABLE", "공시일"));
+        rows.push(row(
+            &key,
+            &label,
+            vec![relation_cell, share_cell, stated_cell],
+        ));
+    }
+    let mut note = match s.market {
+        MarketId::Kr => format!(
+            "사업보고서 {} ({}) — 회사가 II. 사업의 내용(원재료 · 매출 및 수주상황) 표에 이름을 밝힌 거래처. \
+             비중은 공시가 한 거래처에 한 값만 적었을 때 그대로, 상장사는 종목코드",
+            first.filing, first.stated_on
+        ),
+        MarketId::Us => format!(
+            "{} — 10-K {} ({}) 를 제3자가 언어 모델로 추출한 고객 · 공급사 (품질 {}, 1차 공시와 대조 전, 비중 없음)",
+            first.attribution.as_deref().unwrap_or("Sampoq"),
+            first.filing,
+            first.stated_on,
+            first.quality
+        ),
+    };
+    if sorted.len() > SHOWN {
+        note.push_str(&format!(" · {}곳 중 {SHOWN}곳", sorted.len()));
+    }
+    b.ok("relations");
+    b.table(table(
+        "relations",
+        "business",
+        "주요 고객 · 공급사",
+        &["relations"],
+        vec![
+            ("relation".into(), "관계 (고객 / 공급사)".into()),
+            ("share".into(), "비중".into()),
+            ("stated_on".into(), "공시일".into()),
+        ],
+        rows,
+        Some(note),
+    ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{most_stated, view, view_prior};
+    use crate::report::bundle::sources::SegmentFigure;
+
+    /// 2025-12-31 (Date32).
+    const END: i32 = 20_453;
+
+    fn fig(member: &str, metric: &str, end: i32, value: f64) -> SegmentFigure {
+        SegmentFigure {
+            filing_id: "20260311000100".to_owned(),
+            form: "사업보고서".to_owned(),
+            fiscal_start: end - 364,
+            fiscal_end: end,
+            scope: "CONSOLIDATED".to_owned(),
+            axis: "ifrs-full:SegmentsAxis".to_owned(),
+            member: member.to_owned(),
+            name: member.to_owned(),
+            metric: metric.to_owned(),
+            value,
+            currency: Some("KRW".to_owned()),
+            available_ns: 1,
+        }
+    }
+
+    /// The members stating an operating profit are the table when two or more do (the note's
+    /// second revenue list under other members is left out), largest first; the prior year is
+    /// the same member's.
+    #[test]
+    fn the_view_prefers_the_members_with_an_operating_profit() {
+        let figures = vec![
+            fig("a:HomeMember", "ifrs-full:Revenue", END, 30.0),
+            fig("a:MobileMember", "ifrs-full:Revenue", END, 50.0),
+            fig("a:HomeMember", "dart:OperatingIncomeLoss", END, 3.0),
+            fig("a:MobileMember", "dart:OperatingIncomeLoss", END, 5.0),
+            fig("a:KoreaRevenueMember", "ifrs-full:Revenue", END, 70.0),
+            fig("a:MobileMember", "ifrs-full:Revenue", END - 365, 40.0),
+        ];
+        let v = view(&figures).expect("a view");
+        assert_eq!(v.revenue, "ifrs-full:Revenue");
+        assert_eq!(v.profit, Some("dart:OperatingIncomeLoss"));
+        let members: Vec<&str> = v.members.iter().map(|f| f.member.as_str()).collect();
+        assert_eq!(members, ["a:MobileMember", "a:HomeMember"]);
+        let before =
+            view_prior(&figures, v.members[0], "a:MobileMember", v.revenue).expect("prior");
+        assert_eq!(before.value, 40.0);
+        assert!(view_prior(&figures, v.members[0], "a:HomeMember", v.revenue).is_none());
+    }
+
+    /// A 10-K: business segments before products and services; the revenue metric most members
+    /// state; no operating profit stated is none.
+    #[test]
+    fn a_10k_shows_its_business_segments() {
+        let revenue = "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax";
+        let mut figures = Vec::new();
+        for (axis, member, metric) in [
+            ("srt:ProductOrServiceAxis", "aapl:IPhoneMember", revenue),
+            (
+                "us-gaap:StatementBusinessSegmentsAxis",
+                "aapl:AmericasSegmentMember",
+                revenue,
+            ),
+            (
+                "us-gaap:StatementBusinessSegmentsAxis",
+                "aapl:EuropeSegmentMember",
+                revenue,
+            ),
+            (
+                "us-gaap:StatementBusinessSegmentsAxis",
+                "aapl:EuropeSegmentMember",
+                "us-gaap:Revenues",
+            ),
+        ] {
+            let mut f = fig(member, metric, END, 1.0);
+            f.axis = axis.to_owned();
+            f.currency = Some("USD".to_owned());
+            figures.push(f);
+        }
+        let v = view(&figures).expect("a view");
+        assert!(
+            v.members
+                .iter()
+                .all(|f| f.axis == "us-gaap:StatementBusinessSegmentsAxis")
+        );
+        assert_eq!(v.revenue, revenue);
+        assert_eq!(v.members.len(), 2);
+        assert_eq!(v.profit, None);
+        assert_eq!(most_stated(&[], &["us-gaap:Revenues"]), None);
+    }
 }

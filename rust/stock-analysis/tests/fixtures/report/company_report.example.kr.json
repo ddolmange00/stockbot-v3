@@ -5684,8 +5684,8 @@
       },
       {
         "cause": {
-          "code": "RELATIONS_NOT_PRODUCED",
-          "detail": "relations.v1(N8) 생산 전 — 주요 고객·공급사 없음"
+          "code": "RELATIONS_NOT_FETCHED",
+          "detail": "시장 전체 사업보고서 수집(dart-business, 실행마다 호출 · 용량 상한)이 이 회사에 아직 닿지 않았거나, 1년 3개월 안 사업보고서가 없음"
         },
         "id": "relations",
         "status": "MISSING"
@@ -5705,8 +5705,8 @@
       },
       {
         "cause": {
-          "code": "SEGMENTS_NOT_PRODUCED",
-          "detail": "segments.v1(N8) 생산 전 — DART 부문 정보 없음"
+          "code": "SEGMENTS_NOT_FETCHED",
+          "detail": "시장 전체 사업보고서 수집(dart-business, 실행마다 호출 · 용량 상한)이 이 회사에 아직 닿지 않았거나, 1년 3개월 안 사업보고서가 없음"
         },
         "id": "segments",
         "status": "MISSING"
@@ -7484,8 +7484,8 @@
       },
       {
         "blank": {
-          "code": "SEGMENTS_NOT_PRODUCED",
-          "detail": "segments.v1(N8) 생산 전 — DART 부문 정보 없음"
+          "code": "SEGMENTS_NOT_FETCHED",
+          "detail": "시장 전체 사업보고서 수집(dart-business, 실행마다 호출 · 용량 상한)이 이 회사에 아직 닿지 않았거나, 1년 3개월 안 사업보고서가 없음"
         },
         "columns": [
           {
@@ -7520,8 +7520,8 @@
       },
       {
         "blank": {
-          "code": "RELATIONS_NOT_PRODUCED",
-          "detail": "relations.v1(N8) 생산 전 — 주요 고객·공급사 없음"
+          "code": "RELATIONS_NOT_FETCHED",
+          "detail": "시장 전체 사업보고서 수집(dart-business, 실행마다 호출 · 용량 상한)이 이 회사에 아직 닿지 않았거나, 1년 3개월 안 사업보고서가 없음"
         },
         "columns": [
           {
@@ -9721,16 +9721,16 @@
         },
         {
           "cause": {
-            "code": "RELATIONS_NOT_PRODUCED",
-            "detail": "relations.v1(N8) 생산 전 — 주요 고객·공급사 없음"
+            "code": "RELATIONS_NOT_FETCHED",
+            "detail": "시장 전체 사업보고서 수집(dart-business, 실행마다 호출 · 용량 상한)이 이 회사에 아직 닿지 않았거나, 1년 3개월 안 사업보고서가 없음"
           },
           "id": "relations",
           "status": "MISSING"
         },
         {
           "cause": {
-            "code": "SEGMENTS_NOT_PRODUCED",
-            "detail": "segments.v1(N8) 생산 전 — DART 부문 정보 없음"
+            "code": "SEGMENTS_NOT_FETCHED",
+            "detail": "시장 전체 사업보고서 수집(dart-business, 실행마다 호출 · 용량 상한)이 이 회사에 아직 닿지 않았거나, 1년 3개월 안 사업보고서가 없음"
           },
           "id": "segments",
           "status": "MISSING"
