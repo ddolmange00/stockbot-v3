@@ -2146,6 +2146,11 @@ impl PipeWorker {
     }
 }
 
+/// How long a pipe client waits before it opens a server again whose
+/// principal it refused (`EXECUTION_PEER_REFUSED`).
+#[cfg(windows)]
+const PEER_REFUSED_BACKOFF: Duration = Duration::from_secs(5);
+
 #[cfg(not(windows))]
 fn pipe_worker(
     _: ServiceKind,
@@ -2263,25 +2268,29 @@ fn pipe_worker(
                                 let _ = events.send(PipeEvent::Disconnected(epoch)).await;
                             }
                         }
-                    } else if let Ok(mut pipe) = endpoint.open(IPC_TIMEOUT_NS)
-                        && admitted(
-                            pipe.raw_handle()
-                                .ok_or_else(|| {
-                                    std::io::Error::from(std::io::ErrorKind::NotConnected)
-                                })
-                                .and_then(stock_ipc::windows::pipe_owner_sid),
-                        )
-                    {
-                        serve_pipe(
-                            &mut pipe,
-                            epoch,
-                            &events,
-                            &mut commands,
-                            &stamp,
-                            origin,
-                            None,
-                        )
-                        .await;
+                    } else if let Ok(mut pipe) = endpoint.open(IPC_TIMEOUT_NS) {
+                        let owner = pipe
+                            .raw_handle()
+                            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotConnected))
+                            .and_then(stock_ipc::windows::pipe_owner_sid);
+                        if admitted(owner) {
+                            serve_pipe(
+                                &mut pipe,
+                                epoch,
+                                &events,
+                                &mut commands,
+                                &stamp,
+                                origin,
+                                None,
+                            )
+                            .await;
+                        } else {
+                            // A refused server is not reopened at the loop's
+                            // pace: each open is a connection the other end
+                            // logs (HIGH-1).
+                            drop(pipe);
+                            tokio::time::sleep(PEER_REFUSED_BACKOFF).await;
+                        }
                     }
                     tokio::time::sleep(TICK).await;
                 }
