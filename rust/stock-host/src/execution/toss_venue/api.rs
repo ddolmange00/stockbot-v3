@@ -157,7 +157,7 @@ fn create_request(
         time_in_force: Some(tif(order.tif)),
         size: stock_broker_toss::request::OrderSize::Quantity(quantity),
         price,
-        confirm_high_value_order: None,
+        confirm_high_value_order: order.confirm_high_value,
     })
 }
 
@@ -180,7 +180,7 @@ fn conditional_spec(
             order_price: None,
         },
         second: None,
-        confirm_high_value_order: None,
+        confirm_high_value_order: stop.confirm_high_value,
     })
 }
 
@@ -1070,9 +1070,42 @@ mod tests {
             tif: TossTif::Day,
             quantity: stock_domain::numeric::Qty::new(10, 0).unwrap(),
             price: Some(stock_domain::numeric::Price::new(71_500, 0).unwrap()),
+            confirm_high_value: None,
         };
         let request = create_request(&order).expect("a valid request");
         assert_eq!(request.body_json(), order.body());
+        // Finding 7: the flag, when the venue states it, is the client's too.
+        let confirmed = TossNewOrder {
+            confirm_high_value: Some(true),
+            ..order
+        };
+        let request = create_request(&confirmed).expect("a valid request");
+        assert_eq!(request.body_json(), confirmed.body());
+        assert_eq!(request.body_json()["confirmHighValueOrder"], true);
+    }
+
+    /// Finding 7: a backup stop's conditional body carries
+    /// `confirmHighValueOrder: true`, created or modified.
+    #[test]
+    fn a_backup_stop_is_confirmed_whatever_its_amount() {
+        let stop = TossBackupStop {
+            client_order_id: super::super::client_order_id("backup"),
+            market: MarketId::Kr,
+            symbol: "005930".to_string(),
+            quantity: stock_domain::numeric::Qty::new(2_000, 0).unwrap(),
+            trigger: stock_domain::numeric::Price::new(68_000, 0).unwrap(),
+            expire_date: "2027-09-15".to_string(),
+            confirm_high_value: Some(true),
+        };
+        let spec = conditional_spec(&stop).expect("a valid spec");
+        let key = stock_broker_toss::request::ClientOrderId::new(&stop.client_order_id).unwrap();
+        let create =
+            stock_broker_toss::request::ConditionalOrderCreateRequest::new(&stop.symbol, &key, &spec)
+                .expect("a valid create");
+        assert_eq!(create.body_json()["confirmHighValueOrder"], true);
+        let modify =
+            stock_broker_toss::request::ConditionalOrderModifyRequest::new(&spec).expect("modify");
+        assert_eq!(modify.body_json()["confirmHighValueOrder"], true);
     }
 
     /// The client's fate rule decides UNKNOWN: a 409 in progress and a 5xx are

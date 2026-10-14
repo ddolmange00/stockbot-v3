@@ -348,6 +348,8 @@ impl TossLiveVenue {
             quantity: qty,
             trigger,
             expire_date,
+            // Finding 7: a risk-reducing SELL - confirmed whatever its amount.
+            confirm_high_value: Some(true),
         }
     }
 
@@ -361,6 +363,28 @@ impl TossLiveVenue {
             quantity: row.qty,
             trigger: row.trigger,
             expire_date: row.expire_date.clone(),
+            confirm_high_value: Some(true),
+        }
+    }
+
+    /// Finding 7: a backup write Toss refused over its per-order maximum
+    /// (₩30억, whatever the flag) is an operator's - one conditional per symbol
+    /// is never split; it is tried again every [`BACKUP_RETRY_NS`] and refused
+    /// again until the lots change or an operator acts.
+    fn note_over_max<T>(&mut self, symbol: &str, answer: &TossSend<T>) {
+        if let TossSend::Refused {
+            status: 422, code, ..
+        } = answer
+            && code == TOSS_MAX_ORDER_AMOUNT_CODE
+        {
+            self.escalate(
+                &format!("backup:{symbol}"),
+                &format!(
+                    "{MAX_ORDER_AMOUNT_EXCEEDED}: Toss refused the backup stop of {symbol} as over \
+                     its per-order maximum (₩30억) - one conditional per symbol is never split; an \
+                     operator decides"
+                ),
+            );
         }
     }
 
@@ -755,6 +779,7 @@ impl TossLiveVenue {
             }
             other => {
                 // Refused, not sent, withdrawn or rate limited: nothing placed.
+                self.note_over_max(&symbol, &other);
                 let written = self.ledger_remove(ledger, &symbol);
                 self.ledger_fault(written);
                 self.backup_tried.insert(symbol.clone(), now_ns);
@@ -848,6 +873,7 @@ impl TossLiveVenue {
             }
             other => {
                 // Refused for itself or never sent: the old conditional stands.
+                self.note_over_max(&symbol, &other);
                 let written = self.ledger_put(ledger, row);
                 self.ledger_fault(written);
                 self.backup_tried.insert(symbol.clone(), now_ns);

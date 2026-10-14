@@ -260,6 +260,16 @@ fn positive_ns(ms: u64) -> Option<i64> {
         .filter(|ns| *ns > 0)
 }
 
+/// Whether `cap` (KRW, at its scale) is below Toss's per-order maximum
+/// (`toss_venue::TOSS_MAX_ORDER_AMOUNT_KRW`, finding 7).
+fn under_toss_max(cap: Money) -> bool {
+    let max = i128::from(crate::execution::toss_venue::TOSS_MAX_ORDER_AMOUNT_KRW);
+    10_i128
+        .checked_pow(u32::from(cap.scale()))
+        .and_then(|factor| factor.checked_mul(max))
+        .is_some_and(|limit| i128::from(cap.raw()) < limit)
+}
+
 /// Validates the `live` list (module doc, `[[live]]`) against the labels
 /// already taken (the Shadow and paper accounts) and the markets with a
 /// Shadow venue. Reads nothing.
@@ -333,6 +343,15 @@ pub fn validated_live(
             return Err(refuse(
                 "live config: the opening and both caps share one scale, the caps are positive and \
                  the per-order cap is within the daily",
+            ));
+        }
+        // Finding 7: Toss refuses an order of ₩30억 or more whatever its
+        // confirmHighValueOrder (max-order-amount-exceeded); a KR per-order cap
+        // at or over it would let new risk the broker refuses pass the venue.
+        if live.market == MarketId::Kr && !under_toss_max(live.order_notional_cap) {
+            return Err(refuse(
+                "live config: a KR account's order_notional_cap must stay below Toss's per-order \
+                 maximum of ₩30억 (max-order-amount-exceeded)",
             ));
         }
         if [
@@ -1740,10 +1759,27 @@ mod tests {
                     ..decl()
                 },
             ),
+            (
+                "a KR per-order cap at Toss's ₩30억 maximum",
+                LiveVenueDecl {
+                    order_notional_cap: Money::new(3_000_000_000, 0).unwrap(),
+                    daily_new_risk_cap: Money::new(6_000_000_000, 0).unwrap(),
+                    ..decl()
+                },
+            ),
         ];
         for (why, live) in cases {
             assert!(check(live).is_err(), "must be refused: {why}");
         }
+        // Finding 7: just below Toss's maximum is a cap the broker takes.
+        assert!(
+            check(LiveVenueDecl {
+                order_notional_cap: Money::new(2_999_999_999, 0).unwrap(),
+                daily_new_risk_cap: Money::new(6_000_000_000, 0).unwrap(),
+                ..decl()
+            })
+            .is_ok()
+        );
         // One label twice.
         let taken = BTreeSet::new();
         let markets: BTreeSet<&str> = ["KR"].into();

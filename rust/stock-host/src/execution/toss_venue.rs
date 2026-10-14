@@ -189,6 +189,23 @@ pub const OPPOSITE_PENDING_ORDER_EXISTS: &str = "opposite-pending-order-exists";
 /// The prefix of an escalation for a `SELL` Toss refused while a `BUY` of the
 /// account worked on the symbol (safety audit CRIT-4).
 pub const OPPOSITE_ORDER_PENDING: &str = "OPPOSITE_ORDER_PENDING";
+/// Toss's `error.code` of an order over its per-order maximum (`422`; spec,
+/// `OrderModifyRequest.confirmHighValueOrder`: "30억원 이상의 주문은 본 플래그와
+/// 무관하게 `422 max-order-amount-exceeded`").
+pub const TOSS_MAX_ORDER_AMOUNT_CODE: &str = "max-order-amount-exceeded";
+/// Toss's per-order maximum, KRW (the same spec line): refused whatever the
+/// `confirmHighValueOrder` flag. A KR `[[live]]` per-order cap stays below it
+/// (`live_config::validated_live`), so only a risk-reducing order (an exit, a
+/// backup stop) can reach it.
+pub const TOSS_MAX_ORDER_AMOUNT_KRW: i64 = 3_000_000_000;
+/// The refusal code — and operator escalation prefix — of an order Toss
+/// refused over its per-order maximum (finding 7): non-retryable
+/// (`BrokerRefusal::PermanentReject`), and never a silent one. An exit that
+/// large is not cut into several orders here: one broker order per intent is
+/// an invariant (the chain's one attempt per intent, the idempotency key, fill
+/// attribution and UNKNOWN recovery all key on it), so an operator decides.
+pub const MAX_ORDER_AMOUNT_EXCEEDED: &str = "MAX_ORDER_AMOUNT_EXCEEDED";
+
 /// The prefix of an operator notice for a `SELL` this venue withheld behind
 /// the account's `BUY` cancels past the chain's resend window
 /// (`service::durable::BROKER_RESEND_WINDOW_NS`, re-audit 6b): the chain then
@@ -384,12 +401,16 @@ pub struct TossNewOrder {
     pub quantity: Qty,
     /// 지정가 (`LIMIT` only).
     pub price: Option<Price>,
+    /// `confirmHighValueOrder`, sent only when `Some` ([`confirm_high_value`],
+    /// finding 7).
+    pub confirm_high_value: Option<bool>,
 }
 
 impl TossNewOrder {
     /// The JSON body as the client crate sends it (`clientOrderId`, `symbol`,
-    /// `side`, `orderType`, `timeInForce`, `quantity`, `price`). No account
-    /// field: the account travels in a header the payload masks.
+    /// `side`, `orderType`, `timeInForce`, `quantity`, `price`,
+    /// `confirmHighValueOrder`). No account field: the account travels in a
+    /// header the payload masks.
     pub fn body(&self) -> Value {
         let mut body = serde_json::Map::new();
         body.insert(
@@ -410,8 +431,85 @@ impl TossNewOrder {
                 Value::from(TossDec::of_fixed(price).to_text()),
             );
         }
+        if let Some(confirm) = self.confirm_high_value {
+            body.insert("confirmHighValueOrder".into(), Value::from(confirm));
+        }
         Value::Object(body)
     }
+}
+
+/// Who a live order's plan stands for, as far as `confirmHighValueOrder`
+/// goes (finding 7): every intent of the plan `AUTO`, any `HUMAN`, or a plan
+/// whose provenance is not stated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrderOrigin {
+    /// The runner's own decision.
+    Auto,
+    /// A human command.
+    Human,
+    /// The plan states no provenance.
+    Unstated,
+}
+
+/// The origin of `order`'s plan ([`OrderOrigin`]).
+pub fn order_origin(order: &BookedOrder) -> OrderOrigin {
+    let actors: Vec<Option<stock_domain::human::ActionActor>> = order
+        .handoff
+        .plan
+        .intents
+        .iter()
+        .map(|intent| intent.provenance().map(|provenance| provenance.actor))
+        .collect();
+    if actors.contains(&Some(stock_domain::human::ActionActor::Human)) {
+        OrderOrigin::Human
+    } else if !actors.is_empty()
+        && actors
+            .iter()
+            .all(|actor| *actor == Some(stock_domain::human::ActionActor::Auto))
+    {
+        OrderOrigin::Auto
+    } else {
+        OrderOrigin::Unstated
+    }
+}
+
+/// `confirmHighValueOrder` of `order` (finding 7; `STAGE-BOUNDARIES.md` §9-4).
+/// Spec (`OrderCreateQuantityBased`, `OrderModifyRequest`,
+/// `ConditionalOrderCreateRequest`): "1억원 이상의 주문 시 `true`가 아니면
+/// `400 confirm-high-value-required`" — no side qualifier, so an exit of ₩1억
+/// or more without it is refused.
+///
+/// * A `SELL` of the cash account — protective, reducing, an exit — always
+///   `true`: the flag states awareness of the amount, and an exit is never
+///   refused for it. The backup conditional likewise (`backup`). The
+///   threshold is KRW, so on a US order too: always set, no FX needed.
+/// * An automatic `BUY` — `true`: it is bounded by the owner's declared
+///   `[[live]]` `order_notional_cap`, which is the owner's acknowledgment of
+///   automatic order size.
+/// * A human `BUY` — the human command's own flag
+///   ([`human_confirm_high_value`]).
+/// * A `BUY` whose plan states no provenance — none (refused at ₩1억 rather
+///   than confirmed on a guess).
+pub fn confirm_high_value(order: &OrderIntent, origin: OrderOrigin) -> Option<bool> {
+    if order.side() == Side::Sell {
+        return Some(true);
+    }
+    match origin {
+        OrderOrigin::Auto => Some(true),
+        OrderOrigin::Human => human_confirm_high_value(order),
+        OrderOrigin::Unstated => None,
+    }
+}
+
+/// The human command's `confirm_high_value` flag of a human-origin new-risk
+/// order — **the one place the venue reads it** (finding 7). The
+/// `OrderIntent` does not carry it yet (de's H2 adds it, and this function
+/// reads it then); until then `None`, so a human `BUY` of ₩1억 or more is
+/// refused `400 confirm-high-value-required` rather than sent confirmed
+/// without the owner having said so.
+pub fn human_confirm_high_value(order: &OrderIntent) -> Option<bool> {
+    let _ = order;
+    None
 }
 
 /// The broker-side backup stop of one lot: a conditional `SINGLE` order, a
@@ -431,6 +529,9 @@ pub struct TossBackupStop {
     pub trigger: Price,
     /// 만료일 `YYYY-MM-DD`.
     pub expire_date: String,
+    /// `confirmHighValueOrder`: always `Some(true)` on a backup stop (a
+    /// risk-reducing `SELL`, [`confirm_high_value`]; finding 7).
+    pub confirm_high_value: Option<bool>,
 }
 
 /// What one write became at the I/O — the client's `TossError::submit_fate`
@@ -1462,6 +1563,10 @@ pub struct TossLiveVenue {
     /// How many times each UNKNOWN create was asked again, by intent (at
     /// most [`MAX_UNKNOWN_REASKS`]).
     reasks: BTreeMap<String, u32>,
+    /// Each intent's plan origin ([`OrderOrigin`]) as the driver noted it
+    /// before its drive, or as its booked plan states it: what its
+    /// `confirmHighValueOrder` follows (finding 7).
+    origins: BTreeMap<String, OrderOrigin>,
     /// Last instant an order of the instrument was sent or filled.
     activity: BTreeMap<String, i64>,
     /// The order channel's continuity as last seen.
@@ -1583,6 +1688,7 @@ impl TossLiveVenue {
             draining: false,
             resent: BTreeMap::new(),
             reasks: BTreeMap::new(),
+            origins: BTreeMap::new(),
             activity: BTreeMap::new(),
             continuity_seen: None,
             gap: BTreeSet::new(),
@@ -1722,6 +1828,11 @@ impl TossLiveVenue {
                 return Err("a MARKET order carries no price".to_string());
             }
         };
+        let origin = self
+            .origins
+            .get(order.intent_id())
+            .copied()
+            .unwrap_or(OrderOrigin::Unstated);
         Ok(TossNewOrder {
             client_order_id: client_order_id(order.idempotency_key().as_str()),
             market: self.config.market,
@@ -1731,6 +1842,7 @@ impl TossLiveVenue {
             tif,
             quantity: order.qty(),
             price,
+            confirm_high_value: confirm_high_value(order, origin),
         })
     }
 
@@ -1866,6 +1978,9 @@ impl TossLiveVenue {
                 live.side = Some(order.side());
                 live.qty = Some(order.qty());
             }
+            self.origins
+                .entry(order.intent_id().to_string())
+                .or_insert_with(|| order_origin(booked));
             // Re-audit 4: an order that worked while this venue was down — a
             // stop that ended the live execd's task, a crash — may have filled
             // unseen (a filled order is on no OPEN list, and the channel
@@ -1882,6 +1997,13 @@ impl TossLiveVenue {
         self.manual
             .entry(intent.to_string())
             .or_insert_with(|| reason.to_string());
+    }
+
+    /// Notes `intent_id`'s plan origin before it is driven (finding 7): its
+    /// `confirmHighValueOrder` follows it ([`confirm_high_value`]). The driver
+    /// notes it from the booked plan ([`order_origin`]).
+    pub fn note_origin(&mut self, intent_id: &str, origin: OrderOrigin) {
+        self.origins.insert(intent_id.to_string(), origin);
     }
 
     /// Notes a fault of `kind`.
@@ -2253,6 +2375,12 @@ impl TossLiveVenue {
     ) -> UnknownVerdict {
         self.clock_ns = self.clock_ns.max(now_ns);
         let intent = order.handoff.order.intent_id().to_string();
+        // An in-window re-ask is the same body: the origin noted for the first
+        // send in this process, else (a restart) the booked plan's — the one the
+        // driver noted it from (finding 7).
+        self.origins
+            .entry(intent.clone())
+            .or_insert_with(|| order_origin(order));
         let need = self.need(&intent, order.record.revision(), now_ns);
         let overdue = now_ns.saturating_sub(need.first_ns.max(attempt.attempt_at_ns))
             > self.config.unknown_escalate_after_ns;
@@ -3247,6 +3375,31 @@ impl BrokerAdapter for TossLiveVenue {
                 BrokerSubmitOutcome::Refused {
                     refusal: BrokerRefusal::OppositeOrderPending,
                     code,
+                    msg: message,
+                }
+            }
+            // Finding 7: over Toss's per-order maximum (₩30억) — refused whatever
+            // the flag. Its own code, never retried, and an operator told: an
+            // exit is not cut into several orders (one broker order per intent).
+            TossSend::Refused {
+                status: 422,
+                code,
+                message,
+            } if code == TOSS_MAX_ORDER_AMOUNT_CODE => {
+                self.escalate(
+                    order.intent_id(),
+                    &format!(
+                        "{MAX_ORDER_AMOUNT_EXCEEDED}: Toss refused the {} of {} {} as over its \
+                         per-order maximum (₩30억, whatever confirmHighValueOrder) - an exit is \
+                         not split across orders here; an operator decides",
+                        order.side().code(),
+                        order.qty().raw(),
+                        order.instrument_id().as_str()
+                    ),
+                );
+                BrokerSubmitOutcome::Refused {
+                    refusal: BrokerRefusal::PermanentReject,
+                    code: MAX_ORDER_AMOUNT_EXCEEDED.to_string(),
                     msg: message,
                 }
             }

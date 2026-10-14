@@ -372,6 +372,12 @@ fn on() -> ApprovalEvidence {
 }
 
 fn drive(world: &mut World, intent: &str, venue: &mut TossLiveVenue) {
+    // As the driver does before a drive (finding 7): the plan's origin.
+    let booked = current(world, intent);
+    venue.note_origin(
+        intent,
+        stock_host::execution::toss_venue::order_origin(&booked),
+    );
     let mut preflight = ScriptAdapter::new(vec![Err("never simulated".into())]);
     let now = world.tick();
     world
@@ -1287,6 +1293,105 @@ fn a_sell_withheld_past_the_resend_window_is_told_once() {
     assert_eq!(
         venue.status(&[], past + 1).operator_notices.len(),
         notices.len()
+    );
+}
+
+/// Finding 7: Toss refuses an order of ₩1억 or more without
+/// `confirmHighValueOrder`, whatever its side. An automatic BUY within the
+/// owner's per-order cap carries it, a protective SELL always does (by its side,
+/// whatever origin was noted), a BUY whose plan states no origin does not; an
+/// order over Toss's ₩30억 maximum is refused under its own non-retryable code
+/// and told to an operator, never split.
+#[test]
+fn exits_and_automatic_buys_confirm_their_amount_and_the_broker_maximum_is_told() {
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let _buy = accepted_buy(&mut world, &io, &mut venue, "t-confirm-buy");
+    let sent = io.with(|s| s.creates[0].clone());
+    assert_eq!(sent.confirm_high_value, Some(true), "an automatic BUY");
+    assert_eq!(sent.body()["confirmHighValueOrder"], true);
+
+    // A protective SELL on a venue that noted no origin: confirmed by its side.
+    let io = ScriptIo::new();
+    let mut fresh = self::venue(&io, 10_000_000);
+    let sell = limit_plan(
+        "t-confirm-sell",
+        "lot-1",
+        Side::Sell,
+        5,
+        Purpose::ProtectiveExit,
+        0,
+        20,
+    );
+    let order = order_of(&sell, TimeInForce::Day);
+    io.with(|s| s.create_answers = vec![TossSend::Accepted("ord-s".to_string())]);
+    let at = world.tick().unix_ns;
+    assert!(matches!(
+        fresh.submit(&order, at),
+        BrokerSubmitOutcome::Accepted { .. }
+    ));
+    let sent = io.with(|s| s.creates[0].clone());
+    assert_eq!(sent.confirm_high_value, Some(true), "a protective SELL");
+    assert_eq!(sent.body()["confirmHighValueOrder"], true);
+    // A BUY whose plan states no origin: not confirmed on a guess.
+    let unnoted = limit_plan("t-unnoted", "lot-2", Side::Buy, 1, Purpose::Add, 0, 21);
+    let unnoted = order_of(&unnoted, TimeInForce::Day);
+    assert_eq!(fresh.new_order(&unnoted).unwrap().confirm_high_value, None);
+
+    // Over Toss's per-order maximum: its own refusal, never retried, told.
+    io.with(|s| {
+        s.create_answers = vec![TossSend::Refused {
+            status: 422,
+            code: "max-order-amount-exceeded".to_string(),
+            message: String::new(),
+        }]
+    });
+    let big = limit_plan(
+        "t-confirm-big",
+        "lot-1",
+        Side::Sell,
+        5,
+        Purpose::ProtectiveExit,
+        0,
+        22,
+    );
+    let at = world.tick().unix_ns;
+    match fresh.submit(&order_of(&big, TimeInForce::Day), at) {
+        BrokerSubmitOutcome::Refused { refusal, code, .. } => {
+            assert_eq!(refusal, BrokerRefusal::PermanentReject);
+            assert_eq!(code, "MAX_ORDER_AMOUNT_EXCEEDED");
+        }
+        other => panic!("expected its own refusal, got {other:?}"),
+    }
+    assert!(
+        fresh
+            .status(&[], at)
+            .manual_intervention
+            .iter()
+            .any(|line| line.contains("MAX_ORDER_AMOUNT_EXCEEDED")),
+        "an operator is told"
+    );
+}
+
+/// Finding 7: a backup stop is a risk-reducing SELL — its conditional carries
+/// `confirmHighValueOrder: true`, created and modified.
+#[test]
+fn a_backup_stop_confirms_its_amount_created_and_modified() {
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    venue.seat_backups(Vec::new(), WALL_NS);
+    broker_state(&io, 10, Vec::new(), WALL_NS + 1);
+    venue.sync_backup_stops(&[lot("pos-1", 10, 1_000)], &mut ledger, WALL_NS + 2);
+    assert_eq!(
+        io.with(|s| s.conditional_creates[0].confirm_high_value),
+        Some(true)
+    );
+    venue.sync_backup_stops(&[lot("pos-1", 10, 1_100)], &mut ledger, WALL_NS + 3);
+    assert_eq!(
+        io.with(|s| s.conditional_modifies[0].1.confirm_high_value),
+        Some(true)
     );
 }
 

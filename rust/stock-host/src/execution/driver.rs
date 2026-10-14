@@ -3081,6 +3081,11 @@ impl ExecdDriver {
             report.intents_driven += 1;
         }
         let (approval, _) = self.lives[live].venue.approval_evidence();
+        // Finding 7: the order's confirmHighValueOrder follows its plan's
+        // origin (`toss_venue::confirm_high_value`), noted before the send.
+        self.lives[live]
+            .venue
+            .note_origin(intent_id, super::toss_venue::order_origin(&order));
         let mut view = LivePreflight::new(
             &self.venues.venues[tape].adapter,
             observed,
