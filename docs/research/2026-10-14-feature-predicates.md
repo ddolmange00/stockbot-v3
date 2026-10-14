@@ -139,7 +139,7 @@
 
 - 진입·점수·설명 4ae84623e · 공시 88fc42cc8 · `setup_pair_live`·`SetupContext` 7101778ae · 보유 플레이북 값 5a23263ca. 재생 비교 라벨(태그와 다른 곳)은 각 커밋 메시지.
 - 개체 입력: `Subject.setup`(`SetupContext { pair, scope, support, has_support, setup_v2, anchor_observed_ns, price_tf }`, 실효 timing·쌍 플레이북은 메서드), `Subject.score`(`ScoreInputs`), 앵커 `event_bar_end_ns`·`playbook`, `params` 키(소문자 snake: `cushion_ppm`·`zone_ppm`·`falling_closes`·`entry_hold`·`chase_bp`·`pivot_bars`·`warmup_<tf>`).
-- 원천: `set_sessions`(정규장, 직전 세션 포함·가장 이른 ready 이전부터), `set_disclosures`.
+- 원천: `set_sessions`(정규장, 직전 세션 포함·가장 이른 ready 이전부터), `set_disclosures`, `set_m1_received_through`(V7 — 그 종목 M1 을 러너에 넘긴 경로의 수신 시각, 둘이면 늦은 쪽: ① 수집기 REST 분 테이프 = placement 행 `tape_seen_age_ms` ② lake 꼬리(재생 경로, 수집기 없음) = 방출을 마친 커서 시각 ③ lake 시드 날 = 그 날 완료 시각 — 리드 6e), `subset(market, instrument)`(계좌 원천에서 한 종목 몫, de 러너).
 - 설명: `FeatureLayer::supply(..).explanation(i)` = 진입 기록·점수 카드·공시 (source, Hit).
 - 3순위(`halted`·`lower_limit`·`upper_limit_known`·`print_outside_daily_limit`·`print_split_shape`·`day_range_pos`·`rsi14_d1`·`regime_score`·`sector_score`·`designation_detail`)는 특징 열이 아님(de 2026-10-14 — effector·observe·예측 입력으로 host 에 남음) → 카탈로그에서 삭제.
 - 남은 것: zone 쪽(`res1_*`·`m15_high_since_judged`·`m5_reclaim_band`)·`session_structure_low_m3`·돌파 종류(de zone 단위 답 대기), BarStore 이관(de S6 뒤), 점수 읽기 이관(FEAT-SCORE-READINGS).
