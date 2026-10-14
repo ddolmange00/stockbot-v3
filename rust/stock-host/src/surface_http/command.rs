@@ -1810,7 +1810,21 @@ struct OrderAsk {
     /// reads it); `false` is not a value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     confirm_high_value: Option<bool>,
+    /// NEW_ENTRY: the playbook whose zone machine manages the lot, as 정민님
+    /// picks it (STAGE-BOUNDARIES §9-3, owner decision 2026-10-14) — one of
+    /// [`HUMAN_PLAYBOOKS`]; absent = none (the V4 axes only: raise-only stop,
+    /// breakeven, trailing, protective exits, no zone machine). The runtime
+    /// reads the scan's zones for it and refuses the entry when it cannot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    playbook: Option<String>,
 }
+
+/// The playbooks a human entry may name (§9-3): the pullback and the breakout
+/// playbook, spelled as the runtime spells them. The door never picks one.
+const HUMAN_PLAYBOOKS: [stock_strategy::playbook::Playbook; 2] = [
+    stock_strategy::playbook::Playbook::Pull,
+    stock_strategy::playbook::Playbook::Brk,
+];
 
 impl OrderAsk {
     /// The ledger key of each field that is present, in declaration order.
@@ -1825,6 +1839,7 @@ impl OrderAsk {
             ("stop_line", self.stop_line.is_some()),
             ("tp_line", self.tp_line.is_some()),
             ("confirm_high_value", self.confirm_high_value.is_some()),
+            ("playbook", self.playbook.is_some()),
         ]
         .into_iter()
         .filter_map(|(key, here)| here.then_some(key))
@@ -1849,6 +1864,7 @@ fn order_fields(kind: &str) -> &'static [&'static str] {
             "stop_line",
             "tp_line",
             "confirm_high_value",
+            "playbook",
         ],
         "ADD" => &[
             "order_type",
@@ -1882,6 +1898,7 @@ fn field_label(key: &str) -> &'static str {
         "stop_line" => "손절선",
         "tp_line" => "익절선",
         "confirm_high_value" => "고액 확인",
+        "playbook" => "플레이북",
         _ => "주문 칸",
     }
 }
@@ -2067,6 +2084,21 @@ fn order_payload(
                 PayloadValue::Amount(order_amount(key, text.trim(), scale)?),
             );
         }
+    }
+    if let Some(playbook) = &ask.playbook {
+        let Some(known) = HUMAN_PLAYBOOKS
+            .iter()
+            .find(|p| p.code() == playbook.as_str())
+        else {
+            return Err(invalid(
+                "playbook",
+                "눌림 · 돌파 플레이북 중 하나(없으면 이 칸을 보내지 않음 — 존 기계 없는 관리)",
+            ));
+        };
+        entries.insert(
+            "playbook".into(),
+            PayloadValue::Text(known.code().to_string()),
+        );
     }
     match ask.confirm_high_value {
         Some(true) => {
@@ -3020,6 +3052,33 @@ mod tests {
         assert_eq!(
             payload.get("confirm_high_value"),
             Some(&PayloadValue::Count(1))
+        );
+        // §9-3: the playbook rides on NEW_ENTRY as the runtime spells it; none is
+        // its absence, any other word is refused, and no other kind takes it.
+        assert_eq!(payload.get("playbook"), None);
+        let mut pulled = entry.clone();
+        pulled["playbook"] = json!(stock_strategy::playbook::Playbook::Pull.code());
+        let payload_pb = order_payload("NEW_ENTRY", "KR", Some(&ask(pulled))).unwrap();
+        assert_eq!(
+            payload_pb.get("playbook"),
+            Some(&PayloadValue::Text("PB_PULL".into()))
+        );
+        for word in ["none", "PB_BRK_PB", "pb_pull", ""] {
+            let mut fields = entry.clone();
+            fields["playbook"] = json!(word);
+            assert_eq!(
+                refused("NEW_ENTRY", "KR", fields),
+                "DESK_ORDER_FIELD_INVALID",
+                "{word:?}"
+            );
+        }
+        assert_eq!(
+            refused(
+                "ADD",
+                "KR",
+                json!({"order_type": "MARKET", "qty": "1", "tif": "DAY", "playbook": "PB_BRK"})
+            ),
+            "DESK_ORDER_FIELD_INVALID"
         );
         let us = json!({"instrument_id": "US:BRK.B", "side": "BUY", "order_type": "LIMIT",
             "qty": "3", "limit_price": "412.5", "tif": "CLS", "stop_line": "398.1234"});
