@@ -103,6 +103,10 @@ pub const HUMAN_QUOTE_UNUSABLE: &str = "HUMAN_QUOTE_UNUSABLE";
 pub const HUMAN_ORDER_BLOCKED: &str = "HUMAN_ORDER_BLOCKED";
 /// `REFUSED`: the runner cannot form the order (cause = why).
 pub const HUMAN_ORDER_UNPLACEABLE: &str = "HUMAN_ORDER_UNPLACEABLE";
+/// `REFUSED`: a person's buy of a held pair — an `ADD`, a second `NEW_ENTRY`, an entry's remainder
+/// — at or under a held lot's stop, the line that invalidates it (`AGENTS.md` §2, owner 10-15;
+/// cause = the price and the stop). Below the average above the stop is theirs to choose.
+pub const BELOW_INVALIDATION: &str = "BELOW_INVALIDATION";
 /// `APPLIED`: a person's stop raise moved the lot's stop (cause = `<from>-><to>`, lead 6e 10-15).
 pub const HUMAN_STOP_RAISED: &str = "HUMAN_STOP_RAISED";
 /// `APPLIED`: a person's `TP_LINE`, or correction of their take-profit's touch order, set or moved

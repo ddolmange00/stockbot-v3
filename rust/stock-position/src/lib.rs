@@ -148,7 +148,7 @@ pub use policies::{
     align_stop,
 };
 pub use policy::{HoldPolicy, PolicyContext, PositionPolicy, PromotionGate};
-pub use reducer::{human_add_required_stop, reduce_position};
+pub use reducer::{human_add_budget, reduce_position};
 pub use state::{
     BasisRebase, EntryOpen, EntryOrder, ExitOrder, FillId, KillState, LadderQuantities, LadderRung,
     LotOrigin, OrderId, OrderProgress, PlannedLadder, PositionOpen, PositionPhase, PositionState,

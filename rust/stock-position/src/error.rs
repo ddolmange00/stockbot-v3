@@ -29,6 +29,10 @@ code_enum! {
         PlannedLadderOnly => "PLANNED_LADDER_ONLY",
         /// §7 `불타기`: pyramiding requires the position to be in profit.
         PyramidWhileLosing => "PYRAMID_WHILE_LOSING",
+        /// `AGENTS.md` §2's line (정민님 2026-10-15, owner-decision 6): a person's buy of a held
+        /// lot — below its average or not — is above the lot's stop in force, the line that
+        /// invalidates it; at or under it the buy is refused, and the stop never falls.
+        BelowInvalidation => "BELOW_INVALIDATION",
         /// §8 `kill switch`: no new BUY/ADD while the kill is engaged.
         KillNewRiskBlocked => "KILL_NEW_RISK_BLOCKED",
         /// §5-2 / §7-1: no new BUY/ADD while a full exit is in force
