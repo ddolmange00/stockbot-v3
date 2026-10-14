@@ -1650,3 +1650,15 @@ kind = "fault"
 severity = "warn"
 measure = ["ops_alert"]
 legacy = true
+
+# 실거래 집행(wk/6e-livex) — 보유 보호 읽기.
+
+[[reason]]
+code = "LIVE_PROTECTION_UNREAD"
+ko = "실거래 보유의 보호 기준을 읽지 못함"
+detail = "실거래 집행이 런타임 장부에서 보유의 예비 손절 기준을 읽지 못함 — 예비 손절을 새로 걸거나 고치지 못한다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
