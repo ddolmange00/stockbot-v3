@@ -1279,6 +1279,42 @@ owner = "de"
 note = "the RefusedToday state's date is the market's local date now (entry_refusals)"
 
 [[predicate]]
+name = "draft_stale"
+unknown = "skip"
+owner = "de"
+note = "the candidate record is no longer the draft's trigger: absent or closed, another scenario, an earlier tick's trigger, ordered under another intent, another entry state, before its floor, its revision exhausted (plan.rs standing: STALE_DRAFT)"
+
+[[predicate]]
+name = "draft_already_ordered"
+unknown = "skip"
+owner = "de"
+note = "the candidate is ordered under this draft's intent (standing: ALREADY_ORDERED)"
+
+[[predicate]]
+name = "draft_expired"
+unknown = "skip"
+owner = "de"
+note = "the draft's scenario expired by now - the scan's TTL closes it (standing: EXPIRED_DRAFT)"
+
+[[predicate]]
+name = "intent_registered"
+unknown = "skip"
+owner = "de"
+note = "the account's registered intents hold the draft's intent (gate 1: the candidate is only marked ordered)"
+
+[[predicate]]
+name = "starter_stale"
+unknown = "skip"
+owner = "de"
+note = "starter_standing refuses the starter draft (STARTER_STALE)"
+
+[[predicate]]
+name = "in_starter_band"
+unknown = "skip"
+owner = "de"
+note = "the starter's price is inside its band below E (decide_starter_band, the one definition the runner, the planner and the hot set read - M17)"
+
+[[predicate]]
 name = "entry_hold_window_open"
 unknown = "skip"
 owner = "de"

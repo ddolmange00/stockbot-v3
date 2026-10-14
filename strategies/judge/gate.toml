@@ -6,9 +6,11 @@
 # request is held (hold - today's HoldReason); an entry request is refused (record - today's
 # no-trade condition code, the trigger released by the effector with that code unless the row
 # names its own release - a score refusal's WATCH_BELOW_THRESHOLD, H9; a starter's refusal is
-# written STARTER_REFUSED(<code>) as plan_starters does). A row left undecided by a hold atom (truth
-# unread, the market event unseen) stops the request the same way, its cause kept. No true
-# row: the request passes.
+# written STARTER_REFUSED(<code>) as plan_starters does). A draft that no longer stands is
+# skipped first (row 0: its code, no no-trade row; a registered intent only marks the candidate
+# ordered, g0r - the effector). A row left undecided by a hold atom (truth unread, the market
+# event unseen) stops the request the same way, its cause kept. No true row: the request
+# passes.
 #
 # Every gate is an AND, so one order changes no pass or hold - only which code is left when two
 # hold at once (map I). Side effects kept: a protective request held for a working sell first
@@ -57,6 +59,54 @@ event = "request"
 when = "class_entry AND refused_today"
 do = ["candidate.release_trigger(ENTRY_REFUSED_THIS_SESSION)"]
 code = "ENTRY_REFUSED_THIS_SESSION"
+
+# ── 0 the draft still stands (plan.rs standing, gate 1; plan_starters 1-2): a skip writes no
+# no-trade row and moves nothing - its code is the skip's; a trigger held for its truth or quote
+# whose draft no longer stands is released TRUTH_HOLD_ENDED (hold_for_truth) ──────────────────
+
+[[row]]
+id = "g0h"
+state = ["HeldTruth", "HeldQuote"]
+event = "request"
+when = "class_entry AND NOT class_starter AND (draft_stale OR draft_already_ordered OR draft_expired)"
+next = "Requested"
+do = ["candidate.release_trigger(TRUTH_HOLD_ENDED)"]
+code = "TRUTH_HOLD_ENDED"
+
+[[row]]
+id = "g0a"
+event = "request"
+when = "class_entry AND NOT class_starter AND draft_stale"
+code = "STALE_DRAFT"
+
+[[row]]
+id = "g0b"
+event = "request"
+when = "class_entry AND NOT class_starter AND draft_already_ordered"
+code = "ALREADY_ORDERED"
+
+[[row]]
+id = "g0c"
+event = "request"
+when = "class_entry AND NOT class_starter AND draft_expired"
+code = "EXPIRED_DRAFT"
+
+[[row]]
+id = "g0r"
+event = "request"
+when = "class_entry AND NOT class_starter AND intent_registered"
+
+[[row]]
+id = "g0s1"
+event = "request"
+when = "class_starter AND starter_stale"
+code = "STARTER_STALE"
+
+[[row]]
+id = "g0s2"
+event = "request"
+when = "class_starter AND NOT in_starter_band"
+code = "STARTER_INELIGIBLE"
 
 # ── 1-2 the lot's books (M1: first, every class) ────────────────────────────────
 

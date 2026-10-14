@@ -158,6 +158,7 @@ fn every_class_stops_at_its_gate_as_traced() {
         ("class_pyramid", pattern("FFFFTFFFF FFFFFFFF")),
         ("class_entry", pattern("FFFFFFFFF TTTTTTTT")),
         ("class_starter", pattern("FFFFFFFFF FFFTFFFF")),
+        ("in_starter_band", pattern("FFFFFFFFF FFFTFFFF")),
         ("manage_window", pattern("TTTTTTTTF TTTTTTTT")),
         ("matching_window", pattern("TFTTTTTTT TTTTTTTT")),
         ("add_window_open", pattern("TTTTTTTTT TTTTTTTT")),
@@ -298,6 +299,7 @@ fn a_score_refusal_releases_its_trigger_watch_below_threshold() {
     let columns = vec![
         ("class_entry", pattern("TTT")),
         ("class_starter", pattern("FFT")),
+        ("in_starter_band", pattern("FFT")),
         ("session_regular", pattern("TTT")),
         ("session_known", pattern("TTT")),
         ("add_window_open", pattern("TTT")),
@@ -327,4 +329,52 @@ fn a_score_refusal_releases_its_trigger_watch_below_threshold() {
         ]
     );
     assert_eq!(decision_actions(&out[2]), ["Record(CAPITAL_DENY)"]);
+}
+
+/// The draft's standing first (plan.rs standing, gate 1; plan_starters 1-2):
+///
+/// | # | request | state | facts | row |
+/// |---|---|---|---|---|
+/// | 0 | trigger | HeldTruth | the draft went stale | g0h: released TRUTH_HOLD_ENDED → Requested |
+/// | 1 | trigger | Requested | the draft went stale | g0a: skipped STALE_DRAFT |
+/// | 2 | trigger | Requested | its intent registered | g0r: only marked ordered |
+/// | 3 | starter | Requested | starter_standing refuses | g0s1: STARTER_STALE |
+#[test]
+fn a_draft_that_no_longer_stands_is_skipped_first() {
+    let catalogue = catalogue();
+    let gate = Table::<Gate>::load(GATE, &catalogue, &Spelled).expect("gate");
+    let subjects = [
+        GateState::HeldTruth,
+        GateState::Requested,
+        GateState::Requested,
+        GateState::Requested,
+    ]
+    .iter()
+    .map(|state| Subject {
+        state: *state,
+        event: Some("request".to_owned()),
+    })
+    .collect::<Vec<_>>();
+    let columns = vec![
+        ("class_entry", pattern("TTTT")),
+        ("class_starter", pattern("FFFT")),
+        ("draft_stale", pattern("TTFF")),
+        ("intent_registered", pattern("FFTF")),
+        ("starter_stale", pattern("FFFT")),
+        ("in_starter_band", pattern("FFFT")),
+    ];
+    let input = MatrixInput {
+        columns: ColumnInput::new(4, columns).expect("columns"),
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &gate.predicates()).expect("atoms");
+    let out = decide_batch(&gate, &subjects, &atoms).expect("decided");
+    let rows: Vec<String> = out.iter().map(chain_row).collect();
+    assert_eq!(rows, ["g0h", "g0a", "g0r", "g0s1"]);
+    assert_eq!(
+        decision_actions(&out[0]),
+        ["ReleaseTrigger(TRUTH_HOLD_ENDED)"]
+    );
+    assert_eq!(next(&out[0]), Some(GateState::Requested));
+    assert!(decision_actions(&out[1]).is_empty());
 }
