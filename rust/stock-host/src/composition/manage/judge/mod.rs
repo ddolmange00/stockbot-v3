@@ -222,7 +222,7 @@ impl FeatureRow<'_> {
 }
 
 /// What one table's matrix for one event reads, resolved at boot.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Reads {
     /// Every predicate the event's rows read: what the matrix builds.
     predicates: BTreeSet<String>,
@@ -239,7 +239,7 @@ pub(super) struct Reads {
 
 /// The tables the runtime boots on and what each matrix reads.
 #[derive(Clone, Debug)]
-pub(in crate::composition) struct Judgment {
+pub struct Judgment {
     set: TableSet,
     reads: BTreeMap<(&'static str, &'static str), Reads>,
 }
@@ -248,7 +248,11 @@ impl Judgment {
     /// Loads the shipped table set against the reason registry (design §12-1 B) and resolves
     /// every matrix the host builds: a set that fails a check, or a name no arm supplies,
     /// refuses the boot.
-    pub(in crate::composition) fn boot() -> Result<Judgment, ManageError> {
+    ///
+    /// # Errors
+    ///
+    /// [`ManageError::Judgment`] (or the table set's own refusal) naming what does not resolve.
+    pub fn boot() -> Result<Judgment, ManageError> {
         let set = TableSet::shipped()?;
         let mut reads = BTreeMap::new();
         let catalogue = &set.catalogue;
@@ -340,9 +344,41 @@ impl Judgment {
             read,
         );
         let predicates = set.gate.predicates_for(Some("request"));
-        let read =
-            resolve::<request::RequestCtx<'static>>(catalogue, Gate::ID, "request", predicates)?;
+        let read = resolve::<request::RequestCtx<'static>>(
+            catalogue,
+            Gate::ID,
+            "request",
+            predicates.clone(),
+        )?;
+        // A trigger's request through the same rows (`plan::gate`): its own arms for the same
+        // names — one matrix shape, whichever family a request is of.
+        let entry = resolve::<crate::composition::plan::gate::EntryCtx<'static>>(
+            catalogue,
+            Gate::ID,
+            "request",
+            predicates,
+        )?;
+        if entry != read {
+            return Err(ManageError::Judgment(format!(
+                "the gate's request rows resolve differently for a lot ({read:?}) and an entry \
+                 ({entry:?})"
+            )));
+        }
         reads.insert((Gate::ID, "request"), read);
+        // The venue's refusal of a candidate's own entry: the session's latch (`t0r`).
+        let predicates = set
+            .gate
+            .predicates_for(Some(crate::composition::plan::gate::ENTRY_REJECTED));
+        let read = resolve::<crate::composition::plan::gate::EntryCtx<'static>>(
+            catalogue,
+            Gate::ID,
+            crate::composition::plan::gate::ENTRY_REJECTED,
+            predicates,
+        )?;
+        reads.insert(
+            (Gate::ID, crate::composition::plan::gate::ENTRY_REJECTED),
+            read,
+        );
         // The scan's: a candidate's entry on a view (`scan::entry`).
         let predicates = set.entry.predicates_for(Some(ENTRY_EVENT));
         let read = resolve::<crate::composition::scan::entry::CandidateCtx>(

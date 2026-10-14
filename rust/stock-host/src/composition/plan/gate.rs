@@ -1,0 +1,830 @@
+//! A trigger's request through the gate table (S6 E4a, preservation map I;
+//! `strategies/judge/gate.toml` on `request`, class `E`): a draft's gates are the table's rows in
+//! the tag's order — the session's refusal latch (`t0`), the draft's standing (`g0*`), the account
+//! (`g8be`, `g8de`, `g9s`), the package and the facts (`g10*`), the session (`g5e*`), broker truth
+//! (`g11*`), the instrument (`g12*`), A11 and A16 (`g13e*`), the market event (`g14e`), the quote
+//! (`g15*`), VI (`g16e*`), the score (`g19c*`) and the sizing (`g19e*`) — decided by the one
+//! interpreter over the matrix of [`EntryCtx`] and the feature layer's state columns
+//! (`truth_state`, `quote_state`, `vi_state`, `disclosure_gate`, `designation_state`,
+//! `market_event_age_ns`).
+//!
+//! # Checks with payload
+//!
+//! Each host predicate is the planner's own check (`super::usability`, `super::standing`,
+//! `super::session_refusal` …): its arm is whether the check refuses, and the decided row's record
+//! is that check's refusal — the tag's text, gate and quality. A row of a feature-layer column
+//! words its record from the planner's facts the same way (`super::truth_refusal`,
+//! `super::quote_refusal` …), as does a row the column left undecided (its cause kept: broker
+//! truth unread, A11's input missing, no market event) — the tag refused those.
+//!
+//! # Parity (lead 6e 10-14, until phase B words from the feature layer's explanation)
+//!
+//! The planner's checks of those columns are a second reading of the same inputs: where the table
+//! stops on such a row the planner's check must refuse — with the row's code, where its text
+//! carries one — and every such check the chain read before the decided row (the whole chain, for
+//! a request that passes) must not. A disagreement is a defect, [`PlanError::Internal`], never a
+//! fallback text. It reaches entry planning only: a held lot's protective path never reads it.
+//!
+//! # Sizing, two passes
+//!
+//! A request the rows pass is sized (`super::size`, `super::size_tranche_one`); a sizing refusal
+//! is decided again with its family's atom (`entry_size_*`, `g19e*`), so the table names it.
+//!
+//! # Holds
+//!
+//! A Shadow batch's triggers refused for their broker truth or quote (`g11h`, `g15h`) while
+//! [`TRUTH_HOLD_NS`] has not passed since the first hold leave no row: the runner keeps them
+//! (`HeldTruth`, `HeldQuote`, `PlanBatch::held`) and judges them again next tick; a held one whose
+//! draft no longer stands is released `TRUTH_HOLD_ENDED` (`g0h`, `PlanBatch::released`). A batch
+//! without holds (a paper account, the gate preview) records them as the tag did.
+
+use std::collections::BTreeMap;
+
+use stock_domain::candidate::CandidateId;
+use stock_domain::exec_mode::ExecutionMode;
+use stock_domain::market::MarketId;
+use stock_domain::numeric::Fixed;
+use stock_execution::ENTRY_BLOCK_TIER_NS;
+use stock_features::{Sources, Subject, SubjectAnchors};
+use stock_judge::columns::{input_missing, input_unsupported};
+use stock_judge::machines::{Gate as GateMachine, GateState};
+use stock_judge::{Decision, Decisions, Machine, Outcome as Chain, Row, Verb, decide_batch};
+use stock_runtime::no_trade::NoTradeReason;
+
+use super::super::manage::judge::{
+    self, Family, FeatureSubject, Judgment, Number, StateArm, Truth, number, truth,
+};
+use super::{
+    GateInput, Outcome, PlanError, PlanInput, Prepared, Refusal, ScoreRefusal, Sizing, Standing,
+    TRUTH_HOLD_NS, UnusableKind, account_refusal, below_threshold, designation_refusal,
+    disclosure_refusal, event_refusal, held_refusal, internal, playbook_card, quote_refusal,
+    scope_refusal, session_refusal, size, size_tranche_one, standing, stop_refusal, taken_refusal,
+    truth_refusal, vi_refusal, working_refusal,
+};
+
+/// The gate table's event of a request.
+const REQUEST: &str = "request";
+
+/// The gate table's event of the venue's refusal of a candidate's own entry (`t0r`).
+pub(in crate::composition) const ENTRY_REJECTED: &str = "entry_rejected";
+
+/// One trigger's request as the gate table's host arms read it.
+pub(in crate::composition) struct EntryCtx<'a> {
+    /// What the feature layer reads of it: the draft's instrument.
+    subject: Subject,
+    /// The venue refused the candidate's own entry this session (review C X2).
+    refused_today: bool,
+    /// What its gates read; `None` = nothing read — a trigger whose entry was refused this
+    /// session, stopped by the latch before any fact ([`refused_this_session`]), or the venue's
+    /// refusal itself ([`entry_rejected`]).
+    read: Option<Read<'a>>,
+}
+
+/// What a trigger's gates read.
+struct Read<'a> {
+    entry: &'a Prepared<'a>,
+    input: &'a PlanInput<'a>,
+    /// The record's standing (`super::standing`): `None` = it stands.
+    standing: Option<&'a Standing>,
+    /// The instruments sized earlier in this batch, by the candidate that took each.
+    claimed: &'a BTreeMap<String, CandidateId>,
+    /// A hold may start or go on (module doc, "Holds").
+    hold_window: bool,
+    /// The playbook card's refusal (`super::below_threshold`).
+    score: Option<&'a (ScoreRefusal, Refusal)>,
+    /// The sizing's refusal, on the second pass.
+    size: Option<&'a Refusal>,
+}
+
+impl Read<'_> {
+    /// The draft's instrument's facts, when the planner has them.
+    fn facts(&self) -> Result<&super::InstrumentFacts, String> {
+        self.input
+            .market
+            .instruments
+            .get(self.entry.instrument.as_str())
+            .ok_or_else(|| input_missing("instrument_facts"))
+    }
+
+    /// Why the draft's package or facts cannot be sized, if they cannot.
+    fn unusable(&self) -> Option<UnusableKind> {
+        self.entry
+            .usable
+            .as_ref()
+            .err()
+            .map(|unusable| unusable.kind)
+    }
+
+    /// The record's skip code, when it no longer stands.
+    fn skipped(&self) -> Option<&'static str> {
+        match self.standing {
+            Some(Standing::Skip(skipped)) => Some(skipped.code),
+            Some(Standing::Registered) | None => None,
+        }
+    }
+
+    /// The sizing's refusal's §15 reason.
+    fn sized_out(&self) -> Option<NoTradeReason> {
+        self.size.map(|refusal| refusal.reason)
+    }
+}
+
+/// What `c`'s gates read, or why nothing was read.
+fn read<'c>(c: &'c EntryCtx<'_>) -> Result<&'c Read<'c>, String> {
+    c.read.as_ref().ok_or_else(|| input_missing("draft"))
+}
+
+impl Family for EntryCtx<'_> {
+    fn features(_machine: &str, _event: &str) -> &'static [&'static str] {
+        &[]
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn supplied(name: &str) -> Option<Truth<Self>> {
+        match name {
+            // ── the request's class: a trigger (a starter's are E4b's) ──
+            "class_entry" => truth(|_, _| Ok(true)),
+            "class_starter" | "starter_stale" => truth(|_, _| Ok(false)),
+            "refused_today" => truth(|c, _| Ok(c.refused_today)),
+            // ── the draft's standing (`super::standing`) ──
+            "draft_stale" => truth(|c, _| read(c).map(|r| r.skipped() == Some(super::STALE_DRAFT))),
+            "draft_already_ordered" => {
+                truth(|c, _| read(c).map(|r| r.skipped() == Some(super::ALREADY_ORDERED)))
+            }
+            "draft_expired" => {
+                truth(|c, _| read(c).map(|r| r.skipped() == Some(super::EXPIRED_DRAFT)))
+            }
+            "intent_registered" => {
+                truth(|c, _| read(c).map(|r| matches!(r.standing, Some(Standing::Registered))))
+            }
+            // ── the account (`PlanAccount::block`, `scope_block`) ──
+            "new_risk_blocked" => truth(|c, _| read(c).map(|r| r.input.account.new_risk_blocked())),
+            "draining" => truth(|c, _| read(c).map(|r| r.input.account.draining)),
+            "kill_scope_engaged" => {
+                truth(|c, _| read(c).map(|r| scope_refusal(r.entry, r.input.account).is_some()))
+            }
+            // ── the package and the facts (`super::usability`) ──
+            "capital_policy_unsupported" => {
+                truth(|c, _| read(c).map(|r| r.unusable() == Some(UnusableKind::CapitalPolicy)))
+            }
+            "risk_budget_unsupported" => {
+                truth(|c, _| read(c).map(|r| r.unusable() == Some(UnusableKind::RiskBudget)))
+            }
+            "accumulation_plan_unsupported" => {
+                truth(|c, _| read(c).map(|r| r.unusable() == Some(UnusableKind::AccumulationPlan)))
+            }
+            "facts_missing" => {
+                truth(|c, _| read(c).map(|r| r.unusable() == Some(UnusableKind::FactsMissing)))
+            }
+            "facts_market_mismatch" => {
+                truth(|c, _| read(c).map(|r| r.unusable() == Some(UnusableKind::MarketMismatch)))
+            }
+            "facts_scale_mismatch" => {
+                truth(|c, _| read(c).map(|r| r.unusable() == Some(UnusableKind::ScaleMismatch)))
+            }
+            "facts_adv_negative" => {
+                truth(|c, _| read(c).map(|r| r.unusable() == Some(UnusableKind::AdvNegative)))
+            }
+            // ── the session (`super::session_refusal`) ──
+            "session_known" => truth(|c, _| read(c)?.facts().map(|f| f.session.is_some())),
+            "session_regular" => truth(|c, _| {
+                read(c)?
+                    .facts()
+                    .map(|f| f.session == Some(super::SessionState::Regular))
+            }),
+            // An entry's window: regular now and a minute on (`SESSION_CLOSING`).
+            "add_window_open" => truth(|c, _| {
+                read(c)?.facts().map(|f| {
+                    f.session == Some(super::SessionState::Regular)
+                        && f.session_after_lead == Some(super::SessionState::Regular)
+                })
+            }),
+            // ── a hold (module doc, "Holds") ──
+            "entry_hold_window_open" => truth(|c, _| read(c).map(|r| r.hold_window)),
+            // ── the instrument ──
+            "instrument_held" => {
+                truth(|c, _| read(c).map(|r| held_refusal(r.entry, r.input.account).is_some()))
+            }
+            "instrument_working" => {
+                truth(|c, _| read(c).map(|r| working_refusal(r.entry, r.input.account).is_some()))
+            }
+            "instrument_claimed_earlier" => {
+                truth(|c, _| read(c).map(|r| taken_refusal(r.entry, r.claimed).is_some()))
+            }
+            "risk_sizing" => truth(|c, _| {
+                read(c).map(|r| {
+                    matches!(&r.entry.usable, Ok(usable) if matches!(usable.sizing, Sizing::Risk { .. }))
+                })
+            }),
+            "scenario_has_stop" => {
+                truth(|c, _| read(c).map(|r| r.entry.draft.scenario.coordinates().stop().is_some()))
+            }
+            "replay_mode" => truth(|c, _| read(c).map(|r| r.input.mode == ExecutionMode::Replay)),
+            // ── the score (`super::below_threshold`) and the sizing ──
+            "entry_score_coverage_low" => truth(|c, _| {
+                read(c).map(|r| matches!(r.score, Some((ScoreRefusal::CoverageLow, _))))
+            }),
+            "entry_score_below_threshold" => truth(|c, _| {
+                read(c).map(|r| matches!(r.score, Some((ScoreRefusal::BelowThreshold, _))))
+            }),
+            "entry_size_safety_deny" => {
+                truth(|c, _| read(c).map(|r| r.sized_out() == Some(NoTradeReason::SafetyDeny)))
+            }
+            "entry_size_capital_deny" => {
+                truth(|c, _| read(c).map(|r| r.sized_out() == Some(NoTradeReason::CapitalDeny)))
+            }
+            "entry_size_liquidity_deny" => {
+                truth(|c, _| read(c).map(|r| r.sized_out() == Some(NoTradeReason::LiquidityDeny)))
+            }
+            "entry_size_data_not_ready" => {
+                truth(|c, _| read(c).map(|r| r.sized_out() == Some(NoTradeReason::DataNotReady)))
+            }
+            // ── another class's questions: a held lot's ──
+            "class_protective"
+            | "class_discretionary"
+            | "class_reduce"
+            | "class_raise"
+            | "class_add"
+            | "class_pyramid"
+            | "request_binds_exit"
+            | "request_extended"
+            | "request_stop_breach"
+            | "contradicted"
+            | "unknown_recovery"
+            | "x_exit_decided"
+            | "lot_open_or_reducing"
+            | "unknown_buy"
+            | "lot_kill_engaged"
+            | "sell_working"
+            | "reissue_backoff_holds"
+            | "sell_ceiling_zero"
+            | "ledger_lt_qty"
+            | "ledger_le_zero"
+            | "reduce_qty_gt_ledger"
+            | "pm_no_positive_r"
+            | "decision_data_actionable"
+            | "manage_window"
+            | "matching_window"
+            | "ext_order_window"
+            | "unquoted_adds"
+            | "warn_freeze"
+            | "paper_not_tradable"
+            | "ca_unresolved"
+            | "add_live"
+            | "add_limit_off_scale"
+            | "pyramid_size_liquidity"
+            | "pyramid_size_notional_cap"
+            | "pyramid_sizing_refused"
+            | "pyramid_cash_short"
+            | "plan_rungs_open" => truth(|_, _| Ok(false)),
+            _ => None,
+        }
+    }
+
+    fn state(_name: &str) -> Option<StateArm<Self>> {
+        None
+    }
+
+    fn param(name: &str) -> Option<Number<Self>> {
+        match name {
+            // New risk stops at a market event 15 minutes old (STRATEGY.md §8, map A1.7).
+            "market_stale_ns" => number(|_, _| {
+                Fixed::new(ENTRY_BLOCK_TIER_NS, 0).map_err(|_| input_unsupported("market_event"))
+            }),
+            _ => None,
+        }
+    }
+}
+
+impl FeatureSubject for EntryCtx<'_> {
+    fn subject(&self) -> Subject {
+        self.subject.clone()
+    }
+}
+
+/// The feature layer's subject of an entry on `instrument`: the instrument alone — the state
+/// columns read its sources, no anchor, no setup, no score.
+fn subject(market: MarketId, instrument: &str) -> Subject {
+    Subject {
+        market,
+        instrument: instrument.to_owned(),
+        session: None,
+        anchors: SubjectAnchors::default(),
+        params: BTreeMap::new(),
+        setup: None,
+        score: None,
+    }
+}
+
+/// A feature-layer state column the gate's entry rows read, and the planner's check of it (module
+/// doc, "Parity").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Column {
+    /// `truth_state` (`g11h`, `g11e*`).
+    Truth,
+    /// `disclosure_gate` (`g13ea`, `g13eb`).
+    Disclosure,
+    /// `designation_state` (`g13ec`, `g13ed`).
+    Designation,
+    /// `market_event_age_ns` (`g14e`).
+    Event,
+    /// `quote_state` (`g15h`, `g15e*`).
+    Quote,
+    /// `vi_state` (`g16e*`).
+    Vi,
+}
+
+/// The columns, in no particular order (each is placed by its rows).
+const COLUMNS: [Column; 6] = [
+    Column::Truth,
+    Column::Disclosure,
+    Column::Designation,
+    Column::Event,
+    Column::Quote,
+    Column::Vi,
+];
+
+impl Column {
+    /// The column of an entry's record `code`.
+    fn of_code(code: &str) -> Option<Column> {
+        Some(match code {
+            "TRUTH_LAPSED" | "TRUTH_MISSING" | "TRUTH_DIVERGED" | "TRUTH_RECOVERING"
+            | "TRUTH_UNREADABLE" | "TRUTH_NOT_FRESH" => Column::Truth,
+            "DISCLOSURE_BLOCK" | "DISCLOSURE_UNKNOWN" => Column::Disclosure,
+            "DESIGNATION_BLOCK" | "DESIGNATION_UNKNOWN" => Column::Designation,
+            "STALE_ESCALATION" => Column::Event,
+            "QUOTE_ABSENT" | "QUOTE_AHEAD" | "QUOTE_STALE" | "QUOTE_UNHEALTHY" => Column::Quote,
+            "VI_ACTIVE" | "VI_RESUME_HOLD" | "VI_UNKNOWN" => Column::Vi,
+            _ => return None,
+        })
+    }
+
+    /// The column an entry's `row` reads: its hold's (`HeldTruth`, `HeldQuote`), else its
+    /// record's code's. A held lot's rows (a `hold` action, no record) are none.
+    fn of_row(row: &Row<GateMachine>) -> Option<Column> {
+        match row.next {
+            Some(GateState::HeldTruth) => return Some(Column::Truth),
+            Some(GateState::HeldQuote) => return Some(Column::Quote),
+            _ => {}
+        }
+        if !row.actions.iter().any(|action| action.verb == Verb::Record) {
+            return None;
+        }
+        Column::of_code(row.code.as_deref()?)
+    }
+
+    /// The planner's check of the column (the tag's gate 3 rows, in its words).
+    fn check(self, r: &Read<'_>) -> Option<Refusal> {
+        let (entry, input) = (r.entry, r.input);
+        let now = input.at.decision_at_ns();
+        if self == Column::Truth {
+            return truth_refusal(entry, input.account, now);
+        }
+        let facts = r.facts().ok()?;
+        match self {
+            Column::Truth => None,
+            Column::Disclosure => disclosure_refusal(entry, facts),
+            Column::Designation => designation_refusal(entry, facts, input.mode),
+            Column::Event => event_refusal(facts, now),
+            Column::Quote => quote_refusal(facts, input, now),
+            Column::Vi => vi_refusal(entry, facts, input.mode, now),
+        }
+    }
+
+    /// Whether the check's text leads with the row's code (`QUOTE_STALE: …`): broker truth's only
+    /// when the account's rows were read (else the tag's plain wording), the market event's never.
+    fn coded(self, r: &Read<'_>) -> bool {
+        match self {
+            Column::Truth => r.input.account.broker_truth.is_some(),
+            Column::Event => false,
+            Column::Disclosure | Column::Designation | Column::Quote | Column::Vi => true,
+        }
+    }
+}
+
+/// Module doc, "Parity": every column whose first entry row precedes row `at` left the planner's
+/// check silent; `own`, the column of the row itself, is checked by the caller.
+fn parity(
+    rows: &[Row<GateMachine>],
+    at: usize,
+    own: Option<Column>,
+    r: &Read<'_>,
+) -> Result<(), PlanError> {
+    for column in COLUMNS {
+        if Some(column) == own {
+            continue;
+        }
+        let Some(first) = rows
+            .iter()
+            .position(|row| Column::of_row(row) == Some(column))
+        else {
+            continue;
+        };
+        if first < at
+            && let Some(refusal) = column.check(r)
+        {
+            return Err(internal(format!(
+                "gate: {} passed the feature layer's {column:?} column at gate.{} where the \
+                 planner refuses it: {}",
+                r.entry.draft.candidate_id, rows[first].id, refusal.condition
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The record of an entry's row of `code` (module doc, "Checks with payload").
+fn payload(code: &str, r: &Read<'_>) -> Option<Refusal> {
+    let (entry, input) = (r.entry, r.input);
+    let now = input.at.decision_at_ns();
+    match code {
+        "NEW_RISK_BLOCKED" | "DRAINING" => account_refusal(entry, input.account),
+        "KILL_SCOPE_ENGAGED" => scope_refusal(entry, input.account),
+        "UNSUPPORTED_CAPITAL_POLICY"
+        | "UNSUPPORTED_RISK_BUDGET"
+        | "UNSUPPORTED_ACCUMULATION_PLAN"
+        | "FACTS_MISSING"
+        | "MARKET_MISMATCH"
+        | "SCALE_MISMATCH"
+        | "ADV_NEGATIVE" => entry
+            .usable
+            .as_ref()
+            .err()
+            .map(|unusable| unusable.refusal.clone()),
+        "SESSION_CLOSING" | "SESSION_NOT_REGULAR" | "SESSION_UNKNOWN" => r
+            .facts()
+            .ok()
+            .and_then(|facts| session_refusal(entry, facts, now)),
+        "INSTRUMENT_HELD" => held_refusal(entry, input.account),
+        "INSTRUMENT_WORKING" => working_refusal(entry, input.account),
+        "INSTRUMENT_TAKEN" => taken_refusal(entry, r.claimed),
+        "NO_PRICE_STOP" => entry
+            .usable
+            .as_ref()
+            .ok()
+            .and_then(|usable| stop_refusal(entry, usable)),
+        "SCORE_COVERAGE_LOW" | "SCORE_BELOW_THRESHOLD" => {
+            r.score.map(|(_, refusal)| refusal.clone())
+        }
+        "SAFETY_DENY" | "CAPITAL_DENY" | "LIQUIDITY_DENY" | "DATA_NOT_READY" => r.size.cloned(),
+        _ => Column::of_code(code).and_then(|column| column.check(r)),
+    }
+}
+
+/// What the gate rows made of one pass over a draft.
+enum Pass {
+    /// The draft's outcome, the rows' own.
+    Decided(Outcome),
+    /// No row stopped it: the sizing decides.
+    Passed,
+}
+
+/// The marker of a row's `candidate.release_trigger`, when it has one.
+fn release_of(decision: &Decision<GateMachine>) -> Option<&str> {
+    decision
+        .actions
+        .iter()
+        .find(|action| action.verb == Verb::ReleaseTrigger)
+        .and_then(|action| action.args.first())
+        .map(String::as_str)
+}
+
+/// The effector of one pass (module doc).
+#[allow(clippy::too_many_lines)]
+fn effect(
+    decided: &Decisions<GateMachine>,
+    r: &Read<'_>,
+    judgment: &Judgment,
+) -> Result<Pass, PlanError> {
+    let rows = judgment.set().gate.rows();
+    let candidate = &r.entry.draft.candidate_id;
+    let position = |id: &str| {
+        rows.iter().position(|row| row.id == id).ok_or_else(|| {
+            internal(format!(
+                "gate: {candidate} decided by gate.{id}, no row of the table"
+            ))
+        })
+    };
+    let decision = match &decided.chain {
+        // A column left undecided (its hold atom's input unread): the tag's refusal of it.
+        Chain::Unjudged { row, atoms } => {
+            let at = position(row)?;
+            let causes = atoms
+                .iter()
+                .map(|atom| format!("{}={}", atom.atom, atom.causes.join("+")))
+                .collect::<Vec<_>>()
+                .join(",");
+            let Some(column) = Column::of_row(&rows[at]) else {
+                return Err(internal(format!(
+                    "gate: {candidate} left undecided at gate.{row} ({causes}), a row the planner \
+                     words no refusal of"
+                )));
+            };
+            parity(rows, at, Some(column), r)?;
+            return column
+                .check(r)
+                .map(|refusal| Pass::Decided(Outcome::Refused(refusal)))
+                .ok_or_else(|| {
+                    internal(format!(
+                        "gate: {candidate} left undecided at gate.{row} ({causes}) where the \
+                     planner's {column:?} check refuses nothing"
+                    ))
+                });
+        }
+        Chain::Decided(decision) => decision,
+    };
+    let at = position(&decision.row)?;
+    let own = Column::of_row(&rows[at]);
+    parity(rows, at, own, r)?;
+    // A record: the planner's check of what the row read.
+    if decision
+        .actions
+        .iter()
+        .any(|action| action.verb == Verb::Record)
+    {
+        let code = decision
+            .code
+            .as_deref()
+            .ok_or_else(|| internal(format!("gate.{} records no code", decision.row)))?;
+        let refusal = payload(code, r).ok_or_else(|| {
+            internal(format!(
+                "gate: {candidate} refused {code} at gate.{} where the planner's check refuses \
+                 nothing",
+                decision.row
+            ))
+        })?;
+        if let Some(column) = own
+            && column.coded(r)
+            && code != "TRUTH_NOT_FRESH"
+            && !refusal.condition.starts_with(code)
+        {
+            return Err(internal(format!(
+                "gate: {candidate} refused {code} at gate.{} where the planner refuses: {}",
+                decision.row, refusal.condition
+            )));
+        }
+        return Ok(Pass::Decided(Outcome::Refused(refusal)));
+    }
+    // A hold: the planner's check refuses the column, held instead of written.
+    if matches!(decision.next, GateState::HeldTruth | GateState::HeldQuote) {
+        let column =
+            own.ok_or_else(|| internal(format!("gate.{} holds no column", decision.row)))?;
+        if column.check(r).is_none() {
+            return Err(internal(format!(
+                "gate: {candidate} held at gate.{} where the planner's {column:?} check refuses \
+                 nothing",
+                decision.row
+            )));
+        }
+        return Ok(Pass::Decided(Outcome::Held(decision.next)));
+    }
+    // The draft no longer stands (`g0h` releases a held one by the row's marker, `g0a`–`g0c`
+    // skip it), or its intent is registered (`g0r`).
+    if let Some(Standing::Skip(skipped)) = r.standing
+        && decision.code.is_some()
+    {
+        let release = release_of(decision).map(str::to_owned);
+        return Ok(Pass::Decided(Outcome::Skip(skipped.clone(), release)));
+    }
+    if matches!(r.standing, Some(Standing::Registered)) {
+        return Ok(Pass::Decided(Outcome::Registered));
+    }
+    if decision.code.is_some() || !decision.actions.is_empty() {
+        return Err(internal(format!(
+            "gate: {candidate} decided by gate.{}, whose effect the planner does not apply",
+            decision.row
+        )));
+    }
+    Ok(Pass::Passed)
+}
+
+/// One pass of the table over one draft: its single-subject matrix, decided.
+fn one(
+    gates: &GateInput<'_>,
+    ctx: &EntryCtx<'_>,
+    state: GateState,
+    now: i64,
+) -> Result<Decisions<GateMachine>, PlanError> {
+    let judgment = gates.judgment;
+    let sources = gates
+        .sources
+        .subset(ctx.subject.market, &ctx.subject.instrument);
+    let judged = judge::matrix(
+        judgment,
+        GateMachine::ID,
+        REQUEST,
+        std::slice::from_ref(ctx),
+        sources,
+        now,
+    )
+    .map_err(internal)?;
+    let subject = stock_judge::Subject {
+        state,
+        event: Some(REQUEST.to_owned()),
+    };
+    decide_batch(&judgment.set().gate, &[subject], &judged.atoms)
+        .map_err(internal)?
+        .pop()
+        .ok_or_else(|| internal("the gate decided no subject"))
+}
+
+/// One draft through the gate table and, when it passes, the sizing (module doc). `standing` —
+/// whether the record's standing is read: [`super::plan`] does, the gate preview does not
+/// (`judge_one`).
+pub(super) fn decide(
+    entry: &Prepared<'_>,
+    input: &PlanInput<'_>,
+    gates: &GateInput<'_>,
+    base: i64,
+    claimed: &BTreeMap<String, CandidateId>,
+    standing_read: bool,
+) -> Result<Outcome, PlanError> {
+    let now = input.at.decision_at_ns();
+    let candidate = &entry.draft.candidate_id;
+    let standing = if standing_read {
+        standing(entry, input.candidates, input.account, now)
+    } else {
+        None
+    };
+    let held = gates.holds.and_then(|holds| holds.get(candidate.as_str()));
+    let state = held.map_or(GateState::Requested, |held| held.state);
+    let hold_window = gates.holds.is_some()
+        && now.saturating_sub(held.map_or(now, |held| held.since_ns)) < TRUTH_HOLD_NS;
+    // STR-32 §0-2: a RISK_BASED draft's playbook card — the score rows' and the size's.
+    let card = match &entry.usable {
+        Ok(usable) if matches!(usable.sizing, Sizing::Risk { .. }) => {
+            playbook_card(entry, usable.facts)
+        }
+        _ => None,
+    };
+    let score = below_threshold(entry, card.as_ref());
+    let pass = |size: Option<&Refusal>| -> Result<(Decisions<GateMachine>, Pass), PlanError> {
+        let ctx = EntryCtx {
+            subject: subject(input.account.account.market(), entry.instrument.as_str()),
+            refused_today: false,
+            read: Some(Read {
+                entry,
+                input,
+                standing: standing.as_ref(),
+                claimed,
+                hold_window,
+                score: score.as_ref(),
+                size,
+            }),
+        };
+        let decided = one(gates, &ctx, state, now)?;
+        let Some(read) = &ctx.read else {
+            return Err(internal("an entry's request read nothing"));
+        };
+        let pass = effect(&decided, read, gates.judgment)?;
+        Ok((decided, pass))
+    };
+    match pass(None)?.1 {
+        Pass::Decided(outcome) => return Ok(outcome),
+        Pass::Passed => {}
+    }
+    let Ok(usable) = &entry.usable else {
+        return Err(internal(format!(
+            "gate: {candidate} passed with facts the planner cannot size"
+        )));
+    };
+    let sized =
+        match usable.sizing {
+            Sizing::Risk { risk_bp } => {
+                let stop =
+                    entry.draft.scenario.coordinates().stop().ok_or_else(|| {
+                        internal("a RISK_BASED draft passed gate 3 without a stop")
+                    })?;
+                size(entry, usable, input, base, stop, risk_bp, card.as_ref())?
+            }
+            Sizing::TargetWeight { target_weight_bps } => {
+                size_tranche_one(entry, usable, input, base, target_weight_bps)?
+            }
+        };
+    let refusal = match sized {
+        Ok(sized) => return Ok(Outcome::Request(Box::new(sized))),
+        Err(refusal) => refusal,
+    };
+    // The sizing's refusal, named by the table (`g19e*`).
+    match pass(Some(&refusal))? {
+        (_, Pass::Decided(Outcome::Refused(named))) if named.condition == refusal.condition => {
+            Ok(Outcome::Refused(refusal))
+        }
+        (decided, _) => Err(internal(format!(
+            "gate: {candidate}'s sizing refused {} ({}) and the table decided {}",
+            refusal.reason.code(),
+            refusal.condition,
+            chain_row(&decided)
+        ))),
+    }
+}
+
+/// The row a chain stopped at.
+fn chain_row(decided: &Decisions<GateMachine>) -> String {
+    match &decided.chain {
+        Chain::Decided(decision) => format!("gate.{}", decision.row),
+        Chain::Unjudged { row, .. } => format!("gate.{row} (undecided)"),
+    }
+}
+
+/// The session's refusal latch (`t0`, review C X2): `candidates`, each in `RefusedToday` — the
+/// venue refused its own entry this session — through the gate before any fact is read, and the
+/// marker each is released with. The runner runs it before any account plans, the tag's place: a
+/// refused trigger is released whether or not an account takes new risk this tick.
+///
+/// # Errors
+///
+/// [`PlanError::Internal`] when the table does not release one by `t0` (or a starter's `t0s`,
+/// E4b): the latch is the state's first row.
+pub(in crate::composition) fn refused_this_session(
+    judgment: &Judgment,
+    candidates: &[(CandidateId, MarketId)],
+    now: i64,
+) -> Result<Vec<(CandidateId, String)>, PlanError> {
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ctxs: Vec<EntryCtx<'_>> = candidates
+        .iter()
+        .map(|(candidate, market)| EntryCtx {
+            subject: subject(*market, candidate.instrument_id()),
+            refused_today: true,
+            read: None,
+        })
+        .collect();
+    let judged = judge::matrix(
+        judgment,
+        GateMachine::ID,
+        REQUEST,
+        &ctxs,
+        Sources::default(),
+        now,
+    )
+    .map_err(internal)?;
+    let subjects = vec![
+        stock_judge::Subject {
+            state: GateState::RefusedToday,
+            event: Some(REQUEST.to_owned()),
+        };
+        ctxs.len()
+    ];
+    let decided = decide_batch(&judgment.set().gate, &subjects, &judged.atoms).map_err(internal)?;
+    candidates
+        .iter()
+        .zip(&decided)
+        .map(|((candidate, _), decided)| {
+            let released = match &decided.chain {
+                Chain::Decided(decision) => release_of(decision),
+                Chain::Unjudged { .. } => None,
+            };
+            released
+                .map(|code| (candidate.clone(), code.to_owned()))
+                .ok_or_else(|| {
+                    internal(format!(
+                        "gate: {candidate}, refused this session, decided {} — not the latch's \
+                         release",
+                        chain_row(decided)
+                    ))
+                })
+        })
+        .collect()
+}
+
+/// The venue's refusal of `candidate`'s own entry (`t0r`, review C X2): the gate state it leaves
+/// the candidate in for the session.
+///
+/// # Errors
+///
+/// [`PlanError::Internal`] when the table leaves the event undecided.
+pub(in crate::composition) fn entry_rejected(
+    judgment: &Judgment,
+    candidate: &CandidateId,
+    market: MarketId,
+    now: i64,
+) -> Result<GateState, PlanError> {
+    let ctx = EntryCtx {
+        subject: subject(market, candidate.instrument_id()),
+        refused_today: false,
+        read: None,
+    };
+    let judged = judge::matrix_hosted(
+        judgment,
+        GateMachine::ID,
+        ENTRY_REJECTED,
+        std::slice::from_ref(&ctx),
+        now,
+    )
+    .map_err(internal)?;
+    let subject = stock_judge::Subject {
+        state: GateState::Requested,
+        event: Some(ENTRY_REJECTED.to_owned()),
+    };
+    let decided =
+        decide_batch(&judgment.set().gate, &[subject], &judged.atoms).map_err(internal)?;
+    match decided.first().map(|decided| &decided.chain) {
+        Some(Chain::Decided(decision)) => Ok(decision.next),
+        _ => Err(internal(format!(
+            "gate: the venue's refusal of {candidate}'s entry is undecided"
+        ))),
+    }
+}

@@ -719,6 +719,30 @@ impl QuoteSource for Book {
         }
     }
 
+    /// The same poll as the feature layer reads it (`vi_source`): an `N` answer every 20 s
+    /// from 80 s before the instant asked — no VI in force, none ended within the resume
+    /// window.
+    fn vi_source(
+        &mut self,
+        _market: MarketId,
+        _instrument: &str,
+        at_ns: i64,
+    ) -> stock_features::ViSource {
+        stock_features::ViSource::Rows(
+            (0..=4_i64)
+                .map(|step| {
+                    let ts_ns = at_ns - 80_000_000_000 + step * 20_000_000_000;
+                    stock_features::ViObservation {
+                        ts_ns,
+                        available_ns: ts_ns,
+                        revision: 0,
+                        observed: stock_features::ViObserved::Clear,
+                    }
+                })
+                .collect(),
+        )
+    }
+
     fn quote(
         &mut self,
         _market: MarketId,
@@ -2643,6 +2667,15 @@ impl QuoteSource for PolledBook {
     fn vi(&mut self, market: MarketId, instrument: &str, at_ns: i64) -> ViState {
         self.vi.vi(market, instrument, at_ns)
     }
+
+    fn vi_source(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        at_ns: i64,
+    ) -> stock_features::ViSource {
+        self.vi.vi_source(market, instrument, at_ns)
+    }
 }
 
 /// The morning up to the 09:15 trigger, with the VI poll's answers for the
@@ -3101,6 +3134,15 @@ struct StaleBook;
 impl QuoteSource for StaleBook {
     fn vi(&mut self, market: MarketId, instrument: &str, at_ns: i64) -> ViState {
         Book.vi(market, instrument, at_ns)
+    }
+
+    fn vi_source(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        at_ns: i64,
+    ) -> stock_features::ViSource {
+        Book.vi_source(market, instrument, at_ns)
     }
 
     fn quote(
