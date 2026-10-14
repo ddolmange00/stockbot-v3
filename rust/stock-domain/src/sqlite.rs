@@ -401,7 +401,12 @@ pub const RUNTIME_DDL: &str = concat!(
 /// revision + 1), and the replaced revision is appended to `candidate_scenario_history`. No row changes;
 /// the history starts empty. A generation-24 build refuses the file afterwards, so a binary
 /// rollback across it needs the pre-migration copy of `runtime.sqlite`.
-/// Generation 26 is the judgment layer's memory (another session's step, joined at merge).
+/// Generation 26 widens `human_handoff_resolutions` (`plan/impl/STAGE-BOUNDARIES.md` §9-3, lead 6e
+/// 10-14): beside FILL, RECONCILE and EXPIRY it admits ISSUED and REFUSED — the runner issued or
+/// refused a person's order — each with a registered `code`; the table is rebuilt, every row
+/// carried with no code (`migrate::RUNTIME_MIGRATIONS` 25 → 26). The judgment layer's memory
+/// joins the same generation. A generation-25 build refuses the file afterwards, so a binary
+/// rollback across it needs the pre-migration copy of `runtime.sqlite`.
 /// Generation 27 admits the runtime's second execution link (`plan/impl/STAGE-BOUNDARIES.md`
 /// §9-5): `ipc_session_state.channel` and `ipc_outbox.channel` gain `EXECUTION_LIVE`
 /// ([`IPC_RUNTIME_DDL`]) — the session and outbox of the live accounts' execd. Both tables are
