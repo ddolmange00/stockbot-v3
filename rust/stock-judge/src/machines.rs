@@ -52,10 +52,9 @@ machine!(
     /// A held lot's extended-session breach (design appendix C, ext_step).
     Extended, ExtendedState, "extended",
     [
-        /// No breach.
+        /// No breach waiting (a breach the account orders in asks its sell on every
+        /// observation until one goes).
         Quiet,
-        /// A breach the account can sell in.
-        Breached,
         /// A breach the account cannot order in: judged again at the regular open.
         BreachedUnorderable,
     ]

@@ -3,7 +3,7 @@
 //! the sidecar is still the `ManageMemory` document; when the last slice lands these accessors
 //! read and write `JudgeMemory` (`stock_judge::migrate`) instead, and nothing else changes.
 
-use stock_judge::machines::ExitState;
+use stock_judge::machines::{ExitState, ExtendedState};
 
 use super::super::{Cause, ManagedLot};
 
@@ -35,4 +35,18 @@ pub(super) fn set_exit_state(lot: &mut ManagedLot, state: ExitState) {
     if let Some(ladder) = lot.memory.ladder.as_mut() {
         ladder.exit_wanted = wanted;
     }
+}
+
+/// The extended machine's state (D6: `ext_unorderable`).
+pub(super) fn extended_state(lot: &ManagedLot) -> ExtendedState {
+    if lot.memory.ext_unorderable {
+        ExtendedState::BreachedUnorderable
+    } else {
+        ExtendedState::Quiet
+    }
+}
+
+/// Moves the extended machine to `state`.
+pub(super) fn set_extended_state(lot: &mut ManagedLot, state: ExtendedState) {
+    lot.memory.ext_unorderable = state == ExtendedState::BreachedUnorderable;
 }

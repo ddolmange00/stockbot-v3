@@ -12,6 +12,7 @@
 //! | origin | held or waiting | passed |
 //! |---|---|---|
 //! | the stop breach on a print | fed when the deadline is not armed yet (`mark_step`) | fed, then the exit |
+//! | an extended session's breach | fed when the deadline is not armed yet, whatever the window (`ext_step`: the next window or the regular open answers it) | fed, then the exit |
 //! | a bar's sell or raise, an early exit | fed (`bar_step`, `early_exit`) | fed, then the exit or the stop |
 //! | the deadline, a command, a filing, a scenario's end | — | the exit (the deadline's through the clock) |
 //!
@@ -43,7 +44,7 @@ use super::super::{
     ManageGates, ManageOutput, ManagedLot, Work, absorb, absorb_noting, arms, backoff_holds,
     cancel_first, escalate, feed_price, hold, hold_with, reduce, withdrawable,
 };
-use super::request::{RaiseRequest, Request, RequestCtx, SellClass, SellRequest};
+use super::request::{RaiseRequest, Request, RequestCtx, SellClass, SellOrigin, SellRequest};
 use super::{Judgment, LotLanes, lot_sources, matrix};
 
 /// How a request's price reaches the reducer (module doc).
@@ -53,6 +54,9 @@ pub(super) enum Feed {
     None,
     /// The stop breach on a print: held, fed while the deadline is not armed.
     Once,
+    /// An extended session's breach: held, fed while the deadline is not armed, the session's
+    /// window open or not.
+    Extended,
     /// A bar's request, an early exit: fed where an order could have gone.
     Always,
 }
@@ -67,9 +71,6 @@ pub(super) struct Sell {
     pub(super) feed: Feed,
     /// An early exit: a lot holding nothing withdraws its buys under the session alone.
     pub(super) early: bool,
-    /// The deadline's sell: the reducer's own fallback on the clock (`fallback_in`), not an
-    /// exit request.
-    pub(super) clock: bool,
     /// The price it read.
     pub(super) price: Option<DecisionPrice>,
     /// The confirmed structural low fed with the price (a bar's `STRUCTURE.SWINGS`).
@@ -78,6 +79,9 @@ pub(super) struct Sell {
     pub(super) facts: Vec<EventId>,
     /// The source sequence of what caused it.
     pub(super) source_seq: u64,
+    /// The detail a hold of the gate records, by its reason (an extended session's window or
+    /// venue: `ext_step`'s text); a hold not named has none (a backoff's is its refusal).
+    pub(super) details: Vec<(HoldReason, String)>,
 }
 
 /// A raise compose chose.
@@ -147,8 +151,8 @@ struct Unknown {
 /// The record of a request that went through an unknown its gate read as false.
 const UNKNOWN_PASSED: &str = "UNKNOWN_PASSED";
 
-/// The hold reason a gate row's `hold(CODE)` names.
-fn hold_reason(code: &str) -> Result<HoldReason, ManageError> {
+/// The hold reason a row's `hold(CODE)` names.
+pub(super) fn hold_reason(code: &str) -> Result<HoldReason, ManageError> {
     HoldReason::ALL
         .into_iter()
         .find(|reason| reason.code() == code)
@@ -170,6 +174,7 @@ fn fed_when_held(
     match feed {
         Feed::None => false,
         Feed::Once => matching && arms_now && !armed,
+        Feed::Extended => arms_now && !armed,
         Feed::Always => matching && arms_now,
     }
 }
@@ -206,7 +211,7 @@ pub(super) fn sell(
         judgment,
         Request::Sell(sell.request),
         sell.price,
-        backoff,
+        (backoff, &sell.details),
         under,
     )?;
     match gated {
@@ -257,7 +262,7 @@ pub(super) fn raise(
         judgment,
         Request::Raise(RaiseRequest { cause: raise.cause }),
         price,
-        None,
+        (None, &[]),
         under,
     )?;
     let held = match gated {
@@ -343,14 +348,15 @@ fn cause_parts(text: &str) -> (String, Vec<(String, String)>) {
 
 /// The gate's answer for `request`, its escalation recorded (g20x: once an episode while the lot
 /// is ahead of the durable ledger, cleared when it is not), and the unknown atoms it read as
-/// false. `backoff` is the protective backoff's refusal, read before (it drops a changed one).
+/// false. `backoff` is the protective backoff's refusal, read before (it drops a changed one);
+/// `details` the request's hold details by reason.
 fn gate(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
     judgment: &Judgment,
     request: Request,
     price: Option<DecisionPrice>,
-    backoff: Option<String>,
+    (backoff, details): (Option<String>, &[(HoldReason, String)]),
     under: &Under<'_>,
 ) -> Result<(Gated, Vec<Unknown>), ManageError> {
     let sell_working = work.sell_working(lot);
@@ -367,6 +373,7 @@ fn gate(
             session: under.session,
             manage_ok: under.manage_ok,
             matching_ok: under.matching_ok,
+            extended: !under.context.session.is_regular(),
             calendar: under.calendar,
             now: under.now,
             price,
@@ -380,6 +387,7 @@ fn gate(
             bars: None,
             trigger_tf: work.package(lot)?.trigger_tf,
             market_event_ns: under.instrument.market_event_ns,
+            extended: None,
         };
         let sources = lot_sources(
             judgment,
@@ -490,9 +498,14 @@ fn gate(
     let gated = match held {
         Some(reason) => Gated::Held {
             reason,
-            detail: (reason == HoldReason::ReissueBackoff)
-                .then_some(backoff)
-                .flatten(),
+            detail: if reason == HoldReason::ReissueBackoff {
+                backoff
+            } else {
+                details
+                    .iter()
+                    .find(|(held, _)| *held == reason)
+                    .map(|(_, detail)| detail.clone())
+            },
             cancel_first: first,
         },
         None => Gated::Wait,
@@ -550,8 +563,8 @@ fn feed(
     Ok(())
 }
 
-/// The sell goes: the deadline's through the clock (the reducer's own fallback), every other a
-/// full exit with its reason.
+/// The sell goes: the deadline's through the clock (the reducer's own fallback, `fallback_in`),
+/// every other a full exit with its reason.
 fn exit(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
@@ -579,7 +592,7 @@ fn exit(
         context: under.context,
     };
     let now = under.now;
-    let event = if sell.clock {
+    let event = if sell.request.origin == SellOrigin::Fallback {
         PositionEvent::Clock {
             ordering: work.key(PriorityClass::Position, 0, format!("clock:{now}"))?,
             now_ns: now,

@@ -6,9 +6,15 @@
 # at or under the stop the exit machine sells (x3), above it the breach is recorded recovered. The
 # deadline is not armed for it (unlike Shadow).
 #
-# States: Quiet - Breached (a sell asked in the session) - BreachedUnorderable (D6, waiting for
-# the open). Events: ext (an observation of the session), first_regular_mark (the first print of
-# the next regular session).
+# A low of the old basis (LIVE-12: its minute before the lot's newest capital action) is read by
+# no breach row (ext_step returned on it before the session's order type); the ATR row still
+# holds on it, as ext_step's did.
+#
+# States: Quiet - BreachedUnorderable (D6, waiting for the open). A Shadow lot's breach asks its
+# sell on every observation of the session until one goes (the gate holds it while the session's
+# window is closed): ext_step's, which a working exit (the lot leaving) ended. Events: ext (an
+# observation of the session), first_regular_mark (the first print of the next regular session
+# that can match).
 
 [table]
 machine = "extended"
@@ -27,7 +33,7 @@ code = "EXT_ATR_UNKNOWN"
 id = "e2"
 state = ["Quiet"]
 event = "ext"
-when = "ext_low_lt_stop_less_buffer AND NOT ext_session_known"
+when = "ext_low_lt_stop_less_buffer AND NOT ext_low_before_rebase AND NOT ext_session_known"
 do = ["hold(NXT_NOT_SUPPORTED)"]
 code = "NXT_NOT_SUPPORTED"
 
@@ -35,7 +41,7 @@ code = "NXT_NOT_SUPPORTED"
 id = "e4"
 state = ["Quiet"]
 event = "ext"
-when = "ext_low_lt_stop_less_buffer AND NOT account_orders_session"
+when = "ext_low_lt_stop_less_buffer AND NOT ext_low_before_rebase AND NOT account_orders_session"
 next = "BreachedUnorderable"
 do = ["hold(EXT_SESSION_ORDER_UNSUPPORTED)"]
 code = "EXT_SESSION_ORDER_UNSUPPORTED"
@@ -44,8 +50,7 @@ code = "EXT_SESSION_ORDER_UNSUPPORTED"
 id = "e3"
 state = ["Quiet"]
 event = "ext"
-when = "ext_low_lt_stop_less_buffer AND account_orders_session"
-next = "Breached"
+when = "ext_low_lt_stop_less_buffer AND NOT ext_low_before_rebase AND account_orders_session"
 do = ["sell.protective"]
 code = "AFTER_H_BREACH"
 

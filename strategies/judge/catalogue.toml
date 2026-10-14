@@ -498,7 +498,16 @@ owner = "de"
 name = "ext_session_known"
 unknown = "skip"
 under_not = "judgment state the host always has (the calendar answers for the extended session or not): never unknown"
+protective_skip_basis = "never unknown; a session of no order session has nowhere to sell (ext_step held NXT_NOT_SUPPORTED before the deadline's sell)"
 owner = "de"
+
+[[predicate]]
+name = "ext_low_before_rebase"
+unknown = "skip"
+under_not = "unknown only without a session low, where the breach atom beside it is unknown too"
+protective_skip_basis = "a low of the old basis is read by no row (LIVE-12 before_rebase: ext_step returned on it before the deadline's sell); unknown only without a low, where the breach atom is unknown too"
+owner = "de"
+note = "the minute that set the session low (ext_low_ns) is before the lot's newest capital action (LIVE-12 before_rebase)"
 
 [[predicate]]
 name = "ext_low_lt_stop_less_buffer"

@@ -32,6 +32,7 @@ mod bar;
 mod clock;
 mod close;
 mod effect;
+mod ext;
 mod levels;
 mod lot;
 mod mark;
@@ -43,9 +44,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use stock_data::calendar::MarketCalendar;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::numeric::Fixed;
-use stock_features::{AsOf, FeatureLayer, SessionActivity, Sources, Subject};
+use stock_features::{AsOf, ExtendedTape, FeatureLayer, SessionActivity, Sources, Subject};
 use stock_judge::catalogue::{Catalogue, NameKind};
-use stock_judge::machines::{Exit, Gate, Pm};
+use stock_judge::machines::{Exit, Extended, Gate, Pm};
 use stock_judge::{AtomMatrix, Cell, Machine, MatrixInputBuilder, TableSet};
 use stock_strategy::eval::{Column, Kleene};
 
@@ -55,11 +56,17 @@ use crate::composition::derive::{SESSION_TURNOVER, SESSION_VOLUME, TICK_RVOL};
 pub(super) use bar::bar_tick;
 pub(super) use clock::clock_tick;
 pub(super) use close::close_tick;
+pub(super) use ext::ext_tick;
 pub(super) use mark::mark_tick;
 
 /// The events of the exit table the host judges on so far (S6 slices: a print, a bar, the
-/// clock, the close window and the judged day's settled close).
-const EXIT_EVENTS: [&str; 5] = ["mark", "bar", "clock", "close_window", "d1_settled"];
+/// clock, the close window, the judged day's settled close and an extended session's
+/// observation).
+const EXIT_EVENTS: [&str; 6] = ["mark", "bar", "clock", "close_window", "d1_settled", "ext"];
+
+/// The events of the extended table (an extended session's observation, the first regular print
+/// after a breach the account could not order in - D6).
+const EXTENDED_EVENTS: [&str; 2] = ["ext", "first_regular_mark"];
 
 /// A host column of one subject: its value, or why it is blank.
 pub(super) type Truth<C> = fn(&C, &FeatureRow<'_>) -> Cell<bool>;
@@ -184,6 +191,11 @@ impl Judgment {
             let predicates = set.exit.predicates_for(Some(event));
             let read = resolve::<lot::LotCtx<'static>>(catalogue, Exit::ID, event, predicates)?;
             reads.insert((Exit::ID, event), read);
+        }
+        for event in EXTENDED_EVENTS {
+            let predicates = set.extended.predicates_for(Some(event));
+            let read = resolve::<lot::LotCtx<'static>>(catalogue, Extended::ID, event, predicates)?;
+            reads.insert((Extended::ID, event), read);
         }
         let predicates = set.pm.predicates_for(Some("bar"));
         let read = resolve::<lot::LotCtx<'static>>(catalogue, Pm::ID, "bar", predicates)?;
@@ -390,6 +402,8 @@ pub(super) struct LotLanes<'a> {
     pub(super) trigger_tf: Timeframe,
     /// The instrument's last material market event.
     pub(super) market_event_ns: Option<i64>,
+    /// The extended session observed and its tape, on an extended observation.
+    pub(super) extended: Option<(&'a str, &'a ExtendedTape)>,
 }
 
 /// The sources the feature layer reads for `lanes` at `now`, for the columns of `reads` (module
@@ -447,6 +461,11 @@ pub(super) fn lot_sources(
         && let Some(at_ns) = lanes.market_event_ns
     {
         sources.set_market_event(market, instrument, at_ns);
+    }
+    if inputs.contains("bars_ext")
+        && let Some((session, tape)) = lanes.extended
+    {
+        sources.set_extended(market, instrument, session, tape.clone());
     }
     Ok(sources)
 }

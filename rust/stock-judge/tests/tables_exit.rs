@@ -144,12 +144,25 @@ fn the_exit_table_follows_the_traced_subjects() {
     assert!(out[7].independent.is_empty());
 }
 
-/// | # | state | event | ext low | breach line | orders here | session known | ATR known | mark | stop |
-/// |---|---|---|---|---|---|---|---|---|---|
-/// | 0 | Quiet | ext | 90 | 95 | T | T | T | — | 100 |
-/// | 1 | Quiet | ext | 90 | 95 | F | T | T | — | 100 |
-/// | 2 | BreachedUnorderable | first_regular_mark | — | — | — | — | — | 101 | 100 |
-/// | 3 | Quiet | ext | — | 95 | T | T | T | — | 100 |
+/// | # | state | event | ext low | breach line | orders here | session known | ATR known | old basis | mark | stop | row |
+/// |---|---|---|---|---|---|---|---|---|---|---|---|
+/// | 0 | Quiet | ext | 90 | 95 | T | T | T | F | — | 100 | e3 (stays Quiet: asked again until a sell goes) |
+/// | 1 | Quiet | ext | 90 | 95 | F | T | T | F | — | 100 | e4 → BreachedUnorderable |
+/// | 2 | BreachedUnorderable | first_regular_mark | — | — | — | — | — | — | 101 | 100 | e6 |
+/// | 3 | Quiet | ext | — | 95 | T | T | T | — | — | 100 | — (no print) |
+/// | 4 | Quiet | ext | 90 | 95 | T | T | T | T | — | 100 | — (a low of the old basis) |
+/// | 5 | Quiet | ext | 90 | — | T | T | F | T | — | 100 | e1 (the ATR row holds on any low) |
+///
+/// And the exit machine's deadline sell on an observation (x2e, `ext_step`'s `fallback_in`): only
+/// on a breach of a known session's low of the lot's basis.
+///
+/// | # | deadline passed | ext low | old basis | session known | x2e |
+/// |---|---|---|---|---|---|
+/// | 0 | T | 90 | F | T | sells |
+/// | 1 | T | 96 | F | T | — |
+/// | 2 | T | 90 | T | T | — |
+/// | 3 | T | 90 | F | F | — |
+/// | 4 | F | 90 | F | T | — |
 #[test]
 fn the_extended_table_sells_where_it_orders_and_judges_again_at_the_open_where_it_does_not() {
     let catalogue = catalogue();
@@ -172,36 +185,36 @@ fn the_extended_table_sells_where_it_orders_and_judges_again_at_the_open_where_i
             state: ExtendedState::Quiet,
             event: event("ext"),
         },
+        Subject {
+            state: ExtendedState::Quiet,
+            event: event("ext"),
+        },
+        Subject {
+            state: ExtendedState::Quiet,
+            event: event("ext"),
+        },
     ];
     let columns = ColumnInput::new(
-        4,
+        6,
         [
             (
                 "ext_low_session",
-                Column::Number(vec![num(90), num(90), None, None]),
+                Column::Number(vec![num(90), num(90), None, None, num(90), num(90)]),
             ),
             (
                 "ext_breach_line",
-                Column::Number(vec![num(95), num(95), None, num(95)]),
-            ),
-            ("mark", Column::Number(vec![None, None, num(101), None])),
-            ("stop", Column::Number(vec![num(100); 4])),
-            (
-                "account_orders_session",
-                truths(&[Some(true), Some(false), None, Some(true)]),
+                Column::Number(vec![num(95), num(95), None, num(95), num(95), None]),
             ),
             (
-                "ext_session_known",
-                truths(&[Some(true), Some(true), None, Some(true)]),
+                "mark",
+                Column::Number(vec![None, None, num(101), None, None, None]),
             ),
-            (
-                "atr_at_entry_known",
-                truths(&[Some(true), Some(true), None, Some(true)]),
-            ),
-            (
-                "ext_low_present",
-                truths(&[Some(true), Some(true), None, Some(false)]),
-            ),
+            ("stop", Column::Number(vec![num(100); 6])),
+            ("account_orders_session", pattern("TF-TTT")),
+            ("ext_session_known", pattern("TT-TTT")),
+            ("atr_at_entry_known", pattern("TT-TTF")),
+            ("ext_low_present", pattern("TT-FTT")),
+            ("ext_low_before_rebase", pattern("FF--TT")),
         ],
     )
     .expect("columns");
@@ -219,6 +232,44 @@ fn the_extended_table_sells_where_it_orders_and_judges_again_at_the_open_where_i
     }
     assert_eq!(chain_row(&out[2]), "e6");
     assert_eq!(chain_row(&out[3]), "default");
+    assert_eq!(chain_row(&out[4]), "default");
+    assert_eq!(chain_row(&out[5]), "e1");
+    if let Outcome::Decided(decision) = &out[0].chain {
+        assert_eq!(decision.next, ExtendedState::Quiet);
+    }
+
+    let exit = Table::<Exit>::load(EXIT, &catalogue, &Spelled).expect("exit");
+    let subjects = vec![
+        Subject {
+            state: ExitState::Holding,
+            event: event("ext"),
+        };
+        5
+    ];
+    let columns = ColumnInput::new(
+        5,
+        [
+            ("deadline_passed", pattern("TTTTF")),
+            (
+                "ext_low_session",
+                Column::Number(vec![num(90), num(96), num(90), num(90), num(90)]),
+            ),
+            ("ext_breach_line", Column::Number(vec![num(95); 5])),
+            ("ext_low_before_rebase", pattern("FFTFF")),
+            ("ext_session_known", pattern("TTTFT")),
+        ],
+    )
+    .expect("columns");
+    let input = MatrixInput {
+        columns,
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &exit.predicates()).expect("atoms");
+    let out = decide_batch(&exit, &subjects, &atoms).expect("decided");
+    assert_eq!(independent_rows(&out[0]), ["x2e"]);
+    for decided in &out[1..] {
+        assert!(independent_rows(decided).is_empty());
+    }
 }
 
 /// The starter's invalidation exit (map C7.3) and a kept EXIT_BY_AVG once a sell owns the way

@@ -495,10 +495,6 @@ pub const ENTRY_REFUSED_THIS_SESSION: &str = "ENTRY_REFUSED_THIS_SESSION";
 
 /// Journal entries one boot read pages through at a time.
 const JOURNAL_PAGE: usize = 1_024;
-/// How old the extended-session tape may be before [`Runner::extended_observations`] reads it
-/// again (`[U]`: the REST tape commits its extended minutes about once a minute).
-const EXTENDED_REFRESH_NS: i64 = 30 * 1_000_000_000;
-
 /// Journal entries the replay holds at once, as stored text (SB-19: an entry
 /// reaches 1 MB, so a 1,024-entry page reached ~300 MB of text by the close).
 const REPLAY_PAGE: usize = 64;
@@ -2642,12 +2638,8 @@ pub struct Runner {
     /// refreshed at every daily probe.
     kr_flow: super::kr_flow::KrFlowBook,
     /// The held instruments' extended-session tape (`extended_tape.rs`, SB-67),
-    /// re-read at most every [`EXTENDED_REFRESH_NS`] by
-    /// [`Runner::extended_observations`].
+    /// refreshed on every tick (a bucket read again when its `CURRENT` moved).
     extended: super::extended_tape::ExtendedTapeBook,
-    /// When [`Runner::extended`] was last refreshed (unix ns), and for which
-    /// instruments.
-    extended_read: Option<(i64, BTreeSet<String>)>,
     /// The US regime bases' table and daily bars (`regime_basis.rs`): what a
     /// US instrument's §5-3 `regime_mult` and `vol_mult` read, refreshed at
     /// every daily probe.
@@ -4118,7 +4110,6 @@ impl Runner {
             lake_inputs,
             kr_flow,
             extended,
-            extended_read: None,
             regime_basis,
             setup_priority: config.derivations.setup_priority.clone(),
             universe_gate: UniverseGate::default(),
@@ -8731,34 +8722,6 @@ impl Runner {
         .collect()
     }
 
-    /// The poll's filings of `instrument` usable at `now_ns`
-    /// (`disclosure.rs`, "The 300 s poll"): KR only — the rule is DART's.
-    /// The extended sessions of `instrument` open at `now_ns` (SB-67, `extended_tape.rs`): the
-    /// held instruments' tape re-read when the last read is older than [`EXTENDED_REFRESH_NS`] or
-    /// named other instruments, then observed. A tape that cannot be read is each session's
-    /// `EXT_TAPE_NOT_READ`, never a value. For `manage` (b6): the runner hands these beside the
-    /// instrument's gates.
-    pub(crate) fn extended_observations(
-        &mut self,
-        market: MarketId,
-        instrument: &str,
-        held: &BTreeSet<String>,
-        now_ns: i64,
-    ) -> [Option<super::extended_tape::ExtendedObservation>; 2] {
-        let stale = self.extended_read.as_ref().is_none_or(|(at, names)| {
-            now_ns.saturating_sub(*at) >= EXTENDED_REFRESH_NS || names != held
-        });
-        if stale {
-            let days: Vec<(MarketId, chrono::NaiveDate)> = [MarketId::Kr, MarketId::Us]
-                .into_iter()
-                .map(|m| (m, local_datetime(now_ns, market_tz(m)).date_naive()))
-                .collect();
-            let _named_in_each_observation = self.extended.refresh(&days, held);
-            self.extended_read = Some((now_ns, held.clone()));
-        }
-        self.extended.observe(market, instrument, now_ns)
-    }
-
     /// The market value of every instrument `view`'s account holds (lead 46
     /// 2026-10-13: the capital base is the NAV, `STRATEGY.md` §1): its open
     /// lots' quantity at the mark — in the regular session (its auctions
@@ -11358,7 +11321,14 @@ impl Runner {
 
         // 정민님 결정 ⑦: each held instrument's extended sessions — an
         // after-hours breach sells in the session the broker takes orders in
-        // (`manage::ext_step`).
+        // (`manage::judge::ext`). F-6: the tape is refreshed on every tick, a
+        // bucket read again when its `CURRENT` moved; a failed read is each
+        // session's own (`ExtendedTape::Unreadable` without a minute).
+        let days: Vec<(MarketId, NaiveDate)> = [MarketId::Kr, MarketId::Us]
+            .into_iter()
+            .map(|m| (m, local_datetime(now_ns, market_tz(m)).date_naive()))
+            .collect();
+        let _unreadable_in_each_session = self.extended.refresh(&days, &holding);
         // Keyed by the market's code: MarketId has no Ord.
         let held: BTreeMap<(&'static str, String), MarketId> = self
             .manage
@@ -11376,21 +11346,20 @@ impl Runner {
             })
             .collect();
         for ((_, instrument), market) in held {
-            let observations = self.extended_observations(market, &instrument, &holding, now_ns);
+            let sessions = self.extended.sessions(market, &instrument, now_ns);
             let Some(account) = self.account_of(market) else {
                 continue;
             };
-            for observation in observations.into_iter().flatten() {
+            for session in sessions.into_iter().flatten() {
                 // Each session its own window: KRX's and NXT's after-markets overlap from
                 // 16:00, so the window open at the instant may be the other's (lead 6e D7).
-                let window =
-                    super::manage::ext_session_of(observation.session_kind).and_then(|session| {
-                        crate::execution::extended_hours::window(
-                            self.composition.boot.calendar(market),
-                            session,
-                            observation.session_date,
-                        )
-                    });
+                let window = super::manage::ext_session_of(session.session_kind).and_then(|kind| {
+                    crate::execution::extended_hours::window(
+                        self.composition.boot.calendar(market),
+                        kind,
+                        session.session_date,
+                    )
+                });
                 let mut seq = self.seq;
                 // The calendar is borrowed per call (as manage.on_mark does): held across the
                 // loop it would outlive manage_result's &mut self (E0502).
@@ -11398,7 +11367,10 @@ impl Runner {
                     &ExtendedMark {
                         market,
                         instrument: &instrument,
-                        observation,
+                        session_kind: session.session_kind,
+                        session_date: session.session_date,
+                        tape: &session.tape,
+                        generation: session.generation,
                         window,
                     },
                     self.composition.boot.calendar(market),
