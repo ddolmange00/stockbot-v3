@@ -84,7 +84,7 @@
 - **사이드카 변환(de, 10-14)**: 설치 단계 = 러너 정지 → 세대 올림(21→26) → **`stockctl lots migrate-memory --runtime C:\stock\state\runtime.sqlite`**(한 트랜잭션, 왕복 불일치면 전체 거부, legacy 보관, lot 별 JSON 보고 보관) → 첫 부팅. 새 빌드 부팅은 옛 모양 사이드카를 거부(조용한 변환 없음). 리허설·재생 L 이 같은 명령. setup_priority = 새 빌드는 `strategies/capital/setup_priority.v2.json`(표에서 pm_axis 로 생성, 배포 설정 생성기·package-set·step o 기본값·l2_candidates 키 함께 v2).
 - **설치 데이터 순서(합본, 10-14)**: KIS 마스터 갱신(두 시장) → 유니버스 작업 → sec-facts(무키 ≈10분) · dart-statements 첫 묶음(키, 1회성) → `stock-analysis statements --market KR|US` → 1단 재계산 → (KOSDAQ 지수·af 단계·SEC 영수증 91일 백필은 앞 목록대로). dart-statements 나머지(2019 까지 ≈38k 호출)는 일 한도 안 커서 예약 작업으로 며칠(8f RPT-N1 1e3a03985).
 - **RPT-FYE(8f 7d1d32dce·935129bef·283bb5435, done)**: 설치 데이터 순서 = KIS 마스터 갱신(코스피·코스닥 **둘 다** 받아져야 채택 — 한쪽 실패면 다음 전부 성공 때까지 KR 결산월 빈칸 + 원인) → 유니버스 작업 → 1단 재계산(analysis_universe.v4). KR kis_value_master 참조 행은 첫 유니버스 실행에서 한 번 개정(결산월이 revision 다이제스트에 들어감). US 결산월 = SEC 연간 종료월 최빈값(lake 5,153/5,379).
-- 실측: `/api/v1/instrument/report-data?section=valuation` 지연·RSS(8f G15 — 상주 캐시 없음, 무거우면 그때 결정).
+- 실측: `/api/v1/instrument/report-data?section=valuation` 지연·RSS(8f G15 — 상주 캐시 없음, 무거우면 그때 결정) · data_completeness KR 실행 시간(10-14 529 s, 84 A 집계 바인딩 + C 구획별 elapsed_ms 뒤 설치 첫 16:50 실행으로 확인).
 - 설치 때: 공시 요지 정지 표지 — `scripts\ops\llm_jobs.ps1 -Mark -Since 2026-10-05T02:10:04Z -Why '개발 기간 정지(정민님 2026-10-05)' -RepoRoot <데스크 --repo-root>`(8f G11; 지금 설치본 데스크는 표지를 안 읽으므로 새 빌드 설치 때 실행). 개발 종료 때 `-Resume` 하나로 LLM 작업 14개와 표지 함께 복귀.
 
 ## 3-0. 07:0x Windows 업데이트 재시작
