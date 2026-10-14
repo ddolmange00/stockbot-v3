@@ -15,13 +15,20 @@
 | ``kr_trdvol`` | KR | ``FHKST03010800`` 종목별 일별 매수·매도 체결량(종목마다) | 이력(날짜 행) | 그 날짜 개장 |
 | ``kr_loan`` | KR | ``HHPST074500C0`` 일별 대차거래추이(종목마다, 신규·상환·잔고) — DAT-27 공매도 급증 대용 입력 | 이력(날짜 행) | 그 날짜 개장 |
 | ``kr_ssts`` | KR | ``FHPST04830000`` 일별 공매도 체결(종목마다, 체결량·거래량) — DAT-27 | 이력(날짜 행) | 그 날짜 개장 |
-| ``kr_status`` | KR | ``FHKST01010100`` 현재가의 종목상태 다섯 칸(종목마다) — 관리·투자경고/위험·정리매매·거래정지 | 스냅샷 | 수신 순간 |
+| ``kr_status`` | KR | ``FHKST01010100`` 현재가의 종목상태 다섯 칸(종목마다) — 관리·투자경고/위험·정리매매·거래정지 — 와 외국인 두 칸(RPT-N7) | 스냅샷 | 수신 순간 |
 | ``us_rank_updown`` · ``us_rank_volsurge`` · ``us_rank_amount`` · ``us_rank_newhl`` · ``us_rank_fluct`` | US | ``HHDFS76290000`` 상승률·하락률 · ``76270000`` 거래량급증 · ``76320010`` 거래대금 · ``76300000`` 신고·신저가 · ``76260000`` 급등락(거래소 NAS·NYS·AMS 마다) | 순위 스냅샷 | 수신 순간 |
 | ``us_ind`` | US | ``HHDFS76370100`` 업종 목록 → ``HHDFS76370000`` 업종별 종목(거래소·업종마다) | 소속 스냅샷 | 수신 순간 |
 
 * 추정실적의 칸: 블록(``output1``~``output4``)마다 — 목록 블록은 ``o<n>_r<행 번호 2자리>_<칸>``, 객체 블록은 ``o<n>_<칸>``.
   행 번호는 응답의 순서다(행의 뜻 = 계정·결산월은 같은 응답의 다른 블록이 말한다 — 같은 순간의 행으로 함께 남아 복원
   가능). 해가 바뀌어 열(``data1``…)의 결산월이 밀리는지는 실호출 전이라 모른다.
+* 추정실적의 결산년월(``output4`` 의 ``dt`` — ``data<k>`` 열 = ``dt`` 행 ``k``): 2026-10-03~13 스냅샷에서 실적 연도는
+  ``2025.12`` 처럼 수로 왔고, 추정 연도 행은 한 번도 실리지 않았다(수 아닌 표기 — 추정 표지로 보인다). 그래서 ``dt`` 는
+  :func:`settlement_cells` 가 따로 읽는다: ``o4_r<k>_dt`` = 연.월(수) · ``o4_r<k>_dt_e`` = 추정 표지(``E``, 괄호·공백 허용)면
+  1 · 없으면 0. 그 밖의 표기는 칸 없음 + 원문 사유(다음 실행이 표기를 말해 준다).
+* 외국인 두 칸(``kr_status``, RPT-N7): 같은 현재가 응답의 ``hts_frgn_ehrt``·``frgn_hldn_qty`` 를 원문 수 그대로 —
+  이름으로 읽히는 뜻(HTS 외국인 소진율 %, 외국인 보유 주식 수)은 실응답 대조 전이라 확정하지 않는다. 빈 칸·없는 칸·
+  수 아닌 표기 = 빈 칸(MISSING, 수 아닌 표기는 사유). 호출이 늘지 않는다. 상태 판정(``classify_features``)은 다섯 칸만 읽는다.
 * 종목상태(``kr_status``, `STRATEGY.md` §2 종목 상태 · §5-1 A16): 칸 이름이 2026-06-01 실호출(`tests/unit/test_stock_status.py`
   005930 응답)로 확인된 다섯 칸만 — ``iscd_stat_cls_code``·``mrkt_warn_cls_code`` = 두 자리 코드를 수로(``"00"`` → 0, 읽는 쪽이
   두 자리로 되돌린다), ``sltr_yn``·``temp_stop_yn``·``mang_issu_cls_code`` = Y → 1 · N → 0. 빈 칸·모르는 표기 = 빈 칸(MISSING 행 —
@@ -48,6 +55,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -93,6 +101,10 @@ STATUS_FIELDS: tuple[tuple[str, str], ...] = (
     ("temp_stop_yn", "flag"),
     ("mang_issu_cls_code", "flag"),
 )
+#: ``kr_status`` 에 함께 남기는 외국인 칸(RPT-N7, 모듈 문서) — 원문 수, 뜻 미확정.
+FOREIGN_FIELDS = ("hts_frgn_ehrt", "frgn_hldn_qty")
+#: 추정실적 결산년월 표기(모듈 문서) — 연 · 월 · 추정 표지.
+SETTLEMENT_LABEL = re.compile(r"(\d{4})[./]?(\d{2})\s*(?:\(\s*([Ee])\s*\)|([Ee]))?")
 IND_LIST = ("/uapi/overseas-price/v1/quotations/industry-price", "HHDFS76370100")
 IND_MEMBERS = ("/uapi/overseas-price/v1/quotations/industry-theme", "HHDFS76370000")
 US_EXCHANGES = ("NAS", "NYS", "AMS")
@@ -287,9 +299,14 @@ class SymbolObserver:
             elif isinstance(value, list):
                 for index, row in enumerate(value):
                     if isinstance(row, Mapping):
-                        cells.update(
-                            {f"{tag}_r{index:02d}_{k}": v for k, v in value_cells(row).items()}
-                        )
+                        prefix = f"{tag}_r{index:02d}"
+                        cells.update({f"{prefix}_{k}": v for k, v in value_cells(row).items()})
+                        labels, unread = settlement_cells(prefix, row)
+                        cells.update(labels)
+                        if unread is not None:
+                            report.skipped.append(
+                                f"kr_est: {symbol} {prefix}_dt 표기 {unread!r} 모름 — 칸 없음"
+                            )
         if cells:
             report.observations.append(Observation(symbol, None, received, received, cells))
         else:
@@ -307,6 +324,9 @@ class SymbolObserver:
             report.skipped.append(f"kr_status: {symbol} 상태 칸이 하나도 없는 응답 — 스키마 표류, 관측 없음")
             return False
         cells, odd = status_cells(book)
+        foreign, odd_foreign = foreign_cells(book)
+        cells.update(foreign)
+        odd += odd_foreign
         if odd:
             report.skipped.append(f"kr_status: {symbol} 모르는 표기 {', '.join(odd)} — 빈 칸(MISSING)")
         report.observations.append(Observation(symbol, None, received, received, cells))
@@ -554,6 +574,36 @@ def status_cells(book: Mapping[str, Any]) -> tuple[dict[str, str], list[str]]:
     return cells, odd
 
 
+def foreign_cells(book: Mapping[str, Any]) -> tuple[dict[str, str], list[str]]:
+    """현재가 응답의 외국인 두 칸(:data:`FOREIGN_FIELDS`) → 원문 수(빈 칸·없는 칸 = 빈 칸) + 수 아닌 표기 목록."""
+    cells: dict[str, str] = {}
+    odd: list[str] = []
+    for name in FOREIGN_FIELDS:
+        text = as_text(book.get(name))
+        if text in BLANKS or _number(text) is not None:
+            cells[name] = text
+        else:
+            cells[name] = ""
+            odd.append(f"{name}={text}")
+    return cells, odd
+
+
+def settlement_cells(prefix: str, row: Mapping[str, Any]) -> tuple[dict[str, str], str | None]:
+    """추정실적 결산년월 ``dt``(모듈 문서) → (``<prefix>_dt`` = 연.월 · ``<prefix>_dt_e`` = 추정 표지 1/0, 못 읽은 원문).
+
+    ``dt`` 가 없거나 빈 칸이면 칸도 사유도 없다(빈 칸은 :func:`value_cells` 가 MISSING 으로 남긴다).
+    """
+    text = as_text(row.get("dt"))
+    if text in BLANKS:
+        return {}, None
+    found = SETTLEMENT_LABEL.fullmatch(text)
+    if found is None:
+        return {}, text
+    year, month, bracketed, bare = found.groups()
+    estimate = "1" if (bracketed or bare) else "0"
+    return {f"{prefix}_dt": f"{year}.{month}", f"{prefix}_dt_e": estimate}, None
+
+
 class _Exhausted(Exception):
     """호출 예산 소진 — 묶음을 거기서 끝낸다(사유는 이미 남겼다)."""
 
@@ -648,6 +698,7 @@ def feature_rows(
 __all__ = [
     "DEFAULT_HISTORY_SESSIONS",
     "DEFAULT_MAX_CALLS",
+    "FOREIGN_FIELDS",
     "HISTORY_SETS",
     "HISTORY_SETTLE_NS",
     "KR_SETS",
@@ -658,6 +709,7 @@ __all__ = [
     "RANKINGS",
     "SEPARATOR",
     "SETS",
+    "SETTLEMENT_LABEL",
     "SET_GROUPS",
     "SET_MARKET",
     "STATUS_FIELDS",
@@ -667,6 +719,8 @@ __all__ = [
     "SymbolObserver",
     "expand_sets",
     "feature_rows",
+    "foreign_cells",
+    "settlement_cells",
     "status_cells",
     "us_session_reason",
     "value_cells",
