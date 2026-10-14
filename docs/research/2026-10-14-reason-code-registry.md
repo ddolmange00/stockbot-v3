@@ -283,3 +283,13 @@ de 가 판단 층 기계 이름(candidate · scenario · entry · gate · arbitr
 - de: (10-14 두 번째 답, 14a4c8674 `docs/research/2026-10-14-judgment-codes-by-machine.md` — 소유 열을 채운 첫 판 목록 §1–§10, 철자 그대로) kind ↔ 행동: 전이+행동 = decision · hold = wait · refuse/deny = refuse · UNJUDGED = unjudged · skip+note 원인 = data_gap · record/emit/_SUPERSEDED = record · 표 로드 거부·계약 = fault. escalate(LEDGER_BEHIND · RECONCILE_UNREPRESENTABLE · LOT_CONTRADICTION · CORPORATE_ACTION_REFUSED)는 fault 가 아니라 wait + severity 상향(lot 은 계속 판단됨). STALE_ESCALATION 은 철자 유지, 인자 {class: D|R|A|E, threshold_ms}(D·R 30분, A·E 15분). same_as: PROTECTIVE_STOP(exit↔pm) · PM_TP_ZONE_REJECT(zone↔exit) · DISCLOSURE_WARN_FREEZE(gate↔ladder). pm GIVEBACK·TAKE_PROFIT_1/2·RUNNER_TRAIL·HOLDING_LIMIT·TIME_STOP 과 exit TARGET_REACHED·CLOSE_CONFIRM_BREAK 는 리드 K3(V1–V3 격자 퇴역) 결정 대기 → 정해지면 retired 또는 유지. JudgeView = runtime.sqlite 세대 26 judge_view 표(설계 §14-2 MachineView 모양, 열 이름은 DDL 때 de 가 먼저 보냄).
 - de: (10-14 첫 답) 키 = (소유, 코드)·별칭 열·조립 코드 가족 동의, 철자 유지 + family, 새 코드 목록(§5-1), G1·G13 계약. 남은 것: ① `kind` 어휘(§2-3)와 행동 어휘(`hold`·`refuse`·`record`) 대응 확인 ② `UNJUDGED` 인자(§2-8) 확인 ③ 소유 열 채운 목록.
 - 8f: ① 입력 상태 가족(§2-6)을 특징 층 모름 원인으로 그대로 쓸 수 있나 — 입력 id 와 특징 레지스트리 원천 이름을 한 목록(inputs.toml)으로 할지 ② 측정 묶음 이름(§2-5) ③ 리포트 `inputs[].cause` 코드도 이 레지스트리로(지금 report/bundle 의 `*_MISSING`·`*_NOT_PRODUCED` 다수가 글로서리 없음).
+
+## 10. 구현 기록 (10-14, wk/84-desk — 미빌드)
+
+- crate `rust/stock-reasons`(baa4788ad · 2e3e6e7b1 · e97ca4609 · 0425a33e4 · b61e6eb9f): 26 소유 · 1,779행 · 입력 46 · 범위 밖 507. 특수 파일은 밑줄 이름으로 확정 — `_families.toml` · `_inputs.toml` · `_out_of_scope.toml`(§6 의 out_of_scope.toml) · `_fields.toml`(§2-9 의 fields.toml, 아직 비어 있음 — 데스크는 용어집 사전마다 소유 순서를 적어 같은 일을 한다). 그 밖의 `_*.toml` 은 빌드 거부.
+- §4 검사는 build.rs 가 한다(형식 · 어휘 · 한국어 한 줄 · 코드 모양 낱말 금지 · 뭉뚱그린 모름 낱말 금지 · 자리 = 인자 · 가족 · 입력 · 새 이름 접두 · 다른 소유 같은 철자 = same_as/distinct). §6 대응표 = `tests/coverage.rs`(조사표 2,027 문자열 전부 코드 · 별칭 · 범위 밖 중 하나, `2026-10-14-reason-code-mapping.csv` 를 같게 지킴). de 판단 표는 `knows(owner, code)` 로 적재 때 대조하고, `impl CodeCatalogue for stock_reasons::Registry` 는 stock-judge 안에 둔다(리드 10-14). wk/de-judge 표가 쓰는 134쌍 전부 등록돼 있다.
+- `legacy_form` 은 따로 두지 않았다 — 옛 `CODE:꼬리` 는 `parse_legacy` 가 코드와 꼬리로 나누고, 꼬리는 인자(대개 `detail`)다.
+- 글 규칙: `ko` = 화면 이름표(짧게), 결과 · 부연은 `detail`(툴팁). 약어는 그대로 쓴다(JSON · EBITDA) — 음역하지 않는다.
+- 데스크: 생성 사전은 JS 번들에 넣지 않는다(gzip 약 65KB — §11 초기 JS 예산 250KB, 10-11 실측 229.5KB). 해시 이름 정적 자산으로 부팅 때 한 번 받고(`reasons.svelte.ts` `loadRegistry`), 스플래시는 사전이 오거나 실패할 때까지 기다린다. 용어집의 사유 사전 28개 · 리포트 원인 · 검사 코드는 레지스트리를 읽고 겹치던 키 508개를 지웠다(상태 · 이름표 어휘와 짧은 이름표 변형은 남김).
+- 남은 것: 판단 층 S4 이후 새 코드(de 가 한 번에 보냄) · 데스크 원천 이름 사전(sourceNames.ts)을 `_inputs.toml` 원천 칸으로 옮기기 · `_fields.toml`(서버 측 소비자가 생기면) · 빌드 때 `STOCK_REASONS_UPDATE=1` 로 생성 사전 · 대응표 다시 쓰기.
+
