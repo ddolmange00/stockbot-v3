@@ -53,7 +53,10 @@ pub use families::invalid::PULLBACK_WINDOW;
 pub use families::volume;
 pub use plan::plan;
 pub use sources::{
-    DesignationSource, ExtendedMinute, ExtendedTape, FactSnapshot, HeldBar, QuoteObservation,
-    SessionActivity, Sources, TruthStamp, ViObservation, ViObserved, ViSource,
+    DesignationSource, DisclosureFeed, DisclosureSource, ExtendedMinute, ExtendedTape,
+    FactSnapshot, HeldBar, QuoteObservation, SecReceipt, SessionActivity, Sources, TruthStamp,
+    ViObservation, ViObserved, ViSource,
 };
-pub use supply::{AsOf, FeatureError, FeatureLayer, SubjectExplanation, Supplied, Supply};
+pub use supply::{
+    AsOf, DisclosureExplanation, FeatureError, FeatureLayer, SubjectExplanation, Supplied, Supply,
+};

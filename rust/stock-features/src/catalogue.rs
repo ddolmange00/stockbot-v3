@@ -115,6 +115,8 @@ pub const VI_STATES: &[&str] = &[
 /// answers (the gate's `observed: false` — de's Replay exemption reads them).
 pub const DESIGNATION_STATES: &[&str] =
     &["BLOCKED", "CLEAR", "UNKNOWN", "NO_SOURCE", "NO_OBSERVATION"];
+/// The A11 entry gate's verdicts (`stock_strategy::disclosure::EntryGate`).
+pub const DISCLOSURE_GATES: &[&str] = &["CLEAR", "BLOCKED", "UNKNOWN"];
 /// The breakout detectors (`stock_data::structure::breakout::Detector`).
 pub const BREAKOUT_DETECTORS: &[&str] = &["MOMENTUM_52W", "RECTANGLE"];
 
@@ -650,7 +652,23 @@ pub const CATALOGUE: &[ColumnSpec] = &[
         Kernel,
         "disclosures",
         &[],
-        "disclosure::exit_trigger_polled since the entry session (the six exit categories)",
+        "disclosure::exit_trigger_polled since the entry date (the six exit categories; KR the DART snapshot and poll, US the 8-Ks over the SEC receipts)",
+    ),
+    col(
+        "disclosure_freeze",
+        Bool,
+        Kernel,
+        "disclosures",
+        &[],
+        "disclosure::freeze_trigger_polled since the entry date (감자·유증: the lot's new legs freeze)",
+    ),
+    col(
+        "disclosure_gate",
+        Code(Some(DISCLOSURE_GATES)),
+        State,
+        "disclosures",
+        &[],
+        "A11 for new risk (disclosure::entry_gate_polled over the 90-day window): CLEAR, BLOCKED or UNKNOWN",
     ),
     // ── the values PB-MOM and PB-EVT freeze (de's levels take the frozen value, else these) ──
     col(

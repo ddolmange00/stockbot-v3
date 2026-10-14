@@ -7,6 +7,7 @@
 //! the other's cause where the other has none (the lowest input's cause rises, design §8).
 
 mod breakout;
+mod disclosure;
 mod discovery;
 mod extended;
 pub(crate) mod invalid;
@@ -31,7 +32,7 @@ use stock_reasons::{Owner, Reason, ReasonRef};
 
 use crate::anchors::Subject;
 use crate::sources::{HeldBar, Sources};
-use crate::supply::SubjectExplanation;
+use crate::supply::{DisclosureExplanation, SubjectExplanation};
 
 /// One cell's value.
 #[derive(Clone, Debug, PartialEq)]
@@ -67,12 +68,13 @@ pub(crate) struct Memo {
     setup: RefCell<HashMap<usize, setup::Memoised>>,
     mom: RefCell<HashMap<usize, setup::Memoised>>,
     score: RefCell<HashMap<usize, score::Carded>>,
+    disclosure: RefCell<HashMap<usize, DisclosureExplanation>>,
 }
 
 impl Memo {
     /// What subject `i`'s supply computed beyond its cells: its entry verdict's records (PB-MOM's
-    /// for a momentum anchor, else the setup kernel's) and its score card; `None` when it
-    /// computed neither.
+    /// for a momentum anchor, else the setup kernel's), its score card and what its disclosure
+    /// verdicts fired on; `None` when it computed none of them.
     pub(crate) fn explanation(&self, i: usize, subject: &Subject) -> Option<SubjectExplanation> {
         let entry = if setup::is_momentum(subject) {
             &self.mom
@@ -87,10 +89,14 @@ impl Memo {
             Some(Ok(Some(card))) => Some(card.clone()),
             _ => None,
         };
-        (entry_records.is_some() || score.is_some()).then_some(SubjectExplanation {
-            entry_records,
-            score,
-        })
+        let disclosure = self.disclosure.borrow().get(&i).cloned();
+        (entry_records.is_some() || score.is_some() || disclosure.is_some()).then_some(
+            SubjectExplanation {
+                entry_records,
+                score,
+                disclosure,
+            },
+        )
     }
 }
 
@@ -160,6 +166,9 @@ pub(crate) fn make(name: &str, ctx: &Ctx<'_>, subjects: &[Subject]) -> Option<Ve
         "x_close_broken_since_ready" => breakout::x_close_broken_since_ready,
         "trigger_break_first" => breakout::trigger_break_first,
         "detection_live" => discovery::detection_live,
+        "disclosure_gate" => disclosure::disclosure_gate,
+        "adverse_disclosure" => disclosure::adverse_disclosure,
+        "disclosure_freeze" => disclosure::disclosure_freeze,
         "breakout_detector" => discovery::breakout_detector,
         "in_starter_band" => starter::in_starter_band,
         "setup_arm" => setup::setup_arm,

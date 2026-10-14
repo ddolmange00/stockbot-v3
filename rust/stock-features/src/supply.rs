@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use stock_data::structure::playbook_entry::Record;
+use stock_strategy::disclosure::Hit;
 use stock_strategy::eval::{Column, Kleene};
 use stock_strategy::playbook::score::ScoreCard;
 
@@ -45,6 +46,22 @@ pub struct SubjectExplanation {
     pub entry_records: Option<Vec<Record>>,
     /// The playbook score card; `None` = not asked, or no table.
     pub score: Option<ScoreCard>,
+    /// What the disclosure verdicts fired on; `None` = none asked fired or was unknown.
+    pub disclosure: Option<DisclosureExplanation>,
+}
+
+/// The filings a subject's disclosure verdicts fired on, each with the source read
+/// (`dart_list_poll`, `sec_8k_events` or the snapshot's id), and why the gate could not clear.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DisclosureExplanation {
+    /// `disclosure_gate` `BLOCKED`: the block filing.
+    pub blocked: Option<(String, Hit)>,
+    /// `disclosure_gate` `UNKNOWN`: why, named by the source read.
+    pub unknown: Option<String>,
+    /// `adverse_disclosure`: the exit filing.
+    pub exit: Option<(String, Hit)>,
+    /// `disclosure_freeze`: the 감자·유증 filing.
+    pub freeze: Option<(String, Hit)>,
 }
 
 /// The instant a supply is as of: every value as the system knew it then (a bar once completed and
