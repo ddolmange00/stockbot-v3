@@ -262,10 +262,7 @@ fn a_setup_factory_candidate_is_the_runners_scenario() {
         "{summary:?}"
     );
     // G1: the package's id and version are their own fields, never in the sentence.
-    assert!(
-        !summary[0].contains("S04_SWING_BREAKOUT"),
-        "{summary:?}"
-    );
+    assert!(!summary[0].contains("S04_SWING_BREAKOUT"), "{summary:?}");
     assert_eq!(out["package"]["strategy_id"], "S04_SWING_BREAKOUT");
     assert_eq!(out["package"]["version"], "1.5.1");
     for text in &summary {

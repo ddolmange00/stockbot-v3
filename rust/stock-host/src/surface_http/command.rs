@@ -108,8 +108,7 @@ pub const REASONS_FILE: &str = "desk_command_reasons.jsonl";
 pub const HISTORY: usize = 20;
 /// Why an order account offers no command yet (§9-6: the order kinds join
 /// [`OFFERED`] with the runtime's arms for them).
-const ORDERS_NOT_OFFERED: &str =
-    "주문 명령은 아직 받지 않음 — 러너가 사람 주문(신규 진입 · 추가 · 줄이기 · 청산 · 정정 · 취소 · 실거래 켜기와 끄기)을 처리하게 된 뒤 열림";
+const ORDERS_NOT_OFFERED: &str = "주문 명령은 아직 받지 않음 — 러너가 사람 주문(신규 진입 · 추가 · 줄이기 · 청산 · 정정 · 취소 · 실거래 켜기와 끄기)을 처리하게 된 뒤 열림";
 /// The id prefix of a desk command (stockctl's are `stockctl-…`).
 pub const ID_PREFIX: &str = "desk-";
 /// How long one `stock-human` run may take before it is stopped.
@@ -1798,7 +1797,14 @@ fn order_payload(
         )
     };
     let required: &[&str] = match kind {
-        "NEW_ENTRY" => &["instrument_id", "side", "order_type", "qty", "tif", "stop_line"],
+        "NEW_ENTRY" => &[
+            "instrument_id",
+            "side",
+            "order_type",
+            "qty",
+            "tif",
+            "stop_line",
+        ],
         "ADD" => &["order_type", "qty", "tif"],
         "REDUCE" => &["qty"],
         _ => &[],
@@ -1813,9 +1819,7 @@ fn order_payload(
         ));
     }
     let price_scale = MarketId::from_code(market)
-        .map_err(|_| {
-            unprocessable("TARGET_REFUSED", format!("시장 {market} 은 KR·US 가 아님"))
-        })?
+        .map_err(|_| unprocessable("TARGET_REFUSED", format!("시장 {market} 은 KR·US 가 아님")))?
         .price_scale();
     let mut entries = BTreeMap::new();
     if let Some(id) = &ask.instrument_id {
@@ -2876,10 +2880,7 @@ mod tests {
             "DESK_ORDER_TIF_REFUSED"
         );
         market["tif"] = json!("CLS");
-        assert_eq!(
-            refused("NEW_ENTRY", "US", market),
-            "DESK_ORDER_TIF_REFUSED"
-        );
+        assert_eq!(refused("NEW_ENTRY", "US", market), "DESK_ORDER_TIF_REFUSED");
         // Never rounded: a won fraction, a fractional share, a zero, a sign.
         for (key, value) in [
             ("limit_price", "71200.5"),
@@ -2912,7 +2913,11 @@ mod tests {
             refused("KILL_ACTIVATE", "KR", json!({"qty": "1"})),
             "DESK_PAYLOAD_NOT_ACCEPTED"
         );
-        assert!(order_payload("KILL_ACTIVATE", "KR", None).unwrap().is_empty());
+        assert!(
+            order_payload("KILL_ACTIVATE", "KR", None)
+                .unwrap()
+                .is_empty()
+        );
         // Today's REDUCE and EXIT shapes, and their optional order fields.
         assert_eq!(
             order_payload("REDUCE", "KR", Some(&ask(json!({"qty": "3"}))))
@@ -2926,7 +2931,9 @@ mod tests {
             order_payload(
                 "EXIT",
                 "KR",
-                Some(&ask(json!({"order_type": "LIMIT", "limit_price": "70000", "tif": "DAY"})))
+                Some(&ask(
+                    json!({"order_type": "LIMIT", "limit_price": "70000", "tif": "DAY"})
+                ))
             )
             .is_ok()
         );
