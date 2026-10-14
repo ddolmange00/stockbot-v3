@@ -8633,8 +8633,14 @@ impl Runner {
                 else {
                     return Ok(refused(unplaceable(HUMAN_PACKAGE_NOT_ACTIVE.to_owned())));
                 };
+                // At most the session's upper limit (KR 상한가, audit #4 L7).
+                let upper = self
+                    .price_band(market, instrument, now_ns)
+                    .ok()
+                    .map(|band| band.upper);
                 let ceiling = match cap.and_then(|cap| {
-                    human::market_ceiling(market, best, cap).map(|ceiling| (ceiling, cap))
+                    human::market_ceiling_under(market, best, cap, upper)
+                        .map(|ceiling| (ceiling, cap))
                 }) {
                     Ok(ceiling) => ceiling,
                     Err(refusal) => return Ok(refused(refusal)),
