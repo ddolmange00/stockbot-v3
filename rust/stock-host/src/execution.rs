@@ -150,6 +150,15 @@ impl ExecutionPlan {
             self.tif,
         )
         .and_then(|order| order.with_session(self.session))
+        // A human command's high-value confirmation (§9-3): the order's when every intent of
+        // the plan states it.
+        .map(|order| {
+            order.with_high_value_confirmed(
+                self.intents
+                    .iter()
+                    .all(StrategyIntent::high_value_confirmed),
+            )
+        })
         .map_err(invalid)?;
         // An extended session takes a protective exit only (정민님 결정 ⑦).
         if !self.session.is_regular() && self.purpose != Purpose::ProtectiveExit {

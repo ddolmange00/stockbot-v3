@@ -508,8 +508,7 @@ pub fn confirm_high_value(order: &OrderIntent, origin: OrderOrigin) -> Option<bo
 /// refused `400 confirm-high-value-required` rather than sent confirmed
 /// without the owner having said so.
 pub fn human_confirm_high_value(order: &OrderIntent) -> Option<bool> {
-    let _ = order;
-    None
+    order.high_value_confirmed().then_some(true)
 }
 
 /// The broker-side backup stop of one lot: a conditional `SINGLE` order, a

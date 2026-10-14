@@ -11,18 +11,31 @@
 //! - `approval` — the account's ON as execd read it (`ON` · `OFF` · `UNREADABLE`), the
 //!   `LIVE_ENABLE` / `LIVE_DISABLE` command it rests on and since when;
 //! - `approval_reason_code` — why an ON row reads OFF (`LIVE_APPROVAL_DECLARATION_CHANGED`: the
-//!   `[[live]]` declaration changed under it), as the status file's `approval_code` states it;
-//!   execd's `LiveVenueStatus` does not carry that field yet, so it is a named blank until it does;
-//! - `prerequisites` — first the two venue-open checks of the live safety fix ([`OPEN_CHECKS`]:
-//!   the execd runs as its isolated identity, the account's env file is private to it), from how
-//!   far the venue got in `live_config::live_opener`'s order ([`OPEN_ORDER`]): opened = both met,
-//!   refused at one = that one blocked, refused before one = it not judged; then the six ON
-//!   prerequisites ([`LiveOnBlocker::ALL`]), each `MET` or `BLOCKED` as execd's `on_blockers`
-//!   states it: the same list the runtime refuses `LIVE_ENABLE` with, so the panel and the refusal
-//!   never disagree. A venue execd did not open states no blockers, so those six are
-//!   `NOT_JUDGED` with that venue's code;
+//!   `[[live]]` declaration changed under it; `LIVE_CREDENTIAL_CHANGED`: another Toss credential
+//!   than the one the ON was first used under — turn it OFF and ON again), as the status file's
+//!   `approval_code` states it (an older execd's file has no such key: a named blank);
+//! - `prerequisites` — first the nine venue-open steps ([`OPEN_CHECKS`]) in the order
+//!   `live_config::live_opener` and `TossLiveOpener::open` take them: the Toss client linked, the
+//!   isolated identity declared, the execd running as its pinned principal, its inputs writable by
+//!   no principal outside the allowlist, the account's env file private, its token cache private,
+//!   the env file valid, one token cache per Toss client id, the venue accepting its configuration.
+//!   Opened = every step met; refused at one = the earlier ones met, that one blocked, the later
+//!   ones not judged (one exception: an env file refused as invalid may not exist, and its privacy
+//!   is read only when it does, so that step is not judged). Then the six ON prerequisites
+//!   ([`LiveOnBlocker::ALL`]), each `MET` or `BLOCKED` as execd's `on_blockers` states it: the same
+//!   list the runtime refuses `LIVE_ENABLE` with, so the panel and the refusal never disagree. A
+//!   venue execd did not open states no blockers, so those six are `NOT_JUDGED` with that venue's
+//!   code;
 //! - whether new risk may go, the order channel, the broker's cash and answers, the backup stops
-//!   and the orders handed to an operator.
+//!   and their latest outcomes, the orders handed to an operator (an escalation — a vanished
+//!   backup stop, a Toss maximum-amount refusal — blocks a later ON until the live execd restarts,
+//!   through `LIVE_RECONCILE_OPEN`; an ON in force stays), the operator notices that hold nothing
+//!   (a conditional of our kind we did not place, a protective sell withheld past the resend
+//!   window), and the account's BUYs that may still work at the broker with whether a cancel of
+//!   each is in flight (what a drain or a stop of the live execd waits on);
+//! - `forced_stop` (model level) — the record a stop of the live execd that had to end it with
+//!   BUYs still working leaves beside the status file (`live_config::LIVE_FORCED_STOP_FILE`): who,
+//!   when, those BUYs. The next boot states it once and moves it aside, so it is shown until then.
 //!
 //! Nothing here judges ON or sizes an order: the desk shows the declaration and the file. An
 //! `ENABLED` entry older than the account's declared cash validity is `STALE` (execd restates the
@@ -40,8 +53,11 @@ use super::{Answer, NANOS_PER_MICRO, RuntimeConfig, at_text, at_value, gap};
 use crate::deploy::LIVE_EXECD_STATE_DIR;
 use crate::execution::live_approval::LiveOnBlocker;
 use crate::legacy_import::SourceStatus;
-use crate::live_config::{LIVE_STATUS_FILE, LIVE_STATUS_SCHEMA, LiveVenueDecl};
-use crate::surface_http::blank::{not_applicable, reason_nulls, unjudgeable};
+use crate::live_config::{
+    self, LIVE_FORCED_STOP_FILE, LIVE_FORCED_STOP_SCHEMA, LIVE_STATUS_FILE, LIVE_STATUS_SCHEMA,
+    LiveVenueDecl,
+};
+use crate::surface_http::blank::{error as blank_error, not_applicable, reason_nulls, unjudgeable};
 use crate::surface_http::envelope::SourceFile;
 
 /// `/api/v1/runtime/live-accounts`.
@@ -147,21 +163,22 @@ fn freshness(
     }
 }
 
-/// The venue-open checks the ON panel lists before the six ON prerequisites (module doc; lead
-/// 2026-10-14, safety fix 1987fa490): the execd's identity, the env file's privacy.
-pub const OPEN_CHECKS: [&str; 2] = ["LIVE_IDENTITY_MISMATCH", "LIVE_ENV_EXPOSED"];
-
-/// `live_config::live_opener` / `TossLiveOpener::open`, in order: a venue refused at a later
-/// step passed the earlier ones. An env file that does not exist is refused `LIVE_ENV_INVALID`
-/// without its privacy read, so that code says nothing of [`OPEN_CHECKS`]' second.
-const OPEN_ORDER: [&str; 4] = [
-    "LIVE_CLIENT_ABSENT",
-    "LIVE_ISOLATION_REQUIRED",
-    "LIVE_IDENTITY_MISMATCH",
-    "LIVE_ENV_EXPOSED",
+/// The venue-open steps the ON panel lists before the six ON prerequisites (module doc; lead
+/// 2026-10-14, the live safety re-audit cd4a7d8c8), in the order `live_config::live_opener` and
+/// `TossLiveOpener::open` take them: a venue refused at a later step passed every earlier one.
+pub const OPEN_CHECKS: [&str; 9] = [
+    live_config::LIVE_CLIENT_ABSENT,
+    live_config::LIVE_ISOLATION_REQUIRED,
+    live_config::LIVE_IDENTITY_MISMATCH,
+    live_config::LIVE_INPUT_WRITABLE,
+    live_config::LIVE_ENV_EXPOSED,
+    live_config::LIVE_TOKEN_CACHE_EXPOSED,
+    live_config::LIVE_ENV_INVALID,
+    live_config::LIVE_TOKEN_CACHE_SPLIT,
+    live_config::LIVE_VENUE_REFUSED,
 ];
 
-/// One venue-open check of `entry` (module doc): `(state, why not judged)`.
+/// One venue-open step of `entry` (module doc): `(state, why not judged)`.
 fn open_check(entry: &Value, code: &str) -> (&'static str, Option<String>) {
     let not_reached = || {
         (
@@ -178,37 +195,28 @@ fn open_check(entry: &Value, code: &str) -> (&'static str, Option<String>) {
     let Some(reason) = entry.get("reason_code").and_then(Value::as_str) else {
         return not_reached();
     };
-    if reason == code {
-        return ("BLOCKED", None);
-    }
-    let at = |c: &str| OPEN_ORDER.iter().position(|step| *step == c);
+    let at = |c: &str| OPEN_CHECKS.iter().position(|step| *step == c);
     match (at(reason), at(code)) {
-        // Refused at an earlier step: this check was not reached.
-        (Some(refused), Some(check)) if refused < check => not_reached(),
-        // Refused at a later step of the open: this check passed.
-        (Some(_), Some(_)) => ("MET", None),
-        // The env file was refused after the identity check; its privacy is read only when it
-        // exists, so the second check may not have run.
-        (None, Some(check)) if reason == "LIVE_ENV_INVALID" => {
-            if OPEN_ORDER[check] == "LIVE_IDENTITY_MISMATCH" {
-                ("MET", None)
-            } else {
-                (
-                    "NOT_JUDGED",
-                    Some(
-                        "실거래 계좌 설정 파일이 거부됨 — 파일이 없으면 다른 계정의 읽기 권한은 보지 않으므로 이 확인을 가를 수 없음"
-                            .to_string(),
-                    ),
-                )
-            }
+        (Some(refused), Some(check)) if refused == check => ("BLOCKED", None),
+        // An env file refused as invalid may not exist, and its privacy is read only when it does.
+        (Some(_), Some(_))
+            if reason == live_config::LIVE_ENV_INVALID && code == live_config::LIVE_ENV_EXPOSED =>
+        {
+            (
+                "NOT_JUDGED",
+                Some(
+                    "실거래 계좌 설정 파일이 거부됨 — 파일이 없으면 다른 계정의 권한은 보지 않으므로 이 확인을 가를 수 없음"
+                        .to_string(),
+                ),
+            )
         }
-        // The venue refused its configuration after the open: both checks passed.
-        (None, Some(_)) if reason == "LIVE_VENUE_REFUSED" => ("MET", None),
+        // Refused at a later step: this one passed.
+        (Some(refused), Some(check)) if refused > check => ("MET", None),
         _ => not_reached(),
     }
 }
 
-/// The ON panel's rows of one account: [`OPEN_CHECKS`], then the six ON prerequisites.
+/// The ON panel's rows of one account: the nine [`OPEN_CHECKS`], then the six ON prerequisites.
 fn prerequisites(entry: Option<&Value>, missing: &str) -> Vec<Value> {
     let mut rows: Vec<Value> = OPEN_CHECKS
         .iter()
@@ -266,10 +274,10 @@ fn field_blank(entry: Option<&Value>, missing: &str, key: &str) -> Value {
         return unjudgeable(missing, "live_venue_status.json", "계좌 없음");
     };
     if key == "approval_code" {
-        // Not in execd's LiveVenueStatus yet (module doc): named, not guessed.
+        // An older execd's file has no such key (module doc): named, not guessed.
         return match entry.get(key) {
             None => unjudgeable(
-                "실거래 집행 상태 파일에 켜기가 풀린 사유 칸이 아직 없음 — 실거래 집행이 그 칸을 싣기 전 빌드",
+                "실거래 집행 상태 파일에 켜기가 풀린 사유 칸이 없음 — 실거래 집행이 그 칸을 싣기 전 빌드",
                 "live_venue_status.json",
                 "키 없음",
             ),
@@ -314,6 +322,35 @@ fn field_blank(entry: Option<&Value>, missing: &str, key: &str) -> Value {
             "값 없음",
         ),
     }
+}
+
+/// execd's latest backup-stop outcomes (`toss_venue::BackupOutcome`, tagged by `outcome`), each
+/// price (`{raw, scale}`) as its decimal string so the desk reads no fixed-point; `null` when the
+/// file states none (an older execd's).
+fn backup_outcomes(entry: Option<&Value>) -> Value {
+    let Some(list) = entry
+        .and_then(|e| e.get("backup_outcomes"))
+        .and_then(Value::as_array)
+    else {
+        return Value::Null;
+    };
+    Value::Array(
+        list.iter()
+            .map(|outcome| {
+                let mut out = outcome.clone();
+                if let Some(fields) = out.as_object_mut() {
+                    for value in fields.values_mut() {
+                        if let Ok(price) =
+                            serde_json::from_value::<stock_domain::numeric::Fixed>(value.clone())
+                        {
+                            *value = Value::String(fixed(price));
+                        }
+                    }
+                }
+                out
+            })
+            .collect(),
+    )
 }
 
 /// One declared live account.
@@ -395,7 +432,9 @@ fn account_row(decl: &LiveVenueDecl, file: &LiveFile, now_ns: i64) -> Value {
         "degraded": field("degraded"),
         "manual_intervention": field("manual_intervention"),
         "backup_stops": field("backup_stops"),
-        "backup_outcomes": field("backup_outcomes"),
+        "backup_outcomes": backup_outcomes(entry),
+        "operator_notices": field("operator_notices"),
+        "working_buys": field("working_buys"),
         "broker_cash": broker_cash,
         "broker_cash_blank_reason": cash_blank,
         "freshness": fresh.code(),
@@ -413,6 +452,77 @@ fn account_row(decl: &LiveVenueDecl, file: &LiveFile, now_ns: i64) -> Value {
         _ => field_blank(entry, &missing, key),
     });
     row
+}
+
+/// The record a forced stop of the live execd left beside its status file (module doc,
+/// `forced_stop`) and why there is none: `(record, blank reason)`.
+fn forced_stop(file: &LiveFile) -> (Value, Value) {
+    let Some(path) = file
+        .path
+        .as_ref()
+        .map(|status| status.with_file_name(LIVE_FORCED_STOP_FILE))
+    else {
+        return (
+            Value::Null,
+            not_applicable("러너 상태 폴더가 지정되지 않음 — 강제 정지 기록을 찾을 곳 없음"),
+        );
+    };
+    let shown = path.display().to_string();
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return (
+                Value::Null,
+                not_applicable(
+                    "강제 정지 기록 없음 — 실거래 집행이 매수를 남긴 채 멈춘 적 없음, 또는 다음 기동이 이미 알리고 치움",
+                ),
+            );
+        }
+        Err(error) => {
+            return (
+                Value::Null,
+                blank_error(
+                    "실거래 집행의 강제 정지 기록을 읽지 못함",
+                    &shown,
+                    &error.kind().to_string(),
+                    None,
+                ),
+            );
+        }
+    };
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(record)
+            if record.get("schema").and_then(Value::as_str) == Some(LIVE_FORCED_STOP_SCHEMA) =>
+        {
+            (
+                json!({
+                    "forced_by": record["forced_by"],
+                    "forced_at": at_value(record["forced_at_ns"].as_i64()),
+                    "working_buys": record["working_buys"],
+                    "unknown_reason": record["unknown_reason"],
+                }),
+                Value::Null,
+            )
+        }
+        Ok(_) => (
+            Value::Null,
+            blank_error(
+                "실거래 집행의 강제 정지 기록이 다른 형식",
+                &shown,
+                &format!("{LIVE_FORCED_STOP_SCHEMA} 아님"),
+                None,
+            ),
+        ),
+        Err(error) => (
+            Value::Null,
+            blank_error(
+                "실거래 집행의 강제 정지 기록을 읽지 못함",
+                &shown,
+                &error.to_string(),
+                None,
+            ),
+        ),
+    }
 }
 
 /// `ui.runtime_live_accounts.v1` (module doc).
@@ -469,10 +579,13 @@ pub fn live_accounts_for(config: &RuntimeConfig, now_us: i64) -> Answer {
             blank_reason: reason.clone(),
         })
         .collect();
+    let (forced, forced_blank) = forced_stop(&file);
     files.extend(source(&file, stale));
     let data = json!({
         "status": status,
         "blank_reason": blank_reason,
+        "forced_stop": forced,
+        "forced_stop_blank_reason": forced_blank,
         "prerequisites": OPEN_CHECKS
             .iter()
             .copied()
@@ -554,8 +667,15 @@ mod tests {
         assert_eq!(
             states,
             vec![
+                ("LIVE_CLIENT_ABSENT", "MET"),
+                ("LIVE_ISOLATION_REQUIRED", "MET"),
                 ("LIVE_IDENTITY_MISMATCH", "MET"),
+                ("LIVE_INPUT_WRITABLE", "MET"),
                 ("LIVE_ENV_EXPOSED", "MET"),
+                ("LIVE_TOKEN_CACHE_EXPOSED", "MET"),
+                ("LIVE_ENV_INVALID", "MET"),
+                ("LIVE_TOKEN_CACHE_SPLIT", "MET"),
+                ("LIVE_VENUE_REFUSED", "MET"),
                 ("LIVE_VENUE_UNDECLARED", "MET"),
                 ("LIVE_ORDER_FEATURE_ABSENT", "MET"),
                 ("LIVE_CREDENTIALS_UNREADABLE", "MET"),
@@ -571,68 +691,58 @@ mod tests {
         assert!(!row.to_string().contains("toss.env"));
     }
 
-    /// The venue-open checks read how far the open got: refused at the env file's privacy = the
-    /// identity passed and that check blocked; refused at the identity = the privacy not reached;
-    /// an env file refused (it may not exist) leaves the privacy unjudged. The approval's reason
-    /// is a named blank until execd writes `approval_code`, and passes through when it does.
+    /// The venue-open steps read how far the open got: refused at one = the earlier ones met,
+    /// that one blocked, the later ones not judged; an env file refused as invalid (it may not
+    /// exist) leaves its privacy unjudged while the token cache check before it passed; a code
+    /// outside the open leaves every step unjudged. The approval's reason passes through, a named
+    /// blank when an older execd's file has no such key.
     #[test]
     fn the_open_checks_follow_the_open_order() {
-        let states = |reason: &str| -> Vec<(String, String)> {
+        let states = |reason: &str| -> String {
             let entry = json!({"account_id": "KR-LIVE-1", "state": "DISABLED",
                 "reason_code": reason, "approval": "OFF", "on_blockers": []});
             let row = account_row(&decl(), &loaded(entry, NOW), NOW);
-            row["prerequisites"].as_array().unwrap()[..2]
+            row["prerequisites"].as_array().unwrap()[..9]
                 .iter()
-                .map(|p| {
-                    (
-                        p["code"].as_str().unwrap().to_string(),
-                        p["state"].as_str().unwrap().to_string(),
-                    )
+                .map(|p| match p["state"].as_str().unwrap() {
+                    "MET" => 'M',
+                    "BLOCKED" => 'B',
+                    _ => '-',
                 })
                 .collect()
         };
-        let pair = |a: &str, b: &str| {
-            vec![
-                ("LIVE_IDENTITY_MISMATCH".to_string(), a.to_string()),
-                ("LIVE_ENV_EXPOSED".to_string(), b.to_string()),
-            ]
-        };
-        assert_eq!(states("LIVE_ENV_EXPOSED"), pair("MET", "BLOCKED"));
-        assert_eq!(
-            states("LIVE_IDENTITY_MISMATCH"),
-            pair("BLOCKED", "NOT_JUDGED")
-        );
-        assert_eq!(states("LIVE_ENV_INVALID"), pair("MET", "NOT_JUDGED"));
-        assert_eq!(states("LIVE_VENUE_REFUSED"), pair("MET", "MET"));
-        assert_eq!(
-            states("LIVE_ISOLATION_REQUIRED"),
-            pair("NOT_JUDGED", "NOT_JUDGED")
-        );
+        assert_eq!(states("LIVE_CLIENT_ABSENT"), "B--------");
+        assert_eq!(states("LIVE_INPUT_WRITABLE"), "MMMB-----");
+        assert_eq!(states("LIVE_ENV_EXPOSED"), "MMMMB----");
+        assert_eq!(states("LIVE_ENV_INVALID"), "MMMM-MB--");
+        assert_eq!(states("LIVE_TOKEN_CACHE_SPLIT"), "MMMMMMMB-");
+        assert_eq!(states("LIVE_VENUE_REFUSED"), "MMMMMMMMB");
+        assert_eq!(states("SOMETHING_ELSE"), "---------");
         let open = json!({"account_id": "KR-LIVE-1", "state": "ENABLED", "approval": "OFF",
             "on_blockers": []});
         let row = account_row(&decl(), &loaded(open, NOW), NOW);
         assert!(row["approval_reason_code"].is_null());
         assert!(row["approval_reason_code_blank_reason"].is_object());
         let changed = json!({"account_id": "KR-LIVE-1", "state": "ENABLED", "approval": "OFF",
-            "approval_code": "LIVE_APPROVAL_DECLARATION_CHANGED", "on_blockers": []});
+            "approval_code": "LIVE_CREDENTIAL_CHANGED", "on_blockers": []});
         let row = account_row(&decl(), &loaded(changed, NOW), NOW);
-        assert_eq!(
-            row["approval_reason_code"],
-            "LIVE_APPROVAL_DECLARATION_CHANGED"
-        );
+        assert_eq!(row["approval_reason_code"], "LIVE_CREDENTIAL_CHANGED");
     }
 
-    /// A venue execd did not open states no blockers: its prerequisites are not judged (never
-    /// MET), with the code it was not opened for; an old file of an opened venue is STALE.
+    /// A venue execd did not open states no blockers: the step it was refused at is blocked and
+    /// everything after it is not judged (never MET), with the code it was not opened for; an old
+    /// file of an opened venue is STALE.
     #[test]
     fn a_closed_venue_is_not_judged_and_an_old_file_is_stale() {
         let closed = json!({"account_id": "KR-LIVE-1", "state": "DISABLED",
             "reason_code": "LIVE_CLIENT_ABSENT", "approval": "OFF", "on_blockers": []});
         let row = account_row(&decl(), &loaded(closed, NOW), NOW);
         assert_eq!(row["reason_code"], "LIVE_CLIENT_ABSENT");
-        for p in row["prerequisites"].as_array().unwrap() {
+        let rows = row["prerequisites"].as_array().unwrap();
+        assert_eq!(rows[0]["state"], "BLOCKED");
+        for p in &rows[1..] {
             assert_eq!(p["state"], "NOT_JUDGED", "{p}");
-            assert!(p["blank_reason"].as_str().unwrap().contains("열리지 않음"));
+            assert!(p["blank_reason"].as_str().unwrap().contains("열리지 않"));
         }
         let open = json!({"account_id": "KR-LIVE-1", "state": "ENABLED", "approval": "ON",
             "on_blockers": []});
@@ -645,5 +755,59 @@ mod tests {
         let row = account_row(&decl(), &missing, NOW);
         assert_eq!(row["reported"], false);
         assert!(row["prerequisites"][0]["blank_reason"].is_string());
+    }
+
+    /// The re-audit's fields pass through as execd states them (notices that hold nothing, the
+    /// BUYs that may still work); an older execd's file without them shows a named blank. The
+    /// forced-stop record beside the status file is read until the next boot moves it aside.
+    #[test]
+    fn notices_working_buys_and_the_forced_stop_record() {
+        let entry = json!({"account_id": "KR-LIVE-1", "state": "ENABLED", "approval": "ON",
+            "on_blockers": [], "operator_notices": ["BACKUP_STOP_FOREIGN: conditional c-9 on 005930"],
+            "working_buys": [{"intent_id": "i-1", "order_id": "toss:7", "state": "ACK",
+                "cancel_sent": true}]});
+        let row = account_row(&decl(), &loaded(entry, NOW), NOW);
+        assert_eq!(
+            row["operator_notices"][0],
+            "BACKUP_STOP_FOREIGN: conditional c-9 on 005930"
+        );
+        assert_eq!(row["working_buys"][0]["cancel_sent"], true);
+        // A backup outcome's price reaches the desk as a decimal string.
+        let moved = json!({"account_id": "KR-LIVE-1", "state": "ENABLED", "approval": "ON",
+            "on_blockers": [], "backup_outcomes": [{"outcome": "MOVED", "symbol": "005930",
+                "from": {"raw": 68000, "scale": 0}, "to": {"raw": 69500, "scale": 0}},
+                {"outcome": "RENEWED", "symbol": "005930", "expire_date": "2026-11-13"}]});
+        let row = account_row(&decl(), &loaded(moved, NOW), NOW);
+        assert_eq!(row["backup_outcomes"][0]["to"], "69500");
+        assert_eq!(row["backup_outcomes"][1]["expire_date"], "2026-11-13");
+        let older = json!({"account_id": "KR-LIVE-1", "state": "ENABLED", "approval": "ON",
+            "on_blockers": []});
+        let row = account_row(&decl(), &loaded(older, NOW), NOW);
+        assert!(row["operator_notices"].is_null());
+        assert!(row["operator_notices_blank_reason"].is_object());
+
+        let dir =
+            std::env::temp_dir().join(format!("live-forced-stop-{}-{}", std::process::id(), NOW));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = LiveFile {
+            path: Some(dir.join(LIVE_STATUS_FILE)),
+            read: StatusFile::Missing,
+        };
+        let (record, blank) = forced_stop(&file);
+        assert!(record.is_null() && blank.is_object());
+        std::fs::write(
+            dir.join(LIVE_FORCED_STOP_FILE),
+            json!({"schema": LIVE_FORCED_STOP_SCHEMA, "forced_by": "stockctl stop",
+                "forced_at_ns": NOW, "working_buys": [{"intent_id": "i-1", "account_id": "KR-LIVE-1"}],
+                "unknown_reason": null})
+            .to_string(),
+        )
+        .unwrap();
+        let (record, blank) = forced_stop(&file);
+        assert!(blank.is_null());
+        assert_eq!(record["forced_by"], "stockctl stop");
+        assert_eq!(record["working_buys"][0]["intent_id"], "i-1");
+        assert!(record["forced_at"].is_string());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
