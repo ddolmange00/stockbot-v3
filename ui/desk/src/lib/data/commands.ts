@@ -49,7 +49,7 @@ export const ORDER_VENUES = ['SHADOW', 'KIS_PAPER', 'TOSS'] as const;
  * 서버 `OFFERED` 에 있어 실거래(LIVE) 계좌 줄의 `commands` 에 서버 판정과 함께 온다. 나머지는 `OFFERED` 에 들어가기 전까지 보낼 수 없다 —
  * 계좌 줄의 `commands` 에 없고 그 까닭이 `commands_blank_reason` 이다.
  */
-export const ORDER_KINDS = ['NEW_ENTRY', 'ADD', 'REDUCE', 'EXIT', 'ORDER_MODIFY', 'ORDER_CANCEL', 'LIVE_ENABLE', 'LIVE_DISABLE'] as const;
+export const ORDER_KINDS = ['NEW_ENTRY', 'ADD', 'REDUCE', 'EXIT', 'ORDER_MODIFY', 'ORDER_CANCEL', 'STOP_RAISE', 'LIVE_ENABLE', 'LIVE_DISABLE'] as const;
 export type OrderKind = (typeof ORDER_KINDS)[number];
 export const REASON_LOG_STATUSES = ['OK', 'MISSING', 'DEFECTS', 'UNREADABLE'] as const;
 
@@ -130,6 +130,7 @@ export const HANDOFF_READINGS = [
   'PROTECT_RECONCILED',
   'PROTECT_EXPIRED',
   'WAITING',
+  'APPLIED',
 ] as const;
 
 /** 사람 주문 명령에 러너가 한 일(runtime gen 26 `human_handoff_resolutions`) — 원인이 주문이면 그 주문. */
@@ -519,6 +520,8 @@ export interface OrderFields {
   confirm_high_value?: true;
   /** 신규 매수의 관리 플레이북(§9-3) — 없으면 칸 없음(존 기계 없는 관리). */
   playbook?: 'PB_PULL' | 'PB_BRK';
+  /** STOP_RAISE: 보유 로트의 새 손절가(올리기만, §9-3 U8). */
+  stop?: string;
 }
 
 export interface OrderBody {

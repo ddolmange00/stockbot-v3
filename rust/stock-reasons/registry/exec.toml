@@ -1642,3 +1642,55 @@ severity = "notice"
 measure = []
 args = { detail = "text?" }
 name_exempt = "사람 추가 매수를 낼 수 없는 원인 철자(composition::manage human_add · de 6656e1f0e) — 원인은 `코드: 설명`, 형제 LOT_CONTRADICTION · ADD_LIVE · ADD_REFUSED"
+
+# 사람 주문 처리 U8(de 38b23f63c) — 손절 올림(STOP_RAISE): 주문 없이 로트에 적용(APPLIED) · 거부(REFUSED)와 그 원인.
+
+[[reason]]
+code = "HUMAN_STOP_RAISED"
+ko = "사람의 손절 올림을 로트에 적용함"
+detail = "주문 없이 러너가 지키는 손절가를 올렸다 — 원인 칸은 올리기 전과 뒤의 손절가"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+args = { detail = "text?" }
+name_exempt = "사람 주문 처리 철자(runtime gen 26 human_handoff_resolutions.code · de 38b23f63c U8) — 형제 HUMAN_* · MODIFY_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "HUMAN_STOP_REFUSED"
+ko = "사람의 손절 올림을 적용하지 않음"
+detail = "원인 칸이 그 까닭 — 지금 손절 이하 · 로트 없음 · 열려 있지 않음 · 장부 동결 · 자릿수 등"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문 처리 철자(runtime gen 26 human_handoff_resolutions.code · de 38b23f63c U8) — 형제 HUMAN_* · MODIFY_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "STOP_NOT_ABOVE"
+ko = "새 손절가가 지금 손절가보다 위가 아님 — 손절은 올리기만 됨"
+detail = "러너가 지키는 손절가 이하로는 바꾸지 않는다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 손절 올림을 적용하지 않은 원인 철자(composition::manage · de 38b23f63c U8) — 원인은 `코드: 설명`, 형제 LOT_UNKNOWN · LOT_NOT_OPEN"
+
+[[reason]]
+code = "STOP_NOT_POSITIVE"
+ko = "새 손절가가 0보다 크지 않음"
+detail = "손절가는 0보다 큰 가격이어야 한다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 손절 올림을 적용하지 않은 원인 철자(composition::manage · de 38b23f63c U8) — 원인은 `코드: 설명`, 형제 LOT_UNKNOWN · LOT_NOT_OPEN"
+
+[[reason]]
+code = "STOP_REFUSED"
+ko = "보유분 관리가 새 손절가를 받지 않음"
+detail = "리듀서가 이 손절 변경을 거부했다 — 설명이 그 까닭"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 손절 올림을 적용하지 않은 원인 철자(composition::manage · de 38b23f63c U8) — 원인은 `코드: 설명`, 형제 LOT_UNKNOWN · LOT_NOT_OPEN"

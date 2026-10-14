@@ -35,6 +35,10 @@ class OrderDraftStore {
   playbook = $state<HumanPlaybook>('none');
   /** 매도 대상 로트(보유 로트 id). */
   sellLot = $state<string | null>(null);
+  /** 고른 계좌의 이 종목 보유 로트와 러너가 지키는 손절(주문 창이 장부를 읽을 때 채움) — 차트에 그 선을 그린다. */
+  held = $state.raw<readonly { position_id: string; stop: string; qty: string }[]>([]);
+  /** 손절 올림 제안(차트에서 보유 손절선을 끈 자리) — 보내 러너가 확인하기 전까지 원래 선은 움직이지 않는다. */
+  raise = $state<{ position_id: string; price: string } | null>(null);
   /** 창의 자리(화면 왼쪽 위 기준 px) — 없으면 기본 자리. */
   pos = $state<{ x: number; y: number } | null>(readPos());
 
@@ -55,7 +59,16 @@ class OrderDraftStore {
 
   /** 차트에 그릴 선 — 이 종목의 창이 열려 있을 때만. */
   linesFor(market: string, symbol: string) {
-    return this.open && this.market === market && this.symbol === symbol ? linesOf(this.draft()) : [];
+    if (!(this.open && this.market === market && this.symbol === symbol)) return [];
+    const out = linesOf(this.draft());
+    for (const h of this.held) {
+      const price = Number(h.stop);
+      if (Number.isFinite(price) && price > 0) out.push({ key: `held:${h.position_id}`, price, title: `보유 손절 ${h.stop} · ${h.qty}주`, tone: 'held' });
+    }
+    const r = this.raise;
+    const at = r ? Number(r.price) : NaN;
+    if (r && Number.isFinite(at) && at > 0) out.push({ key: `raise:${r.position_id}`, price: at, title: `올릴 손절 ${r.price}`, tone: 'raise' });
+    return out;
   }
 
   /**
@@ -74,6 +87,8 @@ class OrderDraftStore {
       this.sellAll = false;
       this.playbook = 'none';
       this.sellLot = null;
+      this.held = [];
+      this.raise = null;
       this.stop = prefill.stop ?? '';
       this.limit = prefill.price ?? '';
     }
@@ -88,6 +103,12 @@ class OrderDraftStore {
   /** 차트에서 끈 선(D8 가) — 칸에 시장 자릿수로 적는다. */
   drag(key: string, price: number): void {
     const text = priceString(this.market, price);
+    // 보유 손절선(또는 그 올림 제안)을 끌면 그 로트의 손절 올림 제안 — 보내기 전 확인은 주문 창이 한다.
+    const lot = key.startsWith('held:') ? key.slice(5) : key.startsWith('raise:') ? key.slice(6) : null;
+    if (lot !== null) {
+      this.raise = { position_id: lot, price: text };
+      return;
+    }
     if (key === 'limit') this.limit = text;
     else if (key === 'stop') this.stop = text;
     else if (key === 'tp') this.tp = text;

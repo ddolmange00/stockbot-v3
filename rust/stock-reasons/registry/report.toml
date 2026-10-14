@@ -683,6 +683,7 @@ input_state = "NOT_PRODUCED"
 input = "business_document"
 args = { detail = "text?" }
 legacy = true
+retired = { since = "2026-10-15", why = "부문 원장(8f RPT-N8 2716a170c)부터 빈 칸은 그 종목의 부문 원장 수집 전 · 공시 시각 · 태그 없음 같은 원인을 쓴다, 옛 리포트 읽기용", by = "report:SEGMENTS_NOT_FETCHED" }
 
 [[reason]]
 code = "RELATIONS_NOT_PRODUCED"
@@ -695,6 +696,7 @@ input_state = "NOT_PRODUCED"
 input = "business_document"
 args = { detail = "text?" }
 legacy = true
+retired = { since = "2026-10-15", why = "관계 원장(8f RPT-N8 2716a170c)부터 빈 칸은 그 종목의 관계 원장 수집 전 · 절 없음 · 상대방 미기재 같은 원인을 쓴다, 옛 리포트 읽기용", by = "report:RELATIONS_NOT_FETCHED" }
 
 [[reason]]
 code = "PEER_FIELD_MISSING"
@@ -2205,3 +2207,171 @@ kind = "record"
 severity = "info"
 measure = ["data_health"]
 name_exempt = "위험 요인 생산기 집계 철자(stock-analysis risk-factors 의 unreadable 집계, 8f RPT-N6 c322df16d)"
+
+# 사업 절의 부문 · 관계 표(8f RPT-N8 2716a170c) — 입력 segments · relations 의 원인.
+
+[[reason]]
+code = "SEGMENTS_NOT_FETCHED"
+ko = "이 종목의 부문별 실적 원장 수집 전"
+detail = "국장은 참조 자료에 전자공시 고유번호가 없거나, 시장 전체 사업보고서 수집이 아직 이 회사에 이르지 않았거나(한 번에 정해진 수만큼), 15개월 안 사업보고서가 없다. 미장은 10-K 수집 범위(관심 · 요청 종목) 밖이거나 550일 안 10-K 가 없다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "segments"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(RISK_FACTORS_NOT_FETCHED · OWNERSHIP_NOT_FETCHED)와 같은 철자(8f RPT-N8 2716a170c)"
+
+[[reason]]
+code = "SEGMENTS_NOT_AVAILABLE"
+ko = "보관한 최신 사업보고서가 리포트 시점 뒤에 받아짐 — 부문을 쓰지 않음"
+detail = "리포트 시점에 알 수 없던 공시는 쓰지 않는다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "STALE"
+input = "segments"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(RISK_FACTORS_NOT_FETCHED · OWNERSHIP_NOT_FETCHED)와 같은 철자(8f RPT-N8 2716a170c)"
+
+[[reason]]
+code = "SEGMENTS_UNTAGGED"
+ko = "공시를 읽었으나 부문 표가 태그되어 있지 않음"
+detail = "국장은 영업부문 주석에 XBRL 부문 태그 표가 없고, 미장은 10-K 에 부문 · 제품 · 지역별 매출 · 이익 사실이 없다 — 설명이 그 공시를 가리킨다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNSUPPORTED"
+input = "segments"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(RISK_FACTORS_NOT_FETCHED · OWNERSHIP_NOT_FETCHED)와 같은 철자(8f RPT-N8 2716a170c)"
+
+[[reason]]
+code = "SEGMENTS_NOT_EXTRACTED"
+ko = "태그된 부문 표는 보관했으나 부문 행이 없음"
+detail = "추적하지 않는 지표뿐이거나 수집 뒤 생산자가 아직 돌지 않았다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+input = "segments"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(RISK_FACTORS_NOT_FETCHED · OWNERSHIP_NOT_FETCHED)와 같은 철자(8f RPT-N8 2716a170c)"
+
+[[reason]]
+code = "SEGMENTS_NO_REVENUE"
+ko = "부문 행은 있으나 매출 지표가 없음"
+detail = "부문별 매출 비중을 낼 수 없다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "segments"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(RISK_FACTORS_NOT_FETCHED · OWNERSHIP_NOT_FETCHED)와 같은 철자(8f RPT-N8 2716a170c)"
+
+[[reason]]
+code = "SEGMENTS_UNREADABLE"
+ko = "부문 원장 · 참조 자료 · 캐시를 읽지 못함"
+detail = "설명이 읽지 못한 원천과 오류를 가리킨다"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "segments"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(RISK_FACTORS_NOT_FETCHED · OWNERSHIP_NOT_FETCHED)와 같은 철자(8f RPT-N8 2716a170c)"
+
+[[reason]]
+code = "RELATIONS_NOT_FETCHED"
+ko = "이 종목의 고객 · 공급사 관계 원장 수집 전"
+detail = "국장은 참조 자료에 전자공시 고유번호가 없거나, 시장 전체 사업보고서 수집이 아직 이 회사에 이르지 않았거나, 15개월 안 사업보고서가 없다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "relations"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(RISK_FACTORS_NOT_FETCHED · OWNERSHIP_NOT_FETCHED)와 같은 철자(8f RPT-N8 2716a170c)"
+
+[[reason]]
+code = "RELATIONS_NOT_AVAILABLE"
+ko = "보관한 최신 사업보고서가 리포트 시점 뒤에 받아짐 — 관계를 쓰지 않음"
+detail = "리포트 시점에 알 수 없던 공시는 쓰지 않는다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "STALE"
+input = "relations"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(RISK_FACTORS_NOT_FETCHED · OWNERSHIP_NOT_FETCHED)와 같은 철자(8f RPT-N8 2716a170c)"
+
+[[reason]]
+code = "RELATIONS_SECTION_NOT_FOUND"
+ko = "보관한 사업보고서에서 사업의 내용 절(원재료 · 매출 및 수주)을 찾지 못함"
+detail = "그 절이 없어 상대방을 읽을 수 없다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNSUPPORTED"
+input = "relations"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(RISK_FACTORS_NOT_FETCHED · OWNERSHIP_NOT_FETCHED)와 같은 철자(8f RPT-N8 2716a170c)"
+
+[[reason]]
+code = "RELATIONS_NONE_STATED"
+ko = "사업보고서가 원재료 · 매출 및 수주 표에 상대방을 적지 않음"
+detail = "공시가 거래 상대방 이름을 밝히지 않았다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "relations"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(RISK_FACTORS_NOT_FETCHED · OWNERSHIP_NOT_FETCHED)와 같은 철자(8f RPT-N8 2716a170c)"
+
+[[reason]]
+code = "RELATIONS_NOT_IN_SOURCE"
+ko = "제3자 공급망 추출에 이 회사가 밝힌 관계가 없음"
+detail = "미장은 아직 10-K 에서 직접 읽는 길이 없어 제3자 추출(Sampoq)만 쓴다 — 그 자료에 행이 없다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "relations"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(RISK_FACTORS_NOT_FETCHED · OWNERSHIP_NOT_FETCHED)와 같은 철자(8f RPT-N8 2716a170c)"
+
+[[reason]]
+code = "RELATIONS_UNREADABLE"
+ko = "관계 원장 · 참조 자료 · 캐시를 읽지 못함"
+detail = "설명이 읽지 못한 원천과 오류를 가리킨다"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "relations"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(RISK_FACTORS_NOT_FETCHED · OWNERSHIP_NOT_FETCHED)와 같은 철자(8f RPT-N8 2716a170c)"
+
+[[reason]]
+code = "SEGMENTS_CURRENCY"
+ko = "부문 금액이 이 시장 통화가 아닌 통화로 공시됨 — 칸을 비움"
+detail = "환산하지 않는다 — 설명이 공시 통화를 가리킨다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(RISK_FACTORS_NOT_FETCHED · OWNERSHIP_NOT_FETCHED)와 같은 철자(8f RPT-N8 2716a170c)"

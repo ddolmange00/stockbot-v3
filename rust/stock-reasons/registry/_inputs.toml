@@ -108,6 +108,17 @@ id = "risk_factors"
 ko = "위험 요인 원장"
 source = ["risk_factors.v1"]
 
+# 사업 절의 부문 · 관계 표(8f RPT-N8 2716a170c) — 국장 사업보고서(시장 전체 dart-business), 미장 10-K 부문 사실 · Sampoq 추출.
+[[input]]
+id = "segments"
+ko = "부문별 실적 원장"
+source = ["segments"]
+
+[[input]]
+id = "relations"
+ko = "고객 · 공급사 관계 원장"
+source = ["relations", "sampoq"]
+
 [[input]]
 id = "valuation"
 ko = "밸류에이션 입력"
@@ -374,6 +385,18 @@ ko = "사채 희석 공시 원장"
 [[source]]
 id = "risk_factors.v1"
 ko = "위험 요인 공시 원장"
+
+[[source]]
+id = "segments"
+ko = "부문별 실적 원장(국장 사업보고서 영업부문 XBRL · 미장 10-K 부문 사실)"
+
+[[source]]
+id = "relations"
+ko = "고객 · 공급사 관계 원장(국장 사업보고서 원재료 · 매출 및 수주 표)"
+
+[[source]]
+id = "sampoq"
+ko = "Sampoq 공급망 추출(제3자, CC BY 4.0 — 출처 표기 필수)"
 
 [[source]]
 id = "opendart_disclosure_list"

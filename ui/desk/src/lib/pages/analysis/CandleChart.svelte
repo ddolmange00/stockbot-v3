@@ -28,7 +28,8 @@
     key: string;
     price: number;
     title: string;
-    tone: 'limit' | 'stop' | 'tp';
+    /** held = 보유 로트의 러너 손절(끌면 올림 제안), raise = 올림 제안(러너가 확인하기 전까지 원래 선은 그대로). */
+    tone: 'limit' | 'stop' | 'tp' | 'held' | 'raise';
   }
 
   /** 봉 위 핀(공시 등) — 날짜(거래일)로 붙는다. */
@@ -1051,9 +1052,9 @@
     orderPriceLines = orderLines.map((l) =>
       candles!.createPriceLine({
         price: l.price,
-        color: l.tone === 'stop' ? c.crit : l.tone === 'tp' ? c.ink2 : c.ink,
+        color: l.tone === 'stop' || l.tone === 'held' ? c.crit : l.tone === 'raise' ? c.accent : l.tone === 'tp' ? c.ink2 : c.ink,
         lineWidth: 2,
-        lineStyle: l.tone === 'limit' ? LineStyle.Solid : LineStyle.Dashed,
+        lineStyle: l.tone === 'limit' || l.tone === 'raise' ? LineStyle.Solid : l.tone === 'held' ? LineStyle.Dotted : LineStyle.Dashed,
         axisLabelVisible: true,
         title: l.title,
       }),

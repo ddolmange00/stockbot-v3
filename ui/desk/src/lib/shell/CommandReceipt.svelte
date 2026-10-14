@@ -61,6 +61,8 @@
       case 'FILLED_NO_REPLACE':
         return { text: '취소 확인 전에 남은 수량이 체결됨 — 새 주문 없음', warn: false, tip };
       case 'NOT_ISSUED':
+        // 손절 올림(STOP_RAISE)의 거부는 주문이 아니라 로트 적용의 거부 — cause = `코드: 설명`(STOP_NOT_ABOVE 등).
+        if (h.code === 'HUMAN_STOP_REFUSED') return { text: `손절 올림이 거부됨 — ${codeWord(h.cause) ?? '거부'}`, warn: true, tip };
         return { text: `러너가 주문을 내지 않음 — ${codeWord(h.code) ?? '거부'}${codeWord(h.cause) ? ` · ${codeWord(h.cause)}` : ''}`, warn: true, tip };
       case 'ISSUED':
         return { text: '주문 나감 — 주문 기록은 아직 읽지 못함', warn: false, tip };
@@ -70,6 +72,12 @@
         return { text: '증권사 대사로 보호 매도 확인 · 위임 종료', warn: false, tip };
       case 'PROTECT_EXPIRED':
         return { text: '보호 매도 위임이 기한 만료로 종료', warn: false, tip };
+      case 'APPLIED': {
+        // §9-3 U8(de 38b23f63c): 주문 없이 로트에 적용 — 손절 올림의 cause = `<전>-><후>`(원 가격).
+        const [from, to] = h.cause.split('->');
+        if (h.code === 'HUMAN_STOP_RAISED' && from && to) return { text: `적용됨 — 손절 ${from} → ${to}`, warn: false, tip };
+        return { text: `적용됨 — ${codeWord(h.code) ?? '러너가 로트에 적용'}`, warn: false, tip };
+      }
       case 'WAITING':
         // 러너가 이 주문을 붙잡고 스스로 풀리는 브레이크를 기다린다(de 930777669) — 시한 안에 풀리지 않으면 그 코드로 거부된다.
         return {

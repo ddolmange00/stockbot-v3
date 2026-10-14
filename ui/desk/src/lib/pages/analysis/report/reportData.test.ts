@@ -69,8 +69,8 @@ describe('절 몫 · 표 나누기', () => {
     const risks = sectionValues(data, 'risks');
     const rp = tableParts('risks', risks.tableIds, risks.tables, risks.inputs, []);
     expect(rp.drawn.map((t) => t.id)).toEqual(['risk_disclosures']);
-    expect(rp.gaps.map((g) => g.code)).toEqual(['RISK_FACTORS_NOT_PRODUCED']);
-    expect(rp.missingInputs.some((i) => i.cause?.code === 'RISK_FACTORS_NOT_PRODUCED')).toBe(false);
+    expect(rp.gaps.map((g) => g.code)).toEqual(['RISK_FACTORS_NOT_FETCHED']);
+    expect(rp.missingInputs.some((i) => i.cause?.code === 'RISK_FACTORS_NOT_FETCHED')).toBe(false);
     // 라이브가 그리는 표는 빠진다.
     const live = tableParts('valuation', val.tableIds, val.tables, val.inputs, val.tableIds);
     expect(live.drawn).toEqual([]);

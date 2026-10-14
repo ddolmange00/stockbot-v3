@@ -1257,6 +1257,9 @@ export interface LotRow {
   state_revision: number;
   blank_reason: string | null;
   valuation: LotValuation | null;
+  /** 러너가 지키는 손절가(position_state) — 사람의 손절 올림은 이보다 위여야 한다. 없으면 null(옛 서버도). */
+  stop: string | null;
+  stop_blank_reason: string | null;
 }
 
 /** 러너 쪽 행 원문(예약·대기 매수·러너가 믿는 주문·execd 주문) — 표에 싣는 열만 형식을 확인하고 나머지는 원문. */
@@ -1306,6 +1309,8 @@ function parseLotRow(value: unknown, path: string): LotRow {
     state_revision: num(has(o, 'state_revision', path), `${path}.state_revision`),
     blank_reason: blankReasonRequired(o, path),
     valuation: parseLotValuation(opt(o, 'valuation'), `${path}.valuation`),
+    stop: decimalOrNull(opt(o, 'stop') ?? null, `${path}.stop`),
+    stop_blank_reason: strOrNull(opt(o, 'stop_blank_reason') ?? null, `${path}.stop_blank_reason`),
   };
 }
 
