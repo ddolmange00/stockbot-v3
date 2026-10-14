@@ -1029,7 +1029,8 @@ impl DurableExecution {
     /// `ApprovalEvidence::none()` this is exactly `stock_execution::preflight`).
     ///
     /// For a live intent the evidence is completed here with what execd's own
-    /// book says of the pair (`chain::live_holding`: a buy a live order filled),
+    /// book says of the pair (`chain::live_open_qty`: what live orders filled,
+    /// buys less sells — the carve-out reaches at most that),
     /// the one ground on which an order adding no risk passes check 5 while the
     /// account is OFF or its ON does not read (`AGENTS.md` §2).
     fn preflight_answer(
@@ -1042,14 +1043,20 @@ impl DurableExecution {
     ) -> Result<std::result::Result<PreflightPermit, PreflightDeny>> {
         let account = request.order.account_id();
         let instrument = request.order.instrument_id().as_str();
-        let (fresh, live_holding) = self.writer.read(|conn| {
+        let (fresh, live_open) = self.writer.read(|conn| {
             let fresh = chain::fresh(conn, account, instrument, now.unix_ns)?;
-            let held =
-                request.mode.is_real_money() && chain::live_holding(conn, account, instrument)?;
-            Ok((fresh, held))
+            let open = if request.mode.is_real_money() {
+                chain::live_open_qty(conn, account, instrument)?
+            } else {
+                None
+            };
+            Ok((fresh, open))
         })?;
         let approval = if request.mode.is_real_money() {
-            approval.clone().with_live_holding(live_holding)
+            match live_open {
+                Some(open) => approval.clone().with_live_open_qty(open),
+                None => approval.clone().with_live_holding(false),
+            }
         } else {
             approval.clone()
         };

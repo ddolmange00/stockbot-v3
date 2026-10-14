@@ -1044,6 +1044,52 @@ fn a_live_sell_of_a_held_lot_passes_while_the_account_is_off() {
     }
 }
 
+/// Safety audit MED: the carve-out reaches only what the book holds open — a
+/// sell of at most the open quantity passes while OFF, one beyond it (a short:
+/// new risk) is refused, and a pair bought and sold out is not held.
+#[test]
+fn the_held_lot_carve_out_stops_at_the_open_quantity() {
+    let off = |open: i64| {
+        ApprovalEvidence::new(true, false, None)
+            .for_account(ACCOUNT_ID)
+            .with_live_open_qty(shares(open))
+    };
+    let sell = |qty: i64| IntentSpec {
+        execution_mode: ExecutionMode::LimitedLive,
+        qty: shares(qty),
+        ..IntentSpec::sell(Purpose::ProtectiveExit)
+    };
+    let permit = Case {
+        intent: sell(100),
+        approval: off(100),
+        ..Case::base()
+    }
+    .permit();
+    assert_eq!(permit.route, Route::Broker);
+    assert!(
+        permit
+            .warnings
+            .contains(&Warn::LiveApprovalRiskReducingOnly)
+    );
+    let over = Case {
+        intent: sell(100),
+        approval: off(60),
+        ..Case::base()
+    };
+    assert_eq!(
+        over.deny().reason,
+        DenyReason::ApprovalMissing,
+        "beyond the open lot"
+    );
+    let sold_out = Case {
+        intent: sell(100),
+        approval: off(0),
+        ..Case::base()
+    };
+    assert!(!off(0).live_holding(), "bought and sold out is not held");
+    assert_eq!(sold_out.deny().reason, DenyReason::ApprovalMissing);
+}
+
 /// The carve-out is narrow: new risk is refused while OFF even on a held lot,
 /// a sell is refused when the book holds no live-filled lot of the pair, and an
 /// account that is not a declared live account refuses even a held lot's sell.
