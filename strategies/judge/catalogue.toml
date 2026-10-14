@@ -233,6 +233,13 @@ type = "code"
 owner = "de"
 note = "discovery's composition of an OBSERVING candidate's scenario (compose / compose_setup / momentum, the factories kept as computation): ATTACH (the facts attach, noted or not), WAIT (an input missing, an earlier detection), STRUCTURE_LOST (DETECTION_ENDED, CALENDAR_UNKNOWN, SETUP_NOT_LIVE, a kernel's or factory's refusal code - the detail), SUPERSEDED (DETECTION_SUPERSEDED), HORIZON_EXPIRED (the facts would expire by now)"
 
+[[value]]
+name = "arb_denial"
+kind = "state"
+type = "code"
+owner = "de"
+note = "the account's one arbitration of the tick (stock-position arbitrate, atomic, in the capital order) for this request: NONE (granted), INSUFFICIENT_CASH, PENDING_EXPOSURE_LIMIT, INSTRUMENT_CONCENTRATION, SECTOR_CONCENTRATION - the first that holds after the earlier grants"
+
 # ── exit ───────────────────────────────────────────────────────────────────────
 
 [[predicate]]
@@ -1793,6 +1800,62 @@ owner = "de"
 [[predicate]]
 name = "compose_expired"
 definition = "compose_outcome == 'HORIZON_EXPIRED'"
+unknown = "skip"
+owner = "de"
+
+# ── arbitration (design appendix F, A7) ─────────────────────────────────────────
+
+[[predicate]]
+name = "trigger_planned_same_instrument"
+unknown = "skip"
+owner = "de"
+note = "a trigger request of the same instrument is in this tick's batch (A7: one request per instrument, the trigger before the starter)"
+
+[[predicate]]
+name = "instrument_claimed_earlier"
+unknown = "skip"
+owner = "de"
+note = "a request earlier in the capital order passed the gate on the same instrument (one position per instrument whatever pair or package, STR-31 2-1; plan.rs claimed)"
+
+[[predicate]]
+name = "beyond_frame_budget"
+unknown = "skip"
+owner = "de"
+note = "the request falls after the execution outbox's frame budget in the capital order (within_budget); the requests within it are arbitrated again"
+
+[[predicate]]
+name = "arb_competing"
+unknown = "skip"
+owner = "de"
+note = "the request alone would have been granted (Contest::competitor): its denial names a competing opportunity"
+
+[[predicate]]
+name = "arb_insufficient_cash"
+definition = "arb_denial == 'INSUFFICIENT_CASH'"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "arb_pending_exposure_limit"
+definition = "arb_denial == 'PENDING_EXPOSURE_LIMIT'"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "arb_instrument_concentration"
+definition = "arb_denial == 'INSTRUMENT_CONCENTRATION'"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "arb_sector_concentration"
+definition = "arb_denial == 'SECTOR_CONCENTRATION'"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "arb_denied"
+definition = "arb_denial != 'NONE'"
 unknown = "skip"
 owner = "de"
 
