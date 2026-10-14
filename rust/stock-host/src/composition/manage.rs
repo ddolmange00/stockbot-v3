@@ -11229,7 +11229,9 @@ fn human_tp_tick(
     {
         return Ok(());
     }
-    let account = gates_of(gates, lot)?;
+    let Ok(account) = gates_of(gates, lot) else {
+        return Ok(());
+    };
     let lot_id = lot.lot_id.as_str();
     if !account.position_revisions.contains_key(lot_id)
         || account
