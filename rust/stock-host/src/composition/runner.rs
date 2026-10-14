@@ -11270,13 +11270,17 @@ impl Runner {
                     cause,
                     code,
                     detail,
+                    intent_id,
                 } => {
                     match self.hold_record(
                         &position_id,
                         cause,
                         &code,
                         detail.as_deref(),
-                        &HoldEvidence::default(),
+                        &HoldEvidence {
+                            intent_id,
+                            ..HoldEvidence::default()
+                        },
                         at.decision_at_ns(),
                         gathered,
                     ) {

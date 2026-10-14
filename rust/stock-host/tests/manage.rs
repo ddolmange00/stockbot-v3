@@ -9279,17 +9279,24 @@ fn a_persons_add_settles_the_1r_to_what_it_bought() {
     ];
     let settled = h.exec(&facts);
     assert_eq!(h.state(&lot).initial_risk_1r(), won(13_200));
-    let recorded: Vec<String> = settled
+    let recorded: Vec<(Option<String>, Option<String>)> = settled
         .outputs
         .iter()
         .filter_map(|output| match output {
-            ManageOutput::Recorded { code, detail, .. } if code == "RISK_BUDGET_SETTLED" => {
-                detail.clone()
-            }
+            ManageOutput::Recorded {
+                code,
+                detail,
+                intent_id,
+                ..
+            } if code == "RISK_BUDGET_SETTLED" => Some((detail.clone(), intent_id.clone())),
             _ => None,
         })
         .collect();
-    assert_eq!(recorded, ["18000->13200"]);
+    assert_eq!(
+        recorded,
+        [(Some("18000->13200".to_owned()), Some(intent.clone()))],
+        "the add it settles, named"
+    );
 }
 
 /// `AGENTS.md` §2's line (정민님 10-15, audit #5 MED-2 as the owner corrected it): below the average

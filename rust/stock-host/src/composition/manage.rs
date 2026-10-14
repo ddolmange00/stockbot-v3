@@ -2073,6 +2073,9 @@ pub enum ManageOutput {
         code: String,
         /// What it names: the gate's row and each unknown atom with its cause.
         detail: Option<String>,
+        /// The order it is of, where one is — a person's add a `RISK_BUDGET_SETTLED` settles —
+        /// written as the record's evidence `intent_id`.
+        intent_id: Option<String>,
     },
     /// A move of the entry's candidate for the scan.
     Candidate(CandidateMove),
@@ -7808,6 +7811,7 @@ fn apply_fact(work: &mut Work<'_>, fact: &ExecutionFact) -> Result<(), ManageErr
                 budget.raw(),
                 lot.state.initial_risk_1r().raw()
             )),
+            intent_id: Some(fact.intent_id.clone()),
         });
     }
     work.put(lot);
@@ -7815,7 +7819,8 @@ fn apply_fact(work: &mut Work<'_>, fact: &ExecutionFact) -> Result<(), ManageErr
 }
 
 /// The record of a person's add's settled 1R (owner-decision 9, lead 6e 10-15): detail
-/// `<from>-><to>` at the lot's money scale, once its order ended with shares unbought.
+/// `<from>-><to>` at the lot's money scale, evidence `intent_id` the add's, once its order ended
+/// with shares unbought.
 pub const RISK_BUDGET_SETTLED: &str = "RISK_BUDGET_SETTLED";
 
 fn fact_step(
