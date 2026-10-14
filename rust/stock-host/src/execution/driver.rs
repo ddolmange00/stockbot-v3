@@ -2860,6 +2860,15 @@ impl ExecdDriver {
             self.lives[live].status = Some(self.lives[live].venue.status(&book, now.unix_ns));
             report.live.push(tick);
         }
+        // Safety audit #7 F1: the backup stops the live venues wait to place
+        // again after a touch order of theirs ended — the venue-side flag a
+        // draining execd holds on, at most `LIVE_BUY_CANCEL_GRACE`.
+        let waits = self
+            .lives
+            .iter()
+            .flat_map(|slot| slot.venue.backup_restore_waits())
+            .collect();
+        host.note_backup_restore_pending(waits, now);
         Ok(())
     }
 

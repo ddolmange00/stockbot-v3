@@ -1495,7 +1495,10 @@ pub const LIVE_FORCED_STOP_SCHEMA: &str = "live_forced_stop.v1";
 /// How long a stop waits, past its own deadline, while the live status file
 /// states a `BUY` or a take-profit touch order whose cancel is in flight, or a
 /// backup stop waiting to be placed again after one (re-audit 4; safety audit
-/// #6 MED-2), before it ends the live execd's task. `[U]` prior: one minute.
+/// #6 MED-2), before it ends the live execd's task — and how long the live
+/// execd's own drain, whatever started it, holds on each such backup stop
+/// before it writes it down and goes on (safety audit #7 F1,
+/// `HostService::note_backup_restore_pending`). `[U]` prior: one minute.
 pub const LIVE_BUY_CANCEL_GRACE: Duration = Duration::from_secs(60);
 
 /// Every venue's `key` list in the live status file in `state_dir`, each

@@ -137,8 +137,14 @@ impl TossBrokerIo for ScriptIo {
 
     fn cancel(&mut self, order_id: &str, _wait: Duration) -> TossSend<String> {
         self.with(|s| {
+            // Toss answers each cancel with a new order id.
+            let before = s.cancels.iter().filter(|sent| *sent == order_id).count();
             s.cancels.push(order_id.to_string());
-            TossSend::Accepted(format!("{order_id}-cancel"))
+            TossSend::Accepted(if before == 0 {
+                format!("{order_id}-cancel")
+            } else {
+                format!("{order_id}-cancel-{}", before + 1)
+            })
         })
     }
 
@@ -2808,16 +2814,32 @@ fn booked_ack(plan: &ExecutionPlan, order_id: &str) -> stock_host::execution::dr
     }
 }
 
-/// Safety audit #6 MED-2 (lead 2026-10-15): a draining venue cancels its
+/// Execd's record of `plan`'s order once the runtime asked to cancel it:
+/// [`booked_ack`] then `CancelRequested` (`PENDING_CANCEL`).
+fn booked_pending_cancel(
+    plan: &ExecutionPlan,
+    order_id: &str,
+) -> stock_host::execution::driver::BookedOrder {
+    let mut booked = booked_ack(plan, order_id);
+    booked.record = stock_execution::reduce_order(&booked.record, &OrderEvent::CancelRequested)
+        .unwrap()
+        .next;
+    booked
+}
+
+/// Safety audit #6 MED-2, #7 F1 (lead 2026-10-15): a draining venue cancels its
 /// take-profit touch orders with its BUYs — at once, whatever the runtime's
-/// link, once, with no lease notice — and restates one's end in execd's book
-/// only once its symbol's backup stop stands again: until then execd's drain
-/// holds on the order (`DurableExecution::drain_counts` counts a live touch
-/// order still working). Each wait is said on the drain's own lines.
+/// link, once, with no lease notice. Toss's row of the order's end is restated
+/// in execd's book as it is — nothing withholds it, the backup not standing
+/// yet included — and the wait for the symbol's backup stop to stand again is
+/// the venue's own flag ([`TossLiveVenue::backup_restore_waits`], naming the
+/// symbol's lots), which execd's drain holds on, bounded, until a sync places
+/// the backup. Each wait is said on the drain's own lines.
 #[test]
-fn a_draining_venue_cancels_its_touch_orders_and_ends_them_once_the_backup_stands_again() {
+fn a_draining_venue_restates_its_touch_orders_end_at_once_and_flags_the_backup_restore() {
     use stock_host::execution::toss_venue::{
-        DRAIN_BACKUP_RESTORE_PENDING, DRAIN_TOUCH_ORDER_PENDING, OrderOrigin, TP_LEASE_EXPIRED,
+        BackupRestoreLot, BackupRestoreWait, DRAIN_BACKUP_RESTORE_PENDING,
+        DRAIN_TOUCH_ORDER_PENDING, OrderOrigin, TP_LEASE_EXPIRED,
     };
     let io = ScriptIo::new();
     let mut venue = venue(&io, 10_000_000);
@@ -2835,7 +2857,21 @@ fn a_draining_venue_cancels_its_touch_orders_and_ends_them_once_the_backup_stand
         BrokerSubmitOutcome::Accepted { .. }
     ));
     let book = [booked_ack(&plan, "ord-tp")];
+    io.with(|s| {
+        s.rows.push(take_profit_row(
+            TossOrderStatus::Pending,
+            100,
+            0,
+            WALL_NS + 3,
+        ))
+    });
     venue.poll(&book, WALL_NS + 3);
+    // The touch order commits the whole lot: no backup stands meanwhile.
+    assert!(
+        venue
+            .sync_backup_stops(&lots, &mut ledger, WALL_NS + 3)
+            .is_empty()
+    );
     assert!(
         io.with(|s| s.cancels.is_empty()),
         "the link is up: no lease"
@@ -2867,6 +2903,7 @@ fn a_draining_venue_cancels_its_touch_orders_and_ends_them_once_the_backup_stand
             .all(|line| !line.starts_with(TP_LEASE_EXPIRED)),
         "the drain is no lease"
     );
+    assert!(venue.backup_restore_waits().is_empty(), "nothing ended yet");
     // Toss's row ends it: its symbol's backup stop is to be placed again.
     let canceled = |at: i64| {
         let mut row = take_profit_row(TossOrderStatus::Canceled, 100, 0, at);
@@ -2887,8 +2924,23 @@ fn a_draining_venue_cancels_its_touch_orders_and_ends_them_once_the_backup_stand
         venue.status(&book, WALL_NS + 6).backup_restore_pending,
         [SYMBOL.to_string()]
     );
-    // Its end is asked of Toss again, and the answer is not restated while
-    // the backup is not placed again: the order stays working in execd's book.
+    assert_eq!(
+        venue.backup_restore_waits(),
+        [BackupRestoreWait {
+            account_id: ACCOUNT_KR.to_string(),
+            symbol: SYMBOL.to_string(),
+            since_ns: WALL_NS + 6,
+            lots: vec![BackupRestoreLot {
+                lot_key: "pos-1".to_string(),
+                qty: "100".to_string(),
+                stop: "1000".to_string(),
+            }],
+            backup: None,
+        }],
+        "the venue-side flag names the symbol, its lots and that no backup stands"
+    );
+    // Its end is asked of Toss by GET, and the GET row's answer is restated
+    // at once — the backup still not placed again.
     assert!(matches!(
         venue.check_working(&book[0], WALL_NS + 7),
         WorkingVerdict::Waiting(_)
@@ -2896,12 +2948,20 @@ fn a_draining_venue_cancels_its_touch_orders_and_ends_them_once_the_backup_stand
     io.with(|s| s.rows.push(canceled(WALL_NS + 8)));
     venue.poll(&book, WALL_NS + 8);
     match venue.check_working(&book[0], WALL_NS + 9) {
-        WorkingVerdict::Waiting(why) => {
-            assert!(why.starts_with(DRAIN_BACKUP_RESTORE_PENDING), "{why}");
+        WorkingVerdict::Resolve(resolution) => {
+            assert_eq!(
+                resolution.observed,
+                stock_domain::execution::OrderState::Cancelled
+            );
         }
-        other => panic!("expected the end to wait for the backup, got {other:?}"),
+        other => panic!("expected the end restated at once, got {other:?}"),
     }
-    // A sync places the backup: the order's end is restated.
+    assert_eq!(
+        venue.status(&book, WALL_NS + 9).backup_restore_pending,
+        [SYMBOL.to_string()],
+        "the flag stands apart from the order's end"
+    );
+    // A sync places the backup: the flag clears.
     let outcomes = venue.sync_backup_stops(&lots, &mut ledger, WALL_NS + 10);
     assert!(
         matches!(&outcomes[..], [BackupOutcome::Placed { .. }]),
@@ -2914,11 +2974,122 @@ fn a_draining_venue_cancels_its_touch_orders_and_ends_them_once_the_backup_stand
             .backup_restore_pending
             .is_empty()
     );
-    assert!(matches!(
-        venue.check_working(&book[0], WALL_NS + 11),
-        WorkingVerdict::Resolve(_)
-    ));
+    assert!(venue.backup_restore_waits().is_empty());
     assert_eq!(io.with(|s| s.cancels.len()), 1, "never a second");
+}
+
+/// Safety audit #7 F1: a cancel the runtime asks for a touch order the
+/// drain (or its lease) already cancelled adopts that cancel in flight — no
+/// second `cancelOrder` — and is answered from Toss's rows: nothing until the
+/// order has ended, then its `CancelAck`. Once adopted, the order's end is the
+/// cancel's to answer, not a row restatement's.
+#[test]
+fn a_runtime_cancel_adopts_the_drains_own_cancel_of_a_touch_order() {
+    use stock_host::execution::BrokerCancelOutcome;
+    use stock_host::execution::toss_venue::OrderOrigin;
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    venue.note_runtime_link(true, WALL_NS + 1);
+    let plan = touch_plan("lot-1", 100, 96);
+    let touch = order_of(&plan, TimeInForce::Day);
+    venue.note_origin(touch.intent_id(), OrderOrigin::Human);
+    io.with(|s| s.create_answers = vec![TossSend::Accepted("ord-tp".to_string())]);
+    assert!(matches!(
+        venue.submit(&touch, WALL_NS + 2),
+        BrokerSubmitOutcome::Accepted { .. }
+    ));
+    let book = [booked_ack(&plan, "ord-tp")];
+    venue.begin_drain();
+    venue.poll(&book, WALL_NS + 3);
+    assert_eq!(io.with(|s| s.cancels.clone()), ["ord-tp".to_string()]);
+    // The stop breaches: management asks the touch order to cancel first.
+    let asked = booked_pending_cancel(&plan, "ord-tp");
+    let asked_book = [asked.clone()];
+    venue.poll(&asked_book, WALL_NS + 4);
+    match venue.cancel(&asked.record, WALL_NS + 4) {
+        BrokerCancelOutcome::Answered(events) => assert!(events.is_empty(), "{events:?}"),
+        other => panic!("expected the adopted cancel pending, got {other:?}"),
+    }
+    assert_eq!(
+        io.with(|s| s.cancels.len()),
+        1,
+        "the drain's cancel is adopted, never a second cancelOrder"
+    );
+    // Toss ends it: the runtime's cancel is answered from the row.
+    io.with(|s| {
+        let mut row = take_profit_row(TossOrderStatus::Canceled, 100, 0, WALL_NS + 5);
+        row.realtime = false;
+        s.rows.push(row);
+    });
+    venue.poll(&asked_book, WALL_NS + 5);
+    assert!(
+        matches!(
+            venue.check_working(&asked, WALL_NS + 5),
+            WorkingVerdict::Fine
+        ),
+        "an adopted cancel answers the end itself"
+    );
+    match venue.cancel(&asked.record, WALL_NS + 6) {
+        BrokerCancelOutcome::Answered(events) => assert!(
+            matches!(&events[..], [OrderEvent::CancelAck { cancelled_qty }]
+                if cancelled_qty.raw() == 100),
+            "{events:?}"
+        ),
+        other => panic!("expected the CancelAck, got {other:?}"),
+    }
+    assert_eq!(io.with(|s| s.cancels.len()), 1, "never a second");
+}
+
+/// Safety audit #7 F1: a cancel of the venue's own that Toss refused is
+/// settled — never left to answer a later cancel with a stale refusal or to
+/// block the lease's next try. The drain tries its touch order's cancel again
+/// (paced), and a runtime cancel after that adopts the new one.
+#[test]
+fn a_refused_own_cancel_is_settled_and_tried_again_without_a_stale_episode() {
+    use stock_host::execution::BrokerCancelOutcome;
+    use stock_host::execution::toss_venue::{OrderOrigin, RESEND_PACE_NS};
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    venue.note_runtime_link(true, WALL_NS + 1);
+    let plan = touch_plan("lot-1", 100, 97);
+    let touch = order_of(&plan, TimeInForce::Day);
+    venue.note_origin(touch.intent_id(), OrderOrigin::Human);
+    io.with(|s| s.create_answers = vec![TossSend::Accepted("ord-tp".to_string())]);
+    assert!(matches!(
+        venue.submit(&touch, WALL_NS + 2),
+        BrokerSubmitOutcome::Accepted { .. }
+    ));
+    let book = [booked_ack(&plan, "ord-tp")];
+    venue.begin_drain();
+    venue.poll(&book, WALL_NS + 3);
+    assert_eq!(io.with(|s| s.cancels.len()), 1);
+    // Toss refuses the drain's cancel: the order works on.
+    io.with(|s| {
+        s.rows.push(row(
+            "ord-tp-cancel",
+            TossOrderStatus::CancelRejected,
+            0,
+            WALL_NS + 4,
+            false,
+        ))
+    });
+    venue.poll(&book, WALL_NS + 4);
+    // Paced, then tried again: the refused episode no longer blocks it.
+    let retry = WALL_NS + 3 + RESEND_PACE_NS;
+    venue.poll(&book, retry);
+    assert_eq!(
+        io.with(|s| s.cancels.clone()),
+        ["ord-tp".to_string(), "ord-tp".to_string()],
+        "tried again once the refusal settled"
+    );
+    // A runtime cancel now adopts the second, in flight: nothing more sent,
+    // and no stale refusal answered.
+    let asked = booked_pending_cancel(&plan, "ord-tp");
+    match venue.cancel(&asked.record, retry + 1) {
+        BrokerCancelOutcome::Answered(events) => assert!(events.is_empty(), "{events:?}"),
+        other => panic!("expected the adopted cancel pending, got {other:?}"),
+    }
+    assert_eq!(io.with(|s| s.cancels.len()), 2, "no third cancelOrder");
 }
 
 /// One day, ns.
