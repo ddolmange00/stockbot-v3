@@ -25,6 +25,8 @@
 //!
 //! The lot's playbook is the host's (`SubjectAnchors::playbook`, the runner's `lot_playbook`).
 
+use std::collections::HashMap;
+
 use stock_data::bar::Bar;
 use stock_data::calendar::session::{local_datetime, market_tz};
 use stock_data::confirm::{self, Decision};
@@ -43,11 +45,15 @@ use crate::anchors::{Subject, params};
 
 /// The M1 lane rolled into `minutes`-wide buckets (lead 6e V7 2026-10-14,
 /// `stock_data::resample::minute_buckets`): each regular session's minutes from its open
-/// (`Sources::set_sessions`; the lane holds the regular session's minutes only), a bucket of the
-/// minutes there are, only the buckets ended by the instant and by what the lane was received
-/// through (`Sources::set_m1_received_through`). A minute missing before that traded nothing, so
-/// its bucket stands; a bucket ended by now past what was received is not known yet —
-/// `INPUT_STALE{m1_lane}` from the received instant, never a bucket of part of its minutes.
+/// (`Sources::set_sessions`; the lane holds the regular session's minutes only), only the buckets
+/// ended by the instant. A minute without a bar is read by the lane's receipt
+/// (`Sources::set_m1_received_through`, lead 6e decision):
+///
+/// * with a receipt, a minute missing before it traded nothing, so its bucket stands of the
+///   minutes there are; a bucket ended by now past it is not known yet — `INPUT_STALE{m1_lane}`
+///   from the receipt, never a bucket of part of its minutes;
+/// * without one (a day before the collector wrote its coverage, the replay), the tag's rule
+///   (`roll_minutes`): a bucket missing a minute is left out.
 pub(crate) fn rolled_m1(
     ctx: &Ctx<'_>,
     subject: &Subject,
@@ -56,34 +62,49 @@ pub(crate) fn rolled_m1(
     let m1 = ctx.bars(subject, Timeframe::M1, "bars_m1")?;
     let received = ctx
         .sources
-        .m1_received_through(subject.market, &subject.instrument)
-        .ok_or_else(|| missing("m1_lane"))?;
+        .m1_received_through(subject.market, &subject.instrument);
     let sessions = ctx
         .sources
         .sessions(subject.market)
         .ok_or_else(|| missing("sessions"))?;
     let width = i64::from(minutes) * 60_000_000_000;
-    let through = received.min(ctx.as_of);
+    let whole = usize::try_from(minutes).unwrap_or(usize::MAX);
+    let through = received.map_or(ctx.as_of, |received| received.min(ctx.as_of));
     let mut out = Vec::new();
     for &(open, end) in sessions {
         if open >= ctx.as_of {
             break;
         }
-        let ended = open + (ctx.as_of.min(end) - open) / width * width;
-        if ended > open && ended > received {
-            return Err(
-                input_state("m1_lane", Quality::Stale, subject.market, received)
-                    .unwrap_or_else(|| missing("m1_lane")),
-            );
+        if let Some(received) = received {
+            let ended = open + (ctx.as_of.min(end) - open) / width * width;
+            if ended > open && ended > received {
+                return Err(
+                    input_state("m1_lane", Quality::Stale, subject.market, received)
+                        .unwrap_or_else(|| missing("m1_lane")),
+                );
+            }
         }
         let members: Vec<Bar> = m1
             .iter()
             .map(|(bar, _)| *bar)
             .filter(|bar| bar.ts_ns() >= open && bar.ts_ns() < end)
             .collect();
+        let buckets = minute_buckets(&members, width, open, through.min(end))
+            .map_err(|_| unreadable("bars_m1"))?;
+        if received.is_some() {
+            out.extend(buckets);
+            continue;
+        }
+        let mut held: HashMap<i64, usize> = HashMap::new();
+        for bar in &members {
+            *held
+                .entry(open + (bar.ts_ns() - open) / width * width)
+                .or_default() += 1;
+        }
         out.extend(
-            minute_buckets(&members, width, open, through.min(end))
-                .map_err(|_| unreadable("bars_m1"))?,
+            buckets
+                .into_iter()
+                .filter(|bucket| held.get(&bucket.ts_ns()) == Some(&whole)),
         );
     }
     Ok(out)
@@ -362,7 +383,8 @@ mod tests {
     }
 
     /// V7 (lead 6e): a minute missing where the lane was received traded nothing — its bucket
-    /// stands of the minutes there are; a bucket ended past what was received is not known yet.
+    /// stands of the minutes there are; a bucket ended past what was received is not known yet;
+    /// without a receipt, the tag's rule leaves a bucket missing a minute out.
     #[test]
     fn a_missing_minute_keeps_its_bucket_and_an_unreceived_one_is_stale() {
         let mut sources = Sources::default();
@@ -379,6 +401,16 @@ mod tests {
         sources.set_bars(MarketId::Kr, "000001", Timeframe::M1, m1);
         let lot = [held(Playbook::Mom, 10 * DAY)];
         let names = ["trail_close", "trail_high_before_last"];
+        let mut unreceived = Sources::default();
+        unreceived.set_sessions(MarketId::Kr, vec![(10 * DAY, 10 * DAY + 390 * MIN)]);
+        let lane = sources
+            .bars(MarketId::Kr, "000001", Timeframe::M1)
+            .expect("lane")
+            .to_vec();
+        unreceived.set_bars(MarketId::Kr, "000001", Timeframe::M1, lane);
+        // Without a receipt the tag's rule: [3, 6) misses minute 3 and is left out.
+        let tag = supply(unreceived, &names, &lot, now);
+        assert_eq!(cell(&tag, "trail_close", 0), Ok(10_020));
         let received = supply(sources.clone(), &names, &lot, now);
         // [3, 6) is minutes 4 and 5: its close is minute 5's; [0, 3)'s high minute 2's.
         assert_eq!(cell(&received, "trail_close", 0), Ok(10_050));

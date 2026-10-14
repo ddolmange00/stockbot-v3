@@ -337,15 +337,11 @@ impl Sources {
 
     /// What the instrument's M1 lane was received through, UTC ns (lead 6e V7 2026-10-14): every
     /// minute ending at or before it was received, so a minute missing there traded nothing; a
-    /// later one may not be collected yet. It is the receipt of the path that handed the runner
-    /// the instrument's M1 — the later one when two did:
-    ///
-    /// 1. the collector's REST minute tape: its newest seen minute (the placement row's
-    ///    `tape_seen_age_ms` at the supervisor's snapshot);
-    /// 2. a lake tail (`lake_tail`, rows emitted once `ingested_at_ns` ≤ the scripted or current
-    ///    instant — the replay's path, no collector): the cursor instant the tail finished
-    ///    emitting through;
-    /// 3. a lake-seeded day (whole days only, committed after the session): its completion.
+    /// later one may not be collected yet. The collector's tape writes no row for a minute that
+    /// traded nothing, so the lane alone cannot tell that from one not received: the receipt is
+    /// the collector's `bars_rest_coverage` (instrument, `through_end_ns`, committed with the
+    /// bars), read by the runner's tail as of the instant. None stated (a day before that
+    /// coverage, a replay of one) = the tag's roll-up rule (`rolled_m1`), never a gap.
     pub fn set_m1_received_through(&mut self, market: MarketId, instrument: &str, through_ns: i64) {
         self.m1_received
             .insert((market, instrument.to_owned()), through_ns);
