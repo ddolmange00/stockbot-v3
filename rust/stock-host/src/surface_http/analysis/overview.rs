@@ -467,21 +467,13 @@ impl<'a> Doc<'a> {
     /// Why a `valuation` cell is blank. One basis since G4 (2026-10-14, Rust
     /// `stock_analysis::valuation::basis`, called by stage 1 and by the deep analysis through
     /// `stockcore.valuation_basis`): PER = the last completed D1 close over the latest fiscal
-    /// year's EPS (the parent's), PBR = that close over the latest balance sheet's equity per
-    /// listed share (KR 자본총계 incl. non-controlling, US stockholders' equity over SEC shares;
-    /// the Finnhub annual PBR only for a US filer whose statements are Finnhub's); the KIS PBR is
-    /// a reference row only (KR, from the deep analysis' KIS quote), its deviation taken against
-    /// the PBR shown. Stage 1's receipt (`input_receipt`) carries each metric's reason as the
-    /// basis wrote it, shown as written; without one (the deep analysis alone) the cause is read
-    /// off the stored periods by the same rules. Leverage is the deep analysis' (latest annual).
+    /// year's EPS, PBR = that close over the latest balance sheet's equity per listed share. Each
+    /// blank figure carries the basis' own cause ([`basis_cause`]), moved as written — the desk
+    /// derives none; a row stored before the causes says so. The KIS PBR is a reference row (KR,
+    /// the deep analysis' KIS quote), its deviation only beside a PBR. Leverage is the deep
+    /// analysis' (latest annual period).
     fn valuation_reason(&self, row: &Map<String, Value>, key: &str) -> Value {
         let market = self.market();
-        let snapshot = self.get("market_snapshot");
-        let snap = |name: &str| {
-            snapshot
-                .and_then(|s| s.get(name))
-                .filter(|value| !value.is_null())
-        };
         let annual = self.latest_annual();
         let period = annual
             .and_then(|p| p.get("period"))
@@ -491,36 +483,23 @@ impl<'a> Doc<'a> {
         let has = |name: &str| row.get(name).is_some_and(|value| !value.is_null());
         // Stage 1's row (`stock_analysis::read`) names each multiple's basis; the deep one does not.
         let stage1 = row.contains_key("per_basis");
-        let receipt_why = |metric: &str| {
-            row.get("input_receipt")
-                .and_then(|r| r["receipt"]["metrics"][metric]["reason"].as_str())
-                .filter(|why| !why.is_empty())
-        };
-        if let Some(why) = receipt_why(key) {
-            // A loss-maker's PER does not apply; any other blank is an input the basis lacked.
-            return match row.get("eps").and_then(Value::as_f64) {
-                Some(eps) if key == "per" && eps <= 0.0 => blank::not_applicable(why),
-                _ => blank::unjudgeable(why, "1단 분석 밸류에이션 기준", "산출 안 됨"),
+        if matches!(key, "per" | "pbr" | "bps" | "eps")
+            && let Some((code, why)) = basis_cause(row, key)
+        {
+            // A multiple over a figure at or below zero (a loss, an impaired book) does not apply.
+            let not_positive = code == Some("FIGURE_NOT_POSITIVE")
+                || (code.is_none()
+                    && key == "per"
+                    && row
+                        .get("eps")
+                        .and_then(Value::as_f64)
+                        .is_some_and(|eps| eps <= 0.0));
+            return if not_positive {
+                blank::not_applicable(why)
+            } else {
+                blank::unjudgeable(why, "밸류에이션 기준", "산출 안 됨")
             };
         }
-        // The basis' guards on a figure's period (`valuation::basis` `usable`).
-        let price_currency = if market == "US" { "USD" } else { "KRW" };
-        let unusable = |p: &Map<String, Value>, what: &str| {
-            let label = p
-                .get("period")
-                .and_then(Value::as_str)
-                .unwrap_or("기간 표기 없음");
-            if p.get("statement_scope").and_then(Value::as_str) == Some("UNKNOWN") {
-                return Some(format!("{label} {what} 연결·개별 범위 표기 없음"));
-            }
-            match p.get("currency").and_then(Value::as_str) {
-                None => Some(format!("{label} {what} 통화 표기 없음")),
-                Some(books) if books != price_currency => Some(format!(
-                    "{label} {what} 통화 {books} ≠ 가격 통화 {price_currency}"
-                )),
-                Some(_) => None,
-            }
-        };
         let reference = [
             "kis_reference_pbr",
             "pbr_reference_deviation_pct",
@@ -530,18 +509,27 @@ impl<'a> Doc<'a> {
             _ if market == "US" && reference.contains(&key) => {
                 blank::not_applicable("KIS 참고 PBR 은 국장만 — 미장 PBR 은 SEC 재무 기준 하나")
             }
-            // The pin path calls no KIS quote: no KIS reference, and (the deep analysis alone,
-            // stored before G4 — since then the pin path makes no valuation) no listed shares.
+            // The pin path calls no KIS quote, so no KIS reference.
             _ if market != "US" && self.pinned() && reference.contains(&key) => pin_reason(),
-            "pbr" | "bps" | "shares_outstanding" | "shares_basis"
-                if market != "US" && self.pinned() && !stage1 =>
-            {
-                pin_reason()
+            "bps" if row.get("pbr_source").and_then(Value::as_str) == Some("finnhub") => {
+                blank::not_applicable("PBR 이 Finnhub 연간 비율 스탬프 — BPS 는 함께 오지 않음")
             }
-            "per" | "pbr" | "bps" | "eps" if stage1 && !has("input_receipt") => blank::unjudgeable(
-                "1단 분석 구 저장본 — 지표별 원 입력 영수증 전에 저장돼 원인이 남지 않음",
-                "1단 분석 밸류에이션",
-                "영수증 없음",
+            // Stage 1's receipt names no cause where the basis had no period to read: the basis'
+            // own gap sentences (`NO_ANNUAL_PERIOD`, `NO_BALANCE_SHEET`).
+            "per" | "eps" if stage1 && has("input_receipt") && annual.is_none() => {
+                blank::unjudgeable("공시 연간 재무 없음", "밸류에이션 기준", "산출 안 됨")
+            }
+            "pbr" | "bps" if stage1 && has("input_receipt") && self.latest_balance().is_none() => {
+                blank::unjudgeable("공시 재무상태표 자본 없음", "밸류에이션 기준", "산출 안 됨")
+            }
+            "per" | "pbr" | "bps" | "eps" => blank::unjudgeable(
+                if stage1 {
+                    "1단 분석 구 저장본 — 지표별 원 입력 영수증 전에 저장돼 원인이 남지 않음"
+                } else {
+                    "심층 분석 구 저장본 — 지표별 기준 원인(G4) 전에 저장돼 원인이 남지 않음"
+                },
+                "밸류에이션 기준",
+                "원인 없음",
             ),
             "input_receipt" => blank::unjudgeable(
                 "1단 분석 구 저장본 — 지표별 원 입력 영수증 전에 저장됨",
@@ -556,45 +544,6 @@ impl<'a> Doc<'a> {
             "per_basis" | "pbr_basis" => {
                 blank::not_applicable("값이 없는 지표 — 산출 기준 표기도 없음")
             }
-            "net_debt" | "interest_coverage" if stage1 && of_annual(key).is_some() => {
-                blank::not_ready(
-                    "레버리지(순차입금·이자보상배율)는 심층 분석(요청 시)에서 채움 — 1단 분석은 계산하지 않음",
-                    None,
-                    None,
-                    "",
-                )
-            }
-            "eps" | "per" | "net_debt" | "interest_coverage" if annual.is_none() => {
-                blank::unjudgeable(
-                    "연간 재무 기간 없음 — 연간 기준 지표(EPS·PER·레버리지) 산출 안 함",
-                    "분석 정본 financial_periods",
-                    "연간 기간 없음",
-                )
-            }
-            "eps" => blank::unjudgeable(
-                match annual.and_then(|p| unusable(p, "EPS")) {
-                    Some(cause) => cause,
-                    None if of_annual("eps").is_some() => format!(
-                        "최근 연간({period}) EPS 의 기간·주당 단위가 회계연도 전체로 확인되지 않음"
-                    ),
-                    None => format!("최근 연간({period}) 재무에 EPS 없음"),
-                },
-                "분석 정본 financial_periods eps",
-                "값 없음",
-            ),
-            "per" => match row.get("eps").and_then(Value::as_f64) {
-                Some(eps) if eps <= 0.0 => blank::not_applicable(format!(
-                    "연간 EPS {eps} ≤ 0 — PER 은 연간 EPS 가 양수일 때만 산출"
-                )),
-                Some(_) => blank::unjudgeable(
-                    "PER 산술 범위 밖 — 종가 ÷ EPS 가 유한한 양수가 아님",
-                    "valuation eps",
-                    "산출 불가",
-                ),
-                None => {
-                    blank::unjudgeable("연간 EPS 없음 — PER 산출 안 함", "valuation eps", "값 없음")
-                }
-            },
             "pbr_source" | "bps_source" if has(&key[..3]) => blank::unjudgeable(
                 "구 저장본 — 출처 라벨(SU-4) 전에 저장됨",
                 "분석 정본 valuation",
@@ -603,105 +552,58 @@ impl<'a> Doc<'a> {
             "pbr_source" | "bps_source" => {
                 blank::not_applicable("값이 없는 지표 — 출처 라벨도 없음")
             }
-            "bps" if row.get("pbr_source").and_then(Value::as_str) == Some("finnhub") => {
-                blank::not_applicable("PBR 이 Finnhub 연간 비율 스탬프 — BPS 는 함께 오지 않음")
-            }
-            "pbr" if has("bps") => blank::unjudgeable(
-                "PBR 산술 범위 밖 — 종가 ÷ BPS 가 유한한 양수가 아님",
-                "valuation bps",
-                "산출 불가",
-            ),
-            "pbr" | "bps" => {
-                let equity = if market == "US" {
-                    "지배주주 자본"
-                } else {
-                    "자본총계(비지배 포함)"
-                };
-                let mut causes: Vec<String> = Vec::new();
-                match self.latest_balance() {
-                    None => causes.push("공시 재무상태표 자본 없음".into()),
-                    Some(balance) => {
-                        causes.extend(unusable(balance, "자본"));
-                        if balance
-                            .get("total_equity")
-                            .and_then(Value::as_f64)
-                            .is_some_and(|value| value <= 0.0)
-                        {
-                            let label = balance
-                                .get("period")
-                                .and_then(Value::as_str)
-                                .unwrap_or("기간 표기 없음");
-                            causes.push(format!("{label} 말 {equity} 0 이하"));
-                        }
-                    }
-                }
-                // Stage 1 divides by the lake's share reference, which its receipt names.
-                if market != "US" && !stage1 && snap("listed_shares").is_none() {
-                    causes.push("상장주식수 없음".into());
-                }
-                if market == "US" && causes.is_empty() {
-                    causes.push("SEC 주식수 없음·0 이하".into());
-                }
-                if causes.is_empty() {
-                    causes.push("입력은 있으나 산술 범위 밖".into());
-                }
-                // A US filer outside SEC (statements from Finnhub) falls back to Finnhub's ratio.
-                let finnhub = market == "US"
-                    && self
-                        .get("financial_periods")
-                        .and_then(|periods| periods[0]["source_revision"].as_str())
-                        .is_some_and(|revision| revision.starts_with("finnhub_"));
-                blank::unjudgeable(
-                    format!(
-                        "PBR·BPS 없음 — {}{}",
-                        causes.join(" · "),
-                        if finnhub {
-                            " · Finnhub 연간 PBR 도 없음"
-                        } else {
-                            ""
-                        }
-                    ),
-                    if market == "US" {
-                        "SEC 재무상태표 자본 · 주식수"
-                    } else {
-                        "최근 재무상태표 자본 · 상장주식수"
-                    },
-                    "값 없음",
-                )
-            }
-            "shares_outstanding" | "shares_basis"
-                if market != "US" && !stage1 && snap("listed_shares").is_none() =>
-            {
-                no_listed_shares()
-            }
             "shares_outstanding" | "shares_basis" if !has("bps") => {
                 blank::not_applicable("BPS 없음 — 분모 주식수는 BPS 와 함께만 실음")
             }
-            // The deviation is taken against the PBR shown; the deep analysis carries the KIS
-            // reference only beside a PBR of its own.
-            _ if reference.contains(&key) && !has("pbr") => blank::unjudgeable(
-                format!(
-                    "{} — KIS 참고 PBR 과 대조 안 함",
-                    receipt_why("pbr")
-                        .map_or_else(|| "PBR 없음".to_string(), |why| format!("PBR 없음({why})"))
-                ),
-                "valuation pbr",
-                "값 없음",
-            ),
-            _ if reference.contains(&key) && snap("reference_pbr").is_some() => blank::unjudgeable(
-                "심층 분석이 PBR 을 내지 못해 KIS 참고 PBR 을 싣지 않음 — 괴리 계산 안 함",
-                "심층 분석 KIS 현재가 pbr",
-                "값 없음",
-            ),
+            // The deviation and its flag stand only beside a PBR.
+            "pbr_reference_deviation_pct" | "pbr_reference_mismatch"
+                if has("kis_reference_pbr") =>
+            {
+                blank::unjudgeable(
+                    format!(
+                        "{} — KIS 참고 PBR 과의 괴리 계산 안 함",
+                        basis_cause(row, "pbr").map_or_else(
+                            || "PBR 없음".to_string(),
+                            |(_, why)| format!("PBR 없음({why})")
+                        )
+                    ),
+                    "valuation pbr",
+                    "값 없음",
+                )
+            }
             _ if reference.contains(&key) && stage1 => blank::unjudgeable(
                 "KIS 참고 PBR 은 심층 분석(요청 시)의 KIS 현재가에서만 옴 — 이 종목의 심층 분석에 참고 PBR 없음",
                 "심층 분석 KIS 현재가 pbr",
                 "값 없음",
             ),
+            _ if reference.contains(&key)
+                && self
+                    .get("market_snapshot")
+                    .is_some_and(|snapshot| !snapshot["reference_pbr"].is_null()) =>
+            {
+                blank::unjudgeable(
+                    "심층 분석 구 저장본 — 심층 PBR 이 없으면 KIS 참고 PBR 을 싣지 않던 때 저장됨",
+                    "심층 분석 KIS 현재가 pbr",
+                    "값 없음",
+                )
+            }
             _ if reference.contains(&key) => blank::unjudgeable(
                 "KIS 현재가 응답에 참고 PBR 없음 — 괴리 계산 안 함",
                 "KIS 현재가 inquire-price pbr",
                 "값 없음",
+            ),
+            "net_debt" | "interest_coverage" if stage1 && of_annual(key).is_some() => {
+                blank::not_ready(
+                    "레버리지(순차입금·이자보상배율)는 심층 분석(요청 시)에서 채움 — 1단 분석은 계산하지 않음",
+                    None,
+                    None,
+                    "",
+                )
+            }
+            "net_debt" | "interest_coverage" if annual.is_none() => blank::unjudgeable(
+                "연간 재무 기간 없음 — 레버리지(순차입금·이자보상배율) 산출 안 함",
+                "분석 정본 financial_periods",
+                "연간 기간 없음",
             ),
             "net_debt" => blank::unjudgeable(
                 format!(
@@ -2698,8 +2600,27 @@ fn pin_reason() -> Value {
     )
 }
 
-/// The KR quote without listed shares (`lstn_stcn`): one cause for the snapshot's share basis
-/// and the valuation's share cells.
+/// The valuation basis' cause of the blank figure `metric` (G4): stage 1's receipt sentence
+/// (`input_receipt.receipt.metrics.<metric>.reason`) or the deep analysis' gap
+/// (`basis_gaps.<metric>` = `{code, detail}`, 8f 2026-10-14) — `(code when named, sentence)`.
+fn basis_cause<'r>(
+    row: &'r Map<String, Value>,
+    metric: &str,
+) -> Option<(Option<&'r str>, &'r str)> {
+    let receipt = row
+        .get("input_receipt")
+        .and_then(|r| r["receipt"]["metrics"][metric]["reason"].as_str())
+        .filter(|why| !why.is_empty());
+    if let Some(why) = receipt {
+        return Some((None, why));
+    }
+    let gap = row.get("basis_gaps")?.get(metric)?;
+    let detail = gap.get("detail")?.as_str().filter(|why| !why.is_empty())?;
+    Some((gap.get("code").and_then(Value::as_str), detail))
+}
+
+/// The KR quote without listed shares (`lstn_stcn`): the snapshot's share basis cause (the
+/// valuation's BPS states its own, [`basis_cause`]).
 fn no_listed_shares() -> Value {
     blank::unjudgeable(
         "KIS 현재가 응답에 상장주식수(lstn_stcn) 없음 — 주식수와 그 기준 칸 비움",
