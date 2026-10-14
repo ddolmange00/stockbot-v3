@@ -152,6 +152,16 @@ impl ComposeOrder {
         &self.version
     }
 
+    /// The sell order (step 0), first first.
+    pub fn sells(&self) -> &[RowRef] {
+        &self.sells
+    }
+
+    /// The scenario revision a transition of `row` derives (step 4), when it derives one.
+    pub fn revision_of(&self, row: &RowRef) -> Option<RevisionKind> {
+        self.revisions.get(row).copied()
+    }
+
     /// Checks a loaded table's rows against the orders (property 2): every row that sells is
     /// in the sell order, every row that raises in the raise order, every row that asks for an
     /// add in the add order — so no action is settled by the order code happens to run in. The
@@ -516,8 +526,8 @@ pub fn settle(
                 machine: machine.machine.clone(),
                 row: row.clone(),
             };
-            if let Some(kind) = order.revisions.get(&reference) {
-                revisions.push((*kind, reference));
+            if let Some(kind) = order.revision_of(&reference) {
+                revisions.push((kind, reference));
             }
         }
     }
