@@ -386,6 +386,9 @@ fn the_parts_sum_to_every_python_aggregate_row() {
             filing_date: r.filing_date.map(iso),
             accession: r.accession.clone(),
             available_at_ns: at,
+            holder_name: r.holder_name.clone(),
+            fund_instrument_id: r.fund_instrument_id.clone(),
+            net_assets: r.net_assets,
         })
         .collect();
     let issuer_parts: Vec<Part> = rows
