@@ -1759,7 +1759,16 @@ pub(super) fn market_candidates<'r>(
 /// `deploy.rs` held rule, oldest first), then its open candidates, each venue symbol once — what a company's dated events on the desk pick (the briefing's
 /// calendar). A stopped runner's last statement is what its database holds.
 pub(super) fn interest_symbols(read: &RuntimeRead, market: &str) -> Vec<String> {
-    let held = read
+    let (mut held, open) = interest_parts(read, market);
+    held.extend(open);
+    held
+}
+
+/// [`interest_symbols`]' two parts: the held venue symbols (oldest first) and the open
+/// candidates' that are not held, each symbol once — the one rule the desk's calendar and the
+/// `interest-symbols` command (`super::interest`) both read.
+pub(super) fn interest_parts(read: &RuntimeRead, market: &str) -> (Vec<String>, Vec<String>) {
+    let held_ids = read
         .deployments
         .iter()
         .filter_map(|d| d.facts.as_ref())
@@ -1771,16 +1780,28 @@ pub(super) fn interest_symbols(read: &RuntimeRead, market: &str) -> Vec<String> 
                 .filter(|lot| lot.qty.bytes().any(|b| (b'1'..=b'9').contains(&b)))
                 .map(|lot| lot.instrument_id.as_str())
         });
-    let open = market_candidates(read, market, true)
+    let open_ids = market_candidates(read, market, true)
         .into_iter()
         .map(|(candidate, _)| candidate.instrument_id.as_str());
+    let held = venue_symbols(read, market, held_ids, &[]);
+    let open = venue_symbols(read, market, open_ids, &held);
+    (held, open)
+}
+
+/// The venue symbols of `ids` in `market`, in order, each once and none of `known`.
+fn venue_symbols<'a>(
+    read: &RuntimeRead,
+    market: &str,
+    ids: impl Iterator<Item = &'a str>,
+    known: &[String],
+) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for id in held.chain(open) {
+    for id in ids {
         if read.market_of(id) != Some(market) {
             continue;
         }
         if let Some(symbol) = read.instruments.symbol(id)
-            && !out.iter().any(|known| known == symbol)
+            && !known.iter().chain(&out).any(|seen| seen == symbol)
         {
             out.push(symbol.to_owned());
         }

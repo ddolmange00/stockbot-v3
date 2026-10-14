@@ -7,6 +7,9 @@
 //! network market axes into `desk_sections.sqlite` (`stock_host::desk_collect`).
 //! `stock-surface owner-requests --observe-dir <dir> --state-dir <dir> …` — one settlement of the
 //! owner-request ledger (`stock_host::desk_collect::owner_requests`).
+//! `stock-surface interest-symbols --repo-root <repo> --runtime-state <dir> --shadow-config <file>
+//! --market KR|US --out <file>` — the runner's interest in one market as a symbols file
+//! (`stock_host::surface_http::interest`).
 //! `stock-surface report-worker --repo-root <repo> [--once]` — the company-report worker
 //! (`stock_host::report::worker`, plan/impl/COMPANY-REPORT.md), a process apart from the keyless
 //! desk. `stock-surface report-bundle --repo-root <repo> --market KR|US --symbol S` prints one
@@ -16,6 +19,9 @@ fn main() -> std::process::ExitCode {
     match args.first().map(String::as_str) {
         Some("desk-collect") => {
             return stock_host::desk_collect::cli::main(args.into_iter().skip(1));
+        }
+        Some("interest-symbols") => {
+            return stock_host::surface_http::interest::main(args.into_iter().skip(1));
         }
         Some("owner-requests") => {
             return stock_host::desk_collect::owner_requests::main(args.into_iter().skip(1));
