@@ -2040,6 +2040,35 @@ fn an_unregistered_execd_task_refuses_the_boot_with_its_code() {
         .document("stock-runtime.json")
         .expect("the runtime's row");
     assert_eq!(runtime["supervisor"]["running"], false, "{runtime:#}");
+    // Before its task was run, stockctl handed the execd its cold-boot
+    // inventory (`supervisor::handoff`): taken against the runtime's deployment
+    // with the services' own function, complete, this host's, in the runtime's
+    // state directory and never in execd's own.
+    let handed: Value = serde_json::from_slice(
+        &std::fs::read(stock_host::supervisor::handoff::path(setup.path()))
+            .expect("handed down before the task's run"),
+    )
+    .unwrap();
+    assert_eq!(
+        handed["schema"],
+        stock_host::supervisor::handoff::SCHEMA,
+        "{handed:#}"
+    );
+    assert_eq!(handed["inventory"]["complete"], true, "{handed:#}");
+    assert_eq!(
+        handed["inventory"]["old_autostart_enabled"], false,
+        "{handed:#}"
+    );
+    assert!(
+        handed["host_fingerprint"]
+            .as_str()
+            .is_some_and(|host| !host.is_empty()),
+        "{handed:#}"
+    );
+    assert!(
+        !stock_host::supervisor::handoff::path(execd_state.path()).exists(),
+        "never in execd's own directory"
+    );
 }
 
 #[test]
