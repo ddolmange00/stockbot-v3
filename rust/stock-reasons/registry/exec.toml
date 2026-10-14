@@ -1291,3 +1291,15 @@ severity = "notice"
 measure = []
 args = { detail = "text?" }
 name_exempt = "사람 주문 처리 철자(runtime gen 26 human_handoff_resolutions.code · de 172f33e7e, 리드 10-14 H2) — 형제 HUMAN_* · MODIFY_* 와 같은 이름 규칙"
+
+# 모의 집행의 격리 계정(리드 livex 후속 413c045ac) — 선언된 격리 계정으로 돌지 않으면 모의 거래처를 열지 않는다.
+
+[[reason]]
+code = "PAPER_IDENTITY_MISMATCH"
+ko = "모의 집행이 선언된 격리 계정으로 돌지 않아 모의 거래처를 열지 않음"
+detail = "러너와 같은 계정이거나 자기 계정을 읽지 못해도 같다 — 계좌 설정 파일도 읽지 않는다. 격리를 켠 뒤 그 계정으로 띄우는 경로가 설치되기 전까지 이렇게 닫혀 있다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "모의 집행 쪽 철자(shadow_config · 리드 413c045ac) — 형제 PAPER_ISOLATION_REQUIRED · LIVE_IDENTITY_MISMATCH 와 같은 이름 규칙"

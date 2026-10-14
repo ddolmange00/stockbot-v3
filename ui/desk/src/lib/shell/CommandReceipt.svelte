@@ -19,10 +19,13 @@
    * 거부 설명 — 런타임이 `코드: 설명` 으로 적은 것(실거래 켜기 거부 · 집행이 넘긴 막힘 코드)은 사전 말로 쓰고 원문은 툴팁.
    * 사전에 없는 코드나 그냥 문장은 원문 그대로.
    */
-  /** 사전 말 한 마디(집행 사유 레지스트리) — 없으면 null(원문은 툴팁에만). */
+  /**
+   * 사전 말 한 마디 — 집행(사람 주문 결과 · 거부 원인), 그다음 관문(호가 상태 QUOTE_* · 범위 킬 KILL_SCOPE_ENGAGED 는 관문의 코드).
+   * 없으면 null(원문은 툴팁에만).
+   */
   function codeWord(code: string | null): string | null {
     if (!code) return null;
-    const view = conditionView(code, ['exec']);
+    const view = conditionView(code, ['exec', 'gate']);
     return view.known ? view.text : null;
   }
 
