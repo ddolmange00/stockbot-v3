@@ -19,5 +19,9 @@ stock-data = { path = "../stock-data" }
 stock-strategy = { path = "../stock-strategy" }
 stock-reasons = { path = "../stock-reasons" }
 chrono = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+# The lanes' read-set identity (`lanes::read_set_digest`, moved from the host with the bar store):
+# already in the tree through stock-domain, stock-data and stock-strategy.
+sha2 = { workspace = true }
