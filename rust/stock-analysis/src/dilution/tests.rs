@@ -125,6 +125,55 @@ fn claims_state_the_balance_and_their_shares() {
     );
 }
 
+/// An acquisition before maturity: the series from the form's first row, the price, the face
+/// acquired and left after it (a CB fully acquired: 0; a BW: 13,368,600,000 left), the day.
+#[test]
+fn an_acquisition_before_maturity_states_the_face_left() {
+    let cb = read(
+        &fixture("20260820900650"),
+        "전환사채(해외전환사채포함)발행후만기전사채취득(제2회차)",
+    )
+    .expect("read");
+    assert_eq!((cb.bond, cb.event), (Bond::Cb, Event::Acquire));
+    assert_eq!(
+        cb.series,
+        [Stated {
+            series: "2".to_owned(),
+            price: Some(5_370.0),
+            outstanding: Some(0.0),
+            acquired_face: Some(600_000_000.0),
+            day: Some(d("2026-08-20")),
+            ..Stated::default()
+        }]
+    );
+    let bw = read(
+        &fixture("20260715900471"),
+        "신주인수권부사채(해외신주인수권부사채포함)발행후만기전사채취득(제3회차)",
+    )
+    .expect("read");
+    assert_eq!((bw.bond, bw.event), (Bond::Bw, Event::Acquire));
+    assert_eq!(
+        (
+            bw.series[0].series.as_str(),
+            bw.series[0].price,
+            bw.series[0].outstanding,
+            bw.series[0].acquired_face,
+            bw.series[0].day
+        ),
+        (
+            "3",
+            Some(4_613.0),
+            Some(13_368_600_000.0),
+            Some(5_000_000_000.0),
+            Some(d("2026-07-15"))
+        )
+    );
+    assert!(is_read("전환사채(해외전환사채포함)발행후만기전사채취득"));
+    assert!(!is_read(
+        "기타경영사항(자율공시)(제14회차신주인수권부사채만기전취득후재매각)"
+    ));
+}
+
 /// The names read: adjustments and claims of a bond, a correction included; a convertible
 /// preferred share's or another filing's are not; a document without its table says why.
 #[test]

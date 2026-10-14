@@ -113,6 +113,11 @@ pub const OWNERSHIP_V1: &str = "ownership.v1";
 pub const DILUTION_DATASET: &str = "dilution";
 /// First contract of [`DILUTION_DATASET`].
 pub const DILUTION_V1: &str = "dilution.v1";
+/// What a company's own filings say could go wrong (`stock_analysis::risk_factors`, RPT-N6): one
+/// row per risk a filing names.
+pub const RISK_FACTORS_DATASET: &str = "risk_factors";
+/// First contract of [`RISK_FACTORS_DATASET`].
+pub const RISK_FACTORS_V1: &str = "risk_factors.v1";
 /// Deep (per-request) analyses, one row per instrument and analysis revision.
 pub const ANALYSIS_DEEP_DATASET: &str = "analysis_deep";
 /// First contract of [`ANALYSIS_DEEP_DATASET`].
@@ -790,11 +795,12 @@ pub fn ownership_schema_v1() -> Schema {
 ///
 /// * `bond` (`CB` · `BW` · `EB`) and `series` (회차, as filed) name the series; `event` what the
 ///   filing records: `ISSUE` (the DS005 decision's terms), `REFIX` (a price adjustment),
-///   `EXERCISE` (claims and the balance after them).
+///   `EXERCISE` (claims and the balance after them), `ACQUIRE` (the issuer's acquisition before
+///   maturity and the face left after it).
 /// * `face_amount` (at issue), `outstanding` (not yet converted), `price`, `price_before` (a
 ///   refixing), `refix_floor`, `shares` (claimed; an issue's conversion shares),
-///   `convertible_shares` (after the filing), the conversion window, maturity and payment days,
-///   `text` the filing's words — NULL when not stated.
+///   `convertible_shares` (after the filing), `acquired_face` (an acquisition's), the conversion
+///   window, maturity and payment days, `text` the filing's words — NULL when not stated.
 /// * `event_date` the day the row is of, `filed_on` the receipt's day, `available_at_ns` the next
 ///   day's 00:00 UTC.
 pub fn dilution_schema_v1() -> Schema {
@@ -815,11 +821,46 @@ pub fn dilution_schema_v1() -> Schema {
         Field::new("refix_floor", DataType::Float64, true),
         Field::new("shares", DataType::Float64, true),
         Field::new("convertible_shares", DataType::Float64, true),
+        Field::new("acquired_face", DataType::Float64, true),
         Field::new("convertible_from", DataType::Date32, true),
         Field::new("convertible_to", DataType::Date32, true),
         Field::new("matures_on", DataType::Date32, true),
         Field::new("paid_on", DataType::Date32, true),
         utf8("text", true),
+        Field::new("available_at_ns", DataType::Int64, false),
+        utf8("source_id", false),
+        utf8("source_revision", false),
+        utf8("rule_version", false),
+        Field::new("computed_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// `risk_factors.v1` — what a company's own filings say could go wrong
+/// (`stock_analysis::risk_factors`, RPT-N6): one row per risk a filing names, partition
+/// `market=<M>/bucket=<NN>` (`stock_analysis::statements::bucket_of` of the instrument).
+///
+/// * `kind`: `INVESTMENT_RISK` (a boxed risk of a 증권신고서's 투자위험요소, KR),
+///   `FINANCIAL_RISK_MANAGEMENT` (a headed item of a 사업보고서's 위험관리 및 파생거래 — how the
+///   company manages financial risk, not a business risk, KR), `TENK_RISK_FACTOR` (a risk of a
+///   10-K's Item 1A, US).
+/// * `receipt_no` + `line_no` the filing and the item, from 0; `category` the heading it is under
+///   (사업위험 · 회사위험 · 기타위험, the top heading, the 10-K's category), `title` its heading,
+///   `excerpt` the start of its text (at most 900 characters, cut at a sentence end). A section
+///   that names no item is one row with no `title`, line 0, its words as the `excerpt`.
+/// * `document` the filing's name as listed, `filed_on` its day, `available_at_ns` when this
+///   system could know it (US the acceptance instant, KR the filing day's next 00:00 UTC).
+pub fn risk_factors_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("instrument_id", false),
+        utf8("market", false),
+        utf8("kind", false),
+        utf8("receipt_no", false),
+        Field::new("line_no", DataType::Int32, false),
+        utf8("category", true),
+        utf8("title", true),
+        utf8("excerpt", true),
+        utf8("document", false),
+        Field::new("filed_on", DataType::Date32, false),
         Field::new("available_at_ns", DataType::Int64, false),
         utf8("source_id", false),
         utf8("source_revision", false),

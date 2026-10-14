@@ -215,8 +215,15 @@ revision_policy = "append_revision"
 [identities]
 pipe_namespace = "stockbot-shadow"
 runtime_sid = "S-1-5-21-REPLACE"      # the user stockctl runs as: `whoami /user`
-execd_sid = "S-1-5-80-REPLACE"        # a dedicated principal distinct from runtime_sid (owner decision)
+execd_sid = "S-1-5-80-REPLACE"        # a dedicated principal distinct from runtime_sid (owner decision); see below
 operator_sid = "S-1-5-21-REPLACE"     # who types `stockctl stop`: normally runtime_sid
+# execd_sid, declared at install. With isolated_service_identity = false (below) execd runs as
+# runtime_sid's user and execd_sid is only its pipe's second principal: a service SID placeholder
+# (NT SERVICE\W32Time's S-1-5-80-...) is accepted. With isolated_service_identity = true ([[live]]
+# forces it) execd runs as its own account, started by the scheduled task "\STOCK\STOCK Paper execd"
+# (deploy init writes paper_execd_task.xml; owner decision 7, 2026-10-15): execd_sid must then be
+# that account's SID (S-1-5-21-..., `Get-LocalUser <name> | Select Sid`), not runtime_sid's, the
+# operator's or live_execd_sid's - deploy init refuses anything else, the placeholder included.
 # The human pipe serves every markets.<code>.account_id (KR-SHADOW-1, US-SHADOW-1): one
 # `--human-account` each, generated. `stockctl stop … --account KR-SHADOW-1` stops the whole
 # platform; a kill/pause/release/resume/reconcile acts on the account it names.
@@ -252,7 +259,10 @@ account_seq = 1
 # isolated_service_identity = true (execd under its own service identity), or carry the owner's
 # paper_identity_exemption with both left false — the generator and the execd boot both refuse
 # otherwise. The env file (template env/kis-paper.env.example) is passed through, never read here;
-# execd alone reads it, by this path, once at its boot. Declared before the key exists = off: no
+# execd alone reads it, by this path, once at its boot. Under isolated_service_identity = true
+# execd reads it as identities.execd_sid's account, which cannot read a file under the owner's
+# profile: env_file then names a copy that account, SYSTEM and Administrators alone may read
+# (deploy-20261006.ps1 step p refuses any other reader). Declared before the key exists = off: no
 # env file at that path → the venue is DISABLED (PAPER_ENV_MISSING), the runner leaves the account
 # out (PAPER_ACCOUNT_NOT_OPENED), Shadow runs and stays READY. Key day: write the env file and
 # restart with submit = false, then set submit = true below and restart (plan/LIVE.md LIVE-13).

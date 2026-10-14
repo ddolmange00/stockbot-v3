@@ -29,6 +29,36 @@ const envelope = (d: unknown) => ({
 });
 
 describe('주문 미리보기(ui.order_preview.v1)', () => {
+  it('시장가 매수의 최대 체결가 추정(§9-3 H2 ②) — 상한 · 추격 % · 기준 호가, 시장가 매수가 아니면 null 과 그 사유', () => {
+    const market = {
+      ...data,
+      inputs: { ...data.inputs, order_type: 'MARKET' },
+      market_ceiling: {
+        ceiling: '72100',
+        cap_ppm: 30000,
+        cap_pct: 3,
+        package: 'HUMAN_MANUAL',
+        estimate: true,
+        basis: { kind: 'BEST_ASK', ask: '70000', observed_at: '2026-10-15T01:00:00.000000Z', source: '수집기 실시간 호가의 매도 1호가' },
+      },
+      market_ceiling_blank_reason: null,
+    };
+    const got = parseOrderPreview(envelope(market)).data;
+    expect(got.market_ceiling).toEqual({
+      ceiling: '72100',
+      cap_pct: 3,
+      estimate: true,
+      basis: { ask: '70000', observed_at: '2026-10-15T01:00:00.000000Z', source: '수집기 실시간 호가의 매도 1호가' },
+    });
+    const limit = parseOrderPreview(
+      envelope({ ...data, market_ceiling: null, market_ceiling_blank_reason: { code: 'NOT_APPLICABLE', text: '최대 체결가는 시장가 매수에만' } }),
+    ).data;
+    expect(limit.market_ceiling).toBeNull();
+    expect(limit.market_ceiling_blank_reason).toContain('시장가 매수에만');
+    expect(parseOrderPreview(envelope(data)).data.market_ceiling).toBeNull();
+    expect(orderPreviewPath({ market: 'KR', symbol: '005930', account: 'A', side: 'BUY', price: null, qty: null, order_type: 'MARKET' })).toContain('order_type=MARKET');
+  });
+
   it('서버 칸을 그대로 옮기고 빈 칸은 그 사유 문장', () => {
     const got = parseOrderPreview(envelope(data)).data;
     expect(got.tick).toEqual({ size: '100', aligned: false, down: '71200', up: '71300' });

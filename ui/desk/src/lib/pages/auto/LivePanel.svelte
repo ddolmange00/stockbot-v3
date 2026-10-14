@@ -1,8 +1,10 @@
 <script lang="ts">
   /**
    * 실거래 계좌 켜기 패널(STAGE-BOUNDARIES §9-6 ③ · 명세 "실거래 ON 패널") — 자동매매 페이지 맨 위, 선언된 실거래(토스) 계좌마다 한 줄:
-   * 계좌 · 시장 · 켜짐/꺼짐과 그 시각(꺼진 것으로 읽히는 까닭이 있으면 그 말) · 켜기 전제 조건 n/8(거래처를 여는 두 확인 + 켜기 차단 여섯) ·
-   * [켜기] 또는 [끄기]. 펼치면 전제 조건과 거래처 상태.
+   * 계좌 · 시장 · 켜짐/꺼짐과 그 시각(꺼진 것으로 읽히는 까닭이 있으면 그 말) · 켜기 전제 조건 n/15(거래처를 여는 아홉 단계 + 켜기 차단
+   * 여섯) · [켜기] 또는 [끄기]. 펼치면 전제 조건과 거래처 상태, 운영자에게 넘긴 주문 · 운영자 알림 · 증권사에 남은 매수 · 예비 손절 기록.
+   * - 실거래 집행이 매수를 남긴 채 강제로 멈췄으면 그 기록을 맨 위에 경고로(다음 기동이 한 번 알리고 치울 때까지).
+   * - 계좌 줄 아래 그 계좌의 장부(LiveBook — 보유 · 주문 · 체결 · 손익, 러너 장부 · 실거래 집행 · 토스를 나란히, §9-6 ②③⑤).
    *
    * - 값은 모두 서버 것: 켜짐 · 꺼짐 = 실거래 집행이 읽은 승인(`ui.runtime_live_accounts.v1`), 전제 조건 = 집행이 적은 차단 목록,
    *   보낼 수 있나 = 명령 표면의 계좌 줄(`ui.human_command.v1` order_accounts — 서버 `allowed`). 화면은 판정하지 않는다.
@@ -21,7 +23,18 @@
   import { CommandSend } from '../../shell/commandSend.svelte';
   import SlideConfirm from '../../shell/SlideConfirm.svelte';
   import { tip } from '../../shell/tooltip.svelte';
-  import { approvalOf, blockedPrerequisites, liveAccountsPath, parseLiveAccountsModel, type LiveAccount, type LiveAccountsEnvelope } from './live';
+  import {
+    WORKING_BUY_WORD,
+    approvalOf,
+    backupOutcomeLine,
+    blockedPrerequisites,
+    escalationParts,
+    liveAccountsPath,
+    parseLiveAccountsModel,
+    type LiveAccount,
+    type LiveAccountsEnvelope,
+  } from './live';
+  import LiveBook from './LiveBook.svelte';
   import Section from './Section.svelte';
   import { MARKET_WORD, moneyText } from './view';
 
@@ -89,6 +102,17 @@
     return reasonTerm({ code }, ['exec']).text;
   }
 
+  /** 집행이 `코드: 설명` 으로 적은 한 줄(운영자 알림 · 넘긴 까닭) — 사전에 있으면 사전 말, 설명은 툴팁. 없으면 원문. */
+  function lineWord(line: string): { text: string; tip: string } {
+    const view = conditionView(line, ['exec']);
+    return view.known ? { text: view.text, tip: view.tip } : { text: line, tip: line };
+  }
+
+  /** 취소가 나가 있는 매수 — 종료 절차 · 끄기 · 정지가 이 취소를 기다린다. */
+  function cancelling(a: LiveAccount): number {
+    return (a.working_buys ?? []).filter((b) => b.cancel_sent).length;
+  }
+
   const STATE_WORD = { MET: '충족', BLOCKED: '막힘', NOT_JUDGED: '판정 안 됨' } as const;
   const APPROVAL_WORD = { ON: '켜짐', OFF: '꺼짐', UNREADABLE: '승인 기록을 읽지 못함 — 꺼진 것으로 다룸', NOT_REPORTED: '집행이 아직 이 계좌를 적지 않음' } as const;
 
@@ -134,6 +158,14 @@
         : null}
   >
     {#if data}
+      {#if data.forced_stop}
+        {@const fs = data.forced_stop}
+        <p class="warn">
+          실거래 집행이 매수를 남긴 채 강제로 멈춤{#if fs.forced_at} · {kstStamp(fs.forced_at)}{/if}{#if fs.forced_by} · {fs.forced_by}{/if} —
+          {#if fs.working_buys}남았을 수 있는 매수 {fs.working_buys.length}건({fs.working_buys.map((b) => b.order_id ?? b.intent_id).join(', ')}){:else}남은 매수를 읽지 못함{#if fs.unknown_reason} — {fs.unknown_reason}{/if}{/if}.
+          증권사 화면에서 확인한다. 다음 기동이 한 번 알리고 이 기록을 치운다.
+        </p>
+      {/if}
       {#each data.declaration_defects as defect (defect)}<p class="warn">{defect}</p>{/each}
       <ul class="rows">
         {#each data.accounts as a (a.account_id)}
@@ -162,7 +194,10 @@
             </div>
             {#if !enable.allowed && approval !== 'ON' && enable.why}<p class="why">켜기 — {enable.why}</p>{/if}
             {#if a.freshness === 'STALE' && a.freshness_reason}<p class="warn">{a.freshness_reason}</p>{/if}
+            {#if cancelling(a) > 0}<p class="warn">매수 {cancelling(a)}건 취소 중 — 종료 절차 · 정지가 이 취소를 기다린다</p>{/if}
+            {#if a.manual_intervention && a.manual_intervention.length > 0}<p class="warn">운영자에게 넘긴 주문 {a.manual_intervention.length}건 — 실거래 집행을 다시 기동하기 전까지 새 켜기를 막는다(이미 켜진 것은 그대로)</p>{/if}
             {#if !a.reported && a.blank_reason}<p class="why">{a.blank_reason}</p>{/if}
+            <LiveBook accountId={a.account_id} currency={a.currency} />
 
             {#if arming === a.account_id && approval !== 'ON'}
               <div class="arm">
@@ -199,7 +234,45 @@
                 <div><dt>주문 연결</dt><dd>{a.channel_connected === true ? '연결됨' : a.channel_connected === false ? '끊김' : reasonText(a.reasons.channel_connected)}</dd></div>
                 <div><dt>예비 손절</dt><dd>{a.backup_stops === null ? reasonText(a.reasons.backup_stops) : `${a.backup_stops}건`}</dd></div>
                 {#if a.manual_intervention && a.manual_intervention.length > 0}<div><dt>운영자에게 넘김</dt><dd class="warn">{a.manual_intervention.length}건</dd></div>{/if}
+                <div><dt>증권사 매수</dt><dd>{a.working_buys === null ? reasonText(a.reasons.working_buys) : a.working_buys.length === 0 ? '남은 매수 없음' : `${a.working_buys.length}건${cancelling(a) > 0 ? ` · 취소 중 ${cancelling(a)}건` : ''}`}</dd></div>
               </dl>
+              {#if a.manual_intervention && a.manual_intervention.length > 0}
+                <ul class="items" aria-label="운영자에게 넘긴 주문">
+                  {#each a.manual_intervention as line (line)}
+                    {@const parts = escalationParts(line)}
+                    {@const w = lineWord(parts.rest)}
+                    <li class="warn"><span use:tip={w.tip}>{w.text}</span>{#if parts.intent}<span class="dim mono"> · {parts.intent}</span>{/if}</li>
+                  {/each}
+                </ul>
+              {/if}
+              {#if a.operator_notices === null}
+                <p class="dim">운영자 알림 — {reasonText(a.reasons.operator_notices)}</p>
+              {:else if a.operator_notices.length > 0}
+                <ul class="items" aria-label="운영자 알림(아무것도 막지 않음)">
+                  {#each a.operator_notices as line (line)}
+                    {@const w = lineWord(line)}
+                    <li><span use:tip={w.tip}>알림 · {w.text}</span></li>
+                  {/each}
+                </ul>
+              {/if}
+              {#if a.working_buys && a.working_buys.length > 0}
+                <ul class="items" aria-label="증권사에 남았을 수 있는 매수">
+                  {#each a.working_buys as b (b.intent_id)}
+                    <li class:warn={b.cancel_sent}><span class="mono">{b.order_id ?? b.intent_id}</span> · {WORKING_BUY_WORD[b.state] ?? '집행이 새로 적은 상태'}{b.cancel_sent ? ' · 취소 나감' : ''}</li>
+                  {/each}
+                </ul>
+              {/if}
+              {#if a.backup_outcomes && a.backup_outcomes.length > 0}
+                <ul class="items" aria-label="예비 손절 최근 기록(새것부터)">
+                  {#each [...a.backup_outcomes].reverse() as o, i (i)}
+                    {@const l = backupOutcomeLine(o)}
+                    {@const failed = o.outcome === 'FAILED' && o.detail.reason ? conditionView(o.detail.reason, ['exec']) : null}
+                    <li class:warn={o.outcome === 'VANISHED' || o.outcome === 'SOLD_OUTSIDE_BOOK' || o.outcome === 'FAILED'}>
+                      <span use:tip={!l.known ? `집행 원문 ${o.outcome}` : failed && !failed.known ? `실패 까닭 원문 ${o.detail.reason}` : null}>예비 손절 · {l.text}</span>{#if failed?.known}<span class="dim" use:tip={failed.tip}> — {failed.text}</span>{/if}
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
               {#each data.gaps as g (g.field)}<p class="dim">{g.reason}</p>{/each}
             {/if}
           </li>
@@ -368,5 +441,24 @@
     margin: 0;
     color: var(--ink);
     overflow-wrap: anywhere;
+  }
+
+  .items {
+    list-style: none;
+    margin: var(--sp-8) 0 0;
+    padding: 0;
+    display: grid;
+    gap: 2px;
+    max-width: 640px;
+    font-size: var(--fs-12);
+    color: var(--ink2);
+  }
+
+  .items li {
+    overflow-wrap: anywhere;
+  }
+
+  .mono {
+    font-family: var(--f-mono);
   }
 </style>

@@ -107,6 +107,37 @@ describe('ui.human_command_receipt.v1', () => {
       expect(env.data.ledger?.stale_observed).toEqual([]);
     }
   });
+
+  it('러너가 사람 주문에 한 일(§9-3 gen 26) — 서버의 reading 과 그 주문을 싣고, 칸이 없는 옛 응답은 null', () => {
+    const data = {
+      ...(stale.data as Record<string, unknown>),
+      handoff: {
+        resolution: 'ISSUED',
+        code: 'MODIFY_REPLACED',
+        cause: 'i-replace',
+        resolved_at: '2026-10-15T00:00:00.000000Z',
+        reading: 'ORDER_GONE',
+        order: {
+          intent_id: 'i-replace',
+          side: 'BUY',
+          kind: 'LIMIT',
+          limit_price: '72000',
+          ceiling: false,
+          qty: '10',
+          filled: '0',
+          remaining: '10',
+          state: 'REJECTED',
+          refusal: 'LIVE_OFF',
+        },
+      },
+    };
+    const env = parseReceipt(envelope(COMMAND_SCHEMA.receipt, { data, files: stale.files }));
+    expect(env.data.handoff?.reading).toBe('ORDER_GONE');
+    expect(env.data.handoff?.order?.refusal).toBe('LIVE_OFF');
+    expect(parseReceipt(envelope(COMMAND_SCHEMA.receipt, stale)).data.handoff).toBeNull();
+    const odd = { ...data, handoff: { ...data.handoff, reading: 'MAYBE' } };
+    expect(() => parseReceipt(envelope(COMMAND_SCHEMA.receipt, { data: odd, files: stale.files }))).toThrow();
+  });
 });
 
 describe('러너가 판독하지 못하는 제어 기록(감사 2 #3)', () => {

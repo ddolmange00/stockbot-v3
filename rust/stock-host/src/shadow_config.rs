@@ -1020,6 +1020,95 @@ pub const PAPER_ORDER_FEATURE_ABSENT: &str = "PAPER_ORDER_FEATURE_ABSENT";
 /// execd needs, and 대표님's paper identity exemption (`CredentialOwnership`):
 /// not opened, its env file not read.
 pub const PAPER_ISOLATION_REQUIRED: &str = "PAPER_ISOLATION_REQUIRED";
+/// The deployment declares the isolated service identity and this execd does
+/// not run as its own declared principal (`--execd-sid`, `identities.execd_sid`)
+/// — or runs as the runtime's, or its command line and the principals
+/// `host_deployment.json` pins (`paper_identity`) are apart, or that cannot be
+/// read: not opened, its env file not read. Declared is not held (item A, lead
+/// 6e 2026-10-14; the live execd's `live_config::LIVE_IDENTITY_MISMATCH`). An
+/// isolated deployment's execd is started by its scheduled task as that
+/// principal and adopted by stockctl (owner decision 7, 2026-10-15,
+/// `supervisor::adopt`); one started as anybody else has every paper venue
+/// `DISABLED` with this code.
+pub const PAPER_IDENTITY_MISMATCH: &str = "PAPER_IDENTITY_MISMATCH";
+/// An input that decides what an isolated paper execd does — its own image and
+/// the image's directory, the `stockctl.toml` its task names, the shadow
+/// config, the deployment manifest, the runtime's `runtime.sqlite` (the kill
+/// rows) and the runtime's state directory — may be written by, or is owned by,
+/// a principal outside `SYSTEM`, `Administrators`, `TrustedInstaller` and the
+/// runtime principal `host_deployment.json` pins, or its security cannot be
+/// read: not opened, its env file not read. The live execd's rule and check
+/// (`live_config::LIVE_INPUT_WRITABLE`, `live_inputs_unwritable`), held where
+/// the deployment declares the isolated service identity only.
+pub const PAPER_INPUT_WRITABLE: &str = "PAPER_INPUT_WRITABLE";
+
+/// The principal this execd runs as, when the isolated service identity the
+/// deployment declares is held ([`PAPER_IDENTITY_MISMATCH`]): its command line
+/// names its own principal (`execd_sid`, the pipe's `--execd-sid`, rendered
+/// from `identities.execd_sid`) and the runtime's (`runtime_sid`,
+/// `--runtime-sid`) as `host_deployment.json` pins them (`pinned`, the live
+/// execd's re-audit 1c rule), the two differ, and the process token is the
+/// former — OS evidence, never the declaration. Why not, otherwise.
+///
+/// # Errors
+///
+/// No principal declared or pinned, the command line and the pin apart, the
+/// two the same, the token unreadable, another principal, or a platform
+/// without one.
+pub fn paper_identity(
+    execd_sid: Option<&str>,
+    runtime_sid: Option<&str>,
+    pinned: Option<&crate::cutover::PaperIdentityPin>,
+) -> std::result::Result<String, String> {
+    let (Some(execd_sid), Some(runtime_sid)) = (execd_sid, runtime_sid) else {
+        return Err(
+            "execd's own principal is not declared (--pipe, --runtime-sid, --execd-sid): the \
+             isolated service identity cannot be held"
+                .to_string(),
+        );
+    };
+    if execd_sid == runtime_sid {
+        return Err(format!(
+            "--execd-sid is the runtime's principal ({runtime_sid}): nothing is isolated"
+        ));
+    }
+    let pinned = pinned.ok_or_else(|| {
+        "host_deployment.json pins no paper_identity: an isolated paper execd is held to the \
+         deployment's pin (deploy init writes it while isolated_service_identity = true)"
+            .to_string()
+    })?;
+    if execd_sid != pinned.execd_sid {
+        return Err(format!(
+            "--execd-sid ({execd_sid}) is not the execd_sid host_deployment.json pins ({})",
+            pinned.execd_sid
+        ));
+    }
+    if runtime_sid != pinned.runtime_sid {
+        return Err(format!(
+            "--runtime-sid ({runtime_sid}) is not the runtime_sid host_deployment.json pins \
+             ({}): the control pipe would admit another principal",
+            pinned.runtime_sid
+        ));
+    }
+    #[cfg(windows)]
+    {
+        let running = stock_ipc::windows::process_user_sid(None)
+            .map_err(|error| format!("this process's principal cannot be read: {error}"))?;
+        if running == execd_sid {
+            Ok(running)
+        } else {
+            Err(format!(
+                "this process runs as {running}, not as execd's pinned principal \
+                 ({execd_sid}): the isolated service identity is declared, not held - start it \
+                 by its scheduled task, as that account"
+            ))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Err("execd's principal is verified on Windows only".to_string())
+    }
+}
 /// The env file could not be read (absent, unreadable).
 pub const PAPER_ENV_MISSING: &str = "PAPER_ENV_MISSING";
 /// The env file holds a key this process must not load (another KIS
@@ -2252,6 +2341,14 @@ impl ShadowConfig {
     /// empty without `[[live]]`.
     pub fn live_venues(&self) -> &[crate::live_config::LiveVenueDecl] {
         &self.live
+    }
+
+    /// The deployment's quote tolerance, ns: the age past which the runner's
+    /// gates call a book unusable and preflight check 13 refuses it
+    /// (`RunnerConfig::quote_max_age_ns`) — the desk's order preview holds a
+    /// market buy's reservation quote to the same (§9-3).
+    pub fn quote_max_age_ns(&self) -> i64 {
+        self.quote_max_age_ns
     }
 
     /// The fee schedule an order of `account_id` is charged at — the one each

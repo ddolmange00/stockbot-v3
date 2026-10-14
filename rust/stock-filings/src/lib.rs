@@ -5,11 +5,13 @@
 //! | [`treasury`] | U.S. Treasury Daily Treasury Par Yield Curve Rates (keyless CSV) | `features.v1` `MKT:US` `us_rate_ust_10y` |
 //! | [`ir_notices`] ([`dart_ir`]) | OpenDART `document.xml` of the poll's `기업설명회(IR)개최` filings (`DART_API_KEY`) | `events.v1` `market=KR/source=dart_ir` `IR_SCHEDULED` |
 //! | [`dart_dilution`] | OpenDART DS005 bond decisions (from 2015, daily) and the exchange filings (price adjustments, claims) of the live series of the KR instruments in scope ([`scope`]; `DART_API_KEY`) | analysis `provider_cache.v1` `source=dart` (`governance_<corp>_<endpoint>_20150101_latest`, `dilutiondoc_<rcept_no>`) — read by `stock-analysis dilution` |
+//! | [`dart_risk`] | OpenDART `list.json` and `document.xml` of the KR instruments in scope ([`scope`]): the latest 증권신고서(지분·채무증권) of a year (its 투자위험요소), else the latest 사업보고서 (its 위험관리 및 파생거래), the section alone (`DART_API_KEY`) | analysis `provider_cache.v1` `source=dart` (`riskdoc_<rcept_no>`) — read by `stock-analysis risk-factors --market KR` |
 //! | [`dart_ownership`] | OpenDART `elestock`, `majorstock` (each company's whole history, daily) and `hyslrSttus` (the periodic reports of the last two years) of the KR instruments in scope ([`scope`]; `DART_API_KEY`) | analysis `provider_cache.v1` `source=dart` (`elestock_*`, `majorstock_*`, `largest_*`, `asked_largest_*`) — read by `stock-analysis ownership --market KR` |
 //! | [`dart_statements`] | OpenDART `fnlttSinglAcntAll` and `tesstkAcqsDspsSttus` of the reports the cache lacks (`DART_API_KEY`) | analysis `provider_cache.v1` `source=dart` (`financial_*`, `treasury_*`, `asked_*`) — read by `stock-analysis statements` |
 //! | [`finnhub_earnings`] | Finnhub `/stock/earnings` of the US instruments (each quarter's EPS against its estimate; `FINNHUB_API_KEY`), a week apart | analysis `provider_cache.v1` `source=finnhub` (`earnings_<ticker>_<day>`) — read by `stock-analysis consensus --market US` |
 //! | [`kis_consensus`] | KIS `FHKST663300C0` 종목투자의견 of every KR instrument once a day, a year back (`KIS_QUOTE_2_*` when set, else `KIS_QUOTE_*`; the shared token cache) | analysis `provider_cache.v1` `source=kis` (`opinions_<code>` — the union of the opinions seen) — read by `stock-analysis consensus --market KR` |
 //! | [`sec_form4`] | SEC Form 4 / 4/A of the US instruments in scope ([`scope`]) of the last two years (the submissions, then each filing's XML; `SEC_USER_AGENT`) | analysis `provider_cache.v1` `source=sec` (`form4_<cik>_<accession>`) — read by `stock-analysis ownership --market US` |
+//! | [`sec_tenk`] | SEC submissions and the latest 10-K's (or 10-K/A's) primary document of the US instruments in scope ([`scope`]), its Item 1A alone (`SEC_USER_AGENT`) | analysis `provider_cache.v1` `source=sec` (`tenk_<cik>_<accession>`) — read by `stock-analysis risk-factors --market US` |
 //! | [`sec_facts`] | SEC XBRL `companyfacts` of the US filers with a new periodic report, never read or stale (the daily form index; `SEC_USER_AGENT`) | analysis `sec_facts.v1` (+ `provider_cache.v1` `source=sec` `asked_*`) — read by `stock-analysis statements --market US` |
 //!
 //! Every value keeps its receipt as `available_at` (point in time); a value a source restates is
@@ -19,6 +21,7 @@
 pub mod dart_dilution;
 pub mod dart_ir;
 pub mod dart_ownership;
+pub mod dart_risk;
 pub mod dart_statements;
 pub mod finnhub_earnings;
 pub mod ir_notices;
@@ -26,4 +29,5 @@ pub mod kis_consensus;
 pub mod scope;
 pub mod sec_facts;
 pub mod sec_form4;
+pub mod sec_tenk;
 pub mod treasury;

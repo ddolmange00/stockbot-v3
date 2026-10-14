@@ -464,7 +464,7 @@ function parseUnknown(value: unknown, path: string): UnknownOrder {
   };
 }
 
-function parseDivergence(value: unknown, path: string): DivergenceRow {
+export function parseDivergence(value: unknown, path: string): DivergenceRow {
   const o = obj(value, path);
   return {
     reconcile_id: str(has(o, 'reconcile_id', path), `${path}.reconcile_id`),

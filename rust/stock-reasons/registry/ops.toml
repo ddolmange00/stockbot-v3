@@ -1776,3 +1776,89 @@ severity = "warn"
 measure = ["ops_alert"]
 args = { detail = "text?" }
 name_exempt = "러너 회차 거부 철자(composition/runner.rs · de 4d1b1addd) — 형제 회차 거부 코드(ACC_INPUTS_NOT_READ · REFERENCE_NOT_READ)와 같은 이름 규칙"
+
+# 집행 상태 폴더 이전(리드 livex 후속 413c045ac) — 모의 · 섀도 집행은 자기 폴더(state\paper-execd)에서 돈다.
+
+[[reason]]
+code = "EXECD_STATE_NOT_MOVED"
+ko = "집행 장부가 아직 러너 상태 폴더에 있어 집행을 띄우지 않음"
+detail = "집행 기록 파일(과 그 보조 파일)이 집행 전용 폴더로 옮겨지기 전이다 — 빈 장부로 띄우면 주문 · 체결 · 대사 기록 없이 거래하게 되므로 거부한다. 설치의 옮기기 단계를 마치면 뜬다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "집행 기동 거부 철자(deploy.rs · 리드 413c045ac) — 형제 LIVE_EXECD_* 와 같은 운영 이벤트 이름 규칙"
+
+# 사람 주문 처리 U5c(de 45f8c56a5) — 회차 보고의 거부(처리 결과가 아님).
+
+[[reason]]
+code = "HUMAN_HANDOFFS_NOT_READ"
+ko = "처리 안 된 사람 주문 위임을 읽지 못함"
+detail = "이번 회차는 사람 주문을 처리하지 않았다 — 다음 회차가 다시 읽는다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "러너 회차 거부 철자(composition/runner.rs · de 45f8c56a5) — 형제 회차 거부 코드(ACC_INPUTS_NOT_READ · REFERENCE_NOT_READ)와 같은 이름 규칙"
+
+[[reason]]
+code = "QUOTE_NOT_READ"
+ko = "시장가 매수의 호가를 읽지 못함"
+detail = "호가 원천을 읽지 못해 이번 회차의 시장가 매수는 호가를 쓸 수 없다는 사유로 거부된다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "러너 회차 거부 철자(composition/runner.rs · de 45f8c56a5) — 형제 회차 거부 코드(ACC_INPUTS_NOT_READ · REFERENCE_NOT_READ)와 같은 이름 규칙"
+
+# 모의 집행 격리 실행(리드 paper execd run-as, 정민님 결정 7 2026-10-15) — 실거래 집행과 같은 예약 작업 · 제어 통로 입양. 모의 집행은 기동에 필요해 실패하면 기동을 거부한다.
+
+[[reason]]
+code = "PAPER_EXECD_TASK_RUN_FAILED"
+ko = "모의 집행 예약 작업을 실행하지 못해 기동을 거부함"
+detail = "작업이 등록되지 않았거나 꺼져 있거나 권한이 없거나 작업 스케줄러가 멈춤 — 세부는 작업 스케줄러의 답"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "모의 집행 실행 경로 철자(리드 paper execd run-as 9eb5f7dee, supervisor::adopt · local) — 형제 LIVE_EXECD_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "PAPER_EXECD_NOT_ADOPTED"
+ko = "모의 집행 작업을 실행했으나 제어 통로가 시한 안에 열리지 않음"
+detail = "감독기가 시작 시한 동안 제어 통로를 기다렸다 — 기동 중이면 기동을 거부하고, 도는 중이면 재시작 예산 안에서 작업을 다시 실행한다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "모의 집행 실행 경로 철자(리드 paper execd run-as 9eb5f7dee, supervisor::adopt · local) — 형제 LIVE_EXECD_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "PAPER_EXECD_PIPE_REFUSED"
+ko = "모의 집행의 제어 통로 주인이 선언된 격리 계정이 아니어서 쓰지 않음"
+detail = "다른 계정의 프로세스가 그 이름의 통로를 열었다 — 연결하지 않고 잠시 뒤 다시 본다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "모의 집행 실행 경로 철자(리드 paper execd run-as 9eb5f7dee, supervisor::adopt · local) — 형제 LIVE_EXECD_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "PAPER_EXECD_PIPE_CLOSED"
+ko = "모의 집행이 멈춘다는 말 없이 제어 통로가 닫힘"
+detail = "프로세스가 끝났거나 통로가 끊긴 것으로 보고 재시작 예산 안에서 작업을 다시 실행한다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "모의 집행 실행 경로 철자(리드 paper execd run-as 9eb5f7dee, supervisor::adopt · local) — 형제 LIVE_EXECD_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "PAPER_EXECD_TASK_REFUSED"
+ko = "모의 집행이 예약 작업의 실행 인자를 받지 않음"
+detail = "맡겨진 실행의 인자가 계약과 다르다 — 모의 집행이 뜨지 않는다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "모의 집행 실행 경로 철자(리드 paper execd run-as 9eb5f7dee, supervisor::adopt · local) — 형제 LIVE_EXECD_* 와 같은 이름 규칙"

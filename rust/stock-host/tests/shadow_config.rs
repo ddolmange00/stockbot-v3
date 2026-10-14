@@ -3621,3 +3621,64 @@ fn the_live_list_is_the_live_roles_alone() {
     );
     assert_eq!(live.live_status(next).len(), 1);
 }
+
+/// Item A: the paper execd's isolated identity is held, not only declared - the
+/// process token is its declared principal and not the runtime's; a declaration
+/// missing, naming the runtime, or naming another principal is refused (its
+/// paper venues then `DISABLED`, `PAPER_IDENTITY_MISMATCH`). Owner decision 7
+/// (2026-10-15): the command line is held to the principals
+/// `host_deployment.json` pins (`paper_identity`) as the live execd's is - no
+/// pin, an `--execd-sid` or a `--runtime-sid` apart from it, is refused before
+/// the token is read.
+#[test]
+fn the_paper_execds_isolated_identity_is_the_process_token_never_the_declaration() {
+    use stock_host::cutover::PaperIdentityPin;
+    use stock_host::shadow_config::{
+        PAPER_IDENTITY_MISMATCH, PAPER_INPUT_WRITABLE, paper_identity,
+    };
+    assert_eq!(PAPER_IDENTITY_MISMATCH, "PAPER_IDENTITY_MISMATCH");
+    assert_eq!(PAPER_INPUT_WRITABLE, "PAPER_INPUT_WRITABLE");
+    let pin = |execd_sid: &str, runtime_sid: &str| PaperIdentityPin {
+        runtime_sid: runtime_sid.to_owned(),
+        execd_sid: execd_sid.to_owned(),
+    };
+    let runtime = "S-1-5-21-1-2-3-1001";
+    let paper = "S-1-5-21-1-2-3-1002";
+    let pinned = pin(paper, runtime);
+    assert!(paper_identity(None, Some("S-1-5-18"), Some(&pinned)).is_err());
+    assert!(paper_identity(Some(runtime), None, Some(&pinned)).is_err());
+    let same = paper_identity(Some(runtime), Some(runtime), Some(&pinned))
+        .expect_err("the runtime's own principal isolates nothing");
+    assert!(same.contains("nothing is isolated"), "{same}");
+    // The pin: absent, or apart from the command line on either principal.
+    let unpinned = paper_identity(Some(paper), Some(runtime), None).expect_err("no pin");
+    assert!(unpinned.contains("pins no paper_identity"), "{unpinned}");
+    let execd_apart = paper_identity(Some("S-1-5-21-1-2-3-4242"), Some(runtime), Some(&pinned))
+        .expect_err("--execd-sid apart from the pin");
+    assert!(
+        execd_apart.contains("is not the execd_sid host_deployment.json pins"),
+        "{execd_apart}"
+    );
+    let runtime_apart = paper_identity(Some(paper), Some("S-1-5-21-1-2-3-4343"), Some(&pinned))
+        .expect_err("--runtime-sid apart from the pin");
+    assert!(
+        runtime_apart.contains("is not the runtime_sid host_deployment.json pins"),
+        "{runtime_apart}"
+    );
+    #[cfg(windows)]
+    {
+        let me = stock_ipc::windows::process_user_sid(None).expect("this process's principal");
+        assert_eq!(
+            paper_identity(Some(&me), Some("S-1-5-18"), Some(&pin(&me, "S-1-5-18"))).as_deref(),
+            Ok(me.as_str()),
+            "run as the declared and pinned principal: held"
+        );
+        let other = paper_identity(
+            Some("S-1-5-21-1-2-3-4242"),
+            Some(&me),
+            Some(&pin("S-1-5-21-1-2-3-4242", &me)),
+        )
+        .expect_err("run as another principal than the declared and pinned one");
+        assert!(other.contains("declared, not held"), "{other}");
+    }
+}

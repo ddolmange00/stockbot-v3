@@ -97,11 +97,12 @@ use stock_position::{FillId, OrderId, Purpose, Side};
 use super::driver::BookedOrder;
 use super::kis_venue::{UnknownVerdict, WorkingVerdict, kst_date};
 use super::live_approval::{LiveApprovalRead, LiveApprovalSource, LiveOnBlocker};
+use super::live_caps;
 use super::shadow_adapter::{AccountObservation, ShadowExecutionAdapter};
 use super::{
     BrokerAdapter, BrokerBalanceFacts, BrokerCancelOutcome, BrokerCashObservation, BrokerRefusal,
-    BrokerResolution, BrokerSubmitOutcome, ExecutionAdapter, IntentHandoff, ObservationScope,
-    PreflightInput, ReconcileObservation, VenueDeny, fee_at_scale,
+    BrokerResolution, BrokerSubmitOutcome, ExecutionAdapter, IntentHandoff, KillRead, KillSource,
+    NoKillSource, ObservationScope, PreflightInput, ReconcileObservation, VenueDeny, fee_at_scale,
 };
 use crate::execution::BrokerAttempt;
 
@@ -473,7 +474,7 @@ pub fn order_origin(order: &BookedOrder) -> OrderOrigin {
     }
 }
 
-/// `confirmHighValueOrder` of `order` (finding 7; `STAGE-BOUNDARIES.md` §9-4).
+/// `confirmHighValueOrder` of `order` (finding 7; `STAGE-BOUNDARIES.md` §9-3).
 /// Spec (`OrderCreateQuantityBased`, `OrderModifyRequest`,
 /// `ConditionalOrderCreateRequest`): "1억원 이상의 주문 시 `true`가 아니면
 /// `400 confirm-high-value-required`" — no side qualifier, so an exit of ₩1억
@@ -502,9 +503,10 @@ pub fn confirm_high_value(order: &OrderIntent, origin: OrderOrigin) -> Option<bo
 }
 
 /// The human command's `confirm_high_value` flag of a human-origin new-risk
-/// order — **the one place the venue reads it** (finding 7). The
-/// `OrderIntent` does not carry it yet (de's H2 adds it, and this function
-/// reads it then); until then `None`, so a human `BUY` of ₩1억 or more is
+/// order — **the one place the venue reads it** (finding 7): the
+/// `OrderIntent` carries it ([`OrderIntent::high_value_confirmed`], set only
+/// on a human-origin new-risk order whose command carried it). Stated, it is
+/// `Some(true)`; not stated, `None` — a human `BUY` of ₩1억 or more is then
 /// refused `400 confirm-high-value-required` rather than sent confirmed
 /// without the owner having said so.
 pub fn human_confirm_high_value(order: &OrderIntent) -> Option<bool> {
@@ -775,8 +777,23 @@ pub trait TossBrokerIo {
     /// The newest **whole** `OPEN` conditional list and when it was received;
     /// `None` before one (a list cut short by paging is not kept).
     fn conditional_orders(&self) -> Option<Stamped<Vec<TossConditional>>>;
+    /// Asks for one conditional's own read, `GET
+    /// /api/v1/conditional-orders/{conditionalOrderId}` (safety audit 3
+    /// MED-2; the answer arrives through [`TossBrokerIo::conditional_order`]).
+    fn request_conditional_order(&mut self, conditional_id: &str);
+    /// The newest answer of `conditional_id`'s own read and when it was
+    /// received; `None` before one. A read refused for itself (a rate limit,
+    /// a lost answer, a `404` of another code than
+    /// `conditional-order-not-found`) is not kept: it is asked again.
+    fn conditional_order(&self, conditional_id: &str) -> Option<Stamped<TossConditionalRead>>;
     /// The newest account answers.
     fn account(&self) -> TossAccountCache;
+    /// The non-secret fingerprint of the Toss account this I/O resolved —
+    /// `stock_broker_toss::model::account_fingerprint` of its `accountSeq`,
+    /// the first 16 hex of sha256 over its decimal text, the one function the
+    /// broker view calls too (lead 2026-10-15) — `None` before the account
+    /// resolved. The `accountSeq` itself never leaves the I/O.
+    fn account_fingerprint(&self) -> Option<String>;
     /// Order rows received since the last drain, `realtime-order` and `GET`.
     fn drain_rows(&mut self) -> Vec<TossOrderRow>;
     /// Asks for every order of `status` (answers arrive through
@@ -1123,6 +1140,16 @@ struct RowNeed {
     first_ns: i64,
 }
 
+/// A `BUY` counted in the new risk that left (HIGH-3): what
+/// [`live_caps::day_new_risk`] reads — the order, its plan's reservation
+/// price (a `MARKET` order's bound), and the instant it counts at.
+#[derive(Clone, Debug)]
+struct CountedNewRisk {
+    order: OrderIntent,
+    reservation: Option<Price>,
+    at_ns: i64,
+}
+
 /// One fill the venue turned a row step into.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveFill {
@@ -1231,6 +1258,34 @@ pub struct TossConditional {
     pub quantity: TossDec,
     /// Its trigger.
     pub trigger: Option<TossDec>,
+    /// Its expiry date as Toss states it (`YYYY-MM-DD`); `None` when the
+    /// answer states none (safety audit 3 MED-1: what a conditional adopted by
+    /// its id is restated with).
+    pub expire_date: Option<String>,
+}
+
+/// What one conditional's own read answered (`GET
+/// /api/v1/conditional-orders/{conditionalOrderId}`, safety audit 3 MED-2):
+/// what decides whether a conditional a list no longer shows is gone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TossConditionalRead {
+    /// Toss holds it, as it states it now: [`TossConditional::active`] is
+    /// false once it ended (`ORDERED`, `COMPLETED`, `EXPIRED`, or every leg
+    /// ended — a cancelled `SINGLE` included).
+    Found(TossConditional),
+    /// `404 conditional-order-not-found`: Toss holds no conditional of that
+    /// id.
+    NotFound,
+}
+
+/// A conditional of ours this venue replaced (an accepted modify) or
+/// cancelled, as it stood then (safety audit 3 MED-2): one standing again
+/// beside the ledger's, exactly so, is a duplicate of ours.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Superseded {
+    conditional_id: String,
+    qty: Qty,
+    trigger: Price,
 }
 
 /// execd's backup-stop ledger (`execution.sqlite` `toss_backup_stops`), the
@@ -1300,9 +1355,11 @@ pub enum BackupOutcome {
         /// The symbol.
         symbol: String,
     },
-    /// A lost answer settled from Toss's list: the one conditional standing on
-    /// the symbol that is exactly the ledger row's — our shape for certain, its
-    /// shares and trigger — is the ledger's (re-audit 5).
+    /// A lost answer settled from Toss's list: the conditional standing under
+    /// the ledger row's own id, restated as Toss states it (safety audit 3
+    /// MED-1), else the one standing on the symbol that is exactly the ledger
+    /// row's — our shape for certain, its shares and trigger — is the ledger's
+    /// (re-audit 5).
     Adopted {
         /// The symbol.
         symbol: String,
@@ -1339,6 +1396,15 @@ pub enum BackupOutcome {
         /// The symbol.
         symbol: String,
         /// The conditional.
+        conditional_id: String,
+    },
+    /// Safety audit 3 MED-2: a conditional this venue superseded (modified or
+    /// cancelled) stood again beside the ledger's, exactly as it was: it was
+    /// cancelled, and an operator told all the same.
+    DuplicateCancelled {
+        /// The symbol.
+        symbol: String,
+        /// The duplicate.
         conditional_id: String,
     },
     /// A conditional fired after our own sale and its order was refused by
@@ -1394,11 +1460,19 @@ pub struct LiveVenueStatus {
     pub state: &'static str,
     /// Why it is disabled; `None` while it is enabled.
     pub reason_code: Option<&'static str>,
+    /// The Toss account the venue trades, as a non-secret fingerprint
+    /// ([`TossBrokerIo::account_fingerprint`]: the first 16 hex of sha256 over
+    /// the resolved `accountSeq`'s decimal text), never the number itself;
+    /// `None` before the account resolved and for a venue execd did not
+    /// open. The broker view publishes the same of its snapshot, and the desk
+    /// holds the two against each other (`ACCOUNT_MISMATCH`, lead 2026-10-15).
+    pub account_fingerprint: Option<String>,
     /// The account's ON as read now (`ON`, `OFF`, `UNREADABLE`).
     pub approval: &'static str,
     /// Why it does not read ON, when a code says so
     /// (`LiveApprovalRead::reason_code`: `LIVE_APPROVAL_DECLARATION_CHANGED`,
-    /// `LIVE_CREDENTIAL_CHANGED` (re-audit 6c), `LIVE_APPROVAL_UNREADABLE`);
+    /// `LIVE_CREDENTIAL_CHANGED` (re-audit 6c), `LIVE_CREDENTIAL_BINDING_LOST`
+    /// (safety audit 3 LOW-2), `LIVE_APPROVAL_UNREADABLE`);
     /// `None` when ON and for a plain OFF. The desk reads it as
     /// `approval_reason_code`.
     pub approval_code: Option<&'static str>,
@@ -1460,6 +1534,7 @@ impl LiveVenueStatus {
             venue: BrokerVenue::Toss.code(),
             state: LIVE_VENUE_DISABLED,
             reason_code: Some(code),
+            account_fingerprint: None,
             approval: "OFF",
             approval_code: None,
             approval_command_id: None,
@@ -1518,6 +1593,10 @@ pub struct TossLiveVenue {
     config: TossLiveVenueConfig,
     io: Box<dyn TossBrokerIo + Send>,
     approval: Arc<dyn LiveApprovalSource>,
+    /// The account's kill switch as execd reads it (the driver's source,
+    /// [`TossLiveVenue::set_kill_source`]; none until handed one): what the
+    /// venue's kill sweep reads (safety audit 3 MED-3).
+    kills: Arc<dyn KillSource>,
     symbols: BTreeMap<String, VenueSymbol>,
     /// Intent → what the venue knows of its order.
     orders: BTreeMap<String, LiveOrder>,
@@ -1580,12 +1659,11 @@ pub struct TossLiveVenue {
     faults: BTreeMap<String, String>,
     /// The last cash observation the driver published.
     published: Option<BrokerCashObservation>,
-    /// New-risk notional that left per KST trade date (raw, money scale):
-    /// every `BUY` that may stand — accepted or UNKNOWN — at its send, and
-    /// rebuilt from execd's book when a restarted venue seats (HIGH-3).
-    new_risk_sent: BTreeMap<String, i128>,
-    /// The intents already in [`Self::new_risk_sent`] (each counted once).
-    new_risk_counted: BTreeSet<String>,
+    /// The new risk that left, by intent (each counted once): every `BUY`
+    /// that may stand — accepted or UNKNOWN — at its send, and rebuilt from
+    /// execd's book when a restarted venue seats (HIGH-3). A KST trade date's
+    /// total is [`live_caps::day_new_risk`] over it, the planner's measure.
+    new_risk_counted: BTreeMap<String, CountedNewRisk>,
     /// The reservation price each `MARKET` new-risk intent was admitted at
     /// ([`BrokerAdapter::admit_planned`], `&self`), for the daily tally when
     /// it leaves (taken then).
@@ -1618,6 +1696,20 @@ pub struct TossLiveVenue {
     sell_holds: BTreeMap<String, SellHold>,
     /// The lots last handed to [`TossLiveVenue::sync_backup_stops`].
     last_lots: Vec<LiveLotProtection>,
+    /// Symbols whose lots the broker's holdings do not show while nothing of
+    /// ours sells them, and since when (`backup::BACKUP_STOP_UNCOVERED`).
+    backup_uncovered: BTreeMap<String, i64>,
+    /// The conditionals whose own read the venue waits on (safety audit 3
+    /// MED-2), by id: when first asked, and when last.
+    backup_reads: BTreeMap<String, (i64, i64)>,
+    /// Symbols whose `WATCHING` conditional a list no longer showed, while
+    /// its own read decides (MED-2: told once it is confirmed gone).
+    backup_vanished: BTreeSet<String>,
+    /// Conditionals of ours this venue replaced or cancelled, by symbol,
+    /// newest last (bounded, this process only — MED-2).
+    backup_superseded: BTreeMap<String, Vec<Superseded>>,
+    /// When a cancel of each duplicate of ours was last tried, by id.
+    backup_duplicate_tried: BTreeMap<String, i64>,
 }
 
 impl std::fmt::Debug for TossLiveVenue {
@@ -1669,6 +1761,7 @@ impl TossLiveVenue {
             config,
             io,
             approval,
+            kills: Arc::new(NoKillSource),
             symbols: BTreeMap::new(),
             orders: BTreeMap::new(),
             by_order_id: BTreeMap::new(),
@@ -1695,8 +1788,7 @@ impl TossLiveVenue {
             notices: Vec::new(),
             faults: BTreeMap::new(),
             published: None,
-            new_risk_sent: BTreeMap::new(),
-            new_risk_counted: BTreeSet::new(),
+            new_risk_counted: BTreeMap::new(),
             reserved_at: std::sync::Mutex::new(BTreeMap::new()),
             clock_ns: 0,
             ownership_ok: false,
@@ -1710,7 +1802,19 @@ impl TossLiveVenue {
             conditional_asked_ns: None,
             sell_holds: BTreeMap::new(),
             last_lots: Vec::new(),
+            backup_uncovered: BTreeMap::new(),
+            backup_reads: BTreeMap::new(),
+            backup_vanished: BTreeSet::new(),
+            backup_superseded: BTreeMap::new(),
+            backup_duplicate_tried: BTreeMap::new(),
         })
+    }
+
+    /// Hands the venue the source it reads the account's kill switch from —
+    /// execd's (`ExecdDriver::set_kill_source`, `RuntimeKillReader` over the
+    /// runtime's own rows): what its kill sweep reads (safety audit 3 MED-3).
+    pub fn set_kill_source(&mut self, kills: Arc<dyn KillSource>) {
+        self.kills = kills;
     }
 
     /// The venue with the deployment's measured credential-ownership verdict
@@ -1845,64 +1949,52 @@ impl TossLiveVenue {
         })
     }
 
-    /// The new-risk notional of `order` at the account's money scale: its
-    /// limit — for a `MARKET` order the plan's reservation price, the bound its
-    /// cash was reserved at — times its quantity. A `MARKET` order with no
-    /// reservation price stated has no notional to hold to the caps.
-    fn new_risk_notional(
-        &self,
-        order: &OrderIntent,
-        reservation_price: Option<Price>,
-    ) -> Result<i128, String> {
-        let price = order
-            .limit_price()
-            .or(reservation_price)
-            .ok_or("a new-risk MARKET order without its reservation price has no notional")?;
-        let notional = i128::from(price.raw())
-            .checked_mul(i128::from(order.qty().raw()))
-            .ok_or("the notional overflows")?;
-        TossDec::new(notional, price.scale().saturating_add(order.qty().scale()))
-            .units_at(self.config.money_scale)
-            .or_else(|| {
-                // Finer than the money scale: rounded up, the conservative side
-                // for a cap.
-                let scale = price.scale().saturating_add(order.qty().scale());
-                let down = scale.checked_sub(self.config.money_scale)?;
-                let factor = 10_i128.checked_pow(u32::from(down))?;
-                Some((notional + factor - 1) / factor)
-            })
-            .ok_or_else(|| "the notional cannot be stated at the money scale".to_string())
-    }
-
     fn cap_raw(&self, cap: Money) -> Option<i128> {
         TossDec::of_fixed(cap).units_at(self.config.money_scale)
     }
 
-    /// Adds `order`'s notional to the new risk of the KST trade date of
-    /// `at_ns`, once per intent (HIGH-3). A `BUY` whose notional cannot be
-    /// stated closes the day's new risk (fail-closed for new entries only —
-    /// the cap never holds a protective exit).
+    /// Counts `order` in the new risk of the KST trade date of `at_ns`, once
+    /// per intent (HIGH-3); the day's total is [`live_caps::day_new_risk`]
+    /// over what was counted ([`Self::day_new_risk`]). A `BUY` whose notional
+    /// cannot be stated ([`live_caps::new_risk_notional`]) closes the day's
+    /// new risk and is said as a fault (fail-closed for new entries only — the
+    /// cap never holds a protective exit).
     fn count_new_risk(&mut self, order: &OrderIntent, reservation: Option<Price>, at_ns: i64) {
-        if order.side() != Side::Buy || !self.new_risk_counted.insert(order.intent_id().to_string())
-        {
+        if order.side() != Side::Buy || self.new_risk_counted.contains_key(order.intent_id()) {
             return;
         }
-        let day = kst_date(at_ns);
-        let notional = match self.new_risk_notional(order, reservation) {
-            Ok(notional) => notional,
-            Err(reason) => {
-                self.note_fault(
-                    "new-risk-tally",
-                    &format!(
-                        "{}: {reason} - the day's new risk is closed",
-                        order.intent_id()
-                    ),
-                );
-                i128::MAX
-            }
-        };
-        let total = self.new_risk_sent.entry(day).or_insert(0);
-        *total = total.saturating_add(notional);
+        if let Err(reason) =
+            live_caps::new_risk_notional(order, reservation, self.config.money_scale)
+        {
+            self.note_fault(
+                "new-risk-tally",
+                &format!(
+                    "{}: {reason} - the day's new risk is closed",
+                    order.intent_id()
+                ),
+            );
+        }
+        self.new_risk_counted.insert(
+            order.intent_id().to_string(),
+            CountedNewRisk {
+                order: order.clone(),
+                reservation,
+                at_ns,
+            },
+        );
+    }
+
+    /// The new risk that left on KST trade date `day` (raw, money scale):
+    /// [`live_caps::day_new_risk`] over every counted `BUY`, the measure the
+    /// planner clips to.
+    fn day_new_risk(&self, day: &str) -> i128 {
+        live_caps::day_new_risk(
+            self.new_risk_counted
+                .values()
+                .map(|counted| (&counted.order, counted.reservation, counted.at_ns)),
+            day,
+            self.config.money_scale,
+        )
     }
 
     /// Binds `intent` to Toss's `order_id`.
@@ -2190,6 +2282,7 @@ impl TossLiveVenue {
             }
         }
         self.note_withheld_sells(now_ns);
+        self.prune_sell_holds(book, now_ns);
         if self.draining {
             let withdrawn = self.withdraw_new_risk(now_ns);
             if withdrawn > 0 {
@@ -2203,6 +2296,14 @@ impl TossLiveVenue {
                 poll.anomalies.push(format!(
                     "the account reads OFF: {withdrawn} working BUY order(s) are being cancelled"
                 ));
+            } else {
+                let killed = self.withdraw_new_risk_when_killed(book, now_ns);
+                if killed > 0 {
+                    poll.anomalies.push(format!(
+                        "a kill covers the account: {killed} working BUY order(s) are being \
+                         cancelled"
+                    ));
+                }
             }
         }
         if working
@@ -2909,6 +3010,13 @@ impl TossLiveVenue {
                      credential than the one this execd opened - OFF until the owner turns the \
                      account OFF and ON again (re-audit 6c)"
                 )
+            } else if *code == crate::live_config::LIVE_CREDENTIAL_BINDING_LOST {
+                format!(
+                    "{code}: the ON of command {command} has no credential binding in the live \
+                     execd's state directory and was given before this execd opened its \
+                     credential - OFF until the owner turns the account OFF and ON again (safety \
+                     audit 3 LOW-2)"
+                )
             } else {
                 format!(
                     "{code}: the ON of command {command} was given for another [[live]] \
@@ -2938,6 +3046,7 @@ impl TossLiveVenue {
             venue: BrokerVenue::Toss.code(),
             state: LIVE_VENUE_ENABLED,
             reason_code: None,
+            account_fingerprint: self.io.account_fingerprint(),
             approval: read.code(),
             approval_code: read.reason_code(),
             approval_command_id,
@@ -3198,9 +3307,9 @@ impl BrokerAdapter for TossLiveVenue {
         if !adds_risk {
             return Ok(());
         }
-        let notional = self
-            .new_risk_notional(order, reservation_price)
-            .map_err(|reason| VenueDeny::new("VENUE_NEW_RISK_UNPRICED", reason, false))?;
+        let notional =
+            live_caps::new_risk_notional(order, reservation_price, self.config.money_scale)
+                .map_err(|reason| VenueDeny::new("VENUE_NEW_RISK_UNPRICED", reason, false))?;
         let per_order = self.cap_raw(self.config.order_notional_cap);
         if per_order.is_none_or(|cap| notional > cap) {
             return Err(VenueDeny::new(
@@ -3214,8 +3323,7 @@ impl BrokerAdapter for TossLiveVenue {
                 false,
             ));
         }
-        let today = kst_date(self.clock_ns);
-        let sent = self.new_risk_sent.get(&today).copied().unwrap_or(0);
+        let sent = self.day_new_risk(&live_caps::trade_date(self.clock_ns));
         let daily = self.cap_raw(self.config.daily_new_risk_cap);
         if daily.is_none_or(|cap| sent.saturating_add(notional) > cap) {
             return Err(VenueDeny::new(
@@ -3585,6 +3693,47 @@ impl TossLiveVenue {
             return 0;
         }
         self.withdraw_new_risk(now_ns)
+    }
+
+    /// Safety audit 3 MED-3: a kill that covers the account keeps no working
+    /// new risk at the broker, as an OFF does ([`Self::withdraw_new_risk_when_off`]).
+    /// Each working `BUY` is read against the kill as the kill reader scopes
+    /// it — the account's own switch, or one scoped to the `BUY`'s strategy
+    /// (its booked plan's, when `book` holds it) or instrument
+    /// ([`KillSource::kill_scoped`], what the re-ask gate and preflight read)
+    /// — and each one engaged is cancelled, once each and paced as the OFF
+    /// sweep. Its `SELL`s and the backup conditionals are never touched, and
+    /// a switch that does not read cancels nothing (`kill_source.rs`: an
+    /// unreadable switch is not a kill; new risk is held at preflight
+    /// meanwhile). Returns how many are being cancelled.
+    fn withdraw_new_risk_when_killed(&mut self, book: &[BookedOrder], now_ns: i64) -> usize {
+        let working = self.working_buys();
+        if working.is_empty() {
+            return 0;
+        }
+        let strategies: BTreeMap<&str, &str> = book
+            .iter()
+            .filter(|booked| booked.handoff.order.account_id() == self.config.account_id)
+            .filter_map(|booked| {
+                let strategy = booked.handoff.plan.intents.first()?.strategy_id().as_str();
+                Some((booked.handoff.order.intent_id(), strategy))
+            })
+            .collect();
+        let killed: Vec<(String, String)> = working
+            .into_iter()
+            .filter(|(intent, _)| {
+                let Some(live) = self.orders.get(intent) else {
+                    return false;
+                };
+                self.kills.kill_scoped(
+                    &self.config.account_id,
+                    strategies.get(intent.as_str()).copied(),
+                    live.instrument.as_str(),
+                ) == KillRead::Engaged
+            })
+            .collect();
+        self.cancel_buys_once(&killed, now_ns);
+        killed.len()
     }
 
     /// Cancels every working `BUY` of the account once each (paced): an OFF

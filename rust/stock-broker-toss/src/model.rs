@@ -15,6 +15,7 @@
 //! number column; the venue keys on `accountSeq`).
 
 use serde::{Deserialize, Serialize};
+use sha2::Digest;
 
 use crate::secret::SecretString;
 use crate::value::TossDecimal;
@@ -767,9 +768,26 @@ pub fn single_brokerage_account(accounts: &[Account]) -> Result<i64, &'static st
     }
 }
 
+/// Which Toss account a process reads or trades, comparable across processes without carrying
+/// the value: the first 16 hex of `sha256` over `accountSeq`'s decimal text. The broker view
+/// stores it beside its snapshot (`stock-broker-view` store, `meta.account_fingerprint`) and the
+/// live execd states it per account, so the desk can tell whether both read one account
+/// (lead 2026-10-15). The one function both sides call; `accountSeq` itself is never stored.
+pub fn account_fingerprint(account_seq: i64) -> String {
+    let digest = sha2::Sha256::digest(account_seq.to_string());
+    hex::encode(digest)[..16].to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_account_fingerprint_is_sha256_of_the_decimal_text_cut_to_16_hex() {
+        assert_eq!(account_fingerprint(1), "6b86b273ff34fce1");
+        assert_eq!(account_fingerprint(12_345_678), "ef797c8118f02dfb");
+        assert_ne!(account_fingerprint(1), account_fingerprint(2));
+    }
 
     #[test]
     fn unknown_codes_are_carried_not_refused() {

@@ -237,11 +237,15 @@ if (-not $started) {
 # ── 3. 세대·패키지 ───────────────────────────────────────────────────────────
 
 $stateFwd = $State.Replace('\', '/')
+# execution.sqlite is execd's, in its own state\paper-execd once deploy step p moved it there (item A).
 $gen = Invoke-PyJson (@'
-import json, sqlite3
+import json, os, sqlite3
 out = {}
 for name in ("runtime.sqlite", "execution.sqlite"):
-    db = sqlite3.connect("file:@@STATE@@/" + name + "?mode=ro", uri=True)
+    path = "@@STATE@@/" + name
+    if name == "execution.sqlite" and os.path.isfile("@@STATE@@/paper-execd/" + name):
+        path = "@@STATE@@/paper-execd/" + name
+    db = sqlite3.connect("file:" + path + "?mode=ro", uri=True)
     out[name] = db.execute("PRAGMA user_version").fetchone()[0]
     db.close()
 print(json.dumps(out))

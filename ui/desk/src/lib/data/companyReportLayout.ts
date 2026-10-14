@@ -14,7 +14,7 @@ import { arr, fail, has, intOrNull, obj, oneOf, str, strOrNull } from './guard';
 
 export const LAYOUT_SCHEMA = 'report_layout.v1' as const;
 /** 데스크가 옮겨 둔 배치의 판(`layout::LAYOUT_REVISION`). */
-export const LAYOUT_REVISION = 'report-layout.2026-10-14.4' as const;
+export const LAYOUT_REVISION = 'report-layout.2026-10-15.1' as const;
 
 export const RENDERS = ['PERIOD_GRID', 'SCENARIO', 'STATS', 'MATRIX', 'LIST'] as const;
 export type Render = (typeof RENDERS)[number];

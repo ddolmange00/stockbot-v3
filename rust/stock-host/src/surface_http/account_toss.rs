@@ -711,13 +711,13 @@ fn gap(field: &str, reason: &str) -> Value {
 /// The snapshot, checked against the producer's contract
 /// (`ExternalBrokerSnapshot.from_dict`): a failure breaks the whole snapshot,
 /// as the legacy lane does (`BROKEN`).
-struct Snapshot<'a> {
-    doc: &'a Value,
-    observed_us: i64,
-    positions: &'a [Value],
+pub(crate) struct Snapshot<'a> {
+    pub(crate) doc: &'a Value,
+    pub(crate) observed_us: i64,
+    pub(crate) positions: &'a [Value],
 }
 
-fn check_snapshot(doc: &Value) -> Result<Snapshot<'_>, String> {
+pub(crate) fn check_snapshot(doc: &Value) -> Result<Snapshot<'_>, String> {
     let text = |key: &str| -> Result<&str, String> {
         doc.get(key)
             .and_then(Value::as_str)
@@ -821,7 +821,7 @@ fn check_position(row: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn at_us(us: i64) -> Value {
+pub(crate) fn at_us(us: i64) -> Value {
     rfc3339_micros(us).map_or(Value::Null, Value::String)
 }
 
@@ -843,7 +843,7 @@ fn pointer_dec(row: &Value, pointer: &str) -> Option<Dec> {
     Dec::of(row.pointer(pointer))
 }
 
-fn holding_row(row: &Value, observed_at: &Value) -> Value {
+pub(crate) fn holding_row(row: &Value, observed_at: &Value) -> Value {
     let get = |pointer: &str| row.pointer(pointer).cloned().unwrap_or(Value::Null);
     let mut holding = json!({
         "position_id": get("/position_id"),

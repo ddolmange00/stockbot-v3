@@ -604,6 +604,8 @@ fn the_symbol_master_dataset_is_registered() {
             "corporate_actions",
             // DAT-24: company relationship edges (canonical source dataset).
             "relations",
+            // One filing's segment/product breakdown of a metric (canonical source dataset).
+            "segments",
             // A session's official traded value beside its bar, keyed by ticker.
             "daily_values",
             "investor_flows",
@@ -671,7 +673,9 @@ fn the_symbol_master_dataset_is_registered() {
             // RPT-N5: who holds and trades the shares.
             "ownership",
             // RPT-N4: the KR bonds' dilution ledger.
-            "dilution"
+            "dilution",
+            // RPT-N6: what the company's own filings say could go wrong.
+            "risk_factors"
         ]
     );
     schema::check_schema_version("symbol_master", schema::SYMBOL_MASTER_V1)

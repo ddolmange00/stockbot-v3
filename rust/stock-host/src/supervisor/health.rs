@@ -157,8 +157,8 @@ pub struct ChildMeta {
     pub exit_code: Option<i32>,
     /// Why the supervisor considers this child failed.
     pub fault: Option<String>,
-    /// A child the supervisor adopted rather than spawned (the live execd,
-    /// `supervisor::adopt`); absent for every other.
+    /// A child the supervisor adopted rather than spawned (the live execd, and
+    /// execd under `[execd_task]`, `supervisor::adopt`); absent for every other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adopted: Option<AdoptedMeta>,
 }

@@ -50,7 +50,7 @@ use serde_json::{Value, json};
 use super::contract::{Bundle, Cause, Cell, Column, Row, SECTIONS, Table, Unit};
 
 /// The layout's revision: bumped with any change of a table, a row or a column.
-pub const LAYOUT_REVISION: &str = "report-layout.2026-10-14.4";
+pub const LAYOUT_REVISION: &str = "report-layout.2026-10-15.1";
 
 /// The layout document's schema ([`document`]).
 pub const LAYOUT_SCHEMA: &str = "report_layout.v1";
@@ -658,7 +658,11 @@ const CALENDAR_COLS: &[Field] = &[
     f("basis", "확정 / 추정", CellKind::Text),
 ];
 
+/// A risk a filing names (RPT-N6): the heading it is under (KR 사업위험 · 회사위험 · 기타위험, or
+/// 재무위험 관리 for a 사업보고서's risk-management item; the 10-K's category), its heading, the
+/// start of its text, the document.
 const RISK_FACTOR_COLS: &[Field] = &[
+    f("category", "구분", CellKind::Text),
     f("title", "위험 요인", CellKind::Text),
     f("excerpt", "원문 발췌", CellKind::Text),
     f("source", "출처 문서", CellKind::Text),
@@ -1193,7 +1197,7 @@ pub const TABLES: &[TableSpec] = &[
     TableSpec {
         id: "risk_factors",
         section: "risks",
-        title: "위험 요인 (사업보고서 / 10-K Item 1A)",
+        title: "위험 요인 (증권신고서 · 사업보고서 / 10-K Item 1A)",
         render: Render::List,
         markets: Markets::Both,
         inputs: &["risk_factors"],

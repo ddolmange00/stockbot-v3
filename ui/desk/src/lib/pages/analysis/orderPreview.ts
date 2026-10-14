@@ -2,6 +2,7 @@
  * 주문 미리보기(STAGE-BOUNDARIES §9-6 O2) — `ui.order_preview.v1`(`/api/v1/instrument/order-preview`). 호가 단위 · 가격 제한폭 ·
  * 한 번 체결의 수수료 · 증권사 주문가능 현금은 서버가 러너 · 사전 검사와 같은 계산으로 낸 값이다(화면은 그대로 적는다).
  * 토스 실거래 계좌는 `broker_limits` — 토스가 직접 말한 판매가능 수량 · 상하한가 · 수수료율(브로커 뷰가 마지막에 읽은 값).
+ * 시장가 매수는 `market_ceiling` — 최대 체결가가 있는 지정가로 나가는 그 상한의 추정(§9-3 H2 ②, 러너와 같은 함수 · 같은 패키지).
  */
 import { boolOrNull, has, list, num, obj, oneOf, opt, parseEnvelope, str, strOrNull, type Envelope } from '../../data/guard';
 import { decimal, decimalOrNull } from '../../data/runtime';
@@ -44,6 +45,18 @@ export interface BrokerLimits {
   price_limit_blank_reason: string | null;
 }
 
+/**
+ * 시장가 매수의 최대 체결가 추정 — 매도 1호가 × (1 + 사람 주문 패키지의 추격 상한), 호가 단위로 내림. 러너는 주문을 내는 판단 회차의
+ * 매도 1호가로 다시 정하므로 추정이다(확정 값은 영수증).
+ */
+export interface MarketCeiling {
+  ceiling: string;
+  /** 추격 상한(%, 패키지 값). */
+  cap_pct: number;
+  estimate: boolean;
+  basis: { ask: string; observed_at: string | null; source: string };
+}
+
 export interface OrderPreview {
   account_id: string;
   lane: 'SHADOW' | 'PAPER' | 'LIVE';
@@ -58,6 +71,9 @@ export interface OrderPreview {
   broker_cash_blank_reason: string | null;
   broker_limits: BrokerLimits | null;
   broker_limits_blank_reason: string | null;
+  /** 시장가 매수만 — 아니면 null 과 그 사유. 칸이 없는 옛 응답도 null. */
+  market_ceiling: MarketCeiling | null;
+  market_ceiling_blank_reason: string | null;
   buying_power_rule: string;
   gaps: { field: string; reason: string }[];
 }
@@ -118,11 +134,31 @@ function parseData(value: unknown, path: string): OrderPreview {
     broker_cash_blank_reason: strOrNull(opt(o, 'broker_cash_blank_reason'), `${path}.broker_cash_blank_reason`),
     broker_limits: parseBrokerLimits(opt(o, 'broker_limits'), `${path}.broker_limits`),
     broker_limits_blank_reason: strOrNull(opt(o, 'broker_limits_blank_reason'), `${path}.broker_limits_blank_reason`),
+    market_ceiling: parseCeiling(opt(o, 'market_ceiling'), `${path}.market_ceiling`),
+    market_ceiling_blank_reason: strOrNull(opt(o, 'market_ceiling_blank_reason'), `${path}.market_ceiling_blank_reason`),
     buying_power_rule: str(has(o, 'buying_power_rule', path), `${path}.buying_power_rule`),
     gaps: list(has(o, 'gaps', path), `${path}.gaps`, (g, p) => {
       const go = obj(g, p);
       return { field: str(has(go, 'field', p), `${p}.field`), reason: str(has(go, 'reason', p), `${p}.reason`) };
     }),
+  };
+}
+
+function parseCeiling(value: unknown, path: string): MarketCeiling | null {
+  if (value === null) return null;
+  const o = obj(value, path);
+  const b = obj(has(o, 'basis', path), `${path}.basis`);
+  const bp = `${path}.basis`;
+  const estimate = boolOrNull(has(o, 'estimate', path), `${path}.estimate`);
+  return {
+    ceiling: decimal(has(o, 'ceiling', path), `${path}.ceiling`),
+    cap_pct: num(has(o, 'cap_pct', path), `${path}.cap_pct`),
+    estimate: estimate !== false,
+    basis: {
+      ask: decimal(has(b, 'ask', bp), `${bp}.ask`),
+      observed_at: strOrNull(has(b, 'observed_at', bp), `${bp}.observed_at`),
+      source: str(has(b, 'source', bp), `${bp}.source`),
+    },
   };
 }
 
@@ -168,8 +204,17 @@ export function parseOrderPreview(raw: unknown): OrderPreviewEnvelope {
 }
 
 /** 미리보기 주소 — 가격 · 수량은 있을 때만(서버가 없는 칸에 그 사유를 적는다). */
-export function orderPreviewPath(q: { market: string; symbol: string; account: string; side: 'BUY' | 'SELL'; price: string | null; qty: string | null }): string {
+export function orderPreviewPath(q: {
+  market: string;
+  symbol: string;
+  account: string;
+  side: 'BUY' | 'SELL';
+  price: string | null;
+  qty: string | null;
+  order_type?: 'MARKET' | 'LIMIT';
+}): string {
   const p = new URLSearchParams({ market: q.market, symbol: q.symbol, account: q.account, side: q.side });
+  if (q.order_type) p.set('order_type', q.order_type);
   if (q.price) p.set('price', q.price);
   if (q.qty) p.set('qty', q.qty);
   return `/api/v1/instrument/order-preview?${p}`;

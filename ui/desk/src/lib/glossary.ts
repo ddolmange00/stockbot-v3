@@ -229,6 +229,9 @@ export type Domain =
   | 'fileFreshness'
   | 'unknownSource'
   | 'reconcileState'
+  | 'holdingAgreement'
+  | 'orderAgreement'
+  | 'backupState'
   | 'conditionStatus'
   | 'presence'
   // 러너 모의 계좌(ui.runtime_paper_accounts.v1) — 러너 상태 파일 `paper_account_status.v1` 코드 · 선언 상태
@@ -1269,6 +1272,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     forecast_score: '예측 점수',
     projected_stop_full_fill: '전량 체결 때 손절가',
     x_line: '무효화선 X',
+    // §9-3 X3(de U5e): 사람 주문 플레이북 진입의 무효선 — 러너 존 하단을 호가 단위에 맞춘 값(계좌 금액 자릿수).
+    playbook_x: '플레이북 무효선 X',
     planned_qty: '계획 수량(3차까지)',
     planned_notional: '계획 금액(3차까지)',
     planned_risk: '계획 위험 금액(3차까지)',
@@ -1456,10 +1461,19 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     NOT_APPLICABLE: '해당 없음',
     OUT_OF_RANGE: '계산 범위 초과',
   },
+  /** 토스 주문 상태(`OrderStatus`) — 계좌 페이지의 주문 원장 · 실거래 장부의 토스 쪽. */
   tossOrder: {
     FILLED: '체결',
     CANCELED: '취소',
     OPEN: '미체결',
+    PENDING: '체결 대기',
+    PARTIAL_FILLED: '부분 체결',
+    PENDING_CANCEL: '취소 대기',
+    PENDING_REPLACE: '정정 대기',
+    REJECTED: '거부',
+    CANCEL_REJECTED: '취소 거부',
+    REPLACE_REJECTED: '정정 거부',
+    REPLACED: '정정됨',
   },
   capital: {
     OK: '정상',
@@ -2853,6 +2867,31 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   /** 확인 필요 주문의 출처(서버 `unknown_orders[].source`). */
   unknownSource: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)
   /** execution_reconcile 상태. */
+  /** 실거래 장부 보유 한 종목 — 러너 장부 대 토스(서버 판정 `agreement`). */
+  holdingAgreement: {
+    MATCH: '일치',
+    QTY_DIFFERS: '수량 다름',
+    BOOK_ONLY: '러너 장부에만 있음',
+    BROKER_ONLY: '토스에만 있음',
+    NOT_COMPARED: '비교 안 함',
+  },
+  /** 실거래 장부 주문 하나 — 집행 장부 대 토스의 같은 번호 주문(서버 판정 `agreement`). */
+  orderAgreement: {
+    MATCH: '일치',
+    OPEN_DIFFERS: '진행 여부 다름',
+    FILLED_DIFFERS: '체결 수량 다름',
+    BROKER_MISSING: '토스 기록에 없음',
+    NO_BROKER_ID: '토스 번호 전',
+    NOT_COMPARED: '비교 안 함',
+  },
+  /** 토스 예비 손절(조건부 시장가 매도) 행의 상태. */
+  backupState: {
+    PENDING_CREATE: '거는 중',
+    WATCHING: '걸려 있음',
+    PENDING_MODIFY: '고치는 중',
+    PENDING_CANCEL: '거두는 중',
+    UNKNOWN: '답을 잃음 — 토스 목록으로 확인 중',
+  },
   reconcileState: {
     MATCHED: '일치',
     LAGGING: '반영 지연',

@@ -26,7 +26,12 @@
 //! `SELL` leaves (`[U]` a `WATCHING` conditional reserves sellable quantity —
 //! taken as yes): the `SELL` waits, never longer than
 //! [`BACKUP_SELL_HOLD_NS`], for the next sync to do it — a protective exit is
-//! never held behind a backup write that does not answer (AGENTS §2).
+//! never held behind a backup write that does not answer (AGENTS §2). A waiting
+//! `SELL` commits its shares only that long (safety audit 3 HIGH-1): one the
+//! chain never sends again stops counting then, and the conditional is sized
+//! back to the whole lot; a symbol whose lots the broker's holdings do not show,
+//! with nothing of ours selling them, is an operator's
+//! ([`BACKUP_STOP_UNCOVERED`]), never a silent zero.
 //!
 //! A conditional lives until its expiry date ([`BACKUP_STOP_LIFETIME_DAYS`],
 //! within the spec's one year), and there is no holding-time limit: a standing
@@ -35,10 +40,18 @@
 //! were (re-audit 2). Every whole `OPEN` list read after the boot's — at least
 //! every [`BACKUP_LIST_REFRESH_NS`] — is held against the `WATCHING` rows: one
 //! whose conditional the list does not show, read after its last write
-//! settled, lapsed outside this venue (fired, expired, cancelled in the app). It
-//! is `UNKNOWN` and an operator is told ([`BACKUP_STOP_VANISHED`]); the list
-//! settles it like any lost answer, and while the lot is open the next sync
+//! settled, may have lapsed outside this venue (fired, expired, cancelled in
+//! the app) — or the list lags. It is `UNKNOWN`, and its own read (`GET
+//! /api/v1/conditional-orders/{id}`, safety audit 3 MED-2) decides: standing,
+//! it is the row's again; ended or `404`, the row is cleared, an operator is
+//! told ([`BACKUP_STOP_VANISHED`]) and while the lot is open the next sync
 //! places a new one — never beside a conditional of our kind that may stand.
+//! A conditional this venue placed is never cleared on a list alone (a lost
+//! modify's or cancel's included). The same lists are held against each
+//! settled `WATCHING` row for another conditional of our kind on its symbol
+//! (MED-2): a duplicate, told to an operator ([`BACKUP_STOP_DUPLICATE`]); one
+//! whose id this venue superseded, standing exactly as it was, is cancelled,
+//! and one it cannot prove its own is never touched.
 
 use super::*;
 
@@ -55,6 +68,21 @@ pub const BACKUP_STOP_ORPHAN: &str = "BACKUP_STOP_ORPHAN";
 /// The prefix of an operator notice for a conditional of our kind this venue
 /// did not place (re-audit 5): never modified or cancelled.
 pub const BACKUP_STOP_FOREIGN: &str = "BACKUP_STOP_FOREIGN";
+/// The prefix of an escalation for a symbol whose lots hold shares while the
+/// broker's holdings show none of them and no `SELL` of ours works or waits
+/// there (safety audit 3 HIGH-1): no backup stop can be sized, whatever stands
+/// is kept as it is, and an operator reconciles. Raised only once the
+/// mismatch has outlasted [`TossLiveVenueConfig::unknown_escalate_after_ns`]
+/// on a holdings answer received after it began — a lot the runtime books a
+/// moment before the broker's holdings refresh is not one.
+pub const BACKUP_STOP_UNCOVERED: &str = "BACKUP_STOP_UNCOVERED";
+/// The prefix of an escalation for a conditional of our kind standing on a
+/// symbol whose `WATCHING` row names another (safety audit 3 MED-2): a
+/// duplicate. One whose id this venue superseded, standing exactly as it was,
+/// is cancelled as well; any other is never touched — it may be the owner's.
+pub const BACKUP_STOP_DUPLICATE: &str = "BACKUP_STOP_DUPLICATE";
+/// Most superseded conditionals remembered per symbol.
+const MAX_SUPERSEDED: usize = 8;
 
 impl BackupState {
     /// The ledger spelling.
@@ -88,8 +116,25 @@ struct Wanted {
     /// Shares, at the lots' scale; `<= 0` = none.
     qty: Qty,
     trigger: Price,
-    /// A `SELL` of ours waits on this symbol's conditional.
+    /// A `SELL` of ours waits on this symbol's conditional (a live hold,
+    /// [`TossLiveVenue::hold_live`]).
     holds_sell: bool,
+    /// The lots' shares, raw at their scale.
+    lots: i128,
+    /// The broker's shares of the symbol, raw at the lots' scale.
+    broker: i128,
+    /// What our own `SELL`s that may work at Toss commit, raw at the lots'
+    /// scale ([`TossLiveVenue::working_sells`]).
+    working: i128,
+}
+
+impl Wanted {
+    /// Safety audit 3 HIGH-1: the lots hold shares, nothing of ours sells
+    /// them — no `SELL` works or waits on the symbol — and still no
+    /// conditional can be sized: the broker's holdings show none of them.
+    fn uncovered(&self) -> bool {
+        self.qty.raw() <= 0 && self.lots > 0 && self.working <= 0 && !self.holds_sell
+    }
 }
 
 /// A whole TossDec at `scale`, raw; `None` when it does not divide out.
@@ -181,10 +226,42 @@ impl TossLiveVenue {
             .map(|symbol| symbol.symbol().to_string())
     }
 
-    /// What our own `SELL`s commit on `symbol` at `scale`: the remaining shares
-    /// of every working one (its row, or its whole order before a row), and
-    /// every one waiting on the conditional ([`TossLiveVenue::backup_holds_sell`]).
-    fn committed_sells(&self, symbol: &str, scale: u8) -> i128 {
+    /// Whether `hold` still holds its `SELL`'s shares at `now_ns` (safety audit
+    /// 3 HIGH-1): younger than [`BACKUP_SELL_HOLD_NS`]. An older one counts no
+    /// more — its `SELL` goes at its next send unheld, and one that is never
+    /// sent again (the chain settled it without a send: a runner cancel, a
+    /// refusal before the send, the resend window closed) commits nothing at
+    /// the broker. It is kept until it goes or its intent ends
+    /// ([`TossLiveVenue::prune_sell_holds`]): dropped earlier, the next send
+    /// would start a fresh wait.
+    fn hold_live(hold: &SellHold, now_ns: i64) -> bool {
+        now_ns.saturating_sub(hold.since_ns) < BACKUP_SELL_HOLD_NS
+    }
+
+    /// What our own `SELL`s commit on `symbol` at `scale` at `now_ns`: what
+    /// works at Toss ([`TossLiveVenue::working_sells`]) and what waits on the
+    /// conditional ([`TossLiveVenue::held_sells`]).
+    fn committed_sells(&self, symbol: &str, scale: u8, now_ns: i64) -> i128 {
+        self.working_sells(symbol, scale, now_ns) + self.held_sells(symbol, scale, now_ns)
+    }
+
+    /// Every live hold's shares on `symbol` at `scale` — our own `SELL`s
+    /// waiting on the conditional ([`TossLiveVenue::backup_holds_sell`]).
+    fn held_sells(&self, symbol: &str, scale: u8, now_ns: i64) -> i128 {
+        self.sell_holds
+            .values()
+            .filter(|hold| {
+                hold.symbol.eq_ignore_ascii_case(symbol) && Self::hold_live(hold, now_ns)
+            })
+            .map(|hold| units(TossDec::of_fixed(hold.qty), scale).unwrap_or(0))
+            .sum()
+    }
+
+    /// What our own `SELL`s that may work at Toss commit on `symbol` at
+    /// `scale`: the remaining shares of every working one (its row, or its
+    /// whole order before a row; a row whose status this build does not know
+    /// counts). An intent whose hold is live has not been sent.
+    fn working_sells(&self, symbol: &str, scale: u8, now_ns: i64) -> i128 {
         let mut committed = 0_i128;
         for (intent, live) in &self.orders {
             if live.side != Some(Side::Sell)
@@ -194,7 +271,11 @@ impl TossLiveVenue {
             {
                 continue;
             }
-            if self.sell_holds.contains_key(intent) {
+            if self
+                .sell_holds
+                .get(intent)
+                .is_some_and(|hold| Self::hold_live(hold, now_ns))
+            {
                 continue;
             }
             let row = live.order_id.as_ref().and_then(|id| self.rows.get(id));
@@ -212,11 +293,6 @@ impl TossLiveVenue {
                         .unwrap_or(0);
                 }
                 None => {}
-            }
-        }
-        for hold in self.sell_holds.values() {
-            if hold.symbol.eq_ignore_ascii_case(symbol) {
-                committed += units(TossDec::of_fixed(hold.qty), scale).unwrap_or(0);
             }
         }
         committed
@@ -243,6 +319,7 @@ impl TossLiveVenue {
         &self,
         lots: &[LiveLotProtection],
         outcomes: &mut Vec<BackupOutcome>,
+        now_ns: i64,
     ) -> BTreeMap<String, Option<Wanted>> {
         let mut grouped: BTreeMap<String, Vec<&LiveLotProtection>> = BTreeMap::new();
         for lot in lots.iter().filter(|lot| lot.qty.raw() > 0) {
@@ -296,7 +373,8 @@ impl TossLiveVenue {
                 wanted.insert(symbol, None);
                 continue;
             };
-            let qty = total.min(broker) - self.committed_sells(&symbol, scale);
+            let working = self.working_sells(&symbol, scale, now_ns);
+            let qty = total.min(broker) - working - self.held_sells(&symbol, scale, now_ns);
             let Ok(qty) = i64::try_from(qty.max(0))
                 .map_err(|_| ())
                 .and_then(|raw| Qty::new(raw, scale).map_err(|_| ()))
@@ -310,14 +388,49 @@ impl TossLiveVenue {
                     instrument: lots[0].instrument.as_str().to_string(),
                     qty,
                     trigger,
-                    holds_sell: self
-                        .sell_holds
-                        .values()
-                        .any(|hold| hold.symbol.eq_ignore_ascii_case(&symbol)),
+                    holds_sell: self.sell_holds.values().any(|hold| {
+                        hold.symbol.eq_ignore_ascii_case(&symbol) && Self::hold_live(hold, now_ns)
+                    }),
+                    lots: total,
+                    broker,
+                    working,
                 }),
             );
         }
         wanted
+    }
+
+    /// Safety audit 3 HIGH-1: a symbol whose wanted conditional is
+    /// [`Wanted::uncovered`] is never silent. The first sync that finds it
+    /// notes when; once it has outlasted
+    /// [`TossLiveVenueConfig::unknown_escalate_after_ns`] on a holdings answer
+    /// received after that, an operator is told ([`BACKUP_STOP_UNCOVERED`]).
+    /// A symbol that is covered again forgets it.
+    fn note_uncovered(&mut self, symbol: &str, want: Option<&Wanted>, now_ns: i64) {
+        let Some(want) = want.filter(|want| want.uncovered()) else {
+            self.backup_uncovered.remove(symbol);
+            return;
+        };
+        let since = *self
+            .backup_uncovered
+            .entry(symbol.to_string())
+            .or_insert(now_ns);
+        let answered_after = self
+            .io
+            .account()
+            .holdings
+            .is_some_and(|holdings| holdings.at_ns > since);
+        if answered_after && now_ns.saturating_sub(since) > self.config.unknown_escalate_after_ns {
+            self.escalate(
+                &format!("backup-uncovered:{symbol}"),
+                &format!(
+                    "{BACKUP_STOP_UNCOVERED}: the lots hold {} of {symbol} (raw) and the broker's \
+                     holdings show {} with no SELL of ours working or waiting there - no backup \
+                     stop can be sized; whatever stands is kept as it is; an operator reconciles",
+                    want.lots, want.broker
+                ),
+            );
+        }
     }
 
     fn backup_request(
@@ -448,8 +561,18 @@ impl TossLiveVenue {
             self.reconcile_seated(&list, ledger);
             self.backup_reconciled = true;
         }
-        self.check_watching(ledger, &mut outcomes);
-        let wanted = self.wanted(lots, &mut outcomes);
+        let mut writes = self.check_watching(ledger, &mut outcomes, now_ns);
+        let wanted = self.wanted(lots, &mut outcomes, now_ns);
+        let judged: BTreeSet<String> = self
+            .backup_uncovered
+            .keys()
+            .chain(wanted.keys())
+            .cloned()
+            .collect();
+        for symbol in judged {
+            let want = wanted.get(&symbol).and_then(Option::as_ref);
+            self.note_uncovered(&symbol, want, now_ns);
+        }
         let mut symbols: Vec<String> = self
             .backups
             .keys()
@@ -463,14 +586,20 @@ impl TossLiveVenue {
                 .get(symbol)
                 .is_some_and(|want| want.as_ref().is_some_and(|want| want.holds_sell))
         });
-        let mut writes = 0_usize;
         for symbol in symbols {
             if writes >= MAX_BACKUP_WRITES_PER_SYNC {
                 break;
             }
-            // Lots that could not be sized: whatever stands is kept as it is —
-            // renewed as it is when its expiry nears (re-audit 2).
-            if matches!(wanted.get(&symbol), Some(None)) {
+            // Lots that could not be sized — or whose shares the broker's
+            // holdings do not show while nothing of ours sells them (safety
+            // audit 3 HIGH-1, `note_uncovered`): whatever stands is kept as it
+            // is — renewed as it is when its expiry nears (re-audit 2).
+            let keep_as_is = match wanted.get(&symbol) {
+                Some(None) => true,
+                Some(Some(want)) => want.uncovered(),
+                None => false,
+            };
+            if keep_as_is {
                 let held = self.backups.get(&symbol).cloned();
                 let tried_recently = self
                     .backup_tried
@@ -488,6 +617,9 @@ impl TossLiveVenue {
                             qty: row.qty,
                             trigger: row.trigger,
                             holds_sell: false,
+                            lots: i128::from(row.qty.raw()),
+                            broker: i128::from(row.qty.raw()),
+                            working: 0,
                         };
                         let trigger = row.trigger;
                         writes += 1;
@@ -642,23 +774,27 @@ impl TossLiveVenue {
     }
 
     /// Re-audit 2: every whole `OPEN` list newer than the last one judged is
-    /// held against the `WATCHING` rows (module doc). A row whose conditional
-    /// the list does not show — the list read after its last write settled — is
-    /// `UNKNOWN`, its ledger row first, and an operator is told; the symbols'
-    /// loop settles it from the list.
+    /// held against the `WATCHING` rows whose last write settled before it was
+    /// read (module doc). Safety audit 3 MED-2: another conditional of our kind
+    /// on the row's symbol is a duplicate ([`TossLiveVenue::duplicate`]); a row
+    /// whose conditional the list does not show is `UNKNOWN`, its ledger row
+    /// first, and its own read is asked — the symbols' loop settles it
+    /// ([`TossLiveVenue::settle_unknown`]), and an operator is told only once
+    /// it is confirmed gone. Returns the writes made (a duplicate's cancel).
     fn check_watching(
         &mut self,
         ledger: &mut dyn BackupLedger,
         outcomes: &mut Vec<BackupOutcome>,
-    ) {
+        now_ns: i64,
+    ) -> usize {
         let Some(list) = self.io.conditional_orders() else {
-            return;
+            return 0;
         };
         if self
             .backup_list_judged_ns
             .is_some_and(|judged| judged >= list.at_ns)
         {
-            return;
+            return 0;
         }
         self.backup_list_judged_ns = Some(list.at_ns);
         let rows: Vec<BackupStop> = self
@@ -667,6 +803,7 @@ impl TossLiveVenue {
             .filter(|row| row.state == BackupState::Watching)
             .cloned()
             .collect();
+        let mut writes = 0_usize;
         for row in rows {
             let settled = row
                 .sent_at_ns
@@ -675,35 +812,178 @@ impl TossLiveVenue {
             if settled > list.at_ns {
                 continue;
             }
-            let shown = list.value.iter().any(|item| {
-                item.active && row.conditional_id.as_deref() == Some(item.conditional_id.as_str())
-            });
+            let own_id = row.conditional_id.clone().unwrap_or_default();
+            let extras: Vec<TossConditional> = Self::standing(&list.value, &row.symbol)
+                .into_iter()
+                .filter(|item| item.conditional_id != own_id)
+                .cloned()
+                .collect();
+            for extra in &extras {
+                let budget = writes < MAX_BACKUP_WRITES_PER_SYNC;
+                if self.duplicate(&row.symbol, &own_id, extra, budget, now_ns, outcomes) {
+                    writes += 1;
+                }
+            }
+            let shown = list
+                .value
+                .iter()
+                .any(|item| item.active && !own_id.is_empty() && item.conditional_id == own_id);
             if shown {
                 continue;
             }
             let symbol = row.symbol.clone();
-            let conditional_id = row.conditional_id.clone().unwrap_or_default();
             let mut unknown = row;
             unknown.state = BackupState::Unknown;
             let written = self.ledger_put(ledger, unknown);
             self.ledger_fault(written);
-            self.escalate(
-                &format!("backup:{symbol}"),
-                &format!(
-                    "{BACKUP_STOP_VANISHED}: the backup stop of {symbol} ({conditional_id}) is no \
-                     longer on Toss's conditional list - it fired, expired or was cancelled \
-                     outside this venue; the list settles it and a new one is placed while the \
-                     lot is open"
-                ),
-            );
-            self.push_backup(
-                outcomes,
-                BackupOutcome::Vanished {
-                    symbol,
-                    conditional_id,
-                },
-            );
+            self.backup_vanished.insert(symbol);
+            if !own_id.is_empty() {
+                // A fresh question: an answer to an earlier one says nothing
+                // of this list.
+                self.backup_reads.remove(&own_id);
+                self.ask_own_read(&own_id, now_ns);
+            }
         }
+        writes
+    }
+
+    /// Safety audit 3 MED-2: `extra`, of our kind, stands on `symbol` beside
+    /// the ledger's `own_id`. Told to an operator ([`BACKUP_STOP_DUPLICATE`]),
+    /// once per conditional. One whose id this venue superseded
+    /// ([`Superseded`]) and that stands exactly as it was — our shape for
+    /// certain, its shares, its trigger — is ours and is cancelled when
+    /// `budget` allows (at most every [`BACKUP_RETRY_NS`]); one it cannot prove
+    /// its own by its id is never touched, whatever its figures (re-audit 5: a
+    /// shape is no proof — it may be the owner's). Returns whether a write was
+    /// made.
+    fn duplicate(
+        &mut self,
+        symbol: &str,
+        own_id: &str,
+        extra: &TossConditional,
+        budget: bool,
+        now_ns: i64,
+        outcomes: &mut Vec<BackupOutcome>,
+    ) -> bool {
+        let ours = self
+            .backup_superseded
+            .get(symbol)
+            .is_some_and(|superseded| {
+                superseded.iter().any(|was| {
+                    was.conditional_id == extra.conditional_id
+                        && extra.shape_certain
+                        && extra.quantity.to_fixed(was.qty.scale()) == Some(was.qty)
+                        && extra
+                            .trigger
+                            .and_then(|trigger| trigger.to_fixed(was.trigger.scale()))
+                            == Some(was.trigger)
+                })
+            });
+        self.escalate(
+            &format!("backup:{symbol}:{}", extra.conditional_id),
+            &format!(
+                "{BACKUP_STOP_DUPLICATE}: conditional {} of our kind stands on {symbol} beside the \
+                 ledger's {own_id} - {}",
+                extra.conditional_id,
+                if ours {
+                    "one this venue superseded, standing as it was: it is cancelled"
+                } else {
+                    "this venue cannot prove it its own (it may be the owner's): never touched \
+                     here; an operator decides"
+                }
+            ),
+        );
+        let tried_recently = self
+            .backup_duplicate_tried
+            .get(&extra.conditional_id)
+            .is_some_and(|at| now_ns.saturating_sub(*at) < BACKUP_RETRY_NS);
+        if !ours || !budget || tried_recently {
+            return false;
+        }
+        self.backup_duplicate_tried
+            .insert(extra.conditional_id.clone(), now_ns);
+        let answer = self
+            .io
+            .cancel_conditional(&extra.conditional_id, self.config.submit_wait);
+        let outcome = match answer {
+            TossSend::Accepted(()) => {
+                if let Some(superseded) = self.backup_superseded.get_mut(symbol) {
+                    superseded.retain(|was| was.conditional_id != extra.conditional_id);
+                }
+                self.backup_duplicate_tried.remove(&extra.conditional_id);
+                BackupOutcome::DuplicateCancelled {
+                    symbol: symbol.to_string(),
+                    conditional_id: extra.conditional_id.clone(),
+                }
+            }
+            // Not taken, or its answer lost: the next list says whether it
+            // still stands.
+            other => BackupOutcome::Failed {
+                symbol: symbol.to_string(),
+                reason: format!(
+                    "the cancel of duplicate {}: {}",
+                    extra.conditional_id,
+                    send_reason(&other)
+                ),
+            },
+        };
+        self.push_backup(outcomes, outcome);
+        true
+    }
+
+    /// Remembers `conditional_id` of `symbol`, as it stood (`qty`, `trigger`),
+    /// as one this venue replaced or cancelled ([`Superseded`], MED-2).
+    fn supersede(&mut self, symbol: &str, conditional_id: &str, qty: Qty, trigger: Price) {
+        let superseded = self
+            .backup_superseded
+            .entry(symbol.to_string())
+            .or_default();
+        superseded.retain(|was| was.conditional_id != conditional_id);
+        superseded.push(Superseded {
+            conditional_id: conditional_id.to_string(),
+            qty,
+            trigger,
+        });
+        if superseded.len() > MAX_SUPERSEDED {
+            superseded.remove(0);
+        }
+    }
+
+    /// Asks `conditional_id`'s own read, at most every [`ROW_REFRESH_NS`];
+    /// the first ask is what an answer must postdate (MED-2).
+    fn ask_own_read(&mut self, conditional_id: &str, now_ns: i64) {
+        let asked = self
+            .backup_reads
+            .entry(conditional_id.to_string())
+            .or_insert((now_ns, i64::MIN));
+        if now_ns.saturating_sub(asked.1) >= ROW_REFRESH_NS {
+            asked.1 = now_ns;
+            self.io.request_conditional_order(conditional_id);
+        }
+    }
+
+    /// `conditional_id`'s own read (MED-2): `None` until an answer received
+    /// at or after it was first asked (asked meanwhile), else `Some(standing)`
+    /// — the conditional as Toss states it while it stands, `None` once it
+    /// ended or Toss holds no conditional of that id.
+    fn own_read(&mut self, conditional_id: &str, now_ns: i64) -> Option<Option<TossConditional>> {
+        let answer = self
+            .backup_reads
+            .get(conditional_id)
+            .and_then(|(first, _)| {
+                self.io
+                    .conditional_order(conditional_id)
+                    .filter(|read| read.at_ns >= *first)
+            });
+        let Some(answer) = answer else {
+            self.ask_own_read(conditional_id, now_ns);
+            return None;
+        };
+        self.backup_reads.remove(conditional_id);
+        Some(match answer.value {
+            TossConditionalRead::Found(item) if item.active => Some(item),
+            TossConditionalRead::Found(_) | TossConditionalRead::NotFound => None,
+        })
     }
 
     fn create_backup(
@@ -829,6 +1109,10 @@ impl TossLiveVenue {
             .modify_conditional(&conditional_id, &request, self.config.submit_wait);
         let outcome = match answer {
             TossSend::Accepted(new_id) => {
+                // MED-2: the old id is ours no more - superseded.
+                if new_id != conditional_id {
+                    self.supersede(&symbol, &conditional_id, row.qty, row.trigger);
+                }
                 pending.state = BackupState::Watching;
                 pending.conditional_id = Some(new_id);
                 pending.at_ns = now_ns;
@@ -917,6 +1201,7 @@ impl TossLiveVenue {
             .cancel_conditional(&conditional_id, self.config.submit_wait);
         let outcome = match answer {
             TossSend::Accepted(()) => {
+                self.supersede(&symbol, &conditional_id, row.qty, row.trigger);
                 let written = self.ledger_remove(ledger, &symbol);
                 self.ledger_fault(written);
                 self.backup_tried.remove(&symbol);
@@ -1004,28 +1289,99 @@ impl TossLiveVenue {
             }
             return false;
         };
-        // Re-audit 5: only the conditional that is exactly the row is ours;
+        // Safety audit 3 MED-1: the conditional standing under the row's own
+        // id is ours by identity, whatever the list states of it — a modify
+        // refused or lost leaves it as it was, not as the row now says.
+        // Re-audit 5: of the rest only one that is exactly the row is ours;
         // any other of our kind on the symbol is stated and never touched.
-        let exact: Vec<TossConditional> = Self::standing(&list, &symbol)
-            .into_iter()
+        let own_id = row.conditional_id.clone().unwrap_or_default();
+        let (own, rest): (Vec<TossConditional>, Vec<TossConditional>) =
+            Self::standing(&list, &symbol)
+                .into_iter()
+                .cloned()
+                .partition(|item| !own_id.is_empty() && item.conditional_id == own_id);
+        let own = own.into_iter().next();
+        let exact: Vec<TossConditional> = rest
+            .iter()
             .filter(|item| Self::exactly(item, &row))
             .cloned()
             .collect();
-        let others: Vec<(String, String)> = Self::standing(&list, &symbol)
-            .into_iter()
+        let others: Vec<(String, String)> = rest
+            .iter()
             .filter(|item| !Self::exactly(item, &row))
             .map(|item| (item.symbol.clone(), item.conditional_id.clone()))
             .collect();
         for (on, id) in &others {
             self.foreign(on, id, "not what the ledger row states");
         }
-        let outcome = match exact.as_slice() {
-            [] => {
+        let outcome = match (own, exact.as_slice()) {
+            (Some(item), []) => self.adopt_own(row, &item, ledger, now_ns),
+            // Safety audit 3 MED-2: a conditional this venue placed (the row
+            // names its id) is never cleared on a list alone — its own read
+            // decides: standing (the list lags), it is the row's again;
+            // ended or not found, the row is cleared.
+            (None, []) if !own_id.is_empty() => match self.own_read(&own_id, now_ns) {
+                None => {
+                    let asked = self
+                        .backup_reads
+                        .get(&own_id)
+                        .map_or(now_ns, |(first, _)| *first);
+                    if now_ns.saturating_sub(asked) > self.config.unknown_escalate_after_ns {
+                        self.escalate(
+                            &format!("backup:{symbol}"),
+                            &format!(
+                                "{BACKUP_STOP_UNKNOWN}: the backup stop of {symbol} ({own_id}) is \
+                                 off Toss's conditional list and its own read has not answered - \
+                                 an operator decides"
+                            ),
+                        );
+                    }
+                    return false;
+                }
+                Some(Some(item)) => self.adopt_own(row, &item, ledger, now_ns),
+                Some(None) => {
+                    if self.backup_vanished.remove(&symbol) {
+                        self.escalate(
+                            &format!("backup:{symbol}"),
+                            &format!(
+                                "{BACKUP_STOP_VANISHED}: the backup stop of {symbol} ({own_id}) \
+                                 is gone from Toss - it fired, expired or was cancelled outside \
+                                 this venue (its own read says so); a new one is placed while the \
+                                 lot is open"
+                            ),
+                        );
+                        self.push_backup(
+                            outcomes,
+                            BackupOutcome::Vanished {
+                                symbol: symbol.clone(),
+                                conditional_id: own_id.clone(),
+                            },
+                        );
+                    }
+                    let written = self.ledger_remove(ledger, &symbol);
+                    self.ledger_fault(written);
+                    BackupOutcome::Cleared { symbol }
+                }
+            },
+            (None, []) => {
                 let written = self.ledger_remove(ledger, &symbol);
                 self.ledger_fault(written);
                 BackupOutcome::Cleared { symbol }
             }
-            [item] => {
+            (own, [item]) => {
+                // MED-2: our own one under the row's old id stands beside the
+                // exact one — the newer write took; the old one is ours,
+                // superseded, and a duplicate the next list cancels.
+                if let Some(old) = own
+                    && let (Some(qty), Some(trigger)) = (
+                        old.quantity.to_fixed(row.qty.scale()),
+                        old.trigger
+                            .and_then(|trigger| trigger.to_fixed(row.trigger.scale())),
+                    )
+                {
+                    self.supersede(&symbol, &old.conditional_id, qty, trigger);
+                }
+                self.backup_vanished.remove(&symbol);
                 let mut adopted = row;
                 adopted.state = BackupState::Watching;
                 adopted.conditional_id = Some(item.conditional_id.clone());
@@ -1039,7 +1395,7 @@ impl TossLiveVenue {
                     conditional_id,
                 }
             }
-            several => {
+            (_, several) => {
                 let reason = format!(
                     "{BACKUP_STOP_UNKNOWN}: {} conditional SELL orders exactly like ours stand on \
                      {symbol} where one of ours may - an operator decides which",
@@ -1053,6 +1409,48 @@ impl TossLiveVenue {
         false
     }
 
+    /// Safety audit 3 MED-1: `row` takes `item`, ours by its id, as Toss
+    /// states it — its shares, its trigger and its expiry — and is `WATCHING`
+    /// again; the next sync moves it toward what the lots want with a fresh
+    /// modify. A figure that does not restate at the row's scale, or an expiry
+    /// Toss does not state, leaves the row due a restating modify (an empty
+    /// expiry is always due its renewal).
+    fn adopt_own(
+        &mut self,
+        mut row: BackupStop,
+        item: &TossConditional,
+        ledger: &mut dyn BackupLedger,
+        now_ns: i64,
+    ) -> BackupOutcome {
+        let symbol = row.symbol.clone();
+        let qty = item.quantity.to_fixed(row.qty.scale());
+        let trigger = item
+            .trigger
+            .and_then(|trigger| trigger.to_fixed(row.trigger.scale()));
+        row.expire_date = match (qty, trigger, &item.expire_date) {
+            (Some(_), Some(_), Some(expire_date)) => expire_date.clone(),
+            _ => String::new(),
+        };
+        if let Some(qty) = qty {
+            row.qty = qty;
+        }
+        if let Some(trigger) = trigger {
+            row.trigger = trigger;
+        }
+        row.state = BackupState::Watching;
+        row.conditional_id = Some(item.conditional_id.clone());
+        row.at_ns = now_ns;
+        let written = self.ledger_put(ledger, row);
+        self.ledger_fault(written);
+        self.backup_tried.remove(&symbol);
+        self.backup_vanished.remove(&symbol);
+        self.backup_reads.remove(&item.conditional_id);
+        BackupOutcome::Adopted {
+            symbol,
+            conditional_id: item.conditional_id.clone(),
+        }
+    }
+
     fn push_backup(&mut self, outcomes: &mut Vec<BackupOutcome>, outcome: BackupOutcome) {
         self.note_backup(outcome.clone());
         outcomes.push(outcome);
@@ -1061,10 +1459,18 @@ impl TossLiveVenue {
     /// Whether our own `SELL` waits for its symbol's conditional to be
     /// reduced first (module doc): `Some(why)` while the standing conditional
     /// holds more than the `SELL` leaves, at most [`BACKUP_SELL_HOLD_NS`];
-    /// `None` when it may go.
+    /// `None` when it may go — and every `None` drops the `SELL`'s hold
+    /// (safety audit 3 HIGH-1: a symbol with no conditional of ours, one
+    /// cancelled while the `SELL` waited included, holds nothing back).
     pub(super) fn backup_holds_sell(&mut self, sell: &OrderIntent, now_ns: i64) -> Option<String> {
-        let symbol = self.symbol_of_instrument(sell.instrument_id().as_str())?;
-        let row = self.backups.get(&symbol)?.clone();
+        let Some(symbol) = self.symbol_of_instrument(sell.instrument_id().as_str()) else {
+            self.sell_holds.remove(sell.intent_id());
+            return None;
+        };
+        let Some(row) = self.backups.get(&symbol).cloned() else {
+            self.sell_holds.remove(sell.intent_id());
+            return None;
+        };
         if row.state != BackupState::Watching {
             self.sell_holds.remove(sell.intent_id());
             return None;
@@ -1092,7 +1498,7 @@ impl TossLiveVenue {
             })
             .filter_map(|lot| units(TossDec::of_fixed(lot.qty), scale))
             .sum();
-        let leaves = (lots - self.committed_sells(&symbol, scale)).max(0);
+        let leaves = (lots - self.committed_sells(&symbol, scale, now_ns)).max(0);
         if i128::from(row.qty.raw()) <= leaves {
             self.sell_holds.remove(sell.intent_id());
             return None;
@@ -1102,5 +1508,34 @@ impl TossLiveVenue {
              it is reduced first (CRIT-4)",
             row.qty.raw()
         ))
+    }
+
+    /// Safety audit 3 HIGH-1: the holds execd's own book has outlived. The
+    /// chain returns without a send on several paths (a runner cancel, a
+    /// refusal at admit, preflight or payload, the resend window closed): a
+    /// hold whose intent `book` holds past `INTENT` / `PREFLIGHT` waits for
+    /// nothing, and one older than the chain's resend window
+    /// (`service::durable::BROKER_RESEND_WINDOW_NS`) can see no send under it
+    /// — both are dropped. A younger hold of an intent still at `PREFLIGHT`
+    /// is kept, counted or not ([`TossLiveVenue::hold_live`]).
+    pub(super) fn prune_sell_holds(&mut self, book: &[BookedOrder], now_ns: i64) {
+        if self.sell_holds.is_empty() {
+            return;
+        }
+        let window = crate::service::durable::BROKER_RESEND_WINDOW_NS;
+        let ended: BTreeSet<String> = book
+            .iter()
+            .filter(|booked| {
+                booked.handoff.order.account_id() == self.config.account_id
+                    && !matches!(
+                        booked.record.state(),
+                        OrderState::Intent | OrderState::Preflight
+                    )
+            })
+            .map(|booked| booked.handoff.order.intent_id().to_string())
+            .collect();
+        self.sell_holds.retain(|intent, hold| {
+            !ended.contains(intent) && now_ns.saturating_sub(hold.since_ns) <= window
+        });
     }
 }

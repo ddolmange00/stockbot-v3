@@ -428,7 +428,7 @@ fault = {{ auth = "ANONYMOUS", hysteresis_n = 2, requires_resync = false }}
 [identities]
 pipe_namespace = "stockbot-golden"
 runtime_sid = "S-1-5-21-1-2-3-1001"
-execd_sid = "S-1-5-80-4267341169-2882910712-659946508-2704364837-2204554466"
+execd_sid = "S-1-5-21-1-2-3-1002"
 operator_sid = "S-1-5-21-1-2-3-1001"
 
 [deployment]
@@ -738,6 +738,48 @@ fn one_operator_file_renders_a_kr_and_us_deployment_every_loader_takes_and_the_r
         .collect();
     assert_eq!(served, ["KR-SHADOW-1", "US-SHADOW-1"]);
     assert!(!args(&config.execd_args).contains(&"--human-pipe"));
+    // Item A: execd in its own state directory under the state directory, with
+    // its own authority root there and the runtime's directory read only — in
+    // both files; the runtime keeps the deployment's authority root.
+    let state = world.root.0.join("state");
+    let execd_state = state.join(deploy::PAPER_EXECD_STATE_DIR);
+    for file in [deploy::STOCKCTL_FILE, deploy::FIRST_BOOT_FILE] {
+        let parsed = Config::parse(&std::fs::read_to_string(out.join(file)).expect("toml"))
+            .unwrap_or_else(|error| panic!("{file}: {error}"));
+        assert_eq!(
+            parsed.execd_state_dir.as_deref(),
+            Some(execd_state.as_path()),
+            "{file}"
+        );
+        assert!(
+            has(
+                &parsed.execd_args,
+                "--authority-root",
+                &execd_state.display().to_string()
+            ),
+            "{file}: {:?}",
+            parsed.execd_args
+        );
+        assert!(
+            has(
+                &parsed.execd_args,
+                "--shared-state",
+                &state.display().to_string()
+            ),
+            "{file}: {:?}",
+            parsed.execd_args
+        );
+        assert!(
+            has(
+                &parsed.runtime_args,
+                "--authority-root",
+                &world.root.0.join("authority").display().to_string()
+            ),
+            "{file}: {:?}",
+            parsed.runtime_args
+        );
+        assert!(!args(&parsed.runtime_args).contains(&"--shared-state"));
+    }
     // The platform STOP is recorded under a served account.
     assert!(
         generated
@@ -2744,6 +2786,241 @@ fn the_live_tables_need_the_isolated_identity_and_turn_nothing_on() {
     assert_eq!(
         pair(&live_args, "--runtime-sid").as_deref(),
         manifest["live_identity"]["runtime_sid"].as_str()
+    );
+}
+
+/// The UTF-16 (with its BOM) task definition `deploy init` wrote under `name`.
+fn task_xml(world: &World, name: &str) -> String {
+    let task = std::fs::read(world.out().join(name)).expect("task xml");
+    assert_eq!(&task[..2], &[0xFF, 0xFE], "UTF-16 LE with its BOM");
+    let units: Vec<u16> = task[2..]
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    String::from_utf16(&units).expect("utf-16")
+}
+
+/// Owner decision 7 (2026-10-15): with `isolated_service_identity = true` the
+/// Shadow / paper execd runs as its own account. The Shadow `stockctl.toml`
+/// adopts it through `[execd_task]` (its task, its pipe namespace, its
+/// account), with the same `execd_args` and state directory a spawned execd
+/// has; the first boot's file still spawns it; its task definition names the
+/// account, password logon, least privilege, an Administrators-owned
+/// descriptor the runtime may only read and run, and one fixed action; and
+/// `host_deployment.json` pins its two principals. `identities.execd_sid`
+/// must then be an account SID declared at install: the `NT SERVICE\W32Time`
+/// placeholder, or the operator's own, is refused. Without the isolation none
+/// of it is written and the placeholder is accepted, as today.
+#[test]
+fn an_isolated_execd_is_adopted_through_its_task_and_its_account_is_pinned() {
+    let world = World::new();
+    let operator = world.operator(&world.us_universe, world.start);
+    let text = std::fs::read_to_string(&operator).expect("operator");
+    assert!(text.contains("isolated_service_identity = true"));
+    let paper_sid = "S-1-5-21-1-2-3-1002";
+    let runtime_sid = "S-1-5-21-1-2-3-1001";
+    assert!(text.contains(&format!("execd_sid = \"{paper_sid}\"")));
+    let at = wall_ns() + NS;
+    let init = |name: &str, body: String| {
+        let path = world.root.0.join(name);
+        std::fs::write(&path, body).expect("operator written");
+        deploy::init(&path, at)
+    };
+
+    let generated = init("operator-isolated.toml", text.clone()).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        generated.warnings.iter().any(|warning| {
+            warning.contains(deploy::PAPER_EXECD_TASK)
+                && warning.contains("Log on as a batch job")
+                && warning.contains("/RP *")
+        }),
+        "{:?}",
+        generated.warnings
+    );
+    let task_path = world.out().join(deploy::PAPER_EXECD_TASK_FILE);
+    assert!(
+        generated.files.iter().any(|(path, _)| path == &task_path),
+        "the task definition is a written file: {:?}",
+        generated.files
+    );
+    let stockctl = Config::parse(
+        &std::fs::read_to_string(world.out().join(deploy::STOCKCTL_FILE)).expect("stockctl"),
+    )
+    .expect("stockctl.toml");
+    let task = stockctl.execd_task.as_ref().expect("[execd_task]");
+    assert_eq!(task.task, deploy::PAPER_EXECD_TASK);
+    assert_eq!(task.pipe_namespace, "stockbot-golden");
+    assert_eq!(task.sid, paper_sid);
+    // What the task's process reads: execd's own state directory and its
+    // arguments, the ones a spawned execd has.
+    use stock_host::supervisor::adopt::AdoptedRole;
+    let adopted = stockctl.adopted(AdoptedRole::Primary).expect("adopted");
+    let execd_state = world
+        .root
+        .0
+        .join("state")
+        .join(deploy::PAPER_EXECD_STATE_DIR);
+    assert_eq!(adopted.state_dir, execd_state);
+    assert_eq!(adopted.args, stockctl.execd_args);
+    assert!(has(&stockctl.execd_args, "--execd-sid", paper_sid));
+    assert!(has(&stockctl.execd_args, "--pipe", "stockbot-golden"));
+    // The first boot spawns execd: no task, no shadow config, no venue.
+    let first = Config::parse(
+        &std::fs::read_to_string(world.out().join(deploy::FIRST_BOOT_FILE)).expect("first boot"),
+    )
+    .expect("first boot");
+    assert!(first.execd_task.is_none());
+    assert_eq!(
+        first.execd_state_dir.as_deref(),
+        Some(execd_state.as_path())
+    );
+
+    // The task definition.
+    let xml = task_xml(&world, deploy::PAPER_EXECD_TASK_FILE);
+    assert!(
+        xml.contains(&format!("<UserId>{paper_sid}</UserId>")),
+        "{xml}"
+    );
+    assert!(xml.contains("<LogonType>Password</LogonType>"), "{xml}");
+    assert!(xml.contains("<RunLevel>LeastPrivilege</RunLevel>"), "{xml}");
+    assert!(
+        xml.contains(&format!(
+            "<SecurityDescriptor>O:BAD:(A;;FA;;;BA)(A;;FA;;;SY)(A;;FRFX;;;{runtime_sid})\
+             </SecurityDescriptor>"
+        )),
+        "owned by Administrators, the runtime read+run only: {xml}"
+    );
+    assert!(
+        !xml.contains("FW"),
+        "nobody but Administrators/SYSTEM may change it"
+    );
+    assert!(
+        xml.contains("<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>"),
+        "{xml}"
+    );
+    let exe = world.root.0.join("bin").join("stock-execd.exe");
+    assert!(
+        xml.contains(&format!("<Command>{}</Command>", exe.display())),
+        "{xml}"
+    );
+    let config = world.out().join(deploy::STOCKCTL_FILE);
+    assert!(
+        xml.contains(&format!(
+            "<Arguments>--stockctl-config &quot;{}&quot;</Arguments>",
+            config.display()
+        )),
+        "the one fixed argument: {xml}"
+    );
+    assert!(
+        xml.contains(&format!(
+            "<WorkingDirectory>{}</WorkingDirectory>",
+            execd_state.display()
+        )),
+        "{xml}"
+    );
+    assert!(
+        !xml.contains("--shadow-config-sha256"),
+        "nothing that moves with a release"
+    );
+    assert!(
+        !xml.contains(&world.legacy.display().to_string()),
+        "no legacy root in an autostart: {xml}"
+    );
+    // The pin, and the manifest loads with it.
+    let manifest = read_json(&world.out().join(deploy::DEPLOYMENT_FILE));
+    assert_eq!(
+        manifest["paper_identity"],
+        json!({"runtime_sid": runtime_sid, "execd_sid": paper_sid}),
+        "{manifest}"
+    );
+    let loaded = Deployment::load(
+        &world.root.0.join("state"),
+        &world.root.0.join("authority"),
+        &world.out().join(deploy::DEPLOYMENT_FILE),
+        ServiceKind::Execd,
+    )
+    .unwrap_or_else(|error| panic!("Deployment::load: {error}"));
+    let pin = loaded.paper_identity_pin().expect("pinned");
+    assert_eq!(
+        (pin.runtime_sid.as_str(), pin.execd_sid.as_str()),
+        (runtime_sid, paper_sid)
+    );
+    assert!(loaded.paper_identity_required());
+
+    // The placeholder W32Time SID, or the operator's own, is refused under the
+    // isolation.
+    let w32time = "S-1-5-80-4267341169-2882910712-659946508-2704364837-2204554466";
+    let placeholder = text.replace(
+        &format!("execd_sid = \"{paper_sid}\""),
+        &format!("execd_sid = \"{w32time}\""),
+    );
+    let error = init("operator-isolated-placeholder.toml", placeholder.clone())
+        .expect_err("a service SID under the isolation");
+    assert!(
+        error.to_string().contains("declare it at install"),
+        "{error}"
+    );
+    let operator_sid = text
+        .replace(
+            &format!("execd_sid = \"{paper_sid}\""),
+            &format!("execd_sid = \"S-1-5-21-1-2-3-1003\""),
+        )
+        .replace(
+            &format!("operator_sid = \"{runtime_sid}\""),
+            "operator_sid = \"S-1-5-21-1-2-3-1003\"",
+        );
+    let error = init("operator-isolated-operator.toml", operator_sid)
+        .expect_err("the operator's own account");
+    assert!(error.to_string().contains("operator's"), "{error}");
+
+    // Without the isolation: the placeholder is accepted, execd is spawned as
+    // today - no [execd_task], no task definition written, no pin - with the
+    // same arguments.
+    let unisolated = placeholder.replace(
+        "isolated_service_identity = true",
+        "execd_has_broker_credentials = false\nisolated_service_identity = false",
+    );
+    let spawned = init("operator-unisolated.toml", unisolated).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        !spawned.files.iter().any(|(path, _)| path == &task_path),
+        "{:?}",
+        spawned.files
+    );
+    let plain = Config::parse(
+        &std::fs::read_to_string(world.out().join(deploy::STOCKCTL_FILE)).expect("stockctl"),
+    )
+    .expect("stockctl.toml");
+    assert!(plain.execd_task.is_none());
+    assert!(plain.adopted(AdoptedRole::Primary).is_none());
+    assert_eq!(
+        plain.execd_state_dir.as_deref(),
+        Some(execd_state.as_path())
+    );
+    let without_sid = |list: &[String]| -> Vec<String> {
+        list.iter()
+            .map(|arg| {
+                if arg == w32time || arg == paper_sid {
+                    "<execd_sid>".to_owned()
+                } else {
+                    arg.clone()
+                }
+            })
+            .collect()
+    };
+    assert_eq!(
+        without_sid(&plain.execd_args),
+        without_sid(&stockctl.execd_args),
+        "the spawned execd's arguments are the adopted one's, its SID aside"
+    );
+    let manifest = read_json(&world.out().join(deploy::DEPLOYMENT_FILE));
+    assert!(manifest.get("paper_identity").is_none(), "{manifest}");
+    assert!(
+        !spawned
+            .warnings
+            .iter()
+            .any(|warning| warning.contains(deploy::PAPER_EXECD_TASK)),
+        "{:?}",
+        spawned.warnings
     );
 }
 

@@ -11,6 +11,7 @@
 //! | `ui.runtime_gates.v1` | `/api/v1/runtime/gates?market=` | request time ([`gates`] — the runner's gate preview now, `GATE_PREVIEW` rows of `runner_observations.v1`) |
 //! | `ui.runtime_paper.v1` · `ui.runtime_venue_compare.v1` · `ui.runtime_paper_accounts.v1` | `/api/v1/runtime/paper?market=&account=` · `/api/v1/runtime/venue-compare?market=&account=` · `/api/v1/runtime/paper-accounts` | request time ([`paper`]) |
 //! | `ui.runtime_live_accounts.v1` | `/api/v1/runtime/live-accounts` | request time ([`live`] — the declared live accounts and the live execd's status: ON, the six ON prerequisites, the venue) |
+//! | `ui.runtime_live_book.v1` | `/api/v1/runtime/live-book?account=` | request time ([`live_book`] — one live account's holdings by lot with each lot's book, its execd's orders and fills, Toss's side of each, the backup stops, the runner's P&L; where the two sides disagree, both) |
 //! | `ui.runtime_lane.v1` · `ui.runtime_candidate.v1` · `ui.runtime_position.v1` · `ui.runtime_no_trade.v1` | request time | [`lane`], [`candidate`], [`position`], [`no_trade`] |
 //!
 //! Nothing here computes a price, a P&L, a score or a verdict: the current
@@ -30,6 +31,7 @@ pub mod gate;
 pub mod gates;
 pub mod holding_events;
 pub mod live;
+pub mod live_book;
 pub mod measure;
 pub mod observations;
 pub mod paper;
@@ -332,6 +334,9 @@ pub(crate) struct VenueEvidence<'a> {
     pub siblings: usize,
     /// The account's `shadow_config.v1` `paper[]` declaration.
     pub paper: Option<&'a read::PaperDecl>,
+    /// The account is a `shadow_config.v1` `live[]` declaration: its orders are its own execd's
+    /// (`live-execd`), not in the book these modes were read from.
+    pub live: bool,
 }
 
 /// The rule [`RuntimeRead::venue`] states, over its evidence.
@@ -342,8 +347,19 @@ pub(crate) fn judge_venue(evidence: &VenueEvidence<'_>) -> Venue {
         heartbeat,
         siblings,
         paper,
+        live,
     } = evidence;
     let (heartbeat, siblings, paper) = (*heartbeat, *siblings, *paper);
+    // A declared live account trades `LIMITED_LIVE` (STAGE-BOUNDARIES §9-1, the planner's mode for
+    // a live account) by its declaration; an order of another mode in this book contradicts it.
+    if *live {
+        return match modes.iter().find(|mode| **mode != "LIMITED_LIVE") {
+            Some(other) => Venue::unknown(format!(
+                "배포 설정은 이 계좌를 실거래로 선언했으나 이 계좌 주문의 실행 모드는 {other}"
+            )),
+            None => Venue::stated("LIMITED_LIVE", "SHADOW_CONFIG"),
+        };
+    }
     if let Some(decl) = paper
         && decl.market.as_deref().is_some_and(|m| m != *market)
     {
@@ -397,7 +413,9 @@ pub(crate) fn request_venue(
     };
     let siblings = accounts
         .iter()
-        .filter(|(id, m)| m == market && instruments.paper_decl(id).is_none())
+        .filter(|(id, m)| {
+            m == market && instruments.paper_decl(id).is_none() && !instruments.is_live(id)
+        })
         .count();
     let heartbeat = match read::heartbeat(runtime) {
         Ok(heartbeat) => heartbeat,
@@ -414,6 +432,7 @@ pub(crate) fn request_venue(
         heartbeat: heartbeat.as_ref().map(|h| h.execution_mode.as_str()),
         siblings,
         paper: instruments.paper_decl(account_id),
+        live: instruments.is_live(account_id),
     })
 }
 
@@ -529,7 +548,9 @@ impl RuntimeRead {
     /// `PAPER` by that declaration until its orders say otherwise
     /// (`SHADOW_CONFIG`; an order of another mode contradicts it), and it is
     /// not counted against the heartbeat's attribution — the process mode is
-    /// the Shadow book's. Mixed or contradicting modes, or no evidence, are
+    /// the Shadow book's. A live account the declaration names (`live[]`) is
+    /// `LIMITED_LIVE` by that declaration in the same way (its orders are its
+    /// own execd's, `super::runtime::live_book`), and is not counted either. Mixed or contradicting modes, or no evidence, are
     /// `UNKNOWN` with the reason — never a guess from the account's name.
     pub fn venue(&self, index: usize, account: &read::Account) -> Venue {
         let deployment = &self.deployments[index];
@@ -543,7 +564,12 @@ impl RuntimeRead {
                 }
             }
         }
-        let declared = |a: &read::Account| self.instruments.paper_decl(&a.account_id).is_some();
+        // Declared paper and live accounts are not the Shadow book's siblings: their venue is their
+        // declaration's, so the heartbeat's mode stays attributable to the Shadow account.
+        let declared = |a: &read::Account| {
+            self.instruments.paper_decl(&a.account_id).is_some()
+                || self.instruments.is_live(&a.account_id)
+        };
         let siblings = deployment.facts.as_ref().map_or(0, |facts| {
             facts
                 .accounts
@@ -562,6 +588,7 @@ impl RuntimeRead {
             heartbeat,
             siblings,
             paper: self.instruments.paper_decl(&account.account_id),
+            live: self.instruments.is_live(&account.account_id),
         })
     }
 
@@ -2704,7 +2731,21 @@ fn account_model(
             );
         }
     }
+    let live = read.instruments.is_live(&account_id);
     match exec {
+        // A live account's orders and fills are its own execd's (`live-execd/execution.sqlite`),
+        // never this deployment's Shadow / paper book: an empty list here would read as none.
+        _ if live && scope.account.is_some() => {
+            data.insert("orders".into(), Value::Null);
+            data.insert("fills".into(), Value::Null);
+            data.insert(
+                "execution_blank_reason".into(),
+                Value::String(
+                    "실거래 계좌 — 주문 · 체결은 실거래 집행의 장부에 있음(자동매매 페이지의 실거래 장부)"
+                        .to_string(),
+                ),
+            );
+        }
         Some(exec) if scope.account.is_some() => {
             let orders: Vec<Value> = mine(&exec.orders)
                 .into_iter()
@@ -3983,5 +4024,27 @@ mod tests {
             ["WATCH", "ARMED", "TRIGGERED", "ORDER_PENDING", "ACTIVE"]
         );
         assert_eq!(TERMINAL_REASONS.len(), CandidateTerminalReason::ALL.len());
+    }
+
+    /// A declared live account is `LIMITED_LIVE` by its declaration (its orders are its own
+    /// execd's, never in the book these modes come from); an order of another mode here
+    /// contradicts it.
+    #[test]
+    fn a_declared_live_account_reads_limited_live_by_its_declaration() {
+        let evidence = |modes: &[&'static str], live: bool| VenueEvidence {
+            market: "KR",
+            order_modes: modes.iter().copied().collect(),
+            heartbeat: Some("SHADOW"),
+            siblings: 1,
+            paper: None,
+            live,
+        };
+        let declared = judge_venue(&evidence(&[], true));
+        assert_eq!(
+            (declared.kind, declared.source),
+            ("LIMITED_LIVE", Some("SHADOW_CONFIG"))
+        );
+        assert_eq!(judge_venue(&evidence(&["SHADOW"], true)).kind, "UNKNOWN");
+        assert_eq!(judge_venue(&evidence(&[], false)).kind, "SHADOW");
     }
 }

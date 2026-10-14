@@ -21,6 +21,7 @@
 //! | `events` | `events.v1` | [`events_schema`] |
 //! | `corporate_actions` | `corporate_actions.v1` | [`corporate_actions_schema`] |
 //! | `relations` | `relations.v1` | [`relations_schema`] |
+//! | `segments` | `segments.v1` | [`segments_schema`] — one filing's segment/product breakdown of a metric for a fiscal period |
 //! | `daily_values` | `daily_values.v1` | [`daily_values_schema`] — per-session values beside the bars, keyed by ticker |
 //! | `investor_flows` | `investor_flows.v1` | [`investor_flows_schema`] — KR sessions by investor type, keyed by ticker (DAT-29) |
 //! | `break_verdicts` | `break_verdicts.v1` | [`break_verdicts_schema`] — fact-checked verdicts on close-ratio breaks, keyed by permanent id (owner 2026-10-10) |
@@ -53,6 +54,7 @@
 //! | `consensus` | `consensus.v1` | [`crate::analysis_schema`] — the analysts' consensus (RPT-N3) |
 //! | `ownership` | `ownership.v1` | [`crate::analysis_schema`] — who holds and trades the shares (RPT-N5) |
 //! | `dilution` | `dilution.v1` | [`crate::analysis_schema`] — the KR bonds' dilution ledger (RPT-N4) |
+//! | `risk_factors` | `risk_factors.v1` | [`crate::analysis_schema`] — what the company's own filings say could go wrong (RPT-N6) |
 //! | `filing_documents` | `filing_documents.v1` | [`crate::analysis_schema`] |
 //! | `filing_digests` | `filing_digests.v1` | [`crate::analysis_schema`] |
 //! | `provider_cache` | `provider_cache.v1` | [`crate::analysis_schema`] |
@@ -81,7 +83,7 @@ use stock_domain::arrow_schema::{
     Timeframe, bars_schema, bars_schema_v2, break_verdicts_schema, candidates_schema,
     corporate_actions_schema, daily_values_schema, dart_list_receipts_schema, decisions_schema,
     events_schema, features_schema, fundamentals_schema, investor_flows_schema,
-    regular_session_values_schema, relations_schema, sec_fetch_receipts_schema,
+    regular_session_values_schema, relations_schema, sec_fetch_receipts_schema, segments_schema,
     symbol_master_schema, volume_profiles_schema,
 };
 use stock_domain::canonical;
@@ -102,19 +104,21 @@ use crate::analysis_schema::{
     FUNDAMENTAL_PERIODS_V1, FUNDAMENTAL_PERIODS_V2, INSTRUMENT_REFERENCE_DATASET,
     INSTRUMENT_REFERENCE_V1, INSTRUMENT_REFERENCE_V2, INSTRUMENT_REFERENCE_V3,
     KNOWLEDGE_EVENTS_DATASET, KNOWLEDGE_EVENTS_V1, MOVER_CAPTURE_DATASET, MOVER_CAPTURE_V1,
-    OWNERSHIP_DATASET, OWNERSHIP_V1, PROVIDER_CACHE_DATASET, PROVIDER_CACHE_V1, SEC_FACTS_DATASET,
-    SEC_FACTS_V1, SETUP_EVENTS_DATASET, SETUP_EVENTS_V1, STATEMENTS_DATASET, STATEMENTS_V1,
-    TAG_EDGE_OBS_DATASET, TAG_EDGE_OBS_V1, TAG_EDGE_STATS_DATASET, TAG_EDGE_STATS_V1,
-    acc_inputs_rows_schema_v1, analysis_artifacts_schema_v1, analysis_deep_schema_v1,
-    analysis_evaluations_schema_v1, analysis_scores_schema_v1, analysis_universe_schema_v1,
-    analysis_universe_schema_v2, analysis_universe_schema_v3, analysis_universe_schema_v4,
-    chart_latest_schema_v1, chart_series_schema_v1, company_report_schema_v1, consensus_schema_v1,
+    OWNERSHIP_DATASET, OWNERSHIP_V1, PROVIDER_CACHE_DATASET, PROVIDER_CACHE_V1,
+    RISK_FACTORS_DATASET, RISK_FACTORS_V1, SEC_FACTS_DATASET, SEC_FACTS_V1, SETUP_EVENTS_DATASET,
+    SETUP_EVENTS_V1, STATEMENTS_DATASET, STATEMENTS_V1, TAG_EDGE_OBS_DATASET, TAG_EDGE_OBS_V1,
+    TAG_EDGE_STATS_DATASET, TAG_EDGE_STATS_V1, acc_inputs_rows_schema_v1,
+    analysis_artifacts_schema_v1, analysis_deep_schema_v1, analysis_evaluations_schema_v1,
+    analysis_scores_schema_v1, analysis_universe_schema_v1, analysis_universe_schema_v2,
+    analysis_universe_schema_v3, analysis_universe_schema_v4, chart_latest_schema_v1,
+    chart_series_schema_v1, company_report_schema_v1, consensus_schema_v1,
     core_screen_rows_schema_v1, core_screen_schema_v1, dilution_schema_v1, edge_events_schema_v1,
     edge_stats_schema_v1, filing_digests_schema_v1, filing_documents_schema_v1,
     fundamental_periods_schema_v1, fundamental_periods_schema_v2, instrument_reference_schema_v1,
     instrument_reference_schema_v2, instrument_reference_schema_v3, knowledge_events_schema_v1,
-    mover_capture_schema_v1, ownership_schema_v1, provider_cache_schema_v1, sec_facts_schema_v1,
-    setup_events_schema_v1, statements_schema_v1, tag_edge_obs_schema_v1, tag_edge_stats_schema_v1,
+    mover_capture_schema_v1, ownership_schema_v1, provider_cache_schema_v1, risk_factors_schema_v1,
+    sec_facts_schema_v1, setup_events_schema_v1, statements_schema_v1, tag_edge_obs_schema_v1,
+    tag_edge_stats_schema_v1,
 };
 use crate::error::LakeError;
 
@@ -144,6 +148,9 @@ pub const EVENTS_V1: &str = "events.v1";
 pub const CORPORATE_ACTIONS_V1: &str = "corporate_actions.v1";
 /// Company relationship edges, first contract (DAT-24).
 pub const RELATIONS_V1: &str = "relations.v1";
+/// One filing's segment/product breakdown of a metric for a fiscal period,
+/// first contract (`stock_domain::canonical::SEGMENTS_DATASET`).
+pub const SEGMENTS_V1: &str = "segments.v1";
 /// Per-session values beside the bars, keyed by ticker, first contract
 /// (`stock_domain::canonical::DAILY_VALUES_DATASET`).
 pub const DAILY_VALUES_V1: &str = "daily_values.v1";
@@ -210,7 +217,7 @@ pub const STREAM_COVERAGE_DATASET: &str = "stream_coverage";
 pub const STREAM_COVERAGE_V1: &str = "stream_coverage.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 54] = [
+pub const KNOWN: [(&str, &[&str]); 59] = [
     ("bars", &[BARS_V1, BARS_V2]),
     // Extended-session (pre-/after-market) minutes: the `bars` columns, kept
     // out of `bars` whose minutes every reader takes as the regular session
@@ -246,6 +253,7 @@ pub const KNOWN: [(&str, &[&str]); 54] = [
         &[CORPORATE_ACTIONS_V1],
     ),
     (canonical::RELATIONS_DATASET, &[RELATIONS_V1]),
+    (canonical::SEGMENTS_DATASET, &[SEGMENTS_V1]),
     (canonical::DAILY_VALUES_DATASET, &[DAILY_VALUES_V1]),
     (canonical::INVESTOR_FLOWS_DATASET, &[INVESTOR_FLOWS_V1]),
     (canonical::BREAK_VERDICTS_DATASET, &[BREAK_VERDICTS_V1]),
@@ -341,6 +349,8 @@ pub const KNOWN: [(&str, &[&str]); 54] = [
     (OWNERSHIP_DATASET, &[OWNERSHIP_V1]),
     // RPT-N4: the KR bonds' dilution ledger (issue terms, refixings, conversions).
     (DILUTION_DATASET, &[DILUTION_V1]),
+    // RPT-N6: what the company's own filings say could go wrong.
+    (RISK_FACTORS_DATASET, &[RISK_FACTORS_V1]),
 ];
 
 /// Dataset of the collector's REST minute tape (`stock_stream::tape`).
@@ -770,6 +780,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
             Ok(corporate_actions_schema())
         }
         (canonical::RELATIONS_DATASET, RELATIONS_V1) => Ok(relations_schema()),
+        (canonical::SEGMENTS_DATASET, SEGMENTS_V1) => Ok(segments_schema()),
         (canonical::DAILY_VALUES_DATASET, DAILY_VALUES_V1) => Ok(daily_values_schema()),
         (canonical::INVESTOR_FLOWS_DATASET, INVESTOR_FLOWS_V1) => Ok(investor_flows_schema()),
         (canonical::BREAK_VERDICTS_DATASET, BREAK_VERDICTS_V1) => Ok(break_verdicts_schema()),
@@ -843,6 +854,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         (CONSENSUS_DATASET, CONSENSUS_V1) => Ok(consensus_schema_v1()),
         (OWNERSHIP_DATASET, OWNERSHIP_V1) => Ok(ownership_schema_v1()),
         (DILUTION_DATASET, DILUTION_V1) => Ok(dilution_schema_v1()),
+        (RISK_FACTORS_DATASET, RISK_FACTORS_V1) => Ok(risk_factors_schema_v1()),
         _ => Err(LakeError::UnknownSchemaVersion {
             dataset: dataset.to_string(),
             schema_version: schema_version.to_string(),
@@ -859,7 +871,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
 /// an arm in [`dataset_rules`]; a dataset in neither is refused at commit
 /// (`every_known_dataset_declares_its_row_rules` keeps the two in step, so a
 /// new dataset cannot slip through with no validation at all).
-pub const NO_ROW_RULES: [&str; 42] = [
+pub const NO_ROW_RULES: [&str; 46] = [
     "bars",
     BARS_EXT_DATASET,
     BARS_REST_DATASET,
@@ -905,6 +917,7 @@ pub const NO_ROW_RULES: [&str; 42] = [
     CONSENSUS_DATASET,
     OWNERSHIP_DATASET,
     DILUTION_DATASET,
+    RISK_FACTORS_DATASET,
 ];
 
 /// The row rules of a `dataset` that declares some — `None` when it declares
@@ -925,6 +938,8 @@ pub(crate) fn dataset_rules(
                 .and_then(|()| canonical::validate_partition(dataset, partition, batches))
         }
         canonical::RELATIONS_DATASET => canonical::validate_relations_batches(batches)
+            .and_then(|()| canonical::validate_partition(dataset, partition, batches)),
+        canonical::SEGMENTS_DATASET => canonical::validate_segments_batches(batches)
             .and_then(|()| canonical::validate_partition(dataset, partition, batches)),
         canonical::DAILY_VALUES_DATASET => canonical::validate_daily_values_batches(batches)
             .and_then(|()| canonical::validate_partition(dataset, partition, batches)),
@@ -992,6 +1007,9 @@ pub fn validate_rows(
     }
     if dataset == canonical::RELATIONS_DATASET {
         validate_canonical_json(batches, "relations", "attrs_json")?;
+    }
+    if dataset == canonical::SEGMENTS_DATASET {
+        validate_canonical_json(batches, "segments", "attrs_json")?;
     }
     Ok(())
 }

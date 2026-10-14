@@ -81,6 +81,26 @@
 //! code while Shadow and paper run and the live accounts stay unavailable. It
 //! leaves no orphan record (it is not this supervisor's child). Without the
 //! table nothing changes.
+//!
+//! # The adopted execd
+//!
+//! A deployment declaring `isolated_service_identity = true` runs execd — the
+//! Shadow venues' and the paper venues' — as its own Windows principal too
+//! (owner decision 7, 2026-10-15: turning live ON must not turn paper off), so
+//! `stockctl.toml` carries `[execd_task]` and execd is **adopted** like the
+//! live execd ([`adopt`], [`adopt::AdoptedRole::Primary`]): its task is run
+//! where it would have been spawned, it is spoken to over its control pipe,
+//! ended through its task, and never recorded or terminated. It stays the boot
+//! gate execd always was — the runtime and execd must complete the execution
+//! handshake inside `start_timeout_ms`; a task that does not run refuses the
+//! boot at once (`PAPER_EXECD_TASK_RUN_FAILED`), a control pipe that does not
+//! come (`PAPER_EXECD_NOT_ADOPTED`, or `PAPER_EXECD_PIPE_REFUSED` when another
+//! principal serves it) or drops (`PAPER_EXECD_PIPE_CLOSED`) refuses it with
+//! that code, the way an execd that does not start or exits during boot does;
+//! serving, it is brought back by its task under the restart budget and a
+//! spent budget fails the platform. The one decision between the two ways is
+//! [`Supervisor::new`]'s: without `[execd_task]` — every deployment that does
+//! not declare the isolation — execd is spawned exactly as before.
 
 pub mod adopt;
 pub mod attestation;
@@ -245,7 +265,7 @@ struct Managed {
     /// brought back. Set for a service the supervisor has given up on but whose
     /// death does not end the platform ([`Supervisor::supervise_children`]).
     exhausted: bool,
-    /// The live execd's adoption ([`adopt`]): `Some` for a child this
+    /// An adopted execd's adoption ([`adopt`]): `Some` for a child this
     /// supervisor does not spawn, which is up while its control pipe is.
     adoption: Option<adopt::Adoption>,
     /// The adopted child's control pipe was connected at the last pump.
@@ -307,11 +327,26 @@ impl Managed {
         self.running.is_some() || self.adopted_up
     }
 
+    /// The role this child was adopted in, when it was ([`adopt::AdoptedRole`]).
+    fn adopted_role(&self) -> Option<adopt::AdoptedRole> {
+        self.adoption.as_ref().map(adopt::Adoption::role)
+    }
+
+    /// Whether this child is bound by the execution handshake and gates the
+    /// boot: it owns execution state and is not the live execd — the Shadow /
+    /// paper execd whether spawned or adopted ([`adopt::AdoptedRole::gates_boot`]).
+    fn gates_handshake(&self) -> bool {
+        self.owns_execution_state()
+            && self
+                .adopted_role()
+                .is_none_or(adopt::AdoptedRole::gates_boot)
+    }
+
     /// An adopted live execd still up whose status file states a `BUY` whose
     /// cancel is in flight (re-audit 4): its task is not ended yet.
     fn live_buy_cancel_in_flight(&self) -> bool {
         self.up()
-            && self.adoption.is_some()
+            && self.adopted_role() == Some(adopt::AdoptedRole::Live)
             && self
                 .own_state_dir
                 .as_deref()
@@ -320,7 +355,9 @@ impl Managed {
 
     /// Runs the adopted child's task and gives it `start_timeout` to connect
     /// its control pipe (opened once, kept for the supervisor's life). A task
-    /// that does not run is recorded, never raised: the platform goes on.
+    /// that does not run is recorded as this child's fault with its role's
+    /// code; whether that refuses the boot is the caller's
+    /// ([`Supervisor::start_execd`]).
     fn start_adopted(&mut self, start_timeout: Duration) {
         let Some(adoption) = self.adoption.as_mut() else {
             return;
@@ -328,13 +365,55 @@ impl Managed {
         if let Some(lines) = adoption.open() {
             self.lines = Some(lines);
         }
-        match adopt::run_task(adoption.task()) {
+        match adoption.run_task() {
             Ok(()) => {}
             Err(why) => {
-                self.fault = Some(format!("{}: {why}", adopt::LIVE_EXECD_TASK_RUN_FAILED));
+                self.fault = Some(format!("{}: {why}", adoption.role().task_run_failed()));
             }
         }
         self.adopt_deadline = Some(Instant::now() + start_timeout);
+    }
+
+    /// Why a boot-gating adopted child ([`Managed::gates_handshake`]) is not
+    /// up, with its role's code: its task's failed run or its dropped pipe
+    /// (its fault), a pipe another principal serves (its connection's note),
+    /// or no pipe yet. `None` when it is up, or it is not adopted, or it gates
+    /// nothing, or its task has not been run yet (the boot has not reached it).
+    fn adoption_shortfall(&self) -> Option<String> {
+        let adoption = self.adoption.as_ref()?;
+        if self.up() || !adoption.role().gates_boot() {
+            return None;
+        }
+        if self.adopt_deadline.is_none() && self.started_at_ns.is_none() {
+            return None;
+        }
+        let role = adoption.role();
+        Some(match (&self.fault, adoption.note()) {
+            (Some(fault), _) => fault.clone(),
+            (None, Some(note)) => note,
+            (None, None) if self.started_at_ns.is_some() => format!(
+                "{}: {}'s control pipe closed in state {}",
+                role.pipe_closed(),
+                role.named(),
+                self.lifecycle_state().unwrap_or("NO_SNAPSHOT")
+            ),
+            (None, None) => format!(
+                "{}: no control pipe from the process {} starts",
+                role.not_adopted(),
+                adoption.task()
+            ),
+        })
+    }
+
+    /// Whether a boot-gating adopted child has failed the boot already: its
+    /// pipe came and dropped (an execd that exited during boot), or its task
+    /// was run `start_timeout_ms` ago and no pipe came.
+    fn adoption_failed_boot(&self) -> bool {
+        self.adoption_shortfall().is_some()
+            && (self.started_at_ns.is_some()
+                || self
+                    .adopt_deadline
+                    .is_some_and(|deadline| Instant::now() >= deadline))
     }
 
     /// The child with its own state directory.
@@ -348,23 +427,29 @@ impl Managed {
         self
     }
 
-    fn spawn(&mut self, state_dir: &Path, now_ns: i64) -> Result<()> {
-        let own = self.own_state_dir.clone();
-        let state_dir = own.as_deref().unwrap_or(state_dir);
-        if own.is_some() {
-            std::fs::create_dir_all(state_dir)?;
-        }
-        let child = Command::new(&self.exe)
+    /// The command [`Managed::spawn`] starts: the image, its state directory
+    /// (its own when it has one, else the supervisor's `state_dir`) and then
+    /// its arguments, in that directory, stdin and stdout piped.
+    fn command(&self, state_dir: &Path) -> Command {
+        let state_dir = self.own_state_dir.as_deref().unwrap_or(state_dir);
+        let mut command = Command::new(&self.exe);
+        command
             .arg(state_dir)
             .args(&self.args)
             .current_dir(state_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(|error| {
-                SupervisorError::Refused(format!("start {}: {error}", self.exe.display()))
-            })?;
+            .stderr(Stdio::inherit());
+        command
+    }
+
+    fn spawn(&mut self, state_dir: &Path, now_ns: i64) -> Result<()> {
+        if let Some(own) = &self.own_state_dir {
+            std::fs::create_dir_all(own)?;
+        }
+        let child = self.command(state_dir).spawn().map_err(|error| {
+            SupervisorError::Refused(format!("start {}: {error}", self.exe.display()))
+        })?;
         self.adopt(child, now_ns)
     }
 
@@ -449,8 +534,9 @@ impl Managed {
                 self.adopted_up = false;
                 if !self.ended_cleanly() {
                     self.fault = Some(format!(
-                        "{}: the live execd's control pipe closed in state {}",
-                        adopt::LIVE_EXECD_PIPE_CLOSED,
+                        "{}: {}'s control pipe closed in state {}",
+                        adoption.role().pipe_closed(),
+                        adoption.role().named(),
                         self.lifecycle_state().unwrap_or("NO_SNAPSHOT")
                     ));
                 }
@@ -548,8 +634,9 @@ impl Managed {
         if let Some(adoption) = self.adoption.as_ref() {
             if !adoption.send(payload) {
                 self.fault = Some(format!(
-                    "{} control write: the live execd's control pipe did not take it",
-                    request.code()
+                    "{} control write: {}'s control pipe did not take it",
+                    request.code(),
+                    adoption.role().named()
                 ));
             }
             return;
@@ -792,17 +879,50 @@ impl Supervisor {
         // shutdown mirror, the reaper — takes it from this vector. The indices
         // are fixed: runtime 0, execd 1, read model 2; then the collector and
         // the Toss account reader, each when configured.
+        // Execd in its own state directory when the file names one (item A,
+        // `deploy::PAPER_EXECD_STATE_DIR`): never the supervisor's own.
+        let mut execd_service = Managed::new(
+            execd,
+            exe(&config.execd_exe, execd)?,
+            config.execd_args.clone(),
+        );
+        if let Some(dir) = &config.execd_state_dir {
+            if dir == state_dir {
+                return Err(SupervisorError::Refused(
+                    "execd_state_dir is the supervisor's own state directory: name execd's own"
+                        .to_string(),
+                ));
+            }
+            execd_service = execd_service.in_own_state_dir(dir.clone());
+        }
+        // THE decision between execd's two ways up (module doc, "The adopted
+        // execd"). No `[execd_task]` — every deployment without
+        // `isolated_service_identity = true` — and execd is the child built above,
+        // spawned as it always was. With it, the same child is adopted: its task
+        // starts it as its own account, in its own state directory.
+        if config.execd_task.is_some() {
+            let task = config.adopted(adopt::AdoptedRole::Primary).ok_or_else(|| {
+                SupervisorError::Refused(
+                    "[execd_task] needs execd_state_dir: the task's execd runs in its own state \
+                     directory"
+                        .to_string(),
+                )
+            })?;
+            execd_service = execd_service.adopting(adopt::Adoption::new(
+                adopt::AdoptedRole::Primary,
+                task.task,
+                task.pipe_namespace,
+                task.sid,
+                task.state_dir,
+            ));
+        }
         let mut services = vec![
             Managed::new(
                 runtime,
                 exe(&config.runtime_exe, runtime)?,
                 config.runtime_args.clone(),
             ),
-            Managed::new(
-                execd,
-                exe(&config.execd_exe, execd)?,
-                config.execd_args.clone(),
-            ),
+            execd_service,
             Managed::new(
                 surface,
                 exe(&config.surface_exe, surface)?,
@@ -843,6 +963,7 @@ impl Supervisor {
                 )
                 .in_own_state_dir(live.state_dir.clone())
                 .adopting(adopt::Adoption::new(
+                    adopt::AdoptedRole::Live,
                     live.task.clone(),
                     live.pipe_namespace.clone(),
                     live.sid.clone(),
@@ -974,8 +1095,9 @@ impl Supervisor {
     fn execution_linked(&self) -> bool {
         self.services
             .iter()
-            // The adopted live execd is no gate: it never holds Shadow up.
-            .filter(|service| service.owns_execution_state() && service.adoption.is_none())
+            // The adopted live execd is no gate: it never holds Shadow up. The
+            // Shadow / paper execd is one, spawned or adopted.
+            .filter(|service| service.gates_handshake())
             .all(Managed::execution_connected)
     }
 
@@ -1027,7 +1149,7 @@ impl Supervisor {
             s.services[0].serving()
         })?;
         let now = now_ns()?;
-        self.execd().spawn(&state_dir, now)?;
+        self.start_execd(&state_dir, now)?;
         // The live execd's task beside it — no gate: adopted when its control
         // pipe comes, a red row (never a refused boot) while it does not.
         let start_timeout = Duration::from_millis(self.config.start_timeout_ms);
@@ -1081,6 +1203,32 @@ impl Supervisor {
         Ok(())
     }
 
+    /// Brings execd up the way [`Supervisor::new`] decided: spawned — exactly
+    /// as always, a start that fails refusing the boot — or, adopted
+    /// (`[execd_task]`), its task run, a run that fails refusing the boot the
+    /// same way (`PAPER_EXECD_TASK_RUN_FAILED`, `schtasks`' own answer). The
+    /// gate after it is the one execd always had: the execution handshake
+    /// inside `start_timeout_ms` ([`Supervisor::wait_until`] names an adopted
+    /// execd's code when its pipe does not come).
+    ///
+    /// # Errors
+    ///
+    /// [`SupervisorError::Refused`] when execd cannot be started.
+    fn start_execd(&mut self, state_dir: &Path, now_ns: i64) -> Result<()> {
+        if self.services[1].adoption.is_none() {
+            return self.execd().spawn(state_dir, now_ns);
+        }
+        let start_timeout = Duration::from_millis(self.config.start_timeout_ms);
+        self.execd().start_adopted(start_timeout);
+        match self.services[1].fault.clone() {
+            Some(fault) => {
+                self.fault = Some(fault.clone());
+                Err(SupervisorError::Refused(fault))
+            }
+            None => Ok(()),
+        }
+    }
+
     /// Pumps children and health until `condition` holds or `deadline` passes.
     fn wait_until(
         &mut self,
@@ -1111,6 +1259,17 @@ impl Supervisor {
                 self.fault = Some(message.clone());
                 return Err(SupervisorError::Refused(message));
             }
+            // An adopted execd that gates the boot: its pipe came and dropped (it
+            // exited), or never came within `start_timeout_ms` of its task's run.
+            if let Some(message) = self
+                .services
+                .iter()
+                .filter(|s| s.adoption_failed_boot())
+                .find_map(Managed::adoption_shortfall)
+            {
+                self.fault = Some(message.clone());
+                return Err(SupervisorError::Refused(message));
+            }
             if Instant::now() >= deadline {
                 let states: Vec<String> = self
                     .services
@@ -1124,8 +1283,16 @@ impl Supervisor {
                         )
                     })
                     .collect();
+                // An adopted gating execd not up names its code first.
+                let adopted: Vec<String> = self
+                    .services
+                    .iter()
+                    .filter_map(Managed::adoption_shortfall)
+                    .map(|why| format!("{why}; "))
+                    .collect();
                 let message = format!(
-                    "{failure} within {}ms [{}]",
+                    "{}{failure} within {}ms [{}]",
+                    adopted.concat(),
                     self.config.start_timeout_ms,
                     states.join("; ")
                 );
@@ -1285,10 +1452,13 @@ impl Supervisor {
             if service.exhausted {
                 continue;
             }
-            // The adopted live execd: brought back by running its task again,
-            // under the same budget — and a spent budget only stops that,
-            // never the platform.
-            if service.adoption.is_some() && !service.up() {
+            // An adopted execd: brought back by running its task again, under
+            // the same budget. For the live execd a spent budget only stops
+            // that, never the platform; the Shadow / paper execd's fails the
+            // platform, as a spawned execd's does.
+            if let Some(role) = service.adopted_role()
+                && !service.up()
+            {
                 if let Some(deadline) = service.adopt_deadline {
                     if Instant::now() < deadline {
                         continue;
@@ -1297,7 +1467,7 @@ impl Supervisor {
                     if service.fault.is_none() {
                         service.fault = Some(format!(
                             "{}: no control pipe within {}ms of running {}",
-                            adopt::LIVE_EXECD_NOT_ADOPTED,
+                            role.not_adopted(),
                             self.config.start_timeout_ms,
                             service.adoption.as_ref().map_or("", adopt::Adoption::task)
                         ));
@@ -1312,12 +1482,18 @@ impl Supervisor {
                     }
                     Some(_) => {}
                     None if service.restarts >= limit => {
-                        service.fault = Some(format!(
+                        let message = format!(
                             "{} not up after {} run(s) of its task; limit is {limit} [{}]",
                             service.child.code(),
                             service.restarts,
                             service.fault.clone().unwrap_or_default()
-                        ));
+                        );
+                        service.fault = Some(message.clone());
+                        if role.gates_boot() {
+                            self.fault = Some(message);
+                            self.phase = Phase::Failed;
+                            return Ok(());
+                        }
                         service.exhausted = true;
                     }
                     None => service.restart_at = Some(Instant::now() + backoff),
@@ -1375,8 +1551,13 @@ impl Supervisor {
             }
         }
         for index in rerun {
-            // No relink deadline: the live execd is no handshake gate.
             self.services[index].start_adopted(start_timeout);
+            // The adopted Shadow / paper execd must re-establish the execution
+            // handshake inside the cold boot's budget, as a respawned execd
+            // must. No relink deadline for the live execd: it is no gate.
+            if self.services[index].gates_handshake() {
+                self.relink_deadline = Some(Instant::now() + start_timeout);
+            }
         }
         for index in restart {
             let now = now_ns()?;
@@ -1566,16 +1747,18 @@ impl Supervisor {
             }
             // An adopted child is never signalled: its task is ended.
             if let Some(adoption) = service.adoption.as_ref() {
-                // Re-audit 4: what it may leave working is stated loudly and
-                // recorded for the next boot before the task ends.
-                if let Some(dir) = service.own_state_dir.as_deref() {
+                // Re-audit 4: what the live execd may leave working is stated
+                // loudly and recorded for the next boot before the task ends.
+                if adoption.role() == adopt::AdoptedRole::Live
+                    && let Some(dir) = service.own_state_dir.as_deref()
+                {
                     let now = now_ns().unwrap_or(self.started_at_ns);
                     eprintln!(
                         "{}",
                         crate::live_config::record_forced_stop(dir, "stockctl", now)
                     );
                 }
-                service.fault = Some(match adopt::end_task(adoption.task()) {
+                service.fault = Some(match adoption.end_task() {
                     Ok(()) => format!("did not exit within {budget}ms of STOP; its task was ended"),
                     Err(why) => format!(
                         "did not exit within {budget}ms of STOP; ending its task failed: {why}"
@@ -1846,6 +2029,335 @@ mod tests {
                 "round {round}: {fault:?}"
             );
         }
+    }
+
+    /// A state directory of one test, removed when it ends.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Scratch {
+            let path = std::env::temp_dir().join(format!("stockctl-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("scratch directory");
+            Scratch(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const EXECD_ARGS: [&str; 8] = [
+        "--deployment",
+        r"C:\stock\deploy\host_deployment.json",
+        "--pipe",
+        "stockbot-test",
+        "--runtime-sid",
+        "S-1-5-21-1-2-3-1001",
+        "--execd-sid",
+        "S-1-5-21-1-2-3-1002",
+    ];
+
+    /// The deployed `stockctl.toml`'s shape: execd in its own state directory,
+    /// with `[execd_task]` when `adopted`.
+    fn stockctl_toml(state_dir: &Path, adopted: bool) -> Config {
+        Config {
+            runtime_exe: Some(PathBuf::from(r"C:\stock\bin\stock-runtime.exe")),
+            execd_exe: Some(PathBuf::from(r"C:\stock\bin\stock-execd.exe")),
+            surface_exe: Some(PathBuf::from(r"C:\stock\bin\stock-surface.exe")),
+            runtime_args: vec!["--pipe".to_owned(), "stockbot-test".to_owned()],
+            execd_args: EXECD_ARGS.iter().map(|arg| (*arg).to_owned()).collect(),
+            execd_state_dir: Some(state_dir.join("paper-execd")),
+            execd_task: adopted.then(|| config::ExecdTaskConfig {
+                task: r"\STOCK\STOCK Paper execd".to_owned(),
+                pipe_namespace: "stockbot-test".to_owned(),
+                sid: "S-1-5-21-1-2-3-1002".to_owned(),
+            }),
+            tick_ms: 5,
+            stop_timeout_ms: 50,
+            ..Config::default()
+        }
+    }
+
+    fn task_missing(task: &str) -> std::result::Result<(), String> {
+        Err(format!(
+            "schtasks /Run /TN {task} exit Some(1): ERROR: The system cannot find the file \
+             specified."
+        ))
+    }
+
+    fn task_runs(_: &str) -> std::result::Result<(), String> {
+        Ok(())
+    }
+
+    static TASK_ENDED: AtomicBool = AtomicBool::new(false);
+
+    fn task_ends(_: &str) -> std::result::Result<(), String> {
+        TASK_ENDED.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// The adopted execd's connection stood in for: a task that runs (or, with
+    /// `run`, the given answer), a control pipe the test drives.
+    fn stand_in(
+        supervisor: &mut Supervisor,
+        run: adopt::TaskCommand,
+    ) -> (mpsc::Sender<String>, tokio::sync::mpsc::Receiver<String>) {
+        let execd = &mut supervisor.services[1];
+        let mut adoption = execd
+            .adoption
+            .take()
+            .expect("adopted")
+            .with_task_commands(run, task_ends);
+        // Not connected until the test says so.
+        let (lines, said, requests) = adoption.channels_for_test();
+        execd.lines = Some(lines);
+        execd.adoption = Some(adoption);
+        (said, requests)
+    }
+
+    /// The adopted execd's control pipe as the test sets it: connected or not.
+    fn pipe(supervisor: &Supervisor, connected: bool) {
+        let adoption = supervisor.services[1].adoption.as_ref().expect("adopted");
+        if connected {
+            adoption.connect_for_test(4242);
+        } else {
+            adoption.disconnect_for_test();
+        }
+    }
+
+    /// Owner decision 7: without `[execd_task]` — every deployment without
+    /// `isolated_service_identity = true`, today's install — execd is the
+    /// child it always was, spawned with the same command: its image, its own
+    /// state directory, then its arguments in order, in that directory. And so
+    /// is every other child.
+    #[test]
+    fn without_an_execd_task_execd_is_spawned_with_the_same_command() {
+        let scratch = Scratch::new("spawn-pin");
+        let mut supervisor = Supervisor::new(&scratch.0, stockctl_toml(&scratch.0, false))
+            .expect("owns the directory");
+        let execd = &supervisor.services[1];
+        assert_eq!(execd.child, Child::Service(ServiceKind::Execd));
+        assert!(execd.adoption.is_none(), "spawned, not adopted");
+        assert!(execd.gates_handshake(), "the boot gate it always was");
+        let own = scratch.0.join("paper-execd");
+        let command = execd.command(&scratch.0);
+        assert_eq!(
+            command.get_program(),
+            std::ffi::OsStr::new(r"C:\stock\bin\stock-execd.exe")
+        );
+        let mut expected = vec![own.as_os_str().to_owned()];
+        expected.extend(EXECD_ARGS.iter().map(std::ffi::OsString::from));
+        let args: Vec<std::ffi::OsString> = command.get_args().map(ToOwned::to_owned).collect();
+        assert_eq!(
+            args, expected,
+            "state directory first, then execd_args as written"
+        );
+        assert_eq!(command.get_current_dir(), Some(own.as_path()));
+        // The runtime: the supervisor's own directory, its arguments after it.
+        let runtime = supervisor.services[0].command(&scratch.0);
+        let args: Vec<&std::ffi::OsStr> = runtime.get_args().collect();
+        assert_eq!(
+            args,
+            [
+                scratch.0.as_os_str(),
+                std::ffi::OsStr::new("--pipe"),
+                std::ffi::OsStr::new("stockbot-test"),
+            ]
+        );
+        assert_eq!(runtime.get_current_dir(), Some(scratch.0.as_path()));
+        supervisor.release();
+    }
+
+    /// Owner decision 7: with `[execd_task]` execd is adopted, not spawned — up
+    /// while its control pipe is, its health read from that pipe and its
+    /// requests written to it — and it gates the execution handshake as the
+    /// spawned execd does (the live execd still does not).
+    #[test]
+    fn an_execd_task_adopts_execd_and_its_pipes_health_gates_the_handshake() {
+        let scratch = Scratch::new("adopt-health");
+        let mut supervisor = Supervisor::new(&scratch.0, stockctl_toml(&scratch.0, true))
+            .expect("owns the directory");
+        assert_eq!(
+            supervisor.services[1].adopted_role(),
+            Some(adopt::AdoptedRole::Primary)
+        );
+        assert!(supervisor.services[1].gates_handshake());
+        assert!(
+            supervisor.services[0].adoption.is_none(),
+            "the runtime is spawned"
+        );
+        assert!(
+            supervisor.services[2].adoption.is_none(),
+            "the read model is spawned"
+        );
+        let (said, mut requests) = stand_in(&mut supervisor, task_runs);
+        // Before its task is run (the runtime still booting) it names no shortfall.
+        assert_eq!(supervisor.services[1].adoption_shortfall(), None);
+        let state_dir = scratch.0.clone();
+        supervisor
+            .start_execd(&state_dir, 1)
+            .expect("its task runs: no refusal");
+        assert!(!supervisor.services[1].up(), "no control pipe yet");
+        assert!(!supervisor.execution_linked());
+        // Its pipe connects: adopted, and its snapshots are its health.
+        pipe(&supervisor, true);
+        supervisor.services[1].pump(2);
+        assert!(supervisor.services[1].up(), "up while its control pipe is");
+        assert_eq!(supervisor.services[1].pid, Some(4242));
+        said.send(r#"{"lifecycle_state":"READY","execution_connected":true}"#.to_owned())
+            .expect("a snapshot line");
+        supervisor.services[1].pump(3);
+        assert!(supervisor.services[1].execution_connected());
+        assert!(
+            !supervisor.execution_linked(),
+            "the runtime has not linked yet"
+        );
+        supervisor.services[0].ingest(
+            r#"{"lifecycle_state":"READY","execution_connected":true}"#,
+            3,
+        );
+        assert!(
+            supervisor.execution_linked(),
+            "the gate holds on the pipe's health"
+        );
+        // Requests travel the pipe.
+        supervisor.services[1].send(&Request::Health);
+        let probe = requests.try_recv().expect("a HEALTH request on the pipe");
+        assert!(probe.contains("HEALTH"), "{probe}");
+        supervisor.begin_drain();
+        let drain = requests.try_recv().expect("a DRAIN request on the pipe");
+        assert!(drain.contains("DRAIN"), "{drain}");
+        // Its health row says it was adopted, and by which task.
+        let meta = supervisor.services[1].meta(0, 4, 5_000);
+        let adopted = meta.adopted.expect("adopted meta");
+        assert_eq!(adopted.task, r"\STOCK\STOCK Paper execd");
+        assert!(adopted.control_connected);
+        // A stop it does not follow ends its task - never a terminate - and no
+        // live execd's forced-stop record is written into its directory.
+        TASK_ENDED.store(false, Ordering::SeqCst);
+        supervisor.shutdown();
+        assert!(TASK_ENDED.load(Ordering::SeqCst), "its task was ended");
+        let fault = supervisor.services[1].fault.clone().unwrap_or_default();
+        assert!(fault.contains("its task was ended"), "{fault}");
+        assert!(
+            !scratch
+                .0
+                .join("paper-execd")
+                .join(crate::live_config::LIVE_FORCED_STOP_FILE)
+                .exists()
+        );
+        supervisor.release();
+    }
+
+    /// Owner decision 7: an adopted execd whose task does not run (not
+    /// registered) refuses the boot at once with its code, as a spawn that
+    /// fails does; a task that runs and no control pipe within
+    /// `start_timeout_ms` refuses it with `PAPER_EXECD_NOT_ADOPTED`, and a
+    /// pipe that came and dropped with `PAPER_EXECD_PIPE_CLOSED`.
+    #[test]
+    fn an_adopted_execd_that_does_not_come_up_refuses_the_boot_with_its_code() {
+        // One state directory per supervisor: a directory this process owned
+        // once is refused to it again (its record names a live owner).
+        let scratch = Scratch::new("adopt-unregistered");
+        let state_dir = scratch.0.clone();
+        // Not registered.
+        let mut supervisor = Supervisor::new(&state_dir, stockctl_toml(&state_dir, true))
+            .expect("owns the directory");
+        let _pipe = stand_in(&mut supervisor, task_missing);
+        let refused = supervisor
+            .start_execd(&state_dir, 1)
+            .expect_err("a task that does not run");
+        let refused = refused.to_string();
+        assert!(
+            refused.starts_with(adopt::PAPER_EXECD_TASK_RUN_FAILED),
+            "{refused}"
+        );
+        assert!(
+            refused.contains("cannot find"),
+            "schtasks' own answer: {refused}"
+        );
+        assert_eq!(supervisor.fault.as_deref(), Some(refused.as_str()));
+        supervisor.release();
+        drop(supervisor);
+
+        // Run, and no control pipe within start_timeout_ms.
+        let scratch = Scratch::new("adopt-no-pipe");
+        let state_dir = scratch.0.clone();
+        let mut quick = stockctl_toml(&state_dir, true);
+        quick.start_timeout_ms = 1;
+        let mut supervisor = Supervisor::new(&state_dir, quick).expect("owns the directory");
+        let _pipe = stand_in(&mut supervisor, task_runs);
+        supervisor
+            .start_execd(&state_dir, 1)
+            .expect("its task runs");
+        std::thread::sleep(Duration::from_millis(20));
+        let refused = supervisor
+            .wait_until(
+                Instant::now() + Duration::from_secs(30),
+                "the runtime and execd did not complete the execution handshake",
+                Supervisor::execution_linked,
+            )
+            .expect_err("no control pipe")
+            .to_string();
+        assert!(
+            refused.starts_with(adopt::PAPER_EXECD_NOT_ADOPTED),
+            "{refused}"
+        );
+        assert!(refused.contains(r"\STOCK\STOCK Paper execd"), "{refused}");
+        supervisor.release();
+        drop(supervisor);
+
+        // Its pipe came and dropped before the handshake: an execd that exited.
+        let scratch = Scratch::new("adopt-pipe-closed");
+        let state_dir = scratch.0.clone();
+        let mut supervisor = Supervisor::new(&state_dir, stockctl_toml(&state_dir, true))
+            .expect("owns the directory");
+        let _pipe = stand_in(&mut supervisor, task_runs);
+        supervisor
+            .start_execd(&state_dir, 1)
+            .expect("its task runs");
+        pipe(&supervisor, true);
+        supervisor.services[1].pump(2);
+        assert!(supervisor.services[1].up());
+        pipe(&supervisor, false);
+        let refused = supervisor
+            .wait_until(
+                Instant::now() + Duration::from_secs(30),
+                "the runtime and execd did not complete the execution handshake",
+                Supervisor::execution_linked,
+            )
+            .expect_err("its pipe dropped during boot")
+            .to_string();
+        assert!(
+            refused.starts_with(adopt::PAPER_EXECD_PIPE_CLOSED),
+            "{refused}"
+        );
+        supervisor.release();
+    }
+
+    /// The live execd stays what it was: adopted, and no gate.
+    #[test]
+    fn the_adopted_live_execd_still_gates_nothing() {
+        let scratch = Scratch::new("adopt-live");
+        let mut with_live = stockctl_toml(&scratch.0, true);
+        with_live.live_execd = Some(config::LiveExecdConfig {
+            exe: Some(PathBuf::from(r"C:\stock\bin\stock-execd-live.exe")),
+            state_dir: scratch.0.join("live-execd"),
+            args: Vec::new(),
+            task: r"\STOCK\STOCK Live execd".to_owned(),
+            pipe_namespace: "stockbot-test-live".to_owned(),
+            sid: "S-1-5-21-1-2-3-1003".to_owned(),
+        });
+        let mut supervisor = Supervisor::new(&scratch.0, with_live).expect("owns the directory");
+        let live = supervisor.live_execd().expect("the live execd");
+        assert_eq!(live.adopted_role(), Some(adopt::AdoptedRole::Live));
+        assert!(!live.gates_handshake());
+        assert_eq!(live.adoption_shortfall(), None, "never a boot refusal");
+        assert!(supervisor.services[1].gates_handshake());
+        supervisor.release();
     }
 
     /// A child whose own snapshot already says `STOPPED` is not probed at all.
