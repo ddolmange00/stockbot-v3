@@ -63,6 +63,16 @@
 //! and never the reason the core goes down — it owns no execution state and
 //! can only read the Toss account (GET) into its own store. Its orphan record
 //! is `stockctl.broker_view.json`.
+//!
+//! # The live execd
+//!
+//! With a `[live_execd]` table (a deployment declaring `[[live]]`,
+//! `crate::live_config`) the supervisor also parents `stock-execd-live.exe`
+//! ([`health::Child::LiveExecd`]) in its own state directory. It owns execution
+//! state, so it is execd's peer here: started right after execd, held to the
+//! same execution-handshake gate, told `DRAIN` with execd and `STOP` with it
+//! once settled, and a spent restart budget fails the platform. Its orphan
+//! record is `stockctl.live_execd.json`. Without the table nothing changes.
 
 pub mod attestation;
 pub mod config;
@@ -152,6 +162,7 @@ const fn exe_name(child: Child) -> &'static str {
         Child::Service(ServiceKind::Surface) => "stock-surface.exe",
         Child::Collector => "stock-stream.exe",
         Child::BrokerView => "stock-broker-view.exe",
+        Child::LiveExecd => crate::cutover::LIVE_EXECD_IMAGE,
     }
 }
 
@@ -172,6 +183,9 @@ struct Managed {
     child: Child,
     exe: PathBuf,
     args: Vec<String>,
+    /// The child's own state directory, when it is not the supervisor's (the
+    /// live execd's).
+    own_state_dir: Option<PathBuf>,
     command_hash: String,
     running: Option<Running>,
     /// Kept across the child's exit: the reader thread can still deliver the
@@ -238,6 +252,7 @@ impl Managed {
             child,
             exe,
             args,
+            own_state_dir: None,
             command_hash: hex::encode(digest.finalize()),
             running: None,
             lines: None,
@@ -261,7 +276,23 @@ impl Managed {
         }
     }
 
+    /// The child with its own state directory.
+    fn in_own_state_dir(mut self, state_dir: PathBuf) -> Managed {
+        let mut digest = Sha256::new();
+        digest.update(self.command_hash.as_bytes());
+        digest.update([0]);
+        digest.update(state_dir.as_os_str().as_encoded_bytes());
+        self.command_hash = hex::encode(digest.finalize());
+        self.own_state_dir = Some(state_dir);
+        self
+    }
+
     fn spawn(&mut self, state_dir: &Path, now_ns: i64) -> Result<()> {
+        let own = self.own_state_dir.clone();
+        let state_dir = own.as_deref().unwrap_or(state_dir);
+        if own.is_some() {
+            std::fs::create_dir_all(state_dir)?;
+        }
         let child = Command::new(&self.exe)
             .arg(state_dir)
             .args(&self.args)
@@ -676,6 +707,25 @@ impl Supervisor {
                 reader.args.clone(),
             ));
         }
+        // The live execd last in the vector — the indices above stay fixed —
+        // though it starts right after execd ([`Supervisor::boot`]).
+        if let Some(live) = &config.live_execd {
+            if live.state_dir == state_dir {
+                return Err(SupervisorError::Refused(
+                    "[live_execd] state_dir is the supervisor's own: two execds never share \
+                     one directory"
+                        .to_string(),
+                ));
+            }
+            services.push(
+                Managed::new(
+                    Child::LiveExecd,
+                    exe(&live.exe, Child::LiveExecd)?,
+                    live.args.clone(),
+                )
+                .in_own_state_dir(live.state_dir.clone()),
+            );
+        }
         Ok(Supervisor {
             state_dir: state_dir.to_path_buf(),
             config,
@@ -771,6 +821,23 @@ impl Supervisor {
         &mut self.services[2]
     }
 
+    /// The live execd, when one is configured.
+    fn live_execd(&mut self) -> Option<&mut Managed> {
+        self.services
+            .iter_mut()
+            .find(|service| service.child == Child::LiveExecd)
+    }
+
+    /// `request` to execd and to the live execd, when there is one: the two
+    /// owners of execution state the supervisor carries the runtime's decision
+    /// to.
+    fn send_execds(&mut self, request: &Request) {
+        self.execd().send(request);
+        if let Some(live) = self.live_execd() {
+            live.send(request);
+        }
+    }
+
     /// Whether every service bound by the execution handshake reports it.
     ///
     /// The read model is excluded by [`Managed::owns_execution_state`], not by
@@ -832,6 +899,11 @@ impl Supervisor {
         })?;
         let now = now_ns()?;
         self.execd().spawn(&state_dir, now)?;
+        // The live execd beside it, under the same handshake gate: its own
+        // link to the runtime's live pipe.
+        if let Some(live) = self.live_execd() {
+            live.spawn(&state_dir, now)?;
+        }
         self.wait_until(
             deadline,
             "the runtime and execd did not complete the execution handshake",
@@ -859,6 +931,10 @@ impl Supervisor {
         // lifecycle), not its sync verdict — a Toss outage is its health, not a
         // reason to refuse the platform.
         for index in 3..self.services.len() {
+            // Started with execd above.
+            if self.services[index].child == Child::LiveExecd {
+                continue;
+            }
             let now = now_ns()?;
             self.services[index].spawn(&state_dir, now)?;
             let failure = format!(
@@ -1162,7 +1238,7 @@ impl Supervisor {
         self.shutdown_deadline =
             Some(Instant::now() + Duration::from_millis(self.config.stop_timeout_ms));
         self.stop_read_models();
-        self.execd().send(&Request::Drain);
+        self.send_execds(&Request::Drain);
         self.publish(true);
     }
 
@@ -1199,7 +1275,7 @@ impl Supervisor {
             // The DRAINING snapshot was never seen; execd still has to drain
             // before it is told to stop, and the read model still leaves first.
             self.stop_read_models();
-            self.execd().send(&Request::Drain);
+            self.send_execds(&Request::Drain);
         }
         self.phase = Phase::Stopping;
         self.stop_sent = false;
@@ -1232,11 +1308,11 @@ impl Supervisor {
                         unsettled.join("; ")
                     ));
                 }
-                // Only execd: the runtime stops on its own audited command, and
-                // this sequence is entered because it already did; the read
+                // Only the execds: the runtime stops on its own audited command,
+                // and this sequence is entered because it already did; the read
                 // model was told at the head of the sequence
                 // ([`Supervisor::stop_read_models`]).
-                self.execd().send(&Request::Stop);
+                self.send_execds(&Request::Stop);
                 self.stop_sent = true;
                 self.shutdown_deadline =
                     Some(Instant::now() + Duration::from_millis(self.config.stop_timeout_ms));

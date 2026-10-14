@@ -876,6 +876,28 @@ impl DurableExecution {
                 return Ok(());
             }
         }
+        // The Shadow venue's would-submit is the KIS order body, which states
+        // `DAY` alone: any other time in force is refused by name here, before
+        // preflight — never a payload build that fails on every drive.
+        if request.order.tif() != stock_execution::TimeInForce::Day {
+            let deny = crate::execution::VenueDeny::new(
+                crate::execution::VENUE_TIF_UNSUPPORTED,
+                format!(
+                    "the Shadow venue's would-submit is the KIS order body, which states no {}",
+                    request.order.tif().code()
+                ),
+                !request.plan.purpose.is_new_risk(),
+            );
+            return self.event(
+                &format!("{id}:venue-denied"),
+                id,
+                OrderEvent::PreflightDenied {
+                    reason: chain::json(&deny)?,
+                },
+                now,
+                fault,
+            );
+        }
         let prepared = adapter
             .preflight(&request, now.unix_ns)
             .map_err(|_| HostError::Contract("adapter preflight observation unavailable"))?;

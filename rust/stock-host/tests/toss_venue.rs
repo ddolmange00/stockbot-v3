@@ -663,13 +663,25 @@ fn the_caps_hold_new_risk_and_never_a_protective_exit() {
             .admit(&order_of(&sell, TimeInForce::Day), Purpose::ProtectiveExit)
             .is_ok()
     );
-    // An `IOC` has no Toss counterpart: refused — and for a protective exit an
-    // operator is told.
+    // An `IOC` has no Toss counterpart: refused by its own code — and for a
+    // protective exit an operator is told.
     let refused = venue
         .admit(&order_of(&sell, TimeInForce::Ioc), Purpose::ProtectiveExit)
         .unwrap_err();
-    assert_eq!(refused.reason, "VENUE_ORDER_UNSUPPORTED");
+    assert_eq!(refused.reason, "VENUE_TIF_UNSUPPORTED");
     assert!(refused.escalate);
+    // `OPG` is KR's opening auction: this KR venue takes it; `CLS` is a US
+    // `LIMIT`'s and is refused here, by the same code.
+    assert!(
+        venue
+            .admit(&order_of(&sell, TimeInForce::Opg), Purpose::ProtectiveExit)
+            .is_ok()
+    );
+    let refused = venue
+        .admit(&order_of(&buy, TimeInForce::Cls), Purpose::Add)
+        .unwrap_err();
+    assert_eq!(refused.reason, "VENUE_TIF_UNSUPPORTED");
+    assert!(!refused.escalate, "new risk refused, nobody asked");
 }
 
 // ── the broker-side backup stop ─────────────────────────────────────────────

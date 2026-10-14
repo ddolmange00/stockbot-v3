@@ -67,6 +67,11 @@ pub enum AuthorityRole {
     Runtime,
     Execd,
     DataResearch,
+    /// The live accounts' execd (`crate::live_config`, "The live execd"):
+    /// this release's `stock-execd-live.exe` (`crate::cutover::LIVE_EXECD_IMAGE`),
+    /// the same binary under its own image name so the inventory can tell it
+    /// from the Shadow/paper execd without reading a command line.
+    LiveExecd,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -100,7 +105,7 @@ impl ColdBootInventory {
             ));
         }
         let mut pids = BTreeSet::new();
-        let (mut runtime, mut execd) = (0, 0);
+        let (mut runtime, mut execd, mut live_execd) = (0, 0, 0);
         for process in &self.processes {
             if process.pid == 0 || !pids.insert(process.pid) {
                 return Err(HostError::Contract("ambiguous process inventory"));
@@ -111,10 +116,13 @@ impl ColdBootInventory {
                 }
                 AuthorityRole::Runtime => runtime += 1,
                 AuthorityRole::Execd => execd += 1,
+                AuthorityRole::LiveExecd => live_execd += 1,
                 AuthorityRole::DataResearch => (),
             }
         }
-        if runtime > 1 || execd > 1 {
+        // Two execds at most, and only as one Shadow/paper execd beside one
+        // live execd: each owns its own accounts and its own execution file.
+        if runtime > 1 || execd > 1 || live_execd > 1 {
             return Err(HostError::Contract("duplicate trading authority"));
         }
         Ok(())
@@ -195,6 +203,10 @@ pub struct CredentialOwnership {
     /// never written.
     #[serde(skip)]
     pub execd_paper_credentials: bool,
+    /// Whether execd opened live (Toss) venues and holds their credentials
+    /// ([`Self::with_live_venues`]): measured, never declared, never written.
+    #[serde(skip)]
+    pub execd_live_credentials: bool,
 }
 
 /// 대표님's decision that execd may hold KIS 모의투자 (paper) venue credentials
@@ -245,7 +257,23 @@ impl CredentialOwnership {
         self
     }
 
+    /// The ownership of an execd that opened live venues
+    /// (`crate::live_config`, `[[live]]`): it holds real-money broker
+    /// credentials, which only the isolated service identity covers — the
+    /// paper identity exemption never does (`plan/impl/STAGE-BOUNDARIES.md`
+    /// §9-5).
+    #[must_use]
+    pub fn with_live_venues(mut self, opened: bool) -> Self {
+        if opened {
+            self.execd_live_credentials = true;
+        }
+        self
+    }
+
     pub fn verify(&self) -> Result<()> {
+        if self.execd_live_credentials && !self.isolated_service_identity {
+            return Err(HostError::Contract("broker credential ownership violation"));
+        }
         if self.broker_owner != ServiceKind::Execd
             || self.runtime_has_broker_credentials
             || self.surface_has_broker_credentials
@@ -354,6 +382,7 @@ mod tests {
             isolated_service_identity: isolated,
             paper_identity_exemption: None,
             execd_paper_credentials: false,
+            execd_live_credentials: false,
         }
     }
 
@@ -452,6 +481,72 @@ mod tests {
             exempted(false, false).paper_identity_exemption
         );
         assert!(!parsed.execd_paper_credentials);
+    }
+
+    /// Live venue keys need the isolated identity, whatever else is declared:
+    /// the paper exemption never covers them.
+    #[test]
+    fn live_venue_credentials_need_the_isolated_identity_and_no_exemption_covers_them() {
+        assert!(
+            ownership(true, true)
+                .with_live_venues(true)
+                .verify()
+                .is_ok()
+        );
+        assert!(
+            ownership(false, false)
+                .with_live_venues(true)
+                .verify()
+                .is_err()
+        );
+        assert!(
+            exempted(false, false)
+                .with_live_venues(true)
+                .verify()
+                .is_err(),
+            "the paper exemption does not cover live keys"
+        );
+        assert!(
+            ownership(false, false)
+                .with_live_venues(false)
+                .verify()
+                .is_ok()
+        );
+        let written =
+            serde_json::to_value(ownership(true, true).with_live_venues(true)).expect("serializes");
+        assert!(written.get("execd_live_credentials").is_none(), "{written}");
+    }
+
+    /// One Shadow/paper execd and one live execd may run together; a second
+    /// of either is a duplicate authority.
+    #[test]
+    fn one_execd_of_each_role_and_no_more() {
+        let inventory = |roles: &[AuthorityRole]| ColdBootInventory {
+            observed_at_ns: 10,
+            complete: true,
+            processes: roles
+                .iter()
+                .enumerate()
+                .map(|(index, role)| AuthorityProcess {
+                    pid: u32::try_from(index + 1).expect("pid"),
+                    role: *role,
+                })
+                .collect(),
+            old_autostart_enabled: Some(false),
+        };
+        use AuthorityRole::{Execd, LiveExecd, Runtime};
+        assert!(
+            inventory(&[Runtime, Execd, LiveExecd])
+                .verify(11, 5)
+                .is_ok()
+        );
+        assert!(inventory(&[Runtime, LiveExecd]).verify(11, 5).is_ok());
+        assert!(
+            inventory(&[Runtime, Execd, LiveExecd, LiveExecd])
+                .verify(11, 5)
+                .is_err()
+        );
+        assert!(inventory(&[Runtime, Execd, Execd]).verify(11, 5).is_err());
     }
 
     #[test]

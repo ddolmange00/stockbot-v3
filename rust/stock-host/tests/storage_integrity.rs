@@ -155,6 +155,7 @@ fn sample(host: &mut HostService, now: Time) -> std::result::Result<(), HostErro
             isolated_service_identity: true,
             paper_identity_exemption: None,
             execd_paper_credentials: false,
+            execd_live_credentials: false,
         },
         available_disk_bytes: Some(2_000),
         minimum_disk_bytes: 1_000,

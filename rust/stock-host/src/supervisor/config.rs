@@ -148,6 +148,11 @@ pub struct Config {
     /// supervises one. Absent = not started, no health row.
     #[serde(default)]
     pub broker_view: Option<BrokerViewConfig>,
+    /// The live accounts' execd (`[live_execd]`, `crate::live_config`), when
+    /// the deployment declares `[[live]]`. Absent = not started, no health row
+    /// — every deployment without a live account.
+    #[serde(default)]
+    pub live_execd: Option<LiveExecdConfig>,
     /// `[log]`: the supervisor's and its children's stderr into rotated files
     /// (`supervisor::log_capture`). Absent = stderr stays whatever the
     /// launcher gave `stockctl` (the 2026-09-27..10-01 `stack.err.log` grew to
@@ -209,6 +214,30 @@ pub struct BrokerViewConfig {
     pub args: Vec<String>,
 }
 
+/// `[live_execd]`: the live accounts' execd (`stock-execd-live.exe`, the
+/// execd image under its own name, run with `--execd-role live`).
+///
+/// It owns execution state — its own `execution.sqlite` in its own state
+/// directory — so it is parented like execd: started right after execd and
+/// held to the same execution-handshake gate (its link to the runtime's live
+/// pipe), told `DRAIN` with execd and `STOP` with it once settled — a working
+/// protective sell is left working, as execd's are — and a restart budget it
+/// spends takes the platform down like execd's would. Its arguments pass
+/// through unparsed after its own state directory.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveExecdConfig {
+    /// `stock-execd-live.exe`. Defaults to the sibling of the running `stockctl`.
+    #[serde(default)]
+    pub exe: Option<PathBuf>,
+    /// Its own state directory (absolute) — never the supervisor's: two
+    /// execds never share an execution file or a process lock.
+    pub state_dir: PathBuf,
+    /// Arguments appended after its state directory.
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
 /// `[collector]`: the `stock-stream.exe` child.
 ///
 /// Started last and stopped first, like the read model: it owns no execution
@@ -252,6 +281,7 @@ impl Default for Config {
             legacy_task_store: None,
             collector: None,
             broker_view: None,
+            live_execd: None,
             log: None,
         }
     }
@@ -307,6 +337,11 @@ impl Config {
             if log.keep == 0 {
                 return Err("[log] keep must be at least 1".to_string());
             }
+        }
+        if let Some(live) = &self.live_execd
+            && !live.state_dir.is_absolute()
+        {
+            return Err("[live_execd] state_dir must be an absolute path".to_string());
         }
         if self.legacy_markers.iter().any(|m| m.trim().is_empty()) {
             return Err("legacy_markers must not contain a blank fragment".to_string());

@@ -601,6 +601,12 @@ pub enum BrokerCancelOutcome {
     },
 }
 
+/// A venue's refusal of an order whose time in force it cannot state: the KIS
+/// paper venue and the Shadow venue's would-submit (the KIS body) take `DAY`
+/// alone; Toss takes `DAY`, `OPG` (KR) and `CLS` (US `LIMIT`). Escalated when
+/// the order was a protective exit — it can never go as asked.
+pub const VENUE_TIF_UNSUPPORTED: &str = "VENUE_TIF_UNSUPPORTED";
+
 /// A venue's own refusal of an order before preflight — a capability of the
 /// venue the order does not meet (the paper contest's tradable list). Recorded
 /// as `PreflightDenied` with this value as its reason, in the same shape as a

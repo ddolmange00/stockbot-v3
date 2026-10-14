@@ -311,8 +311,9 @@ pub fn tif_rule(market: MarketId, order_type: TossOrderType, tif: TossTif) -> Re
     }
 }
 
-/// The Toss `timeInForce` of an execd order: `DAY` for `DAY`; `IOC`/`FOK` have
-/// no Toss counterpart and are refused, never approximated.
+/// The Toss `timeInForce` of an execd order: `DAY`, `OPG` and `CLS` as
+/// themselves (whether the market and order type take them is [`tif_rule`]'s);
+/// `IOC`/`FOK` have no Toss counterpart and are refused, never approximated.
 ///
 /// # Errors
 ///
@@ -320,6 +321,8 @@ pub fn tif_rule(market: MarketId, order_type: TossOrderType, tif: TossTif) -> Re
 pub fn toss_tif(tif: TimeInForce) -> Result<TossTif, String> {
     match tif {
         TimeInForce::Day => Ok(TossTif::Day),
+        TimeInForce::Opg => Ok(TossTif::Opg),
+        TimeInForce::Cls => Ok(TossTif::Cls),
         other => Err(format!("{} has no Toss timeInForce", other.code())),
     }
 }
@@ -1062,6 +1065,21 @@ pub struct LiveVenueStatus {
     pub reason_code: Option<&'static str>,
     /// The account's ON as read now (`ON`, `OFF`, `UNREADABLE`).
     pub approval: &'static str,
+    /// The `LIVE_ENABLE` / `LIVE_DISABLE` command the ON as read rests on;
+    /// `None` when no command ever set it (OFF by default) or it is unreadable.
+    pub approval_command_id: Option<String>,
+    /// Since when it holds (the command's `approved_at_ns` / `revoked_at_ns`),
+    /// Unix ns; `None` with no command.
+    pub approval_since_ns: Option<i64>,
+    /// The broker refused the token (`401`) at this instant, and no answer
+    /// came since; `None` while the token is accepted or nothing was asked yet.
+    pub token_rejected_at_ns: Option<i64>,
+    /// When the account's newest whole answer arrived (the older of buying
+    /// power and holdings); `None` before both.
+    pub account_answered_at_ns: Option<i64>,
+    /// When the order lists (`OPEN` and `CLOSED`) were last both received
+    /// whole — the broker side of the orders' reconcile; `None` before both.
+    pub orders_listed_at_ns: Option<i64>,
     /// What blocks a `LIVE_ENABLE` now (codes, [`LiveOnBlocker`]).
     pub on_blockers: Vec<&'static str>,
     /// The broker takes orders from this venue now.
@@ -1096,6 +1114,11 @@ impl LiveVenueStatus {
             state: LIVE_VENUE_DISABLED,
             reason_code: Some(code),
             approval: "OFF",
+            approval_command_id: None,
+            approval_since_ns: None,
+            token_rejected_at_ns: None,
+            account_answered_at_ns: None,
+            orders_listed_at_ns: None,
             on_blockers: Vec::new(),
             order_capability: false,
             new_risk_ready: false,
@@ -2298,12 +2321,36 @@ impl TossLiveVenue {
                 super::live_approval::LIVE_APPROVAL_UNREADABLE
             ));
         }
+        let (approval_command_id, approval_since_ns) = match &read {
+            LiveApprovalRead::On {
+                command_id,
+                approved_at_ns,
+                ..
+            } => (Some(command_id.clone()), Some(*approved_at_ns)),
+            LiveApprovalRead::Off {
+                command_id,
+                revoked_at_ns,
+            } => (command_id.clone(), *revoked_at_ns),
+            LiveApprovalRead::Unreadable { .. } => (None, None),
+        };
+        let account = self.io.account();
+        if let Some(at) = account.auth_failed_at_ns {
+            degraded.push(format!("the broker refused the token at {at}"));
+        }
         LiveVenueStatus {
             account_id: self.config.account_id.clone(),
             venue: BrokerVenue::Toss.code(),
             state: LIVE_VENUE_ENABLED,
             reason_code: None,
             approval: read.code(),
+            approval_command_id,
+            approval_since_ns,
+            token_rejected_at_ns: account.auth_failed_at_ns,
+            account_answered_at_ns: match (&account.buying_power, &account.holdings) {
+                (Some(cash), Some(holdings)) => Some(cash.at_ns.min(holdings.at_ns)),
+                _ => None,
+            },
+            orders_listed_at_ns: self.io.lists_received_at(),
             on_blockers: self
                 .on_blockers(book, now_ns)
                 .into_iter()
@@ -2772,6 +2819,20 @@ impl BrokerAdapter for TossLiveVenue {
         // Reducing risk is refused only when it cannot be expressed at all
         // (AGENTS.md §2: an entry block must not stop a protective exit), and
         // then an operator is asked rather than the reservation held forever.
+        // A time in force first, under its own code.
+        let order_type = match order.kind() {
+            OrderKind::Limit => TossOrderType::Limit,
+            OrderKind::Market => TossOrderType::Market,
+        };
+        if let Err(reason) =
+            toss_tif(order.tif()).and_then(|tif| tif_rule(self.config.market, order_type, tif))
+        {
+            return Err(VenueDeny::new(
+                crate::execution::VENUE_TIF_UNSUPPORTED,
+                reason,
+                !purpose.is_new_risk(),
+            ));
+        }
         if let Err(reason) = self.new_order(order) {
             let code = if self.symbol_declared(order.instrument_id()) {
                 "VENUE_ORDER_UNSUPPORTED"

@@ -22,7 +22,9 @@ use stock_broker_kis::order::OrderOutcome;
 use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::execution::OrderState;
 use stock_domain::quality::Quality;
-use stock_execution::{OrderEvent, OrderIntent, OrderRecord, PaperVenue, PaperVenueAuthority};
+use stock_execution::{
+    OrderEvent, OrderIntent, OrderRecord, PaperVenue, PaperVenueAuthority, TimeInForce,
+};
 use stock_host::execution::kis_venue::{
     BALANCE_UNPROVEN, KisPaperVenue, UnknownVerdict, kst_date, unknown_escalate_window,
 };
@@ -1147,6 +1149,84 @@ fn the_contest_list_refuses_entries_off_it_and_never_blocks_an_exit() {
     drive_venue(&mut world, &id, &mut off);
     assert_eq!(world.order_state(&id), "REJECTED");
     assert!(io.state().sent.is_empty());
+}
+
+/// A plan of `tif` on the KR account, submitted in `mode` and handed to execd.
+fn tif_plan(world: &mut World, intent: &str, tif: TimeInForce, mode: ExecutionMode) -> String {
+    world.initialize(&kr());
+    world.reconcile(ACCOUNT_KR, 0, Vec::new());
+    let revision = world.account_revision(ACCOUNT_KR);
+    let mut planned = plan(
+        "W01",
+        intent,
+        "lot-1",
+        &kr(),
+        Side::Buy,
+        10,
+        Purpose::Add,
+        revision,
+        0,
+        10,
+    );
+    planned.tif = tif;
+    let id = world.submit_as(planned, mode).unwrap();
+    world.pump();
+    id
+}
+
+/// `OPG` and `CLS` (STAGE-BOUNDARIES §9-3) are Toss's: the paper venue's
+/// order-cash body states `DAY` alone, so either is refused by its own code
+/// before anything is sent — a new-risk order quietly, a protective exit with
+/// an operator told — and never sent as a `DAY` order.
+#[test]
+fn a_time_in_force_the_paper_venue_cannot_state_is_refused_by_name() {
+    let mut world = World::new();
+    let id = tif_plan(&mut world, "p-opg", TimeInForce::Opg, ExecutionMode::Paper);
+    let order = world
+        .execd()
+        .execution_order(&id)
+        .unwrap()
+        .unwrap()
+        .handoff
+        .order;
+    assert_eq!(order.tif(), TimeInForce::Opg);
+    let io = FakeIo::default();
+    io.healthy(world.now().unix_ns, 50_000_000, 0);
+    let mut venue = paper_venue(&io, ACCOUNT_KR, Ok(universe("005930")));
+    let deny = venue.admit(&order, Purpose::Add).unwrap_err();
+    assert_eq!(deny.reason, "VENUE_TIF_UNSUPPORTED");
+    assert!(!deny.escalate);
+    let deny = venue.admit(&order, Purpose::ProtectiveExit).unwrap_err();
+    assert_eq!(deny.reason, "VENUE_TIF_UNSUPPORTED");
+    assert!(
+        deny.escalate,
+        "an exit that can never go as asked is an operator's"
+    );
+
+    drive_venue(&mut world, &id, &mut venue);
+    assert_eq!(world.order_state(&id), "REJECTED");
+    let reason = event_reason(&world, &id, "PreflightDenied");
+    assert!(reason.contains("VENUE_TIF_UNSUPPORTED"), "{reason}");
+    assert!(io.state().sent.is_empty());
+}
+
+/// The Shadow venue's would-submit is the KIS order body (`DAY` only): an
+/// `OPG` or `CLS` Shadow order is refused by name before preflight — never a
+/// payload build that fails on every drive — and nothing is simulated.
+#[test]
+fn a_time_in_force_the_shadow_venue_cannot_state_is_refused_before_preflight() {
+    for (intent, tif) in [("s-opg", TimeInForce::Opg), ("s-cls", TimeInForce::Cls)] {
+        let mut world = World::new();
+        let id = tif_plan(&mut world, intent, tif, ExecutionMode::Shadow);
+        let mut adapter = ScriptAdapter::filling("f-never");
+        world.drive(&id, &mut adapter).unwrap();
+        world.pump();
+        assert_eq!(world.order_state(&id), "REJECTED", "{tif:?}");
+        assert_eq!((adapter.calls, adapter.payloads), (0, 0), "{tif:?}");
+        let reason = event_reason(&world, &id, "PreflightDenied");
+        assert!(reason.contains("VENUE_TIF_UNSUPPORTED"), "{reason}");
+        assert!(reason.contains(tif.code()), "{reason}");
+    }
 }
 
 /// The account's cash, for the runner: absent is `MISSING` with no figure,

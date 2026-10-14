@@ -465,8 +465,11 @@ impl FillIntent {
     ///
     /// # Errors
     ///
-    /// [`FillModelError::InvalidField`] for a non-positive quantity or limit;
-    /// [`FillModelError::MixedScale`] for a quantity that is not whole shares.
+    /// [`FillModelError::InvalidField`] for a non-positive quantity or limit,
+    /// or an auction-only time in force (`OPG`, `CLS`) — no arm here
+    /// simulates an auction-only order, and pricing one as `DAY` would invent
+    /// fills it could never get; [`FillModelError::MixedScale`] for a quantity
+    /// that is not whole shares.
     pub fn new(
         side: Side,
         kind: FillKind,
@@ -474,6 +477,12 @@ impl FillIntent {
         tif: TimeInForce,
         submitted_at_ns: i64,
     ) -> Result<FillIntent, FillModelError> {
+        if tif.is_auction_only() {
+            return Err(FillModelError::invalid_field(
+                "fill_intent.tif",
+                format!("{} is auction-only; no fill model simulates it", tif.code()),
+            ));
+        }
         require_whole_shares("fill_intent.qty", qty)?;
         if qty.raw() <= 0 {
             return Err(FillModelError::invalid_field(

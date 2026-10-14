@@ -172,6 +172,7 @@ impl Lock {
             reap_orphans(state_dir, now_ns, &mut boot);
             reap_aux(state_dir, Child::Collector, now_ns, &mut boot);
             reap_aux(state_dir, Child::BrokerView, now_ns, &mut boot);
+            reap_aux(state_dir, Child::LiveExecd, now_ns, &mut boot);
         }
         let record = LockRecord {
             pid,
@@ -232,6 +233,12 @@ pub fn broker_view_path(state_dir: &Path) -> PathBuf {
     state_dir.join("stockctl.broker_view.json")
 }
 
+/// `<state-dir>/stockctl.live_execd.json` — in the supervisor's directory, not
+/// the live execd's own.
+pub fn live_execd_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("stockctl.live_execd.json")
+}
+
 /// The reaper record file of a child that is not a §1 service (the collector,
 /// the Toss account reader); `None` for a §1 service, whose record is the
 /// child set.
@@ -239,6 +246,7 @@ pub fn aux_record_path(state_dir: &Path, child: Child) -> Option<PathBuf> {
     match child {
         Child::Collector => Some(collector_path(state_dir)),
         Child::BrokerView => Some(broker_view_path(state_dir)),
+        Child::LiveExecd => Some(live_execd_path(state_dir)),
         Child::Service(_) => None,
     }
 }
@@ -418,6 +426,7 @@ fn reap_aux(state_dir: &Path, child: Child, now_ns: i64, boot: &mut Boot) {
 const fn aux_label(child: Child) -> &'static str {
     match child {
         Child::BrokerView => "broker view",
+        Child::LiveExecd => "live execd",
         _ => "collector",
     }
 }
