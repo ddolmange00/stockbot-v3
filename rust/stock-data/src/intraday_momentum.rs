@@ -305,75 +305,13 @@ pub fn first_trigger_with(
 
 /// The session's complete M3 buckets of `bars` (module doc, "M3"): three-minute buckets from
 /// `open_ns`, each of the M1 bars that began in it, only those that ended at or before
-/// `through_ns`.
+/// `through_ns` — [`crate::resample::minute_buckets`] of three minutes.
 ///
 /// # Errors
 ///
 /// An unordered or mixed-scale slice, a bar before the open, an overflow.
 pub fn m3_bars(bars: &[Bar], open_ns: i64, through_ns: i64) -> Result<Vec<Bar>, KernelError> {
-    check_series(bars)?;
-    let mut out: Vec<Bar> = Vec::new();
-    let mut open_bucket: Option<(i64, Bar)> = None;
-    let flush = |bucket: Option<(i64, Bar)>, out: &mut Vec<Bar>| -> Result<(), KernelError> {
-        if let Some((start, bar)) = bucket {
-            let end = start.checked_add(M3_NS).ok_or(KernelError::Overflow)?;
-            if end <= through_ns {
-                out.push(bar);
-            }
-        }
-        Ok(())
-    };
-    for bar in bars {
-        let offset = bar
-            .ts_ns()
-            .checked_sub(open_ns)
-            .ok_or(KernelError::Overflow)?;
-        if offset < 0 {
-            return Err(KernelError::InvalidParameter {
-                name: "bars",
-                reason: format!("a bar at {} began before the open {open_ns}", bar.ts_ns()),
-            });
-        }
-        let start = open_ns + offset - offset % M3_NS;
-        open_bucket = match open_bucket {
-            Some((held, merged)) if held == start => {
-                let high = if bar.high().raw() > merged.high().raw() {
-                    bar.high()
-                } else {
-                    merged.high()
-                };
-                let low = if bar.low().raw() < merged.low().raw() {
-                    bar.low()
-                } else {
-                    merged.low()
-                };
-                let volume = merged
-                    .volume()
-                    .checked_add(bar.volume())
-                    .ok_or(KernelError::Overflow)?;
-                Some((
-                    held,
-                    Bar::new(held, merged.open(), high, low, bar.close(), volume)?,
-                ))
-            }
-            other => {
-                flush(other, &mut out)?;
-                Some((
-                    start,
-                    Bar::new(
-                        start,
-                        bar.open(),
-                        bar.high(),
-                        bar.low(),
-                        bar.close(),
-                        bar.volume(),
-                    )?,
-                ))
-            }
-        };
-    }
-    flush(open_bucket, &mut out)?;
-    Ok(out)
+    crate::resample::minute_buckets(bars, M3_NS, open_ns, through_ns)
 }
 
 /// The M3 ATR of `m3` (Wilder, [`MOM_ATR_PERIOD`]); `None` while fewer than `period + 1` buckets
@@ -583,6 +521,32 @@ mod tests {
             (OPEN, p(1000), p(1020), p(995), p(1010), 300)
         );
         assert_eq!(m3_bars(&bars, OPEN, OPEN + 6 * M1_NS).unwrap().len(), 2);
+    }
+
+    /// The one roll-up for any width (lead 6e V7): five-minute buckets from the open, a minute
+    /// without a bar adding nothing, a bucket not yet ended left out, a width of zero refused.
+    #[test]
+    fn minute_buckets_roll_any_width_with_the_minutes_there_are() {
+        let bars = [
+            bar(0, 1000, 1010, 995, 1005, 100),
+            bar(1, 1005, 1020, 1000, 1010, 100),
+            bar(3, 1010, 1012, 990, 1000, 100),
+            bar(5, 1000, 1004, 998, 1003, 100),
+        ];
+        let m5 = crate::resample::minute_buckets(&bars, 5 * M1_NS, OPEN, OPEN + 9 * M1_NS).unwrap();
+        assert_eq!(m5.len(), 1, "[5, 10) has not ended");
+        assert_eq!(
+            (
+                m5[0].ts_ns(),
+                m5[0].open(),
+                m5[0].high(),
+                m5[0].low(),
+                m5[0].close(),
+                m5[0].volume()
+            ),
+            (OPEN, p(1000), p(1020), p(990), p(1000), 300)
+        );
+        assert!(crate::resample::minute_buckets(&bars, 0, OPEN, OPEN).is_err());
     }
 
     #[test]

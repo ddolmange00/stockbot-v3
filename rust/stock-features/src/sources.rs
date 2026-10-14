@@ -29,6 +29,16 @@ use stock_strategy::disclosure::PolledFiling;
 /// A completed bar and its end, UTC ns.
 pub type HeldBar = (Bar, i64);
 
+/// `map`'s entry of `key` alone.
+fn one<V: Clone>(
+    map: &HashMap<(MarketId, String), V>,
+    key: &(MarketId, String),
+) -> HashMap<(MarketId, String), V> {
+    map.get(key)
+        .map(|value| HashMap::from([(key.clone(), value.clone())]))
+        .unwrap_or_default()
+}
+
 /// One instrument's activity in the session of the supply's instant (`SESSION.ACTIVITY`): its
 /// totals and its RVOL, at the worse of the fact's and its capability's quality.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -221,6 +231,7 @@ pub struct Sources {
     facts: HashMap<(MarketId, String, String), FactSnapshot>,
     sessions: HashMap<MarketId, Vec<(i64, i64)>>,
     disclosures: HashMap<(MarketId, String), DisclosureSource>,
+    m1_received: HashMap<(MarketId, String), i64>,
 }
 
 impl Sources {
@@ -324,6 +335,18 @@ impl Sources {
         self.sessions.insert(market, sessions);
     }
 
+    /// What the instrument's M1 lane was received through, UTC ns (lead 6e V7 2026-10-14): every
+    /// minute ending at or before it was received, so a minute missing there traded nothing; a
+    /// later one may not be collected yet. The collector's tape writes no row for a minute that
+    /// traded nothing, so the lane alone cannot tell that from one not received: the receipt is
+    /// the collector's `bars_rest_coverage` (instrument, `through_end_ns`, committed with the
+    /// bars), read by the runner's tail as of the instant. None stated (a day before that
+    /// coverage, a replay of one) = the tag's roll-up rule (`rolled_m1`), never a gap.
+    pub fn set_m1_received_through(&mut self, market: MarketId, instrument: &str, through_ns: i64) {
+        self.m1_received
+            .insert((market, instrument.to_owned()), through_ns);
+    }
+
     /// The instrument's disclosure inputs at the supply's instant.
     pub fn set_disclosures(
         &mut self,
@@ -333,6 +356,48 @@ impl Sources {
     ) {
         self.disclosures
             .insert((market, instrument.to_owned()), disclosures);
+    }
+
+    /// The sources of one instrument, with its market's sessions and the quote age limit — what
+    /// one subject's supply reads, without copying an account's every instrument (de's runner: one
+    /// `Sources` per account and tick, one supply per decision). The broker truth keeps whether it
+    /// was read: read, the instrument's row (none = an empty read); unread, unread.
+    pub fn subset(&self, market: MarketId, instrument: &str) -> Sources {
+        let key = (market, instrument.to_owned());
+        Sources {
+            bars: self
+                .bars
+                .iter()
+                .filter(|((m, i, _), _)| *m == market && i == instrument)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            session_activity: one(&self.session_activity, &key),
+            market_event_ns: one(&self.market_event_ns, &key),
+            broker_truth: self.broker_truth.as_ref().map(|rows| one(rows, &key)),
+            quotes: one(&self.quotes, &key),
+            quote_max_age_ns: self.quote_max_age_ns,
+            vi: one(&self.vi, &key),
+            designation: one(&self.designation, &key),
+            extended: self
+                .extended
+                .iter()
+                .filter(|((m, i, _), _)| *m == market && i == instrument)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            facts: self
+                .facts
+                .iter()
+                .filter(|((m, i, _), _)| *m == market && i == instrument)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            sessions: self
+                .sessions
+                .get(&market)
+                .map(|sessions| HashMap::from([(market, sessions.clone())]))
+                .unwrap_or_default(),
+            disclosures: one(&self.disclosures, &key),
+            m1_received: one(&self.m1_received, &key),
+        }
     }
 
     /// The instrument's `timeframe` lane, all of it.
@@ -405,6 +470,13 @@ impl Sources {
     ) -> Option<&FactSnapshot> {
         self.facts
             .get(&(market, instrument.to_owned(), capability.to_owned()))
+    }
+
+    /// What the instrument's M1 lane was received through.
+    pub(crate) fn m1_received_through(&self, market: MarketId, instrument: &str) -> Option<i64> {
+        self.m1_received
+            .get(&(market, instrument.to_owned()))
+            .copied()
     }
 
     /// The instrument's disclosure inputs.

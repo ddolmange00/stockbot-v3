@@ -129,6 +129,94 @@ pub const fn fixed_width_ns(tf: Timeframe) -> Option<i64> {
     }
 }
 
+/// The complete `width_ns` buckets of one session's minute `bars` (oldest first) from its
+/// `open_ns` — the one roll-up of the M3 and M5 bars read off an M1 lane (lead 6e V7
+/// 2026-10-14): each bucket made of the bars that began in it, only the buckets that ended at or
+/// before `through_ns`. A minute without a bar adds nothing; the caller cuts `through_ns` at what
+/// its lane was received through, so a minute missing before it traded nothing and none after it
+/// is read.
+///
+/// # Errors
+///
+/// A width that is not positive, an unordered or mixed-scale slice, a bar before the open, an
+/// overflow.
+pub fn minute_buckets(
+    bars: &[Bar],
+    width_ns: i64,
+    open_ns: i64,
+    through_ns: i64,
+) -> Result<Vec<Bar>, KernelError> {
+    if width_ns <= 0 {
+        return Err(KernelError::InvalidParameter {
+            name: "width_ns",
+            reason: format!("a bucket is wider than 0 ns, got {width_ns}"),
+        });
+    }
+    check_series(bars)?;
+    let mut out: Vec<Bar> = Vec::new();
+    let mut open_bucket: Option<(i64, Bar)> = None;
+    let flush = |bucket: Option<(i64, Bar)>, out: &mut Vec<Bar>| -> Result<(), KernelError> {
+        if let Some((start, bar)) = bucket {
+            let end = start.checked_add(width_ns).ok_or(KernelError::Overflow)?;
+            if end <= through_ns {
+                out.push(bar);
+            }
+        }
+        Ok(())
+    };
+    for bar in bars {
+        let offset = bar
+            .ts_ns()
+            .checked_sub(open_ns)
+            .ok_or(KernelError::Overflow)?;
+        if offset < 0 {
+            return Err(KernelError::InvalidParameter {
+                name: "bars",
+                reason: format!("a bar at {} began before the open {open_ns}", bar.ts_ns()),
+            });
+        }
+        let start = open_ns + offset - offset % width_ns;
+        open_bucket = match open_bucket {
+            Some((held, merged)) if held == start => {
+                let high = if bar.high().raw() > merged.high().raw() {
+                    bar.high()
+                } else {
+                    merged.high()
+                };
+                let low = if bar.low().raw() < merged.low().raw() {
+                    bar.low()
+                } else {
+                    merged.low()
+                };
+                let volume = merged
+                    .volume()
+                    .checked_add(bar.volume())
+                    .ok_or(KernelError::Overflow)?;
+                Some((
+                    held,
+                    Bar::new(held, merged.open(), high, low, bar.close(), volume)?,
+                ))
+            }
+            other => {
+                flush(other, &mut out)?;
+                Some((
+                    start,
+                    Bar::new(
+                        start,
+                        bar.open(),
+                        bar.high(),
+                        bar.low(),
+                        bar.close(),
+                        bar.volume(),
+                    )?,
+                ))
+            }
+        };
+    }
+    flush(open_bucket, &mut out)?;
+    Ok(out)
+}
+
 /// Which end of a bucket interval is inclusive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IntervalClosed {

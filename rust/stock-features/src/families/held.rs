@@ -4,7 +4,7 @@
 //!
 //! * the trail lane — the lot's PM variant's trail timeframe (`pm::params`): PB-MOM's M3 in its
 //!   first session, then its after-close one; the others M15. M15 is the M15 lane; M3 is the M1
-//!   lane rolled into whole three-minute buckets on the UTC grid ([`roll_minutes`]);
+//!   lane rolled from each session's open ([`rolled_m1`]);
 //! * `trail_close` — its last completed close since the fill;
 //! * `trail_high_before_last` — the highest high of its bars since the fill before the last
 //!   (PM-MOM's new-high add: the last close over it);
@@ -15,7 +15,7 @@
 //! * `pullback_high_broken` — PM-PULL's add: the last trail close since the fill over the
 //!   pullback high and the one before it (since the fill) not — the break, once; a lone bar since
 //!   the fill breaks on its close alone;
-//! * `brk_pb_reclaim` — PM-BRK's add: after the fill, the first M5 bar (M1 rolled) whose low
+//! * `brk_pb_reclaim` — PM-BRK's add: after the fill, the first M5 bar ([`rolled_m1`]) whose low
 //!   reached the breakout band's top (`pivot + ⌊ATR × BRK_PB_BAND_ATR⌋`) starts the pullback; the
 //!   M5 reclaim over the band's floor (`pivot − the same`, less the `X` buffer) confirmed on the
 //!   latest bar;
@@ -25,54 +25,89 @@
 //!
 //! The lot's playbook is the host's (`SubjectAnchors::playbook`, the runner's `lot_playbook`).
 
+use std::collections::HashMap;
+
 use stock_data::bar::Bar;
 use stock_data::calendar::session::{local_datetime, market_tz};
 use stock_data::confirm::{self, Decision};
+use stock_data::resample::minute_buckets;
 use stock_data::structure::SwingKind;
 use stock_data::structure::market_structure::fractal_pivots;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::numeric::Price;
+use stock_domain::quality::Quality;
 use stock_strategy::lifecycle::BRK_PB_BAND_ATR_PPM;
 use stock_strategy::playbook::pm;
 
 use super::invalid::PULLBACK_WINDOW;
-use super::{Cell, Ctx, Value, less, missing, raw_at, undefined, warmup};
+use super::{Cell, Ctx, Value, input_state, less, missing, raw_at, undefined, unreadable, warmup};
 use crate::anchors::{Subject, params};
 
-/// `bars` (completed M1, oldest first) rolled into whole `minutes`-wide buckets on the UTC minute
-/// grid (KR 09:00 KST and US 09:30 ET both fall on it for three and five minutes); a bucket
-/// missing a minute bar is left out (the runner's `roll_minutes`).
-pub(crate) fn roll_minutes(bars: &[Bar], minutes: u32) -> Vec<Bar> {
+/// The M1 lane rolled into `minutes`-wide buckets (lead 6e V7 2026-10-14,
+/// `stock_data::resample::minute_buckets`): each regular session's minutes from its open
+/// (`Sources::set_sessions`; the lane holds the regular session's minutes only), only the buckets
+/// ended by the instant. A minute without a bar is read by the lane's receipt
+/// (`Sources::set_m1_received_through`, lead 6e decision):
+///
+/// * with a receipt, a minute missing before it traded nothing, so its bucket stands of the
+///   minutes there are; a bucket ended by now past it is not known yet — `INPUT_STALE{m1_lane}`
+///   from the receipt, never a bucket of part of its minutes;
+/// * without one (a day before the collector wrote its coverage, the replay), the tag's rule
+///   (`roll_minutes`): a bucket missing a minute is left out.
+pub(crate) fn rolled_m1(
+    ctx: &Ctx<'_>,
+    subject: &Subject,
+    minutes: u32,
+) -> Result<Vec<Bar>, String> {
+    let m1 = ctx.bars(subject, Timeframe::M1, "bars_m1")?;
+    let received = ctx
+        .sources
+        .m1_received_through(subject.market, &subject.instrument);
+    let sessions = ctx
+        .sources
+        .sessions(subject.market)
+        .ok_or_else(|| missing("sessions"))?;
     let width = i64::from(minutes) * 60_000_000_000;
+    let whole = usize::try_from(minutes).unwrap_or(usize::MAX);
+    let through = received.map_or(ctx.as_of, |received| received.min(ctx.as_of));
     let mut out = Vec::new();
-    let mut start = 0;
-    while start < bars.len() {
-        let bucket = bars[start].ts_ns().div_euclid(width);
-        let mut end = start;
-        while end < bars.len() && bars[end].ts_ns().div_euclid(width) == bucket {
-            end += 1;
+    for &(open, end) in sessions {
+        if open >= ctx.as_of {
+            break;
         }
-        let group = &bars[start..end];
-        if group.len() == usize::try_from(minutes).unwrap_or(0) {
-            let high = group.iter().map(Bar::high).max_by_key(|price| price.raw());
-            let low = group.iter().map(Bar::low).min_by_key(|price| price.raw());
-            let volume: i64 = group.iter().map(Bar::volume).sum();
-            if let (Some(high), Some(low)) = (high, low)
-                && let Ok(bar) = Bar::new(
-                    bucket * width,
-                    group[0].open(),
-                    high,
-                    low,
-                    group[group.len() - 1].close(),
-                    volume,
-                )
-            {
-                out.push(bar);
+        if let Some(received) = received {
+            let ended = open + (ctx.as_of.min(end) - open) / width * width;
+            if ended > open && ended > received {
+                return Err(
+                    input_state("m1_lane", Quality::Stale, subject.market, received)
+                        .unwrap_or_else(|| missing("m1_lane")),
+                );
             }
         }
-        start = end;
+        let members: Vec<Bar> = m1
+            .iter()
+            .map(|(bar, _)| *bar)
+            .filter(|bar| bar.ts_ns() >= open && bar.ts_ns() < end)
+            .collect();
+        let buckets = minute_buckets(&members, width, open, through.min(end))
+            .map_err(|_| unreadable("bars_m1"))?;
+        if received.is_some() {
+            out.extend(buckets);
+            continue;
+        }
+        let mut held: HashMap<i64, usize> = HashMap::new();
+        for bar in &members {
+            *held
+                .entry(open + (bar.ts_ns() - open) / width * width)
+                .or_default() += 1;
+        }
+        out.extend(
+            buckets
+                .into_iter()
+                .filter(|bucket| held.get(&bucket.ts_ns()) == Some(&whole)),
+        );
     }
-    out
+    Ok(out)
 }
 
 /// The lot's first fill, or why the column has nothing to start from.
@@ -83,7 +118,8 @@ fn first_fill(subject: &Subject, feature: &str) -> Result<i64, String> {
         .ok_or_else(|| undefined(feature, "no_fill"))
 }
 
-/// The completed bars of a `minutes` lane: M15 the M15 lane, else the M1 lane rolled.
+/// The completed bars of a `minutes` lane: M15 the M15 lane, else the M1 lane rolled
+/// ([`rolled_m1`]).
 fn minute_lane(ctx: &Ctx<'_>, subject: &Subject, minutes: u32) -> Result<Vec<Bar>, String> {
     let bars = |timeframe: Timeframe, input: &str| -> Result<Vec<Bar>, String> {
         Ok(ctx
@@ -95,7 +131,7 @@ fn minute_lane(ctx: &Ctx<'_>, subject: &Subject, minutes: u32) -> Result<Vec<Bar
     if minutes == 15 {
         bars(Timeframe::M15, "bars_m15")
     } else {
-        Ok(roll_minutes(&bars(Timeframe::M1, "bars_m1")?, minutes))
+        rolled_m1(ctx, subject, minutes)
     }
 }
 
@@ -287,7 +323,6 @@ mod tests {
     use stock_strategy::playbook::Playbook;
 
     use super::super::fixtures::{DAY, bar, flat_days, lot, p};
-    use super::roll_minutes;
     use crate::anchors::{BreakoutBar, Subject, params};
     use crate::sources::HeldBar;
     use crate::{AsOf, FeatureLayer, Sources, Supply};
@@ -316,6 +351,16 @@ mod tests {
             .collect()
     }
 
+    /// The KR regular sessions of `days` (390 minutes from each day's start) and instrument
+    /// `000001`'s M1 lane received through `received`.
+    fn market(sources: &mut Sources, days: std::ops::RangeInclusive<i64>, received: i64) {
+        sources.set_sessions(
+            MarketId::Kr,
+            days.map(|d| (d * DAY, d * DAY + 390 * MIN)).collect(),
+        );
+        sources.set_m1_received_through(MarketId::Kr, "000001", received);
+    }
+
     fn supply(sources: Sources, names: &[&str], subjects: &[Subject], at: i64) -> Supply {
         FeatureLayer::new(sources)
             .supply(names, subjects, AsOf::at(at))
@@ -337,15 +382,46 @@ mod tests {
         value.ok_or_else(|| supply.causes[&(name.to_owned(), i)].clone())
     }
 
-    /// A minute missing from a bucket leaves the bucket out.
+    /// V7 (lead 6e): a minute missing where the lane was received traded nothing — its bucket
+    /// stands of the minutes there are; a bucket ended past what was received is not known yet;
+    /// without a receipt, the tag's rule leaves a bucket missing a minute out.
     #[test]
-    fn roll_minutes_keeps_whole_buckets_on_the_utc_grid() {
-        let m1: Vec<_> = [0, 1, 2, 4, 5]
+    fn a_missing_minute_keeps_its_bucket_and_an_unreceived_one_is_stale() {
+        let mut sources = Sources::default();
+        let now = 10 * DAY + 6 * MIN;
+        market(&mut sources, 10..=10, now);
+        let m1 = [0, 1, 2, 4, 5]
             .iter()
-            .map(|&k| bar(k * MIN, 100 + k, 110 + k, 90 + k, 101 + k, 10))
+            .map(|&k| {
+                let close = 10_000 + k * 10;
+                let ts = 10 * DAY + k * MIN;
+                (bar(ts, close, close + 5, close - 5, close, 10), ts + MIN)
+            })
             .collect();
-        let rolled = roll_minutes(&m1, 3);
-        assert_eq!(rolled, [bar(0, 100, 112, 90, 103, 30)]);
+        sources.set_bars(MarketId::Kr, "000001", Timeframe::M1, m1);
+        let lot = [held(Playbook::Mom, 10 * DAY)];
+        let names = ["trail_close", "trail_high_before_last"];
+        let mut unreceived = Sources::default();
+        unreceived.set_sessions(MarketId::Kr, vec![(10 * DAY, 10 * DAY + 390 * MIN)]);
+        let lane = sources
+            .bars(MarketId::Kr, "000001", Timeframe::M1)
+            .expect("lane")
+            .to_vec();
+        unreceived.set_bars(MarketId::Kr, "000001", Timeframe::M1, lane);
+        // Without a receipt the tag's rule: [3, 6) misses minute 3 and is left out.
+        let tag = supply(unreceived, &names, &lot, now);
+        assert_eq!(cell(&tag, "trail_close", 0), Ok(10_020));
+        let received = supply(sources.clone(), &names, &lot, now);
+        // [3, 6) is minutes 4 and 5: its close is minute 5's; [0, 3)'s high minute 2's.
+        assert_eq!(cell(&received, "trail_close", 0), Ok(10_050));
+        assert_eq!(cell(&received, "trail_high_before_last", 0), Ok(10_025));
+        let behind_by = 10 * DAY + 4 * MIN;
+        sources.set_m1_received_through(MarketId::Kr, "000001", behind_by);
+        let behind = supply(sources, &names, &lot, now);
+        assert_eq!(
+            cell(&behind, "trail_close", 0),
+            Err(format!("INPUT_STALE{{input=m1_lane,as_of={behind_by}}}"))
+        );
     }
 
     /// PM-PULL trails M15: the close, the highest high before it and the swing low since the fill;
@@ -426,6 +502,7 @@ mod tests {
             Timeframe::M15,
             lane(11 * DAY, 15 * MIN, &[(10_300, 10_310, 10_290)]),
         );
+        market(&mut sources, 10..=11, 12 * DAY);
         let lot = [held(Playbook::Mom, 10 * DAY)];
         let fill_day = supply(sources.clone(), &["trail_close"], &lot, 10 * DAY + 7 * MIN);
         assert_eq!(cell(&fill_day, "trail_close", 0), Ok(10_050));
@@ -439,6 +516,7 @@ mod tests {
     #[test]
     fn the_breakout_lot_reads_its_reclaim_and_its_failure() {
         let mut sources = Sources::default();
+        market(&mut sources, 20..=20, 21 * DAY);
         // ATR 20: the band 10,000 ± 10.
         sources.set_bars(MarketId::Kr, "000001", Timeframe::D1, flat_days(20, 9_800));
         let first = 20 * DAY;

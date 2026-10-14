@@ -355,7 +355,7 @@ mod tests {
             super::unreadable("bars_d1"),
             super::warmup("atr_14", 14, 15),
             super::undefined("market_event_age_ns", "event_after_as_of"),
-            super::not_built("halted"),
+            super::not_built("res1_ready"),
         ];
         for quality in [
             Quality::Degraded,

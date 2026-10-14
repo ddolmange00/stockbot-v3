@@ -245,7 +245,7 @@ mod tests {
     fn the_supply_fits_the_judgment_layers_column_input_and_says_why_each_cell_is_blank() {
         let layer = FeatureLayer::new(Sources::default());
         let subjects = subjects(70);
-        let names = ["halted", "mark", "truth_state", "mark"];
+        let names = ["res1_ready", "mark", "truth_state", "mark"];
         let (columns, causes) = layer
             .subject_columns(&names, &subjects, AsOf::at(1))
             .expect("supply");
@@ -254,7 +254,7 @@ mod tests {
                 .iter()
                 .map(|(name, _)| name.as_str())
                 .collect::<Vec<_>>(),
-            ["halted", "mark", "truth_state"],
+            ["res1_ready", "mark", "truth_state"],
             "in the order asked, each once"
         );
         // The shapes the atom matrix takes: two truth words for 70 subjects, 70 values.
@@ -267,8 +267,50 @@ mod tests {
             "INPUT_MISSING{input=quote}"
         );
         assert_eq!(
-            causes[&("halted".to_owned(), 0)],
-            "FEATURE_NOT_BUILT{feature=halted}"
+            causes[&("res1_ready".to_owned(), 0)],
+            "FEATURE_NOT_BUILT{feature=res1_ready}"
+        );
+    }
+
+    /// One instrument's subset supplies its subjects as the whole does and holds no other
+    /// instrument's sources; a read broker truth stays read.
+    #[test]
+    fn a_subset_supplies_its_instrument_as_the_whole_does() {
+        use stock_domain::arrow_schema::Timeframe;
+        use stock_domain::quality::Quality;
+
+        use crate::families::fixtures::{flat_days, lot};
+        use crate::sources::QuoteObservation;
+
+        let mut whole = Sources::default();
+        for instrument in ["000001", "000002"] {
+            whole.set_bars(
+                MarketId::Kr,
+                instrument,
+                Timeframe::D1,
+                flat_days(20, 10_000),
+            );
+        }
+        whole.set_quote(
+            MarketId::Kr,
+            "000001",
+            QuoteObservation {
+                quality: Quality::Healthy,
+                as_of_ns: 1,
+            },
+        );
+        whole.set_quote_max_age_ns(30_000_000_000);
+        whole.set_broker_truth(std::iter::empty());
+        whole.set_sessions(MarketId::Kr, vec![(0, 1)]);
+        let part = whole.subset(MarketId::Kr, "000001");
+        assert!(part.bars(MarketId::Kr, "000002", Timeframe::D1).is_none());
+        assert_eq!(part.sessions(MarketId::Kr), Some(&[(0, 1)][..]));
+        let names = ["d1_close", "atr_14", "truth_state", "quote_state"];
+        let at = AsOf::at(21 * crate::families::fixtures::DAY);
+        let subject = [lot(0)];
+        assert_eq!(
+            FeatureLayer::new(part).supply(&names, &subject, at),
+            FeatureLayer::new(whole).supply(&names, &subject, at)
         );
     }
 
