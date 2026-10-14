@@ -2141,9 +2141,12 @@ enum Outcome {
 }
 
 /// The modes a plan may be handed off under (`IntentHandoff::validate`): the
-/// three counterfactual ones, and `PAPER` — a paper account's plans, which
-/// reach the broker's simulated venue only through execd's paper authority.
-/// The live modes stay refused.
+/// three counterfactual ones, `PAPER` — a paper account's plans, which reach
+/// the broker's simulated venue only through execd's paper authority — and
+/// `LIMITED_LIVE`, a live account's (`STAGE-BOUNDARIES.md` §9-1): the runner
+/// plans it only for an account the deployment declares live, the durable
+/// layer hands it off for a declared account alone, and execd sends it only
+/// under that account's ON (check 5). `PRODUCTION_LIVE` stays refused.
 const fn hands_off(mode: ExecutionMode) -> bool {
     matches!(
         mode,
@@ -2151,6 +2154,7 @@ const fn hands_off(mode: ExecutionMode) -> bool {
             | ExecutionMode::Shadow
             | ExecutionMode::LiveDryRun
             | ExecutionMode::Paper
+            | ExecutionMode::LimitedLive
     )
 }
 

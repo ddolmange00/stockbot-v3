@@ -444,8 +444,8 @@ use super::plan::{
     HeldTrigger, InstrumentFacts, MacroDial, MarkedHolding, PlanAccount, PlanBatch, PlanInput,
     PlanMarket, PlanPolicy, SUPPORTS_NO_KEY_LEVELS, SUPPORTS_NONE_BELOW, SUPPORTS_UNREADABLE,
     SetupCapital, SizingContext, SkippedDraft, StarterBatch, StarterDraft, StarterInput, Statistic,
-    UNCLASSIFIED_SECTOR, account_suffix, draft_decided_at, entry_intent_id, judge_one,
-    plan_together, plans_starter, starter_draft, takes_starter,
+    UNCLASSIFIED_SECTOR, account_suffix, draft_decided_at, entry_intent_id, is_suffixed_lot,
+    judge_one, plan_together, plans_starter, starter_draft, takes_starter,
 };
 use super::regime_basis::{BasisRead, RegimeBasisBook, RegimeBasisTable};
 use super::regular_sessions::{
@@ -599,6 +599,23 @@ pub struct RunnerPaperAccount {
     /// deployment's instrument ids — or why the list is not known: then the
     /// account's new risk is `NOT_READY` (its exits never are).
     pub tradable: std::result::Result<BTreeSet<String>, String>,
+}
+
+/// A live account the runner plans beside its market's Shadow account
+/// ([`Runner::admit_live`], `plan/impl/STAGE-BOUNDARIES.md` §9-1): the
+/// operator file's `[[live]]` entry, its plans handed off `LIMITED_LIVE` to
+/// the live execd (§9-5). It plans as a paper account does — its own ledger,
+/// against the candidates as the scan left them, its new risk ready while its
+/// broker's cash is usable (`paper_cash`) — in its market's every instrument.
+/// Whether an order is sent stays execd's: the account's ON (check 5) and its
+/// venue's caps.
+#[derive(Clone, Debug)]
+pub struct RunnerLiveAccount {
+    /// The account: its own label, in a market a Shadow account of this
+    /// runner trades.
+    pub key: AccountKey,
+    /// The fee schedule its venue books fills with (`ShadowConfig::order_fees`).
+    pub fees: FeeSchedule,
 }
 
 /// [`RunnerPaperAccount::tradable`] from a contest's list as read
@@ -2318,16 +2335,44 @@ struct RunState {
     overdue: bool,
 }
 
+/// The outbox room each link leaves a tick's entries after management's
+/// frames (`STAGE-BOUNDARIES.md` §9-5, [`Runner::rooms`]): each link's
+/// outbox is held to its own bound (`commit_tick`), so a live account's
+/// entries take the live link's room and a full live outbox refuses them
+/// (`OUTBOX_BACKPRESSURE`) — never the Shadow and paper accounts' tick.
+struct Rooms {
+    /// The primary link's: every account but a live one while the live link is
+    /// open.
+    primary: usize,
+    /// The live link's; 0 without one.
+    live: usize,
+    /// The accounts whose frames travel the live link: the live accounts
+    /// while it is open (`DurableExecution::link_of`).
+    live_accounts: BTreeSet<String>,
+}
+
+impl Rooms {
+    /// The room `account`'s entries take.
+    fn of(&mut self, account: &str) -> &mut usize {
+        if self.live_accounts.contains(account) {
+            &mut self.live
+        } else {
+            &mut self.primary
+        }
+    }
+}
+
 /// One account and its sizing policy: its fee schedule under the
 /// deployment's quote tolerance ([`RunnerConfig::quote_max_age_ns`]).
 struct Account {
     key: AccountKey,
     policy: PlanPolicy,
-    /// The mode its plans are handed off under: `SHADOW`, or `PAPER` for a
-    /// [`RunnerPaperAccount`].
+    /// The mode its plans are handed off under: `SHADOW`, `PAPER` for a
+    /// [`RunnerPaperAccount`], `LIMITED_LIVE` for a [`RunnerLiveAccount`].
     mode: ExecutionMode,
     /// A paper account's tradable list ([`RunnerPaperAccount::tradable`]);
-    /// `None` for a Shadow account, which trades its market's universe.
+    /// `None` for a Shadow or a live account, which trades its market's
+    /// universe.
     tradable: Option<std::result::Result<BTreeSet<String>, String>>,
 }
 
@@ -3286,10 +3331,49 @@ fn paper_account(
     })
 }
 
-/// A paper account's new-risk readiness this tick, and its sizing cash
+/// `account` as one of the runner's live accounts beside `held`
+/// ([`Runner::admit_live`]): refused when no Shadow account of `held` trades
+/// its market, its label is taken, or its fee schedule is another market's —
+/// a paper account's rules ([`paper_account`]), in `LIMITED_LIVE`, with no
+/// tradable list.
+fn live_account(
+    held: &[Account],
+    account: RunnerLiveAccount,
+    quote_max_age_ns: i64,
+) -> Result<Account> {
+    if !held
+        .iter()
+        .any(|shadow| shadow.is_shadow() && shadow.key.market() == account.key.market())
+    {
+        return Err(HostError::Contract(
+            "a live account's market has no Shadow account",
+        ));
+    }
+    if held
+        .iter()
+        .any(|taken| taken.key.account_id() == account.key.account_id())
+    {
+        return Err(HostError::Contract("an account label is taken twice"));
+    }
+    if account.fees.market() != account.key.market() {
+        return Err(HostError::Contract(
+            "an account's fee schedule is another market's",
+        ));
+    }
+    Ok(Account {
+        policy: PlanPolicy::v1(account.fees, quote_max_age_ns).map_err(composition)?,
+        key: account.key,
+        mode: ExecutionMode::LimitedLive,
+        tradable: None,
+    })
+}
+
+/// A broker account's new-risk readiness this tick — a paper account's or a
+/// live one's — and its sizing cash
 /// (module doc, "Paper accounts"): the view's free cash becomes the lesser of
 /// the ledger's and the broker's orderable cash — the newest observation
-/// execd sent (`HostService::broker_cash`). No tradable list, no observation,
+/// execd sent (`HostService::broker_cash`; a live account's over the live
+/// link). No tradable list, no observation,
 /// one not usable at `now_ns` (`STALE`, `MISSING`, past its validity), or one
 /// of another market or money scale: `Err(why)`, the account's new risk
 /// `NOT_READY` and its view left as the ledger states it — never cash 0, and
@@ -4636,6 +4720,38 @@ impl Runner {
                 "a paper account's market has no Shadow account",
             ))?;
         let admitted = paper_account(&self.accounts, account, quote_max_age_ns)?;
+        host.capital_view(&admitted.key, now)?;
+        self.accounts.push(admitted);
+        Ok(())
+    }
+
+    /// Plans `account` from the next tick on, beside its market's Shadow
+    /// account, its plans handed off `LIMITED_LIVE` (`STAGE-BOUNDARIES.md`
+    /// §9-1): refused as [`Runner::admit_paper`] refuses a paper account — a
+    /// market no Shadow account trades, a label taken, another market's fees,
+    /// a ledger the runtime never opened. The deployment admits it only with
+    /// the live link open and declares it live with it
+    /// (`HostService::declare_live_accounts`); the durable layer hands off
+    /// `LIMITED_LIVE` for a declared account alone.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runner::admit_paper`].
+    pub fn admit_live(
+        &mut self,
+        host: &HostService,
+        account: RunnerLiveAccount,
+        now: Time,
+    ) -> Result<()> {
+        let quote_max_age_ns = self
+            .accounts
+            .iter()
+            .find(|held| held.is_shadow() && held.key.market() == account.key.market())
+            .map(|held| held.policy.quote_max_age_ns)
+            .ok_or(HostError::Contract(
+                "a live account's market has no Shadow account",
+            ))?;
+        let admitted = live_account(&self.accounts, account, quote_max_age_ns)?;
         host.capital_view(&admitted.key, now)?;
         self.accounts.push(admitted);
         Ok(())
@@ -6167,10 +6283,7 @@ impl Runner {
         // ⑦ one planner batch per account, in the room the exits left — the
         // triggers, then the starters of the candidates still waiting.
         if decides || !drafts.is_empty() {
-            let frames = u64::try_from(gathered.exits.len() + gathered.cancels.len())
-                .map_err(|_| HostError::Contract("a tick's frames overflow"))?;
-            let room = usize::try_from(host.outbox_room()?.saturating_sub(frames))
-                .map_err(|_| HostError::Contract("the outbox room overflows"))?;
+            let rooms = self.rooms(host, &gathered)?;
             self.plan_entries(
                 &Entries {
                     drafts: &drafts,
@@ -6179,7 +6292,7 @@ impl Runner {
                 },
                 &views,
                 &reads,
-                room,
+                rooms,
                 at,
                 &mut gathered,
                 &mut report,
@@ -7627,6 +7740,59 @@ impl Runner {
             self.catch_up.remove(&name);
         }
         Ok(!self.catch_up.is_empty())
+    }
+
+    /// [`Rooms`] at this tick: each link's outbox room less the frames
+    /// management `gathered` for it — a live account's exits and cancels travel
+    /// the live link (their ids carry the account's suffix,
+    /// `plan::account_suffix`), every other frame the primary. Without the live
+    /// link every frame is the primary's (`DurableExecution::link_of`).
+    fn rooms(&self, host: &HostService, gathered: &Gathered) -> Result<Rooms> {
+        let live_accounts: BTreeSet<String> = if host.live_link_enabled() {
+            self.accounts
+                .iter()
+                .filter(|account| account.mode.is_real_money())
+                .map(|account| account.key.account_id().to_owned())
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        let on_live = |intent: &str| {
+            live_accounts
+                .iter()
+                .any(|account| is_suffixed_lot(intent, account))
+        };
+        let live_frames = gathered
+            .exits
+            .iter()
+            .filter(|plan| {
+                plan.intents
+                    .first()
+                    .is_some_and(|intent| on_live(intent.intent_id().as_str()))
+            })
+            .count()
+            + gathered
+                .cancels
+                .iter()
+                .filter(|cancel| on_live(&cancel.intent_id))
+                .count();
+        let frames = gathered.exits.len() + gathered.cancels.len();
+        let left = |free: u64, used: usize| -> Result<usize> {
+            let used =
+                u64::try_from(used).map_err(|_| HostError::Contract("a tick's frames overflow"))?;
+            usize::try_from(free.saturating_sub(used))
+                .map_err(|_| HostError::Contract("the outbox room overflows"))
+        };
+        let primary = left(host.outbox_room()?, frames - live_frames)?;
+        let live = match host.live_outbox_room()? {
+            Some(free) => left(free, live_frames)?,
+            None => 0,
+        };
+        Ok(Rooms {
+            primary,
+            live,
+            live_accounts,
+        })
     }
 
     /// One capital view and the open lots of every account: the one snapshot
@@ -9887,8 +10053,10 @@ impl Runner {
     }
 
     /// Step ⑦: one planner batch per account over the tick's triggers, held
-    /// to the outbox `room` management's frames left (`PlanInput::frame_budget`:
-    /// the planner refuses what does not fit `OUTBOX_BACKPRESSURE`); each
+    /// to the room management's frames left on the account's link ([`Rooms`],
+    /// `PlanInput::frame_budget`: the planner refuses what does not fit
+    /// `OUTBOX_BACKPRESSURE`) — a live account's the live link's, so a full
+    /// live outbox refuses its entries and never the tick (§9-5); each
     /// granted plan opens its lot in the same tick.
     ///
     /// Every account of the draft's market plans it — the Shadow account
@@ -9904,14 +10072,14 @@ impl Runner {
         entries: &Entries<'_>,
         views: &[TruthView],
         reads: &[AccountRead],
-        room: usize,
+        rooms: Rooms,
         at: Pit4,
         gathered: &mut Gathered,
         report: &mut TickReport,
     ) -> Result<()> {
         let last = last_views(views);
         let now_ns = at.decision_at_ns();
-        let mut room = room;
+        let mut rooms = rooms;
         // Review C X2: a candidate whose entry was refused this session is not
         // entered again before the next one (STR-31 §4 "fires again next
         // session"): in its gate state `RefusedToday`, the gate's latch (`t0`)
@@ -10095,6 +10263,8 @@ impl Runner {
                 holds: shadow.then_some(&holds),
             };
             let marks = self.marked_holdings(&view, now_ns);
+            // The room the account's link has left (`Rooms`).
+            let room = *rooms.of(&account);
             // One capital order and one arbitration over the account's triggers and starters
             // (`plan::plan_together`, lead 6e A7).
             let planned =
@@ -10168,7 +10338,8 @@ impl Runner {
                     continue;
                 }
             };
-            room = room.saturating_sub(batch.plans.len() + starts.grants.len());
+            let left = rooms.of(&account);
+            *left = left.saturating_sub(batch.plans.len() + starts.grants.len());
             // One arbitration, one commit (on the triggers' batch when a trigger requested).
             gathered.allocations.extend(batch.allocation.clone());
             gathered.allocations.extend(starts.allocation.clone());
@@ -10689,7 +10860,14 @@ impl Runner {
         gathered: &mut Gathered,
         report: &mut TickReport,
     ) -> Result<()> {
-        let suffix = account_suffix(account, ExecutionMode::Paper);
+        // A paper account's `PAPER`, a live one's `LIMITED_LIVE`: the same `#<account_id>`.
+        let mode = self
+            .account(account)
+            .map(|held| held.mode)
+            .ok_or(HostError::Contract(
+                "a broker account's batch without its account",
+            ))?;
+        let suffix = account_suffix(account, mode);
         for skipped in batch.skipped {
             report.paper_note(
                 account,
