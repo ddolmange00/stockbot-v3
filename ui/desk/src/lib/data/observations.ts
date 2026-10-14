@@ -51,7 +51,8 @@ export interface ObservationsNow {
   universe_excluded: ObservationRow[];
   skipped_drafts: ObservationRow[];
   focus: ObservationRow[];
-  paper: ObservationRow[];
+  /** 브로커 계좌(모의 · 실거래)의 계획 메모 · 신규 위험 준비 전(de B5 — 실거래 계좌도 모의 계좌처럼 계획한다). */
+  accounts: ObservationRow[];
   refusals: ObservationRow[];
   floors: ObservationRow[];
 }
@@ -109,7 +110,7 @@ export function parseObservations(raw: unknown): ObservationsEnvelope {
         universe_excluded: rows(has(n, 'universe_excluded', np), `${np}.universe_excluded`),
         skipped_drafts: rows(has(n, 'skipped_drafts', np), `${np}.skipped_drafts`),
         focus: rows(has(n, 'focus', np), `${np}.focus`),
-        paper: rows(has(n, 'paper', np), `${np}.paper`),
+        accounts: rows(has(n, 'accounts', np), `${np}.accounts`),
         refusals: rows(has(n, 'refusals', np), `${np}.refusals`),
         floors: rows(has(n, 'floors', np), `${np}.floors`),
       },

@@ -1085,6 +1085,10 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     ESCALATION: '사람 확인 필요',
     FOCUS: '주목 구간',
     SKIPPED_DRAFT: '건너뛴 계획 초안',
+    // 브로커 계좌(모의 · 실거래)의 계획 메모 · 신규 위험 준비 전(de B5 a0e2c16e6). 이름을 바꾸기 전에 적힌 행은 옛 종류
+    // 그대로 최근 기록에만 보인다 — 그때는 모의 계좌만 이렇게 계획했다.
+    ACCOUNT_NOTE: '계좌 메모',
+    ACCOUNT_NOT_READY: '계좌 신규 위험 준비 전',
     PAPER_NOTE: '모의 계좌 메모',
     PAPER_NOT_READY: '모의 계좌 준비 전',
     UNOWNED_INTENT: '주인 없는 주문 사건',
