@@ -532,7 +532,7 @@ fn contest_universe(root: &Path) -> Result<Arc<ContestUniverse>, String> {
 /// execd's `paper_venue_status.json`, the runner's `paper_account_status.json`,
 /// the live execd's `live_venue_status.json` — [`super::live`]) as one read
 /// found it.
-pub(super) enum StatusFile {
+pub(crate) enum StatusFile {
     Missing,
     Unreadable(String),
     Loaded {
@@ -542,7 +542,7 @@ pub(super) enum StatusFile {
     },
 }
 
-pub(super) fn read_status_file(path: &Path, schema: &str, list: &str) -> StatusFile {
+pub(crate) fn read_status_file(path: &Path, schema: &str, list: &str) -> StatusFile {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return StatusFile::Missing,
@@ -868,7 +868,7 @@ fn broker_cash_json(venue: &VenueRead, currency: &str, now_ns: i64) -> (Value, O
 /// none. `missing` = why there is no entry, `subject` = the venue as a
 /// sentence's subject ("모의 venue 가", "실거래 거래처가"), `file` = the status
 /// file named in the reasons.
-pub(super) fn broker_cash_of(
+pub(crate) fn broker_cash_of(
     entry: Option<&Value>,
     missing: &str,
     stale: bool,

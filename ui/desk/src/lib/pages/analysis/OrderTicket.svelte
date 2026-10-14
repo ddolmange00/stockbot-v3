@@ -8,7 +8,9 @@
    * - 매수 = 신규 진입(손절선 필수 — 러너 시나리오의 손절 자리로 미리 채움), 매도 = 보유 로트의 줄이기 · 청산.
    * - 지정가 · 손절 · 익절은 차트의 선과 함께 움직인다(D8 가 — 선을 끌면 칸이, 칸을 고치면 선이).
    * - 확정: Shadow · 모의 = 버튼 한 번, 실거래 = 밀어서 확정 + 1억 원 이상(또는 금액을 화면이 모르는 주문)은 금액 한 번 더(D7 가).
-   * - 호가 단위 · 가격 범위 · 수수료 · 매수가능 · 매도가능은 서버 미리보기 몫 — 아직 없어 그 칸은 "서버 값 대기"(숫자를 만들지 않는다).
+   * - 호가 단위 · 가격 제한폭 · 한 번 체결의 수수료 · 증권사 주문가능은 서버 미리보기(`ui.order_preview.v1` — 러너 · 사전 검사와 같은
+   *   계산) 값 그대로, 칸을 고칠 때마다(잠깐 멈춘 뒤) 다시 묻는다. 매도가능은 보유 로트마다의 수량(러너가 로트별로 줄인다). 토스 계좌의
+   *   증권사 한도는 아직 조회가 없어 그 칸만 "서버 값 대기".
    * - 보낼 수 있나는 명령 표면의 계좌 줄(서버 `allowed`)만 본다. 보낸 뒤 영수증은 서버 phase 만 따른다.
    */
   import { onDestroy, untrack } from 'svelte';
@@ -27,9 +29,23 @@
   import { accountPath } from '../auto/paper';
   import { moneyText } from '../auto/view';
   import { orderDraft } from './orderDraft.svelte';
+  import { orderPreviewPath, parseOrderPreview, type OrderPreviewEnvelope } from './orderPreview';
   import { LANE_NOTE, TIF_WORD, VENUE_WORD, fieldsOf, needsAmountConfirm, tifChoices, type Market } from './orderTicket';
 
-  let { market, symbol, name, instrumentIds }: { market: Market; symbol: string; name: string | null; instrumentIds: readonly string[] } = $props();
+  let {
+    market,
+    symbol,
+    name,
+    instrumentIds,
+    quote,
+  }: {
+    market: Market;
+    symbol: string;
+    name: string | null;
+    instrumentIds: readonly string[];
+    /** 실시간 시세(수집기) — 시장가 미리보기의 가격(매수 = 매도 1호가, 매도 = 매수 1호가). */
+    quote: { price: string | null; bid: string | null; ask: string | null } | null;
+  } = $props();
 
   /** 계좌 장부(보유 로트 · 미체결 · 장부 현금)를 다시 읽는 박자. */
   const BOOK_MS = 15_000;
@@ -115,6 +131,27 @@
     });
   });
   const built = $derived(acct ? fieldsOf(draft, acct.venue, instrumentId, amountConfirmNeeded && amountOk) : null);
+  // ── 서버 미리보기(호가 단위 · 가격 제한폭 · 수수료 · 증권사 현금) — 칸이 멈춘 뒤 한 번 ──
+  const PREVIEW_WAIT_MS = 300;
+  let preview = $state.raw<OrderPreviewEnvelope | null>(null);
+  let previewSeq = 0;
+  const previewPrice = $derived(
+    orderDraft.type === 'LIMIT' ? orderDraft.limit.trim() || null : orderDraft.side === 'BUY' ? (quote?.ask ?? null) : (quote?.bid ?? null),
+  );
+  $effect(() => {
+    const account = acct?.account_id;
+    const q = { market, symbol, account: account ?? '', side: orderDraft.side, price: previewPrice, qty: orderDraft.qty.trim() || null };
+    if (!shown || !account) return;
+    const mine = ++previewSeq;
+    const timer = setTimeout(() => {
+      void requestJson(orderPreviewPath(q), { method: 'GET' }, parseOrderPreview).then((got) => {
+        if (mine === previewSeq) preview = got.ok ? got.value : null;
+      });
+    }, PREVIEW_WAIT_MS);
+    return () => clearTimeout(timer);
+  });
+  const pv = $derived(preview?.data.account_id === acct?.account_id ? (preview?.data ?? null) : null);
+
   let sends = $state.raw<{ send: CommandSend; label: string }[]>([]);
   onDestroy(() => sends.forEach((s) => s.send.dispose()));
   /** 실거래 밀어서 확정 — 보낸 그 명령의 영수증 phase 를 따른다(끝나면 칸을 고칠 때 새 손잡이). */
@@ -271,9 +308,21 @@
         </label>
 
         <div class="prev" aria-label="미리보기">
-          {#if book?.data.account}<p class="pr"><span>장부 현금</span><b>{moneyText(book.data.account.cash, book.data.account.currency)}</b></p>{/if}
-          {#if liveRow}<p class="pr"><span>증권사 주문가능</span><b>{liveRow.broker_cash?.orderable_cash ? moneyText(liveRow.broker_cash.orderable_cash, liveRow.currency) : reasonText(liveRow.broker_cash_blank_reason)}</b></p>{/if}
-          <ContractGap field="주문 미리보기(호가 단위 · 가격 범위 · 수수료 · 매수가능 · 매도가능)" reason="서버 미리보기 대기 — 거래처별 미리보기가 생기면 이 자리에 서버 값" compact />
+          {#if pv}
+            <p class="pr"><span>호가 단위</span><b>{pv.tick ? `${pv.tick.size}${pv.tick.aligned ? '' : ` · 단위 밖(${pv.tick.down} / ${pv.tick.up})`}` : reasonText(pv.tick_blank_reason)}</b></p>
+            <p class="pr"><span>가격 제한폭</span><b>{pv.band ? `${pv.band.lower} ~ ${pv.band.upper}` : reasonText(pv.band_blank_reason)}</b></p>
+            {#if pv.band}<p class="sub">기준가 {pv.band.reference}({pv.band.reference_date} 종가{pv.band.ex_day_actions ? ` · 오늘 기업행동 ${pv.band.ex_day_actions}건 반영` : ''})</p>{/if}
+            <p class="pr"><span>수수료 · 세금(한 번 체결)</span><b>{pv.fee ? moneyText(pv.fee.amount, pv.fee.currency) : reasonText(pv.fee_blank_reason)}</b></p>
+            {#if pv.lane !== 'SHADOW'}<p class="pr"><span>증권사 주문가능</span><b>{pv.broker_cash?.orderable_cash ? moneyText(pv.broker_cash.orderable_cash, pv.broker_cash.currency) : reasonText(pv.broker_cash_blank_reason)}</b></p>{/if}
+          {:else}
+            <p class="sub">{acct ? '미리보기를 받는 중' : '계좌가 없어 미리보기 없음'}</p>
+          {/if}
+          {#if book?.data.account}
+            <p class="pr"><span>장부 현금 · 예약</span><b>{moneyText(book.data.account.cash, book.data.account.currency)} · {moneyText(book.data.account.reserved, book.data.account.currency)}</b></p>
+            {#if pv}<p class="sub">{pv.buying_power_rule}</p>{/if}
+          {/if}
+          {#if orderDraft.side === 'SELL' && lot}<p class="pr"><span>매도가능(이 로트)</span><b>{lot.qty}주</b></p>{/if}
+          {#each pv?.gaps ?? [] as g (g.field)}<ContractGap field="증권사 한도" reason={g.reason} compact />{/each}
         </div>
 
         <label class="fld">사유<input bind:value={reason} maxlength={cmd?.limits.reason_max_chars ?? 500} placeholder="왜 이 주문을 내는가" /></label>
@@ -476,6 +525,11 @@
   }
 
   .pr span {
+    color: var(--ink3);
+  }
+
+  .sub {
+    margin: 0;
     color: var(--ink3);
   }
 

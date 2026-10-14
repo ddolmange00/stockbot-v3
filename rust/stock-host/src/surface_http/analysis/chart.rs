@@ -1022,6 +1022,47 @@ impl D1Index {
         let _ = basis.lineage(lake, &held);
     }
 
+    /// The last `D1` row of `symbol` whose session date (`Date32`) is before
+    /// `before`, as stored — the raw print the KRX reference price starts
+    /// from (the order preview, `super::order_preview`; the runner's
+    /// `price_band` reads its own bars the same way). `Ok(None)` = the months
+    /// read hold none; `Err` = the months could not be read now (still
+    /// warming, or unreadable), with why.
+    pub(crate) fn last_close_before(
+        &self,
+        lake: &Path,
+        market: &str,
+        symbol: &str,
+        before: i32,
+    ) -> Result<Option<(i32, stock_domain::numeric::Fixed)>, String> {
+        let market = market_key(market);
+        let id = market_id(market);
+        let listing = scan(lake, market).map_err(|error| format!("일봉 목록을 읽지 못함 — {error}"))?;
+        // Two bars reach the session before `before` even when the newest
+        // month already holds today's.
+        let found = self.find(lake, market, symbol, &listing, 2);
+        let mut best: Option<Row> = None;
+        for (_, month) in &found.months {
+            for row in month.of(symbol) {
+                let day = stock_analysis::price_basis::bar_date(id, row.ts_ns);
+                if day < before && best.as_ref().is_none_or(|b| row.ts_ns > b.ts_ns) {
+                    best = Some(row);
+                }
+            }
+        }
+        match best {
+            Some(row) => stock_domain::numeric::Fixed::new(row.close, row.scale)
+                .map(|close| Some((stock_analysis::price_basis::bar_date(id, row.ts_ns), close)))
+                .map_err(|error| format!("일봉 종가 형식 — {error}")),
+            None if !found.pending.is_empty() => Err(format!(
+                "일봉 색인을 아직 데우는 중 — {}",
+                found.pending.join(", ")
+            )),
+            None if !found.unread.is_empty() => Err(found.unread.join("; ")),
+            None => Ok(None),
+        }
+    }
+
     /// Starts one background warmer for `market` unless one is running.
     pub fn spawn_warm(self: &Arc<Self>, lake: PathBuf, market: &str) {
         let market = market_key(market);
