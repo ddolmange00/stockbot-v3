@@ -2254,6 +2254,33 @@ impl ShadowConfig {
         &self.live
     }
 
+    /// The fee schedule an order of `account_id` is charged at — the one each
+    /// venue books its fills with: a Shadow account's declared schedule, a
+    /// paper account's contest cost schedule
+    /// (`execution::kis_venue::PaperCostSchedule`), a live account's declared
+    /// schedule. `None` = the deployment declares no such account, or a
+    /// schedule this build does not carry (the desk's order preview, §9-6).
+    pub fn order_fees(&self, account_id: &str) -> Option<FeeSchedule> {
+        if let Some(account) = self
+            .accounts
+            .iter()
+            .find(|a| a.key.account_id() == account_id)
+        {
+            return Some(account.fees.clone());
+        }
+        if let Some(paper) = self.paper.iter().find(|p| p.account_id == account_id) {
+            return crate::execution::kis_venue::PaperCostSchedule::kis_contest_2026(
+                &paper.cost_effective_from,
+            )
+            .ok()
+            .map(|schedule| schedule.schedule().clone());
+        }
+        self.live
+            .iter()
+            .find(|l| l.account_id == account_id)
+            .and_then(|l| fee_schedule(l.market, &l.fee_schedule).ok())
+    }
+
     /// What a live execd builds `declared`'s venue over: its fee schedule, its
     /// market's Shadow venue lot and the market's instruments with their
     /// symbols (`crate::live_config::open_live_venues`).
