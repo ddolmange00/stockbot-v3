@@ -10,7 +10,12 @@ fn fixture(name: &str) -> String {
         "{}/tests/fixtures/segments_kr/{name}",
         env!("CARGO_MANIFEST_DIR")
     );
-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+    // A Windows checkout may turn the fixtures' line ends into CRLF; the groups are cut on LF.
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{path}: {e}"))
+        .replace("
+", "
+")
 }
 
 fn line(f: &NoteFact) -> String {
