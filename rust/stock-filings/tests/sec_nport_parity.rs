@@ -5,7 +5,8 @@
 //! commit: first write, a known release, a re-observation and a revision; then the filings'
 //! parts (`nport_contributions.v1`), summed by the reader's rule, against every Python
 //! `us_nport__*` aggregate row (the per-data-set sums they replace), and their commit; then the
-//! desk's read models (`stock_analysis::nport_models`) over both committed datasets.
+//! desk's read models (`stock_analysis::nport_models`) over both committed datasets, and the
+//! sector positioning (`stock_analysis::nport_sector`) computed from them and read back.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -19,6 +20,7 @@ use stock_analysis::nport_models::{
     load_fund_edges, load_fund_view, load_overlap, load_stock_holders, shares_outstanding,
     stock_holders,
 };
+use stock_analysis::nport_sector::{SectorDecl, SectorInputs, Taxonomy, compute, load_sector_flow};
 use stock_analysis::relations_lake::edge_id;
 use stock_domain::canonical::{
     NPORT_CONTRIBUTIONS_DATASET, RELATIONS_DATASET, date32_to_iso, relations_batch,
@@ -730,4 +732,125 @@ fn the_models_read_the_committed_fixture() {
         Measured::Known { value } if (0.0..=1.0).contains(&value)
     ));
     assert_eq!(overlap.common.len() as i64, overlap.common_n.min(25));
+}
+
+/// The sector positioning over the committed fixture: AVGO placed in TECH (every other
+/// instrument unplaced), TECH's value and holders per report quarter equal the Python's
+/// `us_nport__value_sum` / `us_nport__fund_holders` rows of AVGO's report dates in that quarter
+/// (each fund reports a quarter once); the computation's commit read back as of its instant.
+#[test]
+fn the_sector_positioning_sums_the_pythons_rows() {
+    let (staged, ..) = staged();
+    let lake = Scratch::new("nport-sector");
+    let revision = release_revision(DATA_SET, "8cf6c45c44fe80feaaaa");
+    commit(&lake.0, &staged, &revision, |_| {});
+    stage_resolution(&staged.db, &staged.holdings).expect("resolution");
+    commit_contributions(&lake.0, DATA_SET, &revision, stamps(), false, |sink| {
+        contributions(&staged.db, DATA_SET, DATA_SET, sink).map(|_| ())
+    })
+    .expect("parts");
+    let at = stamps().available_at_ns;
+    let taxonomy = Taxonomy {
+        schema: "atlas_taxonomy.v1".to_string(),
+        version: "test".to_string(),
+        sectors: vec![SectorDecl {
+            id: "TECH".to_string(),
+            name: "정보기술".to_string(),
+            us_sector: Some("Technology".to_string()),
+        }],
+    };
+    let sectors: HashMap<String, String> = [("AVGO".to_string(), "TECH".to_string())].into();
+    let tickers = |id: &str| -> Option<String> { id.strip_prefix("US-").map(str::to_string) };
+    let scratch = lake.0.join("scratch");
+    let inputs = SectorInputs {
+        canonical: &lake.0,
+        taxonomy: &taxonomy,
+        sectors: &sectors,
+        tickers: &tickers,
+        scratch: &scratch,
+    };
+    let computation = compute(&inputs, Some(at), 1)
+        .expect("compute")
+        .expect("filings");
+    assert_eq!(computation.report.filings, 37);
+    assert_eq!(computation.as_of_ns, at);
+    assert_eq!(
+        computation.report.unmapped + 1,
+        computation.report.instruments
+    );
+    assert!(computation.report.parts > 0);
+    assert!(
+        std::fs::read_dir(&scratch)
+            .expect("scratch")
+            .next()
+            .is_none(),
+        "the staging file is removed"
+    );
+
+    // The Python's AVGO rows, summed per report quarter.
+    let quarter_of = |ts: i64| {
+        let day = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(ts)
+            .with_timezone(&chrono_tz::America::New_York)
+            .date_naive();
+        use chrono::Datelike;
+        format!("{}q{}", day.year(), day.month0() / 3 + 1)
+    };
+    let mut want: BTreeMap<String, (DecimalSum, i64)> = BTreeMap::new();
+    for row in table(&json_file("expected.json")["features"]) {
+        if row["instrument_id"] != json!("US-AVGO") {
+            continue;
+        }
+        let entry = want
+            .entry(quarter_of(row["ts_ns"].as_i64().expect("ts")))
+            .or_default();
+        match row["feature_id"].as_str() {
+            Some("us_nport__value_sum") => entry.0.add_exact(
+                (
+                    row["value_raw"].as_i64().expect("raw"),
+                    u8::try_from(row["value_scale"].as_u64().expect("scale")).expect("scale"),
+                ),
+                row["sample_n"].as_i64().expect("n"),
+            ),
+            Some("us_nport__fund_holders") => entry.1 += row["value_raw"].as_i64().expect("n"),
+            _ => {}
+        }
+    }
+    assert_eq!(want.len(), 2, "2026q2 (two report dates) and 2026q3");
+
+    // Committed to an analysis lake and read back as of the instant.
+    let analysis = lake.0.join("analysis");
+    let written = stock_analysis::nport_sector::commit(&analysis, &computation).expect("commit");
+    assert!(written.written);
+    assert!(
+        !stock_analysis::nport_sector::commit(&analysis, &computation)
+            .expect("again")
+            .written,
+        "the same content writes nothing"
+    );
+    let view = load_sector_flow(&analysis, at).expect("read");
+    assert_eq!(view.missing, None);
+    assert_eq!(view.computed.as_ref().map(|c| c.available_at_ns), Some(at));
+    let tech = view
+        .sectors
+        .iter()
+        .find(|s| s.sector == "TECH")
+        .expect("TECH");
+    for (quarter, (value, holders)) in &want {
+        let point = tech
+            .points
+            .iter()
+            .find(|p| &p.quarter == quarter)
+            .unwrap_or_else(|| panic!("{quarter}"));
+        assert_eq!(point.value_usd, Exact::of_sum(value), "{quarter}");
+        assert_eq!(point.holders, *holders, "{quarter}");
+    }
+    assert!(view.unmapped.iter().any(|u| u.instruments > 0));
+    assert_eq!(
+        load_sector_flow(&analysis, at - 1)
+            .expect("before")
+            .missing
+            .map(|m| m.missing),
+        Some("NO_SECTOR_COMPUTATION"),
+        "not knowable before its instant"
+    );
 }

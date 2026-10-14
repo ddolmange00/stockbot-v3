@@ -293,6 +293,41 @@ impl DecimalSum {
     }
 }
 
+impl DecimalSum {
+    /// The sum rounded half-even to `scale` places (trailing zeros dropped) — for a sum whose
+    /// exact form leaves the `i64` / 18-place range (thousands of parts printed to many places);
+    /// `None` when no number was added, a part was out of range, or the rounded sum leaves `i64`.
+    pub fn rounded(&self, scale: u8) -> Option<(i64, u8)> {
+        if self.count == 0 || self.out_of_range {
+            return None;
+        }
+        let target = -i64::from(scale);
+        let value = if self.exponent >= target {
+            let shift = u32::try_from(self.exponent - target).ok()?;
+            self.coefficient.checked_mul(10_i128.checked_pow(shift)?)?
+        } else {
+            let shift = u32::try_from(target - self.exponent).ok()?;
+            let Some(unit) = 10_i128.checked_pow(shift) else {
+                // |coefficient| < 2^127 < 10^39 / 2: rounds to zero.
+                return Some((0, 0));
+            };
+            let (quotient, remainder) = (self.coefficient / unit, self.coefficient % unit);
+            let twice = remainder.abs() * 2;
+            if twice > unit || (twice == unit && quotient % 2 != 0) {
+                quotient + self.coefficient.signum()
+            } else {
+                quotient
+            }
+        };
+        let (mut raw, mut places) = (i64::try_from(value).ok()?, scale);
+        while places > 0 && raw % 10 == 0 {
+            raw /= 10;
+            places -= 1;
+        }
+        Some((raw, places))
+    }
+}
+
 /// Python `_exact_sum`: `|`-joined printed numbers → (their exact sum, how many were numbers).
 pub fn exact_sum(joined: Option<&str>) -> (Option<(i64, u8)>, i64) {
     let mut sum = DecimalSum::default();
@@ -610,6 +645,28 @@ pub fn read_filings_where(
     Ok(out)
 }
 
+/// The latest availability among the lake's filings — the knowledge instant of a computation
+/// over all of them (`None` = no filing).
+///
+/// # Errors
+///
+/// As [`read_filings`].
+pub fn latest_availability(lake: &Path) -> Result<Option<i64>> {
+    let mut latest = None;
+    visit_contributions(
+        lake,
+        StringEq {
+            column: "row_kind",
+            value: "FILING",
+        },
+        |row| {
+            latest = latest.max(Some(row.available_at_ns));
+            Ok(())
+        },
+    )?;
+    Ok(latest)
+}
+
 /// Every filing's part for `instrument_id` (its `ISSUER` rows).
 ///
 /// # Errors
@@ -766,6 +823,27 @@ mod tests {
         sum.add_exact((25, 1), 2);
         sum.add_exact((5, 0), 1);
         assert_eq!((sum.exact(), sum.count), (Some((75, 1)), 3));
+        // Rounded half-even: 7.5 → 8 at 0 places; 2.5 → 2; −2.5 → −2; 0.125 → 0.12.
+        assert_eq!(sum.rounded(0), Some((8, 0)));
+        assert_eq!(sum.rounded(3), Some((75, 1)), "nothing to round");
+        let one = |raw: i64, scale: u8| {
+            let mut s = DecimalSum::default();
+            s.add_exact((raw, scale), 1);
+            s
+        };
+        assert_eq!(one(25, 1).rounded(0), Some((2, 0)));
+        assert_eq!(one(-25, 1).rounded(0), Some((-2, 0)));
+        assert_eq!(one(-35, 1).rounded(0), Some((-4, 0)));
+        assert_eq!(one(125, 3).rounded(2), Some((12, 2)));
+        assert_eq!(one(126, 3).rounded(2), Some((13, 2)));
+        // A sum whose exact form leaves i64 (25 significant digits) is stated to the cent.
+        let mut wide = DecimalSum::default();
+        for _ in 0..1_001 {
+            wide.add_exact((9_123_456_789_012_345_671, 9), 1);
+        }
+        assert_eq!(wide.exact(), None, "9132580245801.358016671: 22 digits");
+        assert_eq!(wide.rounded(2), Some((913_258_024_580_136, 2)));
+        assert_eq!(DecimalSum::default().rounded(2), None);
     }
 
     fn filing(holder: &str, report: &str, filed: &str, accession: &str, at: i64) -> Filing {
