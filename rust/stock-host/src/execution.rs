@@ -18,6 +18,9 @@ mod shadow_adapter;
 pub mod share_actions;
 mod storage;
 mod tick;
+// The Toss live venue (STAGE-BOUNDARIES 9-4): logic always built; its client
+// I/O (`toss_venue::api`) only with the `toss-live` feature.
+pub mod toss_venue;
 mod view;
 
 use rusqlite::{Connection, OptionalExtension};
