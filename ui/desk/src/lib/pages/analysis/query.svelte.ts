@@ -5,6 +5,7 @@
  */
 import { requestInstrument } from '../../data/client.svelte';
 import type { BotEnvelope, ChartEnvelope, InstrumentEnvelope, InstrumentRequest, OverviewEnvelope, QuickEnvelope } from '../../data/instrument';
+import type { FundViewEnvelope, OverlapEnvelope, StockHoldersEnvelope } from '../../data/nport';
 import { instrumentPath } from '../../data/instrument';
 import type { FetchError } from '../../data/protocol';
 import type { ResearchHistoryEnvelope } from '../../data/researchHistory';
@@ -45,7 +46,13 @@ type EnvOf<R extends InstrumentRequest> = R['kind'] extends 'overview'
       ? BotEnvelope
       : R['kind'] extends 'researchHistory'
         ? ResearchHistoryEnvelope
-        : QuickEnvelope;
+        : R['kind'] extends 'fundHolders'
+          ? StockHoldersEnvelope
+          : R['kind'] extends 'fund'
+            ? FundViewEnvelope
+            : R['kind'] extends 'fundOverlap'
+              ? OverlapEnvelope
+              : QuickEnvelope;
 
 /** 요청 하나(주소가 바뀌면 새로). `load()` = 다시 받기(ETag 로 대부분 304). */
 export class InstrumentQuery<R extends InstrumentRequest> {

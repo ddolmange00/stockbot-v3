@@ -82,6 +82,10 @@ export function fixtureInstrument(req: InstrumentRequest): unknown {
       return known ? wrap('bot', 0x300 + m, (req.market === 'KR' ? botKr : botUs) as Golden) : null;
     case 'quick':
       return known ? wrap('quick', 0x400 + m, (req.market === 'KR' ? quickKr : quickUs) as Golden) : null;
+    case 'fundHolders':
+    case 'fund':
+    case 'fundOverlap':
+      return null; // N-PORT 경로의 Rust 골든(8f surface 단계) 전 — 화면 시험은 계획서 예시 JSON(data/nport.test.ts).
   }
 }
 

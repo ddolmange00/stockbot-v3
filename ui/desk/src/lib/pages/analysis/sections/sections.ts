@@ -6,8 +6,11 @@
  */
 import type { InstrumentSection } from '../../../data/instrument';
 
-/** 절이 읽는 본문 — 조회 모델 절 7 중 머리(`overview`)를 뺀 여섯 + 리포트. 머리·일봉·러너·계획은 늘 받는다. */
-export type SectionNeed = Exclude<InstrumentSection, 'overview'> | 'report';
+/**
+ * 절이 읽는 본문 — 조회 모델 절 7 중 머리(`overview`)를 뺀 여섯 + 리포트 + 펀드 · ETF 보유(N-PORT, `ui.nport_stock_holders.v1` — 주주 ·
+ * 수급 두 절이 한 요청을 나눠 씀, plan/UI.md §26.1 · 26.2). 머리·일봉·러너·계획은 늘 받는다.
+ */
+export type SectionNeed = Exclude<InstrumentSection, 'overview'> | 'report' | 'nport';
 
 export type SectionId =
   | 'cover'
@@ -41,9 +44,9 @@ export const SECTION_DEFS: readonly SectionDef[] = [
   { id: 'statements', label: '재무제표', needs: ['financials', 'report'], report: 'statements', company: true },
   { id: 'business', label: '사업', needs: ['financials', 'consensus', 'relations', 'report'], report: 'business', company: true },
   { id: 'valuation', label: '밸류에이션', needs: ['financials', 'report'], report: 'valuation', company: true },
-  { id: 'shareholder', label: '주주환원·지배구조', needs: ['flow', 'report'], report: 'shareholder', company: false },
+  { id: 'shareholder', label: '주주환원·지배구조', needs: ['flow', 'report', 'nport'], report: 'shareholder', company: false },
   { id: 'dilution', label: '희석·오버행', needs: ['flow', 'report'], report: 'dilution', company: true },
-  { id: 'market', label: '수급·시장', needs: ['flow', 'relations', 'report'], report: 'market', company: false },
+  { id: 'market', label: '수급·시장', needs: ['flow', 'relations', 'report', 'nport'], report: 'market', company: false },
   { id: 'calendar', label: '이벤트 달력', needs: ['consensus', 'report'], report: 'calendar', company: false },
   { id: 'risks', label: '리스크', needs: ['news', 'report'], report: 'risks', company: false },
   { id: 'news', label: '공시·뉴스', needs: ['news'], report: null, company: false },
@@ -87,8 +90,8 @@ export const LIVE_TABLES: Readonly<Partial<Record<SectionId, readonly string[]>>
   statements: ['income_statement', 'cash_flow'],
   // 회사 개요 = 사업 개요 · 사업 사실 원문.
   business: ['profile'],
-  // 주요 주주 · 임원 거래 = 지분 공시 블록. 배당 · 기관 보유(미장)는 절 값.
-  shareholder: ['major_holders', 'insider_trades'],
+  // 주요 주주 · 임원 거래 = 지분 공시 블록. 펀드 · ETF 보유(N-PORT) = 펀드 보유 블록(§26.1 — 같은 응답). 배당 · 기관 보유(미장 13F)는 절 값.
+  shareholder: ['major_holders', 'insider_trades', 'fund_holders'],
   // 증자·메자닌 발행 = 희석 공시 블록. 오버행 · 미전환 잔액 · 보호예수는 절 값.
   dilution: ['equity_issues'],
   // 기간 성과 · 수급 · 공매도·신용 · 차트 · 레벨 = 첫 화면 차트 · 핵심 수치 · 이 절의 수급 블록. 문장만 붙는다.
