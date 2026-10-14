@@ -8,6 +8,7 @@
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
   import { tip } from '../../shell/tooltip.svelte';
+  import Condition from '../../widgets/Condition.svelte';
   import Term from '../../widgets/Term.svelte';
   import ContractGap from '../../widgets/state/ContractGap.svelte';
   import { decisionPath, msText } from './decisionPath';
@@ -72,7 +73,7 @@
     <dd>
       {#if v.confirm.last}
         {@const r = v.confirm.last}
-        <span>마지막 미진입 판정 {stamp(r.decided_at)} · {#each r.reasons as reason, j (reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={reason} />{/each}{#if r.missing_condition} · 빠진 조건 <span class="mono">{r.missing_condition}</span>{/if} · 데이터 <Term domain="dataQuality" code={r.data_quality} /></span>
+        <span>마지막 미진입 판정 {stamp(r.decided_at)} · {#each r.reasons as reason, j (reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={reason} />{/each}{#if r.missing_condition} · 빠진 조건 <Condition text={r.missing_condition} />{/if} · 데이터 <Term domain="dataQuality" code={r.data_quality} /></span>
       {:else}
         <span class="dim">미진입 판정 기록 없음</span>
       {/if}
