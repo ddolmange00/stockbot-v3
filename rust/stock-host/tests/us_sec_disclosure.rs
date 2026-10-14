@@ -5,11 +5,13 @@
 //! 1. the SB-54 `events` rows (`market=US/source=sec_edgar`, `FILING_8K`, the form and items in
 //!    `source_event_kind`, keyed by the symbol-master id) as `LakeInputs::sec_filings` reads them
 //!    for the lot's instrument — what `runner.rs` `polled_of` hands the US;
-//! 2. `disclosure::ExitMemo` on that list with the lot's own entry date — `manage_step`'s
-//!    `exit_trigger` and `gates`' `freeze_trigger` — and the A11 reading `gates` writes into the
-//!    add blocks (`disclosure::entry_gate`);
-//! 3. `ManageRuntime::on_disclosure` on a filled US lot with the `DisclosureExit` `manage_step`
-//!    builds from the exit's `(source, hit)`.
+//! 2. `disclosure::ExitMemo::freeze_trigger` on that list with the lot's own entry date —
+//!    `gates`' §7-1c freeze — and the A11 reading `gates` writes into the add blocks
+//!    (`disclosure::entry_gate`);
+//! 3. `ManageRuntime::on_disclosure` on a filled US lot, that list the instrument's disclosure
+//!    input in its account's sources (`AccountGates::sources`: what the runner's
+//!    `disclosure_source` hands it — the SEC fetch receipts, none here, and the polled 8-Ks):
+//!    the feature layer's `adverse_disclosure` (exit x1) decides the exit (c4a398cc2).
 //!
 //! Not a `Runner::tick`: no runner fixture holds a US lot (`tests/runner.rs` and
 //! `tests/runner_setups.rs` boot a KR account, KR routes and `us: None` calendars), so the
@@ -43,10 +45,11 @@ use stock_domain::time::{OrderingKey, Pit4};
 use stock_execution::{
     AccountKey, IntentId, LotId, OrderEvent, StrategyId, StrategyIntent, TimeInForce,
 };
+use stock_features::{DisclosureFeed, DisclosureSource};
 use stock_host::composition::disclosure::{self, DisclosureGate, ExitMemo, SEC_SOURCE};
 use stock_host::composition::manage::{
-    AccountGates, Cause, DisclosureExit, EntryOpening, ExecutionFact, InstrumentGates, ManageBatch,
-    ManageGates, ManageOutput, ManageRuntime, QuoteState, ViState,
+    AccountGates, Cause, EntryOpening, ExecutionFact, InstrumentGates, ManageBatch, ManageGates,
+    ManageOutput, ManageRuntime, QuoteState, ViState,
 };
 use stock_host::composition::runner_inputs::{EVENT_ADMISSION_DELAY_NS, LakeInputs, SEC_SOURCE_US};
 use stock_host::composition::scan::EntryIntentDraft;
@@ -546,6 +549,9 @@ fn held_us_lot() -> Held {
             AccountGates {
                 account_revision: ACCOUNT_REVISION,
                 money_scale: SCALE,
+                sources: stock_features::Sources::default(),
+                untradable: std::collections::BTreeSet::new(),
+                capital_actions: BTreeMap::new(),
                 position_revisions: BTreeMap::from([(lot_id.clone(), POSITION_REVISION)]),
                 ledger_qty: BTreeMap::new(),
                 sell_ceilings: BTreeMap::new(),
@@ -621,12 +627,27 @@ impl Held {
         }
     }
 
-    /// `ManageRuntime::on_disclosure` as `manage_step` calls it at `at`.
-    fn disclose(&mut self, exit: &DisclosureExit, at: i64) -> ManageBatch {
+    /// `ManageRuntime::on_disclosure` as the runner calls it at `at`: `filings` the instrument's
+    /// disclosure input in the account's sources — no SEC fetch receipt, the polled 8-Ks
+    /// (`disclosure::disclosure_source`) — then the account's lots judged on them.
+    fn disclose(&mut self, filings: &[PolledFiling], at: i64) -> ManageBatch {
+        self.gates
+            .accounts
+            .get_mut(ACCOUNT)
+            .expect("account gates")
+            .sources
+            .set_disclosures(
+                MarketId::Us,
+                TICKER,
+                DisclosureSource {
+                    feed: DisclosureFeed::SecReceipts(Vec::new()),
+                    polled: filings.to_vec(),
+                },
+            );
         let session = self.calendar.session_state(at).ok();
         self.manage
             .on_disclosure(
-                exit,
+                ACCOUNT,
                 session,
                 &self.calendar,
                 &self.gates,
@@ -634,6 +655,15 @@ impl Held {
                 pit(at),
             )
             .expect("on_disclosure")
+    }
+
+    /// The plans of `batch`.
+    fn plans(batch: &ManageBatch) -> usize {
+        batch
+            .outputs
+            .iter()
+            .filter(|output| matches!(output, ManageOutput::Plan { .. }))
+            .count()
     }
 
     fn phase(&self) -> PositionPhase {
@@ -672,24 +702,12 @@ fn a_us_8k_bankruptcy_in_the_lake_sells_the_held_lot_whole_from_its_admission() 
     let filings = read_8ks(&lake, &instrument, at);
     assert_eq!(filings, vec![polled(BANKRUPTCY, "8-K:1.03,9.01", fetched)]);
 
-    // 2. The verdicts `manage_step` and `gates` read on that list: exit, no freeze, adds blocked.
+    // 2. The verdicts `gates` reads on that list: an exit filing (the layer's, step 3), no
+    // freeze, adds blocked.
+    let classification = classify("8-K:1.03,9.01");
+    assert_eq!(classification.category, "bankruptcy");
+    assert!(classification.exits());
     let mut memo = ExitMemo::default();
-    let (source, hit) = memo
-        .exit_trigger(
-            &held.position_id,
-            None,
-            &filings,
-            &held.calendar,
-            MarketId::Us,
-            &instrument,
-            entered,
-            at,
-        )
-        .expect("a 1.03 exits a US lot");
-    assert_eq!(source, SEC_SOURCE);
-    assert_eq!(hit.filing, BANKRUPTCY);
-    assert_eq!(hit.date, date(FILED));
-    assert_eq!(hit.classification.category, "bankruptcy");
     assert_eq!(
         memo.freeze_trigger(
             &held.position_id,
@@ -722,19 +740,10 @@ fn a_us_8k_bankruptcy_in_the_lake_sells_the_held_lot_whole_from_its_admission() 
         other => panic!("a 1.03 blocks the instrument's adds: {other:?}"),
     };
 
-    // 3. `manage_step`'s `DisclosureExit`, then `on_disclosure` under those gates.
-    let exit = DisclosureExit {
-        position_id: held.position_id.clone(),
-        source,
-        filing: hit.filing.clone(),
-        detail: hit.describe(),
-    };
-    assert_eq!(
-        exit.detail,
-        format!("bankruptcy (severity -90) {FILED} {BANKRUPTCY} \"8-K:1.03,9.01\"")
-    );
+    // 3. `on_disclosure` under those gates, the 8-Ks the instrument's disclosure input: the
+    // layer's exit on the 1.03.
     held.refresh(at, Some(add_block));
-    let batch = held.disclose(&exit, at);
+    let batch = held.disclose(&filings, at);
     let plans: Vec<(String, Cause, ExecutionPlan)> = batch
         .outputs
         .iter()
@@ -782,14 +791,15 @@ fn a_us_8k_bankruptcy_in_the_lake_sells_the_held_lot_whole_from_its_admission() 
     );
     assert_eq!(held.phase(), PositionPhase::Exiting);
     assert!(
-        held.disclose(&exit, at + NS).outputs.is_empty(),
+        held.disclose(&filings, at + NS).outputs.is_empty(),
         "the working sell answers it"
     );
 }
 
 /// §4-1 약화 · §7-1c in the US: an 8-K item 3.02 (unregistered equity sale — 유증) of the held
-/// instrument freezes the lot's new legs under `sec_8k_events` and never exits it, so
-/// `manage_step` builds no `DisclosureExit` and the lot keeps its shares. A 3.02 does not block
+/// instrument freezes the lot's new legs under `sec_8k_events` and never exits it: the
+/// account's lots judged on it (`on_disclosure`) plan no sell and the lot keeps its shares. A
+/// 3.02 does not block
 /// new risk by itself; without a fetch receipt the A11 reading is unknown, which holds the adds
 /// as well.
 #[test]
@@ -799,7 +809,7 @@ fn a_us_8k_unregistered_equity_sale_freezes_the_held_lot_and_never_sells_it() {
     let fetched = accepted + 20 * NS;
     let at = et(FILED, "10:08:00");
     let lake = sec_lake(&[(DILUTION, "8-K:3.02")], accepted, fetched);
-    let held = held_us_lot();
+    let mut held = held_us_lot();
     let (instrument, entered) = held.reading();
     let filings = read_8ks(&lake, &instrument, at);
     assert_eq!(filings, vec![polled(DILUTION, "8-K:3.02", fetched)]);
@@ -821,20 +831,15 @@ fn a_us_8k_unregistered_equity_sale_freezes_the_held_lot_and_never_sells_it() {
     assert_eq!(hit.filing, DILUTION);
     assert_eq!(hit.date, date(FILED));
     assert_eq!(hit.classification.category, "rights_issue");
+    held.refresh(at, None);
+    let batch = held.disclose(&filings, at);
     assert_eq!(
-        memo.exit_trigger(
-            &held.position_id,
-            None,
-            &filings,
-            &held.calendar,
-            MarketId::Us,
-            &instrument,
-            entered,
-            at,
-        ),
-        None,
-        "a warn filing never sells the lot"
+        Held::plans(&batch),
+        0,
+        "a warn filing never sells the lot: {:?}",
+        batch.outputs
     );
+    assert_eq!(held.phase(), PositionPhase::Open);
     match disclosure::entry_gate(
         None,
         &filings,
@@ -862,7 +867,7 @@ fn a_us_8k_listing_notice_blocks_adds_but_neither_sells_nor_freezes_the_held_lot
     let fetched = accepted + 20 * NS;
     let at = et(FILED, "10:08:00");
     let lake = sec_lake(&[(NOTICE, "8-K:3.01")], accepted, fetched);
-    let held = held_us_lot();
+    let mut held = held_us_lot();
     let (instrument, entered) = held.reading();
     let filings = read_8ks(&lake, &instrument, at);
     assert_eq!(filings, vec![polled(NOTICE, "8-K:3.01", fetched)]);
@@ -870,21 +875,16 @@ fn a_us_8k_listing_notice_blocks_adds_but_neither_sells_nor_freezes_the_held_lot
     assert_eq!(classification.category, LISTING_NOTICE_UNJUDGED);
     assert!(classification.blocks_entry());
 
-    let mut memo = ExitMemo::default();
+    held.refresh(at, None);
+    let batch = held.disclose(&filings, at);
     assert_eq!(
-        memo.exit_trigger(
-            &held.position_id,
-            None,
-            &filings,
-            &held.calendar,
-            MarketId::Us,
-            &instrument,
-            entered,
-            at,
-        ),
-        None,
-        "a 3.01 never sells a lot"
+        Held::plans(&batch),
+        0,
+        "a 3.01 never sells a lot: {:?}",
+        batch.outputs
     );
+    assert_eq!(held.phase(), PositionPhase::Open);
+    let mut memo = ExitMemo::default();
     assert_eq!(
         memo.freeze_trigger(
             &held.position_id,

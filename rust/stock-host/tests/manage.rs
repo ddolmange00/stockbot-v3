@@ -463,6 +463,9 @@ impl Harness {
                 accounts: BTreeMap::from([(
                     ACCOUNT.to_owned(),
                     AccountGates {
+                        sources: stock_features::Sources::default(),
+                        untradable: std::collections::BTreeSet::new(),
+                        capital_actions: BTreeMap::new(),
                         sell_ceilings: BTreeMap::new(),
                         corporate_watch: BTreeMap::new(),
                         account_revision: ACCOUNT_REVISION,
@@ -4860,13 +4863,36 @@ fn adverse(h: &Harness, lot: &Lot, at: i64) -> (String, DisclosureSource) {
 }
 
 impl Harness {
+    /// `on_disclosure` as the runner calls it at `at` (c4a398cc2): `filing`'s input as the lot's
+    /// instrument's in its account's sources (`AccountGates::sources`), then the account's lots
+    /// judged on them. A lot no longer in the book is the harness's own instrument and account.
     fn disclose(&mut self, filing: &(String, DisclosureSource), at: i64) -> ManageBatch {
         self.refresh(at);
+        let (account, market, instrument) = self
+            .manage
+            .lots()
+            .find(|lot| lot.position_id() == filing.0)
+            .map_or_else(
+                || (ACCOUNT.to_owned(), self.venue.market, INSTRUMENT.to_owned()),
+                |lot| {
+                    (
+                        lot.account().account_id().to_owned(),
+                        lot.market(),
+                        lot.instrument().to_owned(),
+                    )
+                },
+            );
+        self.gates
+            .accounts
+            .get_mut(&account)
+            .expect("the lot's account")
+            .sources
+            .set_disclosures(market, &instrument, filing.1.clone());
         let session = self.calendar.session_state(at).ok();
         let batch = self
             .manage
             .on_disclosure(
-                std::slice::from_ref(filing),
+                &account,
                 session,
                 &self.calendar,
                 &self.gates,
