@@ -3881,6 +3881,37 @@ pub fn validate_segments_batches(batches: &[RecordBatch]) -> Result<(), DomainEr
     lineage.resolve("segment_row_id")
 }
 
+/// Hands every row of a committed `relations.v1` batch to `visit`, in batch order, after the same
+/// per-row validation a commit runs (a row that no longer validates is an error, never skipped) —
+/// a producer merging its next revisions onto the committed partition reads it this way.
+pub fn visit_relation_rows(
+    batch: &RecordBatch,
+    mut visit: impl FnMut(&RelationRow<'_>) -> Result<(), DomainError>,
+) -> Result<(), DomainError> {
+    let columns = RelationColumns::new(batch)?;
+    for position in 0..batch.num_rows() {
+        let row = columns.row(position).map_err(|err| at_row(position, err))?;
+        validate_relation_row(&row).map_err(|err| at_row(position, err))?;
+        visit(&row)?;
+    }
+    Ok(())
+}
+
+/// Hands every row of a committed `segments.v1` batch to `visit`, as
+/// [`visit_relation_rows`].
+pub fn visit_segment_rows(
+    batch: &RecordBatch,
+    mut visit: impl FnMut(&SegmentRow<'_>) -> Result<(), DomainError>,
+) -> Result<(), DomainError> {
+    let columns = SegmentColumns::new(batch)?;
+    for position in 0..batch.num_rows() {
+        let row = columns.row(position).map_err(|err| at_row(position, err))?;
+        validate_segment_row(&row).map_err(|err| at_row(position, err))?;
+        visit(&row)?;
+    }
+    Ok(())
+}
+
 /// Hands every row of a committed `daily_values.v1` batch to `visit`, in
 /// batch order, after the same per-row validation a commit runs — the
 /// reader's side (a row that no longer validates is an error, never skipped).

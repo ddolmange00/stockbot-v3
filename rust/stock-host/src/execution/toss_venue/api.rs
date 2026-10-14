@@ -10,7 +10,7 @@
 //! | `config::TossCredentials::load(&Path)` | the account's explicit env file, nothing else |
 //! | `auth::fingerprint(client_id, client_secret)` | the non-secret client-id fingerprint ([`client_fingerprint_of`], re-audit 3 / 6c) |
 //! | `transport::ReqwestTransport::new(Duration)`, `client::TossClient::new(transport, credentials, Option<&Path>)` | the shared token cache dir (the broker view's) |
-//! | `TossClient::{access_token, accounts, holdings, buying_power, open_orders, closed_orders, order, conditional_orders_page}` | reads, `&mut self`, async |
+//! | `TossClient::{access_token, accounts, holdings, buying_power, open_orders, closed_orders, order, conditional_orders_page, conditional_order}` | reads, `&mut self`, async |
 //! | `model::single_brokerage_account(&[Account])` | `accountSeq` at boot |
 //! | `order::TossOrderSender::new(&mut client)` → `create_order`, `cancel_order`, `create_conditional_order`, `modify_conditional_order`, `cancel_conditional_order` | writes, feature `order-submit` only |
 //! | `request::{NewOrder, OrderSize, OrderCreateRequest, ClientOrderId, ConditionLeg, ConditionalOrderSpec, ConditionalOrderCreateRequest, ConditionalOrderModifyRequest}`, `read::OrderFilter` | request bodies, built and validated by the client |
@@ -53,9 +53,9 @@ use stock_domain::market::MarketId;
 use stock_position::Side;
 
 use super::{
-    Stamped, TossAccountCache, TossBackupStop, TossBrokerIo, TossChannel, TossConditional, TossDec,
-    TossHolding, TossListStatus, TossMatch, TossNewOrder, TossOrderRow, TossOrderStatus,
-    TossOrderType, TossSend, TossTif,
+    Stamped, TossAccountCache, TossBackupStop, TossBrokerIo, TossChannel, TossConditional,
+    TossConditionalRead, TossDec, TossHolding, TossListStatus, TossMatch, TossNewOrder,
+    TossOrderRow, TossOrderStatus, TossOrderType, TossSend, TossTif,
 };
 
 /// How often the buying power and the holdings are asked for.
@@ -71,6 +71,9 @@ pub const CLOSED_LOOKBACK_DAYS: i64 = 2;
 pub const CONDITIONAL_MAX_PAGES: usize = 10;
 /// Conditional orders per page (the spec's maximum).
 pub const CONDITIONAL_PAGE_LIMIT: u32 = 100;
+/// Most conditional reads (`GET /api/v1/conditional-orders/{id}`) kept for
+/// the venue; past it the oldest answer goes.
+const MAX_CONDITIONAL_READS: usize = 256;
 /// The first and the longest wait before a realtime reconnect.
 const RECONNECT_FIRST: Duration = Duration::from_secs(1);
 const RECONNECT_MAX: Duration = Duration::from_secs(60);
@@ -265,7 +268,26 @@ fn conditional(item: &model::ConditionalOrderDetailResponse) -> TossConditional 
         shape_certain,
         quantity: dec(&item.quantity),
         trigger: item.first.trigger_price.as_ref().map(dec),
+        expire_date: item.expire_date.clone(),
     }
+}
+
+/// The venue's view of one conditional's own read (safety audit 3 MED-2):
+/// [`conditional`]'s, and not standing once every leg it has ended — a
+/// cancelled `SINGLE` included, whose group status the spec does not name
+/// (`CANCELED` is a leg status only). A leg whose status this build does not
+/// know counts as standing.
+fn conditional_read(item: &model::ConditionalOrderDetailResponse) -> TossConditional {
+    use model::ConditionLegStatus as L;
+    let ended = |status: &L| matches!(status, L::Ordered | L::Completed | L::Expired | L::Canceled);
+    let mut read = conditional(item);
+    let legs_ended = ended(&item.first.status)
+        && item
+            .second
+            .as_ref()
+            .is_none_or(|second| ended(&second.status));
+    read.active = read.active && !legs_ended;
+    read
 }
 
 /// The client `Order` of a venue row (for the client's matcher).
@@ -412,8 +434,15 @@ struct State {
     conditionals_wanted: bool,
     /// The newest whole `OPEN` conditional list.
     conditionals: Option<Stamped<Vec<TossConditional>>>,
+    /// Conditional ids whose own read the venue asked for (MED-2).
+    conditional_reads_wanted: VecDeque<String>,
+    /// The newest answer of each conditional's own read, by id.
+    conditional_reads: std::collections::BTreeMap<String, Stamped<TossConditionalRead>>,
     /// The token the realtime handshake sends, refreshed by the worker.
     token: Option<stock_broker_toss::secret::SecretString>,
+    /// The resolved account's non-secret fingerprint
+    /// (`model::account_fingerprint`); the `accountSeq` is never kept here.
+    account_fingerprint: Option<String>,
 }
 
 struct Shared {
@@ -645,8 +674,34 @@ impl TossBrokerIo for TossService {
         lock(&self.shared).conditionals.clone()
     }
 
+    fn request_conditional_order(&mut self, conditional_id: &str) {
+        let mut state = lock(&self.shared);
+        if !state
+            .conditional_reads_wanted
+            .iter()
+            .any(|wanted| wanted == conditional_id)
+        {
+            state
+                .conditional_reads_wanted
+                .push_back(conditional_id.to_string());
+        }
+        drop(state);
+        self.shared.notify.notify_one();
+    }
+
+    fn conditional_order(&self, conditional_id: &str) -> Option<Stamped<TossConditionalRead>> {
+        lock(&self.shared)
+            .conditional_reads
+            .get(conditional_id)
+            .cloned()
+    }
+
     fn account(&self) -> TossAccountCache {
         lock(&self.shared).account.clone()
+    }
+
+    fn account_fingerprint(&self) -> Option<String> {
+        lock(&self.shared).account_fingerprint.clone()
     }
 
     fn drain_rows(&mut self) -> Vec<TossOrderRow> {
@@ -725,7 +780,12 @@ impl TossBrokerIo for TossService {
 async fn run(shared: Arc<Shared>, mut client: Client, market: MarketId) {
     let account_seq = match client.accounts().await {
         Ok(accounts) => match model::single_brokerage_account(&accounts) {
-            Ok(seq) => seq,
+            Ok(seq) => {
+                // The one function the broker view calls too (lead
+                // 2026-10-15): the two fingerprints compare.
+                lock(&shared).account_fingerprint = Some(model::account_fingerprint(seq));
+                seq
+            }
             Err(why) => {
                 lock(&shared).broken = Some(why.to_string());
                 return;
@@ -774,6 +834,11 @@ async fn worker(shared: &Shared, client: &mut Client, account_seq: i64, market: 
             if let Ok(order) = client.order(account_seq, &order_id).await {
                 push_rows(shared, row(&order, now_ns(), false));
             }
+            continue;
+        }
+        let read = lock(shared).conditional_reads_wanted.pop_front();
+        if let Some(conditional_id) = read {
+            read_conditional(shared, client, account_seq, &conditional_id).await;
             continue;
         }
         let conditionals = std::mem::take(&mut lock(shared).conditionals_wanted);
@@ -896,6 +961,52 @@ async fn read_conditionals(shared: &Shared, client: &mut Client, account_seq: i6
             (true, Some(next)) => cursor = Some(next),
             // More pages and no cursor to them: not whole.
             (true, None) => return,
+        }
+    }
+}
+
+/// One conditional's own read (safety audit 3 MED-2): its detail, or
+/// [`TossConditionalRead::NotFound`] on `404 conditional-order-not-found`
+/// only — another `404` (`account-not-found`), a refusal or a lost answer
+/// keeps nothing, and the venue asks again.
+async fn read_conditional(
+    shared: &Shared,
+    client: &mut Client,
+    account_seq: i64,
+    conditional_id: &str,
+) {
+    let at = now_ns();
+    let read = match client.conditional_order(account_seq, conditional_id).await {
+        Ok(item) => TossConditionalRead::Found(conditional_read(&item)),
+        Err(error)
+            if error.is(
+                404,
+                stock_broker_toss::error::codes::CONDITIONAL_ORDER_NOT_FOUND,
+            ) =>
+        {
+            TossConditionalRead::NotFound
+        }
+        Err(_) => return,
+    };
+    let mut state = lock(shared);
+    state.conditional_reads.insert(
+        conditional_id.to_string(),
+        Stamped {
+            value: read,
+            at_ns: at,
+        },
+    );
+    while state.conditional_reads.len() > MAX_CONDITIONAL_READS {
+        let oldest = state
+            .conditional_reads
+            .iter()
+            .min_by_key(|(_, read)| read.at_ns)
+            .map(|(id, _)| id.clone());
+        match oldest {
+            Some(id) => {
+                state.conditional_reads.remove(&id);
+            }
+            None => break,
         }
     }
 }

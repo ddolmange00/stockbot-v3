@@ -2472,50 +2472,57 @@ async fn answer(
 ) -> Response {
     let store = Arc::clone(&state.store);
     let token = state.commands.token().to_string();
-    let task = tokio::task::spawn_blocking(move || {
-        let now = now_us();
-        let (data, files) = compute(&store, Some(&token), &inst, now);
-        let outcome = if post {
-            match submit(store.instrument().root(), &data, now) {
-                Ok(outcome) => Some(Ok(outcome)),
-                Err(refused) => Some(Err(refused)),
-            }
-        } else {
-            None
-        };
-        let (data, files) = match outcome {
-            Some(Ok(_)) => {
-                // The block again, now the row exists.
-                let root = store.instrument().root().to_path_buf();
-                let mut data = data;
-                data["summary"] = summary_value(
-                    &root,
-                    inst.market,
-                    &inst.symbol,
-                    str_of(&data, "facts_digest").unwrap_or_default(),
-                    now,
-                );
-                (data, files)
-            }
-            _ => (data, files),
-        };
-        let mut data = data;
-        data["answer"] = match &outcome {
-            Some(Ok(code)) => json!(code),
-            _ => Value::Null,
-        };
-        let published = Published::build_kind(
-            COMPOSITE_KIND,
-            INSTRUMENT_OUTLOOK,
-            &data,
-            &files,
-            now,
-            String::new(),
-            Effort::Dynamic,
-        );
-        (published, outcome)
-    })
-    .await;
+    // A POST asks for a new outlook row: a write; a GET only reads.
+    let pool = if post {
+        super::blocking::writes()
+    } else {
+        super::blocking::reads()
+    };
+    let task = pool
+        .run(INSTRUMENT_OUTLOOK, move || {
+            let now = now_us();
+            let (data, files) = compute(&store, Some(&token), &inst, now);
+            let outcome = if post {
+                match submit(store.instrument().root(), &data, now) {
+                    Ok(outcome) => Some(Ok(outcome)),
+                    Err(refused) => Some(Err(refused)),
+                }
+            } else {
+                None
+            };
+            let (data, files) = match outcome {
+                Some(Ok(_)) => {
+                    // The block again, now the row exists.
+                    let root = store.instrument().root().to_path_buf();
+                    let mut data = data;
+                    data["summary"] = summary_value(
+                        &root,
+                        inst.market,
+                        &inst.symbol,
+                        str_of(&data, "facts_digest").unwrap_or_default(),
+                        now,
+                    );
+                    (data, files)
+                }
+                _ => (data, files),
+            };
+            let mut data = data;
+            data["answer"] = match &outcome {
+                Some(Ok(code)) => json!(code),
+                _ => Value::Null,
+            };
+            let published = Published::build_kind(
+                COMPOSITE_KIND,
+                INSTRUMENT_OUTLOOK,
+                &data,
+                &files,
+                now,
+                String::new(),
+                Effort::Dynamic,
+            );
+            (published, outcome)
+        })
+        .await;
     match task {
         Ok((_, Some(Err(refused)))) => refused.response(),
         Ok((published, outcome)) => {
@@ -2528,11 +2535,7 @@ async fn answer(
             }
             response
         }
-        Err(_) => json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "OUTLOOK_TASK_FAILED",
-            "outlook task failed",
-        ),
+        Err(denied) => denied.response(),
     }
 }
 

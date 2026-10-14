@@ -56,6 +56,9 @@ CREATE TRIGGER IF NOT EXISTS human_handoff_no_delete BEFORE DELETE ON human_exec
 --   REFUSED   (generation 26) the runner refused to act on a person's command
 --             before any order of it went out, or a correction could not be
 --             carried through (its cancel refused, its replacement not issued).
+--   APPLIED   (generation 26) the runner applied a person's command that sends
+--             no order — a stop raise (STOP_RAISE, lead 6e 10-15) — in the
+--             tick's commit, with the lot's new state.
 -- A cancel is deliberately absent: a protective attempt that is cancelled with
 -- the lot still held has not protected anything, so it keeps its claim until it
 -- expires. It becomes a resolution the day a protect handoff produces a real
@@ -65,7 +68,7 @@ CREATE TRIGGER IF NOT EXISTS human_handoff_no_delete BEFORE DELETE ON human_exec
 -- whose TTL elapsed, the intent issued, or what refused.
 --
 -- `code` (generation 26) is the registered code of the case: required for
--- ISSUED and REFUSED, and it may name the case of another resolution (a
+-- ISSUED, REFUSED and APPLIED, and it may name the case of another resolution (a
 -- correction whose order filled before its replacement: FILL +
 -- MODIFY_FILLED_NO_REPLACE). No row written before generation 26 has one.
 CREATE TABLE IF NOT EXISTS human_handoff_resolutions (
@@ -73,11 +76,11 @@ CREATE TABLE IF NOT EXISTS human_handoff_resolutions (
   account_id TEXT NOT NULL,
   position_id TEXT NOT NULL,
   resolution TEXT NOT NULL
-    CHECK(resolution IN ('FILL','RECONCILE','EXPIRY','ISSUED','REFUSED')),
+    CHECK(resolution IN ('FILL','RECONCILE','EXPIRY','ISSUED','REFUSED','APPLIED')),
   cause TEXT NOT NULL,
   resolved_at_ns INTEGER NOT NULL CHECK(resolved_at_ns > 0),
   code TEXT CHECK(code IS NULL OR length(trim(code)) > 0),
-  CHECK(resolution NOT IN ('ISSUED','REFUSED') OR code IS NOT NULL)
+  CHECK(resolution NOT IN ('ISSUED','REFUSED','APPLIED') OR code IS NOT NULL)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS ix_human_handoff_resolutions_account
   ON human_handoff_resolutions(account_id, position_id);
@@ -87,3 +90,22 @@ CREATE TRIGGER IF NOT EXISTS human_handoff_resolution_no_update
 CREATE TRIGGER IF NOT EXISTS human_handoff_resolution_no_delete
   BEFORE DELETE ON human_handoff_resolutions
   BEGIN SELECT RAISE(ABORT, 'human_handoff_resolutions is immutable'); END;
+
+-- A person's order handoff the runner holds back, its TTL permitting, for a brake
+-- that clears by itself (generation 26, `plan/impl/STAGE-BOUNDARIES.md` §9-3, lead
+-- 6e 10-15): the clock blocking new risk, the account's new risk not ready (its
+-- broker cash or tradable list; never LIVE_OFF, which needs a person and is refused
+-- at once), its link taking no frame. A current statement, not history: written by
+-- the tick that holds the handoff back (`since_ns` its first, `updated_at_ns` its
+-- latest change), deleted by the tick that resolves it. `code` and `cause` are the
+-- refusal it would be were its TTL to run out still waiting — the resolution that
+-- tick then writes (REFUSED, never EXPIRY); the desk's receipt reads
+-- "대기: <cause's head>".
+CREATE TABLE IF NOT EXISTS human_handoff_waits (
+  command_id TEXT PRIMARY KEY REFERENCES human_execution_handoffs(command_id),
+  account_id TEXT NOT NULL,
+  code TEXT NOT NULL CHECK(length(trim(code)) > 0),
+  cause TEXT NOT NULL CHECK(length(trim(cause)) > 0),
+  since_ns INTEGER NOT NULL CHECK(since_ns > 0),
+  updated_at_ns INTEGER NOT NULL CHECK(updated_at_ns > 0)
+) STRICT;

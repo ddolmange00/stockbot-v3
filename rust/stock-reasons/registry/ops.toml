@@ -1810,3 +1810,137 @@ severity = "warn"
 measure = ["ops_alert"]
 args = { detail = "text?" }
 name_exempt = "러너 회차 거부 철자(composition/runner.rs · de 45f8c56a5) — 형제 회차 거부 코드(ACC_INPUTS_NOT_READ · REFERENCE_NOT_READ)와 같은 이름 규칙"
+
+# 모의 집행 격리 실행(리드 paper execd run-as, 정민님 결정 7 2026-10-15) — 실거래 집행과 같은 예약 작업 · 제어 통로 입양. 모의 집행은 기동에 필요해 실패하면 기동을 거부한다.
+
+[[reason]]
+code = "PAPER_EXECD_TASK_RUN_FAILED"
+ko = "모의 집행 예약 작업을 실행하지 못해 기동을 거부함"
+detail = "작업이 등록되지 않았거나 꺼져 있거나 권한이 없거나 작업 스케줄러가 멈춤 — 세부는 작업 스케줄러의 답"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "모의 집행 실행 경로 철자(리드 paper execd run-as 9eb5f7dee, supervisor::adopt · local) — 형제 LIVE_EXECD_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "PAPER_EXECD_NOT_ADOPTED"
+ko = "모의 집행 작업을 실행했으나 제어 통로가 시한 안에 열리지 않음"
+detail = "감독기가 시작 시한 동안 제어 통로를 기다렸다 — 기동 중이면 기동을 거부하고, 도는 중이면 재시작 예산 안에서 작업을 다시 실행한다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "모의 집행 실행 경로 철자(리드 paper execd run-as 9eb5f7dee, supervisor::adopt · local) — 형제 LIVE_EXECD_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "PAPER_EXECD_PIPE_REFUSED"
+ko = "모의 집행의 제어 통로 주인이 선언된 격리 계정이 아니어서 쓰지 않음"
+detail = "다른 계정의 프로세스가 그 이름의 통로를 열었다 — 연결하지 않고 잠시 뒤 다시 본다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "모의 집행 실행 경로 철자(리드 paper execd run-as 9eb5f7dee, supervisor::adopt · local) — 형제 LIVE_EXECD_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "PAPER_EXECD_PIPE_CLOSED"
+ko = "모의 집행이 멈춘다는 말 없이 제어 통로가 닫힘"
+detail = "프로세스가 끝났거나 통로가 끊긴 것으로 보고 재시작 예산 안에서 작업을 다시 실행한다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "모의 집행 실행 경로 철자(리드 paper execd run-as 9eb5f7dee, supervisor::adopt · local) — 형제 LIVE_EXECD_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "PAPER_EXECD_TASK_REFUSED"
+ko = "모의 집행이 예약 작업의 실행 인자를 받지 않음"
+detail = "맡겨진 실행의 인자가 계약과 다르다 — 모의 집행이 뜨지 않는다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "모의 집행 실행 경로 철자(리드 paper execd run-as 9eb5f7dee, supervisor::adopt · local) — 형제 LIVE_EXECD_* 와 같은 이름 규칙"
+
+# 격리 집행 기동 인계(리드 0712aa013) — 관리자 감독기가 써 두는 기동 전 점검 목록, 집행 쪽 거부 일곱과 감독기 쪽 하나. 고장 문자열의 앞머리(`코드: 문장`).
+
+[[reason]]
+code = "EXECD_INVENTORY_HANDOFF_ABSENT"
+ko = "격리 집행이 받을 기동 전 점검 목록이 없어 뜨지 않음"
+detail = "관리자 권한의 감독기가 작업을 실행하기 전에 러너 상태 폴더에 써 두는 목록이 없다 — 격리 집행은 작업 폴더를 스스로 읽지 못한다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "격리 집행 기동 인계 철자(supervisor::handoff · 리드 0712aa013) — 형제 EXECD_STATE_NOT_MOVED · PAPER_EXECD_* 와 같은 운영 이벤트 이름 규칙"
+
+[[reason]]
+code = "EXECD_INVENTORY_HANDOFF_UNREADABLE"
+ko = "격리 집행이 받은 기동 전 점검 목록을 읽지 못해 뜨지 않음"
+detail = "목록 파일은 있으나 열거나 읽지 못했다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "격리 집행 기동 인계 철자(supervisor::handoff · 리드 0712aa013) — 형제 EXECD_STATE_NOT_MOVED · PAPER_EXECD_* 와 같은 운영 이벤트 이름 규칙"
+
+[[reason]]
+code = "EXECD_INVENTORY_HANDOFF_INVALID"
+ko = "격리 집행이 받은 기동 전 점검 목록의 형식이 달라 뜨지 않음"
+detail = "약속한 판형의 문서가 아니다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "격리 집행 기동 인계 철자(supervisor::handoff · 리드 0712aa013) — 형제 EXECD_STATE_NOT_MOVED · PAPER_EXECD_* 와 같은 운영 이벤트 이름 규칙"
+
+[[reason]]
+code = "EXECD_INVENTORY_HANDOFF_FOREIGN_HOST"
+ko = "격리 집행이 받은 기동 전 점검 목록이 다른 컴퓨터의 것이라 뜨지 않음"
+detail = "목록이 이 호스트에서 만들어지지 않았다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "격리 집행 기동 인계 철자(supervisor::handoff · 리드 0712aa013) — 형제 EXECD_STATE_NOT_MOVED · PAPER_EXECD_* 와 같은 운영 이벤트 이름 규칙"
+
+[[reason]]
+code = "EXECD_INVENTORY_HANDOFF_INCOMPLETE"
+ko = "격리 집행이 받은 기동 전 점검 목록이 빠짐없지 않아 뜨지 않음"
+detail = "목록을 만들 때 컴퓨터의 일부를 보지 못했다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "격리 집행 기동 인계 철자(supervisor::handoff · 리드 0712aa013) — 형제 EXECD_STATE_NOT_MOVED · PAPER_EXECD_* 와 같은 운영 이벤트 이름 규칙"
+
+[[reason]]
+code = "EXECD_INVENTORY_HANDOFF_STALE"
+ko = "격리 집행이 받은 기동 전 점검 목록이 너무 오래되어 뜨지 않음"
+detail = "관측 허용 시간보다 오래되었거나 이 프로세스의 시계보다 앞선 시각이다 — 감독기는 허용 시간의 4분의 1마다 다시 쓴다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "격리 집행 기동 인계 철자(supervisor::handoff · 리드 0712aa013) — 형제 EXECD_STATE_NOT_MOVED · PAPER_EXECD_* 와 같은 운영 이벤트 이름 규칙"
+
+[[reason]]
+code = "EXECD_INVENTORY_HANDOFF_WRITABLE"
+ko = "격리 집행이 받은 기동 전 점검 목록을 허용 밖 계정이 쓸 수 있어 뜨지 않음"
+detail = "목록이나 그 폴더를 허용 목록 밖 계정이 쓰거나 소유하거나, 고정된 러너 계정이 없거나 권한을 읽지 못해 판정할 수 없다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "격리 집행 기동 인계 철자(supervisor::handoff · 리드 0712aa013) — 형제 EXECD_STATE_NOT_MOVED · PAPER_EXECD_* 와 같은 운영 이벤트 이름 규칙"
+
+[[reason]]
+code = "EXECD_INVENTORY_HANDOFF_NOT_WRITTEN"
+ko = "감독기가 격리 집행의 기동 전 점검 목록을 쓰지 못해 그 작업을 실행하지 않음"
+detail = "감독기 자신의 점검이 빠짐없지 않거나 배포를 읽지 못했거나 쓰기가 거부되었다 — 모의 집행이면 기동을 거부하고, 실거래 집행이면 상태 점검에 빨간 줄로 남는다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "격리 집행 기동 인계 철자(supervisor::handoff · 리드 0712aa013) — 형제 EXECD_STATE_NOT_MOVED · PAPER_EXECD_* 와 같은 운영 이벤트 이름 규칙"

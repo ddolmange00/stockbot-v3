@@ -230,6 +230,8 @@ struct Writes<'a> {
     holds: Vec<(&'a crate::execution::HoldRecord, String)>,
     /// A person's order handoffs resolved, each with its account.
     human: Vec<(&'a HumanResolution, String)>,
+    /// A person's order handoffs held back, each with its account.
+    human_waits: Vec<(&'a crate::execution::HumanWait, String)>,
 }
 
 impl Writes<'_> {
@@ -246,6 +248,7 @@ impl Writes<'_> {
             && self.cancels.is_empty()
             && self.holds.is_empty()
             && self.human.is_empty()
+            && self.human_waits.is_empty()
     }
 }
 
@@ -492,6 +495,22 @@ impl DurableExecution {
                         resolution.code,
                     ],
                 )?;
+                // A resolved handoff waits on nothing any more.
+                tx.execute(
+                    "DELETE FROM human_handoff_waits WHERE command_id=?1",
+                    [&resolution.command_id],
+                )?;
+            }
+            // What a person's held-back handoffs wait on: stated, or restated, since its first.
+            for (wait, account) in &writes.human_waits {
+                tx.execute(
+                    "INSERT INTO human_handoff_waits \
+                     (command_id,account_id,code,cause,since_ns,updated_at_ns) \
+                     VALUES (?1,?2,?3,?4,?5,?5) \
+                     ON CONFLICT(command_id) DO UPDATE SET code=excluded.code, \
+                     cause=excluded.cause, updated_at_ns=excluded.updated_at_ns",
+                    params![wait.command_id, account, wait.code, wait.cause, now.unix_ns],
+                )?;
             }
             mark_tick(tx, &digest, &receipt, now.unix_ns)?;
             chain::crash(fault, CrashPoint::BeforeCommit)?;
@@ -660,6 +679,7 @@ fn judge<'a>(
         tick.plans.len(),
         tick.cancels.len(),
         tick.human.len(),
+        tick.human_waits.len(),
     ] {
         if len > MAX_TICK_ROWS {
             refuse!("a tick exceeds its bounded batch");
@@ -692,7 +712,58 @@ fn judge<'a>(
     judged!(judge_positions(conn, tick, &mut writes));
     judged!(judge_orders(conn, tick, handoffs, now, &mut writes));
     judged!(judge_human(conn, tick, &mut writes));
+    judged!(judge_human_waits(conn, tick, &mut writes));
     Ok(Ok(writes))
+}
+
+/// A person's order handoffs the tick holds back (lead 6e 10-15, generation 26
+/// `human_handoff_waits`): each the handoff of an order command not resolved yet, nor by this
+/// tick, once, with the code and the cause it waits on.
+fn judge_human_waits<'a>(
+    conn: &Connection,
+    tick: &'a TickCommit,
+    writes: &mut Writes<'a>,
+) -> Verdict<()> {
+    let mut seen = BTreeSet::new();
+    for wait in &tick.human_waits {
+        if !seen.insert(wait.command_id.as_str()) {
+            refuse!("a person's handoff waits twice in one tick");
+        }
+        if wait.code.trim().is_empty() || wait.cause.trim().is_empty() {
+            refuse!("a person's handoff waits on a code and a cause");
+        }
+        if tick
+            .human
+            .iter()
+            .any(|resolution| resolution.command_id == wait.command_id)
+        {
+            refuse!("a person's handoff both waits and resolves in one tick");
+        }
+        let row: Option<(String, Option<String>, bool)> = conn
+            .query_row(
+                "SELECT h.account_id, json_extract(h.handoff_json, '$.kind'), \
+                        EXISTS(SELECT 1 FROM human_handoff_resolutions r \
+                                WHERE r.command_id = h.command_id) \
+                 FROM human_execution_handoffs h WHERE h.command_id = ?1",
+                [&wait.command_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((account, kind, resolved)) = row else {
+            refuse!("a wait names no person's handoff");
+        };
+        if !matches!(
+            kind.as_deref(),
+            Some("Entry" | "Add" | "Cancel" | "Modify" | "StopRaise")
+        ) {
+            refuse!("a tick holds back a person's order handoffs only");
+        }
+        if resolved {
+            refuse!("a person's handoff is resolved already");
+        }
+        writes.human_waits.push((wait, account));
+    }
+    Ok(Ok(()))
 }
 
 /// A person's order handoffs the tick resolves (`plan/impl/STAGE-BOUNDARIES.md` §9-3,
@@ -715,10 +786,12 @@ fn judge_human<'a>(
         }
         let coded = matches!(
             resolution.resolution,
-            HumanResolutionKind::Issued | HumanResolutionKind::Refused
+            HumanResolutionKind::Issued
+                | HumanResolutionKind::Refused
+                | HumanResolutionKind::Applied
         );
         match resolution.code.as_deref() {
-            None if coded => refuse!("an ISSUED or REFUSED resolution names its code"),
+            None if coded => refuse!("an ISSUED, REFUSED or APPLIED resolution names its code"),
             Some(code) if code.trim().is_empty() => refuse!("a resolution's code is blank"),
             _ => {}
         }
@@ -735,8 +808,21 @@ fn judge_human<'a>(
         let Some((account, kind, resolved)) = row else {
             refuse!("a resolution names no person's handoff");
         };
-        if !matches!(kind.as_deref(), Some("Entry" | "Add" | "Cancel" | "Modify")) {
+        if !matches!(
+            kind.as_deref(),
+            Some("Entry" | "Add" | "Cancel" | "Modify" | "StopRaise")
+        ) {
             refuse!("a tick resolves a person's order handoffs only");
+        }
+        // APPLIED is what a command that sends no order resolves as — a stop raise.
+        if (resolution.resolution == HumanResolutionKind::Applied)
+            != (kind.as_deref() == Some("StopRaise")
+                && resolution.resolution != HumanResolutionKind::Refused
+                && resolution.resolution != HumanResolutionKind::Expiry)
+        {
+            refuse!(
+                "a stop raise resolves APPLIED, REFUSED or EXPIRY, and nothing else does APPLIED"
+            );
         }
         if resolved {
             refuse!("a person's handoff is resolved already");

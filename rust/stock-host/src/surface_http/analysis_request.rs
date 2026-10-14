@@ -801,22 +801,23 @@ async fn reply(
     headers: &HeaderMap,
 ) -> Response {
     let reading = state.clone();
-    let built = tokio::task::spawn_blocking(move || {
-        let now = now_us();
-        let root = reading.analysis_requests.root.clone();
-        model(&reading, &root, market, &symbol, grammar, answer, now).map(|(data, files)| {
-            Published::build_kind(
-                SOURCE_KIND,
-                MODEL,
-                &data,
-                &files,
-                now,
-                String::new(),
-                Effort::Dynamic,
-            )
+    let built = super::blocking::reads()
+        .run("analysis_request_read", move || {
+            let now = now_us();
+            let root = reading.analysis_requests.root.clone();
+            model(&reading, &root, market, &symbol, grammar, answer, now).map(|(data, files)| {
+                Published::build_kind(
+                    SOURCE_KIND,
+                    MODEL,
+                    &data,
+                    &files,
+                    now,
+                    String::new(),
+                    Effort::Dynamic,
+                )
+            })
         })
-    })
-    .await;
+        .await;
     match built {
         Ok(Ok(published)) => {
             let mut response = no_store(respond(&published, headers));
@@ -836,11 +837,7 @@ async fn reply(
                 .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
             response
         }
-        Err(_) => json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "ANALYSIS_REQUEST_TASK_FAILED",
-            "analysis request task failed",
-        ),
+        Err(denied) => denied.response(),
     }
 }
 
@@ -939,7 +936,11 @@ async fn post_route(State(state): State<AppState>, request: Request) -> Response
     };
     let requests = Arc::clone(&state.analysis_requests);
     let asked = symbol.clone();
-    let decided = tokio::task::spawn_blocking(move || requests.submit(market, &asked)).await;
+    let decided = super::blocking::writes()
+        .run("analysis_request_submit", move || {
+            requests.submit(market, &asked)
+        })
+        .await;
     let (outcome, status) = match decided {
         Ok(Ok("CREATED")) => ("CREATED", StatusCode::ACCEPTED),
         Ok(Ok(_)) => ("MERGED", StatusCode::OK),
@@ -952,13 +953,7 @@ async fn post_route(State(state): State<AppState>, request: Request) -> Response
             }
             return response;
         }
-        Err(_) => {
-            return json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "ANALYSIS_REQUEST_TASK_FAILED",
-                "analysis request task failed",
-            );
-        }
+        Err(denied) => return denied.response(),
     };
     reply(
         state,

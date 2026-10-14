@@ -10,8 +10,10 @@
 //!   and the older pages whose span reaches the floor when `recent` names none.
 //! * Latest first: a filing the cache holds ends the filer; otherwise its primary document (under
 //!   the filing's folder) is read and its Item 1A cut (`stock_analysis::risk_factors::item_1a`) —
-//!   kept alone as `cik`, `accession`, `form`, `filed`, `accepted` (`acceptanceDateTime`),
-//!   `primary_document`, `region`. A document without Item 1A (a 10-K/A of Part III only) passes
+//!   kept as `cik`, `accepted` (`acceptanceDateTime`), `accession`, `form`, `filed`,
+//!   `primary_document`, `region`, and the document's segment, product and geography XBRL facts
+//!   (`segment_facts`, `stock_analysis::segments_us::ixbrl_facts`) — RPT-N8's US segments, read
+//!   from the same download. A document without Item 1A (a 10-K/A of Part III only) passes
 //!   to the next filing, at most [`MAX_DOCUMENTS`] read.
 //! * A filer of 20-F or 40-F (a foreign private issuer) files no 10-K: none is listed.
 //! * Pace: the shared [`crate::sec_facts::Throttle`]; a 403 or 429 stops the run.
@@ -24,6 +26,7 @@ use serde_json::{Value, json};
 use stock_analysis::docstore;
 use stock_analysis::provider_cache::{CACHE_SPEC, CacheRow, buckets_of, entry, put};
 use stock_analysis::risk_factors::{TENK_DAYS, item_1a};
+use stock_analysis::segments_us::{PARSER_REVISION as SEGMENT_FACTS_PARSER, ixbrl_facts};
 
 use crate::sec_facts::{Throttle, get};
 use crate::sec_form4::{ARCHIVE_URL, Listed, SUBMISSIONS_URL, listed_forms, older_pages};
@@ -221,7 +224,9 @@ pub async fn run(
             };
             let record = json!({"cik": cik, "accession": filing.accession, "form": filing.form,
                 "filed": filing.filed.format("%Y-%m-%d").to_string(), "accepted": filing.accepted,
-                "primary_document": filing.document, "region": region});
+                "primary_document": filing.document, "region": region,
+                "segment_facts": ixbrl_facts(&text),
+                "segment_facts_parser": SEGMENT_FACTS_PARSER});
             pending.push(
                 entry(
                     "sec",

@@ -718,6 +718,7 @@ mod tests {
             }],
             unreadable: Vec::new(),
             published_at_ns: 2,
+            playbook_zone: None,
         };
         let read = |levels: Result<Option<&RunnerConfluenceDoc>, &str>| {
             desk_patterns(

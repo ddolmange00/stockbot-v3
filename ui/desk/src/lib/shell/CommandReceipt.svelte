@@ -26,7 +26,8 @@
   function codeWord(code: string | null): string | null {
     if (!code) return null;
     // 초안 · 수수료 · 테이프 · 순번 거부는 같은 뜻으로 데스크 · 포지션 · 스캔 소유에 있다(de U5a 원인).
-    const view = conditionView(code, ['exec', 'gate', 'desk', 'position', 'scan']);
+    // 주문의 거부는 러너가 읽는 규칙 그대로(de refusal_code) — 증권사 거절 분류는 broker 소유.
+    const view = conditionView(code, ['exec', 'gate', 'desk', 'position', 'scan', 'broker', 'arbitration']);
     return view.known ? view.text : null;
   }
 
@@ -60,6 +61,8 @@
       case 'FILLED_NO_REPLACE':
         return { text: '취소 확인 전에 남은 수량이 체결됨 — 새 주문 없음', warn: false, tip };
       case 'NOT_ISSUED':
+        // 손절 올림(STOP_RAISE)의 거부는 주문이 아니라 로트 적용의 거부 — cause = `코드: 설명`(STOP_NOT_ABOVE 등).
+        if (h.code === 'HUMAN_STOP_REFUSED') return { text: `손절 올림이 거부됨 — ${codeWord(h.cause) ?? '거부'}`, warn: true, tip };
         return { text: `러너가 주문을 내지 않음 — ${codeWord(h.code) ?? '거부'}${codeWord(h.cause) ? ` · ${codeWord(h.cause)}` : ''}`, warn: true, tip };
       case 'ISSUED':
         return { text: '주문 나감 — 주문 기록은 아직 읽지 못함', warn: false, tip };
@@ -69,6 +72,19 @@
         return { text: '증권사 대사로 보호 매도 확인 · 위임 종료', warn: false, tip };
       case 'PROTECT_EXPIRED':
         return { text: '보호 매도 위임이 기한 만료로 종료', warn: false, tip };
+      case 'APPLIED': {
+        // §9-3 U8(de 38b23f63c): 주문 없이 로트에 적용 — 손절 올림의 cause = `<전>-><후>`(원 가격).
+        const [from, to] = h.cause.split('->');
+        if (h.code === 'HUMAN_STOP_RAISED' && from && to) return { text: `적용됨 — 손절 ${from} → ${to}`, warn: false, tip };
+        return { text: `적용됨 — ${codeWord(h.code) ?? '러너가 로트에 적용'}`, warn: false, tip };
+      }
+      case 'WAITING':
+        // 러너가 이 주문을 붙잡고 스스로 풀리는 브레이크를 기다린다(de 930777669) — 시한 안에 풀리지 않으면 그 코드로 거부된다.
+        return {
+          text: `대기 — ${codeWord(h.cause) ?? '브레이크가 풀리기를 기다림'}${h.code ? ` · 시한 안에 풀리지 않으면 ${codeWord(h.code) ?? '거부'}` : ''}`,
+          warn: false,
+          tip,
+        };
     }
   }
 
@@ -106,7 +122,7 @@
   </p>
   {#if receipt.handoff}
     {@const h = handoffLine(receipt.handoff)}
-    <p class="line" class:refused={h.warn}><span use:tip={h.tip}>러너 — {h.text}</span>{#if receipt.handoff.resolved_at} · {kstStamp(receipt.handoff.resolved_at, now.ms)}{/if}</p>
+    <p class="line" class:refused={h.warn}><span use:tip={h.tip}>러너 — {h.text}</span>{#if receipt.handoff.resolved_at} · {kstStamp(receipt.handoff.resolved_at, now.ms)}{:else if receipt.handoff.since} · {kstStamp(receipt.handoff.since, now.ms)}부터{/if}</p>
   {/if}
   {#if receipt.door_error}<p class="line refused">전달 — {receipt.door_error}</p>{/if}
 </div>

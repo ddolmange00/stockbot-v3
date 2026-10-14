@@ -5684,16 +5684,16 @@
       },
       {
         "cause": {
-          "code": "RELATIONS_NOT_PRODUCED",
-          "detail": "relations.v1(N8) 생산 전 — 주요 고객·공급사 없음"
+          "code": "RELATIONS_NOT_FETCHED",
+          "detail": "시장 전체 사업보고서 수집(dart-business, 실행마다 호출 · 용량 상한)이 이 회사에 아직 닿지 않았거나, 1년 3개월 안 사업보고서가 없음"
         },
         "id": "relations",
         "status": "MISSING"
       },
       {
         "cause": {
-          "code": "RISK_FACTORS_NOT_PRODUCED",
-          "detail": "사업보고서 위험 요인 발췌(N6) 생산 전"
+          "code": "RISK_FACTORS_NOT_FETCHED",
+          "detail": "위험 요인 원장(risk_factors.v1)에 이 종목이 없음 — 러너 관심 종목과 분석·리포트 요청 종목만 받으며(요청 뒤 다음 수집에서 채워짐), 1년 안 증권신고서도 1년 3개월 안 사업보고서도 없는 종목은 행이 없음"
         },
         "id": "risk_factors",
         "status": "MISSING"
@@ -5705,8 +5705,8 @@
       },
       {
         "cause": {
-          "code": "SEGMENTS_NOT_PRODUCED",
-          "detail": "segments.v1(N8) 생산 전 — DART 부문 정보 없음"
+          "code": "SEGMENTS_NOT_FETCHED",
+          "detail": "시장 전체 사업보고서 수집(dart-business, 실행마다 호출 · 용량 상한)이 이 회사에 아직 닿지 않았거나, 1년 3개월 안 사업보고서가 없음"
         },
         "id": "segments",
         "status": "MISSING"
@@ -7484,8 +7484,8 @@
       },
       {
         "blank": {
-          "code": "SEGMENTS_NOT_PRODUCED",
-          "detail": "segments.v1(N8) 생산 전 — DART 부문 정보 없음"
+          "code": "SEGMENTS_NOT_FETCHED",
+          "detail": "시장 전체 사업보고서 수집(dart-business, 실행마다 호출 · 용량 상한)이 이 회사에 아직 닿지 않았거나, 1년 3개월 안 사업보고서가 없음"
         },
         "columns": [
           {
@@ -7520,8 +7520,8 @@
       },
       {
         "blank": {
-          "code": "RELATIONS_NOT_PRODUCED",
-          "detail": "relations.v1(N8) 생산 전 — 주요 고객·공급사 없음"
+          "code": "RELATIONS_NOT_FETCHED",
+          "detail": "시장 전체 사업보고서 수집(dart-business, 실행마다 호출 · 용량 상한)이 이 회사에 아직 닿지 않았거나, 1년 3개월 안 사업보고서가 없음"
         },
         "columns": [
           {
@@ -9337,10 +9337,14 @@
       },
       {
         "blank": {
-          "code": "RISK_FACTORS_NOT_PRODUCED",
-          "detail": "사업보고서 위험 요인 발췌(N6) 생산 전"
+          "code": "RISK_FACTORS_NOT_FETCHED",
+          "detail": "위험 요인 원장(risk_factors.v1)에 이 종목이 없음 — 러너 관심 종목과 분석·리포트 요청 종목만 받으며(요청 뒤 다음 수집에서 채워짐), 1년 안 증권신고서도 1년 3개월 안 사업보고서도 없는 종목은 행이 없음"
         },
         "columns": [
+          {
+            "id": "category",
+            "label": "구분"
+          },
           {
             "id": "title",
             "label": "위험 요인"
@@ -9361,7 +9365,7 @@
         "note": null,
         "rows": [],
         "section": "risks",
-        "title": "위험 요인 (사업보고서 / 10-K Item 1A)"
+        "title": "위험 요인 (증권신고서 · 사업보고서 / 10-K Item 1A)"
       },
       {
         "columns": [
@@ -9717,16 +9721,16 @@
         },
         {
           "cause": {
-            "code": "RELATIONS_NOT_PRODUCED",
-            "detail": "relations.v1(N8) 생산 전 — 주요 고객·공급사 없음"
+            "code": "RELATIONS_NOT_FETCHED",
+            "detail": "시장 전체 사업보고서 수집(dart-business, 실행마다 호출 · 용량 상한)이 이 회사에 아직 닿지 않았거나, 1년 3개월 안 사업보고서가 없음"
           },
           "id": "relations",
           "status": "MISSING"
         },
         {
           "cause": {
-            "code": "SEGMENTS_NOT_PRODUCED",
-            "detail": "segments.v1(N8) 생산 전 — DART 부문 정보 없음"
+            "code": "SEGMENTS_NOT_FETCHED",
+            "detail": "시장 전체 사업보고서 수집(dart-business, 실행마다 호출 · 용량 상한)이 이 회사에 아직 닿지 않았거나, 1년 3개월 안 사업보고서가 없음"
           },
           "id": "segments",
           "status": "MISSING"
@@ -10013,8 +10017,8 @@
         },
         {
           "cause": {
-            "code": "RISK_FACTORS_NOT_PRODUCED",
-            "detail": "사업보고서 위험 요인 발췌(N6) 생산 전"
+            "code": "RISK_FACTORS_NOT_FETCHED",
+            "detail": "위험 요인 원장(risk_factors.v1)에 이 종목이 없음 — 러너 관심 종목과 분석·리포트 요청 종목만 받으며(요청 뒤 다음 수집에서 채워짐), 1년 안 증권신고서도 1년 3개월 안 사업보고서도 없는 종목은 행이 없음"
           },
           "id": "risk_factors",
           "status": "MISSING"

@@ -1,0 +1,324 @@
+//! The one write path of `segments.v1` (RPT-N8): every producer (KR `crate::segments_kr`, US
+//! `crate::segments_us`) hands its figures here as [`SegmentDraft`]s.
+//!
+//! * Partition `segments/source=<source>/period=<fiscal_end year>` (`segments_partition_segment`).
+//! * Lineage: the contract's logical key (source, instrument, fiscal period, scope, axis, member,
+//!   metric). A figure the partition holds with the same value, currency and name is not written
+//!   again (a later filing restating it unchanged adds nothing); a changed one is the next revision
+//!   (`supersedes` = the latest's id). Committed rows never change.
+//! * A row's id: `<source>:<sha256(logical key)[:24]>:<revision>`.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+
+use arrow::array::RecordBatch;
+use sha2::{Digest, Sha256};
+use stock_domain::canonical::{
+    SEGMENTS_DATASET, SegmentRow, date32_year, segments_batch, validate_partition,
+    validate_segments_batches, visit_segment_rows,
+};
+use stock_domain::lake::segments_partition_segment;
+use stock_lake::commit::{CommitRequest, commit_partition};
+use stock_lake::schema::SEGMENTS_V1;
+
+use crate::error::{Result, invalid};
+use crate::ingest::read_committed;
+
+/// The `metric_id`s a segment's revenue is written as, preferred first (KR: the 영업부문 note's
+/// IFRS concepts; US: the 10-K's US-GAAP ones) — a reader picks one per table.
+pub const REVENUE: [&str; 4] = [
+    "ifrs-full:Revenue",
+    "ifrs-full:RevenueFromContractsWithCustomers",
+    "us-gaap:Revenues",
+    "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax",
+];
+
+/// The `metric_id`s a segment's operating profit is written as, preferred first.
+pub const OPERATING_PROFIT: [&str; 3] = [
+    "dart:OperatingIncomeLoss",
+    "ifrs-full:ProfitLossFromOperatingActivities",
+    "us-gaap:OperatingIncomeLoss",
+];
+
+/// One figure before its revision is known (the columns of `segments.v1` it states).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SegmentDraft {
+    /// The source (the partition's `source=`).
+    pub source_id: &'static str,
+    /// The filer's symbol-master id.
+    pub instrument_id: String,
+    /// The filing (DART `rcept_no`, SEC accession).
+    pub filing_id: String,
+    /// The document's lineage.
+    pub source_revision: String,
+    /// The form as written.
+    pub form: String,
+    /// `FY` · `H` · `Q`.
+    pub fiscal_kind: &'static str,
+    /// Fiscal period start (Date32; an instant's start is its end).
+    pub fiscal_start: i32,
+    /// Fiscal period end (Date32).
+    pub fiscal_end: i32,
+    /// `CONSOLIDATED` · `SEPARATE`.
+    pub scope: &'static str,
+    /// `XBRL_DIMENSION` · `DISCLOSED_TABLE` · `OPERATING_SEGMENT_NOTE`.
+    pub basis: &'static str,
+    /// The axis QName.
+    pub axis: String,
+    /// The member QName.
+    pub member_raw: String,
+    /// The member's display name.
+    pub segment_name: String,
+    /// The metric QName (`ifrs-full:Revenue`).
+    pub metric_id: String,
+    /// The amount, exact (raw, scale).
+    pub value: (i64, u8),
+    /// ISO-4217.
+    pub currency: String,
+    /// The exact availability (`EXACT`).
+    pub available_at_ns: Option<i64>,
+    /// The date-only availability (`NEXT_SESSION`).
+    pub available_date: Option<i32>,
+    /// `EXACT` · `NEXT_SESSION`.
+    pub availability_policy: &'static str,
+    /// When the document was received.
+    pub ingested_at_ns: i64,
+    /// The canonical attrs JSON.
+    pub attrs_json: String,
+}
+
+impl SegmentDraft {
+    /// The logical key (`segment_logical_key`'s parts).
+    fn logical(&self) -> String {
+        logical(
+            self.source_id,
+            &self.instrument_id,
+            self.fiscal_start,
+            self.fiscal_end,
+            self.scope,
+            &self.axis,
+            &self.member_raw,
+            &self.metric_id,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn logical(
+    source: &str,
+    instrument: &str,
+    start: i32,
+    end: i32,
+    scope: &str,
+    axis: &str,
+    member: &str,
+    metric: &str,
+) -> String {
+    format!("{source}|{instrument}|{start}|{end}|{scope}|{axis}|{member}|{metric}")
+}
+
+/// The id of a figure's revision.
+fn row_id(source: &str, logical: &str, revision: u32) -> String {
+    let digest = hex::encode(Sha256::digest(logical.as_bytes()));
+    format!("{source}:{}:{revision}", &digest[..24])
+}
+
+/// One partition's write.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FigureWrite {
+    /// The partition below `segments/`.
+    pub partition: String,
+    /// Figures offered.
+    pub offered: usize,
+    /// First revisions written.
+    pub added: usize,
+    /// Changed figures written as their next revision.
+    pub revised: usize,
+    /// Figures held unchanged.
+    pub held: usize,
+    /// The committed generation (0 on a dry run or with nothing written).
+    pub generation: u64,
+}
+
+/// What makes a figure's revision differ from the last.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Content {
+    value_raw: Option<i64>,
+    value_scale: Option<u8>,
+    currency: Option<String>,
+    segment_name: String,
+}
+
+/// Commits `drafts` onto their partitions of the canonical lake `root` (module doc) as
+/// `writer_id`, the run's `source_revisions` on each generation; `dry_run` counts only.
+///
+/// # Errors
+///
+/// A partition that cannot be read, a figure the contract refuses, or a commit the lake refused.
+pub fn commit(
+    root: &Path,
+    drafts: &[SegmentDraft],
+    writer_id: &str,
+    source_revisions: &[String],
+    dry_run: bool,
+) -> Result<Vec<FigureWrite>> {
+    let mut groups: BTreeMap<String, Vec<&SegmentDraft>> = BTreeMap::new();
+    for draft in drafts {
+        let year = date32_year(draft.fiscal_end).map_err(|e| invalid(e.to_string()))?;
+        let segment = segments_partition_segment(draft.source_id, year)
+            .map_err(|e| invalid(e.to_string()))?;
+        groups.entry(segment).or_default().push(draft);
+    }
+    let mut out = Vec::new();
+    for (segment, incoming) in groups {
+        let committed = read_committed(root, SEGMENTS_DATASET, &segment)?;
+        let (prev, batches): (u64, Vec<RecordBatch>) = committed.unwrap_or((0, Vec::new()));
+        // The latest revision of each logical figure: (revision, row id, content).
+        let mut latest: HashMap<String, (u32, String, Content)> = HashMap::new();
+        for batch in &batches {
+            visit_segment_rows(batch, |row| {
+                let key = logical(
+                    row.source_id,
+                    row.instrument_id,
+                    row.fiscal_start,
+                    row.fiscal_end,
+                    row.scope,
+                    row.axis,
+                    row.member_raw,
+                    row.metric_id,
+                );
+                if latest.get(&key).is_none_or(|held| row.revision > held.0) {
+                    latest.insert(
+                        key,
+                        (
+                            row.revision,
+                            row.segment_row_id.to_owned(),
+                            Content {
+                                value_raw: row.value_raw,
+                                value_scale: row.value_scale,
+                                currency: row.currency.map(str::to_owned),
+                                segment_name: row.segment_name.to_owned(),
+                            },
+                        ),
+                    );
+                }
+                Ok(())
+            })
+            .map_err(|e| invalid(format!("{segment}: {e}")))?;
+        }
+        let mut write = FigureWrite {
+            partition: segment.clone(),
+            offered: incoming.len(),
+            ..FigureWrite::default()
+        };
+        // (draft, revision, row id, supersedes, attrs digest)
+        let mut rows: Vec<(&SegmentDraft, u32, String, Option<String>, [u8; 32])> = Vec::new();
+        for draft in incoming {
+            let key = draft.logical();
+            let digest: [u8; 32] = Sha256::digest(draft.attrs_json.as_bytes()).into();
+            let content = Content {
+                value_raw: Some(draft.value.0),
+                value_scale: Some(draft.value.1),
+                currency: Some(draft.currency.clone()),
+                segment_name: draft.segment_name.clone(),
+            };
+            match latest.get(&key) {
+                Some((_, _, held)) if *held == content => write.held += 1,
+                Some((revision, prior, _)) => {
+                    write.revised += 1;
+                    let next = revision + 1;
+                    rows.push((
+                        draft,
+                        next,
+                        row_id(draft.source_id, &key, next),
+                        Some(prior.clone()),
+                        digest,
+                    ));
+                }
+                None => {
+                    write.added += 1;
+                    rows.push((draft, 0, row_id(draft.source_id, &key, 0), None, digest));
+                }
+            }
+        }
+        if rows.is_empty() || dry_run {
+            out.push(write);
+            continue;
+        }
+        let segment_rows: Vec<SegmentRow<'_>> = rows
+            .iter()
+            .map(|(draft, revision, id, supersedes, digest)| SegmentRow {
+                segment_row_id: id,
+                source_id: draft.source_id,
+                source_revision: &draft.source_revision,
+                instrument_id: &draft.instrument_id,
+                filing_id: &draft.filing_id,
+                form: &draft.form,
+                fiscal_kind: draft.fiscal_kind,
+                fiscal_start: draft.fiscal_start,
+                fiscal_end: draft.fiscal_end,
+                scope: draft.scope,
+                basis: draft.basis,
+                axis: &draft.axis,
+                member_raw: &draft.member_raw,
+                segment_name: &draft.segment_name,
+                metric_id: &draft.metric_id,
+                value_raw: Some(draft.value.0),
+                value_scale: Some(draft.value.1),
+                currency: Some(draft.currency.as_str()),
+                share_raw: None,
+                share_scale: None,
+                available_at_ns: draft.available_at_ns,
+                available_date: draft.available_date,
+                availability_policy: draft.availability_policy,
+                ingested_at_ns: draft.ingested_at_ns,
+                revision: *revision,
+                supersedes: supersedes.as_deref(),
+                attrs_json: &draft.attrs_json,
+                attrs_sha256: digest,
+                quality: "HEALTHY",
+            })
+            .collect();
+        let batch =
+            segments_batch(&segment_rows).map_err(|e| invalid(format!("{segment}: {e}")))?;
+        let mut next = batches;
+        next.push(batch);
+        validate_segments_batches(&next).map_err(|e| invalid(format!("{segment}: {e}")))?;
+        validate_partition(SEGMENTS_DATASET, &segment, &next)
+            .map_err(|e| invalid(format!("{segment}: {e}")))?;
+        let manifest = commit_partition(&CommitRequest {
+            root,
+            dataset: SEGMENTS_DATASET,
+            partition: &segment,
+            batches: &next,
+            schema_version: SEGMENTS_V1,
+            key_columns: &["segment_row_id"],
+            expected_prev: prev,
+            writer_id,
+            source_revisions,
+            heartbeat_rows: None,
+        })
+        .map_err(|e| invalid(format!("{segment}: {e}")))?;
+        write.generation = manifest.generation();
+        out.push(write);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OPERATING_PROFIT, REVENUE};
+
+    /// Every revenue and operating-profit id is one a producer writes.
+    #[test]
+    fn the_reader_metrics_are_the_producers() {
+        let written: Vec<String> = crate::segments_kr::METRICS
+            .iter()
+            .map(|concept| crate::segments_kr::metric_id(concept))
+            .chain(crate::segments_us::METRICS.iter().map(|m| (*m).to_owned()))
+            .collect();
+        for id in REVENUE.iter().chain(&OPERATING_PROFIT) {
+            assert!(written.iter().any(|w| w == id), "{id}");
+        }
+    }
+}

@@ -11,6 +11,7 @@
 //! | `fee` | the account's own schedule (`ShadowConfig::order_fees`: Shadow's declared, paper's contest cost schedule, live's declared) — `FeeSchedule::fill_fee` of one fill |
 //! | `broker_cash` | paper / live: the cash its execd last published, as its status file restates it (`paper_venue_status.json` / `live-execd/live_venue_status.json`); Shadow: not applicable — its limit is the ledger (`buying_power_rule`) |
 //! | `broker_limits` | live (Toss): what Toss itself states, as the broker view last read it (`data/state/toss_account.sqlite` `order_limits`, `toss_order_limits.v1`, read-only): the symbol's sellable quantity and price limits when the account holds it, the account's commission rate for the market today; paper · Shadow: not applicable |
+//! | `playbook_zone` | a `BUY` whose `playbook` is `PB_PULL` / `PB_BRK` (§9-3 X3, de 9c9b176ad) with its `stop_line`: the zone the runner's playbook runs on — the runner's published `STRUCTURE.CONFLUENCE` fact of the instrument (`runner_structure_confluence`, read through `composition::human::playbook_band_of`: `HEALTHY` only, the band holding the price, else the support below) — and its `X` (`composition::human::playbook_x`: the band's low floored onto the tick grid, above the stop line, the runner's own refusal codes otherwise), with whether `X` is below the entry: the limit, or a market buy's ceiling estimate above. The runner judges again on its own view at the tick, so this is an estimate |
 //! | `market_ceiling` | a `MARKET` buy only (`order_type=MARKET`, §9-3 H2 ②): it goes out as a `LIMIT` at `ask × (1 + cap)` floored onto the tick grid — `composition::human::market_ceiling` over the active `HUMAN_MANUAL` package's cap (`ActiveChaseCap`, `runtime.sqlite`'s registry, one reader for the process), the same function the runner calls. The reservation here is the collector's best ask (`live_view.v2.sqlite`) with its own instant, held to the deployment's `quote_max_age_ns` as the runner's gates hold theirs (`QUOTE_ABSENT` · `QUOTE_UNUSABLE`); the runner takes the best ask again at the tick that issues the order, so this is an estimate (`estimate: true`) — the binding ceiling is on the receipt |
 //!
 //! A cell that cannot be stated is `null` with its cause — the band's are the runner's own codes
@@ -33,8 +34,9 @@ use stock_position::Side;
 use super::Instrument;
 use super::chart;
 use crate::composition::human::{
-    ActiveChaseCap, HUMAN_MANUAL, HUMAN_PACKAGE_NOT_ACTIVE, QUOTE_ABSENT, QUOTE_UNUSABLE,
-    market_ceiling,
+    ActiveChaseCap, HUMAN_MANUAL, HUMAN_PACKAGE_NOT_ACTIVE, HUMAN_PLAYBOOK_X_NOT_ABOVE_STOP,
+    HUMAN_PLAYBOOK_ZONES_UNREAD, HumanRefusal, QUOTE_ABSENT, QUOTE_UNUSABLE, market_ceiling,
+    playbook_band_of, playbook_x,
 };
 use crate::composition::plan::{
     CA_UNRESOLVED, NO_FIXED_LIMIT, NO_REFERENCE_CLOSE, REFERENCE_INVALID,
@@ -48,6 +50,7 @@ use crate::surface_http::runtime::Answer;
 use crate::surface_http::runtime::Refused;
 use crate::surface_http::runtime::paper::{StatusFile, broker_cash_of, read_status_file};
 use crate::surface_http::runtime::read::{self as runtime_read, fixed};
+use stock_runtime::human::HumanPlaybook;
 
 /// `GET /api/v1/instrument/order-preview`.
 pub const ORDER_PREVIEW: &str = "ui.order_preview.v1";
@@ -67,6 +70,10 @@ pub struct Query {
     qty: Option<Fixed>,
     /// `MARKET` or `LIMIT` (absent = not stated): a `MARKET` buy gets `market_ceiling`.
     market: bool,
+    /// The playbook a person's entry runs (`PB_PULL` · `PB_BRK`; absent or `none` = none).
+    playbook: Option<HumanPlaybook>,
+    /// The entry's stop line, at the market's scale (a playbook's `X` must be above it).
+    stop_line: Option<Fixed>,
 }
 
 fn unprocessable(why: impl Into<String>) -> Refused {
@@ -140,12 +147,27 @@ impl Query {
                 )));
             }
         };
+        let playbook = match last("playbook") {
+            None | Some("none") => None,
+            Some("PB_PULL") => Some(HumanPlaybook::Pull),
+            Some("PB_BRK") => Some(HumanPlaybook::Brk),
+            Some(other) => {
+                return Err(unprocessable(format!(
+                    "playbook {other:?} 는 PB_PULL · PB_BRK · none"
+                )));
+            }
+        };
+        let stop_line = last("stop_line")
+            .map(|p| decimal(p, market.price_scale(), "stop_line"))
+            .transpose()?;
         Ok(Query {
             account,
             side,
             price,
             qty,
             market: market_order,
+            playbook,
+            stop_line,
         })
     }
 }
@@ -660,38 +682,46 @@ fn collector_ask(
         .map_err(|error| error.to_string())
 }
 
-/// The market buy's ceiling cell (module doc): `(cell, blank reason)`.
+/// The market buy's ceiling cell (module doc): `(cell, blank reason, the ceiling)`.
 fn ceiling_cell(
     store: &Store,
     market: MarketId,
     symbol: &str,
     max_age_ns: i64,
     now_ns: i64,
-) -> (Value, Value) {
+) -> (Value, Value, Option<Fixed>) {
+    match ceiling_of(store, market, symbol, max_age_ns, now_ns) {
+        Ok((cell, ceiling)) => (cell, Value::Null, Some(ceiling)),
+        Err(why) => (Value::Null, why, None),
+    }
+}
+
+/// [`ceiling_cell`]'s work: `Ok((cell, ceiling))` or the blank reason.
+fn ceiling_of(
+    store: &Store,
+    market: MarketId,
+    symbol: &str,
+    max_age_ns: i64,
+    now_ns: i64,
+) -> Result<(Value, Fixed), Value> {
     let Some(state_dir) = store.runtime_config().state_dirs.first() else {
-        return (
-            Value::Null,
-            cause_blank(
-                "LIVE_NO_STATE_DIR",
-                "러너 상태 폴더(--runtime-state)가 지정되지 않음 — 호가와 사람 주문 패키지를 찾을 곳 없음",
-            ),
-        );
+        return Err(cause_blank(
+            "LIVE_NO_STATE_DIR",
+            "러너 상태 폴더(--runtime-state)가 지정되지 않음 — 호가와 사람 주문 패키지를 찾을 곳 없음",
+        ));
     };
     let ask = match collector_ask(state_dir, market, symbol) {
         Ok(ask) => ask,
         Err(why) => {
-            return (
-                Value::Null,
-                cause_blank(
-                    "LIVE_CACHE_UNREADABLE",
-                    format!("수집기 실시간 호가를 읽지 못함 — {why}"),
-                ),
-            );
+            return Err(cause_blank(
+                "LIVE_CACHE_UNREADABLE",
+                format!("수집기 실시간 호가를 읽지 못함 — {why}"),
+            ));
         }
     };
     let (ask, at) = match reservation(ask, now_ns, max_age_ns) {
         Ok(found) => found,
-        Err((cause, why)) => return (Value::Null, cause_blank(cause, why)),
+        Err((cause, why)) => return Err(cause_blank(cause, why)),
     };
     let (db, conn) = runtime_read::open_checked(
         state_dir,
@@ -699,16 +729,13 @@ fn ceiling_cell(
         stock_domain::sqlite::RUNTIME_SCHEMA_VERSION,
     );
     let Some(conn) = conn else {
-        return (
-            Value::Null,
-            cause_blank(
-                "REGISTRY_UNREADABLE",
-                format!(
-                    "러너 레지스트리(runtime.sqlite)를 읽지 못함 — {}",
-                    db.reason.as_deref().unwrap_or("열지 못함")
-                ),
+        return Err(cause_blank(
+            "REGISTRY_UNREADABLE",
+            format!(
+                "러너 레지스트리(runtime.sqlite)를 읽지 못함 — {}",
+                db.reason.as_deref().unwrap_or("열지 못함")
             ),
-        );
+        ));
     };
     let cap = chase_cap()
         .lock()
@@ -727,14 +754,14 @@ fn ceiling_cell(
         } else {
             format!("최대 체결가를 정할 수 없음 — {refusal}")
         };
-        (Value::Null, cause_blank(&cause, text))
+        cause_blank(&cause, text)
     };
     let cap_ppm = match cap {
         Ok(cap) => cap,
-        Err(refusal) => return refused(refusal),
+        Err(refusal) => return Err(refused(refusal)),
     };
     match market_ceiling(market, ask, cap_ppm) {
-        Ok(ceiling) => (
+        Ok(ceiling) => Ok((
             json!({
                 "ceiling": fixed(ceiling),
                 "cap_ppm": cap_ppm,
@@ -748,10 +775,142 @@ fn ceiling_cell(
                     "source": "수집기 실시간 호가의 매도 1호가 — 러너는 주문을 내는 판단 회차의 매도 1호가로 다시 정한다(정의는 같고 시각만 다름)",
                 },
             }),
-            Value::Null,
-        ),
-        Err(refusal) => refused(refusal),
+            ceiling,
+        )),
+        Err(refusal) => Err(refused(refusal)),
     }
+}
+
+/// Whether `x` is below `entry`, compared at the finer of their scales (`None` when they share
+/// none).
+fn below(x: Fixed, entry: Fixed) -> Option<bool> {
+    let scale = x.scale().max(entry.scale());
+    Some(x.normalize_to(scale).ok()?.raw() < entry.normalize_to(scale).ok()?.raw())
+}
+
+/// The playbook cell (module doc, `playbook_zone`): `(cell, blank reason)`. `entry` = the limit,
+/// or a market buy's ceiling estimate, and which (`LIMIT` · `MARKET_CEILING`).
+fn playbook_cell(
+    store: &Store,
+    instrument: &str,
+    playbook: HumanPlaybook,
+    stop_line: Option<Fixed>,
+    entry: Option<(Fixed, &'static str)>,
+) -> (Value, Value) {
+    let Some(stop_line) = stop_line else {
+        return (
+            Value::Null,
+            blank::not_applicable(
+                "손절선을 적으면 플레이북 무효선 X 를 미리 봄 — X 는 손절선보다 위여야 함",
+            ),
+        );
+    };
+    let Some(state_dir) = store.runtime_config().state_dirs.first() else {
+        return (
+            Value::Null,
+            cause_blank(
+                "LIVE_NO_STATE_DIR",
+                "러너 상태 폴더(--runtime-state)가 지정되지 않음 — 러너의 합류 띠를 찾을 곳 없음",
+            ),
+        );
+    };
+    let (db, conn) = runtime_read::open_checked(
+        state_dir,
+        runtime_read::RUNTIME_DB,
+        stock_domain::sqlite::RUNTIME_SCHEMA_VERSION,
+    );
+    let Some(conn) = conn else {
+        return (
+            Value::Null,
+            cause_blank(
+                "RUNTIME_UNREADABLE",
+                format!(
+                    "러너 기록(runtime.sqlite)을 읽지 못함 — {}",
+                    db.reason.as_deref().unwrap_or("열지 못함")
+                ),
+            ),
+        );
+    };
+    let doc = match runtime_read::runner_confluence(&conn, instrument) {
+        Ok(Ok(doc)) => doc,
+        Ok(Err(why)) => {
+            return (
+                Value::Null,
+                cause_blank(
+                    "LEVEL_FACT_UNREADABLE",
+                    format!("러너의 합류 사실을 읽지 못함 — {why}"),
+                ),
+            );
+        }
+        Err(error) => {
+            return (
+                Value::Null,
+                cause_blank(
+                    "LEVEL_FACT_UNREADABLE",
+                    format!("러너의 합류 사실을 읽지 못함 — {error}"),
+                ),
+            );
+        }
+    };
+    let band = doc.as_ref().and_then(playbook_band_of);
+    // Why no band, in the runner's words: not published, not HEALTHY, or no band in the fact.
+    let no_band = || match &doc {
+        None => "러너가 이 종목의 합류 띠를 게시하지 않음 — 러너 종목이 아니거나 첫 표시 회차 전"
+            .to_string(),
+        Some(doc) if doc.quality != "HEALTHY" => format!(
+            "러너의 합류 사실이 {} — 러너는 HEALTHY 사실의 띠로만 이 플레이북을 돌림",
+            doc.quality
+        ),
+        Some(_) => "러너 사실에 가격을 품은 띠도 그 아래 지지 띠도 없음(또는 띠를 싣기 전 러너)"
+            .to_string(),
+    };
+    let refused = |refusal: HumanRefusal| {
+        let text = match refusal.code {
+            HUMAN_PLAYBOOK_ZONES_UNREAD => {
+                format!("이 플레이북으로는 러너가 주문하지 않음 — {}", no_band())
+            }
+            HUMAN_PLAYBOOK_X_NOT_ABOVE_STOP => {
+                "무효선 X(존 하단을 호가 단위에 맞춘 값)가 손절선 이하 — 러너가 이 주문을 거부함"
+                    .to_string()
+            }
+            _ => format!("무효선 X 를 정하지 못함 — {refusal}"),
+        };
+        (Value::Null, cause_blank(refusal.code, text))
+    };
+    let x = match playbook_x(band.as_ref(), playbook, instrument, stop_line) {
+        Ok(x) => x,
+        Err(refusal) => return refused(refusal),
+    };
+    let Some(band) = band else {
+        return refused(HumanRefusal::new(
+            HUMAN_PLAYBOOK_ZONES_UNREAD,
+            String::new(),
+        ));
+    };
+    let below_entry = entry.and_then(|(entry, _)| below(x, entry));
+    let mut cell = json!({
+        "playbook": playbook.code(),
+        "x": fixed(x),
+        "zone": {"lo": fixed(band.lo), "hi": fixed(band.hi), "holds_price": band.holds_price},
+        "observed_at": rfc3339_micros(band.observed_at_ns.div_euclid(1_000)),
+        "estimate": true,
+        "entry": entry.map(|(price, kind)| json!({"price": fixed(price), "kind": kind})),
+        "below_entry": below_entry,
+    });
+    blank::reason_nulls(&mut cell, |key| match key {
+        "entry" | "below_entry" if entry.is_none() => blank::not_applicable(
+            "진입가 전 — 지정가를 적거나 시장가 매수의 최대 체결가가 나오면 X 와 견줌",
+        ),
+        "below_entry" => {
+            blank::unjudgeable("X 와 진입가의 자릿수가 맞지 않음", "주문 칸", "자릿수")
+        }
+        _ => blank::unjudgeable(
+            format!("러너 합류 사실에 {key} 없음"),
+            "runner_structure_confluence",
+            "값 없음",
+        ),
+    });
+    (cell, Value::Null)
 }
 
 /// `ui.order_preview.v1` (module doc).
@@ -812,7 +971,7 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
     let (cash, cash_why, cash_file) = broker_cash(store, lane, &q.account, currency, now_ns);
     let (limits, limits_why, limits_file) =
         broker_limits(store, lane, market, &inst.symbol, now_us);
-    let (ceiling, ceiling_why) = if q.side == Side::Buy && q.market {
+    let (ceiling, ceiling_why, ceiling_price) = if q.side == Side::Buy && q.market {
         ceiling_cell(
             store,
             market,
@@ -826,7 +985,27 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
             blank::not_applicable(
                 "최대 체결가는 시장가 매수에만 — 지정가는 그 가격, 시장가 매도는 진짜 시장가",
             ),
+            None,
         )
+    };
+    // The runtime keys an instrument by its venue symbol (`open_positions`, the runner's facts).
+    let (playbook, playbook_why) = match (q.side, q.playbook) {
+        (Side::Buy, Some(playbook)) => {
+            let entry = if q.market {
+                ceiling_price.map(|price| (price, "MARKET_CEILING"))
+            } else {
+                q.price.map(|price| (price, "LIMIT"))
+            };
+            playbook_cell(store, &inst.symbol, playbook, q.stop_line, entry)
+        }
+        (Side::Buy, None) => (
+            Value::Null,
+            blank::not_applicable("관리 방식이 플레이북(눌림 · 돌파)이 아님 — 무효선 X 없음"),
+        ),
+        (Side::Sell, _) => (
+            Value::Null,
+            blank::not_applicable("플레이북은 매수(신규 진입)에만"),
+        ),
     };
     let mut files = Vec::new();
     files.extend(cash_file);
@@ -841,6 +1020,8 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
             "price": q.price.map(fixed),
             "qty": q.qty.map(fixed),
             "order_type": if q.market { "MARKET" } else { "LIMIT" },
+            "playbook": q.playbook.map(HumanPlaybook::code),
+            "stop_line": q.stop_line.map(fixed),
         },
         "tick": tick,
         "tick_blank_reason": tick_why,
@@ -854,6 +1035,8 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
         "broker_limits_blank_reason": limits_why,
         "market_ceiling": ceiling,
         "market_ceiling_blank_reason": ceiling_why,
+        "playbook_zone": playbook,
+        "playbook_zone_blank_reason": playbook_why,
         "buying_power_rule": "매수 금액(수량 × 가격, 시장가는 매도 1호가) ≤ 장부 현금 − 예약 — 사전 검사 11",
         "gaps": [],
     });
@@ -911,6 +1094,38 @@ mod tests {
         assert!(market("MARKET").unwrap().market);
         assert!(!market("LIMIT").unwrap().market);
         assert!(market("STOP").is_err());
+        // playbook: PB_PULL · PB_BRK · none; the stop line at the market's scale.
+        let playbook = |p: &str, stop: &str| {
+            Query::parse(
+                MarketId::Kr,
+                &pairs(&[
+                    ("account", "A"),
+                    ("side", "BUY"),
+                    ("playbook", p),
+                    ("stop_line", stop),
+                ]),
+            )
+        };
+        let pull = playbook("PB_PULL", "66000").unwrap();
+        assert_eq!(pull.playbook, Some(HumanPlaybook::Pull));
+        assert_eq!(pull.stop_line, Some(Fixed::new(66_000, 0).unwrap()));
+        assert_eq!(playbook("none", "66000").unwrap().playbook, None);
+        assert!(playbook("PB_FADE", "66000").is_err());
+        assert!(playbook("PB_BRK", "66000.5").is_err());
+    }
+
+    /// A playbook's `X` is compared with the entry at the finer scale, below only when strictly so.
+    #[test]
+    fn x_is_below_the_entry_only_when_strictly_lower() {
+        let price = |raw: i64, scale: u8| Fixed::new(raw, scale).unwrap();
+        assert_eq!(below(price(66_000, 0), price(70_000, 0)), Some(true));
+        assert_eq!(below(price(70_000, 0), price(70_000, 0)), Some(false));
+        assert_eq!(
+            below(price(1_500_300, 4), price(15_003, 2)),
+            Some(false),
+            "150.0300 is the entry 150.03"
+        );
+        assert_eq!(below(price(1_500_299, 4), price(15_003, 2)), Some(true));
     }
 
     /// A market buy's reservation is the best ask held to the deployment's quote tolerance: none

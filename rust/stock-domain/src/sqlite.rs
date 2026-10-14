@@ -403,8 +403,11 @@ pub const RUNTIME_DDL: &str = concat!(
 /// rollback across it needs the pre-migration copy of `runtime.sqlite`.
 /// Generation 26 widens `human_handoff_resolutions` (`plan/impl/STAGE-BOUNDARIES.md` §9-3, lead 6e
 /// 10-14): beside FILL, RECONCILE and EXPIRY it admits ISSUED and REFUSED — the runner issued or
-/// refused a person's order — each with a registered `code`; the table is rebuilt, every row
-/// carried with no code (`migrate::RUNTIME_MIGRATIONS` 25 → 26). The judgment layer's memory
+/// refused a person's order — and APPLIED — it applied a person's command that sends no order,
+/// a stop raise (lead 6e 10-15) — each with a registered `code`; the table is rebuilt, every row
+/// carried with no code (`migrate::RUNTIME_MIGRATIONS` 25 → 26). It adds `human_handoff_waits`
+/// (lead 6e 10-15): what a person's order handoff the runner holds back for a brake that clears
+/// by itself waits on now, empty at migration. The judgment layer's memory
 /// joins the same generation. A generation-25 build refuses the file afterwards, so a binary
 /// rollback across it needs the pre-migration copy of `runtime.sqlite`.
 /// Generation 27 admits the runtime's second execution link (`plan/impl/STAGE-BOUNDARIES.md`

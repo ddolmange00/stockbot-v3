@@ -432,6 +432,12 @@ impl InstrumentMap {
         self.paper.iter().find(|decl| decl.account_id == account_id)
     }
 
+    /// Whether the files declare `account_id` live (`live[]`): its orders are its own execd's
+    /// (`live-execd/execution.sqlite`), never the deployment's Shadow / paper book.
+    pub fn is_live(&self, account_id: &str) -> bool {
+        self.live.iter().any(|decl| decl.account_id == account_id)
+    }
+
     /// The market of `instrument_id`, when the deployment names it.
     pub fn market(&self, instrument_id: &str) -> Option<&str> {
         self.map

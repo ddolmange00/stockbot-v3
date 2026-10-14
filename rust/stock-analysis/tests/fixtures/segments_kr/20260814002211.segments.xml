@@ -1,0 +1,1411 @@
+<TABLE-GROUP ACLASS="{XBRL}NT_C_D871100" ADELETETABLE="N">
+<TITLE ATOC="Y" ENG="31-1. Revenue and segment information (Consolidated)" ATOCID="94">31-1. 매출액 및 부문별 정보 (연결)</TITLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="591" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Disclosure of products and services [text block]" VALIGN="MIDDLE" WIDTH="591" AUPDATECONT="N" HEIGHT="23">제품과 용역에 대한 공시</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="300"></COL>
+<COL WIDTH="300"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Disclosure of products and services" VALIGN="MIDDLE" WIDTH="591" AUPDATECONT="N" COLSPAN="2" HEIGHT="23">제품과 용역에 대한 공시</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="23">　</TE>
+<TE ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="23">　</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="1" FRAME="BORDER" RULES="ALL">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+</COLGROUP>
+
+<THEAD>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="99">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="92">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="92">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="92">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" ENG="Goods or services" HEIGHT="92">주요 재화 및 용역</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" ENG="Description of factors used to identify entity's reportable segments" HEIGHT="92">보고부문을 식별하기 위하여 사용한 요소에 대한 기술</TH>
+</TR>
+</THEAD>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="122">
+<TE ENG="Segments" VALIGN="MIDDLE" AUPDATECONT="N" ROWSPAN="2" WIDTH="111" HEIGHT="260">부문 </TE>
+<TE ENG="Reportable segments" VALIGN="MIDDLE" AUPDATECONT="N" ROWSPAN="2" WIDTH="111" HEIGHT="260">보고부문 </TE>
+<TE ENG="Chemicals segment" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="115">케미칼부문 </TE>
+<TE ACODE="ifrs-full_DescriptionOfTypesOfProductsAndServicesFromWhichEachReportableSegmentDerivesItsRevenues" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="115">염소 계열 : ECH, 가성소다 암모니아 계열 : 암모니아, 요소수</TE>
+<TE ACODE="ifrs-full_FactorsUsedToIdentifyEntitysReportableSegments" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="115">　</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="145">
+<TE ENG="Green materials segment" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="138">그린소재부문 </TE>
+<TE ACODE="ifrs-full_DescriptionOfTypesOfProductsAndServicesFromWhichEachReportableSegmentDerivesItsRevenues" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="138">산업용 셀룰로스 계열 : 메셀로스, 헤셀로스식의약용 셀룰로스 계열 : 애니코트, 애니애디</TE>
+<TE ACODE="ifrs-full_FactorsUsedToIdentifyEntitysReportableSegments" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="138">　</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="191">
+<TE ENG="Total of Segments" VALIGN="MIDDLE" AUPDATECONT="N" COLSPAN="3" WIDTH="351" HEIGHT="184">부문  합계</TE>
+<TE ACODE="ifrs-full_DescriptionOfTypesOfProductsAndServicesFromWhichEachReportableSegmentDerivesItsRevenues" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="184">　</TE>
+<TE ACODE="ifrs-full_FactorsUsedToIdentifyEntitysReportableSegments" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="184">연결실체의 보고부문은 연결실체의 최고영업의사결정자가 주기적으로 검토하는 내부보고자료에 기초하여 구분됩니다.</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="591" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Disclosure of operating segments [text block]" VALIGN="MIDDLE" WIDTH="591" AUPDATECONT="N" HEIGHT="23">영업부문에 대한 공시</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="720" BORDER="0">
+
+<COLGROUP WIDTH="720">
+<COL WIDTH="360"></COL>
+<COL WIDTH="360"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Disclosure of operating segments" VALIGN="MIDDLE" WIDTH="711" AUPDATECONT="N" COLSPAN="2" HEIGHT="23">영업부문에 대한 공시</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Current Fiscal Year" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="351" HEIGHT="23">당기</TE>
+<TE ENG="(Unit : thousand, KRW)" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="351" HEIGHT="23">(단위 : 천원)</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="720" BORDER="1" FRAME="BORDER" RULES="ALL">
+
+<COLGROUP WIDTH="720">
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+</COLGROUP>
+
+<THEAD>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="471" COLSPAN="4" ENG="Entity's total for segment consolidation items" HEIGHT="23">기업 전체 총계</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" ROWSPAN="6" ENG="Total of Entity's total for segment consolidation items" HEIGHT="219">기업 전체 총계  합계</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ROWSPAN="2" COLSPAN="3" ENG="Operating segments" WIDTH="351" HEIGHT="76">영업부문</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="Material reconciling items" WIDTH="111" HEIGHT="23">중요한 조정사항</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="53">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="46">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="Elimination of intersegment amounts" WIDTH="111" HEIGHT="46">부문간 제거한 금액</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" COLSPAN="3" ENG="Segments" WIDTH="351" HEIGHT="23">부문</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ROWSPAN="3" ENG="Total of Segments" WIDTH="111" HEIGHT="106">부문  합계</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" COLSPAN="3" ENG="Reportable segments" WIDTH="351" HEIGHT="23">보고부문</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="53">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="46">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="Chemicals segment" WIDTH="111" HEIGHT="46">케미칼부문</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="Green materials segment" WIDTH="111" HEIGHT="46">그린소재부문</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="Common and other segment" WIDTH="111" HEIGHT="46">공통 및 기타부문</TH>
+</TR>
+</THEAD>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Revenue" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">매출액</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">1,233,042,647</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">579,305,942</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">36,370,209</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_EliminationOfIntersegmentAmountsMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">(96,036,150)</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">1,752,682,648</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Operating income" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">영업이익</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">41,169,702</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">34,151,188</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">(1,796,996)</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_EliminationOfIntersegmentAmountsMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">837,259</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">74,361,153</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Non-operating Incomes" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">기타수익</TE>
+<TE ACODE="dart_NonOperatingIncome" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="dart_NonOperatingIncome" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="dart_NonOperatingIncome" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">53,692,920</TE>
+<TE ACODE="dart_NonOperatingIncome" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_EliminationOfIntersegmentAmountsMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">(19,977,861)</TE>
+<TE ACODE="dart_NonOperatingIncome" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">33,715,059</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Non-operating expenses" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">기타비용</TE>
+<TE ACODE="dart_NonOperatingExpense" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="dart_NonOperatingExpense" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="dart_NonOperatingExpense" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">40,543,889</TE>
+<TE ACODE="dart_NonOperatingExpense" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_EliminationOfIntersegmentAmountsMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">(5,331,815)</TE>
+<TE ACODE="dart_NonOperatingExpense" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">35,212,074</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Finance income" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">금융수익</TE>
+<TE ACODE="ifrs-full_FinanceIncome" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_FinanceIncome" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_FinanceIncome" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">33,202,776</TE>
+<TE ACODE="ifrs-full_FinanceIncome" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_EliminationOfIntersegmentAmountsMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_FinanceIncome" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">33,202,776</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Finance costs" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">금융비용</TE>
+<TE ACODE="ifrs-full_FinanceCosts" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_FinanceCosts" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_FinanceCosts" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">7,976,850</TE>
+<TE ACODE="ifrs-full_FinanceCosts" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_EliminationOfIntersegmentAmountsMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">(112,029)</TE>
+<TE ACODE="ifrs-full_FinanceCosts" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">7,864,821</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Share of profit" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">지분법손익</TE>
+<TE ACODE="ifrs-full_ShareOfProfitLossOfAssociatesAndJointVenturesAccountedForUsingEquityMethod" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_ShareOfProfitLossOfAssociatesAndJointVenturesAccountedForUsingEquityMethod" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_ShareOfProfitLossOfAssociatesAndJointVenturesAccountedForUsingEquityMethod" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_ShareOfProfitLossOfAssociatesAndJointVenturesAccountedForUsingEquityMethod" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_EliminationOfIntersegmentAmountsMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">19,572,728</TE>
+<TE ACODE="ifrs-full_ShareOfProfitLossOfAssociatesAndJointVenturesAccountedForUsingEquityMethod" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">19,572,728</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="720" BORDER="0">
+
+<COLGROUP WIDTH="720">
+<COL WIDTH="720"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="711" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="720" BORDER="0">
+
+<COLGROUP WIDTH="720">
+<COL WIDTH="360"></COL>
+<COL WIDTH="360"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Last Fiscal Year" VALIGN="MIDDLE" WIDTH="351" AUPDATECONT="N" HEIGHT="23">전기</TE>
+<TE ENG="(Unit : thousand, KRW)" ALIGN="RIGHT" VALIGN="MIDDLE" WIDTH="351" AUPDATECONT="N" HEIGHT="23">(단위 : 천원)</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="720" BORDER="1" FRAME="BORDER" RULES="ALL">
+
+<COLGROUP WIDTH="720">
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+</COLGROUP>
+
+<THEAD>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="471" COLSPAN="4" ENG="Entity's total for segment consolidation items" HEIGHT="23">기업 전체 총계</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" ROWSPAN="6" ENG="Total of Entity's total for segment consolidation items" HEIGHT="219">기업 전체 총계  합계</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ROWSPAN="2" COLSPAN="3" ENG="Operating segments" WIDTH="351" HEIGHT="76">영업부문</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="Material reconciling items" WIDTH="111" HEIGHT="23">중요한 조정사항</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="53">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="46">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="Elimination of intersegment amounts" WIDTH="111" HEIGHT="46">부문간 제거한 금액</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" COLSPAN="3" ENG="Segments" WIDTH="351" HEIGHT="23">부문</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ROWSPAN="3" ENG="Total of Segments" WIDTH="111" HEIGHT="106">부문  합계</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" COLSPAN="3" ENG="Reportable segments" WIDTH="351" HEIGHT="23">보고부문</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="53">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="46">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="Chemicals segment" WIDTH="111" HEIGHT="46">케미칼부문</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="Green materials segment" WIDTH="111" HEIGHT="46">그린소재부문</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="Common and other segment" WIDTH="111" HEIGHT="46">공통 및 기타부문</TH>
+</TR>
+</THEAD>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Revenue" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">매출액</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">1,142,676,140</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">590,992,528</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">16,807,632</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_EliminationOfIntersegmentAmountsMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">(79,931,110)</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">1,670,545,190</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Operating income" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">영업이익</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">(4,639,777)</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">56,190,527</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">(1,677,786)</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_EliminationOfIntersegmentAmountsMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">499,602</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">50,372,566</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Non-operating Incomes" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">기타수익</TE>
+<TE ACODE="dart_NonOperatingIncome" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="dart_NonOperatingIncome" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="dart_NonOperatingIncome" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">82,343,859</TE>
+<TE ACODE="dart_NonOperatingIncome" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_EliminationOfIntersegmentAmountsMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">(35,961,759)</TE>
+<TE ACODE="dart_NonOperatingIncome" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">46,382,100</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Non-operating expenses" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">기타비용</TE>
+<TE ACODE="dart_NonOperatingExpense" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="dart_NonOperatingExpense" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="dart_NonOperatingExpense" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">132,920,084</TE>
+<TE ACODE="dart_NonOperatingExpense" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_EliminationOfIntersegmentAmountsMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">(99,415,908)</TE>
+<TE ACODE="dart_NonOperatingExpense" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">33,504,176</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Finance income" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">금융수익</TE>
+<TE ACODE="ifrs-full_FinanceIncome" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_FinanceIncome" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_FinanceIncome" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">42,678,369</TE>
+<TE ACODE="ifrs-full_FinanceIncome" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_EliminationOfIntersegmentAmountsMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">3,205,875</TE>
+<TE ACODE="ifrs-full_FinanceIncome" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">45,884,244</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Finance costs" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">금융비용</TE>
+<TE ACODE="ifrs-full_FinanceCosts" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_FinanceCosts" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_FinanceCosts" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">101,954,940</TE>
+<TE ACODE="ifrs-full_FinanceCosts" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_EliminationOfIntersegmentAmountsMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">(63,829)</TE>
+<TE ACODE="ifrs-full_FinanceCosts" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">101,891,111</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Share of profit" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">지분법손익</TE>
+<TE ACODE="ifrs-full_ShareOfProfitLossOfAssociatesAndJointVenturesAccountedForUsingEquityMethod" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_ShareOfProfitLossOfAssociatesAndJointVenturesAccountedForUsingEquityMethod" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_ShareOfProfitLossOfAssociatesAndJointVenturesAccountedForUsingEquityMethod" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_ShareOfProfitLossOfAssociatesAndJointVenturesAccountedForUsingEquityMethod" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_EliminationOfIntersegmentAmountsMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">18,808,646</TE>
+<TE ACODE="ifrs-full_ShareOfProfitLossOfAssociatesAndJointVenturesAccountedForUsingEquityMethod" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">18,808,646</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="720" BORDER="0">
+
+<COLGROUP WIDTH="720">
+<COL WIDTH="720"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="711" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Disclosure of geographical areas [text block]" VALIGN="MIDDLE" WIDTH="591" AUPDATECONT="N" HEIGHT="23">지역에 대한 공시</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="300"></COL>
+<COL WIDTH="300"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Disclosure of geographical areas" VALIGN="MIDDLE" WIDTH="591" AUPDATECONT="N" COLSPAN="2" HEIGHT="23">지역에 대한 공시</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Current Fiscal Year" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="23">당기</TE>
+<TE ENG="(Unit : thousand, KRW)" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="23">(단위 : 천원)</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="1" FRAME="BORDER" RULES="ALL">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="200"></COL>
+<COL WIDTH="200"></COL>
+<COL WIDTH="200"></COL>
+</COLGROUP>
+
+<THEAD>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="191" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="191" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="191" ENG="Sales" HEIGHT="23">매출액</TH>
+</TR>
+</THEAD>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Geographical areas" VALIGN="MIDDLE" AUPDATECONT="N" ROWSPAN="5" WIDTH="191" HEIGHT="143">지역 </TE>
+<TE ENG="Domestic" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">국내</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_ifrs-full_CountryOfDomicileMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">924,269,080</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Asia" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">아시아</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00157681_AsiaMemberOfGeographicalAreasMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">405,351,936</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="North America" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">북미</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00157681_NorthAmericaMemberOfGeographicalAreasMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">146,436,891</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Europe" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">유럽</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00157681_EuropeMemberOfGeographicalAreasMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">177,118,004</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Other" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">기타</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_dart_OtherCountriesMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">99,506,737</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Total of Geographical areas" VALIGN="MIDDLE" AUPDATECONT="N" COLSPAN="2" WIDTH="391" HEIGHT="23">지역  합계</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">1,752,682,648</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="591" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="300"></COL>
+<COL WIDTH="300"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Last Fiscal Year" VALIGN="MIDDLE" WIDTH="291" AUPDATECONT="N" HEIGHT="23">전기</TE>
+<TE ENG="(Unit : thousand, KRW)" ALIGN="RIGHT" VALIGN="MIDDLE" WIDTH="291" AUPDATECONT="N" HEIGHT="23">(단위 : 천원)</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="1" FRAME="BORDER" RULES="ALL">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="200"></COL>
+<COL WIDTH="200"></COL>
+<COL WIDTH="200"></COL>
+</COLGROUP>
+
+<THEAD>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="191" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="191" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="191" ENG="Sales" HEIGHT="23">매출액</TH>
+</TR>
+</THEAD>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Geographical areas" VALIGN="MIDDLE" AUPDATECONT="N" ROWSPAN="5" WIDTH="191" HEIGHT="143">지역 </TE>
+<TE ENG="Domestic" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">국내</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_ifrs-full_CountryOfDomicileMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">825,712,091</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Asia" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">아시아</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00157681_AsiaMemberOfGeographicalAreasMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">404,036,286</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="North America" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">북미</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00157681_NorthAmericaMemberOfGeographicalAreasMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">159,212,519</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Europe" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">유럽</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_entity00157681_EuropeMemberOfGeographicalAreasMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">177,862,348</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Other" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">기타</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_GeographicalAreasAxis_dart_OtherCountriesMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">103,721,946</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Total of Geographical areas" VALIGN="MIDDLE" AUPDATECONT="N" COLSPAN="2" WIDTH="391" HEIGHT="23">지역  합계</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">1,670,545,190</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="591" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="300"></COL>
+<COL WIDTH="300"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Disclosure of major customers" VALIGN="MIDDLE" WIDTH="591" AUPDATECONT="N" COLSPAN="2" HEIGHT="23">주요 고객에 대한 공시</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Current Fiscal Year" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="23">당기</TE>
+<TE ENG="(Unit : million, KRW)" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="23">(단위 : 백만원)</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="1" FRAME="BORDER" RULES="ALL">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="300"></COL>
+<COL WIDTH="300"></COL>
+</COLGROUP>
+
+<THEAD>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="291" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="291" ENG="External Customer Who Contribute More Than 10 percent Of The Groups Revenue" HEIGHT="23">매출액의 10% 이상 차지하는 고객</TH>
+</TR>
+</THEAD>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="53">
+<TE ENG="Information about major customers" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="46">주요 고객에 대한 정보</TE>
+<TE ACODE="ifrs-full_InformationAboutMajorCustomers" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_MajorCustomersAxis_entity00157681_ExternalCustomerWhoContributeMoreThan10PercentOfTheGroupsRevenueMemberOfCustomersMemberOfDisclosureOfMajorCustomersTableOfMember" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="46">연결실체 매출액의 10% 이상을 차지하는 단일 고객은 없습니다.</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="591" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="300"></COL>
+<COL WIDTH="300"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Last Fiscal Year" VALIGN="MIDDLE" WIDTH="291" AUPDATECONT="N" HEIGHT="23">전기</TE>
+<TE ENG="(Unit : million, KRW)" ALIGN="RIGHT" VALIGN="MIDDLE" WIDTH="291" AUPDATECONT="N" HEIGHT="23">(단위 : 백만원)</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="1" FRAME="BORDER" RULES="ALL">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="300"></COL>
+<COL WIDTH="300"></COL>
+</COLGROUP>
+
+<THEAD>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="291" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="291" ENG="External Customer Who Contribute More Than 10 percent Of The Groups Revenue" HEIGHT="23">매출액의 10% 이상 차지하는 고객</TH>
+</TR>
+</THEAD>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="53">
+<TE ENG="Information about major customers" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="46">주요 고객에 대한 정보</TE>
+<TE ACODE="ifrs-full_InformationAboutMajorCustomers" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_ConsolidatedMember_ifrs-full_MajorCustomersAxis_entity00157681_ExternalCustomerWhoContributeMoreThan10PercentOfTheGroupsRevenueMemberOfCustomersMemberOfDisclosureOfMajorCustomersTableOfMember" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="46">연결실체 매출액의 10% 이상을 차지하는 단일 고객은 없습니다.</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="591" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="591" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+</TABLE-GROUP>
+<!-- group -->
+<TABLE-GROUP ACLASS="{XBRL}NT_S_D871105" ADELETETABLE="N">
+<TITLE ATOC="Y" ENG="30-1. Revenue and segment information" ATOCID="135">30-1. 매출액 및 부문별 정보</TITLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="591" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Disclosure of products and services [text block]" VALIGN="MIDDLE" WIDTH="591" AUPDATECONT="N" HEIGHT="23">제품과 용역에 대한 공시</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="300"></COL>
+<COL WIDTH="300"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Disclosure of products and services" VALIGN="MIDDLE" WIDTH="591" AUPDATECONT="N" COLSPAN="2" HEIGHT="23">제품과 용역에 대한 공시</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="23">　</TE>
+<TE ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="23">　</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="1" FRAME="BORDER" RULES="ALL">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+</COLGROUP>
+
+<THEAD>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="99">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="92">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="92">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="92">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" ENG="Goods or services" HEIGHT="92">주요 재화 및 용역</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" ENG="Description of factors used to identify entity's reportable segments" HEIGHT="92">보고부문을 식별하기 위하여 사용한 요소에 대한 기술</TH>
+</TR>
+</THEAD>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="122">
+<TE ENG="Segments" VALIGN="MIDDLE" AUPDATECONT="N" ROWSPAN="2" WIDTH="111" HEIGHT="260">부문 </TE>
+<TE ENG="Reportable segments" VALIGN="MIDDLE" AUPDATECONT="N" ROWSPAN="2" WIDTH="111" HEIGHT="260">보고부문 </TE>
+<TE ENG="Chemicals segment" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="115">케미칼부문 </TE>
+<TE ACODE="ifrs-full_DescriptionOfTypesOfProductsAndServicesFromWhichEachReportableSegmentDerivesItsRevenues" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="115">염소 계열 : ECH, 가성소다암모니아 계열 : 암모니아, 요소수</TE>
+<TE ACODE="ifrs-full_FactorsUsedToIdentifyEntitysReportableSegments" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="115">　</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="145">
+<TE ENG="Green materials segment" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="138">그린소재부문 </TE>
+<TE ACODE="ifrs-full_DescriptionOfTypesOfProductsAndServicesFromWhichEachReportableSegmentDerivesItsRevenues" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="138">산업용 셀룰로스 계열 : 메셀로스, 헤셀로스식의약용 셀룰로스 계열 : 애니코트, 애니애디</TE>
+<TE ACODE="ifrs-full_FactorsUsedToIdentifyEntitysReportableSegments" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="138">　</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="191">
+<TE ENG="Total of Segments" VALIGN="MIDDLE" AUPDATECONT="N" COLSPAN="3" WIDTH="351" HEIGHT="184">부문  합계</TE>
+<TE ACODE="ifrs-full_DescriptionOfTypesOfProductsAndServicesFromWhichEachReportableSegmentDerivesItsRevenues" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="184">　</TE>
+<TE ACODE="ifrs-full_FactorsUsedToIdentifyEntitysReportableSegments" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="184">회사의 보고부문은 연결실체의 최고영업의사결정자가 주기적으로 검토하는 내부보고자료에 기초하여 구분됩니다.</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="591" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Disclosure of operating segments [text block]" VALIGN="MIDDLE" WIDTH="591" AUPDATECONT="N" HEIGHT="23">영업부문에 대한 공시</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="300"></COL>
+<COL WIDTH="300"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Disclosure of operating segments" VALIGN="MIDDLE" WIDTH="591" AUPDATECONT="N" COLSPAN="2" HEIGHT="23">영업부문에 대한 공시</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Current Fiscal Year" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="23">당기</TE>
+<TE ENG="(Unit : thousand, KRW)" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="23">(단위 : 천원)</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="1" FRAME="BORDER" RULES="ALL">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+</COLGROUP>
+
+<THEAD>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="351" COLSPAN="3" ENG="Entity's total for segment consolidation items" HEIGHT="23">기업 전체 총계</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" ROWSPAN="5" ENG="Total of Entity's total for segment consolidation items" HEIGHT="166">기업 전체 총계  합계</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" COLSPAN="3" ENG="Operating segments" WIDTH="351" HEIGHT="23">영업부문</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" COLSPAN="3" ENG="Segments" WIDTH="351" HEIGHT="23">부문</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" COLSPAN="3" ENG="Reportable segments" WIDTH="351" HEIGHT="23">보고부문</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="53">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="46">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="Chemicals segment" WIDTH="111" HEIGHT="46">케미칼부문</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="Green materials segment" WIDTH="111" HEIGHT="46">그린소재부문</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="Common and other segment" WIDTH="111" HEIGHT="46">공통 및 기타부문</TH>
+</TR>
+</THEAD>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Revenue" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">매출액</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">1,232,047,813</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">518,297,471</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">1,750,345,284</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Operating income" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">영업이익</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">41,126,734</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">33,300,654</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">84,546</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">74,511,934</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Non-operating Incomes" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">기타수익</TE>
+<TE ACODE="dart_NonOperatingIncome" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="dart_NonOperatingIncome" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="dart_NonOperatingIncome" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">53,631,321</TE>
+<TE ACODE="dart_NonOperatingIncome" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">53,631,321</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Non-operating expenses" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">기타비용</TE>
+<TE ACODE="dart_NonOperatingExpense" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="dart_NonOperatingExpense" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="dart_NonOperatingExpense" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">40,543,888</TE>
+<TE ACODE="dart_NonOperatingExpense" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">40,543,888</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Finance income" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">금융수익</TE>
+<TE ACODE="ifrs-full_FinanceIncome" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_FinanceIncome" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_FinanceIncome" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">33,150,031</TE>
+<TE ACODE="ifrs-full_FinanceIncome" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">33,150,031</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Finance costs" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">금융비용</TE>
+<TE ACODE="ifrs-full_FinanceCosts" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_FinanceCosts" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_FinanceCosts" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">7,807,193</TE>
+<TE ACODE="ifrs-full_FinanceCosts" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">7,807,193</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="591" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="300"></COL>
+<COL WIDTH="300"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Last Fiscal Year" VALIGN="MIDDLE" WIDTH="291" AUPDATECONT="N" HEIGHT="23">전기</TE>
+<TE ENG="(Unit : thousand, KRW)" ALIGN="RIGHT" VALIGN="MIDDLE" WIDTH="291" AUPDATECONT="N" HEIGHT="23">(단위 : 천원)</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="1" FRAME="BORDER" RULES="ALL">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+<COL WIDTH="120"></COL>
+</COLGROUP>
+
+<THEAD>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="351" COLSPAN="3" ENG="Entity's total for segment consolidation items" HEIGHT="23">기업 전체 총계</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" ROWSPAN="5" ENG="Total of Entity's total for segment consolidation items" HEIGHT="166">기업 전체 총계  합계</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" COLSPAN="3" ENG="Operating segments" WIDTH="351" HEIGHT="23">영업부문</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" COLSPAN="3" ENG="Segments" WIDTH="351" HEIGHT="23">부문</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" COLSPAN="3" ENG="Reportable segments" WIDTH="351" HEIGHT="23">보고부문</TH>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="53">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="111" HEIGHT="46">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="Chemicals segment" WIDTH="111" HEIGHT="46">케미칼부문</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="Green materials segment" WIDTH="111" HEIGHT="46">그린소재부문</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" ENG="Common and other segment" WIDTH="111" HEIGHT="46">공통 및 기타부문</TH>
+</TR>
+</THEAD>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Revenue" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">매출액</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">1,141,740,842</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">530,235,674</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">1,671,976,516</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Operating income" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">영업이익</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">(4,690,708)</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">54,968,510</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">124,955</TE>
+<TE ACODE="dart_OperatingIncomeLoss" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">50,402,757</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Non-operating Incomes" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">기타수익</TE>
+<TE ACODE="dart_NonOperatingIncome" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="dart_NonOperatingIncome" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="dart_NonOperatingIncome" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">82,229,747</TE>
+<TE ACODE="dart_NonOperatingIncome" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">82,229,747</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Non-operating expenses" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">기타비용</TE>
+<TE ACODE="dart_NonOperatingExpense" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="dart_NonOperatingExpense" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="dart_NonOperatingExpense" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">132,920,041</TE>
+<TE ACODE="dart_NonOperatingExpense" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">132,920,041</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Finance income" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">금융수익</TE>
+<TE ACODE="ifrs-full_FinanceIncome" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_FinanceIncome" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_FinanceIncome" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">42,670,806</TE>
+<TE ACODE="ifrs-full_FinanceIncome" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">42,670,806</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Finance costs" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">금융비용</TE>
+<TE ACODE="ifrs-full_FinanceCosts" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_FinanceCosts" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">0</TE>
+<TE ACODE="ifrs-full_FinanceCosts" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_SegmentConsolidationItemsAxis_ifrs-full_OperatingSegmentsMember_ifrs-full_SegmentsAxis_entity00157681_CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">7,080,661</TE>
+<TE ACODE="ifrs-full_FinanceCosts" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="111" HEIGHT="23">7,080,661</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="591" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Disclosure of geographical areas [text block]" VALIGN="MIDDLE" WIDTH="591" AUPDATECONT="N" HEIGHT="23">지역에 대한 공시</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="300"></COL>
+<COL WIDTH="300"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Disclosure of geographical areas" VALIGN="MIDDLE" WIDTH="591" AUPDATECONT="N" COLSPAN="2" HEIGHT="23">지역에 대한 공시</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Current Fiscal Year" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="23">당기</TE>
+<TE ENG="(Unit : thousand, KRW)" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="23">(단위 : 천원)</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="1" FRAME="BORDER" RULES="ALL">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="200"></COL>
+<COL WIDTH="200"></COL>
+<COL WIDTH="200"></COL>
+</COLGROUP>
+
+<THEAD>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="191" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="191" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="191" ENG="Sales" HEIGHT="23">매출액</TH>
+</TR>
+</THEAD>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Geographical areas" VALIGN="MIDDLE" AUPDATECONT="N" ROWSPAN="5" WIDTH="191" HEIGHT="143">지역 </TE>
+<TE ENG="Domestic" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">국내</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_GeographicalAreasAxis_ifrs-full_CountryOfDomicileMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">924,269,080</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Asia" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">아시아</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_GeographicalAreasAxis_entity00157681_AsiaMemberOfGeographicalAreasMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">405,351,936</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="North America" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">북미</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_GeographicalAreasAxis_entity00157681_NorthAmericaMemberOfGeographicalAreasMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">146,436,891</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Europe" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">유럽</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_GeographicalAreasAxis_entity00157681_EuropeMemberOfGeographicalAreasMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">174,780,640</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Other" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">기타</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_GeographicalAreasAxis_dart_OtherCountriesMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">99,506,737</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Total of Geographical areas" VALIGN="MIDDLE" AUPDATECONT="N" COLSPAN="2" WIDTH="391" HEIGHT="23">지역  합계</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">1,750,345,284</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="591" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="300"></COL>
+<COL WIDTH="300"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Last Fiscal Year" VALIGN="MIDDLE" WIDTH="291" AUPDATECONT="N" HEIGHT="23">전기</TE>
+<TE ENG="(Unit : thousand, KRW)" ALIGN="RIGHT" VALIGN="MIDDLE" WIDTH="291" AUPDATECONT="N" HEIGHT="23">(단위 : 천원)</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="1" FRAME="BORDER" RULES="ALL">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="200"></COL>
+<COL WIDTH="200"></COL>
+<COL WIDTH="200"></COL>
+</COLGROUP>
+
+<THEAD>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="191" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="191" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="191" ENG="Sales" HEIGHT="23">매출액</TH>
+</TR>
+</THEAD>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Geographical areas" VALIGN="MIDDLE" AUPDATECONT="N" ROWSPAN="5" WIDTH="191" HEIGHT="143">지역 </TE>
+<TE ENG="Domestic" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">국내</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_GeographicalAreasAxis_ifrs-full_CountryOfDomicileMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">825,712,091</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Asia" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">아시아</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_GeographicalAreasAxis_entity00157681_AsiaMemberOfGeographicalAreasMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">404,036,286</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="North America" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">북미</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_GeographicalAreasAxis_entity00157681_NorthAmericaMemberOfGeographicalAreasMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">159,212,519</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Europe" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">유럽</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_GeographicalAreasAxis_entity00157681_EuropeMemberOfGeographicalAreasMemberOfDisclosureOfGeographicalAreasTableOfMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">179,293,674</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Other" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">기타</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_GeographicalAreasAxis_dart_OtherCountriesMember" ADECIMAL="-3" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">103,721,946</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Total of Geographical areas" VALIGN="MIDDLE" AUPDATECONT="N" COLSPAN="2" WIDTH="391" HEIGHT="23">지역  합계</TE>
+<TE ACODE="ifrs-full_Revenue" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember" ADECIMAL="0" ANEGATED="N" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="191" HEIGHT="23">1,671,976,516</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="591" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="300"></COL>
+<COL WIDTH="300"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Disclosure of major customers" VALIGN="MIDDLE" WIDTH="591" AUPDATECONT="N" COLSPAN="2" HEIGHT="23">주요 고객에 대한 공시</TE>
+</TR>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Current Fiscal Year" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="23">당기</TE>
+<TE ENG="(Unit : million, KRW)" ALIGN="RIGHT" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="23">(단위 : 백만원)</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="1" FRAME="BORDER" RULES="ALL">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="300"></COL>
+<COL WIDTH="300"></COL>
+</COLGROUP>
+
+<THEAD>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="291" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="291" ENG="External Customer Who Contribute More Than 10 percent Of The Groups Revenue" HEIGHT="23">매출액의 10% 이상 차지하는 고객</TH>
+</TR>
+</THEAD>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="53">
+<TE ENG="Information about major customers" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="46">주요 고객에 대한 정보</TE>
+<TE ACODE="ifrs-full_InformationAboutMajorCustomers" ACONTEXT="CFY2025dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_MajorCustomersAxis_entity00157681_ExternalCustomerWhoContributeMoreThan10PercentOfTheGroupsRevenueMemberOfCustomersMemberOfDisclosureOfMajorCustomersTableOfMember" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="46">회사 매출액의 10% 이상을 차지하는 단일 고객은 없습니다.</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="591" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="300"></COL>
+<COL WIDTH="300"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TE ENG="Last Fiscal Year" VALIGN="MIDDLE" WIDTH="291" AUPDATECONT="N" HEIGHT="23">전기</TE>
+<TE ENG="(Unit : million, KRW)" ALIGN="RIGHT" VALIGN="MIDDLE" WIDTH="291" AUPDATECONT="N" HEIGHT="23">(단위 : 백만원)</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="1" FRAME="BORDER" RULES="ALL">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="300"></COL>
+<COL WIDTH="300"></COL>
+</COLGROUP>
+
+<THEAD>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="291" HEIGHT="23">　</TH>
+<TH VALIGN="MIDDLE" AUPDATECONT="N" ACOPYCOL="N" ADELETECOL="N" AMOVECOL="N" WIDTH="291" ENG="External Customer Who Contribute More Than 10 percent Of The Groups Revenue" HEIGHT="23">매출액의 10% 이상 차지하는 고객</TH>
+</TR>
+</THEAD>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="53">
+<TE ENG="Information about major customers" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="46">주요 고객에 대한 정보</TE>
+<TE ACODE="ifrs-full_InformationAboutMajorCustomers" ACONTEXT="PFY2024dFY_ifrs-full_ConsolidatedAndSeparateFinancialStatementsAxis_ifrs-full_SeparateMember_ifrs-full_MajorCustomersAxis_entity00157681_ExternalCustomerWhoContributeMoreThan10PercentOfTheGroupsRevenueMemberOfCustomersMemberOfDisclosureOfMajorCustomersTableOfMember" VALIGN="MIDDLE" AUPDATECONT="N" WIDTH="291" HEIGHT="46">회사 매출액의 10% 이상을 차지하는 단일 고객은 없습니다.</TE>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="591" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+
+<TABLE ACLASS="NORMAL" AFIXTABLE="Y" WIDTH="600" BORDER="0">
+
+<COLGROUP WIDTH="600">
+<COL WIDTH="600"></COL>
+</COLGROUP>
+
+<TBODY>
+
+<TR ACOPY="N" ADELETE="N" HEIGHT="30">
+<TD VALIGN="MIDDLE" WIDTH="591" HEIGHT="23"></TD>
+</TR>
+</TBODY>
+</TABLE>
+</TABLE-GROUP>

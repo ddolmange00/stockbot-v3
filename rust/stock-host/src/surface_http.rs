@@ -47,6 +47,7 @@ pub mod analysis_request;
 pub mod company_report;
 pub mod atlas;
 pub mod blank;
+pub mod blocking;
 pub mod briefing;
 pub mod command;
 pub mod command_handoff;

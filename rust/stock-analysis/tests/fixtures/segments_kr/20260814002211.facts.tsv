@@ -1,0 +1,26 @@
+ifrs-full_Revenue	C	D	CONSOLIDATED	entity00157681:ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	케미칼부문	1233042647000	0	1,233,042,647	-3	False	7/6/1
+ifrs-full_Revenue	C	D	CONSOLIDATED	entity00157681:GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	그린소재부문	579305942000	0	579,305,942	-3	False	7/6/2
+ifrs-full_Revenue	C	D	CONSOLIDATED	entity00157681:CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	공통 및 기타부문	36370209000	0	36,370,209	-3	False	7/6/3
+dart_OperatingIncomeLoss	C	D	CONSOLIDATED	entity00157681:ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	케미칼부문	41169702000	0	41,169,702	-3	False	7/7/1
+dart_OperatingIncomeLoss	C	D	CONSOLIDATED	entity00157681:GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	그린소재부문	34151188000	0	34,151,188	-3	False	7/7/2
+dart_OperatingIncomeLoss	C	D	CONSOLIDATED	entity00157681:CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	공통 및 기타부문	-1796996000	0	(1,796,996)	-3	False	7/7/3
+ifrs-full_Revenue	P	D	CONSOLIDATED	entity00157681:ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	케미칼부문	1142676140000	0	1,142,676,140	-3	False	10/6/1
+ifrs-full_Revenue	P	D	CONSOLIDATED	entity00157681:GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	그린소재부문	590992528000	0	590,992,528	-3	False	10/6/2
+ifrs-full_Revenue	P	D	CONSOLIDATED	entity00157681:CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	공통 및 기타부문	16807632000	0	16,807,632	-3	False	10/6/3
+dart_OperatingIncomeLoss	P	D	CONSOLIDATED	entity00157681:ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	케미칼부문	-4639777000	0	(4,639,777)	-3	False	10/7/1
+dart_OperatingIncomeLoss	P	D	CONSOLIDATED	entity00157681:GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	그린소재부문	56190527000	0	56,190,527	-3	False	10/7/2
+dart_OperatingIncomeLoss	P	D	CONSOLIDATED	entity00157681:CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	공통 및 기타부문	-1677786000	0	(1,677,786)	-3	False	10/7/3
+SKIPPED	METRIC=30
+ifrs-full_Revenue	C	D	SEPARATE	entity00157681:ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	케미칼부문	1232047813000	0	1,232,047,813	-3	False	7/5/1
+ifrs-full_Revenue	C	D	SEPARATE	entity00157681:GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	그린소재부문	518297471000	0	518,297,471	-3	False	7/5/2
+ifrs-full_Revenue	C	D	SEPARATE	entity00157681:CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	공통 및 기타부문	0	0	0	-3	False	7/5/3
+dart_OperatingIncomeLoss	C	D	SEPARATE	entity00157681:ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	케미칼부문	41126734000	0	41,126,734	-3	False	7/6/1
+dart_OperatingIncomeLoss	C	D	SEPARATE	entity00157681:GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	그린소재부문	33300654000	0	33,300,654	-3	False	7/6/2
+dart_OperatingIncomeLoss	C	D	SEPARATE	entity00157681:CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	공통 및 기타부문	84546000	0	84,546	-3	False	7/6/3
+ifrs-full_Revenue	P	D	SEPARATE	entity00157681:ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	케미칼부문	1141740842000	0	1,141,740,842	-3	False	10/5/1
+ifrs-full_Revenue	P	D	SEPARATE	entity00157681:GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	그린소재부문	530235674000	0	530,235,674	-3	False	10/5/2
+ifrs-full_Revenue	P	D	SEPARATE	entity00157681:CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	공통 및 기타부문	0	0	0	-3	False	10/5/3
+dart_OperatingIncomeLoss	P	D	SEPARATE	entity00157681:ChemicalsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	케미칼부문	-4690708000	0	(4,690,708)	-3	False	10/6/1
+dart_OperatingIncomeLoss	P	D	SEPARATE	entity00157681:GreenMaterialsSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	그린소재부문	54968510000	0	54,968,510	-3	False	10/6/2
+dart_OperatingIncomeLoss	P	D	SEPARATE	entity00157681:CommonAndOtherSegmentMemberOfOperatingSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	공통 및 기타부문	124955000	0	124,955	-3	False	10/6/3
+SKIPPED	METRIC=24

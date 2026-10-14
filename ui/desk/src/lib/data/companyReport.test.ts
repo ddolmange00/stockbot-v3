@@ -764,8 +764,8 @@ describe('ui.company_report_data.v1 — 절 값(리포트 없이, 같은 표 모
     expect(d.unknown_codes).toEqual([]);
     const cited = [...d.tables.values()].flatMap((t) => t.rows.flatMap((r) => r.cells.flatMap((c) => (c.evidence_id === null ? [] : [c.evidence_id]))));
     expect(cited.filter((id) => !d.evidence.has(id))).toEqual([]);
-    expect(d.inputs.find((i) => i.id === 'risk_factors')).toMatchObject({ status: 'MISSING', cause: { code: 'RISK_FACTORS_NOT_PRODUCED' } });
-    expect(d.tables.get('risk_factors')?.blank?.code).toBe('RISK_FACTORS_NOT_PRODUCED');
+    expect(d.inputs.find((i) => i.id === 'risk_factors')).toMatchObject({ status: 'MISSING', cause: { code: 'RISK_FACTORS_NOT_FETCHED' } });
+    expect(d.tables.get('risk_factors')?.blank?.code).toBe('RISK_FACTORS_NOT_FETCHED');
   });
 
   it('공시 절 머리 한 줄 — 수는 서버 값, 정지 원인은 한국어 + 시작 시각, 사유는 툴팁', () => {

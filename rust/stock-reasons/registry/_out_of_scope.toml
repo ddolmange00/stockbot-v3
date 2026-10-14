@@ -1322,11 +1322,6 @@ why = "로그 사건 이름 · 주문 표지 상태"
 site = "stock-host"
 
 [[item]]
-code = "NOT_SENT"
-why = "로그 사건 이름 · 주문 표지 상태"
-site = "stock-host"
-
-[[item]]
 code = "ACCOUNT_OPEN"
 why = "킬 기록의 계좌 개설 상태 — 상태"
 site = "stock-host"

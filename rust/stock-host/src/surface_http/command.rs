@@ -2875,18 +2875,15 @@ fn envelope(schema: &'static str, data: &Value, files: &[SourceFile]) -> Publish
 
 async fn availability(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let gate = Arc::clone(&state.commands);
-    let built = tokio::task::spawn_blocking(move || {
-        let (data, files) = gate.availability(now_us().saturating_mul(1_000));
-        envelope(MODEL, &data, &files)
-    })
-    .await;
+    let built = super::blocking::reads()
+        .run("commands", move || {
+            let (data, files) = gate.availability(now_us().saturating_mul(1_000));
+            envelope(MODEL, &data, &files)
+        })
+        .await;
     match built {
         Ok(published) => no_store(respond(&published, &headers)),
-        Err(_) => json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "COMMAND_TASK_FAILED",
-            "command availability task failed",
-        ),
+        Err(denied) => denied.response(),
     }
 }
 
@@ -2921,11 +2918,12 @@ async fn answer_receipt(
     status: StatusCode,
     headers: &HeaderMap,
 ) -> Response {
-    let built = tokio::task::spawn_blocking(move || {
-        gate.receipt(&id)
-            .map(|data| envelope(RECEIPT_MODEL, &data, &[]))
-    })
-    .await;
+    let built = super::blocking::reads()
+        .run("command_receipt", move || {
+            gate.receipt(&id)
+                .map(|data| envelope(RECEIPT_MODEL, &data, &[]))
+        })
+        .await;
     match built {
         Ok(Some(published)) => {
             let mut response = no_store(respond(&published, headers));
@@ -2939,11 +2937,7 @@ async fn answer_receipt(
             "RECEIPT_UNKNOWN",
             "결과 기록 없음 — 이 id 는 사유 기록에도 원장에도 없음(표면 재기동 뒤일 수 있음)",
         ),
-        Err(_) => json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "COMMAND_TASK_FAILED",
-            "command receipt task failed",
-        ),
+        Err(denied) => denied.response(),
     }
 }
 
@@ -2975,15 +2969,18 @@ async fn post_command(State(state): State<AppState>, request: Request) -> Respon
             "PEER_REFUSED",
             "요청에 접속 주소가 실리지 않음 — 접속 프로세스를 확인할 수 없어 거절".to_string(),
         )),
-        Some(peer) => tokio::task::spawn_blocking(move || checking.check_peer(peer))
+        Some(peer) => match super::blocking::writes()
+            .run("command_peer", move || checking.check_peer(peer))
             .await
-            .unwrap_or_else(|_| {
-                Err(Refused(
-                    StatusCode::FORBIDDEN,
-                    "PEER_REFUSED",
-                    "접속 프로세스 확인 작업 실패 — 거절".to_string(),
-                ))
-            }),
+        {
+            Ok(checked) => checked,
+            Err(super::blocking::Denied::Panicked) => Err(Refused(
+                StatusCode::FORBIDDEN,
+                "PEER_REFUSED",
+                "접속 프로세스 확인 작업 실패 — 거절".to_string(),
+            )),
+            Err(denied) => return denied.response(),
+        },
     };
     if let Err(refused) = peer_ok {
         return refused.response();
@@ -3009,20 +3006,16 @@ async fn post_command(State(state): State<AppState>, request: Request) -> Respon
     };
     let id = asked.command_id.clone();
     let deciding = Arc::clone(&gate);
-    let decided = tokio::task::spawn_blocking(move || deciding.accept(asked, kind)).await;
+    let decided = super::blocking::writes()
+        .run("command_accept", move || deciding.accept(asked, kind))
+        .await;
     let status = match decided {
         Ok(Ok(Accepted::Known)) => StatusCode::OK,
         // Already on its own thread (`Gate::accept`): the answer is the
         // receipt; the page follows the ledger through the receipt route.
         Ok(Ok(Accepted::Sent)) => StatusCode::ACCEPTED,
         Ok(Err(refused)) => return refused.response(),
-        Err(_) => {
-            return json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "COMMAND_TASK_FAILED",
-                "command task failed",
-            );
-        }
+        Err(denied) => return denied.response(),
     };
     answer_receipt(gate, id, status, &headers).await
 }

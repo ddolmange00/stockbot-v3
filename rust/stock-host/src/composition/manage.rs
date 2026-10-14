@@ -887,7 +887,10 @@ pub enum HoldReason {
     /// the protection could not physically execute. Recorded once per lock,
     /// the lock and the refusal as detail; no fill is invented, and the sell
     /// is issued again on the first decision the lock has cleared. New-risk
-    /// blocks never stand in its way.
+    /// blocks never stand in its way. Also (audit #3 LOW-1) a protective sell
+    /// the venue refuses as one order whatever the wait ([`NON_RETRYABLE`]):
+    /// recorded once, the code as detail, and parked until a person acts on
+    /// the lot or its shares change.
     #[serde(rename = "FAILED_TO_EXECUTE_PROTECTION")]
     FailedToExecuteProtection,
     /// 정민님 결정 ⑦: an after-hours breach outside every window the broker
@@ -917,9 +920,11 @@ pub enum HoldReason {
     /// sent would refuse the whole tick, every other account's with it. A breach still arms
     /// the protection deadline and the sell goes on the first tick with room; the deadline's
     /// sell still held is escalated, once. The broker-side backup stop (§9-4) stands
-    /// meanwhile. Not held here: a working buy's reap cancel (not a gate request) — on a full
-    /// link it still refuses the tick — and a link with room for fewer frames than the tick
-    /// sends (transient: the bound is 64 unacknowledged frames).
+    /// meanwhile. A cancel — a kill's or a drain's reap of a resting buy included — is a frame
+    /// too, and is held alike by the cancels' flush ([`ManageRuntime::hold_frames`], audit #3
+    /// MED-3): still wanted, recorded once, sent on the first call after the link has room.
+    /// Not held here: a link with room for fewer frames than the tick sends (transient: the
+    /// bound is 64 unacknowledged frames).
     #[serde(rename = "LIVE_OUTBOX_FULL")]
     LiveOutboxFull,
     /// The judgment layer could not decide: a row of a machine or of the gate stopped at an
@@ -1020,6 +1025,12 @@ pub enum Cause {
     HumanProtect,
     /// A human protective command for part of the lot.
     HumanReduce,
+    /// A person's `ADD` to the lot (`plan/impl/STAGE-BOUNDARIES.md` §9-3, U5d): a pyramid rung of
+    /// the shares they asked, under the reducer's pyramid rules ([`ManageRuntime::on_human_add`]).
+    HumanAdd,
+    /// A person's `STOP_RAISE` of the lot's stop (`plan/impl/STAGE-BOUNDARIES.md` §9-3, U8):
+    /// raise-only ([`ManageRuntime::on_human_stop_raise`]).
+    HumanStopRaise,
     /// `STRATEGY.md` §7-1 ⑤ 악재공시 즉시 전량청산: an adverse DART filing
     /// usable since the lot's entry (`disclosure.rs`).
     AdverseDisclosure,
@@ -1120,6 +1131,8 @@ impl Cause {
             Cause::ProtectionDeadline => "PROTECTION_DEADLINE",
             Cause::HumanProtect => "HUMAN_PROTECT",
             Cause::HumanReduce => "HUMAN_REDUCE",
+            Cause::HumanAdd => "HUMAN_ADD",
+            Cause::HumanStopRaise => "HUMAN_STOP_RAISE",
             Cause::AdverseDisclosure => "ADVERSE_DISCLOSURE",
             Cause::AnticipatoryStop => "ANTICIPATORY_STOP",
             Cause::CloseConfirmBreak => "CLOSE_CONFIRM_BREAK",
@@ -1153,6 +1166,8 @@ impl Cause {
             "PROTECTION_DEADLINE" => Cause::ProtectionDeadline,
             "HUMAN_PROTECT" => Cause::HumanProtect,
             "HUMAN_REDUCE" => Cause::HumanReduce,
+            "HUMAN_ADD" => Cause::HumanAdd,
+            "HUMAN_STOP_RAISE" => Cause::HumanStopRaise,
             "ADVERSE_DISCLOSURE" => Cause::AdverseDisclosure,
             "ANTICIPATORY_STOP" => Cause::AnticipatoryStop,
             "CLOSE_CONFIRM_BREAK" => Cause::CloseConfirmBreak,
@@ -1699,6 +1714,92 @@ pub struct ProtectRequest {
     /// How the person priced and timed the sell (§9-3 `order_type`, `limit_price`, `tif`);
     /// `None` = the marketable protective sell, for the day.
     pub sell: Option<HumanSell>,
+}
+
+/// A person's `ADD` to a held lot as the runner presents its handoff
+/// (`plan/impl/STAGE-BOUNDARIES.md` §9-3, U5d): the shares they asked, at their limit or a market
+/// buy's ceiling, for their time in force.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HumanAddRequest {
+    /// The command.
+    pub command_id: String,
+    /// `<account>:<lot>`.
+    pub position_id: String,
+    /// Shares to buy, whole.
+    pub quantity: Qty,
+    /// The order's limit: the person's, or a market buy's ceiling
+    /// (`composition::human::market_ceiling`).
+    pub limit: Price,
+    /// Its time in force.
+    pub tif: TimeInForce,
+    /// The popup's second amount confirmation, carried on the intent.
+    pub confirm_high_value: bool,
+    /// Recorded on the order's link beside its own numbers: a market buy's reservation and cap.
+    pub evidence: Vec<NumericObservation>,
+}
+
+/// What became of a person's `ADD` ([`ManageRuntime::on_human_add`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HumanAddOutcome {
+    /// Sent: the add's intent id.
+    Sent(String),
+    /// Not sent, the lot untouched: why, as a code — `LOT_UNKNOWN`, `LOT_NOT_OPEN`,
+    /// `LOT_CONTRADICTION`, `LOT_EXITING`, `PLAN_LIVE`, `ADD_LIVE`, `SELL_WORKING`,
+    /// `PRICE_SCALE`, a live cap's (`LIVE_ORDER_NOTIONAL_CAP`, `LIVE_DAILY_NEW_RISK_CAP`), or a
+    /// hold reason's (`ADD_REFUSED` — the reducer's pyramid rules —, `CASH_SHORT`) — and what
+    /// exactly.
+    Refused {
+        /// The code.
+        code: String,
+        /// What exactly.
+        detail: String,
+    },
+}
+
+/// A person's `STOP_RAISE` of a held lot's stop as the runner presents its handoff
+/// (`plan/impl/STAGE-BOUNDARIES.md` §9-3, U8; lead 6e 10-15): the stop they dragged the line to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StopRaiseRequest {
+    /// The command.
+    pub command_id: String,
+    /// `<account>:<lot>`.
+    pub position_id: String,
+    /// The new stop, at the lot's price scale.
+    pub stop: Price,
+}
+
+/// What became of a person's `STOP_RAISE` ([`ManageRuntime::on_human_stop_raise`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StopRaiseOutcome {
+    /// Raised: the stop it was, if any.
+    Raised {
+        /// The stop before.
+        from: Option<Price>,
+    },
+    /// Not raised, the lot untouched: why, as a code — `LOT_UNKNOWN`, `LOT_NOT_OPEN`,
+    /// `LOT_CONTRADICTION`, `PRICE_SCALE`, `STOP_NOT_POSITIVE`, `STOP_NOT_ABOVE` (raise-only),
+    /// or the books' refusal (`STOP_REFUSED`) — and what exactly.
+    Refused {
+        /// The code.
+        code: String,
+        /// What exactly.
+        detail: String,
+    },
+}
+
+/// What an add's order goes out as beyond its price and shares (U5d): a machine's add is `DAY`
+/// and confirms no high value ([`OrderTerms::MACHINE`]); a person's is theirs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OrderTerms {
+    tif: TimeInForce,
+    high_value: bool,
+}
+
+impl OrderTerms {
+    const MACHINE: OrderTerms = OrderTerms {
+        tif: TimeInForce::Day,
+        high_value: false,
+    };
 }
 
 /// A person's sell as they priced and timed it (`plan/impl/STAGE-BOUNDARIES.md` §9-3
@@ -2707,6 +2808,13 @@ struct Backoff {
     /// false, so every sidecar written before it reads and writes as it did.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     surfaced: bool,
+    /// A refusal the same exit would meet again whatever the wait ([`NON_RETRYABLE`], audit #3
+    /// LOW-1): parked on the lot's shares at the refusal — no protective sell is planned again
+    /// until a person's protective command or a change of those shares ([`backoff_holds`]).
+    /// Absent for every other backoff, so every sidecar written before it reads and writes as
+    /// it did (an older binary refuses a sidecar that carries it: roll back with none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parked_qty: Option<Qty>,
 }
 
 /// A protective sell refused `STALE_POSITION_REVISION` (module doc,
@@ -3489,6 +3597,10 @@ pub struct ManageRuntime {
     /// doc, "Pyramiding"); not part of a snapshot — a restored runtime starts
     /// a new tick.
     tick_cash: Option<TickCash>,
+    /// The accounts whose frames the runner holds now, and why (§9-5, gate g4l;
+    /// [`ManageRuntime::hold_frames`]): the cancels of their lots wait. Not part of a snapshot —
+    /// the runner states it at every tick.
+    frames_held: BTreeMap<String, String>,
 }
 
 /// Cash each account's buys reserved at one decision instant, notional plus
@@ -3522,7 +3634,20 @@ impl ManageRuntime {
             judgment: judge::Judgment::boot()?,
             book: Book::default(),
             tick_cash: None,
+            frames_held: BTreeMap::new(),
         })
+    }
+
+    /// The accounts whose frames are held from now on, and why (§9-5, gate g4l: a live account
+    /// while the live execd's outbox takes no frame), replacing any earlier statement — as
+    /// [`AccountGates::frames_held`] holds their requests, this holds their cancels (audit #3
+    /// MED-3). A cancel is a frame: one sent on a full link would refuse the whole tick, every
+    /// other account's with it. Each such cancel stays wanted, its lot held `LIVE_OUTBOX_FULL`
+    /// once, and goes at the end of the first call after the account is no longer named; the
+    /// lots' own state moves as it would (a kill is applied, its latch set). The runner states
+    /// it at the start of every tick, before any call of that tick.
+    pub fn hold_frames(&mut self, held: impl IntoIterator<Item = (String, String)>) {
+        self.frames_held = held.into_iter().collect();
     }
 
     /// Rebuilds a runtime from a [`ManageSnapshot`] (module doc, "Restart").
@@ -4063,6 +4188,101 @@ impl ManageRuntime {
         })
     }
 
+    /// A person's `ADD` ([`HumanAddRequest`], `plan/impl/STAGE-BOUNDARIES.md` §9-3, U5d; lead 6e
+    /// 10-15): a `PYRAMID` rung of the shares they asked at their limit
+    /// (`PositionEvent::HumanAddRequested`) — the system's own sizing of its adds (×0.5 of the
+    /// previous leg, at most three) does not apply; every safety line does: in profit (no
+    /// 물타기, `AGENTS.md` §2), one add at a time, the stop in force below the add's price, and the
+    /// frozen 1R the person chose at the entry, at the stop in force (`ADD_REFUSED: RISK_BUDGET:
+    /// …`, the stop it must rise to first — [`ManageRuntime::on_human_stop_raise`]) — sent as a
+    /// `LIMIT` `BUY` for their time in force, actor `HUMAN`, the popup's amount confirmation on
+    /// the intent ([`Cause::HumanAdd`]). It never sizes the person's shares down and never
+    /// cancels an order for them: a
+    /// lot whose entry, main entry or ladder legs still work, or whose sell works, refuses it, as
+    /// does a live account's cap it does not fit whole, the account's free cash after the call's
+    /// buys, or a lot not open — [`HumanAddOutcome::Refused`], nothing changed. The account's
+    /// brakes and its link's room are the caller's to judge before it asks.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_human_add(
+        &mut self,
+        request: &HumanAddRequest,
+        session: Option<SessionState>,
+        calendar: &dyn MarketCalendar,
+        gates: &ManageGates,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<(ManageBatch, HumanAddOutcome), ManageError> {
+        if gates.writer_fenced {
+            return Err(ManageError::WriterFenced);
+        }
+        if !self.book.lots.contains_key(&request.position_id) {
+            return Ok((
+                ManageBatch::default(),
+                HumanAddOutcome::Refused {
+                    code: "LOT_UNKNOWN".to_owned(),
+                    detail: format!("{} is no lot management holds", request.position_id),
+                },
+            ));
+        }
+        let now = at.decision_at_ns();
+        let mut outcome = None;
+        let batch = self.run(seq, Some(now), |work| {
+            let mut lot = work.take(&request.position_id)?;
+            let result = same_market(calendar, lot.market())
+                .and_then(|()| human_add(work, &mut lot, request, session, calendar, gates, now));
+            work.put(lot);
+            outcome = Some(result?);
+            Ok(())
+        })?;
+        let outcome = outcome.ok_or(ManageError::Internal("a person's add decided nothing"))?;
+        Ok((batch, outcome))
+    }
+
+    /// A person's `STOP_RAISE` ([`StopRaiseRequest`], `plan/impl/STAGE-BOUNDARIES.md` §9-3, U8;
+    /// lead 6e 10-15): the lot's stop moved up to theirs (`StopUpdateRequested`), recorded on the
+    /// lot's PM link under [`Cause::HumanStopRaise`], actor `HUMAN`. Raise-only and strictly up:
+    /// a stop not above the one in force is refused `STOP_NOT_ABOVE`, the lot untouched; it is a
+    /// brake — no gate, no session holds it. A stop at or over the price leaves the lot's next
+    /// mark to judge the breach, as any stop does.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_human_stop_raise(
+        &mut self,
+        request: &StopRaiseRequest,
+        session: Option<SessionState>,
+        calendar: &dyn MarketCalendar,
+        gates: &ManageGates,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<(ManageBatch, StopRaiseOutcome), ManageError> {
+        if gates.writer_fenced {
+            return Err(ManageError::WriterFenced);
+        }
+        if !self.book.lots.contains_key(&request.position_id) {
+            return Ok((
+                ManageBatch::default(),
+                StopRaiseOutcome::Refused {
+                    code: "LOT_UNKNOWN".to_owned(),
+                    detail: format!("{} is no lot management holds", request.position_id),
+                },
+            ));
+        }
+        let now = at.decision_at_ns();
+        let mut outcome = None;
+        let batch = self.run(seq, Some(now), |work| {
+            let mut lot = work.take(&request.position_id)?;
+            let result = same_market(calendar, lot.market()).and_then(|()| {
+                human_stop_raise(work, &mut lot, request, session, calendar, gates, now)
+            });
+            work.put(lot);
+            outcome = Some(result?);
+            Ok(())
+        })?;
+        let outcome = outcome.ok_or(ManageError::Internal(
+            "a person's stop raise decided nothing",
+        ))?;
+        Ok((batch, outcome))
+    }
+
     /// `STRATEGY.md` §7-1 ⑤ 악재공시 즉시 전량청산 (module doc, "Calls"): each lot of
     /// `account_id` that holds shares and is not already leaving is judged on its instrument's
     /// filings as the account's sources hold them (`AccountGates::sources`; `judge::disclosure`,
@@ -4540,6 +4760,7 @@ impl ManageRuntime {
         let mut work = Work {
             packages: &self.packages,
             judgment: &self.judgment,
+            frames_held: &self.frames_held,
             book: self.book.clone(),
             cursor: *seq,
             batch: ManageBatch::default(),
@@ -4603,6 +4824,8 @@ pub fn entry_atr(view: &TruthView) -> Option<Fixed> {
 struct Work<'p> {
     packages: &'p BTreeMap<String, PmPackage>,
     judgment: &'p judge::Judgment,
+    /// [`ManageRuntime::hold_frames`]: the accounts whose cancels wait.
+    frames_held: &'p BTreeMap<String, String>,
     book: Book,
     cursor: u64,
     batch: ManageBatch,
@@ -6148,9 +6371,18 @@ impl Judge {
 /// cancel wanted and no attempt in flight. A cancel decided inside the call
 /// could name an order a later fact of the same call finished, and the host
 /// refuses a whole tick that cancels an order no venue works.
+///
+/// A cancel of an account whose frames are held ([`ManageRuntime::hold_frames`], §9-5 g4l)
+/// waits, still wanted: its lot is held `LIVE_OUTBOX_FULL` once — under `KILL` for a kill's
+/// reap, `EXECUTION` otherwise: causes no bar's, mark's or clock's step decides, so no step
+/// ends the episode while the cancel waits ([`end_episode`]) — and it goes at the end of the
+/// first call after the hold is lifted, which ends that episode.
 fn flush_cancels(work: &mut Work<'_>) {
     let mut sent = Vec::new();
+    let mut held = Vec::new();
     for lot in work.book.lots.values_mut() {
+        let frames_held = work.frames_held.get(lot.account.account_id());
+        let mut sent_any = false;
         let tracks = lot.memory.buys.iter_mut().chain(
             lot.memory
                 .exits
@@ -6162,7 +6394,17 @@ fn flush_cancels(work: &mut Work<'_>) {
                 && !track.cancel_sent
                 && track.at_venue()
             {
+                if let Some(why) = frames_held {
+                    held.push((
+                        lot.position_id.clone(),
+                        intent_id.clone(),
+                        reason,
+                        why.clone(),
+                    ));
+                    continue;
+                }
                 track.cancel_sent = true;
+                sent_any = true;
                 sent.push(ManageOutput::Cancel {
                     position_id: lot.position_id.clone(),
                     intent_id: intent_id.clone(),
@@ -6170,8 +6412,41 @@ fn flush_cancels(work: &mut Work<'_>) {
                 });
             }
         }
+        if sent_any
+            && lot
+                .memory
+                .last_hold
+                .is_some_and(|mark| mark.reason == HoldReason::LiveOutboxFull)
+        {
+            lot.memory.last_hold = None;
+        }
     }
     work.batch.outputs.extend(sent);
+    for (position_id, intent_id, reason, why) in held {
+        let Ok(mut lot) = work.take(&position_id) else {
+            continue;
+        };
+        let cause = match reason {
+            CancelReason::KillRestingBuy | CancelReason::KillScopeRestingBuy => Cause::Kill,
+            _ => Cause::Execution,
+        };
+        hold_evidenced(
+            work,
+            &mut lot,
+            cause,
+            HoldReason::LiveOutboxFull,
+            Some(format!(
+                "the {} cancel of {intent_id} waits: {why} - it goes on the first tick the live \
+                 outbox has room",
+                reason.code()
+            )),
+            HoldEvidence {
+                intent_id: Some(intent_id),
+                ..HoldEvidence::default()
+            },
+        );
+        work.put(lot);
+    }
 }
 
 fn track_mut<'l>(lot: &'l mut ManagedLot, intent_id: &str) -> Option<&'l mut OrderTrack> {
@@ -6650,8 +6925,24 @@ fn emit_exit(
 /// hold — another trading day, truth restored, a halt lifted — is dropped;
 /// restored truth does not end a `STALE_POSITION_REVISION` backoff, which a
 /// reconcile does not answer.
-fn backoff_holds(lot: &mut ManagedLot, context: &IssueContext, now: i64) -> Option<String> {
+///
+/// A parked refusal ([`Backoff::parked_qty`]) holds whatever the clock, the date or the context:
+/// it ends when a person acts on the lot (`human`, their protective command) or its shares
+/// change.
+fn backoff_holds(
+    lot: &mut ManagedLot,
+    context: &IssueContext,
+    now: i64,
+    human: bool,
+) -> Option<String> {
     let backoff = lot.memory.backoff.as_ref()?;
+    if let Some(qty) = backoff.parked_qty {
+        if human || lot.state.qty() != qty {
+            lot.memory.backoff = None;
+            return None;
+        }
+        return Some(backoff.refusal.clone());
+    }
     // D-7: a backoff ends when what its refusal was about clears — that axis
     // only (`RefusalAxis`) — and its count with it.
     let changed = context.date != backoff.context.date
@@ -6682,6 +6973,30 @@ fn back_off(work: &mut Work<'_>, lot: &mut ManagedLot, intent_id: &str, refusal:
     // the fill brought — at once the first time, after the wait when it
     // repeats.
     let code = refusal_code(refusal);
+    if NON_RETRYABLE.contains(&code.as_str()) {
+        // Audit #3 LOW-1: the same exit would be refused the same way — parked, escalated once,
+        // never planned again on a clock (`backoff_holds`).
+        lot.memory.backoff = Some(Backoff {
+            refusal: refusal.to_owned(),
+            refusals: 1,
+            until_ns: i64::MAX,
+            context,
+            surfaced: true,
+            parked_qty: Some(lot.state.qty()),
+        });
+        lot.memory.last_hold = None;
+        hold_with(
+            work,
+            lot,
+            cause,
+            HoldReason::FailedToExecuteProtection,
+            Some(format!(
+                "{code}: the venue refuses this exit as one order (protective sell {intent_id}) - \
+                 it is not planned again until a person acts on the lot or its shares change"
+            )),
+        );
+        return;
+    }
     let stale = code == DenyReason::StalePositionRevision.code()
         && ticket.registered == Purpose::ProtectiveExit;
     // In a row: under an unchanged context — for stale refusals, on the same
@@ -6719,6 +7034,7 @@ fn back_off(work: &mut Work<'_>, lot: &mut ManagedLot, intent_id: &str, refusal:
         until_ns,
         context,
         surfaced: false,
+        parked_qty: None,
     });
     if let Some(lock) = newly_locked {
         lot.memory.last_hold = None;
@@ -6779,21 +7095,66 @@ fn is_stale(refusal: &str) -> bool {
     refusal_code(refusal) == DenyReason::StalePositionRevision.code()
 }
 
-/// The code of a refusal as execd recorded it: preflight's and the venue's
-/// denials are the deny as JSON (`{"reason": "<CODE>", "detail": …}`,
-/// `service/durable/chain.rs`), a broker's rejection its refusal as JSON
-/// (`{"venue", "class", "refusal": "<CODE>", "code", "msg"}`, `broker_rejection`
-/// — Toss's 409 `OPPOSITE_ORDER_PENDING` among them), anything else the bare code.
-fn refusal_code(refusal: &str) -> String {
-    serde_json::from_str::<serde_json::Value>(refusal)
-        .ok()
-        .and_then(|deny| {
-            deny.get("reason")
-                .or_else(|| deny.get("refusal"))?
-                .as_str()
-                .map(str::to_owned)
-        })
-        .unwrap_or_else(|| refusal.to_owned())
+/// The refusals the same exit would meet again whatever the wait (audit #3 LOW-1): Toss's
+/// per-order maximum (`MAX_ORDER_AMOUNT_EXCEEDED`, ₩30억 — one broker order per intent, so a
+/// person decides how to split the exit). Parked, never backed off ([`back_off`]).
+const NON_RETRYABLE: [&str; 1] = [crate::execution::toss_venue::MAX_ORDER_AMOUNT_EXCEEDED];
+
+/// The registered codes a venue adapter mints under `PERMANENT_REJECT`: a refusal under one reads
+/// as it ([`refusal_code`]); any other venue code — a KIS message code, a Toss error code,
+/// `HTTP<status>` — reads under its class, so a reader's head word is always a registered one.
+const MINTED_VENUE_CODES: [&str; 1] = [crate::execution::toss_venue::MAX_ORDER_AMOUNT_EXCEEDED];
+
+/// The code of a refusal as execd recorded it — the same whichever record carries it:
+/// - preflight's and the venue's denials are the deny as JSON (`{"reason": "<CODE>", "detail": …}`,
+///   `service/durable/chain.rs`): its `reason`;
+/// - a broker's rejection is its refusal as JSON (`{"venue", "class", "refusal", "code", "msg"}`,
+///   `broker_rejection`): a refusal of its own (Toss's 409 `OPPOSITE_ORDER_PENDING`, `NOT_SENT`,
+///   a would-submit refusal, a fill poll's `ROW_REJECTED`, …) is that; a `PERMANENT_REJECT` is
+///   its specific `code` (audit #3 LOW-1): a code an adapter mints as it is
+///   ([`MINTED_VENUE_CODES`], `MAX_ORDER_AMOUNT_EXCEEDED`), a venue's own under its class —
+///   `PERMANENT_REJECT: APBK0919`, `PERMANENT_REJECT: HTTP422` (84 10-15: the desk reads the head
+///   before `: ` as a registered word, the rest as its detail) — and the class alone when it
+///   carries none;
+/// - a send attempt's `RECORDED` rejection (a restart reading the attempt row) is read as the
+///   refusal its message names (`[<refusal>] …`) was;
+/// - anything else is the bare code.
+///
+/// The desk's receipt reads an order's refusal by it too (`surface_http`, 84).
+pub(crate) fn refusal_code(refusal: &str) -> String {
+    let Ok(record) = serde_json::from_str::<serde_json::Value>(refusal) else {
+        return refusal.to_owned();
+    };
+    let field = |key: &str| {
+        record
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .filter(|text| !text.is_empty() && *text != "-")
+    };
+    if let Some(reason) = field("reason") {
+        return reason.to_owned();
+    }
+    let class = match field("refusal") {
+        Some("RECORDED") => field("msg")
+            .and_then(|msg| msg.strip_prefix('['))
+            .and_then(|msg| msg.split_once(']'))
+            .map(|(class, _)| class)
+            .filter(|class| !class.is_empty()),
+        other => other,
+    };
+    match (class, field("code")) {
+        (Some("PERMANENT_REJECT") | None, Some(code)) if MINTED_VENUE_CODES.contains(&code) => {
+            code.to_owned()
+        }
+        (Some("PERMANENT_REJECT") | None, Some(code)) => format!(
+            "{}: {code}",
+            class
+                .or_else(|| field("refusal"))
+                .unwrap_or("PERMANENT_REJECT")
+        ),
+        (Some(class), _) => class.to_owned(),
+        (None, None) => field("refusal").map_or_else(|| refusal.to_owned(), str::to_owned),
+    }
 }
 
 /// The wait after the `refusals`-th refusal in a row: the base, doubled per
@@ -9413,7 +9774,39 @@ enum AddRequest {
         /// Shares.
         qty: Qty,
     },
+    /// §9-3: a person's add (`HumanAddRequested`, lead 6e 10-15) — their shares, never cut.
+    Human {
+        /// The new rung's id.
+        rung: RungId,
+        /// The limit: the person's, or a market buy's ceiling.
+        limit: Price,
+        /// Shares.
+        qty: Qty,
+    },
 }
+
+/// `RISK_BUDGET: …` — a person's add of `qty` at `limit` the lot's frozen 1R does not hold at the
+/// stop in force (lead 6e 10-15): the stop it must rise to first ([`STOP_RAISE`] is the person's
+/// own command for it).
+fn risk_budget_detail(lot: &ManagedLot, qty: Qty, limit: Price) -> Result<String, ManageError> {
+    let required =
+        stock_position::human_add_required_stop(&lot.state, qty, limit, Some(lot.market()))?;
+    Ok(format!(
+        "RISK_BUDGET: the stop {} must rise to {} or above first - the add's {} at {} would take \
+         the lot past the 1R {} its entry chose",
+        lot.state
+            .stop()
+            .map_or_else(|| "-".to_owned(), |stop| stop.raw().to_string()),
+        required.map_or_else(|| "-".to_owned(), |stop| stop.raw().to_string()),
+        qty.raw(),
+        limit.raw(),
+        lot.state.initial_risk_1r().raw()
+    ))
+}
+
+/// The person's command that raises a held lot's stop (`plan/impl/STAGE-BOUNDARIES.md` §9-3,
+/// U8): what a [`HumanAddOutcome`] refused `RISK_BUDGET` asks of them first.
+pub const STOP_RAISE: &str = "STOP_RAISE";
 
 /// What became of one planned add.
 enum Added {
@@ -9439,6 +9832,7 @@ fn buy_fee_budget(notional: i128, qty: i128, rate: Fixed) -> i128 {
 /// call's earlier buys must hold it, and it goes out as a `LIMIT` `BUY` at the
 /// rung's price, `DAY`, with its `ORDER_INTENT` link — the lot's books naming
 /// the order from the moment the plan exists, its claim `HARD_RESERVED`.
+#[allow(clippy::too_many_arguments)]
 fn emit_add(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
@@ -9447,6 +9841,7 @@ fn emit_add(
     prefix: AddPrefix<'_>,
     intent_id: String,
     evidence: Vec<NumericObservation>,
+    terms: OrderTerms,
 ) -> Result<Added, ManageError> {
     if work.book.intents.contains_key(&intent_id) {
         return Err(ManageError::Internal("an add's intent id repeats"));
@@ -9470,7 +9865,12 @@ fn emit_add(
     let order_id = OrderId::new(intent_id.clone())?;
     let planned_index = match &request {
         AddRequest::Planned(index) => Some(*index),
-        AddRequest::Pyramid { .. } => None,
+        AddRequest::Pyramid { .. } | AddRequest::Human { .. } => None,
+    };
+    // A person's add: their shares at their limit, never cut (§9-3, lead 6e 10-15).
+    let human = match &request {
+        AddRequest::Human { limit, qty, .. } => Some((*qty, *limit)),
+        AddRequest::Planned(_) | AddRequest::Pyramid { .. } => None,
     };
     let retry = (ordering.clone(), order_id.clone());
     let event = match request {
@@ -9481,6 +9881,13 @@ fn emit_add(
             max_qty: None,
         },
         AddRequest::Pyramid { rung, limit, qty } => PositionEvent::PyramidRequested {
+            ordering,
+            rung_id: rung,
+            limit,
+            qty,
+            order_id,
+        },
+        AddRequest::Human { rung, limit, qty } => PositionEvent::HumanAddRequested {
             ordering,
             rung_id: rung,
             limit,
@@ -9499,9 +9906,17 @@ fn emit_add(
         // to froze its lot; that leg is now folded before it is sent,
         // `LADDER_UNDER_STOP`, and any other refusal is held here).
         Err(error) => {
+            // A person's add past the 1R they chose: what the stop must rise to first.
+            let detail = match (human, &error) {
+                (
+                    Some((qty, limit)),
+                    PositionError::InvariantViolated(stock_position::Invariant::RiskBudgetFixed),
+                ) => risk_budget_detail(lot, qty, limit)?,
+                _ => error.to_string(),
+            };
             return Ok(Added::Held(
                 HoldReason::AddRefused,
-                Some(error.to_string()),
+                Some(detail),
                 HoldEvidence {
                     intent_id: Some(intent_id),
                     ..HoldEvidence::default()
@@ -9561,6 +9976,20 @@ fn emit_add(
                 return Ok(Added::Held(
                     HoldReason::AddRefused,
                     Some(detail),
+                    HoldEvidence {
+                        leg: Some(rung.to_string()),
+                        intent_id: Some(intent_id),
+                        amounts: Vec::new(),
+                    },
+                ));
+            }
+            LiveRoom::Clip { shares, binding } if human.is_some() => {
+                return Ok(Added::Held(
+                    HoldReason::AddRefused,
+                    Some(format!(
+                        "{binding}: the account's live cap leaves {shares} of the shares asked; a \
+                         person's add is never cut"
+                    )),
                     HoldEvidence {
                         leg: Some(rung.to_string()),
                         intent_id: Some(intent_id),
@@ -9820,6 +10249,12 @@ fn emit_add(
         book: lot.memory.book,
         actor: decision.actor,
     });
+    // A person's add carries the popup's amount confirmation (§9-3 confirmHighValueOrder).
+    let intent = if terms.high_value {
+        intent.with_high_value_confirmed()
+    } else {
+        intent
+    };
     let plan = ExecutionPlan {
         intents: vec![intent],
         intent_revision: 1,
@@ -9830,7 +10265,7 @@ fn emit_add(
             .copied()
             .unwrap_or(0),
         purpose: Purpose::Add,
-        tif: TimeInForce::Day,
+        tif: terms.tif,
         reservation_price: limit,
         fee_budget,
         decision: step,
@@ -10224,6 +10659,267 @@ fn pyramided(state: &PositionState) -> i64 {
 }
 
 // ── kill and human commands ──────────────────────────────────────────────────
+
+/// [`ManageRuntime::on_human_stop_raise`] on its lot.
+fn human_stop_raise(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    request: &StopRaiseRequest,
+    session: Option<SessionState>,
+    calendar: &dyn MarketCalendar,
+    gates: &ManageGates,
+    now: i64,
+) -> Result<StopRaiseOutcome, ManageError> {
+    let refused = |code: &str, detail: String| {
+        Ok(StopRaiseOutcome::Refused {
+            code: code.to_owned(),
+            detail,
+        })
+    };
+    let lot_id = lot.lot_id.as_str().to_owned();
+    if lot.state.phase().is_terminal() {
+        return refused(
+            "LOT_NOT_OPEN",
+            format!("{lot_id} is {}", lot.state.phase().code()),
+        );
+    }
+    if lot.memory.contradicted {
+        return refused(
+            HoldReason::LotContradiction.code(),
+            format!("{lot_id}'s books are frozen on a fact they could not take"),
+        );
+    }
+    let stop = request.stop;
+    if stop.scale() != lot.state.avg_price().scale() {
+        return refused(
+            "PRICE_SCALE",
+            format!(
+                "the stop is at scale {}, the lot's prices at {}",
+                stop.scale(),
+                lot.state.avg_price().scale()
+            ),
+        );
+    }
+    if stop.raw() <= 0 {
+        return refused(
+            "STOP_NOT_POSITIVE",
+            format!("the stop {} is not above 0", stop.raw()),
+        );
+    }
+    let from = lot.state.stop();
+    if let Some(current) = from
+        && stop.raw() <= current.raw()
+    {
+        return refused(
+            "STOP_NOT_ABOVE",
+            format!(
+                "the stop {} is not above the stop in force {}: a stop only rises",
+                stop.raw(),
+                current.raw()
+            ),
+        );
+    }
+    let account = gates_of(gates, lot)?;
+    let judge = Judge::new(gates, account, lot, session, now, calendar);
+    let ordering = work.key(
+        PriorityClass::Position,
+        0,
+        format!("stop:{lot_id}:{now}:{}", request.command_id),
+    )?;
+    let transition = match reduce(
+        lot,
+        &PositionEvent::StopUpdateRequested {
+            ordering,
+            new_stop: stop,
+        },
+        Quality::Healthy,
+        &HoldPolicy,
+    ) {
+        Ok(transition) => transition,
+        Err(ManageError::Position(error)) => return refused("STOP_REFUSED", error.to_string()),
+        Err(error) => return Err(error),
+    };
+    let decision = Decision {
+        cause: Cause::HumanStopRaise,
+        actor: ActionActor::Human,
+        facts: vec![EventId::new(format!("human:{}", request.command_id)).map_err(tape_error)?],
+        class: PriorityClass::Position,
+        source_seq: 0,
+        at_ns: now,
+        account,
+        context: judge.context(),
+    };
+    absorb_noting(work, lot, &decision, &transition, Vec::new())?;
+    Ok(StopRaiseOutcome::Raised { from })
+}
+
+/// [`ManageRuntime::on_human_add`] on its lot.
+fn human_add(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    request: &HumanAddRequest,
+    session: Option<SessionState>,
+    calendar: &dyn MarketCalendar,
+    gates: &ManageGates,
+    now: i64,
+) -> Result<HumanAddOutcome, ManageError> {
+    let refused = |code: &str, detail: String| {
+        Ok(HumanAddOutcome::Refused {
+            code: code.to_owned(),
+            detail,
+        })
+    };
+    let lot_id = lot.lot_id.as_str().to_owned();
+    if !matches!(
+        lot.state.phase(),
+        PositionPhase::Open | PositionPhase::Reducing
+    ) {
+        return refused(
+            "LOT_NOT_OPEN",
+            format!("{lot_id} is {}", lot.state.phase().code()),
+        );
+    }
+    if lot.memory.contradicted {
+        return refused(
+            HoldReason::LotContradiction.code(),
+            format!("{lot_id}'s books are frozen on a fact they could not take"),
+        );
+    }
+    if let Some(cause) = lot.memory.x_exit {
+        return refused(
+            "LOT_EXITING",
+            format!("{lot_id} is leaving ({})", cause.code()),
+        );
+    }
+    let Some(book) = lot.state.pyramid_book() else {
+        return refused(
+            HoldReason::AddRefused.code(),
+            format!("{lot_id} was opened by its fill: no order records its base"),
+        );
+    };
+    // The person's own orders and the lot's plan are theirs to cancel (U8), never this add's.
+    if book.plan_live {
+        return refused(
+            "PLAN_LIVE",
+            format!(
+                "{lot_id}'s entry, main entry or ladder legs still work: cancel them first, an \
+                 add never does"
+            ),
+        );
+    }
+    if book.add_live {
+        return refused(
+            "ADD_LIVE",
+            format!("an add of {lot_id} still works: one add at a time"),
+        );
+    }
+    if let Some(intent) = lot
+        .memory
+        .exits
+        .iter()
+        .find(|(_, ticket)| ticket.order.working())
+        .map(|(intent, _)| intent.clone())
+    {
+        return refused(
+            "SELL_WORKING",
+            format!("{lot_id}'s sell {intent} works: no add beside it"),
+        );
+    }
+    let account = gates_of(gates, lot)?;
+    if request.limit.scale() != account.money_scale {
+        return refused(
+            "PRICE_SCALE",
+            format!(
+                "the add's limit is at scale {}, the account's money at {}",
+                request.limit.scale(),
+                account.money_scale
+            ),
+        );
+    }
+    // A live account's caps: the person's shares fit whole or the add is refused — never cut.
+    let spent = work
+        .live_spent
+        .get(lot.account.account_id())
+        .copied()
+        .unwrap_or(0);
+    match live_add_room(account, lot, None, spent, request.quantity, request.limit)? {
+        LiveRoom::Fits => {}
+        LiveRoom::Short(detail) => {
+            let code = detail
+                .split_once(": ")
+                .map_or("LIVE_ORDER_NOTIONAL_CAP", |(code, _)| code)
+                .to_owned();
+            return refused(&code, detail);
+        }
+        LiveRoom::Clip { shares, binding } => {
+            let code = if binding == "live_cap_daily" {
+                "LIVE_DAILY_NEW_RISK_CAP"
+            } else {
+                "LIVE_ORDER_NOTIONAL_CAP"
+            };
+            return refused(
+                code,
+                format!(
+                    "the account's {} leaves {shares} of the {} shares asked",
+                    if binding == "live_cap_daily" {
+                        "daily new-risk cap"
+                    } else {
+                        "per-order cap"
+                    },
+                    request.quantity.raw()
+                ),
+            );
+        }
+    }
+    let judge = Judge::new(gates, account, lot, session, now, calendar);
+    let decision = Decision {
+        cause: Cause::HumanAdd,
+        actor: ActionActor::Human,
+        facts: vec![EventId::new(format!("human:{}", request.command_id)).map_err(tape_error)?],
+        class: PriorityClass::Position,
+        source_seq: 0,
+        at_ns: now,
+        account,
+        context: judge.context(),
+    };
+    let rung = RungId::new(format!(
+        "pyramid{}",
+        lot.state
+            .ladder()
+            .rungs()
+            .iter()
+            .filter(|rung| rung.kind() == RungKind::Pyramid)
+            .count()
+            + 1
+    ))?;
+    let intent_id = decision.id(lot);
+    let mut evidence = request.evidence.clone();
+    evidence.push(observation("human_add_qty", request.quantity)?);
+    match emit_add(
+        work,
+        lot,
+        &decision,
+        AddRequest::Human {
+            rung,
+            limit: request.limit,
+            qty: request.quantity,
+        },
+        AddPrefix::Lot,
+        intent_id,
+        evidence,
+        OrderTerms {
+            tif: request.tif,
+            high_value: request.confirm_high_value,
+        },
+    )? {
+        Added::Sent(intent) => Ok(HumanAddOutcome::Sent(intent)),
+        Added::Held(reason, detail, _) => refused(reason.code(), detail.unwrap_or_default()),
+        Added::NoBudget => refused(
+            HoldReason::AddRefused.code(),
+            "the lot's 1R has no share left for it".to_owned(),
+        ),
+    }
+}
 
 /// A human command for the lot's whole quantity or more protects it; one for
 /// less reduces it.
@@ -10726,6 +11422,8 @@ mod tests {
                 Cause::ProtectionDeadline,
                 Cause::HumanProtect,
                 Cause::HumanReduce,
+                Cause::HumanAdd,
+                Cause::HumanStopRaise,
                 Cause::AdverseDisclosure,
                 Cause::AnticipatoryStop,
                 Cause::CloseConfirmBreak,

@@ -355,3 +355,25 @@ input = "m1_lane"
 args = { judgement = "text" }
 same_as = "zone:M1_LANE_EMPTY"
 legacy = true
+
+# 사람 주문 처리 U5d(de 6656e1f0e) — 사람의 추가 매수가 보유분 관리 기록 · PM 링크에 남기는 원인(형제 HUMAN_PROTECT · HUMAN_REDUCE).
+
+[[reason]]
+code = "HUMAN_ADD"
+ko = "사람의 추가 매수 명령 — 이 보유분에 더 삼"
+detail = "피라미드 규칙(앞 다리의 절반 이하 등)은 리듀서가 그대로 적용한다 — 사람이 낸 것은 행위자로 남는다"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+args = { detail = "text?" }
+name_exempt = "사람 주문 관리 원인 철자(composition::manage Cause::HumanAdd · de 6656e1f0e) — 형제 HUMAN_PROTECT · HUMAN_REDUCE 와 같은 이름 규칙"
+
+[[reason]]
+code = "HUMAN_STOP_RAISE"
+ko = "사람의 손절 올림 명령 — 이 보유분의 손절선을 올림"
+detail = "올리기만 한다 — 지금 손절선 이하로는 내리지 않는다"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+args = { detail = "text?" }
+name_exempt = "사람 주문 관리 원인 철자(composition::manage Cause::HumanStopRaise · de 1522a87af) — 형제 HUMAN_ADD · HUMAN_PROTECT 와 같은 이름 규칙"

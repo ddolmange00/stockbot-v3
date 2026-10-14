@@ -752,11 +752,11 @@ CREATE TABLE human_handoff_resolutions_migrated (
   account_id TEXT NOT NULL,
   position_id TEXT NOT NULL,
   resolution TEXT NOT NULL
-    CHECK(resolution IN ('FILL','RECONCILE','EXPIRY','ISSUED','REFUSED')),
+    CHECK(resolution IN ('FILL','RECONCILE','EXPIRY','ISSUED','REFUSED','APPLIED')),
   cause TEXT NOT NULL,
   resolved_at_ns INTEGER NOT NULL CHECK(resolved_at_ns > 0),
   code TEXT CHECK(code IS NULL OR length(trim(code)) > 0),
-  CHECK(resolution NOT IN ('ISSUED','REFUSED') OR code IS NOT NULL)
+  CHECK(resolution NOT IN ('ISSUED','REFUSED','APPLIED') OR code IS NOT NULL)
 ) STRICT;
 INSERT INTO human_handoff_resolutions_migrated
   (command_id, account_id, position_id, resolution, cause, resolved_at_ns, code)

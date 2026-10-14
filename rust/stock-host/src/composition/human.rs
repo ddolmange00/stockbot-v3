@@ -61,6 +61,8 @@ use stock_strategy::ir::{CompiledPackage, NormalizedStrategyIr, RuntimeState};
 use stock_strategy::playbook::Playbook;
 use stock_strategy::registry::capability::CapabilityId;
 use stock_strategy::registry::store;
+use stock_strategy::runner_facts::{PlaybookZone, RunnerConfluenceDoc};
+use stock_stream::facts::NormalizedFact;
 
 use super::plan::{entry_intent_id, entry_lot_id, fee_budget};
 use super::scan::{DraftSource, EntryIntentDraft, draft_from};
@@ -99,6 +101,11 @@ pub const HUMAN_QUOTE_UNUSABLE: &str = "HUMAN_QUOTE_UNUSABLE";
 pub const HUMAN_ORDER_BLOCKED: &str = "HUMAN_ORDER_BLOCKED";
 /// `REFUSED`: the runner cannot form the order (cause = why).
 pub const HUMAN_ORDER_UNPLACEABLE: &str = "HUMAN_ORDER_UNPLACEABLE";
+/// `APPLIED`: a person's stop raise moved the lot's stop (cause = `<from>-><to>`, lead 6e 10-15).
+pub const HUMAN_STOP_RAISED: &str = "HUMAN_STOP_RAISED";
+/// `REFUSED`: a person's stop raise left the lot's stop as it was (cause = `<CODE>: <detail>` —
+/// `STOP_NOT_ABOVE` (raise-only), `LOT_UNKNOWN`, `LOT_NOT_OPEN`, …).
+pub const HUMAN_STOP_REFUSED: &str = "HUMAN_STOP_REFUSED";
 /// `REFUSED`: a cancel's or a correction's order ended before the runner acted (cause = its state).
 pub const HUMAN_ORDER_ENDED: &str = "HUMAN_ORDER_ENDED";
 /// A cause of [`HUMAN_ORDER_UNPLACEABLE`]: no `HUMAN_MANUAL` is active.
@@ -128,6 +135,9 @@ pub const NEW_RISK_NOT_READY: &str = "NEW_RISK_NOT_READY";
 /// A cause of [`HUMAN_ORDER_UNPLACEABLE`]: the account's free cash does not cover the order's
 /// reservation and fee (`CASH_SHORT: …`).
 pub const CASH_SHORT: &str = "CASH_SHORT";
+/// A cause of [`HUMAN_ORDER_UNPLACEABLE`]: the account's execution link took no frame for the
+/// entry, which waited on it to its TTL (`OUTBOX_BACKPRESSURE: …`, lead 6e 10-15).
+pub const OUTBOX_BACKPRESSURE: &str = "OUTBOX_BACKPRESSURE";
 /// A cause of [`HUMAN_ORDER_UNPLACEABLE`]: a person's playbook's `X` is not below the entry `E`
 /// (`PLAYBOOK_X_NOT_BELOW_ENTRY: …`).
 pub const PLAYBOOK_X_NOT_BELOW_ENTRY: &str = "PLAYBOOK_X_NOT_BELOW_ENTRY";
@@ -210,9 +220,10 @@ pub const fn person_book(mode: ExecutionMode) -> EconomicBook {
 }
 
 /// What of `view`'s account refuses a person's new risk on `instrument` — its kill switch
-/// (engaged, or unreadable), its pause, its clock, its drain (the planner's gate 2), or an
-/// engaged scoped kill of [`HUMAN_MANUAL`] or of the instrument: [`HUMAN_ORDER_BLOCKED`] with the
-/// brake as its cause.
+/// (engaged, or unreadable), its pause, its drain (the planner's gate 2), an engaged scoped kill
+/// of [`HUMAN_MANUAL`] or of the instrument, and last its clock: [`HUMAN_ORDER_BLOCKED`] with the
+/// brake as its cause. The clock is the one brake that clears by itself, so it is named only
+/// when no brake a person must lift holds too (the runner waits on it, lead 6e 10-15).
 pub fn account_block(view: &CapitalView, instrument: &str) -> Option<HumanRefusal> {
     let cause = match view.kill {
         KillView::Engaged => Some(KILL_ENGAGED.to_owned()),
@@ -220,10 +231,6 @@ pub fn account_block(view: &CapitalView, instrument: &str) -> Option<HumanRefusa
         KillView::Absent | KillView::Clear => None,
     }
     .or_else(|| view.paused.then(|| NEW_RISK_PAUSED.to_owned()))
-    .or_else(|| {
-        view.clock_blocks_new_risk
-            .then(|| CLOCK_BLOCKS_NEW_RISK.to_owned())
-    })
     .or_else(|| view.draining.then(|| DRAINING.to_owned()))
     .or_else(|| {
         [
@@ -233,6 +240,10 @@ pub fn account_block(view: &CapitalView, instrument: &str) -> Option<HumanRefusa
         .into_iter()
         .find(|scope| view.kill_scopes.contains(scope))
         .map(|scope| format!("{KILL_SCOPE_ENGAGED}: {scope}"))
+    })
+    .or_else(|| {
+        view.clock_blocks_new_risk
+            .then(|| CLOCK_BLOCKS_NEW_RISK.to_owned())
     })?;
     Some(HumanRefusal::new(HUMAN_ORDER_BLOCKED, cause))
 }
@@ -243,6 +254,20 @@ pub const fn time_in_force(tif: stock_runtime::human::HumanTif) -> TimeInForce {
         stock_runtime::human::HumanTif::Day => TimeInForce::Day,
         stock_runtime::human::HumanTif::Opg => TimeInForce::Opg,
         stock_runtime::human::HumanTif::Cls => TimeInForce::Cls,
+    }
+}
+
+/// Whether a person's buy may go for `tif` on `market` (§9-3): `DAY` everywhere, `OPG` on KR, `CLS`
+/// on US for a `LIMIT` (`limited`) buy; any other is unplaceable, `TIF_NOT_FOR_MARKET`.
+pub fn order_tif(tif: TimeInForce, market: MarketId, limited: bool) -> Result<(), HumanRefusal> {
+    match (tif, market) {
+        (TimeInForce::Day, _) | (TimeInForce::Opg, MarketId::Kr) => Ok(()),
+        (TimeInForce::Cls, MarketId::Us) if limited => Ok(()),
+        (tif, _) => Err(unplaceable(format!(
+            "TIF_NOT_FOR_MARKET: {} on {}",
+            tif.code(),
+            market.code()
+        ))),
     }
 }
 
@@ -414,9 +439,15 @@ pub fn playbook_band(view: &TruthView) -> Option<Option<PlaybookBand>> {
         .capabilities
         .get(&id)
         .is_some_and(|state| state.quality == Quality::Healthy);
-    if !healthy {
-        return Some(None);
-    }
+    Some(healthy.then(|| band_of_fact(fact)).flatten())
+}
+
+/// The zone a `STRUCTURE.CONFLUENCE` `fact` states, whatever its quality (the caller judges it):
+/// the band holding the price (`in_lo`, `in_hi`), else the nearest support below it (`sup1_lo`,
+/// `sup1_hi`), its low positive; `None` when it states neither. The one rule of the runner's read
+/// ([`playbook_band`]) and of the zone it publishes for the desk
+/// (`runner_facts::confluence_doc`, [`playbook_band_of`]).
+pub fn band_of_fact(fact: &NormalizedFact) -> Option<PlaybookBand> {
     let band = |prefix: &str| {
         let lo = fact.values.get(&format!("{prefix}_lo")).copied()?;
         let hi = fact.values.get(&format!("{prefix}_hi")).copied()?;
@@ -425,15 +456,47 @@ pub fn playbook_band(view: &TruthView) -> Option<Option<PlaybookBand>> {
     let (lo, hi, holds_price) = match (band("in"), band("sup1")) {
         (Some((lo, hi)), _) => (lo, hi, true),
         (None, Some((lo, hi))) => (lo, hi, false),
-        (None, None) => return Some(None),
+        (None, None) => return None,
     };
-    Some(Some(PlaybookBand {
-        market: view.market,
+    Some(PlaybookBand {
+        market: fact.market,
         lo,
         hi,
         holds_price,
         observed_at_ns: fact.occurred_at_ns,
-    }))
+    })
+}
+
+/// The zone the runner published for `doc`'s instrument, as the runner reads it — for a reader
+/// out of the runner's process (the desk's order preview, 84): `doc.playbook_zone` when the fact
+/// was `HEALTHY`, `None` otherwise or when it states no band. With [`playbook_x`] it gives the
+/// `X` the runner would draw — an estimate: the runner judges again on its own view when it
+/// places the order.
+pub fn playbook_band_of(doc: &RunnerConfluenceDoc) -> Option<PlaybookBand> {
+    if doc.quality != Quality::Healthy.code() {
+        return None;
+    }
+    let PlaybookZone {
+        lo,
+        hi,
+        holds_price,
+    } = doc.playbook_zone?;
+    Some(PlaybookBand {
+        market: MarketId::from_code(&doc.market).ok()?,
+        lo,
+        hi,
+        holds_price,
+        observed_at_ns: doc.occurred_at_ns,
+    })
+}
+
+/// The document's [`PlaybookZone`] of `band` (`runner_facts::confluence_doc`).
+pub const fn playbook_zone(band: &PlaybookBand) -> PlaybookZone {
+    PlaybookZone {
+        lo: band.lo,
+        hi: band.hi,
+        holds_price: band.holds_price,
+    }
 }
 
 /// A person's playbook's `X` at `instrument` (§9-3 X3): `band`'s low floored onto its market's
@@ -511,7 +574,8 @@ pub struct EntryTerms<'a> {
     pub package: &'a CompiledPackage,
     /// The account.
     pub account: &'a AccountKey,
-    /// The market the runner knows the instrument in; `None` = an instrument it does not know.
+    /// The market the runner knows the instrument in — its views', else the deployment's
+    /// declared instruments'; `None` = an instrument it does not know.
     pub instrument_market: Option<MarketId>,
     /// The account's mode (its book: [`person_book`]).
     pub mode: ExecutionMode,
@@ -569,24 +633,24 @@ pub fn entry(
 ) -> Result<(HumanEntry, u64), HumanRefusal> {
     let ir = &terms.package.frozen.ir;
     let market = terms.account.market();
-    if terms.instrument_market != Some(market) {
-        return Err(unplaceable(format!(
-            "INSTRUMENT_NOT_OF_ACCOUNT: {} is not of the account's market {}",
-            ask.instrument.as_str(),
-            market.code()
-        )));
-    }
-    match (ask.tif, market) {
-        (TimeInForce::Day, _) | (TimeInForce::Opg, MarketId::Kr) => {}
-        (TimeInForce::Cls, MarketId::Us) if ask.limit.is_some() => {}
-        (tif, _) => {
+    match terms.instrument_market {
+        Some(of) if of == market => {}
+        Some(of) => {
             return Err(unplaceable(format!(
-                "TIF_NOT_FOR_MARKET: {} on {}",
-                tif.code(),
+                "INSTRUMENT_NOT_OF_ACCOUNT: {} is of {}, the account's market is {}",
+                ask.instrument.as_str(),
+                of.code(),
                 market.code()
             )));
         }
+        None => {
+            return Err(unplaceable(format!(
+                "INSTRUMENT_UNKNOWN: no view and no declared instrument places {}",
+                ask.instrument.as_str()
+            )));
+        }
     }
+    order_tif(ask.tif, market, ask.limit.is_some())?;
     let (limit, reservation, ceiling) = match ask.limit {
         Some(limit) => (limit, limit, None),
         None => {

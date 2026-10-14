@@ -1114,6 +1114,10 @@ impl ExecdDriver {
         for venue in &mut self.venues.venues {
             venue.adapter.set_kill_source(Arc::clone(kills));
         }
+        // Safety audit 3 MED-3: every live venue's kill sweep reads it too.
+        for slot in &mut self.lives {
+            slot.venue.set_kill_source(Arc::clone(kills));
+        }
         self.kills = Arc::clone(kills);
     }
 
@@ -1200,7 +1204,7 @@ impl ExecdDriver {
     ///
     /// [`DriverError::Venue`] when the driver has no Shadow venue of the live
     /// venue's market, or the account is already booked by another venue.
-    pub fn with_live_venue(mut self, venue: TossLiveVenue) -> Result<ExecdDriver, DriverError> {
+    pub fn with_live_venue(mut self, mut venue: TossLiveVenue) -> Result<ExecdDriver, DriverError> {
         let refuse = |reason: String| DomainError::InvalidField {
             field: "live_venue".to_string(),
             reason,
@@ -1219,6 +1223,9 @@ impl ExecdDriver {
         {
             return Err(refuse(format!("{account} is booked by two venues")).into());
         }
+        // Safety audit 3 MED-3: the kill source the driver already holds (a
+        // later `set_kill_source` hands it the new one).
+        venue.set_kill_source(Arc::clone(&self.kills));
         let at = self
             .lives
             .partition_point(|slot| slot.venue.account_id() < account.as_str());

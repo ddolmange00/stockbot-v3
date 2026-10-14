@@ -25,6 +25,9 @@ use crate::composition::derive_reference::ReferenceBook;
 use crate::composition::regime_basis::{REGIME_BASIS_FILE, RegimeBasisTable, SectorIndexPick};
 use crate::surface_http::runtime::RuntimeConfig;
 
+mod business;
+pub use business::{RelationEdge, SegmentFigure, relation_source, segment_source};
+
 /// Days of D1 history the bundle reads (five years of bands, two of weekly beta).
 pub const HISTORY_DAYS: i64 = 5 * 366 + 31;
 /// Peers at most.
@@ -152,6 +155,14 @@ pub struct Sources {
     /// instruments in the fetchers' scope), or why none; the section reads what is available at
     /// the bundle's instant.
     pub risk_factors: Result<Vec<RiskRow>, Cause>,
+    /// The instrument's segment figures known at the instant (`segments.v1`, RPT-N8 — KR the
+    /// 사업보고서's tagged 영업부문 note, every listed company; US the 10-K's segment facts, the
+    /// instruments in the fetchers' scope), or exactly why none ([`business`]).
+    pub segments: Result<Vec<SegmentFigure>, Cause>,
+    /// The customers and suppliers the instrument's latest filing names, known at the instant
+    /// (`relations.v1`, RPT-N8 — KR the 사업보고서's tables, US Sampoq's third-party extraction),
+    /// or exactly why none ([`business`]).
+    pub relations: Result<Vec<RelationEdge>, Cause>,
 }
 
 /// The foreign fields of KIS's current-price answer (`FHKST01010100`) the open-data job keeps
@@ -509,6 +520,10 @@ pub struct Needs {
     pub dilution: bool,
     /// The filings' risk sections (`risk_factors.v1`).
     pub risk_factors: bool,
+    /// The segment figures (`segments.v1`).
+    pub segments: bool,
+    /// The customers and suppliers (`relations.v1`).
+    pub relations: bool,
 }
 
 impl Needs {
@@ -528,6 +543,8 @@ impl Needs {
         ownership: true,
         dilution: true,
         risk_factors: true,
+        segments: true,
+        relations: true,
     };
 
     /// What `sections` read — each one's own sources and those of the facts it cites (the cover
@@ -548,6 +565,8 @@ impl Needs {
             ownership: false,
             dilution: false,
             risk_factors: false,
+            segments: false,
+            relations: false,
         };
         for section in sections {
             match *section {
@@ -594,6 +613,10 @@ impl Needs {
                     needs.dilution = true;
                 }
                 "risks" => needs.risk_factors = true,
+                "business" => {
+                    needs.segments = true;
+                    needs.relations = true;
+                }
                 _ => {}
             }
         }
@@ -906,6 +929,16 @@ impl Sources {
                 read_risk_factors(&lake, market_id, symbol)
             } else {
                 not_requested("위험 요인")
+            },
+            segments: if needs.segments {
+                business::read_segments(root, &lake, market_id, symbol, as_of_ns)
+            } else {
+                not_requested("부문별 실적")
+            },
+            relations: if needs.relations {
+                business::read_relations(root, &lake, market_id, symbol, as_of_ns)
+            } else {
+                not_requested("주요 고객 · 공급사")
             },
         })
     }

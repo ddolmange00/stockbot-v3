@@ -337,6 +337,20 @@ pub enum HumanHandoff {
         /// Command expiry (ns): its cancel not sent by then, never sent.
         expires_at_ns: i64,
     },
+    /// Raise a held lot's stop (`STOP_RAISE`, §9-3, lead 6e 2026-10-15) to the person's line:
+    /// raise-only — the runner refuses one not above the stop in force.
+    StopRaise {
+        /// Command that asked for the raise.
+        command_id: CommandId,
+        /// Account of the lot.
+        account: AccountId,
+        /// The lot as it was read when the command was evaluated.
+        position: PositionControl,
+        /// The new stop, at the lot's price scale.
+        stop: Fixed,
+        /// Command expiry (ns): not applied by then, never applied.
+        expires_at_ns: i64,
+    },
 }
 impl HumanHandoff {
     /// Command that produced this handoff.
@@ -347,7 +361,8 @@ impl HumanHandoff {
             | Self::Entry { command_id, .. }
             | Self::Add { command_id, .. }
             | Self::Cancel { command_id, .. }
-            | Self::Modify { command_id, .. } => command_id,
+            | Self::Modify { command_id, .. }
+            | Self::StopRaise { command_id, .. } => command_id,
         }
     }
     /// Account the handoff applies to.
@@ -358,7 +373,8 @@ impl HumanHandoff {
             | Self::Entry { account, .. }
             | Self::Add { account, .. }
             | Self::Cancel { account, .. }
-            | Self::Modify { account, .. } => account,
+            | Self::Modify { account, .. }
+            | Self::StopRaise { account, .. } => account,
         }
     }
 }
@@ -670,6 +686,11 @@ fn effect(
         HumanCommandKind::RiskIncreasing(RiskIncreasing::OrderModify) => {
             return modify(request, human_order(request, order)?);
         }
+        // §9-3 (lead 6e 10-15): a brake on one held lot, waived a moved revision as every
+        // reduction is; raise-only is the runner's to judge against the stop in force.
+        HumanCommandKind::RiskReducing(RiskReducing::StopRaise) => {
+            return stop_raise(request, held(request, position)?);
+        }
         HumanCommandKind::Neutral(_) => {
             return Err("neutral commands have no runtime effect");
         }
@@ -692,6 +713,7 @@ fn effect(
         }
         // Answered above.
         RiskReducing::LiveDisable => return Err("live disable reached the account arm"),
+        RiskReducing::StopRaise => return Err("stop raise reached the account arm"),
     };
     if let Some(effect) = account_scoped {
         account_target(request)?;
@@ -965,6 +987,26 @@ fn add(request: &HumanRequest, position: &PositionControl) -> Result<HumanEffect
         quantity,
         order,
         confirm_high_value: confirmed(request)?,
+        expires_at_ns: command.expires_at_ns(),
+    }))
+}
+
+/// `STOP_RAISE` (§9-3, lead 6e 10-15): the held lot's new stop, a positive amount and nothing
+/// else; whether it is above the stop in force is the runner's to judge.
+fn stop_raise(
+    request: &HumanRequest,
+    position: &PositionControl,
+) -> Result<HumanEffect, &'static str> {
+    only_keys(request, &["stop"])?;
+    let stop = amount(request, "stop")?
+        .filter(|stop| stop.raw() > 0)
+        .ok_or("a stop raise states a positive stop")?;
+    let command = &request.command;
+    Ok(HumanEffect::Handoff(HumanHandoff::StopRaise {
+        command_id: command.command_id().clone(),
+        account: request.account.clone(),
+        position: position.clone(),
+        stop,
         expires_at_ns: command.expires_at_ns(),
     }))
 }

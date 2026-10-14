@@ -18,25 +18,40 @@
 
   let { accountId, currency }: { accountId: string; currency: string } = $props();
 
-  /** 실거래 집행은 30초마다 상태를 다시 쓴다 — 켜기 패널과 같은 박자. */
-  const POLL_MS = 30_000;
+  /**
+   * 펼쳐 볼 때만 30초(집행이 상태를 다시 쓰는 박자), 접혀 있으면 2분 — 요약 줄이 조용히 낡지 않을 만큼만. 이 모델은 요청마다 러너 · 실거래
+   * 집행 · 토스 저장소를 읽으므로 켜기 패널의 30초 박자(파일 하나)와 같게 두지 않는다.
+   */
+  const POLL_OPEN_MS = 30_000;
+  const POLL_CLOSED_MS = 120_000;
 
   let model = $state.raw<LiveBookEnvelope | null>(null);
   let error = $state.raw<RequestError | null>(null);
   let open = $state(false);
 
+  /** 앞 요청이 끝나기 전에는 다시 묻지 않는다(서버 작업이 쌓이지 않게) · 숨은 탭은 묻지 않는다(첫 읽기 제외). */
+  // 반응 상태가 아닌 일반 변수 — $effect 안의 load 가 읽어도 효과를 다시 돌리지 않는다.
+  let loading = false;
+  let loaded = false;
+
   function load(): void {
+    if (loading || (loaded && document.visibilityState === 'hidden')) return;
+    loading = true;
     void requestJson(liveBookPath(accountId), { method: 'GET' }, parseLiveBookModel).then((got) => {
+      loading = false;
       if (got.ok) {
+        loaded = true;
         model = got.value;
         error = null;
       } else error = got.error;
     });
   }
 
+  // 펼치면 바로 다시 읽고 박자를 바꾼다.
   $effect(() => {
+    const every = open ? POLL_OPEN_MS : POLL_CLOSED_MS;
     load();
-    const timer = setInterval(load, POLL_MS);
+    const timer = setInterval(load, every);
     return () => clearInterval(timer);
   });
 
@@ -58,6 +73,10 @@
   {:else if d && counts}
     {@const acct = d.pnl.account}
     {@const val = d.pnl.valuation}
+    {#if d.account_check.state === 'ACCOUNT_MISMATCH'}
+      <!-- 두 쪽이 다른 토스 계좌를 읽으면 행마다의 다름은 뜻이 없다 — 이 한 줄을 맨 위에. -->
+      <p class="warn strong">토스 계좌가 다름 — {d.account_check.blank_reason ?? '브로커 뷰와 실거래 집행이 서로 다른 토스 계좌를 읽음'}</p>
+    {/if}
     <p class="sum">
       <button type="button" class="toggle" aria-expanded={open} onclick={() => (open = !open)}>장부</button>
       <span>보유 {counts.held}종목</span>
@@ -74,6 +93,7 @@
     {#if error}<p class="dim">다시 읽기 실패 — 앞서 읽은 장부를 보임: {error.message}</p>{/if}
 
     {#if open}
+      {#if d.account_check.state === 'NOT_COMPARED' && d.account_check.blank_reason}<p class="dim">토스 계좌 확인 전 — {d.account_check.blank_reason}</p>{/if}
       <p class="dim">
         토스 {#if d.broker.observed_at}관측 {stamp(d.broker.observed_at)}{/if}{#if d.broker.orders_read_at} · 주문 이력 {stamp(d.broker.orders_read_at)}{/if}{#if d.broker.account_ref} · {d.broker.account_ref}{/if}{#if d.broker.blank_reason} — {d.broker.blank_reason}{/if}
       </p>
@@ -294,6 +314,12 @@
 
   .warn {
     color: var(--warn);
+  }
+
+  .strong {
+    margin: 0 0 var(--sp-4, 4px);
+    font-size: var(--fs-13);
+    font-weight: 600;
   }
 
   .dim {

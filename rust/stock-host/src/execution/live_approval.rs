@@ -15,7 +15,7 @@
 //! | piece | stated from |
 //! |---|---|
 //! | `enable_trading` | the account is a declared `[[live]]` account of an execd built with the live order sender (the venue's own `declared`) |
-//! | `confirm_live` | this ledger reads ON for the account, on the account's venue, for the `[[live]]` declaration this execd runs (`declaration_sha256`; another reads OFF, `LIVE_APPROVAL_DECLARATION_CHANGED`), under the credential that ON was first used with ([`CredentialBoundApproval`]; another reads OFF, `LIVE_CREDENTIAL_CHANGED`, re-audit 6c) |
+//! | `confirm_live` | this ledger reads ON for the account, on the account's venue, for the `[[live]]` declaration this execd runs (`declaration_sha256`; another reads OFF, `LIVE_APPROVAL_DECLARATION_CHANGED`), under the credential that ON was first used with ([`CredentialBoundApproval`]; another reads OFF, `LIVE_CREDENTIAL_CHANGED`, re-audit 6c; one with no binding left, given before this execd opened the credential, reads OFF, `LIVE_CREDENTIAL_BINDING_LOST`, safety audit 3 LOW-2) |
 //! | `approved_by` | the ON row's actor |
 //! | account scope | the account the read was for — evidence never covers another |
 //!
@@ -474,10 +474,35 @@ fn write_bindings(path: &Path, bindings: &Bindings) -> std::io::Result<()> {
 /// account OFF and ON again (a new command, bound afresh). Nothing secret is
 /// recorded, and the runtime's digest still never needs the Toss env file.
 /// A binding that cannot be read or recorded reads `UNREADABLE`: not ON.
+///
+/// # A binding that is gone is not a new ON (safety audit 3 LOW-2)
+///
+/// The bindings file is no live input (the runtime's principal may write
+/// the directory), so its absence — or an ON missing from it — cannot mean
+/// "never used": a credential swapped in after the file was lost would
+/// otherwise be bound silently. The rule: an ON with no binding is bound only
+/// when it was given (`approved_at_ns`) at or after the instant this source
+/// was opened — the live execd's open of the account's credential
+/// ([`CredentialBoundApproval::new`]). A credential changes only across a
+/// restart (the broker I/O reads the env file once, at its start), so an ON
+/// given after this process opened its credential cannot have been used
+/// under another one; an ON given before it may have been, and with no
+/// binding left to say under which, it reads OFF with
+/// [`crate::live_config::LIVE_CREDENTIAL_BINDING_LOST`] — whether the file is
+/// gone, restored from before the ON, or holds no entry for it — until the
+/// owner turns the account OFF and ON again (a new command, given while this
+/// execd runs, bound afresh). The bindings themselves are the record of the
+/// ONs this execd has seen (every one is bound at its first read), so no
+/// separate list is kept: it would be lost with the file it lives in, which
+/// is the very case the instant rule covers. The one cost: an ON given in
+/// the moments the live execd was down (the runtime refuses an ON while its
+/// status file is stale) reads LOST once and needs one OFF and ON.
 pub struct CredentialBoundApproval {
     inner: std::sync::Arc<dyn LiveApprovalSource>,
     path: PathBuf,
     fingerprint: String,
+    /// When this source was opened, Unix ns (LOW-2, above).
+    opened_at_ns: i64,
     /// The bindings as last read or written; `Err` while the file does not read.
     bound: Mutex<Result<Bindings, String>>,
 }
@@ -492,7 +517,10 @@ impl std::fmt::Debug for CredentialBoundApproval {
 
 impl CredentialBoundApproval {
     /// `inner`'s ON bound to the credential of client-id fingerprint
-    /// `fingerprint`, its bindings in `state_dir` (the live execd's own).
+    /// `fingerprint`, its bindings in `state_dir` (the live execd's own),
+    /// opened now — right after the live execd opened the credential (the
+    /// `live_config` opener): an ON given before now that has no binding
+    /// reads [`crate::live_config::LIVE_CREDENTIAL_BINDING_LOST`] (LOW-2).
     pub fn new(
         inner: std::sync::Arc<dyn LiveApprovalSource>,
         state_dir: &Path,
@@ -504,8 +532,16 @@ impl CredentialBoundApproval {
             inner,
             path,
             fingerprint: fingerprint.into(),
+            opened_at_ns: wall_ns(),
             bound: Mutex::new(bound),
         }
+    }
+
+    /// The source as opened at `opened_at_ns` (Unix ns) instead of now.
+    #[must_use]
+    pub fn opened_at(mut self, opened_at_ns: i64) -> CredentialBoundApproval {
+        self.opened_at_ns = opened_at_ns;
+        self
     }
 
     /// What an ON of `command_id` reads under this credential, given
@@ -531,9 +567,15 @@ impl CredentialBoundApproval {
 impl LiveApprovalSource for CredentialBoundApproval {
     fn approval(&self, account_id: &str, venue: BrokerVenue) -> LiveApprovalRead {
         let read = self.inner.approval(account_id, venue);
-        let LiveApprovalRead::On { command_id, .. } = &read else {
+        let LiveApprovalRead::On {
+            command_id,
+            approved_at_ns,
+            ..
+        } = &read
+        else {
             return read;
         };
+        let approved_at_ns = *approved_at_ns;
         let key = (account_id.to_string(), command_id.clone());
         let Ok(mut held) = self.bound.lock() else {
             return LiveApprovalRead::Unreadable {
@@ -562,12 +604,18 @@ impl LiveApprovalSource for CredentialBoundApproval {
             *held = Ok(bindings);
             return judged;
         }
-        let now_ns = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|since| i64::try_from(since.as_nanos()).ok())
-            .unwrap_or(0);
-        bindings.insert(key, (self.fingerprint.clone(), now_ns));
+        // LOW-2: no binding of an ON given before this source opened is a
+        // binding gone, never a new ON: not bound, OFF until the owner turns
+        // the account OFF and ON again.
+        if approved_at_ns < self.opened_at_ns {
+            *held = Ok(bindings);
+            return LiveApprovalRead::Off {
+                command_id: Some(key.1),
+                revoked_at_ns: None,
+                code: Some(crate::live_config::LIVE_CREDENTIAL_BINDING_LOST),
+            };
+        }
+        bindings.insert(key, (self.fingerprint.clone(), wall_ns()));
         match write_bindings(&self.path, &bindings) {
             Ok(()) => {
                 *held = Ok(bindings);
@@ -586,6 +634,15 @@ impl LiveApprovalSource for CredentialBoundApproval {
     fn unreadable(&self) -> Option<String> {
         self.inner.unreadable()
     }
+}
+
+/// The wall clock, Unix ns (`0` before 1970 or past `i64`).
+fn wall_ns() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_nanos()).ok())
+        .unwrap_or(0)
 }
 
 /// Why an account cannot be turned ON now — the exact codes a `LIVE_ENABLE`
@@ -870,8 +927,9 @@ mod tests {
         let state = Scratch::new("credential-state");
         let conn = scratch.ledger(4);
         let ledger: std::sync::Arc<dyn LiveApprovalSource> = std::sync::Arc::new(reader(&scratch));
-        // OFF: nothing bound.
-        let first = CredentialBoundApproval::new(std::sync::Arc::clone(&ledger), &state.0, "aaaa");
+        // OFF: nothing bound. (Opened at 50: the ONs below are given after.)
+        let first = CredentialBoundApproval::new(std::sync::Arc::clone(&ledger), &state.0, "aaaa")
+            .opened_at(50);
         assert_eq!(first.approval(ACCOUNT, BrokerVenue::Toss).code(), "OFF");
         assert!(!state.0.join(CREDENTIAL_BINDINGS_FILE).exists());
         // The first ON read binds it to this credential.
@@ -882,8 +940,11 @@ mod tests {
         // A restart under the same credential: ON.
         let again = CredentialBoundApproval::new(std::sync::Arc::clone(&ledger), &state.0, "aaaa");
         assert!(again.approval(ACCOUNT, BrokerVenue::Toss).is_on());
-        // A restart under a swapped credential: OFF, its own code.
-        let swapped = CredentialBoundApproval::new(std::sync::Arc::clone(&ledger), &state.0, "bbbb");
+        // A restart under a swapped credential (opened at 150): OFF, its own
+        // code.
+        let swapped =
+            CredentialBoundApproval::new(std::sync::Arc::clone(&ledger), &state.0, "bbbb")
+                .opened_at(150);
         let read = swapped.approval(ACCOUNT, BrokerVenue::Toss);
         assert_eq!(
             read,
@@ -907,6 +968,67 @@ mod tests {
         assert_eq!(
             broken.approval(ACCOUNT, BrokerVenue::Toss).code(),
             "UNREADABLE"
+        );
+    }
+
+    /// Safety audit 3 LOW-2: a binding that is gone is never a new ON. An ON
+    /// given before this execd opened its credential, with no binding — the
+    /// file deleted, or one that holds no entry for it — reads OFF with its
+    /// own code and binds nothing, whatever the credential; the owner's OFF
+    /// and ON again, given while this execd runs, binds afresh.
+    #[test]
+    fn an_on_whose_binding_is_gone_reads_off_until_given_again() {
+        let scratch = Scratch::new("binding-lost");
+        let state = Scratch::new("binding-lost-state");
+        let conn = scratch.ledger(4);
+        let ledger: std::sync::Arc<dyn LiveApprovalSource> = std::sync::Arc::new(reader(&scratch));
+        let bindings = state.0.join(CREDENTIAL_BINDINGS_FILE);
+        // Given while the first execd ran: bound.
+        command(&conn, "CMD-ON", "LIVE_ENABLE", "APPLIED");
+        row(&conn, ACCOUNT, "CMD-ON", "LIVE_ENABLE", 100);
+        let first = CredentialBoundApproval::new(std::sync::Arc::clone(&ledger), &state.0, "aaaa")
+            .opened_at(50);
+        assert!(first.approval(ACCOUNT, BrokerVenue::Toss).is_on());
+        assert!(bindings.exists());
+        let lost = LiveApprovalRead::Off {
+            command_id: Some("CMD-ON".to_owned()),
+            revoked_at_ns: None,
+            code: Some(crate::live_config::LIVE_CREDENTIAL_BINDING_LOST),
+        };
+        // The file is gone; a restart (opened at 200, after the ON) under any
+        // credential — the same one included — reads LOST and binds nothing.
+        std::fs::remove_file(&bindings).expect("bindings removed");
+        for fingerprint in ["aaaa", "bbbb"] {
+            let restarted =
+                CredentialBoundApproval::new(std::sync::Arc::clone(&ledger), &state.0, fingerprint)
+                    .opened_at(200);
+            let read = restarted.approval(ACCOUNT, BrokerVenue::Toss);
+            assert_eq!(read, lost, "{fingerprint}");
+            assert!(!read.evidence(ACCOUNT, true).confirm_live());
+            assert!(!bindings.exists(), "{fingerprint}: nothing bound");
+        }
+        // A file that holds no entry for the ON (another account's only): LOST.
+        let mut other = Bindings::new();
+        other.insert(
+            ("KR-LIVE-2".to_owned(), "CMD-OTHER".to_owned()),
+            ("bbbb".to_owned(), 1),
+        );
+        write_bindings(&bindings, &other).expect("bindings written");
+        let restarted =
+            CredentialBoundApproval::new(std::sync::Arc::clone(&ledger), &state.0, "bbbb")
+                .opened_at(200);
+        assert_eq!(restarted.approval(ACCOUNT, BrokerVenue::Toss), lost);
+        // The owner turns it OFF and ON again while this execd runs: bound afresh.
+        command(&conn, "CMD-OFF", "LIVE_DISABLE", "APPLIED");
+        row(&conn, ACCOUNT, "CMD-OFF", "LIVE_DISABLE", 300);
+        assert_eq!(restarted.approval(ACCOUNT, BrokerVenue::Toss).code(), "OFF");
+        command(&conn, "CMD-ON-2", "LIVE_ENABLE", "APPLIED");
+        row(&conn, ACCOUNT, "CMD-ON-2", "LIVE_ENABLE", 400);
+        assert!(restarted.approval(ACCOUNT, BrokerVenue::Toss).is_on());
+        let again = CredentialBoundApproval::new(ledger, &state.0, "bbbb");
+        assert!(
+            again.approval(ACCOUNT, BrokerVenue::Toss).is_on(),
+            "the new ON is bound in the file"
         );
     }
 

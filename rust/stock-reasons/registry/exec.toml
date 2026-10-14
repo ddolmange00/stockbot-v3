@@ -1102,8 +1102,8 @@ name_exempt = "실거래 집행 쪽 철자(실거래 안전 재감사 wk/6e-live
 
 [[reason]]
 code = "BACKUP_STOP_FOREIGN"
-ko = "우리 모양의 조건 주문인데 이 거래처가 걸지 않은 것 — 손대지 않음"
-detail = "운영자에게 알리기만 하고 정정 · 취소하지 않는다 — 아무것도 막지 않는다"
+ko = "우리 모양의 조건 주문인데 이 거래처가 자기 것으로 증명하지 못함 — 손대지 않음"
+detail = "정민님이 토스 앱에서 직접 건 손절도 여기에 든다 — 운영자에게 한 번만 알리고 정정 · 취소하지 않으며 아무것도 막지 않는다"
 kind = "record"
 severity = "notice"
 measure = ["ops_alert"]
@@ -1472,7 +1472,7 @@ name_exempt = "사람 주문을 막은 브레이크 철자(stock-host compositio
 [[reason]]
 code = "NEW_RISK_NOT_READY"
 ko = "이 계좌는 이번 회차에 신규 위험을 낼 준비가 안 됨"
-detail = "모의 계좌의 증권사 현금이나 거래 가능 종목 목록을 이번 회차에 쓸 수 없다 — 뒤에 붙은 설명이 그 까닭"
+detail = "모의 계좌의 증권사 현금이나 거래 가능 종목 목록을 이번 회차에 쓸 수 없거나, 실거래 계좌가 켜져 있지 않다 — 뒤에 붙은 설명이 그 까닭"
 kind = "refuse"
 severity = "notice"
 measure = []
@@ -1533,3 +1533,164 @@ severity = "warn"
 measure = ["ops_alert"]
 args = { detail = "text?" }
 name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · de a1b82dac7 U5e) — 원인은 `코드: 플레이북: 설명`"
+
+# 모의 집행 격리 실행(리드 paper execd run-as 1e7f7ccaf) — 실거래 집행의 입력 쓰기 금지 규칙을 격리 선언 배포의 모의 집행에도.
+
+[[reason]]
+code = "PAPER_INPUT_WRITABLE"
+ko = "모의 집행의 입력 파일을 허용 밖 계정이 쓸 수 있어 거래처를 열지 않음"
+detail = "모의 집행이 무엇을 할지 정하는 입력 파일 · 폴더를 허용 목록 밖 계정이 쓰거나 지울 수 있거나 그 권한을 읽지 못했다 — 거래처를 열지 않고 계좌 설정도 읽지 않는다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "모의 집행 쪽 철자(리드 paper execd run-as 1e7f7ccaf) — 형제 PAPER_IDENTITY_MISMATCH · LIVE_INPUT_WRITABLE 와 같은 이름 규칙"
+
+# 사람 주문 처리(de c42b11d1a) — HUMAN_ORDER_UNPLACEABLE 의 원인: 주문 종목을 정할 수 없음.
+
+[[reason]]
+code = "INSTRUMENT_UNKNOWN"
+ko = "주문 종목을 러너가 알지 못함 — 주문하지 않음"
+detail = "러너의 보기에도 배포 설정의 종목 선언에도 이 종목이 없다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · de c42b11d1a) — 형제 INSTRUMENT_NOT_OF_ACCOUNT 와 같은 이름 규칙"
+
+# 실거래 안전 감사 3(리드 986ddd24d · 564e3ade6) — 예비 손절의 운영자 넘김 둘, 인증 정보 묶임이 없는 켜기.
+
+[[reason]]
+code = "BACKUP_STOP_UNCOVERED"
+ko = "러너 로트가 있는데 증권사 보유에 그 몫이 없음 — 예비 손절을 걸 수 없어 운영자 확인"
+detail = "우리 매도가 걸려 있지 않은데도 증권사 보유에 이 종목 몫이 보이지 않는 상태가 기다림 시간을 넘겼다 — 서 있는 조건 주문은 그대로 두고 운영자가 대사한다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(리드 실거래 수정 986ddd24d · 564e3ade6, 안전 감사 3) — 형제 VENUE_* · BACKUP_STOP_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "BACKUP_STOP_DUPLICATE"
+ko = "우리가 대체한 예비 손절이 다시 서 있는데 그 취소가 듣지 않음 — 운영자 확인"
+detail = "이 거래처가 정정 · 취소로 대체했다고 증명할 수 있는 조건 주문이 그대로 다시 서 있어 취소했으나 거부되거나 답이 없거나 보내지 못했다 — 두 손절이 함께 팔 수 있다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(리드 실거래 수정 986ddd24d · 564e3ade6, 안전 감사 3) — 형제 VENUE_* · BACKUP_STOP_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_CREDENTIAL_BINDING_LOST"
+ko = "켜기 승인이 어느 인증 정보에 묶였는지 기록이 없어 꺼진 것으로 읽음 — 끄고 다시 켜야 함"
+detail = "이 실거래 집행이 인증 정보를 열기 전에 준 켜기라 묶인 인증 정보가 남지 않았다 — 끄기 · 켜기로 다시 승인하기 전까지 꺼진 것으로 읽는다"
+kind = "wait"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(리드 실거래 수정 986ddd24d · 564e3ade6, 안전 감사 3) — 형제 VENUE_* · BACKUP_STOP_* · LIVE_* 와 같은 이름 규칙"
+
+# 사람 주문 처리 U5d(de 6656e1f0e) — 사람의 추가 매수(ADD)가 HUMAN_ORDER_UNPLACEABLE 인 보유분 쪽 원인.
+# LOT_CONTRADICTION · ADD_LIVE · ADD_REFUSED 는 gate 의 같은 뜻을 읽는다.
+
+[[reason]]
+code = "LOT_UNKNOWN"
+ko = "러너 관리 장부에 없는 보유분 — 추가 매수하지 않음"
+detail = "명령이 가리킨 보유분 id 가 러너 관리 장부에 없다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 추가 매수를 낼 수 없는 원인 철자(composition::manage human_add · de 6656e1f0e) — 원인은 `코드: 설명`, 형제 LOT_CONTRADICTION · ADD_LIVE · ADD_REFUSED"
+
+[[reason]]
+code = "LOT_NOT_OPEN"
+ko = "보유분이 열려 있지 않음 — 추가 매수하지 않음"
+detail = "열림 · 줄이는 중인 보유분에만 더 산다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 추가 매수를 낼 수 없는 원인 철자(composition::manage human_add · de 6656e1f0e) — 원인은 `코드: 설명`, 형제 LOT_CONTRADICTION · ADD_LIVE · ADD_REFUSED"
+
+[[reason]]
+code = "LOT_EXITING"
+ko = "보유분이 나가는 중 — 추가 매수하지 않음"
+detail = "청산이 정해진 보유분에는 더 사지 않는다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 추가 매수를 낼 수 없는 원인 철자(composition::manage human_add · de 6656e1f0e) — 원인은 `코드: 설명`, 형제 LOT_CONTRADICTION · ADD_LIVE · ADD_REFUSED"
+
+[[reason]]
+code = "PLAN_LIVE"
+ko = "이 보유분의 진입 · 본 진입 · 사다리 주문이 아직 걸려 있음 — 먼저 취소해야 함"
+detail = "추가 매수는 그 주문들을 대신 취소하지 않는다 — 사람이 취소한 뒤 다시 낸다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 추가 매수를 낼 수 없는 원인 철자(composition::manage human_add · de 6656e1f0e) — 원인은 `코드: 설명`, 형제 LOT_CONTRADICTION · ADD_LIVE · ADD_REFUSED"
+
+[[reason]]
+code = "SELL_WORKING"
+ko = "이 보유분의 매도가 걸려 있음 — 그 옆에서 추가 매수하지 않음"
+detail = "매도가 끝나거나 취소된 뒤 다시 낸다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 추가 매수를 낼 수 없는 원인 철자(composition::manage human_add · de 6656e1f0e) — 원인은 `코드: 설명`, 형제 LOT_CONTRADICTION · ADD_LIVE · ADD_REFUSED"
+
+# 사람 주문 처리 U8(de 38b23f63c) — 손절 올림(STOP_RAISE): 주문 없이 로트에 적용(APPLIED) · 거부(REFUSED)와 그 원인.
+
+[[reason]]
+code = "HUMAN_STOP_RAISED"
+ko = "사람의 손절 올림을 로트에 적용함"
+detail = "주문 없이 러너가 지키는 손절가를 올렸다 — 원인 칸은 올리기 전과 뒤의 손절가"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+args = { detail = "text?" }
+name_exempt = "사람 주문 처리 철자(runtime gen 26 human_handoff_resolutions.code · de 38b23f63c U8) — 형제 HUMAN_* · MODIFY_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "HUMAN_STOP_REFUSED"
+ko = "사람의 손절 올림을 적용하지 않음"
+detail = "원인 칸이 그 까닭 — 지금 손절 이하 · 로트 없음 · 열려 있지 않음 · 장부 동결 · 자릿수 등"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문 처리 철자(runtime gen 26 human_handoff_resolutions.code · de 38b23f63c U8) — 형제 HUMAN_* · MODIFY_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "STOP_NOT_ABOVE"
+ko = "새 손절가가 지금 손절가보다 위가 아님 — 손절은 올리기만 됨"
+detail = "러너가 지키는 손절가 이하로는 바꾸지 않는다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 손절 올림을 적용하지 않은 원인 철자(composition::manage · de 38b23f63c U8) — 원인은 `코드: 설명`, 형제 LOT_UNKNOWN · LOT_NOT_OPEN"
+
+[[reason]]
+code = "STOP_NOT_POSITIVE"
+ko = "새 손절가가 0보다 크지 않음"
+detail = "손절가는 0보다 큰 가격이어야 한다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 손절 올림을 적용하지 않은 원인 철자(composition::manage · de 38b23f63c U8) — 원인은 `코드: 설명`, 형제 LOT_UNKNOWN · LOT_NOT_OPEN"
+
+[[reason]]
+code = "STOP_REFUSED"
+ko = "보유분 관리가 새 손절가를 받지 않음"
+detail = "리듀서가 이 손절 변경을 거부했다 — 설명이 그 까닭"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 손절 올림을 적용하지 않은 원인 철자(composition::manage · de 38b23f63c U8) — 원인은 `코드: 설명`, 형제 LOT_UNKNOWN · LOT_NOT_OPEN"

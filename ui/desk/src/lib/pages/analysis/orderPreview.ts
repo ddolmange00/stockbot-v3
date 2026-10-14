@@ -46,6 +46,21 @@ export interface BrokerLimits {
 }
 
 /**
+ * 플레이북 진입(눌림 · 돌파)의 존과 무효선 X — 러너가 게시한 합류 띠(HEALTHY 만, 가격을 품은 띠 · 없으면 아래 지지 띠)의 하단을
+ * 호가 단위로 내린 값, 러너와 같은 함수(de `playbook_band_of` · `playbook_x`). 러너는 판단 회차에 자기 보기로 다시 정하므로 추정이다.
+ */
+export interface PlaybookZone {
+  playbook: string;
+  x: string;
+  zone: { lo: string; hi: string; holds_price: boolean };
+  observed_at: string | null;
+  /** 진입가(지정가 · 시장가 매수의 최대 체결가 추정)와 그 종류 — 아직 없으면 null. */
+  entry: { price: string; kind: 'LIMIT' | 'MARKET_CEILING' } | null;
+  /** X 가 진입가 아래인가 — 아니면 러너가 거부한다. 진입가가 없으면 null. */
+  below_entry: boolean | null;
+}
+
+/**
  * 시장가 매수의 최대 체결가 추정 — 매도 1호가 × (1 + 사람 주문 패키지의 추격 상한), 호가 단위로 내림. 러너는 주문을 내는 판단 회차의
  * 매도 1호가로 다시 정하므로 추정이다(확정 값은 영수증).
  */
@@ -74,6 +89,9 @@ export interface OrderPreview {
   /** 시장가 매수만 — 아니면 null 과 그 사유. 칸이 없는 옛 응답도 null. */
   market_ceiling: MarketCeiling | null;
   market_ceiling_blank_reason: string | null;
+  /** 플레이북 매수만 — 아니면 null 과 그 사유(러너의 거부 말 포함). 칸이 없는 옛 응답도 null. */
+  playbook_zone: PlaybookZone | null;
+  playbook_zone_blank_reason: string | null;
   buying_power_rule: string;
   gaps: { field: string; reason: string }[];
 }
@@ -136,11 +154,39 @@ function parseData(value: unknown, path: string): OrderPreview {
     broker_limits_blank_reason: strOrNull(opt(o, 'broker_limits_blank_reason'), `${path}.broker_limits_blank_reason`),
     market_ceiling: parseCeiling(opt(o, 'market_ceiling'), `${path}.market_ceiling`),
     market_ceiling_blank_reason: strOrNull(opt(o, 'market_ceiling_blank_reason'), `${path}.market_ceiling_blank_reason`),
+    playbook_zone: parsePlaybookZone(opt(o, 'playbook_zone') ?? null, `${path}.playbook_zone`),
+    playbook_zone_blank_reason: strOrNull(opt(o, 'playbook_zone_blank_reason') ?? null, `${path}.playbook_zone_blank_reason`),
     buying_power_rule: str(has(o, 'buying_power_rule', path), `${path}.buying_power_rule`),
     gaps: list(has(o, 'gaps', path), `${path}.gaps`, (g, p) => {
       const go = obj(g, p);
       return { field: str(has(go, 'field', p), `${p}.field`), reason: str(has(go, 'reason', p), `${p}.reason`) };
     }),
+  };
+}
+
+function parsePlaybookZone(value: unknown, path: string): PlaybookZone | null {
+  if (value === null) return null;
+  const o = obj(value, path);
+  const z = obj(has(o, 'zone', path), `${path}.zone`);
+  const zp = `${path}.zone`;
+  const entry = has(o, 'entry', path);
+  const holds = boolOrNull(has(z, 'holds_price', zp), `${zp}.holds_price`);
+  return {
+    playbook: str(has(o, 'playbook', path), `${path}.playbook`),
+    x: decimal(has(o, 'x', path), `${path}.x`),
+    zone: { lo: decimal(has(z, 'lo', zp), `${zp}.lo`), hi: decimal(has(z, 'hi', zp), `${zp}.hi`), holds_price: holds === true },
+    observed_at: strOrNull(has(o, 'observed_at', path), `${path}.observed_at`),
+    entry:
+      entry === null
+        ? null
+        : (() => {
+            const e = obj(entry, `${path}.entry`);
+            return {
+              price: decimal(has(e, 'price', `${path}.entry`), `${path}.entry.price`),
+              kind: oneOf(has(e, 'kind', `${path}.entry`), `${path}.entry.kind`, ['LIMIT', 'MARKET_CEILING'] as const),
+            };
+          })(),
+    below_entry: boolOrNull(has(o, 'below_entry', path), `${path}.below_entry`),
   };
 }
 
@@ -212,9 +258,14 @@ export function orderPreviewPath(q: {
   price: string | null;
   qty: string | null;
   order_type?: 'MARKET' | 'LIMIT';
+  /** 플레이북 매수(PB_PULL · PB_BRK)와 그 손절선 — 서버가 존과 무효선 X 를 미리 본다. */
+  playbook?: string | null;
+  stop_line?: string | null;
 }): string {
   const p = new URLSearchParams({ market: q.market, symbol: q.symbol, account: q.account, side: q.side });
   if (q.order_type) p.set('order_type', q.order_type);
+  if (q.playbook && q.playbook !== 'none') p.set('playbook', q.playbook);
+  if (q.stop_line) p.set('stop_line', q.stop_line);
   if (q.price) p.set('price', q.price);
   if (q.qty) p.set('qty', q.qty);
   return `/api/v1/instrument/order-preview?${p}`;
