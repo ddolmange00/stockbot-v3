@@ -189,6 +189,12 @@ pub const OPPOSITE_PENDING_ORDER_EXISTS: &str = "opposite-pending-order-exists";
 /// The prefix of an escalation for a `SELL` Toss refused while a `BUY` of the
 /// account worked on the symbol (safety audit CRIT-4).
 pub const OPPOSITE_ORDER_PENDING: &str = "OPPOSITE_ORDER_PENDING";
+/// The prefix of an operator notice for a `SELL` this venue withheld behind
+/// the account's `BUY` cancels past the chain's resend window
+/// (`service::durable::BROKER_RESEND_WINDOW_NS`, re-audit 6b): the chain then
+/// settles the attempt `NOT_SENT` and the runtime plans the exit again — the
+/// venue holds no time limit of its own, so it says so.
+pub const PROTECTIVE_SELL_WITHHELD: &str = "PROTECTIVE_SELL_WITHHELD";
 
 /// The fault a cash observation execd refused raises.
 pub const FAULT_CASH: &str = "cash";
@@ -1413,6 +1419,9 @@ pub struct TossLiveVenue {
     buy_cancel_tried: BTreeMap<String, i64>,
     /// Intents whose last send this venue withdrew before it left, since when.
     unsent: BTreeMap<String, i64>,
+    /// `SELL`s withheld behind the account's `BUY` cancels (CRIT-4), by
+    /// intent: the instrument and since when (re-audit 6b).
+    sell_withheld: BTreeMap<String, (String, i64)>,
     /// Cancels that did not leave, by intent: how many in a row, and the
     /// earliest instant the next may be tried.
     cancel_unsent: BTreeMap<String, (u32, i64)>,
@@ -1540,6 +1549,7 @@ impl TossLiveVenue {
             preempted: BTreeMap::new(),
             buy_cancel_tried: BTreeMap::new(),
             unsent: BTreeMap::new(),
+            sell_withheld: BTreeMap::new(),
             cancel_unsent: BTreeMap::new(),
             row_needs: BTreeMap::new(),
             order_asked: BTreeMap::new(),
@@ -2023,6 +2033,7 @@ impl TossLiveVenue {
                 ));
             }
         }
+        self.note_withheld_sells(now_ns);
         let withdrawn = self.withdraw_new_risk_when_off(now_ns);
         if withdrawn > 0 {
             poll.anomalies.push(format!(
@@ -3086,8 +3097,12 @@ impl BrokerAdapter for TossLiveVenue {
             self.unsent
                 .entry(order.intent_id().to_string())
                 .or_insert(now_ns);
+            self.sell_withheld
+                .entry(order.intent_id().to_string())
+                .or_insert_with(|| (order.instrument_id().as_str().to_string(), now_ns));
             return BrokerSubmitOutcome::Withdrawn { reason };
         }
+        self.sell_withheld.remove(order.intent_id());
         // CRIT-1 / CRIT-4: the symbol's backup conditional is reduced to what
         // the SELL leaves before the SELL goes (a WATCHING conditional is taken
         // to reserve sellable quantity) — never longer than
@@ -3330,6 +3345,33 @@ impl TossLiveVenue {
                 self.preempted.insert(intent.clone(), cancel_order_id);
             }
             self.ask_order(order_id, now_ns);
+        }
+    }
+
+    /// Re-audit 6b: a `SELL` withheld behind the account's `BUY` cancels has
+    /// no time limit here; past the chain's resend window
+    /// (`service::durable::BROKER_RESEND_WINDOW_NS`) the chain settles its
+    /// attempt `NOT_SENT` and never sends it again, so an operator is told —
+    /// once, in the status file ([`PROTECTIVE_SELL_WITHHELD`]). The exit's new
+    /// plan is the runtime's.
+    fn note_withheld_sells(&mut self, now_ns: i64) {
+        let window = crate::service::durable::BROKER_RESEND_WINDOW_NS;
+        let past: Vec<(String, String, i64)> = self
+            .sell_withheld
+            .iter()
+            .filter(|(_, (_, since))| now_ns.saturating_sub(*since) > window)
+            .map(|(intent, (instrument, since))| (intent.clone(), instrument.clone(), *since))
+            .collect();
+        for (intent, instrument, since) in past {
+            self.sell_withheld.remove(&intent);
+            self.notice(format!(
+                "{PROTECTIVE_SELL_WITHHELD}: SELL {intent} on {instrument} was withheld {} s \
+                 behind the account's BUY cancels - past the chain's {} s resend window it \
+                 settles NOT_SENT and the runtime plans the exit again; check the broker's \
+                 BUYs on the symbol",
+                now_ns.saturating_sub(since) / 1_000_000_000,
+                window / 1_000_000_000
+            ));
         }
     }
 

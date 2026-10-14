@@ -1165,6 +1165,53 @@ fn a_sell_cancels_the_accounts_working_buy_on_its_symbol_first() {
     );
 }
 
+/// Re-audit 6b: a SELL withheld behind the account's BUY cancels has no time
+/// limit in the venue; past the chain's resend window an operator is told —
+/// once, in the status file — while the chain settles the attempt and the
+/// runtime plans the exit again.
+#[test]
+fn a_sell_withheld_past_the_resend_window_is_told_once() {
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let _buy = accepted_buy(&mut world, &io, &mut venue, "t-buy-held");
+    let sell = limit_plan(
+        "t-sell-held",
+        "lot-1",
+        Side::Sell,
+        5,
+        Purpose::ProtectiveExit,
+        0,
+        20,
+    );
+    let order = order_of(&sell, TimeInForce::Day);
+    let at = world.tick().unix_ns;
+    assert!(matches!(
+        venue.submit(&order, at),
+        BrokerSubmitOutcome::Withdrawn { .. }
+    ));
+    // Within the window: nothing said.
+    venue.poll(&book(&mut world), at + 1);
+    assert!(venue.status(&[], at + 1).operator_notices.is_empty());
+    // Past it: said, once.
+    let past = at + 31_000_000_000;
+    venue.poll(&book(&mut world), past);
+    let notices = venue.status(&[], past).operator_notices;
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|line| line.contains("PROTECTIVE_SELL_WITHHELD") && line.contains("t-sell-held"))
+            .count(),
+        1,
+        "{notices:?}"
+    );
+    venue.poll(&book(&mut world), past + 1);
+    assert_eq!(
+        venue.status(&[], past + 1).operator_notices.len(),
+        notices.len()
+    );
+}
+
 // ── the broker-side backup stop ─────────────────────────────────────────────
 
 /// The ledger as the goldens keep it: every write in order.

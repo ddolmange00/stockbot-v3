@@ -16,6 +16,9 @@ use stock_runtime::tape::DecisionTape;
 use super::{HostError, Result, Time, Wire};
 mod backup_stops;
 mod chain;
+// How long execd may send a withdrawn attempt again (`chain.rs`), read by the
+// live venue to tell an operator of a protective sell held past it (re-audit 6b).
+pub(crate) use chain::BROKER_RESEND_WINDOW_NS;
 mod research;
 mod runner;
 mod runner_facts;
