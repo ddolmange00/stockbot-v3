@@ -39,6 +39,11 @@ pub const SCHEMA: &str = "toss_account.v1";
 /// microseconds). An unchanged order row keeps its old `written_at_us`, so the
 /// rows alone cannot tell a fresh history from one the service stopped reading.
 pub const ORDERS_PULLED_KEY: &str = "orders_pulled_at_us";
+/// The schema of the `order_limits` row's document (written by
+/// `service::Service`'s limits read, read by the desk's order preview): what
+/// Toss itself states an order would meet — the commission rates, and per
+/// held symbol its sellable quantity and its price limits.
+pub const ORDER_LIMITS_SCHEMA: &str = "toss_order_limits.v1";
 /// How long a statement waits for the other side's lock.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -114,6 +119,11 @@ CREATE TABLE IF NOT EXISTS capital_flows (
   seq INTEGER PRIMARY KEY,
   flow_key TEXT NOT NULL,
   partition TEXT NOT NULL,
+  doc TEXT NOT NULL,
+  written_at_us INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS order_limits (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
   doc TEXT NOT NULL,
   written_at_us INTEGER NOT NULL
 ) STRICT;
@@ -272,6 +282,21 @@ impl Store {
     /// SQLite.
     pub fn put_attempt(&mut self, doc: &Value, now_us: i64) -> Result<()> {
         insert_attempt(&self.conn, doc, now_us)
+    }
+
+    /// Replaces the order limits row ([`ORDER_LIMITS_SCHEMA`]) — the latest
+    /// read only; the snapshot and its events never hold these values.
+    ///
+    /// # Errors
+    ///
+    /// SQLite.
+    pub fn put_order_limits(&mut self, doc: &Value, now_us: i64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO order_limits (id, doc, written_at_us) VALUES (1, ?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET doc = excluded.doc, written_at_us = excluded.written_at_us",
+            params![doc_text(doc), now_us],
+        )?;
+        Ok(())
     }
 
     /// `upsert_toss_orders`: every row with an `order_id`, replaced whole, and
@@ -728,6 +753,38 @@ impl Reader {
         // A read transaction: ending it releases the snapshot either way.
         let _ = self.conn.execute_batch("COMMIT");
         out
+    }
+
+    /// The order limits row and when it was written; `None` when none was
+    /// written — or the store predates the table (a reader never creates it).
+    ///
+    /// # Errors
+    ///
+    /// SQLite, or a stored document that is not JSON.
+    pub fn order_limits(&self) -> Result<Option<(Value, i64)>> {
+        let exists: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'order_limits'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Ok(None);
+        }
+        let row: Option<(String, i64)> = self
+            .conn
+            .query_row(
+                "SELECT doc, written_at_us FROM order_limits WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        match row {
+            Some((text, at)) => Ok(Some((parse_doc(&text)?, at))),
+            None => Ok(None),
+        }
     }
 
     /// Everything the account page reads, in one read transaction (one

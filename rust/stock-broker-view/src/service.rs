@@ -10,7 +10,10 @@
 //!     ─ snapshot + diff vs the latest ─ guard (only the allowlisted calls)
 //!     ─ attempt COMMITTING ─ commit {receipt + events, snapshot} (one transaction)
 //!     ─ GET orders OPEN + CLOSED (≤ 5 pages) → upsert
-//!     ─ attempt SUCCEEDED
+//!     ─ order limits: GET commissions (once a KST day), and per held symbol
+//!       GET sellable-quantity (every sync) and GET price-limits (once a KST
+//!       day) → the `order_limits` row, apart from the snapshot
+//!     ─ guard (only the allowlisted calls) ─ attempt SUCCEEDED
 //!  follow-up: entry reviews (+ analysis job) ─ daily P&L sample
 //!     ─ capital snapshot (+ USD/KRW when USD cash ≠ 0) + capital flow ─ buy-score freeze
 //! ```
@@ -30,6 +33,13 @@
 //!   the snapshot was already committed, so that sync's follow-up — and its
 //!   entry reviews — never ran).
 //! * The legacy desk surface rebuild is not a step (see `ledger`).
+//! * The order limits (lead 2026-10-14, the order window's preview of a Toss
+//!   account) are new: what Toss states a sell or a buy would meet. They are
+//!   kept in their own row, never in the snapshot — its identity and its
+//!   position events stay the holdings'. A read Toss refuses (an API error) is
+//!   that item's `error` {kind, status, code} and the rest go on; a token,
+//!   auth or transport failure stops the step (`stopped`), the sync stays
+//!   `SUCCEEDED`. Never an order call: the same guard checks every read.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -48,6 +58,7 @@ use crate::snapshot::{
     self, Cash, ContractError, PositionEvent, Receipt, Snapshot, StoredSnapshot, check_stored,
     parse_accounts, parse_holdings, pseudonymous_account_id,
 };
+use crate::store::ORDER_LIMITS_SCHEMA;
 use crate::store::{Store, StoreError};
 
 /// Contract string of the service (`stockctl health`).
@@ -258,6 +269,43 @@ pub struct Service<T: Transport, F: Transport> {
     salt: Vec<u8>,
     account_seq: i64,
     paths: Paths,
+    /// The order limits read once a KST day (module doc).
+    daily: DailyLimits,
+}
+
+/// The order limits that move once a day, kept for the KST day they were read.
+#[derive(Debug, Default)]
+struct DailyLimits {
+    /// The KST day they belong to.
+    day: String,
+    /// The account's commission rates (`rows`).
+    commissions: Option<Value>,
+    /// Price limits by symbol.
+    price_limits: std::collections::BTreeMap<String, Value>,
+}
+
+/// A read's failure in the limits row: the kind, the HTTP status and the API
+/// code — never a message or a URL.
+fn limits_error(error: &TossError) -> Value {
+    json!({
+        "kind": error.failure_kind(),
+        "status": error.http_status(),
+        "code": error.error_code(),
+    })
+}
+
+/// A failure that stops the limits step (every further read would meet it):
+/// anything but a refusal of that one read.
+fn stops(error: &TossError) -> bool {
+    !matches!(error, TossError::Api { .. })
+}
+
+/// A symbol Toss's query accepts (`^[A-Za-z0-9.\-]+$`, `stock_broker_toss::read`).
+fn query_symbol(symbol: &str) -> bool {
+    !symbol.is_empty()
+        && symbol
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
 }
 
 fn attempt_doc(
@@ -317,7 +365,122 @@ impl<T: Transport, F: Transport> Service<T, F> {
             salt: credentials.salt.bytes().to_vec(),
             account_seq,
             paths,
+            daily: DailyLimits::default(),
         }
+    }
+
+    /// The order limits of this sync (module doc): `toss_order_limits.v1`.
+    async fn read_limits(
+        &mut self,
+        account_id: &str,
+        positions: &[(String, String)],
+        observed_at: &str,
+    ) -> Value {
+        let day = crate::py::kst_date_of(observed_at).unwrap_or_default();
+        if self.daily.day != day {
+            self.daily = DailyLimits {
+                day: day.clone(),
+                ..DailyLimits::default()
+            };
+        }
+        let mut stopped: Option<Value> = None;
+        let commissions = match &self.daily.commissions {
+            Some(rows) => json!({"rows": rows, "read_on": day}),
+            None => match self.client.commissions(self.account_seq).await {
+                Ok(rows) => {
+                    let rows: Vec<Value> = rows
+                        .iter()
+                        .map(|row| {
+                            json!({
+                                "market": row.market_country.as_str(),
+                                "rate": row.commission_rate.to_string(),
+                                "start_date": row.start_date,
+                                "end_date": row.end_date,
+                            })
+                        })
+                        .collect();
+                    let rows = Value::Array(rows);
+                    self.daily.commissions = Some(rows.clone());
+                    json!({"rows": rows, "read_on": day})
+                }
+                Err(error) => {
+                    if stops(&error) {
+                        stopped = Some(limits_error(&error));
+                    }
+                    json!({"rows": null, "error": limits_error(&error)})
+                }
+            },
+        };
+        let mut symbols = serde_json::Map::new();
+        for (symbol, market) in positions {
+            if stopped.is_some() {
+                break;
+            }
+            let mut entry = serde_json::Map::new();
+            entry.insert("market".into(), json!(market));
+            if !query_symbol(symbol) {
+                entry.insert(
+                    "error".into(),
+                    json!({"kind": "InvalidSymbol", "status": null, "code": null}),
+                );
+                symbols.insert(symbol.clone(), Value::Object(entry));
+                continue;
+            }
+            match self
+                .client
+                .sellable_quantity(self.account_seq, symbol)
+                .await
+            {
+                Ok(quantity) => {
+                    entry.insert("sellable_quantity".into(), json!(quantity.to_string()));
+                }
+                Err(error) => {
+                    entry.insert("sellable_quantity".into(), Value::Null);
+                    entry.insert("sellable_error".into(), limits_error(&error));
+                    if stops(&error) {
+                        stopped = Some(limits_error(&error));
+                    }
+                }
+            }
+            if stopped.is_none() {
+                if let Some(limit) = self.daily.price_limits.get(symbol) {
+                    entry.insert("price_limit".into(), limit.clone());
+                } else {
+                    match self.client.price_limit(symbol).await {
+                        Ok(limit) => {
+                            let limit = json!({
+                                "upper": limit.upper_limit_price.map(|p| p.to_string()),
+                                "lower": limit.lower_limit_price.map(|p| p.to_string()),
+                                "currency": limit.currency.as_str(),
+                                "timestamp": limit.timestamp,
+                                "read_on": day,
+                            });
+                            self.daily
+                                .price_limits
+                                .insert(symbol.clone(), limit.clone());
+                            entry.insert("price_limit".into(), limit);
+                        }
+                        Err(error) => {
+                            entry.insert("price_limit".into(), Value::Null);
+                            entry.insert("price_limit_error".into(), limits_error(&error));
+                            if stops(&error) {
+                                stopped = Some(limits_error(&error));
+                            }
+                        }
+                    }
+                }
+            }
+            symbols.insert(symbol.clone(), Value::Object(entry));
+        }
+        json!({
+            "schema": ORDER_LIMITS_SCHEMA,
+            "account_id": account_id,
+            "observed_at": observed_at,
+            "kst_date": day,
+            "commissions": commissions,
+            "symbols": symbols,
+            "stopped": stopped,
+        })
     }
 
     fn rate_limits(&self) -> Value {
@@ -487,6 +650,13 @@ impl<T: Transport, F: Transport> Service<T, F> {
         let doc = snapshot.to_value();
         self.store.commit_sync(&receipt, &doc, now_us())?;
         let (orders, order_pages) = self.pull_orders().await;
+        let held: std::collections::BTreeMap<String, String> = snapshot
+            .positions
+            .iter()
+            .map(|p| (p.symbol.clone(), p.market.clone()))
+            .collect();
+        let held: Vec<(String, String)> = held.into_iter().collect();
+        let limits = self.read_limits(&account_id, &held, started).await;
         if unauthorized_calls(&self.client.requests) > 0 {
             return Err(failure(
                 "TossIsolationViolation",
@@ -506,6 +676,20 @@ impl<T: Transport, F: Transport> Service<T, F> {
         done.insert("position_count".into(), json!(snapshot.positions.len()));
         done.insert("last_snapshot_id".into(), json!(snapshot.snapshot_id));
         done.insert("order_pages".into(), order_pages);
+        // The limits row is auxiliary: its write failing is stated, never the sync's failure.
+        let limits_write = self
+            .store
+            .put_order_limits(&limits, now_us())
+            .err()
+            .map(|error| error.to_string());
+        done.insert(
+            "order_limits".into(),
+            json!({
+                "symbols": limits["symbols"].as_object().map_or(0, |m| m.len()),
+                "stopped": limits["stopped"],
+                "write_error": limits_write,
+            }),
+        );
         self.store.put_attempt(&Value::Object(done), now_us())?;
         let stored = check_stored(&doc)?;
         Ok((stored, receipt, orders))

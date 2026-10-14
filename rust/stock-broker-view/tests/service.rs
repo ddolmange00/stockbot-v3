@@ -1,7 +1,9 @@
 //! Two whole cycles over a scripted Toss (no socket): the committed rows are
 //! the Python producer's for the same responses, the follow-up opens and
 //! scales the entry reviews, queues the analysis jobs, writes the day's
-//! samples, and nothing but the allowlisted calls is ever made.
+//! samples, the order limits are read beside the snapshot (commissions and
+//! price limits once a KST day, the sellable quantity every sync), and nothing
+//! but the allowlisted calls is ever made.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -96,6 +98,30 @@ impl Transport for Scripted {
                 "orders": [self.fixture["orders"][0]["raw"]], "hasNext": true, "nextCursor": "c2"}})),
             "/api/v1/orders?status=CLOSED&limit=100&cursor=c2" => ok(&json!({"result": {
                 "orders": [self.fixture["orders"][1]["raw"]], "hasNext": false}})),
+            // The order limits (the spec's examples' shapes).
+            "/api/v1/commissions" => ok(&json!({"result": [
+                {"marketCountry": "KR", "commissionRate": "0.00015", "startDate": "2026-01-01", "endDate": null},
+                {"marketCountry": "US", "commissionRate": "0.001", "startDate": null, "endDate": null},
+            ]})),
+            other if other.starts_with("/api/v1/sellable-quantity?symbol=") => {
+                assert!(
+                    headers.iter().any(|(k, _)| *k == "X-Tossinvest-Account"),
+                    "the sellable quantity is the account's"
+                );
+                ok(&json!({"result": {"sellableQuantity": "7"}}))
+            }
+            "/api/v1/price-limits?symbol=AAPL" => ok(&json!({"result": {
+                "timestamp": "2026-10-14T09:00:00-04:00", "upperLimitPrice": null,
+                "lowerLimitPrice": null, "currency": "USD"}})),
+            other if other.starts_with("/api/v1/price-limits?symbol=") => {
+                assert!(
+                    !headers.iter().any(|(k, _)| *k == "X-Tossinvest-Account"),
+                    "a price limit is no account's"
+                );
+                ok(&json!({"result": {
+                    "timestamp": "2026-10-14T09:00:00+09:00", "upperLimitPrice": "91000",
+                    "lowerLimitPrice": "49000", "currency": "KRW"}}))
+            }
             other => panic!("unexpected read {other}"),
         }
     }
@@ -183,10 +209,37 @@ fn two_cycles_commit_the_python_rows_and_run_the_follow_up() {
                         || url.contains("/api/v1/holdings")
                         || url.contains("/api/v1/buying-power")
                         || url.contains("/api/v1/orders?status=")
+                        || url.contains("/api/v1/sellable-quantity?symbol=")
+                        || url.contains("/api/v1/commissions")
+                        || url.contains("/api/v1/price-limits?symbol=")
                         || url.contains("finance.yahoo.com"))),
             "{method} {url}"
         );
     }
+    // Commissions and price limits are read once a KST day (both cycles ran today); the
+    // sellable quantity every sync.
+    let count = |needle: &str| {
+        transport
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(_, url)| url.contains(needle))
+            .count()
+    };
+    assert_eq!(count("/api/v1/commissions"), 1);
+    let limit_reads: std::collections::BTreeSet<String> = transport
+        .calls
+        .borrow()
+        .iter()
+        .filter(|(_, url)| url.contains("/api/v1/price-limits?symbol="))
+        .map(|(_, url)| url.clone())
+        .collect();
+    assert_eq!(
+        limit_reads.len(),
+        count("/api/v1/price-limits?symbol="),
+        "one price-limit read per symbol per day"
+    );
+    assert!(count("/api/v1/sellable-quantity?symbol=") > limit_reads.len());
     let token_posts = transport
         .calls
         .borrow()
@@ -197,6 +250,26 @@ fn two_cycles_commit_the_python_rows_and_run_the_follow_up() {
 
     // What the desk reads.
     let mut reader = Reader::open(&paths.store()).unwrap().unwrap();
+    let (limits, _) = reader.order_limits().unwrap().expect("the limits row");
+    assert_eq!(limits["schema"], "toss_order_limits.v1");
+    assert_eq!(limits["stopped"], Value::Null);
+    assert_eq!(limits["commissions"]["rows"][0]["market"], "KR");
+    assert_eq!(limits["commissions"]["rows"][0]["rate"], "0.00015");
+    let held = limits["symbols"].as_object().unwrap();
+    assert!(!held.is_empty());
+    for (symbol, entry) in held {
+        assert_eq!(entry["sellable_quantity"], "7", "{symbol}");
+        if symbol == "AAPL" {
+            assert_eq!(
+                entry["price_limit"]["upper"],
+                Value::Null,
+                "US has no limit"
+            );
+        } else {
+            assert_eq!(entry["price_limit"]["upper"], "91000", "{symbol}");
+            assert_eq!(entry["price_limit"]["currency"], "KRW");
+        }
+    }
     let read = reader.read().unwrap();
     let (snapshot, _) = read.snapshot.unwrap();
     let mut expected = f["syncs"][1]["expected_snapshot"].clone();
