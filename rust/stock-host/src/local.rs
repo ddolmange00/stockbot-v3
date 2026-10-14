@@ -727,6 +727,12 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     } else {
         None
     };
+    // A task starts at below-normal CPU, I/O and memory priority (a loop so
+    // started stalled before, `supervisor::scheduling`): raised to normal, as
+    // stockctl raises its own before its children inherit it.
+    if options.adopted {
+        eprintln!("{}", crate::supervisor::scheduling::normalize());
+    }
     // The live role is execd's, under the live image alone — and that image
     // runs nothing else: the cold-boot inventory tells the two execds apart by
     // image name (`safety::AuthorityRole::LiveExecd`).
