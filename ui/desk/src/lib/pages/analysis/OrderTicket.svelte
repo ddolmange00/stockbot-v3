@@ -15,6 +15,9 @@
    * - 손절 올림(§9-3 STOP_RAISE, U8): 차트의 보유 손절선(그 로트에서 러너가 지키는 손절)을 끌면 올림 제안이 생긴다. 지금 손절 이하면
    *   보내기 전에 그 까닭으로 막고(올리기만), 위험 축소라 낡은 revision 도 통과한다. 원래 선은 러너가 적용을 확인한 뒤 장부를 다시
    *   읽을 때 옮겨진다(미리 옮기지 않는다). 서버가 이 명령을 내놓기 전에는 그 까닭과 함께 잠긴다.
+   * - 추가 매수(§9-3 ADD): 매수에서 보유 로트를 고르면 그 로트에 더 산다(대상 = 로트, revision = 로트 state_revision). 수익 중 ·
+   *   지정가 > 평단 · 손절 < 가격 · 처음 정한 1R 안 — 러너 규칙이고, 칸에서 이미 보이는 것만 보내기 전에 말한다. 1R 을 넘어 거부되면
+   *   영수증 아래 먼저 올릴 손절가로 손절 올림 제안을 만들 수 있다(보내는 것은 사람).
    * - 미체결(§9-3, 리드 10-15): 고른 계좌 장부의 이 종목 주문 — 사람이 낸 진행 중 주문만 취소 · 정정(러너 판독 그대로,
    *   WorkingOrders.svelte). 정정은 원주문 취소 뒤 새 주문이라 확정 전에 그 대가를 먼저 말한다.
    */
@@ -39,7 +42,20 @@
   import { orderPreviewPath, parseOrderPreview, rateText, type OrderPreviewEnvelope } from './orderPreview';
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
-  import { LANE_NOTE, PLAYBOOK_CHOICES, TIF_WORD, VENUE_WORD, fieldsOf, needsAmountConfirm, tifChoices, type HumanPlaybook, type Market } from './orderTicket';
+  import {
+    LANE_NOTE,
+    PLAYBOOK_CHOICES,
+    TIF_WORD,
+    VENUE_WORD,
+    addRuleWhy,
+    bandWhy,
+    fieldsOf,
+    needsAmountConfirm,
+    requiredStopOf,
+    tifChoices,
+    type HumanPlaybook,
+    type Market,
+  } from './orderTicket';
   import { say } from '../../glossary';
 
   /** 관리 방식의 이름 — 플레이북은 러너 플레이북 사전 그대로. */
@@ -124,6 +140,12 @@
   const openOrders = $derived((book?.data.open_orders ?? []).filter((o) => typeof o.instrument_id === 'string' && ids.has(o.instrument_id)));
   const working = $derived(openOrders.map(workingOrderOf).filter((o): o is WorkingOrder => o !== null));
   const lot = $derived<LotRow | null>(lots.find((l) => l.position_id === orderDraft.sellLot) ?? lots[0] ?? null);
+  /** 매수가 고른 보유 로트에 더 사는 것(ADD)인가. */
+  const adding = $derived(orderDraft.side === 'BUY' && orderDraft.add);
+  $effect(() => {
+    // 장부를 읽었는데 이 종목 보유 로트가 없으면 추가 매수는 없다 — 새 로트 진입으로.
+    if (orderDraft.add && book && lots.length === 0) orderDraft.add = false;
+  });
 
   // ── 손절 올림(STOP_RAISE) — 보유 로트의 러너 손절을 차트에 그리고, 끈 자리를 올림 제안으로 ──
   $effect(() => {
@@ -210,8 +232,8 @@
       price: previewPrice,
       qty: orderDraft.qty.trim() || null,
       order_type: orderDraft.type,
-      playbook: orderDraft.side === 'BUY' ? orderDraft.playbook : null,
-      stop_line: orderDraft.stop.trim() || null,
+      playbook: orderDraft.side === 'BUY' && !orderDraft.add ? orderDraft.playbook : null,
+      stop_line: orderDraft.side === 'BUY' && orderDraft.add ? null : orderDraft.stop.trim() || null,
     };
     if (!shown || !account) return;
     const mine = ++previewSeq;
@@ -224,7 +246,8 @@
   });
   const pv = $derived(preview?.data.account_id === acct?.account_id ? (preview?.data ?? null) : null);
 
-  let sends = $state.raw<{ send: CommandSend; label: string }[]>([]);
+  /** lot = 추가 매수의 대상 로트(1R 거부 때 손절 올림 제안을 그 로트로). */
+  let sends = $state.raw<{ send: CommandSend; label: string; lot: string | null }[]>([]);
   onDestroy(() => sends.forEach((s) => s.send.dispose()));
   /** 실거래 밀어서 확정 — 보낸 그 명령의 영수증 phase 를 따른다(끝나면 칸을 고칠 때 새 손잡이). */
   let pending = $state.raw<CommandSend | null>(null);
@@ -242,13 +265,17 @@
     if (!cmd) return { ok: false, why: '명령 표면을 아직 읽지 못함' };
     if (!acct) return { ok: false, why: cmd.order_accounts_blank_reason ?? `${market === 'KR' ? '국장' : '미장'} 주문 계좌가 없음` };
     if (!built) return { ok: false, why: null };
-    if (!built.ok) return { ok: false, why: orderDraft.side === 'BUY' && idWhy ? idWhy : built.why };
+    if (!built.ok) return { ok: false, why: orderDraft.side === 'BUY' && !adding && idWhy ? idWhy : built.why };
     const row = acct.commands.find((c) => c.kind === built.kind);
     if (!row) return { ok: false, why: acct.commands_blank_reason ?? '이 주문 명령을 지금 내놓지 않음' };
     if (!row.allowed) return { ok: false, why: reasonText(row.blank_reason) };
     if (acct.lane === 'LIVE' && !liveOn) return { ok: false, why: '실거래 꺼짐 — 자동매매 페이지에서 이 계좌를 켜야 보낸다' };
-    if (orderDraft.side === 'SELL' && !lot) return { ok: false, why: '이 계좌에 이 종목의 보유 로트가 없음' };
-    if (orderDraft.side === 'BUY' && acct.revision === null) return { ok: false, why: `현재 revision 값 없음 — ${reasonText(acct.revision_blank_reason)}` };
+    if ((orderDraft.side === 'SELL' || adding) && !lot) return { ok: false, why: '이 계좌에 이 종목의 보유 로트가 없음' };
+    if (orderDraft.side === 'BUY' && !adding && acct.revision === null) return { ok: false, why: `현재 revision 값 없음 — ${reasonText(acct.revision_blank_reason)}` };
+    const addWhy = addRuleWhy(draft, lot);
+    if (addWhy) return { ok: false, why: addWhy };
+    const outside = bandWhy(orderDraft.type, orderDraft.limit, pv?.band ?? null);
+    if (outside) return { ok: false, why: outside };
     if (amountConfirmNeeded && !amountOk) return { ok: false, why: '금액을 한 번 더 확인한다' };
     if (reason.trim() === '') return { ok: false, why: '사유를 적는다(원장 옆 사유 기록에 남는다)' };
     if (!cmd.csrf_token) return { ok: false, why: reasonText(cmd.blank_reason) };
@@ -260,12 +287,14 @@
     if (!gate.ok || !acct || !built?.ok || !cmd?.csrf_token) return;
     const token = cmd.csrf_token;
     const sell = orderDraft.side === 'SELL';
-    const target = sell && lot ? { kind: 'POSITION', id: lot.position_id } : acct.target;
-    const revision = sell && lot ? lot.state_revision : acct.revision;
+    // 매도 · 추가 매수는 보유 로트가 대상(그 로트의 revision), 신규 매수는 계좌(SYSTEM, 계좌 제어 revision).
+    const onLot = sell || adding ? lot : null;
+    const target = onLot ? { kind: 'POSITION', id: onLot.position_id } : acct.target;
+    const revision = onLot ? onLot.state_revision : acct.revision;
     if (revision === null) return;
     const send = new CommandSend(newCommandId(cmd.limits.id_prefix, Date.now(), Math.random));
-    const verb = sell ? (built.kind === 'EXIT' ? '청산' : '줄이기') : '매수';
-    sends = [{ send, label: `${verb} · ${acct.account_id}` }, ...sends].slice(0, RECEIPTS);
+    const verb = sell ? (built.kind === 'EXIT' ? '청산' : '줄이기') : adding ? '추가 매수' : '매수';
+    sends = [{ send, label: `${verb} · ${acct.account_id}`, lot: adding && onLot ? onLot.position_id : null }, ...sends].slice(0, RECEIPTS);
     pending = send;
     void send.send(token, {
       command_id: send.commandId,
@@ -273,7 +302,7 @@
       target,
       expected_revision: revision,
       reason: reason.trim(),
-      ...(sell ? { account: acct.account_id } : {}),
+      ...(onLot ? { account: acct.account_id } : {}),
       payload: built.fields,
     });
   }
@@ -311,7 +340,7 @@
     const y = Math.max(0, Math.min(p.y, window.innerHeight - 48));
     return `left:${x}px;top:${y}px`;
   });
-  const verb = $derived(orderDraft.side === 'BUY' ? '매수' : orderDraft.sellAll ? '청산' : '매도');
+  const verb = $derived(orderDraft.side === 'BUY' ? (adding ? '추가 매수' : '매수') : orderDraft.sellAll ? '청산' : '매도');
 </script>
 
 {#if shown}
@@ -372,15 +401,22 @@
           </div>
         </div>
 
-        {#if orderDraft.side === 'SELL'}
+        {#if orderDraft.side === 'BUY' && lots.length}
+          <div class="seg2" role="group" aria-label="새 로트 · 추가 매수">
+            <button type="button" aria-pressed={!orderDraft.add} onclick={() => (orderDraft.add = false)}>새 로트 진입</button>
+            <button type="button" aria-pressed={orderDraft.add} onclick={() => (orderDraft.add = true)}>보유 로트에 추가</button>
+          </div>
+        {/if}
+
+        {#if orderDraft.side === 'SELL' || adding}
           {#if lots.length}
             <label class="fld">
               보유 로트
               <select bind:value={orderDraft.sellLot}>
-                {#each lots as l (l.position_id)}<option value={l.position_id}>{l.qty}주 · 평단 {l.avg_price}</option>{/each}
+                {#each lots as l (l.position_id)}<option value={l.position_id}>{l.qty}주 · 평단 {l.avg_price}{l.stop ? ` · 손절 ${l.stop}` : ''}</option>{/each}
               </select>
             </label>
-            <label class="check"><input type="checkbox" bind:checked={orderDraft.sellAll} /> 전량(청산)</label>
+            {#if orderDraft.side === 'SELL'}<label class="check"><input type="checkbox" bind:checked={orderDraft.sellAll} /> 전량(청산)</label>{/if}
           {:else}
             <p class="note">{book ? '이 계좌에 이 종목의 보유 로트가 없음' : '계좌 장부를 읽는 중'}</p>
           {/if}
@@ -392,7 +428,9 @@
           {/if}
           <label class="fld">지정가<input class="num" inputmode="decimal" bind:value={orderDraft.limit} disabled={orderDraft.type !== 'LIMIT'} placeholder={orderDraft.type === 'LIMIT' ? '' : '시장가'} /></label>
         </div>
-        {#if orderDraft.side === 'BUY'}
+        {#if adding}
+          <p class="sub">추가 매수 — 수익 중일 때만 · 지정가가 평단보다 위 · 손절이 가격보다 아래 · 처음 정한 1R 안에서(러너 규칙). 손절 · 익절 · 관리 방식은 그 로트의 것 그대로. 1R 을 넘으면 러너가 거부하며 먼저 올릴 손절가를 알려 준다</p>
+        {:else if orderDraft.side === 'BUY'}
           <div class="row2">
             <label class="fld">손절선<em>필수</em><input class="num" inputmode="decimal" bind:value={orderDraft.stop} /></label>
             <label class="fld">익절선<input class="num" inputmode="decimal" bind:value={orderDraft.tp} placeholder="없음" /></label>
@@ -418,10 +456,10 @@
           {#if pv && orderDraft.side === 'BUY' && orderDraft.type === 'MARKET'}
             {@const mc = pv.market_ceiling}
             <!-- §9-3 H2 ②: 시장가 매수는 최대 체결가가 있는 지정가로 나간다 — 서버가 러너와 같은 함수로 낸 추정. -->
-            <p class="pr"><span>주문 방식</span><b>{mc ? `시장가 (최대 체결가 ≈ ${mc.ceiling}, +${mc.cap_pct}%)` : `시장가 — ${reasonText(pv.market_ceiling_blank_reason)}`}</b></p>
+            <p class="pr"><span>주문 방식</span><b>{mc ? `시장가 (최대 체결가 ≈ ${mc.ceiling}, +${mc.cap_pct}%${mc.at_upper ? ' · 상한가에서 멈춤' : ''})` : `시장가 — ${reasonText(pv.market_ceiling_blank_reason)}`}</b></p>
             {#if mc}<p class="sub">매도 1호가 {mc.basis.ask}{#if mc.basis.observed_at} · {kstStamp(mc.basis.observed_at, now.ms)}{/if} 기준 추정 — 러너가 주문을 낼 때 그때의 매도 1호가로 다시 정하고, 넘는 수량은 그 가격에 걸려 남는다(취소 · 정정 가능)</p>{/if}
           {/if}
-          {#if pv && orderDraft.side === 'BUY' && orderDraft.playbook !== 'none'}
+          {#if pv && orderDraft.side === 'BUY' && !adding && orderDraft.playbook !== 'none'}
             {@const pz = pv.playbook_zone}
             <!-- §9-3 X3: 플레이북 진입의 무효선 X — 러너가 게시한 합류 띠로 러너와 같은 함수가 낸 추정. -->
             <p class="pr" class:warn={pz?.below_entry === false}>
@@ -480,10 +518,19 @@
             {#if s.send.refused}<p class="why">보내지 않음 — {s.send.refused.message}</p>{/if}
             {#if s.send.unknown}<p class="why">결과 미확정 — 영수증 확인 {s.send.unknown === 'checking' ? '중' : '불가 — 명령 기록에서 다시 확인'}</p>{/if}
             {#if s.send.receipt}<CommandReceipt receipt={s.send.receipt} />{/if}
+            {#if s.lot && s.send.receipt?.handoff}
+              {@const need = requiredStopOf(s.send.receipt.handoff.cause, market)}
+              {#if need}
+                {@const target = s.lot}
+                <!-- §9-3 lead 10-15: 1R 을 넘어 거부된 추가 매수 — 먼저 올릴 손절가로 손절 올림 제안(위 칸에서 사유를 적고 보낸다). -->
+                <p class="sub">이 추가 매수는 처음 정한 1R 을 넘는다 — 손절을 {need} 이상으로 먼저 올리면 그 안에 든다</p>
+                <button type="button" class="tb" onclick={() => (orderDraft.raise = { position_id: target, price: need })}>손절 {need} 로 올림 제안 만들기</button>
+              {/if}
+            {/if}
           </div>
         {/each}
 
-        <WorkingOrders orders={working} {acct} {liveOn} loaded={book !== null} />
+        <WorkingOrders orders={working} {acct} {liveOn} {market} band={pv?.band ?? null} loaded={book !== null} />
       </div>
     </section>
   {/if}

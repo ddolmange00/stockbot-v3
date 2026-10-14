@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { fieldsOf, linesOf, needsAmountConfirm, priceString, tifChoices, type Draft } from './orderTicket';
+import {
+  addRuleWhy,
+  bandWhy,
+  fieldsOf,
+  linesOf,
+  modifyNeedsAmountConfirm,
+  needsAmountConfirm,
+  priceString,
+  requiredStopOf,
+  tifChoices,
+  type Draft,
+} from './orderTicket';
 
 const buy: Draft = { market: 'KR', side: 'BUY', type: 'LIMIT', qty: '10', limit: '71200', stop: '68000', tp: '80000', tif: 'DAY', sellAll: false, playbook: 'none' };
 
@@ -57,5 +68,49 @@ describe('주문 창 칸 규칙(§9-6)', () => {
     expect(needsAmountConfirm('LIVE', { ...buy, qty: '1405' })).toBe(true);
     expect(needsAmountConfirm('LIVE', { ...buy, type: 'MARKET' })).toBe(true);
     expect(needsAmountConfirm('LIVE', { ...buy, market: 'US' })).toBe(true);
+  });
+});
+
+describe('추가 매수(ADD, §9-3)', () => {
+  const add: Draft = { ...buy, add: true, limit: '72000', qty: '5' };
+  it('고른 로트에 수량 · 방식 · 조건만 싣는다(손절 · 익절 · 관리 방식은 로트의 것)', () => {
+    expect(fieldsOf(add, 'SHADOW', null, false)).toEqual({ ok: true, kind: 'ADD', fields: { qty: '5', order_type: 'LIMIT', tif: 'DAY', limit_price: '72000' } });
+    expect(fieldsOf({ ...add, qty: '0' }, 'SHADOW', null, false).ok).toBe(false);
+    expect(linesOf(add).map((l) => l.key)).toEqual(['limit']);
+  });
+  it('러너가 거부할 것이 보이는 지정가는 그 까닭 한 줄 — 평단 이하 · 지금 손절 이하', () => {
+    const lot = { avg_price: '70000', stop: '71000' };
+    expect(addRuleWhy(add, lot)).toBeNull();
+    expect(addRuleWhy({ ...add, limit: '70000' }, lot)).toContain('평단(70000) 이하');
+    expect(addRuleWhy({ ...add, limit: '70500' }, { avg_price: '70000', stop: '71000' })).toContain('손절(71000) 이하');
+    expect(addRuleWhy({ ...add, type: 'MARKET' }, lot)).toBeNull();
+    expect(addRuleWhy(buy, lot)).toBeNull();
+  });
+  it('1R 거부 문장에서 먼저 올릴 손절가를 시장 자릿수로 읽는다', () => {
+    const kr = "ADD_REFUSED: RISK_BUDGET: the stop 68000 must rise to 69500 or above first - the add's 5 at 72000 would take the lot past the 1R 30000 its entry chose";
+    expect(requiredStopOf(kr, 'KR')).toBe('69500');
+    const us = "ADD_REFUSED: RISK_BUDGET: the stop 1180000 must rise to 1234500 or above first - the add's 3 at 1300000 would take the lot past the 1R 90000 its entry chose";
+    expect(requiredStopOf(us, 'US')).toBe('123.45');
+    expect(requiredStopOf('ADD_REFUSED: RISK_BUDGET: the stop - must rise to - or above first - x', 'KR')).toBeNull();
+    expect(requiredStopOf('ADD_REFUSED: PLAN_LIVE: x', 'KR')).toBeNull();
+  });
+});
+
+describe('가격 제한폭 · 정정 금액 재확인(리드 10-15)', () => {
+  const band = { upper: '91000', lower: '49000' };
+  it('지정가가 오늘 제한폭 밖이면 보내기 전에 그 까닭', () => {
+    expect(bandWhy('LIMIT', '91100', band)).toContain('상한가(91000) 위');
+    expect(bandWhy('LIMIT', '48900', band)).toContain('하한가(49000) 아래');
+    expect(bandWhy('LIMIT', '70000', band)).toBeNull();
+    expect(bandWhy('MARKET', '99999', band)).toBeNull();
+    expect(bandWhy('LIMIT', '99999', null)).toBeNull();
+  });
+  it('정정은 새 금액으로 다시 확인 — 실거래 1억 원 이상 · 미장 · 값 없음', () => {
+    const order = { qty: '1000', limit_price: '70000' };
+    expect(modifyNeedsAmountConfirm('PAPER', 'KR', order, { qty: '5000' })).toBe(false);
+    expect(modifyNeedsAmountConfirm('LIVE', 'KR', order, { limit_price: '69000' })).toBe(false);
+    expect(modifyNeedsAmountConfirm('LIVE', 'KR', order, { qty: '1500' })).toBe(true);
+    expect(modifyNeedsAmountConfirm('LIVE', 'US', order, { qty: '2' })).toBe(true);
+    expect(modifyNeedsAmountConfirm('LIVE', 'KR', { qty: '10', limit_price: null }, { qty: '12' })).toBe(true);
   });
 });

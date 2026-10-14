@@ -1709,7 +1709,8 @@ impl Gate {
                     .map(|r| {
                         let id = r.command().command_id().as_str();
                         let (asked, blank) = asked_of(&journal, id);
-                        let handoff = handoffs.handoff(id, market_buy(asked));
+                        let handoff =
+                            handoffs.handoff(id, market_buy(asked), protective(asked, Some(r)));
                         receipt_value(id, asked, blank, Some(r), None, false, None, handoff)
                     })
                     .collect();
@@ -1998,7 +1999,9 @@ fn order_fields(kind: &str) -> &'static [&'static str] {
             "confirm_high_value",
         ],
         "EXIT" => &["order_type", "limit_price", "tif", "confirm_high_value"],
-        "ORDER_MODIFY" => &["qty", "limit_price"],
+        // A correction's own amount confirmation (lead 10-15): the person confirmed the original
+        // amount, not the new one.
+        "ORDER_MODIFY" => &["qty", "limit_price", "confirm_high_value"],
         "STOP_RAISE" => &["stop"],
         _ => &[],
     }
@@ -2113,7 +2116,11 @@ fn order_payload(
     if let Some(key) = required.iter().copied().find(|key| !present.contains(key)) {
         return Err(missing(key));
     }
-    if kind == "ORDER_MODIFY" && present.is_empty() {
+    if kind == "ORDER_MODIFY"
+        && !present
+            .iter()
+            .any(|key| matches!(*key, "qty" | "limit_price"))
+    {
         return Err(unprocessable(
             "DESK_ORDER_FIELD_MISSING",
             "정정은 수량이나 지정가 중 하나는 바꾼다",
@@ -2324,6 +2331,16 @@ fn asked_of<'j>(
 
 /// Whether the asked command is a market buy (`NEW_ENTRY` / `ADD` with `MARKET`): the runner
 /// sends it as a LIMIT at its ceiling (§9-3 H2 ②), which its order's limit then is.
+/// Whether the command is a protective sell (`REDUCE`, `EXIT` — the runtime's protective
+/// handoff), whose `FILL` · `RECONCILE` · `EXPIRY` are the protection's: the ledger's kind, else
+/// the asked one.
+fn protective(asked: Option<&Asked>, record: Option<&CommandRecord>) -> bool {
+    let kind = record
+        .map(|r| r.command().kind().code())
+        .or_else(|| asked.map(|a| a.kind.as_str()));
+    matches!(kind, Some("REDUCE" | "EXIT"))
+}
+
 fn market_buy(asked: Option<&Asked>) -> bool {
     asked.is_some_and(|a| {
         matches!(a.kind.as_str(), "NEW_ENTRY" | "ADD")
@@ -2486,7 +2503,11 @@ impl Gate {
         if asked.is_none() && record.is_none() && !in_flight && door_error.is_none() {
             return None;
         }
-        let handoff = HandoffReader::open(&setup.config.state_dir).handoff(id, market_buy(asked));
+        let handoff = HandoffReader::open(&setup.config.state_dir).handoff(
+            id,
+            market_buy(asked),
+            protective(asked, record.as_ref()),
+        );
         Some(receipt_value(
             id,
             asked,
@@ -3350,6 +3371,19 @@ mod tests {
         assert!(order_payload("ORDER_MODIFY", "KR", Some(&price)).is_ok());
         assert_eq!(
             refused("ORDER_MODIFY", "KR", json!({})),
+            "DESK_ORDER_FIELD_MISSING"
+        );
+        // Its own amount confirmation rides with a change, never alone (lead 10-15).
+        assert!(
+            order_payload(
+                "ORDER_MODIFY",
+                "KR",
+                Some(&ask(json!({"qty": "1500", "confirm_high_value": true})))
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            refused("ORDER_MODIFY", "KR", json!({"confirm_high_value": true})),
             "DESK_ORDER_FIELD_MISSING"
         );
         // A held lot's stop raise (§9-3): its new stop alone, at the market's

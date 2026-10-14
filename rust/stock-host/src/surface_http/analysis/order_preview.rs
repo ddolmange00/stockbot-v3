@@ -12,7 +12,7 @@
 //! | `broker_cash` | paper / live: the cash its execd last published, as its status file restates it (`paper_venue_status.json` / `live-execd/live_venue_status.json`); Shadow: not applicable — its limit is the ledger (`buying_power_rule`) |
 //! | `broker_limits` | live (Toss): what Toss itself states, as the broker view last read it (`data/state/toss_account.sqlite` `order_limits`, `toss_order_limits.v1`, read-only): the symbol's sellable quantity and price limits when the account holds it, the account's commission rate for the market today; paper · Shadow: not applicable |
 //! | `playbook_zone` | a `BUY` whose `playbook` is `PB_PULL` / `PB_BRK` (§9-3 X3, de 9c9b176ad) with its `stop_line`: the zone the runner's playbook runs on — the runner's published `STRUCTURE.CONFLUENCE` fact of the instrument (`runner_structure_confluence`, read through `composition::human::playbook_band_of`: `HEALTHY` only, the band holding the price, else the support below) — and its `X` (`composition::human::playbook_x`: the band's low floored onto the tick grid, above the stop line, the runner's own refusal codes otherwise), with whether `X` is below the entry: the limit, or a market buy's ceiling estimate above. The runner judges again on its own view at the tick, so this is an estimate |
-//! | `market_ceiling` | a `MARKET` buy only (`order_type=MARKET`, §9-3 H2 ②): it goes out as a `LIMIT` at `ask × (1 + cap)` floored onto the tick grid — `composition::human::market_ceiling` over the active `HUMAN_MANUAL` package's cap (`ActiveChaseCap`, `runtime.sqlite`'s registry, one reader for the process), the same function the runner calls. The reservation here is the collector's best ask (`live_view.v2.sqlite`) with its own instant, held to the deployment's `quote_max_age_ns` as the runner's gates hold theirs (`QUOTE_ABSENT` · `QUOTE_UNUSABLE`); the runner takes the best ask again at the tick that issues the order, so this is an estimate (`estimate: true`) — the binding ceiling is on the receipt |
+//! | `market_ceiling` | a `MARKET` buy only (`order_type=MARKET`, §9-3 H2 ②): it goes out as a `LIMIT` at `ask × (1 + cap)` floored onto the tick grid and at most the session's upper limit (KR 상한가, this answer's `band.upper` — none when the band is unknown or on US, as the runner clamps nothing then; an ask above it is `ASK_ABOVE_UPPER_LIMIT`) — `composition::human::market_ceiling_under` (de 682a4d5fa, audit #4 L7) over the active `HUMAN_MANUAL` package's cap (`ActiveChaseCap`, `runtime.sqlite`'s registry, one reader for the process), the same function the runner calls. The reservation here is the collector's best ask (`live_view.v2.sqlite`) with its own instant, held to the deployment's `quote_max_age_ns` as the runner's gates hold theirs (`QUOTE_ABSENT` · `QUOTE_UNUSABLE`); the runner takes the best ask again at the tick that issues the order, so this is an estimate (`estimate: true`) — the binding ceiling is on the receipt |
 //!
 //! A cell that cannot be stated is `null` with its cause — the band's are the runner's own codes
 //! (`NO_REFERENCE_CLOSE`, `CA_UNRESOLVED`, `REFERENCE_INVALID`, `NO_FIXED_LIMIT`). Buying power is
@@ -35,7 +35,7 @@ use super::Instrument;
 use super::chart;
 use crate::composition::human::{
     ActiveChaseCap, HUMAN_MANUAL, HUMAN_PACKAGE_NOT_ACTIVE, HUMAN_PLAYBOOK_X_NOT_ABOVE_STOP,
-    HUMAN_PLAYBOOK_ZONES_UNREAD, HumanRefusal, QUOTE_ABSENT, QUOTE_UNUSABLE, market_ceiling,
+    HUMAN_PLAYBOOK_ZONES_UNREAD, HumanRefusal, QUOTE_ABSENT, QUOTE_UNUSABLE, market_ceiling_under,
     playbook_band_of, playbook_x,
 };
 use crate::composition::plan::{
@@ -203,13 +203,14 @@ fn tick(market: MarketId, price: Option<Fixed>) -> (Value, Value) {
     }
 }
 
-/// The KR band cell (module doc): `Ok(cell)` or the runner's cause code with why.
+/// The KR band cell (module doc): `Ok((cell, the upper limit))` or the runner's cause code with
+/// why.
 fn band(
     store: &Store,
     inst: &Instrument,
     market: MarketId,
     now_ns: i64,
-) -> Result<Value, (&'static str, String)> {
+) -> Result<(Value, Fixed), (&'static str, String)> {
     if market != MarketId::Kr {
         return Err((NO_FIXED_LIMIT, "미장은 고정 가격 제한폭이 없음".into()));
     }
@@ -282,14 +283,17 @@ fn band(
         ))?;
     let (upper, lower) = stock_data::order_price::kr_limit_prices(reference)
         .map_err(|error| (REFERENCE_INVALID, error.to_string()))?;
-    Ok(json!({
-        "lower": fixed(lower),
-        "upper": fixed(upper),
-        "reference": fixed(reference),
-        "reference_close": fixed(prior_close),
-        "reference_date": previous.to_string(),
-        "ex_day_actions": actions.len(),
-    }))
+    Ok((
+        json!({
+            "lower": fixed(lower),
+            "upper": fixed(upper),
+            "reference": fixed(reference),
+            "reference_close": fixed(prior_close),
+            "reference_date": previous.to_string(),
+            "ex_day_actions": actions.len(),
+        }),
+        upper,
+    ))
 }
 
 /// The account's lane and its execd status file, from the deployment's shadow config.
@@ -682,15 +686,17 @@ fn collector_ask(
         .map_err(|error| error.to_string())
 }
 
-/// The market buy's ceiling cell (module doc): `(cell, blank reason, the ceiling)`.
+/// The market buy's ceiling cell (module doc): `(cell, blank reason, the ceiling)`; `upper` = the
+/// session's upper limit when the band is known (KR), the clamp the runner applies.
 fn ceiling_cell(
     store: &Store,
     market: MarketId,
     symbol: &str,
     max_age_ns: i64,
     now_ns: i64,
+    upper: Option<Fixed>,
 ) -> (Value, Value, Option<Fixed>) {
-    match ceiling_of(store, market, symbol, max_age_ns, now_ns) {
+    match ceiling_of(store, market, symbol, max_age_ns, now_ns, upper) {
         Ok((cell, ceiling)) => (cell, Value::Null, Some(ceiling)),
         Err(why) => (Value::Null, why, None),
     }
@@ -703,6 +709,7 @@ fn ceiling_of(
     symbol: &str,
     max_age_ns: i64,
     now_ns: i64,
+    upper: Option<Fixed>,
 ) -> Result<(Value, Fixed), Value> {
     let Some(state_dir) = store.runtime_config().state_dirs.first() else {
         return Err(cause_blank(
@@ -751,6 +758,9 @@ fn ceiling_of(
             .to_string();
         let text = if cause == HUMAN_PACKAGE_NOT_ACTIVE {
             "사람 주문 패키지가 활성 상태가 아님 — 최대 체결가를 정할 수 없음".to_string()
+        } else if cause == "ASK_ABOVE_UPPER_LIMIT" {
+            "매도 1호가가 오늘 상한가 위 — 이 가격으로는 살 수 없어 러너가 시장가 매수를 거부한다"
+                .to_string()
         } else {
             format!("최대 체결가를 정할 수 없음 — {refusal}")
         };
@@ -760,10 +770,14 @@ fn ceiling_of(
         Ok(cap) => cap,
         Err(refusal) => return Err(refused(refusal)),
     };
-    match market_ceiling(market, ask, cap_ppm) {
+    match market_ceiling_under(market, ask, cap_ppm, upper) {
         Ok(ceiling) => Ok((
             json!({
                 "ceiling": fixed(ceiling),
+                // The session's upper limit the runner clamps at (KR, band known), and whether the
+                // ceiling stopped there.
+                "upper_limit": upper.map(fixed),
+                "at_upper": upper.is_some_and(|u| u.normalize_to(ceiling.scale()).is_ok_and(|u| u == ceiling)),
                 "cap_ppm": cap_ppm,
                 "cap_pct": f64::from(cap_ppm) / 10_000.0,
                 "package": HUMAN_MANUAL,
@@ -929,15 +943,18 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
     })?;
     let currency = if market == MarketId::Kr { "KRW" } else { "USD" };
     let (tick, tick_why) = tick(market, q.price);
-    let (band, band_why) = match band(store, inst, market, now_ns) {
-        Ok(cell) => (cell, Value::Null),
+    // The band's upper limit is the market buy's clamp below (none = the runner clamps nothing).
+    let (band, band_why, upper) = match band(store, inst, market, now_ns) {
+        Ok((cell, upper)) => (cell, Value::Null, Some(upper)),
         Err((code, why)) if code == NO_FIXED_LIMIT => (
             Value::Null,
             json!({"code": "NOT_APPLICABLE", "cause": code, "text": why}),
+            None,
         ),
         Err((code, why)) => (
             Value::Null,
             json!({"code": "UNJUDGEABLE", "cause": code, "text": why}),
+            None,
         ),
     };
     let (fee, fee_why) = match (shadow.order_fees(&q.account), q.price, q.qty) {
@@ -978,6 +995,7 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
             &inst.symbol,
             shadow.quote_max_age_ns(),
             now_ns,
+            upper,
         )
     } else {
         (
@@ -1155,10 +1173,34 @@ mod tests {
                 .0,
             QUOTE_UNUSABLE
         );
-        // de's worked example: KR 70,000 at 3 % is 72,100.
+        // de's worked example: KR 70,000 at 3 % is 72,100 — with no limit known, nothing clamps.
         assert_eq!(
-            market_ceiling(MarketId::Kr, ask, 30_000).unwrap(),
+            market_ceiling_under(MarketId::Kr, ask, 30_000, None).unwrap(),
             Fixed::new(72_100, 0).unwrap()
+        );
+        // 682a4d5fa: at most the session's upper limit (here 71,500), never below the ask; an
+        // ask above the limit is refused.
+        assert_eq!(
+            market_ceiling_under(
+                MarketId::Kr,
+                ask,
+                30_000,
+                Some(Fixed::new(71_500, 0).unwrap())
+            )
+            .unwrap(),
+            Fixed::new(71_500, 0).unwrap()
+        );
+        let above = market_ceiling_under(
+            MarketId::Kr,
+            ask,
+            30_000,
+            Some(Fixed::new(69_900, 0).unwrap()),
+        )
+        .unwrap_err();
+        assert!(
+            above.cause.starts_with("ASK_ABOVE_UPPER_LIMIT"),
+            "{}",
+            above.cause
         );
     }
 

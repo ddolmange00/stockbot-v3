@@ -77,6 +77,8 @@ describe('주문 미리보기(ui.order_preview.v1)', () => {
     const got = parseOrderPreview(envelope(market)).data;
     expect(got.market_ceiling).toEqual({
       ceiling: '72100',
+      upper_limit: null,
+      at_upper: false,
       cap_pct: 3,
       estimate: true,
       basis: { ask: '70000', observed_at: '2026-10-15T01:00:00.000000Z', source: '수집기 실시간 호가의 매도 1호가' },
@@ -86,6 +88,9 @@ describe('주문 미리보기(ui.order_preview.v1)', () => {
     ).data;
     expect(limit.market_ceiling).toBeNull();
     expect(limit.market_ceiling_blank_reason).toContain('시장가 매수에만');
+    // 682a4d5fa: 상한가에서 멈춘 최대 체결가.
+    const clamped = parseOrderPreview(envelope({ ...market, market_ceiling: { ...market.market_ceiling, ceiling: '71500', upper_limit: '71500', at_upper: true } })).data;
+    expect(clamped.market_ceiling).toMatchObject({ ceiling: '71500', upper_limit: '71500', at_upper: true });
     expect(parseOrderPreview(envelope(data)).data.market_ceiling).toBeNull();
     expect(orderPreviewPath({ market: 'KR', symbol: '005930', account: 'A', side: 'BUY', price: null, qty: null, order_type: 'MARKET' })).toContain('order_type=MARKET');
   });

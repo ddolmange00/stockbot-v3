@@ -18,9 +18,11 @@
 //! | `ORDER_GONE` | a correction cancelled the original and its replacement was not issued (`MODIFY_REPLACE_REFUSED`) or was denied (`MODIFY_REPLACED`, the replacement `REJECTED`) |
 //! | `ORDER_STANDS` | `MODIFY_CANCEL_REFUSED`: the venue refused the cancel, the original stands |
 //! | `FILLED_NO_REPLACE` | `MODIFY_FILLED_NO_REPLACE`: fills before the cancel ack left nothing to replace |
+//! | `ORDER_ENDED` | `HUMAN_ORDER_ENDED`: the order a cancel or a correction named had ended (`cause` its bare state `FILLED` · `CANCELLED` · `REJECTED`, or `CANCELLED: …`), another command was already cancelling or correcting it (`CANCEL_PENDING: <command id> …`), the runtime holds no such order (`ORDER_UNKNOWN: …`), or the system was withdrawing it (`<cancel reason>: the system withdraws the order`) — nothing done (de 10-15) |
 //! | `NOT_ISSUED` | any other `REFUSED`: no order went out |
 //! | `ISSUED` | issued, its order not read (the reason beside it) |
-//! | `PROTECT_FILLED` · `PROTECT_RECONCILED` · `PROTECT_EXPIRED` | a protective handoff's resolutions |
+//! | `PROTECT_FILLED` · `PROTECT_RECONCILED` · `PROTECT_EXPIRED` | a protective handoff's resolutions (`REDUCE` · `EXIT`) |
+//! | `EXPIRED` | any other command's `EXPIRY` (`cause` = the command id): past its TTL, the runner never acted — an entry or an add never issued, a cancel or a correction never asked, a stop never raised |
 //! | `APPLIED` | a lot command the runtime applied without an order (§9-3 `STOP_RAISE` → `HUMAN_STOP_RAISED`, cause = `<from>-><to>` in raw prices, de 38b23f63c) |
 //! | `WAITING` | not resolved: the runner holds the order back for a brake that clears by itself (`human_handoff_waits`, de 930777669 — a statement of now, gone in the transaction that resolves the handoff) — `cause` the brake, `code` what it resolves under if its time runs out still waiting, `since` / `updated_at` |
 //!
@@ -65,8 +67,10 @@ impl HandoffReader {
     }
 
     /// `(handoff, its blank reason)` of command `command_id` (module doc); `ceiling` = the
-    /// command asked a market buy, so its order's limit is the ceiling.
-    pub fn handoff(&self, command_id: &str, ceiling: bool) -> (Value, Value) {
+    /// command asked a market buy, so its order's limit is the ceiling; `protective` = the command
+    /// is a `REDUCE` / `EXIT` (the runtime's protective handoff), whose `EXPIRY` is the
+    /// protection's.
+    pub fn handoff(&self, command_id: &str, ceiling: bool, protective: bool) -> (Value, Value) {
         let Some(conn) = &self.conn else {
             return (
                 Value::Null,
@@ -78,7 +82,7 @@ impl HandoffReader {
                 ),
             );
         };
-        match read_handoff(conn, command_id, ceiling) {
+        match read_handoff(conn, command_id, ceiling, protective) {
             Ok(Found::Resolved(block)) => (block, Value::Null),
             Ok(Found::Pending) => (
                 Value::Null,
@@ -118,7 +122,12 @@ enum Found {
     NoHandoff,
 }
 
-fn read_handoff(conn: &Connection, command_id: &str, ceiling: bool) -> rusqlite::Result<Found> {
+fn read_handoff(
+    conn: &Connection,
+    command_id: &str,
+    ceiling: bool,
+    protective: bool,
+) -> rusqlite::Result<Found> {
     let has_code: i64 = conn.query_row(
         "SELECT count(*) FROM pragma_table_info('human_handoff_resolutions') WHERE name = 'code'",
         [],
@@ -176,7 +185,7 @@ fn read_handoff(conn: &Connection, command_id: &str, ceiling: bool) -> rusqlite:
         Some(_) => refusal_of(conn, &cause)?,
         None => None,
     };
-    let reading = reading(&resolution, code.as_deref(), order.as_ref());
+    let reading = reading(&resolution, code.as_deref(), order.as_ref(), protective);
     let mut block = json!({
         "resolution": resolution,
         "code": code,
@@ -290,17 +299,28 @@ fn order_value(
     value
 }
 
-/// The receipt's statement of the resolution (module doc).
-fn reading(resolution: &str, code: Option<&str>, order: Option<&OrderRecord>) -> &'static str {
+/// The receipt's statement of the resolution (module doc); `protective` = a `REDUCE` / `EXIT`.
+fn reading(
+    resolution: &str,
+    code: Option<&str>,
+    order: Option<&OrderRecord>,
+    protective: bool,
+) -> &'static str {
     let state = order.map(|o| o.state().code());
     match (resolution, code) {
         ("REFUSED", Some("MODIFY_CANCEL_REFUSED")) => "ORDER_STANDS",
         ("REFUSED", Some("MODIFY_REPLACE_REFUSED")) => "ORDER_GONE",
+        // de 10-15: a cancel or a correction whose order had ended, was being cancelled or
+        // corrected already, was unknown, or was being withdrawn by the system — nothing done.
+        ("REFUSED", Some("HUMAN_ORDER_ENDED")) => "ORDER_ENDED",
         ("REFUSED", _) => "NOT_ISSUED",
         ("FILL", Some("MODIFY_FILLED_NO_REPLACE")) => "FILLED_NO_REPLACE",
         ("FILL", _) => "PROTECT_FILLED",
         ("RECONCILE", _) => "PROTECT_RECONCILED",
-        ("EXPIRY", _) => "PROTECT_EXPIRED",
+        ("EXPIRY", _) if protective => "PROTECT_EXPIRED",
+        // Every other command's TTL (an entry, an add, a cancel or a correction not yet asked,
+        // a stop raise): the runner never acted on it.
+        ("EXPIRY", _) => "EXPIRED",
         // §9-3 U8: a person's STOP_RAISE applied to the lot, no order (cause = `<from>-><to>`).
         ("APPLIED", _) => "APPLIED",
         ("ISSUED", Some("MODIFY_REPLACED")) if state == Some("REJECTED") => "ORDER_GONE",
@@ -485,6 +505,14 @@ mod tests {
             "STALE",
             Some("HUMAN_QUOTE_UNUSABLE"),
         );
+        resolve(
+            &conn,
+            "desk-h",
+            "REFUSED",
+            "FILLED",
+            Some("HUMAN_ORDER_ENDED"),
+        );
+        resolve(&conn, "desk-x", "EXPIRY", "desk-x", None);
         conn.execute(
             "INSERT INTO human_execution_handoffs (command_id) VALUES ('desk-g')",
             [],
@@ -501,33 +529,40 @@ mod tests {
         drop(conn);
 
         let reader = HandoffReader::open(&dir);
-        let (a, _) = reader.handoff("desk-a", true);
+        let (a, _) = reader.handoff("desk-a", true, false);
         assert_eq!(a["reading"], "WORKING", "{a}");
         assert_eq!(a["order"]["limit_price"], "72000");
         assert_eq!(a["order"]["ceiling"], true);
         assert_eq!(a["order"]["remaining"], "10");
-        let (b, _) = reader.handoff("desk-b", false);
+        let (b, _) = reader.handoff("desk-b", false, false);
         assert_eq!(b["reading"], "ORDER_GONE", "{b}");
         assert_eq!(b["order"]["state"], "REJECTED");
         assert_eq!(b["order"]["refusal"], "LIVE_OFF");
-        let reading = |id: &str| reader.handoff(id, false).0["reading"].clone();
+        let reading = |id: &str| reader.handoff(id, false, false).0["reading"].clone();
         assert_eq!(reading("desk-c"), "ORDER_GONE");
         assert_eq!(reading("desk-d"), "ORDER_STANDS");
         assert_eq!(reading("desk-e"), "FILLED_NO_REPLACE");
         assert_eq!(reading("desk-f"), "NOT_ISSUED");
-        let (f, _) = reader.handoff("desk-f", false);
+        assert_eq!(reading("desk-h"), "ORDER_ENDED");
+        // A person's command past its TTL is EXPIRED; a REDUCE / EXIT's is the protection's.
+        assert_eq!(reading("desk-x"), "EXPIRED");
+        assert_eq!(
+            reader.handoff("desk-x", false, true).0["reading"],
+            "PROTECT_EXPIRED"
+        );
+        let (f, _) = reader.handoff("desk-f", false, false);
         assert!(
             f["order"].is_null() && f["order_blank_reason"].is_object(),
             "{f}"
         );
-        let (pending, why) = reader.handoff("desk-g", false);
+        let (pending, why) = reader.handoff("desk-g", false, false);
         assert!(pending.is_null() && why.is_object());
-        let (wait, why) = reader.handoff("desk-w", false);
+        let (wait, why) = reader.handoff("desk-w", false, false);
         assert_eq!(wait["reading"], "WAITING", "{wait}");
         assert_eq!(wait["cause"], "CLOCK_BLOCKS_NEW_RISK");
         assert_eq!(wait["code"], "HUMAN_ORDER_BLOCKED");
         assert!(wait["resolution"].is_null() && wait["since"].is_string() && why.is_null());
-        let (none, why) = reader.handoff("desk-zz", false);
+        let (none, why) = reader.handoff("desk-zz", false, false);
         assert!(none.is_null() && why.is_object());
         drop(reader);
         let _ = std::fs::remove_dir_all(dir);
@@ -552,7 +587,7 @@ mod tests {
         )
         .unwrap();
         drop(conn);
-        let (block, _) = HandoffReader::open(&dir).handoff("desk-p", false);
+        let (block, _) = HandoffReader::open(&dir).handoff("desk-p", false, true);
         assert_eq!(block["reading"], "PROTECT_EXPIRED", "{block}");
         assert!(block["code"].is_null() && block["code_blank_reason"].is_object());
         let _ = std::fs::remove_dir_all(dir);

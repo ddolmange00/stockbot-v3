@@ -66,6 +66,10 @@ export interface PlaybookZone {
  */
 export interface MarketCeiling {
   ceiling: string;
+  /** 러너가 묶는 오늘 상한가(국장, 가격 제한폭을 알 때) — 없으면 null(미장 · 제한폭 미정: 묶지 않음). */
+  upper_limit: string | null;
+  /** 최대 체결가가 상한가에서 멈췄나(de 682a4d5fa). */
+  at_upper: boolean;
   /** 추격 상한(%, 패키지 값). */
   cap_pct: number;
   estimate: boolean;
@@ -198,6 +202,8 @@ function parseCeiling(value: unknown, path: string): MarketCeiling | null {
   const estimate = boolOrNull(has(o, 'estimate', path), `${path}.estimate`);
   return {
     ceiling: decimal(has(o, 'ceiling', path), `${path}.ceiling`),
+    upper_limit: decimalOrNull(opt(o, 'upper_limit') ?? null, `${path}.upper_limit`),
+    at_upper: opt(o, 'at_upper') === true,
     cap_pct: num(has(o, 'cap_pct', path), `${path}.cap_pct`),
     estimate: estimate !== false,
     basis: {

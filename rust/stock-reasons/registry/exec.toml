@@ -1244,8 +1244,8 @@ name_exempt = "사람 주문 처리 철자(runtime gen 26 human_handoff_resoluti
 
 [[reason]]
 code = "HUMAN_ORDER_ENDED"
-ko = "취소 · 정정할 주문이 이미 끝남"
-detail = "러너가 처리하기 전에 대상 주문이 체결 · 취소 · 거부로 끝났다(최종 상태는 세부)"
+ko = "취소 · 정정할 주문이 이미 끝났거나 다른 쪽이 다루는 중 — 하지 않음"
+detail = "러너가 처리하기 전에 대상 주문이 체결 · 취소 · 거부로 끝났거나, 다른 사람 명령이 이미 취소 · 정정 중이거나, 러너 장부에 없는 주문이거나, 시스템이 거두는 중(킬 · 창 닫힘 · 변동성 완화 · 공시 동결 · 청산)이다 — 원인 칸이 그 까닭"
 kind = "refuse"
 severity = "info"
 measure = []
@@ -1694,3 +1694,107 @@ severity = "notice"
 measure = []
 args = { detail = "text?" }
 name_exempt = "사람 손절 올림을 적용하지 않은 원인 철자(composition::manage · de 38b23f63c U8) — 원인은 `코드: 설명`, 형제 LOT_UNKNOWN · LOT_NOT_OPEN"
+
+# 사람 취소 · 정정(de 10-15, ORDER_CANCEL · ORDER_MODIFY 철자 확정) — HUMAN_ORDER_ENDED 의 원인과 취소 요청의 사유.
+
+[[reason]]
+code = "CANCEL_PENDING"
+ko = "다른 명령이 이미 이 주문을 취소 · 정정하는 중 — 하지 않음"
+detail = "앞선 사람 명령의 취소가 아직 증권사의 답을 기다린다 — 설명이 그 명령 id"
+kind = "refuse"
+severity = "info"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 취소 · 정정이 하지 않은 원인 철자(de 10-15 ORDER_CANCEL · ORDER_MODIFY 설계 확정 — 러너 팔 커밋 전) — 원인은 `코드: 설명`, 형제 CANCEL_PENDING · ORDER_UNKNOWN"
+
+[[reason]]
+code = "ORDER_UNKNOWN"
+ko = "러너 장부에 그런 주문이 없음 — 하지 않음"
+detail = "명령이 가리킨 주문 id 의 집행 기록이 러너에 없다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 취소 · 정정이 하지 않은 원인 철자(de 10-15 ORDER_CANCEL · ORDER_MODIFY 설계 확정 — 러너 팔 커밋 전) — 원인은 `코드: 설명`, 형제 CANCEL_PENDING · ORDER_UNKNOWN"
+
+[[reason]]
+code = "HUMAN_CANCEL"
+ko = "사람의 취소 명령으로 주문을 취소함"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+name_exempt = "사람 명령이 낸 취소 요청의 사유 철자(CancelRequest.reason · de 10-15) — 형제 HUMAN_CANCEL · HUMAN_MODIFY"
+
+[[reason]]
+code = "HUMAN_MODIFY"
+ko = "사람의 정정 명령으로 원주문을 취소함 — 새 주문이 뒤따름"
+detail = "정정은 원주문 취소 뒤 새 주문이다 — 취소가 확인되면 새 전체 수량 · 지정가로 다시 낸다"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+name_exempt = "사람 명령이 낸 취소 요청의 사유 철자(CancelRequest.reason · de 10-15) — 형제 HUMAN_CANCEL · HUMAN_MODIFY"
+
+# 사람 주문을 낼 수 없는 원인(de 감사 4 · 리드 10-15): 시장가 매수의 최대 체결가가 상한가에서 멈춤(682a4d5fa) · 손절 이탈로 보호 청산이 걸린 로트의
+# 추가 매수(c5561e508 · 574d33254) · 오늘 가격 제한폭 밖 지정가(de 다음 단위).
+
+[[reason]]
+code = "ASK_ABOVE_UPPER_LIMIT"
+ko = "매도 1호가가 오늘 상한가 위 — 시장가 매수를 내지 않음"
+detail = "이 가격으로는 살 수 없다 — 최대 체결가는 상한가에서 멈춘다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문을 낼 수 없는 원인 철자(de 감사 4 · 리드 10-15) — 원인은 `코드: 설명`, 형제 HUMAN_ORDER_UNPLACEABLE 의 원인들"
+
+[[reason]]
+code = "PROTECTION_DUE"
+ko = "손절을 이미 이탈해 보호 청산이 걸린 로트 — 추가 매수하지 않음"
+detail = "새 매수 1호가가 손절 이하이거나 앞서 이탈했다 — 보호 청산이 먼저"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문을 낼 수 없는 원인 철자(de 감사 4 · 리드 10-15) — 원인은 `코드: 설명`, 형제 HUMAN_ORDER_UNPLACEABLE 의 원인들"
+
+[[reason]]
+code = "LIMIT_ABOVE_UPPER_LIMIT"
+ko = "지정가가 오늘 상한가 위 — 주문을 내지 않음"
+detail = "가격 제한폭 밖 지정가는 사전 검사가 거부한다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문을 낼 수 없는 원인 철자(de 감사 4 · 리드 10-15) — 원인은 `코드: 설명`, 형제 HUMAN_ORDER_UNPLACEABLE 의 원인들"
+
+[[reason]]
+code = "LIMIT_BELOW_LOWER_LIMIT"
+ko = "지정가가 오늘 하한가 아래 — 주문을 내지 않음"
+detail = "가격 제한폭 밖 지정가는 사전 검사가 거부한다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문을 낼 수 없는 원인 철자(de 감사 4 · 리드 10-15) — 원인은 `코드: 설명`, 형제 HUMAN_ORDER_UNPLACEABLE 의 원인들"
+
+# 감사 4 격리 수정(리드 wk/6e-livex 10-15) — 모의 설정 파일 노출(LIVE_ENV_EXPOSED 의 모의 쪽) · 모의 · 실거래 신원 고정의 교차.
+
+[[reason]]
+code = "PAPER_ENV_EXPOSED"
+ko = "모의 계좌 설정 파일을 다른 계정도 읽을 수 있어 읽지 않음 — 모의 거래처 꺼짐"
+detail = "격리 실행에서 모의 집행 계정 · SYSTEM · Administrators 밖의 계정에 읽기가 열려 있다 — 모의 거래처를 끄고 Shadow 는 계속 돈다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "모의 집행 쪽 철자(감사 4 격리 수정 wk/6e-livex) — 형제 LIVE_ENV_EXPOSED · PAPER_IDENTITY_MISMATCH 와 같은 이름 규칙"
+
+[[reason]]
+code = "DEPLOYMENT_IDENTITY_PINS_CONFLICT"
+ko = "모의 · 실거래 집행의 신원 고정이 서로 겹쳐 배포 설정을 받지 않음"
+detail = "두 집행이 같은 계정이거나, 한 집행 계정이 다른 쪽의 러너 계정과 같거나, 러너 계정이 둘로 다르다 — 설명이 겹친 칸"
+kind = "refuse"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "배포 설정 신원 고정 철자(cutover · 감사 4 격리 수정 wk/6e-livex) — 형제 PAPER_IDENTITY_MISMATCH · LIVE_IDENTITY_MISMATCH 와 같은 이름 규칙"

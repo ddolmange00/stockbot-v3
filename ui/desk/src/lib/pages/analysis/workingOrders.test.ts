@@ -71,4 +71,11 @@ describe('modifyFieldsOf', () => {
     expect(modifyFieldsOf(order({ order_kind: 'MARKET', limit_price: null }), '', '70000')).toEqual({ ok: false, why: '시장가 주문은 가격을 정정하지 않음' });
     expect(modifyFieldsOf(order(), '', '-1')).toMatchObject({ ok: false });
   });
+
+  it('refuses a new limit outside the day band before the original is cancelled', () => {
+    const band = { upper: '91000', lower: '49000' };
+    expect(modifyFieldsOf(order(), '', '91100', band)).toMatchObject({ ok: false });
+    expect(modifyFieldsOf(order(), '', '48000', band)).toMatchObject({ ok: false });
+    expect(modifyFieldsOf(order(), '', '72000', band)).toMatchObject({ ok: true });
+  });
 });
