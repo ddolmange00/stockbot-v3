@@ -2829,8 +2829,7 @@ fn the_runner_values_its_own_book_at_the_mark_and_publishes_it() {
     assert_eq!(grade["screen"]["trend_template"], Value::Null);
     // Its blank says why, in the registry's words (the desk writes no sentence of its own).
     assert_eq!(
-        grade["screen"]["trend_template_blank_reason"],
-        "SCREEN_HISTORY_SHORT{have=200,need=252}",
+        grade["screen"]["trend_template_blank_reason"], "SCREEN_HISTORY_SHORT{have=200,need=252}",
         "{grade}"
     );
     assert_eq!(grade["screen"]["rs"]["state"], "NO_MAP");
