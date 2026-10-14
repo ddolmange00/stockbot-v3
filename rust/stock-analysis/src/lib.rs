@@ -52,6 +52,7 @@ pub mod price_basis;
 pub mod provider_cache;
 pub mod read;
 pub mod report;
+pub mod risk_factors;
 pub mod scan_setups;
 pub mod scores;
 pub mod screen_inputs;

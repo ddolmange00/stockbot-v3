@@ -69,6 +69,13 @@
 //!                        keep -> ownership.v1, one partition per instrument bucket, replaced whole;
 //!                        no network)
 //!
+//! stock-analysis risk-factors --market KR|US --data-root <data> [--as-of-ns N]
+//!                        [--mode dry-run|commit] [--json <file>] [--lake-root <analysis>]
+//!                        (RPT-N6: what the company's own filings say could go wrong, of the
+//!                        sections stock-filings dart-risk (KR 투자위험요소, 위험관리 및 파생거래)
+//!                        and sec-10k (US Item 1A) keep -> risk_factors.v1, one partition per
+//!                        instrument bucket, replaced whole; no network)
+//!
 //! `--lake-root <dir>` writes/reads another analysis lake than `<data>/lake/analysis` (a conversion
 //! rehearsal reads the real old files and writes an isolated lake).
 //! ```
@@ -1777,6 +1784,59 @@ fn ownership(args: &Args) -> Result<(), (u8, String)> {
     Ok(())
 }
 
+/// `risk-factors` (module doc): the kept filing sections -> `risk_factors.v1`.
+fn risk_factors(args: &Args) -> Result<(), (u8, String)> {
+    use stock_analysis::risk_factors;
+    if args.market != "US" && args.market != "KR" {
+        return Err((
+            1,
+            format!("risk-factors --market {}: KR or US", args.market),
+        ));
+    }
+    let started = Instant::now();
+    let lake = args.lake();
+    let now = args.as_of_ns.unwrap_or_else(now_ns);
+    let commit = args.mode == "commit";
+    let run =
+        risk_factors::produce(&args.market, &lake, now, commit).map_err(|e| (2, e.to_string()))?;
+    log(&format!(
+        "risk-factors {} as_of_ns={now} mode={} rule={}",
+        args.market,
+        args.mode,
+        risk_factors::RULE_VERSION
+    ));
+    log(&format!(
+        "  entries={} unmapped={} unreadable={:?} statements={} instruments={} rows={}",
+        run.entries, run.unmapped, run.unreadable, run.statements, run.instruments, run.rows
+    ));
+    log(&format!(
+        "  commits={} written={}",
+        run.commits.len(),
+        run.commits.iter().filter(|c| c.written).count()
+    ));
+    if let Some(path) = &args.json_out {
+        let doc = serde_json::json!({
+            "market": args.market,
+            "as_of_ns": now,
+            "mode": args.mode,
+            "rule_version": risk_factors::RULE_VERSION,
+            "entries": run.entries,
+            "unmapped": run.unmapped,
+            "unreadable": run.unreadable,
+            "statements": run.statements,
+            "instruments": run.instruments,
+            "rows": run.rows,
+            "commits": run.commits.iter().map(|c| serde_json::json!({
+                "partition": c.partition, "generation": c.generation, "written": c.written,
+            })).collect::<Vec<_>>(),
+        });
+        let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| (2, e.to_string()))?;
+        std::fs::write(path, bytes).map_err(|e| (2, format!("{}: {e}", path.display())))?;
+    }
+    log(&format!("  done ({:.2}s)", started.elapsed().as_secs_f64()));
+    Ok(())
+}
+
 /// `statements --market US`: the SEC facts the lake keeps (`sec_facts.v1`), one bucket at a time.
 fn statements_us(args: &Args) -> Result<(), (u8, String)> {
     use stock_analysis::statements::us;
@@ -2326,6 +2386,7 @@ fn main() -> ExitCode {
         "consensus" => consensus(&args),
         "ownership" => ownership(&args),
         "dilution" => dilution(&args),
+        "risk-factors" => risk_factors(&args),
         _ => return usage(),
     };
     if let Some(peak) = peak_memory_mib() {
