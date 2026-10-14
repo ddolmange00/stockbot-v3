@@ -47,6 +47,7 @@ pub mod fiscal_calendar;
 pub mod ingest;
 pub mod ixbrl;
 pub mod knowledge;
+pub mod kr_etf_holdings;
 pub mod macro_window_feature;
 pub mod market_breadth;
 pub mod nport;

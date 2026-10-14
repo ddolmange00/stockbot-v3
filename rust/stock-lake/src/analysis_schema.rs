@@ -123,6 +123,11 @@ pub const RISK_FACTORS_V1: &str = "risk_factors.v1";
 pub const NPORT_SECTOR_FLOW_DATASET: &str = "nport_sector_flow";
 /// First contract of [`NPORT_SECTOR_FLOW_DATASET`].
 pub const NPORT_SECTOR_FLOW_V1: &str = "nport_sector_flow.v1";
+/// Every KR ETF's composition (PDF) as KIS states it on a day (`stock_analysis::kr_etf_holdings`,
+/// lead 6e 2026-10-15): the KR side of the fund positioning.
+pub const KR_ETF_HOLDINGS_DATASET: &str = "kr_etf_holdings";
+/// First contract of [`KR_ETF_HOLDINGS_DATASET`].
+pub const KR_ETF_HOLDINGS_V1: &str = "kr_etf_holdings.v1";
 /// Deep (per-request) analyses, one row per instrument and analysis revision.
 pub const ANALYSIS_DEEP_DATASET: &str = "analysis_deep";
 /// First contract of [`ANALYSIS_DEEP_DATASET`].
@@ -917,6 +922,58 @@ pub fn nport_sector_flow_schema_v1() -> Schema {
         utf8("rule_version", false),
         Field::new("computed_at_ns", DataType::Int64, false),
     ])
+}
+
+/// `kr_etf_holdings.v1` — every KR ETF's composition as KIS `FHKST121600C0` (ETF 구성종목시세)
+/// states it when read (`stock_analysis::kr_etf_holdings`): partition `market=KR/date=<YYYY-MM-DD>`
+/// (the Seoul day it was read).
+///
+/// * `row_kind`: `FUND` (one per ETF read: its price, NAV, net assets, creation-unit size and the
+///   component count it declares beside the rows returned, `status` `OK` · `EMPTY` · `FAILED:<code>`)
+///   or `COMPONENT` (one per row of the answer, in its order: the code and name as printed, the
+///   symbol-master id of a KR stock, the weight, the valuation in the ETF and the price).
+/// * Numbers are exact as printed (`*_raw` / `*_scale`); units are KIS's (no conversion).
+/// * `available_at_ns` = the instant the ETF's answer was received (the answer states no date of
+///   its own); `row_key` = `FUND|<etf>` · `COMPONENT|<etf>|<line>`, the commit key.
+pub fn kr_etf_holdings_schema_v1() -> Schema {
+    let exact = |name: &str| {
+        [
+            Field::new(format!("{name}_raw"), DataType::Int64, true),
+            Field::new(format!("{name}_scale"), DataType::Int32, true),
+        ]
+    };
+    let mut fields = vec![
+        utf8("market", false),
+        Field::new("as_of_date", DataType::Date32, false),
+        utf8("row_key", false),
+        utf8("row_kind", false),
+        utf8("etf_code", false),
+        utf8("etf_instrument_id", true),
+        Field::new("line_no", DataType::Int32, true),
+        utf8("component_code", true),
+        utf8("component_name", true),
+        utf8("component_instrument_id", true),
+    ];
+    for name in [
+        "weight",
+        "valuation",
+        "price",
+        "nav",
+        "net_assets",
+        "cu_units",
+    ] {
+        fields.extend(exact(name));
+    }
+    fields.extend([
+        Field::new("declared_components", DataType::Int64, true),
+        Field::new("returned_components", DataType::Int64, true),
+        utf8("status", true),
+        Field::new("available_at_ns", DataType::Int64, false),
+        utf8("source_id", false),
+        utf8("source_revision", false),
+        Field::new("collected_at_ns", DataType::Int64, false),
+    ]);
+    Schema::new(fields)
 }
 
 /// `filing_documents.v1` — one disclosure's original document as the producer extracted it
