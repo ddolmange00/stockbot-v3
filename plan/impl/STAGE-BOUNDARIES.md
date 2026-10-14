@@ -95,7 +95,8 @@ stock-host     → 위 전부 (스케줄러·입출력·영속만)
 | I4 | 모든 보호 경로 = CA 먼저(Judge::hold 방식) | 틈 제거, 불변식 시험 |
 | K3 | V1–V3 판 퇴역, 그 판 전용 단 제거(옛 ③ CLOSE_CONFIRM_BREAK 포함 — K2 흡수) | 정민님 10-06 TP·시간 청산·giveback 폐지 + 미배포 |
 | D4 | 불타기 기준선 = 플레이북 축 수준 함수 매개변수(PB-RET 지지 수준 · PB-EVT 갭 상단/ORH · 지지 개정 lot = 개정 X′). 태그에 없음 | owner-decisions 10-14 · 판단 층 설계 부록 B |
-| D6 | 모의 연장 이탈 → 개장 첫 정규 가격으로 재판정(태그 = 연장 주문 불가면 시한 무장 → 개장 회복해도 대체 매도) | owner-decisions 10-14 · 부록 C |
+| D6 | 모의(KIS) 계좌 연장 이탈 → 시한 무장 안 함, 개장 뒤 매칭 가능한 첫 정규 체결가(의심 아님)에서 extended 표 재판정: e5 ≤ 손절선 → 같은 틱 x3 매도, e6 > 손절선 → EXT_BREACH_RECOVERED_AT_OPEN 기록·매도 없음. 태그 = 시한 무장 → 개장 clock 에서 PROTECTION_DEADLINE 대체 매도 | owner-decisions 10-14 · 부록 C · de 67c54e5aa(J-S6-9) · [결정 — extended e4/e5/e6, exit x3] |
+| J-S6-10 | 보유 종목 집합이 바뀌면 모든 연장 bucket 재읽기 — 장중 새로 연 lot 의 연장 판단(e1–e4·x2e)이 생김. 태그 = 그 bucket CURRENT 가 다음에 움직일 때까지 그 lot 의 연장 분봉을 안 읽음(정적 lake 재생에선 끝내 안 읽음) | 태그 결함 · de 67c54e5aa · [결정 — 장중 개설 lot 의 연장 판단] |
 | S7-7 | BRK→BRK_PB 개정 거절 = 지지 개정 1회 → 그래도 없으면 닫기(SCENARIO_REVISION_REFUSED) | owner-decisions 10-14 · 부록 E s4 |
 | A7 | 트리거·스타터 한 종목 한 요청·한 중재(태그 = 한 틱 한 종목 요청 ≥2, 새 = 1 + INSTRUMENT_TAKEN) | 6e-lead.md §3-2 |
 | GATE-MERGE | 관문 합침 M1–M19: 두 관문이 동시에 막을 때 **남는 보류 코드만** 바뀜(보류/통과는 같음) — 비교기는 '양쪽 다 보류 ∧ 코드만 다름'을 이 id 로 | de 대응표 §I · [기록] |
