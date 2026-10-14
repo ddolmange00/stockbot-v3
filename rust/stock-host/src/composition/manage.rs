@@ -150,7 +150,7 @@
 //! | market event unknown or ≥ 30 min old | passes | `STALE_ESCALATION` | `STALE_ESCALATION` | passes |
 //! | quote absent | passes (a protective `MARKET` sell) | `QUOTE_UNUSABLE` | passes (a `LIMIT` needs none) | passes |
 //! | quote stale or unhealthy | passes | `QUOTE_UNUSABLE` | `QUOTE_UNUSABLE` | passes |
-//! | another sell of the account and instrument working | `EXIT_WORKING`, resting take-profits asked to cancel first | `EXIT_WORKING` | `EXIT_WORKING` | passes |
+//! | another sell of the account and instrument working | `EXIT_WORKING`, resting take-profits asked to cancel first; past the protection deadline `PROTECTION_OVERDUE`, escalated once with the working sells (audit #5 HIGH-3) | `EXIT_WORKING` | `EXIT_WORKING` | passes |
 //! | a protective sell was refused and its backoff runs | `REISSUE_BACKOFF` (the refusal as detail) | passes | passes | passes |
 //! | a protective sell issued under a lock ([`ProtectionLock`]: a halt, a VI single-price call, a KR mark at the 하한가) was refused | `FAILED_TO_EXECUTE_PROTECTION` recorded once (`<lock>: <refusal>`), no fill invented; issued again on the first decision the lock has cleared (IN-0064) | passes | passes | passes |
 //! | the lot holds more than the durable lot ledger | cut to the ledger's quantity; none there: held — `LEDGER_BEHIND` escalated once | `LEDGER_BEHIND` | `LEDGER_BEHIND` when the take-profit exceeds the ledger | passes |
@@ -927,6 +927,14 @@ pub enum HoldReason {
     /// bound is 64 unacknowledged frames).
     #[serde(rename = "LIVE_OUTBOX_FULL")]
     LiveOutboxFull,
+    /// Audit #5 HIGH-3 (lead 6e 10-15, gate `g17d`): the protection deadline passed with the
+    /// protective sell still held behind a working sell of its account and instrument — the
+    /// wait `EXIT_WORKING` is before the deadline, escalated: recorded once, the working sells
+    /// and their cancels as detail. The resting take-profits are asked to cancel first as at
+    /// `g17p`, and an attempt whose answer was lost is asked again once the broker's order
+    /// detail finds the order open (`OrderTrack::cancel_sent`).
+    #[serde(rename = "PROTECTION_OVERDUE")]
+    ProtectionOverdue,
     /// The judgment layer could not decide: a row of a machine or of the gate stopped at an
     /// atom whose input is unknown (`hold` U meaning) — nothing sent, the causes named in the
     /// detail (`<machine>.<row>: <atom>=<cause>,…`).
@@ -945,7 +953,7 @@ pub enum HoldReason {
 
 impl HoldReason {
     /// Every reason, in declaration order.
-    pub const ALL: [HoldReason; 36] = [
+    pub const ALL: [HoldReason; 37] = [
         HoldReason::DataNotActionable,
         HoldReason::TruthNotFresh,
         HoldReason::ExitWorking,
@@ -979,6 +987,7 @@ impl HoldReason {
         HoldReason::ExtAtrUnknown,
         HoldReason::ProtectiveSellGateBreach,
         HoldReason::LiveOutboxFull,
+        HoldReason::ProtectionOverdue,
         HoldReason::Unjudged,
         HoldReason::HumanTpYielding,
         HoldReason::HumanTpHolds,
@@ -1020,6 +1029,7 @@ impl HoldReason {
             HoldReason::ExtAtrUnknown => "EXT_ATR_UNKNOWN",
             HoldReason::ProtectiveSellGateBreach => "PROTECTIVE_SELL_GATE_BREACH",
             HoldReason::LiveOutboxFull => "LIVE_OUTBOX_FULL",
+            HoldReason::ProtectionOverdue => "PROTECTION_OVERDUE",
             HoldReason::Unjudged => "UNJUDGED",
             HoldReason::HumanTpYielding => "HUMAN_TP_YIELDING",
             HoldReason::HumanTpHolds => "HUMAN_TP_HOLDS",
@@ -2719,7 +2729,8 @@ struct OrderTrack {
     /// A cancel is wanted, and why.
     cancel_wanted: Option<CancelReason>,
     /// A cancel attempt is in flight — sent here or seen by execd — and the
-    /// venue has not refused it.
+    /// venue has not refused it, nor has the broker's order detail found the
+    /// order open with no cancel pending since (its answer lost, audit #5 HIGH-3).
     cancel_sent: bool,
     /// The fills the order's latest reconciliation counted in its cumulative:
     /// the named `Fill`s execd replays right after it restate shares already
@@ -5384,6 +5395,38 @@ impl<'p> Work<'p> {
             .chain(others)
             .any(|each| each.memory.exits.values().any(|t| t.order.working()))
     }
+
+    /// The working sells of `lot`'s account and instrument — `lot` itself (out of the book)
+    /// and every other lot — each `<intent> <state>`, with the cancel asked of it
+    /// (`cancel <REASON> sent` or `wanted`): an overdue protective sell's detail (gate
+    /// `g17d`).
+    fn working_sells(&self, lot: &ManagedLot) -> Vec<String> {
+        let others = self.book.lots.values().filter(|other| {
+            other.position_id != lot.position_id
+                && other.account == lot.account
+                && other.instrument() == lot.instrument()
+        });
+        std::iter::once(lot)
+            .chain(others)
+            .flat_map(|each| each.memory.exits.iter())
+            .filter(|(_, ticket)| ticket.order.working())
+            .map(|(intent, ticket)| {
+                let state = ticket.order.state.map_or("UNOBSERVED", OrderState::code);
+                match ticket.order.cancel_wanted {
+                    Some(reason) => format!(
+                        "{intent} {state} cancel {} {}",
+                        reason.code(),
+                        if ticket.order.cancel_sent {
+                            "sent"
+                        } else {
+                            "wanted"
+                        }
+                    ),
+                    None => format!("{intent} {state}"),
+                }
+            })
+            .collect()
+    }
 }
 
 /// The reducer's context for one event of a lot of `market`. Promotion is not
@@ -7739,9 +7782,20 @@ fn fact_step(
             }
         }
         OrderEvent::ReconcileResolved {
-            counted_fill_ids: Some(counted),
-            ..
-        } => track.reconciled_fills = counted.iter().cloned().collect(),
+            counted_fill_ids, ..
+        } => {
+            if let Some(counted) = counted_fill_ids {
+                track.reconciled_fills = counted.iter().cloned().collect();
+            }
+            // Audit #5 HIGH-3 (lead 6e 10-15): the order detail found the order open at the
+            // venue, no cancel pending — an attempt sent before was lost with its answer
+            // (`UNKNOWN`, then this resolution). A cancel still wanted is asked again at the
+            // end of the call, as after a refusal; the sell it stands in front of would
+            // otherwise wait on an attempt no venue holds.
+            if matches!(fact.state, OrderState::Ack | OrderState::Partial) {
+                track.cancel_sent = false;
+            }
+        }
         _ => {}
     }
     lot.applied_cursor = fact.causal_seq;

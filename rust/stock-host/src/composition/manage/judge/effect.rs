@@ -779,6 +779,11 @@ fn gate(
                 backoff
             } else if reason == HoldReason::LiveOutboxFull {
                 live_outbox_detail(&request, under.account)
+            } else if reason == HoldReason::ProtectionOverdue {
+                Some(format!(
+                    "the protection deadline passed with the protective sell held behind {}",
+                    work.working_sells(lot).join(", ")
+                ))
             } else {
                 details
                     .iter()
