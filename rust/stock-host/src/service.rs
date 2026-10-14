@@ -1933,6 +1933,21 @@ impl HostService {
         self.durable.unresolved_protect_handoffs()
     }
 
+    /// Runtime: every human protective handoff whose own `expires_at_ns` has passed at
+    /// `now` stops holding its lot — the durable `EXPIRY` resolution the account's next
+    /// protective command would write — in one write transaction; how many it resolved.
+    /// The runner sweeps every tick (lead 6e 10-14), so an expired handoff no longer holds
+    /// its lot until a later command happens to arrive: while it is unresolved a capital
+    /// action of its instrument is refused (`execution::apply_corporate_action`). Refused
+    /// on a fenced writer; a durable failure fences.
+    pub fn expire_protect_handoffs(&mut self, now: Time) -> Result<usize> {
+        if self.fenced {
+            return Err(HostError::Fenced);
+        }
+        let result = self.durable.expire_protect_handoffs(now.unix_ns);
+        self.storage_result(result)
+    }
+
     /// The OPS-15 counts of what this process's commits and receipts decided,
     /// for `observability::Sampler::absorb_host` (which also takes the trace
     /// stages out of it).

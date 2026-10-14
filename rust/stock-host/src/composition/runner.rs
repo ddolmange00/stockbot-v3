@@ -6178,6 +6178,15 @@ impl Runner {
         let (execution_cursor, filled) = self.execution(host, at, &mut gathered, &mut report)?;
         stage_mark(clock, &mut stage_from, &mut report, "tick.execution")?;
 
+        // ④¼ a human protective handoff whose own TTL has passed stops holding its lot
+        // (`HostService::expire_protect_handoffs`) — after the execution events, so a fill
+        // that carried one out resolves it first, and before the capital actions an
+        // unresolved one refuses. A refusal is reported and the tick goes on: its commit
+        // judges the writer.
+        if let Err(error) = host.expire_protect_handoffs(now) {
+            report.refuse("protect_handoffs", "PROTECT_EXPIRY_NOT_WRITTEN", &error);
+        }
+
         // ④½ the capital actions of the held lots (LIVE-12), before any price of the
         // tick is judged against a stop; a lot book that moved is read again, so the
         // gates see the shares the lots now hold.
