@@ -777,6 +777,15 @@ pub trait TossBrokerIo {
     /// The newest **whole** `OPEN` conditional list and when it was received;
     /// `None` before one (a list cut short by paging is not kept).
     fn conditional_orders(&self) -> Option<Stamped<Vec<TossConditional>>>;
+    /// Asks for one conditional's own read, `GET
+    /// /api/v1/conditional-orders/{conditionalOrderId}` (safety audit 3
+    /// MED-2; the answer arrives through [`TossBrokerIo::conditional_order`]).
+    fn request_conditional_order(&mut self, conditional_id: &str);
+    /// The newest answer of `conditional_id`'s own read and when it was
+    /// received; `None` before one. A read refused for itself (a rate limit,
+    /// a lost answer, a `404` of another code than
+    /// `conditional-order-not-found`) is not kept: it is asked again.
+    fn conditional_order(&self, conditional_id: &str) -> Option<Stamped<TossConditionalRead>>;
     /// The newest account answers.
     fn account(&self) -> TossAccountCache;
     /// Order rows received since the last drain, `realtime-order` and `GET`.
@@ -1249,6 +1258,30 @@ pub struct TossConditional {
     pub expire_date: Option<String>,
 }
 
+/// What one conditional's own read answered (`GET
+/// /api/v1/conditional-orders/{conditionalOrderId}`, safety audit 3 MED-2):
+/// what decides whether a conditional a list no longer shows is gone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TossConditionalRead {
+    /// Toss holds it, as it states it now: [`TossConditional::active`] is
+    /// false once it ended (`ORDERED`, `COMPLETED`, `EXPIRED`, or every leg
+    /// ended — a cancelled `SINGLE` included).
+    Found(TossConditional),
+    /// `404 conditional-order-not-found`: Toss holds no conditional of that
+    /// id.
+    NotFound,
+}
+
+/// A conditional of ours this venue replaced (an accepted modify) or
+/// cancelled, as it stood then (safety audit 3 MED-2): one standing again
+/// beside the ledger's, exactly so, is a duplicate of ours.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Superseded {
+    conditional_id: String,
+    qty: Qty,
+    trigger: Price,
+}
+
 /// execd's backup-stop ledger (`execution.sqlite` `toss_backup_stops`), the
 /// venue's only durable state: written **before** each conditional write
 /// (`backup` module doc). A write that fails sends nothing.
@@ -1357,6 +1390,15 @@ pub enum BackupOutcome {
         /// The symbol.
         symbol: String,
         /// The conditional.
+        conditional_id: String,
+    },
+    /// Safety audit 3 MED-2: a conditional this venue superseded (modified or
+    /// cancelled) stood again beside the ledger's, exactly as it was: it was
+    /// cancelled, and an operator told all the same.
+    DuplicateCancelled {
+        /// The symbol.
+        symbol: String,
+        /// The duplicate.
         conditional_id: String,
     },
     /// A conditional fired after our own sale and its order was refused by
@@ -1638,6 +1680,17 @@ pub struct TossLiveVenue {
     /// Symbols whose lots the broker's holdings do not show while nothing of
     /// ours sells them, and since when (`backup::BACKUP_STOP_UNCOVERED`).
     backup_uncovered: BTreeMap<String, i64>,
+    /// The conditionals whose own read the venue waits on (safety audit 3
+    /// MED-2), by id: when first asked, and when last.
+    backup_reads: BTreeMap<String, (i64, i64)>,
+    /// Symbols whose `WATCHING` conditional a list no longer showed, while
+    /// its own read decides (MED-2: told once it is confirmed gone).
+    backup_vanished: BTreeSet<String>,
+    /// Conditionals of ours this venue replaced or cancelled, by symbol,
+    /// newest last (bounded, this process only — MED-2).
+    backup_superseded: BTreeMap<String, Vec<Superseded>>,
+    /// When a cancel of each duplicate of ours was last tried, by id.
+    backup_duplicate_tried: BTreeMap<String, i64>,
 }
 
 impl std::fmt::Debug for TossLiveVenue {
@@ -1730,6 +1783,10 @@ impl TossLiveVenue {
             sell_holds: BTreeMap::new(),
             last_lots: Vec::new(),
             backup_uncovered: BTreeMap::new(),
+            backup_reads: BTreeMap::new(),
+            backup_vanished: BTreeSet::new(),
+            backup_superseded: BTreeMap::new(),
+            backup_duplicate_tried: BTreeMap::new(),
         })
     }
 
