@@ -139,6 +139,7 @@ pub struct AppState {
 
 /// The router.
 pub fn router(state: AppState) -> Router {
+    super::blocking::set_log_dir(state.store.repo_root().join("data/state/logs/desk"));
     let reading = state.clone();
     Router::new()
         .route("/api/v1/health", get(health))
@@ -661,17 +662,15 @@ async fn system_logs(State(state): State<AppState>, headers: HeaderMap) -> Respo
 /// otherwise. Read at request time, never cached.
 async fn stack_health(State(state): State<AppState>) -> Response {
     let store = Arc::clone(&state.store);
-    let task = tokio::task::spawn_blocking(move || {
-        let now_ns = now_us().saturating_mul(1_000);
-        super::stack_health::stack_health(store.runtime_config(), now_ns)
-    })
-    .await;
+    let task = super::blocking::reads()
+        .run("stack_health", move || {
+            let now_ns = now_us().saturating_mul(1_000);
+            super::stack_health::stack_health(store.runtime_config(), now_ns)
+        })
+        .await;
     let (ok, body) = match task {
         Ok(verdict) => verdict,
-        Err(_) => (
-            false,
-            json!({"ok": false, "reason": "stack health task failed", "deployments": []}),
-        ),
+        Err(denied) => return denied.response(),
     };
     let mut response = Response::new(Body::from(body.to_string()));
     *response.status_mut() = if ok {
@@ -775,8 +774,9 @@ async fn atlas_logo(
         }
     };
     let root = state.store.instrument().root().to_path_buf();
-    let task =
-        tokio::task::spawn_blocking(move || atlas::logos::fetch(&root, &market, &code)).await;
+    let task = super::blocking::reads()
+        .run("logo", move || atlas::logos::fetch(&root, &market, &code))
+        .await;
     let logo = match task {
         Ok(Ok(Some(logo))) => logo,
         Ok(Ok(None)) => {
@@ -789,13 +789,7 @@ async fn atlas_logo(
                 &reason,
             );
         }
-        Err(_) => {
-            return json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "LOGO_TASK_FAILED",
-                "logo read failed",
-            );
-        }
+        Err(denied) => return denied.response(),
     };
     let etag = format!("\"{}\"", logo.sha256);
     let mut response = if if_none_match(&headers, &logo.sha256) {
@@ -1024,21 +1018,22 @@ where
         Err(refusal) => return refusal.response(),
     };
     let store = Arc::clone(&state.store);
-    let task = tokio::task::spawn_blocking(move || {
-        let now = now_us();
-        read(&store, &pairs, now).map(|(data, files)| {
-            Published::build_kind(
-                runtime::SOURCE_KIND,
-                schema,
-                &data,
-                &files,
-                now,
-                String::new(),
-                Effort::Dynamic,
-            )
+    let task = super::blocking::reads()
+        .run(schema, move || {
+            let now = now_us();
+            read(&store, &pairs, now).map(|(data, files)| {
+                Published::build_kind(
+                    runtime::SOURCE_KIND,
+                    schema,
+                    &data,
+                    &files,
+                    now,
+                    String::new(),
+                    Effort::Dynamic,
+                )
+            })
         })
-    })
-    .await;
+        .await;
     match task {
         Ok(Ok(published)) => respond(&published, &headers),
         Ok(Err(Refused::Invalid(code, message))) => {
@@ -1058,11 +1053,7 @@ where
                 .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
             response
         }
-        Err(_) => json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "RUNTIME_TASK_FAILED",
-            "runner read task failed",
-        ),
+        Err(denied) => denied.response(),
     }
 }
 
@@ -1541,14 +1532,13 @@ async fn report(State(state): State<AppState>, query: QueryPairs, headers: Heade
         return respond(&kept, &headers);
     }
     let store = Arc::clone(&state.store);
-    match tokio::task::spawn_blocking(move || store.report(&entry)).await {
+    match super::blocking::reads()
+        .run("session_report", move || store.report(&entry))
+        .await
+    {
         Ok(Ok(published)) => respond(&published, &headers),
         Ok(Err(reason)) => read_again(&reason),
-        Err(_) => json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "REPORT_TASK_FAILED",
-            "session report task failed",
-        ),
+        Err(denied) => denied.response(),
     }
 }
 
@@ -1561,20 +1551,15 @@ async fn report_facts(
         Ok(request) => request,
         Err(refusal) => return refusal.response(),
     };
-    let task = tokio::task::spawn_blocking(move || {
-        let page = briefing::report_facts(&entry, &section, &label, offset, limit);
-        (entry, page)
-    })
-    .await;
+    let task = super::blocking::reads()
+        .run("session_report_facts", move || {
+            let page = briefing::report_facts(&entry, &section, &label, offset, limit);
+            (entry, page)
+        })
+        .await;
     let (entry, page) = match task {
         Ok(result) => result,
-        Err(_) => {
-            return json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "REPORT_TASK_FAILED",
-                "session report task failed",
-            );
-        }
+        Err(denied) => return denied.response(),
     };
     let (data, files): (Value, Vec<SourceFile>) = match page {
         Ok(page) => page,
@@ -1848,13 +1833,12 @@ async fn fallback(
         );
     }
     let assets = Arc::clone(&state.assets);
-    match tokio::task::spawn_blocking(move || assets.serve(&path, &headers)).await {
+    match super::blocking::assets()
+        .run("static", move || assets.serve(&path, &headers))
+        .await
+    {
         Ok(response) => response,
-        Err(_) => json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "STATIC_TASK_FAILED",
-            "static file task failed",
-        ),
+        Err(denied) => denied.response(),
     }
 }
 

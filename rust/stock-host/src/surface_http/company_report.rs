@@ -429,32 +429,33 @@ async fn reply(
     headers: &HeaderMap,
 ) -> Response {
     let reading = state.clone();
-    let built = tokio::task::spawn_blocking(move || {
-        let now = now_us();
-        let root = reading.company_reports.root.clone();
-        model(
-            &reading,
-            &root,
-            market,
-            &symbol,
-            grammar,
-            report_id.as_deref(),
-            answer,
-            now,
-        )
-        .map(|(data, files)| {
-            Published::build_kind(
-                SOURCE_KIND,
-                MODEL,
-                &data,
-                &files,
+    let built = super::blocking::reads()
+        .run("company_report", move || {
+            let now = now_us();
+            let root = reading.company_reports.root.clone();
+            model(
+                &reading,
+                &root,
+                market,
+                &symbol,
+                grammar,
+                report_id.as_deref(),
+                answer,
                 now,
-                String::new(),
-                Effort::Dynamic,
             )
+            .map(|(data, files)| {
+                Published::build_kind(
+                    SOURCE_KIND,
+                    MODEL,
+                    &data,
+                    &files,
+                    now,
+                    String::new(),
+                    Effort::Dynamic,
+                )
+            })
         })
-    })
-    .await;
+        .await;
     match built {
         Ok(Ok(published)) => {
             let mut response = no_store(respond(&published, headers));
@@ -474,11 +475,7 @@ async fn reply(
                 .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
             response
         }
-        Err(_) => json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "COMPANY_REPORT_TASK_FAILED",
-            "company report task failed",
-        ),
+        Err(denied) => denied.response(),
     }
 }
 
@@ -594,10 +591,18 @@ async fn data_route(
     let root = state.company_reports.root.clone();
     let runtime = state.store.runtime_config().clone();
     let market = inst.market;
-    let built = tokio::task::spawn_blocking(move || {
-        let now = now_us();
-        let asked: Vec<&str> = sections.iter().map(String::as_str).collect();
-        crate::report::bundle::build_sections(&root, market, &symbol, now, Some(&runtime), &asked)
+    let built = super::blocking::reads()
+        .run("company_report_sections", move || {
+            let now = now_us();
+            let asked: Vec<&str> = sections.iter().map(String::as_str).collect();
+            crate::report::bundle::build_sections(
+                &root,
+                market,
+                &symbol,
+                now,
+                Some(&runtime),
+                &asked,
+            )
             .map(|bundle| {
                 let data = json!({
                     "schema": DATA_MODEL,
@@ -625,8 +630,8 @@ async fn data_route(
                     Effort::Dynamic,
                 )
             })
-    })
-    .await;
+        })
+        .await;
     match built {
         Ok(Ok(published)) => no_store(respond(&published, &headers)),
         Ok(Err(message)) => json_error(
@@ -634,11 +639,7 @@ async fn data_route(
             "REPORT_DATA_UNAVAILABLE",
             &message,
         ),
-        Err(_) => json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "REPORT_DATA_FAILED",
-            "리포트 데이터 작업이 끝나지 못함",
-        ),
+        Err(denied) => denied.response(),
     }
 }
 
@@ -689,7 +690,11 @@ async fn post_route(State(state): State<AppState>, request: Request) -> Response
     };
     let reports = Arc::clone(&state.company_reports);
     let asked = symbol.clone();
-    let decided = tokio::task::spawn_blocking(move || reports.submit(market, &asked)).await;
+    let decided = super::blocking::writes()
+        .run("company_report_submit", move || {
+            reports.submit(market, &asked)
+        })
+        .await;
     let (outcome, status) = match decided {
         Ok(Ok("CREATED")) => ("CREATED", StatusCode::ACCEPTED),
         Ok(Ok(_)) => ("MERGED", StatusCode::OK),
@@ -702,13 +707,7 @@ async fn post_route(State(state): State<AppState>, request: Request) -> Response
             }
             return response;
         }
-        Err(_) => {
-            return json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "COMPANY_REPORT_TASK_FAILED",
-                "company report task failed",
-            );
-        }
+        Err(denied) => return denied.response(),
     };
     reply(
         state,
