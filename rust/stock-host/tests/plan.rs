@@ -3483,11 +3483,18 @@ fn contract_breaks_refuse_the_whole_batch() {
     absent.active.members.clear();
     fails(&absent, "PACKAGE_MISMATCH");
 
-    for mode in [ExecutionMode::LimitedLive, ExecutionMode::ProductionLive] {
-        let mut live = base();
-        live.mode = mode;
-        fails(&live, "UNSUPPORTED_MODE");
-    }
+    let mut production = base();
+    production.mode = ExecutionMode::ProductionLive;
+    fails(&production, "UNSUPPORTED_MODE");
+    // A live account's plans (STAGE-BOUNDARIES §9-1): planned as a paper account's, its
+    // intent carrying the account's suffix; whether it is sent stays execd's.
+    let mut live = base();
+    live.mode = ExecutionMode::LimitedLive;
+    let id = candidate("KRX:005930", "BASE");
+    assert_eq!(
+        intents(&live.ok()),
+        [format!("{}#{ACCOUNT}", entry_intent_id(&id, at))]
+    );
 
     // A draft decided after the tick it is planned on. One decided before it
     // is no break since lead 46 2026-10-13: a trigger held for its broker

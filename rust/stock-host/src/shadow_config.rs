@@ -439,8 +439,8 @@ use crate::composition::quotes::LakeQuotes;
 use crate::composition::regime_basis::RegimeBasisTable;
 use crate::composition::runner::{
     DailyBackfill, DailyFeed, DailyWarmup, Derivations, LakeFeed, LaneDeclaration, NoQuotes,
-    PinnedBoot, QuoteSource, Runner, RunnerAccount, RunnerConfig, RunnerPaperAccount, TailFeed,
-    TickBudget, TickReport, TrialProvenance, contest_tradable,
+    PinnedBoot, QuoteSource, Runner, RunnerAccount, RunnerConfig, RunnerLiveAccount,
+    RunnerPaperAccount, TailFeed, TickBudget, TickReport, TrialProvenance, contest_tradable,
 };
 use crate::composition::setup_priority::SetupPriorityTable;
 use crate::composition::{BarStore, BootInputs, IngestClock, RuntimeComposition, SourceProvenance};
@@ -2500,6 +2500,56 @@ impl ShadowConfig {
             }
         }
         Ok(())
+    }
+
+    /// Runtime, after the runner's boot and only with the live link open
+    /// (`STAGE-BOUNDARIES.md` §9-1, §9-5): each declared live account
+    /// (`[[live]]`) as the runner plans it ([`Runner::admit_live`]) — its ledger
+    /// opened with its declared opening cash, or refused when the runtime
+    /// opened it with other cash (a Shadow account's rule,
+    /// [`ShadowConfig::initialize_accounts`]), its fee schedule the one its venue
+    /// books fills with ([`ShadowConfig::order_fees`]). Each account answers
+    /// alone: one that cannot be planned is its own refusal, never the boot's
+    /// nor another account's.
+    pub fn runner_live(
+        &self,
+        host: &mut HostService,
+        now: Time,
+    ) -> Vec<(String, Result<RunnerLiveAccount>)> {
+        self.live
+            .iter()
+            .map(|live| (live.account_id.clone(), self.live_account(host, live, now)))
+            .collect()
+    }
+
+    /// [`ShadowConfig::runner_live`] for one declared account.
+    fn live_account(
+        &self,
+        host: &mut HostService,
+        live: &crate::live_config::LiveVenueDecl,
+        now: Time,
+    ) -> Result<RunnerLiveAccount> {
+        let key = AccountKey::new(live.account_id.clone(), live.market)
+            .map_err(|_| refuse("shadow config: a live account_id is blank"))?;
+        let fees = self.order_fees(&live.account_id).ok_or_else(|| {
+            refuse("shadow config: a live account's fee schedule is not one this build carries")
+        })?;
+        match host.capital_view(&key, now) {
+            Ok(view) => {
+                if (view.opening.raw(), view.opening.scale())
+                    != (live.opening_cash.raw(), live.opening_cash.scale())
+                {
+                    return Err(refuse(
+                        "shadow config: a live account's opening cash is not the one the runtime opened it with",
+                    ));
+                }
+            }
+            Err(HostError::Contract(reason)) if reason == ACCOUNT_NOT_INITIALIZED => {
+                host.initialize_execution_account(&key, live.opening_cash, now)?;
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(RunnerLiveAccount { key, fees })
     }
 
     /// Runtime, after [`ShadowConfig::initialize_accounts`] and before the
