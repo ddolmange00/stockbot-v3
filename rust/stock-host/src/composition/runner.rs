@@ -8458,6 +8458,16 @@ impl Runner {
                 MODIFY_CANCEL_REFUSED,
             ));
         }
+        // The system's own reason to withdraw the order came after the person's cancel (audit #5
+        // MED-1): what the system withdraws stays withdrawn.
+        if view.state == Some(OrderState::Cancelled)
+            && let Some(system) = view.mark.as_ref().and_then(|mark| mark.system)
+        {
+            return Ok(ended(format!(
+                "{}: the system withdraws the order",
+                system.code()
+            )));
+        }
         match view.state {
             Some(OrderState::Filled) => Ok(resolved(
                 HumanResolutionKind::Fill,
@@ -8779,6 +8789,17 @@ impl Runner {
                 expires_at_ns: original_expiry,
                 ..
             })) => {
+                // The remainder of an entry that partly filled is a new lot beside the original
+                // (audit #5 MED-1): never while the original is leaving — a correction never
+                // re-buys what the system sells or is about to.
+                if row.order.filled.raw() > 0
+                    && let Some(why) = self.manage.lot_leaving(&order.position_id)
+                {
+                    return Ok(refused(format!(
+                        "{why}: {} is leaving; its remainder is not bought again",
+                        order.position_id
+                    )));
+                }
                 let entry = HumanHandoff::Entry {
                     command_id: original,
                     account: entry_account,

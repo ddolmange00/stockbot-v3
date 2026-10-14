@@ -1889,6 +1889,11 @@ pub struct HumanCancelMark {
     pub modify: bool,
     /// The venue refused a correction's cancel: the order stands, and it is not asked again.
     pub refused: bool,
+    /// The system's own reason to withdraw the order, come after the person's cancel was asked
+    /// (audit #5 MED-1): a correction does not replace it — what the system withdraws stays
+    /// withdrawn. Absent until one comes, so every mark written before it reads as it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<CancelReason>,
 }
 
 /// What became of a person's cancel of an order ([`ManageRuntime::on_human_cancel`]).
@@ -4037,6 +4042,31 @@ impl ManageRuntime {
     /// Every lot, by position id.
     pub fn lots(&self) -> impl Iterator<Item = &ManagedLot> {
         self.book.lots.values()
+    }
+
+    /// Why the lot `position_id` is leaving (audit #5 MED-1): `LOT_CLOSED`, `LOT_EXITING`,
+    /// `PROTECTION_DUE` (its stop breached, the protective sell due) or `SCENARIO_EXIT` (an exit by
+    /// the average, or a starter's exit, decided); `None` for a lot that holds on, or none
+    /// management holds. A person's correction does not buy an entry's remainder beside one.
+    pub fn lot_leaving(&self, position_id: &str) -> Option<&'static str> {
+        let lot = self.book.lots.get(position_id)?;
+        if lot.state.phase().is_terminal() {
+            Some("LOT_CLOSED")
+        } else if lot.state.phase() == PositionPhase::Exiting {
+            Some("LOT_EXITING")
+        } else if lot.state.protection_due_ns().is_some() {
+            Some("PROTECTION_DUE")
+        } else if lot.memory.x_exit.is_some()
+            || lot
+                .memory
+                .ladder
+                .as_ref()
+                .is_some_and(|ladder| ladder.exit_wanted)
+        {
+            Some("SCENARIO_EXIT")
+        } else {
+            None
+        }
     }
 
     /// What management knows of the order `intent_id`'s cancel (§9-3 U8); `None` for an order
@@ -6669,6 +6699,15 @@ fn want_cancel(
         track_mut(lot, intent_id).ok_or(ManageError::Internal("a cancel names no order"))?;
     if track.cancel_wanted.is_none() {
         track.cancel_wanted = Some(reason);
+    } else if !matches!(
+        reason,
+        CancelReason::HumanCancel | CancelReason::HumanModify
+    ) && let Some(mark) = track.human.as_mut()
+        && mark.system.is_none()
+    {
+        // A person's cancel was asked first; the system's reason comes after (audit #5 MED-1):
+        // kept on the person's mark, so their correction does not replace the order.
+        mark.system = Some(reason);
     }
     Ok(())
 }
@@ -11081,6 +11120,7 @@ fn human_cancel(
         command_id: command_id.to_owned(),
         modify,
         refused: false,
+        system: None,
     });
     Ok(HumanCancelOutcome::Asked)
 }
