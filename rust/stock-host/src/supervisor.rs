@@ -101,10 +101,20 @@
 //! spent budget fails the platform. The one decision between the two ways is
 //! [`Supervisor::new`]'s: without `[execd_task]` — every deployment that does
 //! not declare the isolation — execd is spawned exactly as before.
+//!
+//! An adopted execd's account cannot list the scheduled-task store, so it
+//! takes no cold-boot inventory of its own: this supervisor — elevated, the
+//! runtime's principal — takes the runtime deployment's with the services' own
+//! function and hands it down into its state directory ([`handoff`]) before
+//! every run of an adopted execd's task, and renews it while it runs; the
+//! task is not run when the handoff cannot be written
+//! (`EXECD_INVENTORY_HANDOFF_NOT_WRITTEN`, the role's boot refusal or red row
+//! as a failed run is). A spawned execd is handed nothing.
 
 pub mod adopt;
 pub mod attestation;
 pub mod config;
+pub mod handoff;
 pub mod health;
 pub mod legacy;
 pub mod lock;
@@ -354,22 +364,33 @@ impl Managed {
     }
 
     /// Runs the adopted child's task and gives it `start_timeout` to connect
-    /// its control pipe (opened once, kept for the supervisor's life). A task
-    /// that does not run is recorded as this child's fault with its role's
-    /// code; whether that refuses the boot is the caller's
-    /// ([`Supervisor::start_execd`]).
-    fn start_adopted(&mut self, start_timeout: Duration) {
+    /// its control pipe (opened once, kept for the supervisor's life) —
+    /// `handed_down` being the cold-boot inventory handed down for it just before
+    /// ([`Supervisor::hand_down`]). Without it the task is not run: the execd
+    /// would only refuse its boot on an absent or stale inventory. A handoff
+    /// not written (`EXECD_INVENTORY_HANDOFF_NOT_WRITTEN`) or a task that does
+    /// not run (its role's code) is recorded as this child's fault; whether
+    /// that refuses the boot is the caller's ([`Supervisor::start_execd`]).
+    fn start_adopted(
+        &mut self,
+        start_timeout: Duration,
+        handed_down: std::result::Result<(), String>,
+    ) {
         let Some(adoption) = self.adoption.as_mut() else {
             return;
         };
         if let Some(lines) = adoption.open() {
             self.lines = Some(lines);
         }
-        match adoption.run_task() {
-            Ok(()) => {}
-            Err(why) => {
-                self.fault = Some(format!("{}: {why}", adoption.role().task_run_failed()));
-            }
+        let ran = handed_down
+            .map_err(|why| format!("{}: {why}", handoff::EXECD_INVENTORY_HANDOFF_NOT_WRITTEN))
+            .and_then(|()| {
+                adoption
+                    .run_task()
+                    .map_err(|why| format!("{}: {why}", adoption.role().task_run_failed()))
+            });
+        if let Err(fault) = ran {
+            self.fault = Some(fault);
         }
         self.adopt_deadline = Some(Instant::now() + start_timeout);
     }
@@ -850,6 +871,15 @@ pub struct Supervisor {
     shutdown_deadline: Option<Instant>,
     relink_deadline: Option<Instant>,
     interrupt: Arc<AtomicBool>,
+    /// The cold-boot inventory scan handed down to an adopted execd
+    /// ([`handoff::take`]; a test's stand-in).
+    take: handoff::Take,
+    /// When the handoff was last written or last refused, and how often it is
+    /// renewed ([`handoff::Taken::renew_every`], known once one was taken).
+    handoff_at: Option<Instant>,
+    handoff_every: Option<Duration>,
+    /// The last renewal refusal said on stderr, said once.
+    handoff_said: Option<String>,
 }
 
 /// Re-publishes an unchanged document at least this often, so `observed_at_ns`
@@ -996,7 +1026,80 @@ impl Supervisor {
             shutdown_deadline: None,
             relink_deadline: None,
             interrupt: Arc::new(AtomicBool::new(false)),
+            take: handoff::take,
+            handoff_at: None,
+            handoff_every: None,
+            handoff_said: None,
         })
+    }
+
+    /// Whether a child is adopted (`[execd_task]`, `[live_execd]`): the
+    /// children a cold-boot inventory is handed down to ([`handoff`]).
+    fn adopts(&self) -> bool {
+        self.services
+            .iter()
+            .any(|service| service.adoption.is_some())
+    }
+
+    /// Takes the cold-boot inventory ([`handoff::take`]) and writes it into
+    /// the runtime's state directory — this supervisor's — for an adopted
+    /// execd to read in place of its own scan. Only ever when the scan this
+    /// supervisor gates its own boot on (its legacy scan, the latest one) is
+    /// complete, and only a complete inventory ([`handoff::write`] refuses any
+    /// other): what went unobserved is never handed down as observed.
+    ///
+    /// # Errors
+    ///
+    /// Why it was not written; the caller runs no task on it.
+    fn hand_down(&mut self) -> std::result::Result<(), String> {
+        if self.legacy.is_incomplete() {
+            return Err(format!(
+                "stockctl's own legacy scan is incomplete, so no inventory is handed down: {}",
+                self.legacy.refusal()
+            ));
+        }
+        let now = now_ns().map_err(|error| error.to_string())?;
+        let taken = (self.take)(&self.config, &self.state_dir, now)?;
+        let every = taken.renew_every();
+        handoff::write(&self.state_dir, taken.inventory)
+            .map_err(|error| format!("{}: {error}", handoff::path(&self.state_dir).display()))?;
+        self.handoff_at = Some(Instant::now());
+        self.handoff_every = Some(every);
+        self.handoff_said = None;
+        Ok(())
+    }
+
+    /// Renews the handed-down inventory while an adopted execd may be reading
+    /// it: an execd judges its inventory on every host sample, so a handoff
+    /// written once would age out of its window. On the cadence a service
+    /// resamples its own ([`handoff::Taken::renew_every`]; the legacy scan's
+    /// interval until one was taken). A renewal that fails is said once and
+    /// retried at the same cadence; the execd then reads the older document
+    /// out of its window (`EXECD_INVENTORY_HANDOFF_STALE`) and loses
+    /// readiness, as it would on an own scan that would not complete.
+    fn refresh_handoff(&mut self) {
+        if !self.adopts() {
+            return;
+        }
+        let every = self
+            .handoff_every
+            .unwrap_or(Duration::from_millis(self.config.legacy_scan_interval_ms));
+        if self.handoff_at.is_some_and(|at| at.elapsed() < every) {
+            return;
+        }
+        if let Err(why) = self.hand_down() {
+            self.handoff_at = Some(Instant::now());
+            if self.handoff_said.as_deref() != Some(why.as_str()) {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({
+                        "event": handoff::EXECD_INVENTORY_HANDOFF_NOT_WRITTEN,
+                        "detail": why,
+                    })
+                );
+                self.handoff_said = Some(why);
+            }
+        }
     }
 
     /// Lines describing what the orphan reaper decided during boot.
@@ -1153,8 +1256,12 @@ impl Supervisor {
         // The live execd's task beside it — no gate: adopted when its control
         // pipe comes, a red row (never a refused boot) while it does not.
         let start_timeout = Duration::from_millis(self.config.start_timeout_ms);
-        if let Some(live) = self.live_execd() {
-            live.start_adopted(start_timeout);
+        if self.live_execd().is_some() {
+            // Its own handed-down inventory, fresh for its own task's run.
+            let handed_down = self.hand_down();
+            if let Some(live) = self.live_execd() {
+                live.start_adopted(start_timeout, handed_down);
+            }
         }
         self.wait_until(
             deadline,
@@ -1219,7 +1326,9 @@ impl Supervisor {
             return self.execd().spawn(state_dir, now_ns);
         }
         let start_timeout = Duration::from_millis(self.config.start_timeout_ms);
-        self.execd().start_adopted(start_timeout);
+        // Its cold-boot inventory first, every time its task is run.
+        let handed_down = self.hand_down();
+        self.execd().start_adopted(start_timeout, handed_down);
         match self.services[1].fault.clone() {
             Some(fault) => {
                 self.fault = Some(fault.clone());
@@ -1241,6 +1350,8 @@ impl Supervisor {
             for service in &mut self.services {
                 service.pump(now);
             }
+            // A boot can outlast the handed-down inventory's window.
+            self.refresh_handoff();
             self.request_health();
             self.publish(false);
             if condition(self) {
@@ -1349,6 +1460,7 @@ impl Supervisor {
             }
             self.follow_runtime();
             self.rescan_legacy();
+            self.refresh_handoff();
             self.supervise_children()?;
             self.advance_shutdown()?;
             self.request_health();
@@ -1551,7 +1663,9 @@ impl Supervisor {
             }
         }
         for index in rerun {
-            self.services[index].start_adopted(start_timeout);
+            // A restart is a start: a fresh inventory before its task runs again.
+            let handed_down = self.hand_down();
+            self.services[index].start_adopted(start_timeout, handed_down);
             // The adopted Shadow / paper execd must re-establish the execution
             // handshake inside the cold boot's budget, as a respawned execd
             // must. No relink deadline for the live execd: it is no gate.
@@ -1719,6 +1833,8 @@ impl Supervisor {
             if self.services.iter().all(|s| !s.up()) {
                 return;
             }
+            // An adopted execd settling what it holds still samples its inventory.
+            self.refresh_handoff();
             std::thread::sleep(Duration::from_millis(self.config.tick_ms));
         }
         // Re-audit 4: a live BUY whose cancel is in flight (the live execd
@@ -1738,6 +1854,7 @@ impl Supervisor {
             if self.services.iter().all(|s| !s.up()) {
                 return;
             }
+            self.refresh_handoff();
             std::thread::sleep(Duration::from_millis(self.config.tick_ms));
         }
         let budget = self.config.stop_timeout_ms;
@@ -2099,12 +2216,27 @@ mod tests {
         Ok(())
     }
 
+    /// A complete inventory taken now: the elevated scan stood in for.
+    fn taken_now(_: &Config, _: &Path, now: i64) -> std::result::Result<handoff::Taken, String> {
+        Ok(handoff::Taken {
+            inventory: crate::safety::ColdBootInventory {
+                observed_at_ns: now,
+                complete: true,
+                processes: Vec::new(),
+                old_autostart_enabled: Some(false),
+            },
+            max_age_ns: 60_000_000_000,
+        })
+    }
+
     /// The adopted execd's connection stood in for: a task that runs (or, with
-    /// `run`, the given answer), a control pipe the test drives.
+    /// `run`, the given answer), a control pipe the test drives, and the
+    /// elevated scan its inventory is handed down from.
     fn stand_in(
         supervisor: &mut Supervisor,
         run: adopt::TaskCommand,
     ) -> (mpsc::Sender<String>, tokio::sync::mpsc::Receiver<String>) {
+        supervisor.take = taken_now;
         let execd = &mut supervisor.services[1];
         let mut adoption = execd
             .adoption
@@ -2334,6 +2466,208 @@ mod tests {
         assert!(
             refused.starts_with(adopt::PAPER_EXECD_PIPE_CLOSED),
             "{refused}"
+        );
+        supervisor.release();
+    }
+
+    /// The state directory [`task_sees_handoff`] looks in.
+    static HANDOFF_DIR: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+    /// Whether the handed-down inventory was on disk when the task ran.
+    static HANDED_DOWN_AT_RUN: AtomicBool = AtomicBool::new(false);
+
+    /// A task that runs, noting whether the inventory was handed down first.
+    fn task_sees_handoff(_: &str) -> std::result::Result<(), String> {
+        let dir = HANDOFF_DIR
+            .lock()
+            .expect("the directory")
+            .clone()
+            .expect("the test names its directory");
+        HANDED_DOWN_AT_RUN.store(handoff::path(&dir).exists(), Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn task_must_not_run(task: &str) -> std::result::Result<(), String> {
+        panic!("{task} was run without its handed-down inventory");
+    }
+
+    fn taken_incomplete(
+        config: &Config,
+        state_dir: &Path,
+        now: i64,
+    ) -> std::result::Result<handoff::Taken, String> {
+        let mut taken = taken_now(config, state_dir, now)?;
+        taken.inventory.complete = false;
+        Ok(taken)
+    }
+
+    fn take_refused(_: &Config, _: &Path, _: i64) -> std::result::Result<handoff::Taken, String> {
+        Err("the cold-boot inventory was not taken: autostart registry hive is not readable".into())
+    }
+
+    fn take_must_not_run(
+        _: &Config,
+        _: &Path,
+        _: i64,
+    ) -> std::result::Result<handoff::Taken, String> {
+        panic!("a spawned execd is handed no inventory");
+    }
+
+    /// When the inventory in `state_dir` was taken.
+    fn handed_down_at(state_dir: &Path) -> i64 {
+        handoff::read_judged(state_dir, &|_| Ok(()))
+            .expect("a handed-down inventory")
+            .observed_at_ns
+    }
+
+    /// The handoff: before its task is run — at the start and at a restart —
+    /// stockctl writes a complete inventory into the runtime's state directory
+    /// (its own), never execd's; and when it cannot (its own legacy scan
+    /// incomplete, the inventory taken incomplete, not taken at all) the task
+    /// is not run and the boot is refused with
+    /// `EXECD_INVENTORY_HANDOFF_NOT_WRITTEN`, nothing written.
+    #[test]
+    fn an_adopted_execd_is_handed_its_inventory_before_each_run_of_its_task() {
+        let scratch = Scratch::new("handoff-before-run");
+        let state_dir = scratch.0.clone();
+        let mut supervisor = Supervisor::new(&state_dir, stockctl_toml(&state_dir, true))
+            .expect("owns the directory");
+        let _pipe = stand_in(&mut supervisor, task_sees_handoff);
+        *HANDOFF_DIR.lock().expect("the directory") = Some(state_dir.clone());
+        HANDED_DOWN_AT_RUN.store(false, Ordering::SeqCst);
+        supervisor
+            .start_execd(&state_dir, 1)
+            .expect("handed down, then run");
+        assert!(
+            HANDED_DOWN_AT_RUN.load(Ordering::SeqCst),
+            "on disk before the task ran"
+        );
+        let read = handoff::read_judged(&state_dir, &|_| Ok(())).expect("the inventory");
+        assert!(read.complete);
+        assert!(
+            !handoff::path(&state_dir.join("paper-execd")).exists(),
+            "the runtime's directory, never execd's own"
+        );
+        // A restart is a start (`supervise_children`'s rerun): a fresh one
+        // before the task runs again.
+        let first = read.observed_at_ns;
+        std::thread::sleep(Duration::from_millis(5));
+        std::fs::remove_file(handoff::path(&state_dir)).expect("removed");
+        HANDED_DOWN_AT_RUN.store(false, Ordering::SeqCst);
+        let handed_down = supervisor.hand_down();
+        supervisor.services[1].start_adopted(Duration::from_secs(30), handed_down);
+        assert!(HANDED_DOWN_AT_RUN.load(Ordering::SeqCst));
+        assert!(handed_down_at(&state_dir) > first, "renewed for the rerun");
+        supervisor.release();
+        drop(supervisor);
+
+        // stockctl's own legacy scan — the one its boot is gated on — is
+        // incomplete: nothing is handed down and the task is not run.
+        let scratch = Scratch::new("handoff-legacy-incomplete");
+        let state_dir = scratch.0.clone();
+        let mut supervisor = Supervisor::new(&state_dir, stockctl_toml(&state_dir, true))
+            .expect("owns the directory");
+        let _pipe = stand_in(&mut supervisor, task_must_not_run);
+        supervisor.legacy.errors.push(
+            "scheduled tasks C:\\Windows\\System32\\Tasks: Access is denied. (os error 5)"
+                .to_owned(),
+        );
+        let refused = supervisor
+            .start_execd(&state_dir, 1)
+            .expect_err("no inventory, no run")
+            .to_string();
+        assert!(
+            refused.starts_with(handoff::EXECD_INVENTORY_HANDOFF_NOT_WRITTEN),
+            "{refused}"
+        );
+        assert!(refused.contains("legacy scan is incomplete"), "{refused}");
+        assert_eq!(supervisor.fault.as_deref(), Some(refused.as_str()));
+        assert!(!handoff::path(&state_dir).exists());
+        supervisor.release();
+        drop(supervisor);
+
+        // The inventory taken incomplete, or not taken: the same refusal.
+        for (tag, take) in [
+            (
+                "handoff-taken-incomplete",
+                taken_incomplete as handoff::Take,
+            ),
+            ("handoff-not-taken", take_refused as handoff::Take),
+        ] {
+            let scratch = Scratch::new(tag);
+            let state_dir = scratch.0.clone();
+            let mut supervisor = Supervisor::new(&state_dir, stockctl_toml(&state_dir, true))
+                .expect("owns the directory");
+            let _pipe = stand_in(&mut supervisor, task_must_not_run);
+            supervisor.take = take;
+            let refused = supervisor
+                .start_execd(&state_dir, 1)
+                .expect_err("no inventory, no run")
+                .to_string();
+            assert!(
+                refused.starts_with(handoff::EXECD_INVENTORY_HANDOFF_NOT_WRITTEN),
+                "{tag}: {refused}"
+            );
+            assert!(!handoff::path(&state_dir).exists(), "{tag}");
+            supervisor.release();
+        }
+    }
+
+    /// Owner decision 7, the spawned way up pinned: without `[execd_task]` no
+    /// inventory is taken or handed down — a spawned execd takes its own, as
+    /// it always has.
+    #[test]
+    fn a_spawned_execd_is_handed_no_inventory() {
+        let scratch = Scratch::new("handoff-spawned");
+        let state_dir = scratch.0.clone();
+        let mut spawned = stockctl_toml(&state_dir, false);
+        // An image that does not exist: the spawn fails here, after whatever
+        // came before it, and no real execd starts.
+        spawned.execd_exe = Some(state_dir.join("no-such-stock-execd.exe"));
+        let mut supervisor = Supervisor::new(&state_dir, spawned).expect("owns the directory");
+        supervisor.take = take_must_not_run;
+        assert!(!supervisor.adopts());
+        supervisor.refresh_handoff();
+        assert!(supervisor.start_execd(&state_dir, 1).is_err(), "no image");
+        assert!(!handoff::path(&state_dir).exists());
+        assert!(!handoff::path(&state_dir.join("paper-execd")).exists());
+        supervisor.release();
+    }
+
+    /// The handed-down inventory is renewed on a service's resample cadence
+    /// (`max_age / 4`) while an adopted execd may read it, not taken again
+    /// inside it, and not renewed — said once, the older one left to age out —
+    /// while stockctl's own legacy scan is incomplete.
+    #[test]
+    fn the_handed_down_inventory_is_renewed_while_an_adopted_execd_runs() {
+        let scratch = Scratch::new("handoff-renewed");
+        let state_dir = scratch.0.clone();
+        let mut supervisor = Supervisor::new(&state_dir, stockctl_toml(&state_dir, true))
+            .expect("owns the directory");
+        let _pipe = stand_in(&mut supervisor, task_runs);
+        supervisor.refresh_handoff();
+        let first = handed_down_at(&state_dir);
+        assert_eq!(supervisor.handoff_every, Some(Duration::from_secs(15)));
+        std::thread::sleep(Duration::from_millis(5));
+        supervisor.refresh_handoff();
+        assert_eq!(handed_down_at(&state_dir), first, "inside the cadence");
+        supervisor.handoff_at = Instant::now().checked_sub(Duration::from_secs(16));
+        supervisor.refresh_handoff();
+        let renewed = handed_down_at(&state_dir);
+        assert!(renewed > first, "past the cadence");
+        supervisor.legacy.errors.push(
+            "scheduled tasks C:\\Windows\\System32\\Tasks: Access is denied. (os error 5)"
+                .to_owned(),
+        );
+        supervisor.handoff_at = Instant::now().checked_sub(Duration::from_secs(16));
+        supervisor.refresh_handoff();
+        assert_eq!(handed_down_at(&state_dir), renewed, "not renewed");
+        assert!(
+            supervisor
+                .handoff_said
+                .as_deref()
+                .is_some_and(|said| said.contains("legacy scan is incomplete")),
+            "{:?}",
+            supervisor.handoff_said
         );
         supervisor.release();
     }

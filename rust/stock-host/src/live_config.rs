@@ -123,8 +123,9 @@ pub const LIVE_IDENTITY_MISMATCH: &str = "LIVE_IDENTITY_MISMATCH";
 pub const LIVE_ENV_EXPOSED: &str = "LIVE_ENV_EXPOSED";
 /// An input that decides what the live execd does — its own image and the
 /// image's directory, the `stockctl.toml` its task names, the shadow config,
-/// the deployment manifest, the runtime's `human.sqlite` and `runtime.sqlite`
-/// and their directory — may be written (data, append, `WRITE_DAC`,
+/// the deployment manifest, the runtime's `human.sqlite` and `runtime.sqlite`,
+/// the cold-boot inventory stockctl hands down (`supervisor::handoff`) and
+/// their directory — may be written (data, append, `WRITE_DAC`,
 /// `WRITE_OWNER`, `DELETE`, generic write or all; on a directory also add-file,
 /// add-subdirectory, delete-child) or is owned by a principal outside
 /// [`LIVE_INPUT_TRUSTED_SIDS`] and the runtime principal `host_deployment.json`
@@ -773,7 +774,8 @@ pub struct LiveInput {
 /// execd's) and its directory; the shadow config, the deployment manifest and
 /// their directories; the runtime's state directory (`shared_state`) and its
 /// `human.sqlite` (the ON ledger) and `runtime.sqlite` (kills, lots), each with
-/// its `-wal` and `-shm`. Each path once.
+/// its `-wal` and `-shm`; and, adopted, the cold-boot inventory stockctl hands
+/// down there (`supervisor::handoff`). Each path once.
 pub fn live_inputs(
     image: &Path,
     stockctl: Option<&Path>,
@@ -819,7 +821,10 @@ pub fn paper_inputs(
 /// An execd's inputs: `image`, `stockctl`, `shadow_config` and `deployment`
 /// with their directories, each of `databases` in `shared_state` with its
 /// `-wal` and `-shm` (optional: a database before its first write), and
-/// `shared_state` itself. Each path once.
+/// `shared_state` itself. An adopted execd (`stockctl` named) also takes its
+/// cold-boot inventory from `shared_state` (`supervisor::handoff`): that file
+/// decides whether it comes up, and it must exist — its cutover read it — so it
+/// is not optional. Each path once.
 fn execd_inputs(
     image: &Path,
     stockctl: Option<&Path>,
@@ -846,6 +851,7 @@ fn execd_inputs(
     file(image, false);
     if let Some(stockctl) = stockctl {
         file(stockctl, false);
+        file(&crate::supervisor::handoff::path(shared_state), false);
     }
     file(shadow_config, false);
     file(deployment, false);
@@ -2085,7 +2091,17 @@ mod tests {
         let all = paths.len();
         paths.dedup();
         assert_eq!(paths.len(), all, "each input once");
-        // Not adopted: no stockctl.toml to judge.
+        // Adopted: the cold-boot inventory stockctl hands down decides whether
+        // it comes up, and its cutover read it - judged, and not optional.
+        let handoff = crate::supervisor::handoff::path(&root.join("state"));
+        assert!(
+            inputs
+                .iter()
+                .any(|input| input.path == handoff && !input.directory && !input.optional),
+            "{inputs:?}"
+        );
+        // Not adopted: no stockctl.toml to judge, and no handed-down inventory
+        // (a spawned execd takes its own).
         let plain = live_inputs(
             &root.join("bin").join("stock-execd-live.exe"),
             None,
@@ -2097,6 +2113,10 @@ mod tests {
             !plain
                 .iter()
                 .any(|input| input.path.ends_with("stockctl.toml"))
+        );
+        assert!(
+            !plain.iter().any(|input| input.path == handoff),
+            "{plain:?}"
         );
         // Owner decision 7: the isolated paper execd's are the same list with
         // the runtime database it reads alone - no live ON ledger.
@@ -2113,6 +2133,10 @@ mod tests {
         assert!(paper_has(root.join("deploy").join("stockctl.toml")));
         assert!(paper_has(root.join("deploy").join("host_deployment.json")));
         assert!(paper_has(root.join("state")));
+        assert!(
+            paper_has(handoff.clone()),
+            "the adopted paper execd's handed-down inventory: {paper:?}"
+        );
         for name in ["runtime.sqlite", "runtime.sqlite-wal", "runtime.sqlite-shm"] {
             assert!(paper_has(root.join("state").join(name)), "{name}");
         }
