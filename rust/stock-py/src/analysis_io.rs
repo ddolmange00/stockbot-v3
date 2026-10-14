@@ -15,7 +15,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
 use stock_analysis::AnalysisError;
-use stock_analysis::deep;
+use stock_analysis::{deep, read};
 
 fn analysis_err(err: AnalysisError) -> PyErr {
     match err {
@@ -164,6 +164,71 @@ fn analysis_deep_latest(
         .filter(|r| written_since_ns.is_none_or(|since| r.written_at_ns() >= since))
         .map(|r| (r.instrument_id, r.document))
         .collect())
+}
+
+/// `market` 의 최신 1단 스냅숏 열쇠(디코드 없이, `read::stage1_key_text`) —
+/// `"<date>:<universe 세대>:<evaluations 세대>:<periods 세대>"`. 1단이 아직 없으면 `None`.
+#[pyfunction]
+fn analysis_stage1_key(py: Python<'_>, lake_root: &str, market: &str) -> PyResult<Option<String>> {
+    let lake = Path::new(lake_root);
+    let key = py
+        .detach(|| read::stage1_key(lake, market))
+        .map_err(analysis_err)?;
+    Ok(key.map(|(date, generations)| read::stage1_key_text(&date, generations)))
+}
+
+/// 저장된 심층 분석 문서들을 1단 위에 겹친다 — 데스크가 보이는 바로 그 문서(`read::merge_deep`:
+/// 밸류에이션 수치의 생산자는 1단 하나, 리드 6e 2026-10-14). 1단에 없는 종목은 밸류에이션을 뺀 심층
+/// 문서(`read::deep_alone`). `documents` = `[(종목, 문서 원문)]`.
+///
+/// 반환 = `(1단 열쇠, [(종목, 겹친 문서 원문, 사유)])` — 열쇠는 겹친 스냅숏의 것(1단이 없으면 `None`),
+/// 객체 JSON 이 아닌 원문은 그대로(호출자의 계약 검사가 사유를 남긴다), 그 종목의 1단 행을 읽지 못하면
+/// 원문 `None` + 사유(밸류에이션 없는 문서로 둔갑시키지 않는다). 1단 lake 를 읽지 못하면 `RuntimeError`.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn analysis_merged(
+    py: Python<'_>,
+    lake_root: &str,
+    market: &str,
+    documents: Vec<(String, String)>,
+) -> PyResult<(
+    Option<String>,
+    Vec<(String, Option<String>, Option<String>)>,
+)> {
+    let lake = Path::new(lake_root);
+    py.detach(|| {
+        let snapshot = read::UniverseCache::global().snapshot(lake, market)?;
+        let key = snapshot.as_ref().map(|s| s.key_text());
+        let merged = documents
+            .into_iter()
+            .map(|(symbol, text)| {
+                let Ok(doc) = deep::parse(&text) else {
+                    return (symbol, Some(text), None);
+                };
+                let layer = match snapshot.as_ref().map(|s| s.document(&symbol)).transpose() {
+                    Ok(layer) => layer.flatten(),
+                    Err(error) => {
+                        let why = format!("1단 분석 행을 읽지 못함 — {error}");
+                        return (symbol, None, Some(why));
+                    }
+                };
+                let shown = match &layer {
+                    Some(stage1) => read::merge_deep(&doc, stage1).0,
+                    None => read::deep_alone(&doc),
+                };
+                match serde_json::to_string(&shown) {
+                    Ok(out) => (symbol, Some(out), None),
+                    Err(error) => (
+                        symbol,
+                        None,
+                        Some(format!("겹친 문서 직렬화 실패 — {error}")),
+                    ),
+                }
+            })
+            .collect();
+        Ok::<_, AnalysisError>((key, merged))
+    })
+    .map_err(analysis_err)
 }
 
 /// `market` 모든 종목의 현재 분석 식별 정보(문서 없이), 종목 순 — `[{"symbol", "analysis_id",
@@ -721,6 +786,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(provider_cache_put, m)?)?;
     m.add_function(wrap_pyfunction!(provider_cache_get, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_deep_index, m)?)?;
+    m.add_function(wrap_pyfunction!(analysis_stage1_key, m)?)?;
+    m.add_function(wrap_pyfunction!(analysis_merged, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_deep_put, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_deep_put_if_current, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_deep_get, m)?)?;
