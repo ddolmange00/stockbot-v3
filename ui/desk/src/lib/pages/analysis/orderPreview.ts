@@ -1,6 +1,7 @@
 /**
  * 주문 미리보기(STAGE-BOUNDARIES §9-6 O2) — `ui.order_preview.v1`(`/api/v1/instrument/order-preview`). 호가 단위 · 가격 제한폭 ·
  * 한 번 체결의 수수료 · 증권사 주문가능 현금은 서버가 러너 · 사전 검사와 같은 계산으로 낸 값이다(화면은 그대로 적는다).
+ * 토스 실거래 계좌는 `broker_limits` — 토스가 직접 말한 판매가능 수량 · 상하한가 · 수수료율(브로커 뷰가 마지막에 읽은 값).
  */
 import { boolOrNull, has, list, num, obj, oneOf, opt, parseEnvelope, str, strOrNull, type Envelope } from '../../data/guard';
 import { decimal, decimalOrNull } from '../../data/runtime';
@@ -26,6 +27,23 @@ export interface PreviewBand {
   ex_day_actions: number;
 }
 
+/** 토스 실거래 계좌의 증권사 한도(브로커 뷰 `toss_order_limits.v1`) — 값마다 없으면 그 사유. */
+export interface BrokerLimits {
+  /** 어느 계좌의 값인가(브로커 뷰가 읽는 토스 계좌). */
+  basis: string;
+  /** 브로커 뷰가 읽은 시각. */
+  observed_at: string | null;
+  /** 15분 넘게 지난 값. */
+  stale: boolean;
+  sellable_quantity: string | null;
+  sellable_quantity_blank_reason: string | null;
+  /** 소수 비율(`0.00015` = 0.015 %). */
+  commission_rate: string | null;
+  commission_rate_blank_reason: string | null;
+  price_limit: { upper: string | null; lower: string | null; currency: string | null; read_on: string | null } | null;
+  price_limit_blank_reason: string | null;
+}
+
 export interface OrderPreview {
   account_id: string;
   lane: 'SHADOW' | 'PAPER' | 'LIVE';
@@ -38,6 +56,8 @@ export interface OrderPreview {
   fee_blank_reason: string | null;
   broker_cash: BrokerCash | null;
   broker_cash_blank_reason: string | null;
+  broker_limits: BrokerLimits | null;
+  broker_limits_blank_reason: string | null;
   buying_power_rule: string;
   gaps: { field: string; reason: string }[];
 }
@@ -96,12 +116,49 @@ function parseData(value: unknown, path: string): OrderPreview {
     fee_blank_reason: strOrNull(opt(o, 'fee_blank_reason'), `${path}.fee_blank_reason`),
     broker_cash: parseBrokerCash(has(o, 'broker_cash', path), `${path}.broker_cash`),
     broker_cash_blank_reason: strOrNull(opt(o, 'broker_cash_blank_reason'), `${path}.broker_cash_blank_reason`),
+    broker_limits: parseBrokerLimits(opt(o, 'broker_limits'), `${path}.broker_limits`),
+    broker_limits_blank_reason: strOrNull(opt(o, 'broker_limits_blank_reason'), `${path}.broker_limits_blank_reason`),
     buying_power_rule: str(has(o, 'buying_power_rule', path), `${path}.buying_power_rule`),
     gaps: list(has(o, 'gaps', path), `${path}.gaps`, (g, p) => {
       const go = obj(g, p);
       return { field: str(has(go, 'field', p), `${p}.field`), reason: str(has(go, 'reason', p), `${p}.reason`) };
     }),
   };
+}
+
+function parseBrokerLimits(value: unknown, path: string): BrokerLimits | null {
+  if (value === null) return null;
+  const o = obj(value, path);
+  const limit = opt(o, 'price_limit');
+  return {
+    basis: str(has(o, 'basis', path), `${path}.basis`),
+    observed_at: strOrNull(opt(o, 'observed_at'), `${path}.observed_at`),
+    stale: opt(o, 'stale') === true,
+    sellable_quantity: decimalOrNull(opt(o, 'sellable_quantity'), `${path}.sellable_quantity`),
+    sellable_quantity_blank_reason: strOrNull(opt(o, 'sellable_quantity_blank_reason'), `${path}.sellable_quantity_blank_reason`),
+    commission_rate: decimalOrNull(opt(o, 'commission_rate'), `${path}.commission_rate`),
+    commission_rate_blank_reason: strOrNull(opt(o, 'commission_rate_blank_reason'), `${path}.commission_rate_blank_reason`),
+    price_limit:
+      limit === null
+        ? null
+        : (() => {
+            const l = obj(limit, `${path}.price_limit`);
+            const lp = `${path}.price_limit`;
+            return {
+              upper: decimalOrNull(opt(l, 'upper'), `${lp}.upper`),
+              lower: decimalOrNull(opt(l, 'lower'), `${lp}.lower`),
+              currency: strOrNull(opt(l, 'currency'), `${lp}.currency`),
+              read_on: strOrNull(opt(l, 'read_on'), `${lp}.read_on`),
+            };
+          })(),
+    price_limit_blank_reason: strOrNull(opt(o, 'price_limit_blank_reason'), `${path}.price_limit_blank_reason`),
+  };
+}
+
+/** 소수 비율 → 백분율 글(`0.00015` → `0.015%`) — 서버 값의 표기만 바꾼다. */
+export function rateText(rate: string): string {
+  const pct = (Number(rate) * 100).toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
+  return `${pct}%`;
 }
 
 export type OrderPreviewEnvelope = Envelope<typeof ORDER_PREVIEW_SCHEMA, OrderPreview>;

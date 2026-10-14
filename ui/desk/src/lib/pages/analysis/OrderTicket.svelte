@@ -29,7 +29,9 @@
   import { accountPath } from '../auto/paper';
   import { moneyText } from '../auto/view';
   import { orderDraft } from './orderDraft.svelte';
-  import { orderPreviewPath, parseOrderPreview, type OrderPreviewEnvelope } from './orderPreview';
+  import { orderPreviewPath, parseOrderPreview, rateText, type OrderPreviewEnvelope } from './orderPreview';
+  import { kstStamp } from '../../format';
+  import { now } from '../../now.svelte';
   import { LANE_NOTE, TIF_WORD, VENUE_WORD, fieldsOf, needsAmountConfirm, tifChoices, type Market } from './orderTicket';
 
   let {
@@ -314,6 +316,17 @@
             {#if pv.band}<p class="sub">기준가 {pv.band.reference}({pv.band.reference_date} 종가{pv.band.ex_day_actions ? ` · 오늘 기업행동 ${pv.band.ex_day_actions}건 반영` : ''})</p>{/if}
             <p class="pr"><span>수수료 · 세금(한 번 체결)</span><b>{pv.fee ? moneyText(pv.fee.amount, pv.fee.currency) : reasonText(pv.fee_blank_reason)}</b></p>
             {#if pv.lane !== 'SHADOW'}<p class="pr"><span>증권사 주문가능</span><b>{pv.broker_cash?.orderable_cash ? moneyText(pv.broker_cash.orderable_cash, pv.broker_cash.currency) : reasonText(pv.broker_cash_blank_reason)}</b></p>{/if}
+            {#if pv.lane === 'LIVE'}
+              {@const bl = pv.broker_limits}
+              {#if bl}
+                {#if orderDraft.side === 'SELL'}<p class="pr"><span>증권사 판매가능</span><b>{bl.sellable_quantity !== null ? `${bl.sellable_quantity}주` : reasonText(bl.sellable_quantity_blank_reason)}</b></p>{/if}
+                <p class="pr"><span>증권사 상하한가</span><b>{bl.price_limit ? `${bl.price_limit.lower ?? '—'} ~ ${bl.price_limit.upper ?? '—'}` : reasonText(bl.price_limit_blank_reason)}</b></p>
+                <p class="pr"><span>증권사 수수료율</span><b>{bl.commission_rate !== null ? rateText(bl.commission_rate) : reasonText(bl.commission_rate_blank_reason)}</b></p>
+                <p class="sub" class:warn={bl.stale}>{bl.basis}{bl.observed_at ? ` · ${kstStamp(bl.observed_at, now.ms)} 읽음` : ''}{bl.stale ? ' · 15분 넘게 지난 값' : ''}</p>
+              {:else}
+                <p class="pr"><span>증권사 한도</span><b>{reasonText(pv.broker_limits_blank_reason)}</b></p>
+              {/if}
+            {/if}
           {:else}
             <p class="sub">{acct ? '미리보기를 받는 중' : '계좌가 없어 미리보기 없음'}</p>
           {/if}

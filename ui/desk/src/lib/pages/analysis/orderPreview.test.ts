@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { orderPreviewPath, parseOrderPreview } from './orderPreview';
+import { orderPreviewPath, parseOrderPreview, rateText } from './orderPreview';
 
 // 서버 `analysis/order_preview.rs` 의 모양 — 빈 칸 사유는 {code,text} 로 오고 가드가 문장으로 바꾼다.
 const data = {
@@ -36,6 +36,30 @@ describe('주문 미리보기(ui.order_preview.v1)', () => {
     expect(got.band_blank_reason).toBe('직전 개장일 완료 일봉 없음');
     expect(got.fee?.amount).toBe('106.875');
     expect(got.broker_cash_blank_reason).toContain('집행 미기동');
+  });
+  it('토스 실거래 계좌의 증권사 한도 — 값은 그대로, 빈 칸은 그 사유 문장, 칸이 없는 옛 응답은 null', () => {
+    const live = {
+      ...data,
+      lane: 'LIVE',
+      broker_limits: {
+        basis: '토스 브로커 뷰가 읽는 계좌(읽기 전용)',
+        observed_at: '2026-10-14T06:00:00+00:00',
+        stale: false,
+        sellable_quantity: '7',
+        sellable_quantity_blank_reason: null,
+        commission_rate: '0.00015',
+        commission_rate_blank_reason: null,
+        price_limit: null,
+        price_limit_blank_reason: { code: 'UNJUDGEABLE', text: '증권사가 상하한가 조회를 거부함 (HTTP 404)', input: 'GET /api/v1/price-limits', quality: 'stock-not-found' },
+      },
+      broker_limits_blank_reason: null,
+    };
+    const got = parseOrderPreview(envelope(live)).data;
+    expect(got.broker_limits?.sellable_quantity).toBe('7');
+    expect(got.broker_limits?.price_limit).toBeNull();
+    expect(got.broker_limits?.price_limit_blank_reason).toContain('HTTP 404');
+    expect(rateText(got.broker_limits!.commission_rate!)).toBe('0.015%');
+    expect(parseOrderPreview(envelope(data)).data.broker_limits).toBeNull();
   });
   it('모르는 갈래는 거부', () => {
     expect(() => parseOrderPreview(envelope({ ...data, lane: 'OTHER' }))).toThrow();
