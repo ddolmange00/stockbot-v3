@@ -14,10 +14,7 @@ use stock_judge::columns::{input_missing, input_unsupported};
 use stock_position::policies::LotGeometry;
 use stock_position::{PositionPhase, Rule};
 
-use super::super::{
-    AccountGates, Cause, InstrumentGates, ManagedLot, actionable, add_window_open, manage_window,
-    matching_window,
-};
+use super::super::{AccountGates, Cause, InstrumentGates, ManagedLot, actionable, add_window_open};
 use super::{Family, Number, StateArm, Truth, number, truth};
 
 /// The class of a sell request (the gate's P, D, R).
@@ -75,6 +72,10 @@ pub(in crate::composition::manage) struct RequestCtx<'a> {
     pub(super) draining: bool,
     /// The session at the instant.
     pub(super) session: Option<SessionState>,
+    /// The manage window is open (the tick's `Judge::session_ok`).
+    pub(super) manage_ok: bool,
+    /// An order may match now (the tick's `Judge::matching_ok`).
+    pub(super) matching_ok: bool,
     /// The market's calendar.
     pub(super) calendar: &'a dyn MarketCalendar,
     /// The decision instant.
@@ -206,15 +207,8 @@ impl Family for RequestCtx<'_> {
                 Ok(!reads || c.price.is_some_and(|price| actionable(price.quality)))
             }),
             // ── the session ──
-            "manage_window" => truth(|c, _| Ok(manage_window(c.lot.market(), c.session))),
-            "matching_window" => truth(|c, _| {
-                Ok(matching_window(
-                    c.lot.market(),
-                    c.session,
-                    c.now,
-                    c.calendar,
-                ))
-            }),
+            "manage_window" => truth(|c, _| Ok(c.manage_ok)),
+            "matching_window" => truth(|c, _| Ok(c.matching_ok)),
             "ext_order_window" => truth(|c, _| match &c.request {
                 Request::Sell(_) | Request::Raise(_) => Ok(false),
             }),

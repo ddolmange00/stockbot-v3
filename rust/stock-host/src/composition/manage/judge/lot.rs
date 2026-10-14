@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use stock_data::calendar::{local_datetime, market_tz};
+use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, Price, Qty};
 use stock_features::{DecisionPrice, Subject, SubjectAnchors, params};
 use stock_judge::Cell;
@@ -21,9 +22,10 @@ use stock_strategy::playbook::pm::{AddTrigger, MovingAverage};
 
 use super::super::{
     Grid, InstrumentGates, ManagedLot, PmPackage, deadline_passed, fixed_statistic,
-    ladder_legs_done, lot_playbook, playbook_risk,
+    ladder_legs_done, lot_playbook, playbook_risk, x_judged_on,
 };
 use super::bar::{BarFacts, EMPTY_LADDER_FACTS};
+use super::close::CloseFacts;
 use super::{Family, Number, StateArm, Truth, number, truth};
 
 /// One held lot judged on one event.
@@ -41,6 +43,8 @@ pub(in crate::composition::manage) struct LotCtx<'a> {
     pub(super) suspected: bool,
     /// A bar's facts, on a bar.
     pub(super) bar: Option<&'a BarFacts>,
+    /// A closing judgement's facts, on the close window (and x10's on a bar).
+    pub(super) close: Option<&'a CloseFacts>,
     /// The decision instant.
     pub(super) now: i64,
 }
@@ -70,6 +74,11 @@ impl LotCtx<'_> {
     /// The bar's facts.
     fn bar(&self) -> Cell<&BarFacts> {
         self.bar.ok_or_else(bars)
+    }
+
+    /// The closing judgement's facts.
+    fn close(&self) -> Cell<&CloseFacts> {
+        self.close.ok_or_else(|| input_missing("quote"))
     }
 
     /// The lot's geometry at the event's price ([`LotGeometry::of`]): the memory's high water —
@@ -249,6 +258,26 @@ impl Family for LotCtx<'_> {
             "below_streak_ge_confirm" => {
                 truth(|c, _| Ok(c.lot.memory.below_streak >= c.package.anticipatory.confirm))
             }
+            // ── exit on the close window: the closing judgement of `X` (x_confirm_step) ──
+            "in_close_judgement_span" => truth(|c, _| Ok(c.close()?.in_span)),
+            "x_judged_once_a_day" => truth(|c, _| Ok(c.lot.market() == MarketId::Us)),
+            "x_judged_today" => truth(|c, _| {
+                Ok(c.close()?
+                    .date
+                    .is_some_and(|date| x_judged_on(&c.lot.memory, date)))
+            }),
+            "x_confirmed" => truth(|c, _| {
+                let close = c.close()?;
+                let Some(policy) = c.package.invalidation else {
+                    return Ok(false);
+                };
+                Ok(c.lot.memory.x_confirm.is_some_and(|confirm| {
+                    close.date == Some(confirm.date)
+                        && confirm.broken
+                        && confirm.closes_before.saturating_add(1) >= policy.confirm_bars
+                }))
+            }),
+            "x_close_to_record" => truth(|c, _| Ok(c.close()?.x_close_to_record)),
             // ── pm: the V4 ladder (walk_ladder) ──
             "reverse_signal_fires" => truth(|c, _| {
                 let bar = c.bar()?;

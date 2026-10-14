@@ -585,7 +585,6 @@ use stock_data::calendar::{
 };
 use stock_data::indicators::{ema_series, wilder_atr};
 use stock_data::intraday::session_elapsed_fraction;
-use stock_data::quant::limit_reaper::decide_support_lost;
 use stock_data::resample::session_interval;
 use stock_data::structure::SwingKind;
 use stock_data::structure::market_structure::fractal_pivots;
@@ -1023,7 +1022,8 @@ pub enum Cause {
     AnticipatoryStop,
     /// `STRATEGY.md` §7-1 조기청산 ③ 종가확정 이탈: in the KR closing-auction
     /// window the last print is under the frozen structural level by more
-    /// than [`CLOSE_CONFIRM_BUFFER_PCT`] (module doc, "Early exits").
+    /// than 0.5 % — retired with the V1-V3 grids (K3); the code stays for the records written
+    /// under it.
     CloseConfirmBreak,
     /// `STRATEGY.md` §7-1 US 관리: a US lot's close reached the scenario
     /// target frozen at the entry — the whole lot leaves (module doc, "Early
@@ -4034,13 +4034,9 @@ impl ManageRuntime {
         })
     }
 
-    /// `STRATEGY.md` §7-1 조기청산 ③ 종가확정 이탈 (module doc, "Early
-    /// exits"): in the KR closing-auction window — the dated closing call
-    /// auction up to its completion — every lot of the print's instrument
-    /// whose frozen structural level the print is under by more than
-    /// [`CLOSE_CONFIRM_BUFFER_PCT`] leaves whole under the discretionary
-    /// gates (a lot holding nothing yet withdraws its working entry). A §4-1
-    /// X-model lot is judged on `X` instead ([`x_confirm_step`]), in the KR
+    /// The closing judgement (`judge::close`, exit x7 / x8): a §4-1 X-model lot is judged on
+    /// `X` (the judgement of a lot without the model, §7-1 ③ 종가확정 이탈, retired with the
+    /// V1-V3 grids, K3), in the KR
     /// window or the VI span after it, and in the US once, at the judgement
     /// instant — the regular session's dated completion less
     /// [`US_CLOSE_JUDGEMENT_LEAD_MINUTES`]: the first tick at or after it reads
@@ -4106,7 +4102,18 @@ impl ManageRuntime {
                     &mut lot,
                     Cause::CloseConfirmBreak,
                     &what,
-                    |work, lot| close_confirm_step(work, lot, mark, calendar, gates, at),
+                    |work, lot| {
+                        judge::close_tick(
+                            work,
+                            lot,
+                            Some(mark),
+                            mark.session,
+                            calendar,
+                            gates,
+                            at,
+                            "",
+                        )
+                    },
                 );
                 work.put(lot);
                 result?;
@@ -4119,7 +4126,7 @@ impl ManageRuntime {
     /// `instrument`'s close has come and there is no print to judge — the
     /// runner has none, cannot price it, or the latest is not today's or not
     /// known yet (`why`). Every X-model lot of the instrument not judged today
-    /// records the day `X_CONFIRM_NOT_READY` ([`x_not_ready`]) — no silent
+    /// records the day `X_CONFIRM_NOT_READY` (exit x7u, `judge::close`) — no silent
     /// pass, and no later print of the day is judged. KR keeps its window:
     /// nothing is decided and the next print is judged.
     #[allow(clippy::too_many_arguments)]
@@ -4169,7 +4176,9 @@ impl ManageRuntime {
                     &mut lot,
                     Cause::InvalidationJudgement,
                     &what,
-                    |work, lot| x_not_ready(work, lot, calendar, now, why),
+                    |work, lot| {
+                        judge::close_tick(work, lot, None, session, calendar, gates, at, why)
+                    },
                 );
                 work.put(lot);
                 result?;
@@ -9657,10 +9666,6 @@ pub const ANTICIPATORY_CONFIRM_POLLS: u32 = 3;
 /// The RVOL at or above which a confirmed break exits (`STRATEGY.md` §7-1
 /// 조기청산 ① "RVOL ≥ 1.5"; `AnticipatoryParams.rvol_min`).
 pub const ANTICIPATORY_RVOL_MIN: f64 = 1.5;
-/// How far below the frozen structural level, in percent of it, a close in
-/// the closing-auction window confirms a break (`STRATEGY.md` §7-1 조기청산 ③
-/// "종가 < 구조 하단×(1−0.5%)"; `CloseConfirmParams.break_buffer_pct`).
-pub const CLOSE_CONFIRM_BUFFER_PCT: f64 = 0.5;
 
 /// The R a lot is managed in: `avg − anchor`, the anchor being the stop an
 /// add re-anchored it to when that is a real stop of the lot below its cost,
@@ -12559,7 +12564,7 @@ pub const US_CLOSE_JUDGEMENT_LEAD_MINUTES: u16 = 5;
 /// completion less [`US_CLOSE_JUDGEMENT_LEAD_MINUTES`], an early close's
 /// included — to that completion, for a §4-1 X-model lot only (`x_model`);
 /// §7-1 ③ has no US window in `STRATEGY.md` (module doc, "Early exits"). A
-/// US lot is judged once in it ([`x_confirm_step`]); the rest of the span
+/// US lot is judged once in it (`judge::close`); the rest of the span
 /// only sends, or tries again, the exit that judgement decided.
 fn close_confirm_window(
     market: MarketId,
@@ -12677,80 +12682,6 @@ fn closing_judgement(
     (in_close_vi_span(lot.market(), now, calendar) && vi == ViState::Active).then_some(true)
 }
 
-/// [`ManageRuntime::on_close_confirm`] for one lot.
-fn close_confirm_step(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    mark: &Mark<'_>,
-    calendar: &dyn MarketCalendar,
-    gates: &ManageGates,
-    at: Pit4,
-) -> Result<(), ManageError> {
-    if lot.state.phase().is_terminal() || lot.state.phase() == PositionPhase::Exiting {
-        return Ok(());
-    }
-    let package = work.package(lot)?;
-    if !matches!(package.grid, Grid::Swing(_)) {
-        return Ok(());
-    }
-    let Some(level) = lot.memory.entry_structure_lo else {
-        return Ok(());
-    };
-    if mark.price.scale() != level.scale() {
-        return Err(lot.off_grid("a print is not on its price grid".to_owned()));
-    }
-    let now = at.decision_at_ns();
-    let account = gates_of(gates, lot)?;
-    let x_model = package.invalidation.is_some();
-    let Some(extended) = closing_judgement(lot, account, mark.session, now, calendar, x_model)
-    else {
-        return Ok(());
-    };
-    let mut judge = Judge::new(gates, account, lot, mark.session, now, calendar);
-    if extended {
-        // The VI-extended close is still the session's call: it decides and
-        // matches like the dated window.
-        judge.session_ok = true;
-        judge.matching_ok = true;
-    }
-    if let Some(policy) = package.invalidation {
-        return x_confirm_step(work, lot, mark, calendar, &judge, account, level, policy);
-    }
-    // The legacy judgement itself (`close_confirm_break.py` reuses
-    // `decide_support_lost`): `price < level × (1 − 0.5 / 100)` in `f64`.
-    let broken = decide_support_lost(Some(level), Some(mark.price), CLOSE_CONFIRM_BUFFER_PCT)
-        .map_err(|_| ManageError::Internal("decide_support_lost refused the §7-1 ③ buffer"))?
-        .should_reap();
-    if !broken {
-        return Ok(());
-    }
-    let cause = Cause::CloseConfirmBreak;
-    if lot.memory.contradicted {
-        hold(work, lot, cause, HoldReason::LotContradiction);
-        return Ok(());
-    }
-    if lot.state.phase() == PositionPhase::UnknownRecovery {
-        hold(work, lot, cause, HoldReason::UnknownRecovery);
-        return Ok(());
-    }
-    let facts = vec![fact_event_id(mark.fact).map_err(tape_error)?];
-    early_exit(
-        work,
-        lot,
-        &judge,
-        account,
-        &EarlyExit {
-            cause,
-            reason: ExitReason::ThesisInvalidated,
-            price: mark.price,
-            swing_low: None,
-            quality: mark.fact.quality,
-            facts: &facts,
-            source_seq: mark.delivery_seq,
-        },
-    )
-}
-
 // ── §4-1 invalidation model (SWING_PM_V3) ────────────────────────────────────
 
 /// Whether `price` closes under the invalidation line `x` by more than
@@ -12760,295 +12691,10 @@ pub fn x_broken(price: Price, x: Price, buffer_bps: u32) -> bool {
         < i128::from(x.raw()) * (i128::from(BP) - i128::from(buffer_bps))
 }
 
-/// §4-1 "근사 오차는 다음 날 실제 종가와 대조해 기록" (module doc, "Invalidation
-/// model"): once the view carries the actionable `D1` close of the day the
-/// latest closing judgement read a print on, that close is set beside the
-/// judged print — in the lot's memory ([`XConfirm::actual_close`]) and on the
-/// tape, a PM link of `INVALIDATION_JUDGEMENT` with the two prices and the
-/// print's gap to the close in basis points (`x_close_gap_bp`, the print
-/// less the close over the close). Once per judged day; nothing is decided.
-fn x_close_check(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    view: &TruthView,
-    calendar: &dyn MarketCalendar,
-    judge: &Judge,
-    account: &AccountGates,
-) -> Result<(), ManageError> {
-    let Some(confirm) = lot.memory.x_confirm else {
-        return Ok(());
-    };
-    let (Some(judged), None) = (confirm.price, confirm.actual_close) else {
-        return Ok(());
-    };
-    let Ok(Some(session)) = session_interval(Timeframe::D1, calendar, confirm.date) else {
-        return Ok(());
-    };
-    let Some((_, fact)) = view.facts.iter().find(|(capability, fact)| {
-        bar_timeframe(capability) == Some(Timeframe::D1)
-            && fact.occurred_at_ns == session.end_ns
-            && actionable(fact.quality)
-    }) else {
-        return Ok(());
-    };
-    let Some(close) = fact.values.get("close") else {
-        return Ok(());
-    };
-    let Ok(close) = Price::new(close.raw(), close.scale()) else {
-        return Ok(());
-    };
-    if close.scale() != judged.scale() || close.raw() <= 0 {
-        return Ok(());
-    }
-    lot.memory.x_confirm = Some(XConfirm {
-        actual_close: Some(close),
-        ..confirm
-    });
-    let gap_bp = (i128::from(judged.raw()) - i128::from(close.raw())) * i128::from(BP)
-        / i128::from(close.raw());
-    let decision = Decision {
-        cause: Cause::InvalidationJudgement,
-        actor: ActionActor::Auto,
-        facts: vec![fact_event_id(fact).map_err(tape_error)?],
-        class: PriorityClass::Position,
-        source_seq: 0,
-        at_ns: judge.now_ns,
-        account,
-        context: judge.context(),
-    };
-    let numeric = vec![
-        observation("x_judged_print", judged)?,
-        observation("x_actual_close", close)?,
-        NumericObservation::new("x_close_gap_bp", gap_bp, 0).map_err(tape_error)?,
-    ];
-    let (link, _) = pm_link(work, lot, &decision, numeric)?;
-    work.link(&lot.account, link);
-    Ok(())
-}
-
-/// The EXIT_BY_AVG branch (`STRATEGY.md` §4-1): a print under the lot's
-/// average is the stop-loss exit, one at or above it the take-profit /
-/// break-even exit — with the reducer's reason of each.
-pub fn exit_by_avg(price: Price, average: Price) -> (Cause, ExitReason) {
-    if price.raw() < average.raw() {
-        (Cause::ExitByAvgStopLoss, ExitReason::ThesisInvalidated)
-    } else {
-        (Cause::ExitByAvgTakeProfit, ExitReason::TakeProfit)
-    }
-}
-
-/// The closing judgement of an X-model lot (module doc, "Invalidation
-/// model"): one judgement per trading day — KR: the latest one of the
-/// window; US: the first, at the judgement instant, and no other that day —
-/// and the break confirmed once `confirm_bars` closes in a row lie under `X`.
-/// A print no decision may read judges nothing and says so
-/// (`INVALIDATION_JUDGEMENT` held `DATA_NOT_ACTIONABLE`; a US day is then
-/// `X_CONFIRM_NOT_READY`, [`x_not_ready`]). Confirmed, the
-/// lot's EXIT_BY_AVG is decided at once — even while the lot is frozen or its
-/// broker truth unknown, which only hold the sell — the candidate is
-/// invalidated ([`CandidateMove::Invalidated`]), and the exit goes out under
-/// the discretionary gates ([`retry_x_exit`]).
-#[allow(clippy::too_many_arguments)]
-fn x_confirm_step(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    mark: &Mark<'_>,
-    calendar: &dyn MarketCalendar,
-    judge: &Judge,
-    account: &AccountGates,
-    x: Price,
-    policy: InvalidationPolicy,
-) -> Result<(), ManageError> {
-    let facts = vec![fact_event_id(mark.fact).map_err(tape_error)?];
-    if lot.memory.x_exit.is_some() {
-        return retry_x_exit(work, lot, judge, account, mark, &facts);
-    }
-    if lot.market() == MarketId::Us {
-        // One fixed instant a day: once the day is judged (or NOT_READY) no
-        // later print of it judges, so a dip before the instant that recovers
-        // by it, or one after it, never decides.
-        let Some(date) = trading_date(calendar, judge.now_ns) else {
-            return Ok(());
-        };
-        if x_judged_on(&lot.memory, date) {
-            return Ok(());
-        }
-        if !actionable(mark.fact.quality) {
-            return x_not_ready(
-                work,
-                lot,
-                calendar,
-                judge.now_ns,
-                &format!("the print is {}", mark.fact.quality.code()),
-            );
-        }
-    }
-    if !actionable(mark.fact.quality) {
-        hold(
-            work,
-            lot,
-            Cause::InvalidationJudgement,
-            HoldReason::DataNotActionable,
-        );
-        return Ok(());
-    }
-    let Some(date) = trading_date(calendar, judge.now_ns) else {
-        return Ok(());
-    };
-    let broken = x_broken(mark.price, x, policy.buffer_bps);
-    let closes_before = match lot.memory.x_confirm {
-        None => 0,
-        Some(prior) if prior.date == date => prior.closes_before,
-        Some(prior) if prior.broken => prior.closes_before.saturating_add(1),
-        Some(_) => 0,
-    };
-    lot.memory.x_confirm = Some(XConfirm {
-        date,
-        closes_before,
-        broken,
-        price: Some(mark.price),
-        actual_close: None,
-    });
-    if !broken || closes_before.saturating_add(1) < policy.confirm_bars {
-        return Ok(());
-    }
-    let (cause, _) = exit_by_avg(mark.price, lot.state.avg_price());
-    lot.memory.x_exit = Some(cause);
-    // A paper account's lot exits on its own and leaves the candidate to the
-    // Shadow account's.
-    if moves_candidate(lot) {
-        work.output(ManageOutput::Candidate(CandidateMove::Invalidated {
-            candidate: lot.memory.candidate_id.clone(),
-            cause: cause.code(),
-        }));
-    }
-    retry_x_exit(work, lot, judge, account, mark, &facts)
-}
-
 /// Whether a US X-model lot's close of `date` was judged already: a print
 /// read at its judgement instant, or the instant's `X_CONFIRM_NOT_READY`.
 fn x_judged_on(memory: &ManageMemory, date: NaiveDate) -> bool {
     memory.x_confirm.is_some_and(|confirm| confirm.date == date) || memory.x_not_ready == Some(date)
-}
-
-/// §4-1 US: the judgement instant came and no print a decision may read was
-/// known at it — none at all, one of an earlier day, or one of a quality no
-/// decision reads. The day is recorded judged and NOT_READY
-/// ([`ManageMemory::x_not_ready`]) — never a silent pass, never a later
-/// print's judgement — and said once with `why` (`INVALIDATION_JUDGEMENT`
-/// held `DATA_NOT_ACTIONABLE`, evidence `X_CONFIRM_NOT_READY …`). The run of
-/// closes in [`XConfirm`] is left as it was: an unknown close is neither a
-/// break nor a recovery. A decided exit waits for a price, as it always did.
-fn x_not_ready(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    calendar: &dyn MarketCalendar,
-    now: i64,
-    why: &str,
-) -> Result<(), ManageError> {
-    if lot.memory.x_exit.is_some() {
-        return Ok(());
-    }
-    let Some(date) = trading_date(calendar, now) else {
-        return Ok(());
-    };
-    if x_judged_on(&lot.memory, date) {
-        return Ok(());
-    }
-    lot.memory.x_not_ready = Some(date);
-    let (cause, reason) = (Cause::InvalidationJudgement, HoldReason::DataNotActionable);
-    lot.memory.last_hold = Some(HoldMark { cause, reason });
-    work.held.insert(lot.position_id.clone());
-    let instant = us_judgement_minute(date, calendar).map_or_else(
-        || "the judgement instant".to_owned(),
-        |minute| format!("{:02}:{:02}", minute / 60, minute % 60),
-    );
-    work.output(ManageOutput::Held {
-        position_id: lot.position_id.clone(),
-        cause,
-        reason,
-        detail: Some(format!(
-            "X_CONFIRM_NOT_READY {date} {instant} {}: no print to judge X on — {why}",
-            lot.market().code()
-        )),
-        evidence: HoldEvidence::default(),
-    });
-    Ok(())
-}
-
-/// Acts on a decided EXIT_BY_AVG (`ManageMemory::x_exit`) on `mark`. The
-/// decision stays until the lot is closed: a sell that ends without emptying
-/// the lot (the lot back to `OPEN`) is sent again on the next price, and the
-/// plan's unsent main entry and legs are written off — no new risk on an
-/// invalidated scenario ([`add_gate`] holds every other buy). The sell is the
-/// whole lot at the market under the discretionary gates — never held by
-/// kill, A11 or VI, which hold new risk only; a frozen lot or unknown broker
-/// truth holds it, and the next price after they resolve sends it. A lot
-/// holding nothing yet withdraws its working buys — once each: a buy already
-/// asked to cancel is not asked again.
-fn retry_x_exit(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    judge: &Judge,
-    account: &AccountGates,
-    mark: &Mark<'_>,
-    facts: &[EventId],
-) -> Result<(), ManageError> {
-    let Some(cause) = lot.memory.x_exit else {
-        return Ok(());
-    };
-    match lot.state.phase() {
-        // Leaving already, or gone.
-        PositionPhase::Exiting | PositionPhase::Closed => return Ok(()),
-        PositionPhase::UnknownRecovery => {
-            hold(work, lot, cause, HoldReason::UnknownRecovery);
-            return Ok(());
-        }
-        PositionPhase::Open | PositionPhase::Reducing => {}
-    }
-    if lot.memory.contradicted {
-        hold(work, lot, cause, HoldReason::LotContradiction);
-        return Ok(());
-    }
-    if mark.price.scale() != lot.state.avg_price().scale() {
-        return Err(lot.off_grid("a print is not on its price grid".to_owned()));
-    }
-    let unsent = planned(lot, &[RungKind::Main, RungKind::Ladder]);
-    if !unsent.is_empty() {
-        let decision = Decision {
-            cause: Cause::LadderDiscard,
-            actor: ActionActor::Auto,
-            facts: facts.to_vec(),
-            class: PriorityClass::Position,
-            source_seq: mark.delivery_seq,
-            at_ns: judge.now_ns,
-            account,
-            context: judge.context(),
-        };
-        discard_rungs(work, lot, &decision, &unsent)?;
-    }
-    if lot.state.qty().raw() <= 0 && !withdrawable(lot) {
-        return Ok(());
-    }
-    let reason = match cause {
-        Cause::ExitByAvgTakeProfit => ExitReason::TakeProfit,
-        _ => ExitReason::ThesisInvalidated,
-    };
-    early_exit(
-        work,
-        lot,
-        judge,
-        account,
-        &EarlyExit {
-            cause,
-            reason,
-            price: mark.price,
-            swing_low: None,
-            quality: mark.fact.quality,
-            facts,
-            source_seq: mark.delivery_seq,
-        },
-    )
 }
 
 /// Whether a lot holding nothing has a live buy no cancel was asked for yet:

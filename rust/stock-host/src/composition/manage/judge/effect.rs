@@ -41,7 +41,7 @@ use stock_runtime::tape::NumericObservation;
 use super::super::{
     AccountGates, Cause, Decision, HoldReason, InstrumentGates, IssueContext, ManageError,
     ManageGates, ManageOutput, ManagedLot, Work, absorb, absorb_noting, arms, backoff_holds,
-    cancel_first, escalate, feed_price, hold, hold_with, matching_window, reduce, withdrawable,
+    cancel_first, escalate, feed_price, hold, hold_with, reduce, withdrawable,
 };
 use super::request::{RaiseRequest, Request, RequestCtx, SellClass, SellRequest};
 use super::{Judgment, LotLanes, lot_sources, matrix};
@@ -112,6 +112,11 @@ pub(super) struct Under<'a> {
     pub(super) calendar: &'a dyn MarketCalendar,
     /// The decision instant.
     pub(super) now: i64,
+    /// The manage window is open (`Judge::session_ok`: a raise may be decided).
+    pub(super) manage_ok: bool,
+    /// An order may match now (`Judge::matching_ok`; a closing judgement's VI extension and an
+    /// extended session's broker window included).
+    pub(super) matching_ok: bool,
     /// What a sell issued now goes out under.
     pub(super) context: IssueContext,
 }
@@ -178,7 +183,7 @@ pub(super) fn sell(
     under: &Under<'_>,
 ) -> Result<bool, ManageError> {
     let cause = sell.request.cause;
-    let matching = matching_window(lot.market(), under.session, under.now, under.calendar);
+    let matching = under.matching_ok;
     if sell.early && lot.state.qty().raw() <= 0 {
         if !withdrawable(lot) {
             return Ok(false);
@@ -243,7 +248,7 @@ pub(super) fn raise(
     raise: &Raise,
     under: &Under<'_>,
 ) -> Result<bool, ManageError> {
-    let matching = matching_window(lot.market(), under.session, under.now, under.calendar);
+    let matching = under.matching_ok;
     let armed = lot.state.protection_due_ns().is_some();
     let price = Some(raise.price);
     let (gated, unknowns) = gate(
@@ -360,6 +365,8 @@ fn gate(
             instrument: under.instrument,
             draining: under.gates.draining,
             session: under.session,
+            manage_ok: under.manage_ok,
+            matching_ok: under.matching_ok,
             calendar: under.calendar,
             now: under.now,
             price,

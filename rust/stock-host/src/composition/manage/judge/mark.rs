@@ -126,6 +126,7 @@ pub(in crate::composition::manage) fn mark_tick(
             price: Some(price),
             suspected,
             bar: None,
+            close: None,
             now,
         };
         let lanes = LotLanes {
@@ -264,6 +265,8 @@ pub(in crate::composition::manage) fn mark_tick(
         session: mark.session,
         calendar,
         now,
+        manage_ok: judge.session_ok,
+        matching_ok: judge.matching_ok,
         context: judge.context(),
     };
     effect::sell(work, lot, judgment, &sell, &under).map(|_| ())

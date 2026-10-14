@@ -59,8 +59,9 @@ use super::super::{
     early_exit, exit_forecast, fact_event_id, feed_price, freeze_breakout, gates_of, hold,
     in_invalidation_zone, invalid_step, ladder_facts, lot_playbook, mom_day_low, note_session,
     note_unjudged, observation, observe_focus, pyramid_step, readable_bars, session_activity,
-    suspect_unrebased, tape_error, to_f64, worse_of, x_close_check, zone_fact, zone_step,
+    suspect_unrebased, tape_error, to_f64, worse_of, zone_fact, zone_step,
 };
+use super::close::{CloseFacts, judged_close, record_judged_close};
 use super::effect::{self, Feed, Raise, Sell, Under};
 use super::levels::level;
 use super::lot::LotCtx;
@@ -278,8 +279,76 @@ pub(in crate::composition::manage) fn bar_tick(
     if suspect_unrebased(work, lot, account, close, now) {
         return Ok(());
     }
-    if package.invalidation.is_some() {
-        x_close_check(work, lot, view, input.calendar, &judge, account)?;
+    let instrument = account
+        .instruments
+        .get(lot.instrument())
+        .copied()
+        .unwrap_or(InstrumentGates::UNKNOWN);
+    let under = Under {
+        gates: input.gates,
+        account,
+        instrument: &instrument,
+        session: view.session,
+        calendar: input.calendar,
+        now,
+        manage_ok: judge.session_ok,
+        matching_ok: judge.matching_ok,
+        context: judge.context(),
+    };
+    // The judged day's actual close settled: exit x10 records the judged print beside it.
+    if package.invalidation.is_some()
+        && let Some((judged, settled_close, d1)) = judged_close(lot, view, input.calendar)
+    {
+        let close_facts = CloseFacts {
+            in_span: false,
+            date: None,
+            x_close_to_record: true,
+        };
+        let before = exit_state(lot);
+        let decided = {
+            let ctx = LotCtx {
+                lot,
+                package,
+                instrument: &instrument,
+                price: None,
+                suspected: false,
+                bar: None,
+                close: Some(&close_facts),
+                now,
+            };
+            let lanes = lanes(lot, input, tf, instrument.market_event_ns);
+            let sources = lot_sources(
+                judgment,
+                Exit::ID,
+                "d1_settled",
+                &lanes,
+                input.calendar,
+                now,
+            )?;
+            let judged_matrix = matrix(
+                judgment,
+                Exit::ID,
+                "d1_settled",
+                std::slice::from_ref(&ctx),
+                sources,
+                now,
+            )?;
+            one(decide_batch(
+                &judgment.set().exit,
+                &[Subject {
+                    state: before,
+                    event: Some("d1_settled".to_owned()),
+                }],
+                &judged_matrix.atoms,
+            )?)?
+        };
+        if decided
+            .independent
+            .iter()
+            .any(|row| row.actions.iter().any(|action| action.verb == Verb::Record))
+        {
+            record_judged_close(work, lot, judged, settled_close, d1, &under)?;
+        }
     }
     let params = match &package.grid {
         Grid::Swing(params) => params,
@@ -320,20 +389,6 @@ pub(in crate::composition::manage) fn bar_tick(
         quality,
         observed_ns: end,
     };
-    let instrument = account
-        .instruments
-        .get(lot.instrument())
-        .copied()
-        .unwrap_or(InstrumentGates::UNKNOWN);
-    let under = Under {
-        gates: input.gates,
-        account,
-        instrument: &instrument,
-        session: view.session,
-        calendar: input.calendar,
-        now,
-        context: judge.context(),
-    };
     let market = lot.market();
     let scale = lot.state.avg_price().scale();
     let align =
@@ -350,6 +405,7 @@ pub(in crate::composition::manage) fn bar_tick(
                 price: Some(price),
                 suspected: false,
                 bar: None,
+                close: None,
                 now,
             };
             let sources = lot_sources(
@@ -618,6 +674,7 @@ pub(in crate::composition::manage) fn bar_tick(
             price: Some(price),
             suspected: false,
             bar: Some(&facts),
+            close: None,
             now,
         };
         let sources = lot_sources(
@@ -796,6 +853,7 @@ pub(in crate::composition::manage) fn bar_tick(
             price: Some(price),
             suspected: false,
             bar: Some(&facts),
+            close: None,
             now,
         };
         let sources = lot_sources(
@@ -866,6 +924,7 @@ pub(in crate::composition::manage) fn bar_tick(
             price: Some(price),
             suspected: false,
             bar: Some(&facts),
+            close: None,
             now,
         };
         let wrong = |cause: String| ManageError::Judgment(format!("{}: {cause}", add.row));

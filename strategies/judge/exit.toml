@@ -139,7 +139,7 @@ code = "DATA_NOT_ACTIONABLE"
 [[row]]
 id = "x8l"
 state = ["XBrokenLoss"]
-event = ["mark", "bar"]
+event = ["mark", "bar", "close_window"]
 when = "NOT lot_exiting_or_terminal"
 do = ["sell.discretionary(BY_AVG)"]
 code = "EXIT_BY_AVG_STOP_LOSS"
@@ -147,7 +147,7 @@ code = "EXIT_BY_AVG_STOP_LOSS"
 [[row]]
 id = "x8t"
 state = ["XBrokenProfit"]
-event = ["mark", "bar"]
+event = ["mark", "bar", "close_window"]
 when = "NOT lot_exiting_or_terminal"
 do = ["sell.discretionary(BY_AVG)"]
 code = "EXIT_BY_AVG_TAKE_PROFIT"

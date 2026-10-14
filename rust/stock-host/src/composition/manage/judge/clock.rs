@@ -49,6 +49,8 @@ pub(in crate::composition::manage) fn clock_tick(
         session,
         calendar,
         now,
+        manage_ok: judge.session_ok,
+        matching_ok: judge.matching_ok,
         context: judge.context(),
     };
     let protective = |cause: Cause, clock: bool, facts: Vec<EventId>| Sell {
@@ -98,6 +100,7 @@ pub(in crate::composition::manage) fn clock_tick(
             price: None,
             suspected: false,
             bar: None,
+            close: None,
             now,
         };
         let lanes = LotLanes {
