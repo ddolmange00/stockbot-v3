@@ -79,13 +79,30 @@ def test_metadata_changes_revision_without_rewriting_legacy_identity():
                 values={**base, name: bad}, ingested_at_ns=1)
 
 
+def test_a_stated_fiscal_month_is_1_to_12_and_joins_the_revision_only_when_stated():
+    values = {"name": "삼성전자", "market_cap": 1e14}
+    plain = ui.reference_row(symbol="005930", market="KR", as_of_date="2026-10-14",
+        source_id=ui.SRC_KIS_VALUE, values=values, ingested_at_ns=1)
+    assert plain[ui.REFERENCE_FISCAL_MONTH] is None
+    assert plain["source_revision"] == f"{ui.SRC_KIS_VALUE}:2026-10-14:" + ui._digest(
+        {k: plain[k] for k in (*ui.REFERENCE_TEXT_FIELDS, *ui.REFERENCE_NUMBER_FIELDS)})
+    stated = ui.reference_row(symbol="005930", market="KR", as_of_date="2026-10-14",
+        source_id=ui.SRC_KIS_VALUE, values={**values, "fiscal_month": 12}, ingested_at_ns=1)
+    assert stated[ui.REFERENCE_FISCAL_MONTH] == 12
+    assert stated["source_revision"] != plain["source_revision"]
+    for bad in (0, 13, True, 12.0, "12"):
+        with pytest.raises(ui.UniverseInputError):
+            ui.reference_row(symbol="005930", market="KR", as_of_date="2026-10-14",
+                source_id=ui.SRC_KIS_VALUE, values={**values, "fiscal_month": bad}, ingested_at_ns=1)
+
+
 def test_additive_reference_migration_keeps_original_rows_and_unknown_metadata(tmp_path):
     path = tmp_path / "legacy.sqlite"
     conn = ui.open_staging(path)
     original = ui.reference_row(symbol="OLD", market="US", as_of_date="2027-04-30", source_id=ui.SRC_SEC_BOOK,
         values={"book_equity": 400, "listed_shares": 10, "currency": "USD"}, ingested_at_ns=1)
     ui.replace_reference_rows(conn, "US", [original])
-    for name in ui.REFERENCE_VALUATION_FIELDS:
+    for name in (*ui.REFERENCE_VALUATION_FIELDS, ui.REFERENCE_FISCAL_MONTH):
         conn.execute(f"ALTER TABLE reference_rows DROP COLUMN {name}")
     conn.commit()
     conn.close()

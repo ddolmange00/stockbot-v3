@@ -471,6 +471,7 @@ mod tests {
             shares_basis: None,
             shares_as_of: None,
             equity_as_of: None,
+            fiscal_month: None,
             available_at_ns: None,
             ingested_at_ns: 0,
             quality: "HEALTHY".into(),

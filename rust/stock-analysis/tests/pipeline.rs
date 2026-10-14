@@ -160,6 +160,7 @@ fn reference(
         shares_basis: None,
         shares_as_of: None,
         equity_as_of: None,
+        fiscal_month: None,
         ingested_at_ns: 1,
         quality: "HEALTHY".into(),
         revision: 0,

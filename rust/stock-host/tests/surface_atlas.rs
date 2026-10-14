@@ -1482,6 +1482,7 @@ fn commit_krx_caps(root: &Path, skip: &[NaiveDate], received_ns: i64) {
                 shares_basis: None,
                 shares_as_of: None,
                 equity_as_of: None,
+                fiscal_month: None,
                 available_at_ns: Some(received_ns),
                 ingested_at_ns: received_ns,
                 quality: "HEALTHY".to_string(),

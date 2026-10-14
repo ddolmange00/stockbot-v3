@@ -206,6 +206,61 @@ pub fn periods_for(
     Ok(Some((generation, out)))
 }
 
+/// The fiscal year's last month of `instruments` (`None` = every instrument) as a stage-1 run at
+/// `as_of_ns` states it ([`crate::fiscal_calendar::fiscal_month_of`], stage 1's admission: the
+/// reference rows dated by the run's market date — the KIS master's 결산월 of the latest, KR —
+/// and the periods [`select_periods_for`] admits then — their annual SEC receipts, US) — the
+/// light read of the desk's KR earnings calendar. An instrument with neither is absent.
+pub fn fiscal_months_for(
+    root: &Path,
+    market: &str,
+    as_of_ns: i64,
+    instruments: Option<&[&str]>,
+) -> Result<HashMap<String, u32>> {
+    let tz = crate::time::market_tz(market)?;
+    let Some(day) = crate::time::session_date(tz, as_of_ns).map(crate::time::date32) else {
+        return Ok(HashMap::new());
+    };
+    let wanted = |id: &str| instruments.is_none_or(|ids| ids.contains(&id));
+    let mut stated: HashMap<String, (i32, u32, Option<i32>)> = HashMap::new();
+    let months = crate::compute::reference_months(day, day);
+    for row in crate::compute::read_references(root, market, &months)? {
+        if row.source_id != "kis_value_master"
+            || row.as_of_date > day
+            || !wanted(row.instrument_id.as_str())
+        {
+            continue;
+        }
+        if stated
+            .get(&row.instrument_id)
+            .is_none_or(|held| (row.as_of_date, row.revision) > (held.0, held.1))
+        {
+            stated.insert(
+                row.instrument_id.clone(),
+                (row.as_of_date, row.revision, row.fiscal_month),
+            );
+        }
+    }
+    let periods = periods_for(root, market, instruments)?
+        .map(|(_, periods)| periods)
+        .unwrap_or_default();
+    let mut ids: HashSet<&String> = stated.keys().collect();
+    ids.extend(periods.keys());
+    let mut out = HashMap::new();
+    for id in ids {
+        let rows: Vec<&PeriodRow> = periods
+            .get(id)
+            .map(|rows| rows.iter().collect())
+            .unwrap_or_default();
+        let selected = select_periods_for(&rows, day);
+        let month = stated.get(id).and_then(|held| held.2);
+        if let Some(month) = crate::fiscal_calendar::fiscal_month_of(month, &selected) {
+            out.insert(id.clone(), month);
+        }
+    }
+    Ok(out)
+}
+
 impl Snapshot {
     /// Decodes the newest committed date of `market` (`None` when stage 1 never ran).
     pub fn load(root: &Path, market: &str) -> Result<Option<Snapshot>> {
@@ -908,7 +963,7 @@ fn document(
         "market_cap_krw": if market == "KR" { json!(cap) } else { Value::Null },
         "market_cap_usd": if market == "US" { json!(cap) } else { Value::Null },
         "ceo_name": null, "address": null, "established_date": null,
-        "fiscal_month": null, "homepage_url": null, "ir_url": null,
+        "fiscal_month": n("fiscal_month"), "homepage_url": null, "ir_url": null,
     });
     let fundamentals_source =
         s("fundamentals_sources").unwrap_or_else(|| "fundamental_periods".into());
@@ -1031,7 +1086,7 @@ fn document(
     doc.insert(
         "stage1".into(),
         json!({
-            "source": if batch.schema().index_of("piotroski_rule_version").is_ok() { "lake analysis_universe.v3" } else if batch.schema().index_of("valuation_input_receipt").is_ok() { "lake analysis_universe.v2" } else { "lake analysis_universe.v1" },
+            "source": if batch.schema().index_of("fiscal_month").is_ok() { "lake analysis_universe.v4" } else if batch.schema().index_of("piotroski_rule_version").is_ok() { "lake analysis_universe.v3" } else if batch.schema().index_of("valuation_input_receipt").is_ok() { "lake analysis_universe.v2" } else { "lake analysis_universe.v1" },
             "market": market,
             "as_of_date": as_of_date,
             "generation": snap.generations.0,
@@ -1147,6 +1202,19 @@ pub fn merge_deep(
     stage1: &Map<String, Value>,
 ) -> (Map<String, Value>, MergeReport) {
     let mut merged = deep.clone();
+    // The fiscal month is the instrument's reference fact: a deep document that states none (the
+    // US producer's) takes stage 1's, whatever its age; where both state one, the deep one (DART's
+    // company profile) stands.
+    if let (Some(Value::Object(identity)), Some(month)) = (
+        merged.get_mut("identity"),
+        stage1
+            .get("identity")
+            .and_then(|i| i.get("fiscal_month"))
+            .filter(|v| !v.is_null()),
+    ) && identity.get("fiscal_month").is_none_or(Value::is_null)
+    {
+        identity.insert("fiscal_month".into(), month.clone());
+    }
     // A deep price observed at or after the close of the session stage 1 analysed is at least
     // as fresh (it is that close or a later quote), whenever the lake received the bar.
     let price_newer = match (stage1_session_close(stage1), price_instant(deep)) {

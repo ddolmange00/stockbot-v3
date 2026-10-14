@@ -95,6 +95,8 @@ pub const INSTRUMENT_REFERENCE_DATASET: &str = "instrument_reference";
 pub const INSTRUMENT_REFERENCE_V1: &str = "instrument_reference.v1";
 /// Original reported share kind and independent equity/share dates, additive.
 pub const INSTRUMENT_REFERENCE_V2: &str = "instrument_reference.v2";
+/// The fiscal year's last month the source states (the KIS master's 결산월), additive.
+pub const INSTRUMENT_REFERENCE_V3: &str = "instrument_reference.v3";
 /// Normalized financial periods, one row per instrument, period and source revision.
 pub const FUNDAMENTAL_PERIODS_DATASET: &str = "fundamental_periods";
 /// First contract of [`FUNDAMENTAL_PERIODS_DATASET`].
@@ -109,6 +111,8 @@ pub const ANALYSIS_UNIVERSE_V1: &str = "analysis_universe.v1";
 pub const ANALYSIS_UNIVERSE_V2: &str = "analysis_universe.v2";
 /// Additive original annual-pair pins and component exclusions.
 pub const ANALYSIS_UNIVERSE_V3: &str = "analysis_universe.v3";
+/// The identity's fiscal year-end month, additive.
+pub const ANALYSIS_UNIVERSE_V4: &str = "analysis_universe.v4";
 /// Metric verdicts (sector percentile · own history), one row per instrument, date and metric.
 pub const ANALYSIS_EVALUATIONS_DATASET: &str = "analysis_evaluations";
 /// First contract of [`ANALYSIS_EVALUATIONS_DATASET`].
@@ -278,6 +282,17 @@ pub fn instrument_reference_schema_v2() -> Schema {
         Field::new("shares_as_of", DataType::Date32, true),
         Field::new("equity_as_of", DataType::Date32, true),
     ]);
+    Schema::new(fields)
+}
+
+/// v2 and the fiscal year's last month (1–12) the source states (`fiscal_month`, nullable).
+pub fn instrument_reference_schema_v3() -> Schema {
+    let mut fields: Vec<Field> = instrument_reference_schema_v2()
+        .fields()
+        .iter()
+        .map(|f| f.as_ref().clone())
+        .collect();
+    fields.push(Field::new("fiscal_month", DataType::Int32, true));
     Schema::new(fields)
 }
 
@@ -472,6 +487,18 @@ pub fn analysis_universe_schema_v3() -> Schema {
     ] {
         fields.push(std::sync::Arc::new(utf8(name, true)));
     }
+    Schema::new(fields)
+}
+
+/// v3 and the identity's fiscal year-end month (1–12, nullable): the reference's (KR, the KIS
+/// master's 결산월), else the annual periods' receipts (US).
+pub fn analysis_universe_schema_v4() -> Schema {
+    let mut fields = analysis_universe_schema_v3().fields().to_vec();
+    fields.push(std::sync::Arc::new(Field::new(
+        "fiscal_month",
+        DataType::Int32,
+        true,
+    )));
     Schema::new(fields)
 }
 

@@ -8,6 +8,11 @@
 //! `2026 Q1` ends in December 2025). Both are month ends (a 52/53-week year's few days off are not
 //! read). A December year reads the same either way.
 //!
+//! **The fiscal month** ([`fiscal_month_of`]): the one the reference states (KR, the KIS master's
+//! 결산월), else the most common end month of the annual periods' SEC receipts (US — the SEC
+//! normalizer's `_fye_month` rule, so a 52/53-week year's end counts in its month by majority; a
+//! tie goes to the latest year's).
+//!
 //! **The next filing (KR).** The periodic reports' receipt days (`fundamental_periods`
 //! `available_date`, each period's earliest) against their periods' ends:
 //!
@@ -82,6 +87,50 @@ pub fn period_end(
         Some(q @ 1..=3) => months_after(year_end, -3 * (4 - q)),
         Some(_) => None,
     }
+}
+
+/// The fiscal year's last month of an instrument (module doc): `stated` (1–12) when its reference
+/// states one, else from its annual `periods`' receipts; none without either.
+pub fn fiscal_month_of(stated: Option<i32>, periods: &[&PeriodRow]) -> Option<u32> {
+    if let Some(month) = stated
+        .and_then(|m| u32::try_from(m).ok())
+        .filter(|m| (1..=12).contains(m))
+    {
+        return Some(month);
+    }
+    let mut counts = [0_usize; 13];
+    let mut latest: Option<(i32, usize)> = None;
+    for period in periods.iter().filter(|p| p.period_type == "ANNUAL") {
+        let Some(month) = receipt_end_month(period) else {
+            continue;
+        };
+        counts[month] += 1;
+        if latest.is_none_or(|(year, _)| period.fiscal_year > year) {
+            latest = Some((period.fiscal_year, month));
+        }
+    }
+    let latest_month = latest.map(|(_, month)| month);
+    let best = (1..=12).max_by_key(|m| (counts[*m], latest_month == Some(*m)))?;
+    (counts[best] > 0)
+        .then(|| u32::try_from(best).ok())
+        .flatten()
+}
+
+/// The end month of an annual period's SEC receipt (its fields' end date).
+fn receipt_end_month(period: &PeriodRow) -> Option<usize> {
+    let fields = period
+        .flow_receipt
+        .as_ref()?
+        .value()
+        .get("fields")?
+        .as_object()?;
+    fields.values().find_map(|field| {
+        let end = field.get("end")?.as_str()?;
+        end.get(5..7)?
+            .parse::<usize>()
+            .ok()
+            .filter(|m| (1..=12).contains(m))
+    })
 }
 
 /// The quarter of the fiscal year a period ending on `period_end` is (0 = the year).
@@ -386,6 +435,49 @@ mod tests {
             next_kr_filing(&periods, 12, utc_ns(2025, 11, 14, 12)),
             KrFiling::NoFilings
         );
+    }
+
+    /// A US annual period whose SEC receipt ends on `end`.
+    fn annual_receipt(fy: i32, end: &str) -> PeriodRow {
+        use sha2::{Digest, Sha256};
+        let source = format!(
+            "{{\"schema\":\"financial_flow_receipt.v1\",\"rule_version\":\"sec-financial-flow.v3.fiscal_calendar_yoy\",\"publication_clock\":\"SEC_FILED_DATE_NOT_SYSTEM_AVAILABILITY\",\"fields\":{{\"revenue\":{{\"end\":\"{end}\"}}}}}}"
+        );
+        let sha = hex::encode(Sha256::digest(source.as_bytes()));
+        let mut row = receipt(fy, None, fy, 11, 1);
+        row.market = "US".into();
+        row.flow_receipt = Some(
+            crate::staging::PeriodReceipt::from_source(source, sha, "flow_receipt")
+                .expect("receipt"),
+        );
+        row
+    }
+
+    /// The stated month stands; else the annual receipts' most common end month (Apple's 52/53-week
+    /// September); a tie goes to the latest year's (a retailer's January and February ends); a
+    /// quarter's receipt or no receipt states none.
+    #[test]
+    fn the_fiscal_month_is_stated_or_the_annual_receipts_majority() {
+        let apple = [
+            annual_receipt(2025, "2025-09-27"),
+            annual_receipt(2024, "2024-09-28"),
+            annual_receipt(2023, "2023-09-30"),
+        ];
+        let refs: Vec<&PeriodRow> = apple.iter().collect();
+        assert_eq!(fiscal_month_of(None, &refs), Some(9));
+        assert_eq!(fiscal_month_of(Some(3), &refs), Some(3));
+        let retail = [
+            annual_receipt(2025, "2025-02-01"),
+            annual_receipt(2026, "2026-01-31"),
+        ];
+        let refs: Vec<&PeriodRow> = retail.iter().collect();
+        assert_eq!(fiscal_month_of(None, &refs), Some(1));
+        let mut quarter = annual_receipt(2026, "2026-06-30");
+        quarter.period_type = "QUARTERLY".into();
+        quarter.fiscal_quarter = Some(3);
+        let plain = receipt(2025, None, 2026, 3, 17);
+        assert_eq!(fiscal_month_of(None, &[&quarter, &plain]), None);
+        assert_eq!(fiscal_month_of(Some(13), &[]), None);
     }
 
     /// One sample is no pattern; a pattern day already past and a late filer's are the deadline;

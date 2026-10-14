@@ -37,6 +37,15 @@
 - 밸류에이션 재무상태표 날짜도 같은 `period_end` — 옛 host 사본은 비12월 KR 분기를 1년 이르게 셌다(삭제).
 - L1(잠정실적)·L2(DART '기업설명회(IR)개최' 본문)는 lake 에 없음 → L2 생산자는 원장 RPT-G7-L2(`stock-filings`, `dart_list_poll` 누적분 입력).
 
+## RPT-FYE 결산월 — 구현 (7d1d32dce · 935129bef)
+
+- 1단 identity.fiscal_month 가 KR·US 모두 null 이라(read.rs) 심층 분석 없는 KR·US 전부에서 결산월·재무상태표 날짜(G4)·정기보고서 제출일 추정(G7-2)이 빈칸이던 것을 메움.
+- KR = KIS 마스터 결산월(settle_month, 2,718/2,718) → 밸류 마스터 캐시(옛 12필드 행도 읽음, 결산월만 None) → kis_value_master 참조 행 `fiscal_month`(명시될 때만 revision 다이제스트에 포함) → `instrument_reference.v3`(Int32, 없는 세대는 관용 읽기).
+- US = `fiscal_calendar::fiscal_month_of` — 참조가 말하면 그것, 아니면 연간 기간 SEC 영수증 종료월의 최빈값(SEC 정규화기 `_fye_month` 규칙, 동률은 최근 연도). 실측 US 5,153/5,379 종목에 연간 영수증 종료일 있음.
+- 1단 → `analysis_universe.v4`(Int32) → read.rs identity. `merge_deep` 은 심층 identity 의 빈 결산월을 1단에서 늘 채움(US 생산자는 안 씀), 둘 다 있으면 심층(DART) 그대로.
+- `read::fiscal_months_for`(84 데스크 kr_earnings) = 1단과 같은 입장 규칙(시장 날짜까지의 참조 행, select_periods_for).
+- 설치 순서: KIS 마스터 갱신(두 시장 모두 성공해야 채택) → 유니버스 작업 → 1단 재계산. 1단 출력은 열 하나·버전 문자열만 달라짐(기존 값 불변).
+
 ## 순서·완료
 
 1. G9(작은 고침, Python 한 곳) → 2. G4 밸류에이션 함수 + 1단·심층·리포트 연결 → 3. 빌더 내용 단계(R1 절을 배치로, `COMPANY-REPORT.md` §8 — 최종 빌드 전 필수)와 함께 G15 진입점·데스크 경로 → 4. G7 L2 생산자·요청 때 L3/L4·KSD 일정 → 5. G11 요지 상태(정지 표지 포함).

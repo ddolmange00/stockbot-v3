@@ -13,7 +13,7 @@ use arrow::array::RecordBatch;
 use sha2::{Digest, Sha256};
 use stock_lake::analysis_schema::{
     FUNDAMENTAL_PERIODS_DATASET, FUNDAMENTAL_PERIODS_V1, FUNDAMENTAL_PERIODS_V2,
-    INSTRUMENT_REFERENCE_DATASET, INSTRUMENT_REFERENCE_V1, INSTRUMENT_REFERENCE_V2,
+    INSTRUMENT_REFERENCE_DATASET,
 };
 use stock_lake::commit::{CommitRequest, commit_partition};
 use stock_lake::layout;
@@ -238,11 +238,7 @@ pub fn ingest_reference(
             let mut snapshot = merged.rows;
             snapshot.sort_by_key(|r| (r.key(), r.revision));
             let digest = content_digest(snapshot.iter().map(|r| r.source_revision.as_str()));
-            let version = if snapshot.iter().any(ReferenceRow::has_valuation_metadata) {
-                INSTRUMENT_REFERENCE_V2
-            } else {
-                INSTRUMENT_REFERENCE_V1
-            };
+            let version = crate::staging::reference_version(&snapshot);
             let batch = reference_batch(&snapshot)?;
             report.generation = Some(commit(
                 root,

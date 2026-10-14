@@ -16,9 +16,10 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use stock_lake::analysis_schema::{
+    INSTRUMENT_REFERENCE_V1, INSTRUMENT_REFERENCE_V2, INSTRUMENT_REFERENCE_V3,
     PERIOD_NUMBER_COLUMNS, REFERENCE_NUMBER_COLUMNS, REFERENCE_TEXT_COLUMNS,
     fundamental_periods_schema_v1, fundamental_periods_schema_v2, instrument_reference_schema_v1,
-    instrument_reference_schema_v2,
+    instrument_reference_schema_v2, instrument_reference_schema_v3,
 };
 
 use crate::error::{Result, invalid};
@@ -50,6 +51,8 @@ pub struct ReferenceRow {
     pub shares_as_of: Option<i32>,
     /// Original equity reporting date, separate from share and observation dates.
     pub equity_as_of: Option<i32>,
+    /// The fiscal year's last month (1–12) the source states (the KIS master's 결산월).
+    pub fiscal_month: Option<i32>,
     /// When the source published / was received, when known.
     pub available_at_ns: Option<i64>,
     /// When this system took the row.
@@ -66,8 +69,12 @@ impl ReferenceRow {
         self.shares_basis.is_some() || self.shares_as_of.is_some() || self.equity_as_of.is_some()
     }
 
-    /// Share kinds must be declared by the source; unknown kinds are not normalized.
+    /// Share kinds must be declared by the source; unknown kinds are not normalized. A fiscal
+    /// month is 1–12.
     pub fn validate_valuation_metadata(&self) -> Result<()> {
+        if self.fiscal_month.is_some_and(|m| !(1..=12).contains(&m)) {
+            return Err(invalid("reference fiscal_month outside 1-12"));
+        }
         if self.shares_basis.as_deref().is_some_and(|basis| {
             !matches!(
                 basis,
@@ -115,6 +122,7 @@ impl ReferenceRow {
             && self.shares_basis == other.shares_basis
             && self.shares_as_of == other.shares_as_of
             && self.equity_as_of == other.equity_as_of
+            && self.fiscal_month == other.fiscal_month
             && self.available_at_ns == other.available_at_ns
             && self.quality == other.quality
     }
@@ -493,10 +501,15 @@ pub fn read_staging(path: &Path, market: &str) -> Result<(Vec<ReferenceRow>, Vec
                 }
             })
             .join(", ");
+        let fiscal_select = if columns.iter().any(|c| c == "fiscal_month") {
+            "fiscal_month"
+        } else {
+            "NULL AS fiscal_month"
+        };
         let select = format!(
             "SELECT instrument_id, as_of_date, source_id, source_revision, {}, {}, \
-             available_at_ns, ingested_at_ns, quality, {metadata_select} FROM reference_rows WHERE market = ?1 \
-             ORDER BY instrument_id, as_of_date, source_id",
+             available_at_ns, ingested_at_ns, quality, {metadata_select}, {fiscal_select} \
+             FROM reference_rows WHERE market = ?1 ORDER BY instrument_id, as_of_date, source_id",
             REFERENCE_TEXT_COLUMNS.join(", "),
             REFERENCE_NUMBER_COLUMNS.join(", ")
         );
@@ -530,6 +543,10 @@ pub fn read_staging(path: &Path, market: &str) -> Result<(Vec<ReferenceRow>, Vec
                 shares_basis: row.get(7 + texts + numbers)?,
                 shares_as_of: opt_day(row.get(8 + texts + numbers)?, "shares_as_of")?,
                 equity_as_of: opt_day(row.get(9 + texts + numbers)?, "equity_as_of")?,
+                fiscal_month: row
+                    .get::<_, Option<i64>>(10 + texts + numbers)?
+                    .map(|m| i32::try_from(m).map_err(|_| invalid("reference fiscal_month")))
+                    .transpose()?,
                 available_at_ns: row.get(4 + texts + numbers)?,
                 ingested_at_ns: row.get(5 + texts + numbers)?,
                 quality: row.get(6 + texts + numbers)?,
@@ -626,10 +643,15 @@ pub fn read_staging(path: &Path, market: &str) -> Result<(Vec<ReferenceRow>, Vec
 
 // ── Arrow ───────────────────────────────────────────────────────────────────
 
-/// v1 for legacy-only rows, v2 when original valuation metadata is present.
+/// v1 for legacy-only rows, v2 when original valuation metadata is present, v3 when a fiscal
+/// month is ([`reference_version`]).
 pub fn reference_batch(rows: &[ReferenceRow]) -> Result<RecordBatch> {
-    let v2 = rows.iter().any(ReferenceRow::has_valuation_metadata);
-    let table = Table::new(if v2 {
+    let version = reference_version(rows);
+    let v3 = version == INSTRUMENT_REFERENCE_V3;
+    let v2 = v3 || version == INSTRUMENT_REFERENCE_V2;
+    let table = Table::new(if v3 {
+        instrument_reference_schema_v3()
+    } else if v2 {
         instrument_reference_schema_v2()
     } else {
         instrument_reference_schema_v1()
@@ -666,6 +688,9 @@ pub fn reference_batch(rows: &[ReferenceRow]) -> Result<RecordBatch> {
             table.set(&mut cells, "shares_as_of", Cell::opt_date(row.shares_as_of))?;
             table.set(&mut cells, "equity_as_of", Cell::opt_date(row.equity_as_of))?;
         }
+        if v3 {
+            table.set(&mut cells, "fiscal_month", Cell::opt_i32(row.fiscal_month))?;
+        }
         table.set(
             &mut cells,
             "available_at_ns",
@@ -679,8 +704,25 @@ pub fn reference_batch(rows: &[ReferenceRow]) -> Result<RecordBatch> {
     table.batch(&out)
 }
 
-/// Rows of an `instrument_reference.v1/v2` batch.
+/// The contract of a reference snapshot: v3 when a row states a fiscal month, v2 when one has
+/// original valuation metadata, else v1.
+pub fn reference_version(rows: &[ReferenceRow]) -> &'static str {
+    if rows.iter().any(|r| r.fiscal_month.is_some()) {
+        INSTRUMENT_REFERENCE_V3
+    } else if rows.iter().any(ReferenceRow::has_valuation_metadata) {
+        INSTRUMENT_REFERENCE_V2
+    } else {
+        INSTRUMENT_REFERENCE_V1
+    }
+}
+
+/// Rows of an `instrument_reference.v1/v2/v3` batch.
 pub fn reference_rows(batch: &RecordBatch) -> Result<Vec<ReferenceRow>> {
+    let fiscal = if batch.schema().index_of("fiscal_month").is_ok() {
+        Some(column::<Int32Array>(batch, "fiscal_month")?)
+    } else {
+        None
+    };
     let basis = if batch.schema().index_of("shares_basis").is_ok() {
         Some(column::<StringArray>(batch, "shares_basis")?)
     } else {
@@ -729,6 +771,7 @@ pub fn reference_rows(batch: &RecordBatch) -> Result<Vec<ReferenceRow>> {
                 shares_basis: basis.and_then(|a| opt_str(a, i)).map(str::to_string),
                 shares_as_of: shares_date.and_then(|a| opt_date(a, i)),
                 equity_as_of: equity_date.and_then(|a| opt_date(a, i)),
+                fiscal_month: fiscal.and_then(|a| opt_i32(a, i)),
                 available_at_ns: opt_i64(available, i),
                 ingested_at_ns: ingested.value(i),
                 quality: quality.value(i).to_string(),
