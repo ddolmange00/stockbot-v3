@@ -6,7 +6,7 @@
    *
    * - 수 칸은 근거 `value` · `unit` · `decimals` 로 그린다(`cellNumber.ts`): 금액 행은 한 행 한 배율(배율은 행 이름 옆), 그 밖은 칸마다 단위.
    *   값이 없는 옛 문서 · 글 칸은 근거 `display` 그대로(리포트 문장과 같은 모양은 툴팁에). 칸 종류(열 → 행 → 표)는 정렬과 배율 대상을 정한다.
-   *   글 칸의 코드 조각은 사전 말로(공시 분류 칸은 공시 커널 범주 사전). 근거 단위가 칸 종류와 맞지 않으면 "단위 불일치"를 단다(값은 그대로).
+   *   글 칸의 코드 조각은 사전 말로(칸 종류 `disclosure_category` = 공시 커널 범주 — 데스크 공용 사전 `disclosureCategory`). 근거 단위가 칸 종류와 맞지 않으면 "단위 불일치"를 단다(값은 그대로).
    * - 근거 칸은 올리면 라벨·등급·출처 요약, 누르면 표 아래 한 줄에 근거 칩을 펼친다. 빈칸은 원인(사전 말 · 툴팁에 생산자 설명) — 한 행에서
    *   같은 원인이 이어지면 한 칸으로 합친다. 빌더가 만들지 못한 표(`blank`)는 격자 없이 원인 한 줄.
    * - 등급: 표의 근거가 전부 D 면 표 머리에 "우리 가정" 한 번, 섞여 있으면 D 칸마다 "가정". C 칸은 늘 "이해관계 출처" 표지.
@@ -252,7 +252,7 @@
           onclick={() => pick(id)}
           use:tip={evidenceTip(e, drawn)}
         >
-          {#if numeric}{drawn ?? e.display}{:else}{@render words(e.display, seg.colId === 'category' ? 'category' : 'value')}{/if}
+          {#if numeric}{drawn ?? e.display}{:else}{@render words(e.display, k === 'disclosure_category' ? 'category' : 'value')}{/if}
         </button>
         {#if e.grade === 'C'}<span class="mark" use:tip={'C 등급 — 이해관계 출처(분쟁 당사자·옹호 단체·공매도 리서치)'}>이해관계 출처</span>{/if}
         {#if e.grade === 'D' && !allAssumed}<span class="mark" use:tip={'D 등급 — 우리 가정'}>가정</span>{/if}

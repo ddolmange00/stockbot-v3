@@ -33,7 +33,7 @@ import {
   valuesTables,
   type UnknownCode,
 } from './companyReport';
-import { LAYOUT_REVISION, cellKindOf, layoutTable, periodColumn, renderOf, reportLayout, unitFits } from './companyReportLayout';
+import { LAYOUT_REVISION, cellKindOf, layoutTable, numericKind, periodColumn, renderOf, reportLayout, unitFits } from './companyReportLayout';
 import { ContractError } from './guard';
 import { causeView, digestLine, reasonParts, reportSay, textParts } from '../glossary-report';
 
@@ -273,6 +273,10 @@ describe('report_layout.v1 (데스크 사본)', () => {
     expect(cellKindOf('dcf_sensitivity', 'r0', 'c0')).toBe('per_share');
     expect(cellKindOf('earnings_annual', 'eps', '2026E')).toBe('per_share');
     expect(cellKindOf('nope', 'a', 'b')).toBeNull();
+    // 공시 분류 칸(report-layout .4) — 글 근거, 글 정렬.
+    expect(cellKindOf('risk_disclosures', '', 'category')).toBe('disclosure_category');
+    expect(unitFits('disclosure_category', 'text', 'KR')).toBe(true);
+    expect(numericKind('disclosure_category', 'text')).toBe(false);
     expect(unitFits('money', 'KRW', 'KR')).toBe(true);
     expect(unitFits('money', 'KRW', 'US')).toBe(false);
     expect(unitFits('pp', 'pp', 'KR')).toBe(true);
@@ -678,7 +682,7 @@ describe('glossary-report', () => {
   });
 
   it('글 칸의 코드 조각만 옮긴다 — 공시 분류 · 셋업 표기 · 글 속 코드(괄호 설명은 툴팁) · 밑줄 없는 대문자 낱말은 그대로', () => {
-    expect(textParts('major_contract', 'category')).toEqual([{ text: '단일판매·공급계약', code: 'major_contract', known: true, note: null }]);
+    expect(textParts('major_contract', 'category')).toEqual([{ text: '단일판매 · 공급계약', code: 'major_contract', known: true, note: null }]);
     expect(textParts('PULLBACK_RECLAIM · D1 · SWING_CORE').map((p) => [p.text, p.known])).toEqual([
       ['PULLBACK_RECLAIM', false],
       [' · ', true],
