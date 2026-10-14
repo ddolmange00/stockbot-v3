@@ -48,6 +48,8 @@
 - svelte-check --fail-on-warnings 경고 정리 한 바퀴 가능성(84).
 - 설치 때 예약 전환: Rust desk-collect 예약 등록 + 파이썬 desk_sections PT15M(84 이관 2단계 뒤).
 - 원장: RPT-N1(재무 전 계정·Q4·지배 순이익·지배 자본), RPT-N3–N8(리포트 생산자) — 8f.
+- 실측: `/api/v1/instrument/report-data?section=valuation` 지연·RSS(8f G15 — 상주 캐시 없음, 무거우면 그때 결정).
+- 설치 때: 공시 요지 정지 표지 — `scripts\ops\llm_jobs.ps1 -Mark -Since 2026-10-05T02:10:04Z -Why '개발 기간 정지(정민님 2026-10-05)' -RepoRoot <데스크 --repo-root>`(8f G11; 지금 설치본 데스크는 표지를 안 읽으므로 새 빌드 설치 때 실행). 개발 종료 때 `-Resume` 하나로 LLM 작업 14개와 표지 함께 복귀.
 
 ## 3-0. 07:0x Windows 업데이트 재시작
 - 06:44 MoUsoCoreWorker(업데이트 예약 재시작) → 06:47·06:48 TrustedInstaller 재시작 2번. 사용 시간 = 10:00–03:00 이라 03–10시가 재시작 허용 구간. 업데이트 KB5127690·KB5127648·KB5127647(10-13). 새벽 TiWorker 1.3 GB 메모리 압박도 이것.
