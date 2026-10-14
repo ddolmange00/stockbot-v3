@@ -9,12 +9,12 @@
    *   꺼진 실거래 계좌에서 매수 정정은 새 매수가 나가지 못해(러너는 꺼진 계좌에 새 위험을 내지 않는다) 원주문만 사라지므로 잠근다.
    *   매도 정정은 관리(보호 매도)로 다시 나가 켜짐과 무관하고, 취소도 켜짐과 무관(de 78079c97a).
    * - 확정: Shadow · 모의 = 버튼, 실거래 = 밀어서 확정. 결과는 영수증(서버 phase · 러너의 처리 말)만 따른다 — 취소됐다고 미리 지우지 않는다.
-   * - 사람의 익절 주문(U9): 취소 = 익절선 해제(다시 걸지 않음), 정정 = 가격만(크기는 로트 전체) — 러너가 걸린 주문을 거두고 새 선에
-   *   다시 건다. 차트의 걸린 익절선을 끌면 그 주문의 정정 칸이 열리고 칸 ↔ 제안선이 같이 움직인다.
+   * - 익절 주문(de ad3a37ca5): 익절선에 매수 1호가가 닿아 나간 로트 전량 지정가 매도 — 몇 초만 걸려 있다. 취소 = 그 주문만 거두고
+   *   익절선은 남아 다음에 닿으면 다시 나간다(멈추려면 주문 창의 익절선 해제), 정정 = 가격만 — 그 지정가가 로트의 새 익절선.
    * - 정정의 금액 재확인(D7, 리드 10-15): 원래 금액을 확인한 것이지 새 금액이 아니다 — 실거래에서 새 금액이 1억 원 이상이거나 화면이
    *   원화 금액을 정하지 못하면 한 번 더(`confirm_high_value`). 새 지정가가 오늘 제한폭 밖이면 보내기 전에 막는다.
    */
-  import { onDestroy, untrack } from 'svelte';
+  import { onDestroy } from 'svelte';
   import { reasonText } from '../../blank';
   import { commandDesk } from '../../data/commands.svelte';
   import { newCommandId, type OrderAccount } from '../../data/commands';
@@ -22,7 +22,6 @@
   import CommandReceipt from '../../shell/CommandReceipt.svelte';
   import { CommandSend } from '../../shell/commandSend.svelte';
   import SlideConfirm from '../../shell/SlideConfirm.svelte';
-  import { orderDraft } from './orderDraft.svelte';
   import { modifyNeedsAmountConfirm, type Market } from './orderTicket';
   import { modifyFieldsOf, offerOf, remainingOf, type WorkingOrder } from './workingOrders';
 
@@ -63,30 +62,6 @@
 
   const picked = $derived(pick ? (orders.find((o) => o.intent_id === pick?.intent) ?? null) : null);
 
-  // ── 차트의 익절 옮김 제안(U9) ↔ 정정 칸 ── 끈 자리가 그 익절 주문의 정정을 열고 새 지정가를 채운다.
-  $effect(() => {
-    const m = orderDraft.tpMove;
-    if (!m) return;
-    const o = orders.find((x) => x.intent_id === m.intent_id && x.take_profit === true);
-    if (!o) return;
-    untrack(() => {
-      if (pick?.intent !== o.intent_id || pick.action !== 'ORDER_MODIFY') {
-        pick = { intent: o.intent_id, action: 'ORDER_MODIFY' };
-        qty = o.qty ?? '';
-      }
-      if (limit !== m.price) limit = m.price;
-    });
-  });
-  // 칸을 고치면 제안선이 따라간다(익절 주문의 정정일 때만).
-  $effect(() => {
-    const p = pick;
-    const price = limit.trim();
-    if (!p || p.action !== 'ORDER_MODIFY' || !picked?.take_profit || !(Number(price) > 0)) return;
-    untrack(() => {
-      const m = orderDraft.tpMove;
-      if (!m || m.intent_id !== p.intent || m.price !== price) orderDraft.tpMove = { intent_id: p.intent, price };
-    });
-  });
   const mod = $derived(picked && pick?.action === 'ORDER_MODIFY' ? modifyFieldsOf(picked, qty, limit, band) : null);
   /** 정정의 새 금액 재확인이 필요한가(실거래 · 1억 원 이상 · 정하지 못하는 금액). */
   const amountNeeded = $derived(!!(picked && acct && mod?.ok && modifyNeedsAmountConfirm(acct.lane, market, picked, mod.fields)));
@@ -98,8 +73,6 @@
   });
 
   function choose(o: WorkingOrder, action: Action): void {
-    // 다른 주문 · 다른 일을 고르면 차트의 익절 옮김 제안은 거둔다.
-    if (orderDraft.tpMove && !(action === 'ORDER_MODIFY' && orderDraft.tpMove.intent_id === o.intent_id)) orderDraft.tpMove = null;
     if (pick?.intent === o.intent_id && pick.action === action) {
       pick = null;
       return;
@@ -139,9 +112,7 @@
   function fire(): void {
     if (!gate.ok || !pick || !picked || !acct || acct.revision === null || !cmd?.csrf_token) return;
     const send = new CommandSend(newCommandId(cmd.limits.id_prefix, Date.now(), Math.random));
-    const verb = picked.take_profit ? (pick.action === 'ORDER_CANCEL' ? '익절선 해제' : '익절가 옮김') : pick.action === 'ORDER_CANCEL' ? '취소' : '정정';
-    // 제안선은 보낸 순간 거둔다 — 걸린 익절선은 러너가 옮긴 뒤 장부를 다시 읽을 때 옮겨진다(미리 옮기지 않음).
-    if (picked.take_profit) orderDraft.tpMove = null;
+    const verb = picked.take_profit ? (pick.action === 'ORDER_CANCEL' ? '익절 주문 취소' : '익절선 옮김') : pick.action === 'ORDER_CANCEL' ? '취소' : '정정';
     sends = [{ send, label: `${verb} · ${sideWord(picked)} ${picked.qty ?? ''}주 · ${acct.account_id}` }, ...sends].slice(0, RECEIPTS);
     void send.send(cmd.csrf_token, {
       command_id: send.commandId,
@@ -183,7 +154,7 @@
           </p>
           {#if offer.ok}
             <div class="acts">
-              <button type="button" aria-pressed={pick?.intent === o.intent_id && pick.action === 'ORDER_CANCEL'} onclick={() => choose(o, 'ORDER_CANCEL')}>{o.take_profit ? '익절선 해제' : '취소'}</button>
+              <button type="button" aria-pressed={pick?.intent === o.intent_id && pick.action === 'ORDER_CANCEL'} onclick={() => choose(o, 'ORDER_CANCEL')}>{o.take_profit ? '이번 주문 취소' : '취소'}</button>
               <button type="button" aria-pressed={pick?.intent === o.intent_id && pick.action === 'ORDER_MODIFY'} onclick={() => choose(o, 'ORDER_MODIFY')}>{o.take_profit ? '가격 옮김' : '정정'}</button>
             </div>
           {:else}
@@ -197,19 +168,19 @@
   {#if pick && picked}
     <div class="panel">
       {#if pick.action === 'ORDER_CANCEL' && picked.take_profit}
-        <p class="lead">익절선 해제 — 걸린 익절 주문 {picked.qty ?? '?'}주를 거두고 다시 걸지 않는다</p>
-        <p class="sub">로트 · 손절 관리는 그대로. 취소가 닿기 전에 체결될 수 있다 — 결과는 영수증이 말한다</p>
+        <p class="lead">이번 익절 주문만 거둠 — {picked.qty ?? '?'}주</p>
+        <p class="sub warn">익절선은 남아 매수 1호가가 다시 닿으면 또 나간다 — 멈추려면 주문 창의 익절선 해제</p>
+        <p class="sub">취소가 닿기 전에 체결될 수 있다 — 결과는 영수증이 말한다</p>
       {:else if pick.action === 'ORDER_CANCEL'}
         <p class="lead">취소 — 남은 {remainingOf(picked) ?? '?'}주. 이미 체결된 {picked.filled ?? '?'}주는 그대로</p>
         <p class="sub">취소가 증권사에 닿기 전에 남은 수량이 체결될 수 있다 — 결과는 영수증이 말한다</p>
       {:else if picked.take_profit}
-        <p class="lead">익절가 옮김 — 걸린 익절 주문을 거두고 새 가격에 로트 전량으로 다시 건다(러너 관리)</p>
-        <p class="sub">옮기는 사이 잠깐 걸린 익절이 없고, 새 주문은 대기 순서 맨 뒤. 러너가 거부하면 원래 선 그대로</p>
+        <p class="lead">익절선 옮김 — 이 주문의 새 지정가가 로트의 새 익절선이 된다(러너가 적용)</p>
+        <p class="sub">나가 있던 주문은 러너가 새 선으로 다시 낸다. 러너가 거부하면 원래 선 그대로</p>
         <div class="row2">
           <label class="fld">수량(주)<input class="num" value={picked.qty ?? ''} disabled title="익절 주문의 크기는 로트 전체 — 수량은 줄이기로" /></label>
           <label class="fld">새 익절가<input class="num" inputmode="decimal" bind:value={limit} /></label>
         </div>
-        {#if orderDraft.tpMove}<button type="button" class="tb" onclick={() => (orderDraft.tpMove = null)}>차트 제안선 지우기</button>{/if}
       {:else}
         <p class="lead">정정 = 원주문 취소 뒤 새 주문</p>
         <p class="sub" class:warn={mod?.ok && mod.cut}>수량만 줄여도 호가 대기 순서를 잃는다(새 주문이 맨 뒤에 선다)</p>

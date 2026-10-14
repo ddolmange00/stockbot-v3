@@ -143,13 +143,64 @@
   const lots = $derived<LotRow[]>((book?.data.lots ?? []).filter((l) => ids.has(l.instrument_id)));
   const openOrders = $derived((book?.data.open_orders ?? []).filter((o) => typeof o.instrument_id === 'string' && ids.has(o.instrument_id)));
   const working = $derived(openOrders.map(workingOrderOf).filter((o): o is WorkingOrder => o !== null));
-  // 걸린 사람의 익절 주문(U9) — 차트에 그리고, 끌면 그 주문의 가격 정정 제안(미체결 칸이 받는다).
+  // ── 익절선(TP_LINE, de ad3a37ca5) — 로트의 익절선(러너가 지켜보는 선)을 차트에 그리고, 끈 자리 · 정하기를 익절선 제안으로 ──
   $effect(() => {
     if (!shown) return;
-    orderDraft.heldTp = working
-      .filter((o) => o.take_profit === true && o.working === true && o.cancelling !== true && o.limit_price !== null)
-      .map((o) => ({ intent_id: o.intent_id, price: o.limit_price as string, qty: o.qty ?? '' }));
+    orderDraft.heldTp = lots.filter((l) => l.tp_line !== null).map((l) => ({ position_id: l.position_id, price: l.tp_line as string, qty: l.qty }));
   });
+  const tpLot = $derived<LotRow | null>(orderDraft.tpMove ? (lots.find((l) => l.position_id === orderDraft.tpMove?.position_id) ?? null) : null);
+  let tpSend = $state.raw<CommandSend | null>(null);
+  onDestroy(() => tpSend?.dispose());
+  /** 익절선 명령을 보낼 수 있나 — 앞 명령 · 로트 · 서버 계좌 줄의 TP_LINE 칸(위험 축소: 낡은 revision 도 통과) · 사유. */
+  function tpBase(): { ok: boolean; why: string | null } {
+    if (tpSend && tpSend.fired && !tpSend.refused && !tpSend.receipt?.settled) return { ok: false, why: '앞 익절선 명령의 결과를 기다리는 중' };
+    if (!tpLot) return { ok: false, why: '고른 계좌 장부에 이 로트가 없음 — 계좌를 바꿨거나 로트가 닫힘' };
+    if (commandDesk.state.kind === 'off') return { ok: false, why: commandDesk.state.reason };
+    if (!cmd || !acct) return { ok: false, why: '명령 표면을 아직 읽지 못함' };
+    const row = acct.commands.find((c) => c.kind === 'TP_LINE');
+    if (!row) return { ok: false, why: acct.commands_blank_reason ?? '익절선 명령을 지금 내놓지 않음' };
+    if (!row.allowed) return { ok: false, why: reasonText(row.blank_reason) };
+    if (reason.trim() === '') return { ok: false, why: '사유를 적는다(원장 옆 사유 기록에 남는다)' };
+    if (!cmd.csrf_token) return { ok: false, why: reasonText(cmd.blank_reason) };
+    return { ok: true, why: null };
+  }
+  /** 정하기 · 옮기기 — 0보다 큰 새 선, 지금 선과 다름(러너 TP_UNCHANGED). */
+  const tpGate = $derived.by((): { ok: boolean; why: string | null } => {
+    const t = orderDraft.tpMove;
+    if (!t) return { ok: false, why: null };
+    const at = Number(t.price);
+    if (!(Number.isFinite(at) && at > 0)) return { ok: false, why: '새 익절선 — 0보다 큰 수' };
+    if (tpLot?.tp_line != null && Number(tpLot.tp_line) === at) return { ok: false, why: '지금 익절선과 같음 — 바꿀 것이 없음' };
+    return tpBase();
+  });
+  /** 해제 — 선이 있을 때만(러너 TP_NONE). */
+  const tpRetireGate = $derived.by((): { ok: boolean; why: string | null } => (tpLot?.tp_line ? tpBase() : { ok: false, why: '해제할 익절선이 없음' }));
+  /** 지금 매수 1호가 이하인 선 — 적용되면 곧바로 닿아 매도가 나간다(막지 않고 말만). */
+  const tpNearWhy = $derived.by((): string | null => {
+    const t = orderDraft.tpMove;
+    const bidText = quote?.bid ?? null;
+    if (!t || bidText === null || !(Number(t.price) > 0) || !(Number(bidText) > 0)) return null;
+    return Number(t.price) <= Number(bidText) ? `지금 매수 1호가(${bidText}) 이하 — 적용되면 곧바로 닿아 로트 전량 매도가 나간다` : null;
+  });
+
+  function fireTp(retire: boolean): void {
+    const t = orderDraft.tpMove;
+    const g = retire ? tpRetireGate : tpGate;
+    if (!g.ok || !t || !tpLot || !acct || !cmd?.csrf_token) return;
+    tpSend?.dispose();
+    const send = new CommandSend(newCommandId(cmd.limits.id_prefix, Date.now(), Math.random));
+    tpSend = send;
+    void send.send(cmd.csrf_token, {
+      command_id: send.commandId,
+      kind: 'TP_LINE',
+      target: { kind: 'POSITION', id: tpLot.position_id },
+      expected_revision: tpLot.state_revision,
+      reason: reason.trim(),
+      account: acct.account_id,
+      // tp 를 싣지 않으면 익절선 해제(de ad3a37ca5).
+      ...(retire ? {} : { payload: { tp: t.price.trim() } }),
+    });
+  }
   const lot = $derived<LotRow | null>(lots.find((l) => l.position_id === orderDraft.sellLot) ?? lots[0] ?? null);
   /** 매수가 고른 보유 로트에 더 사는 것(ADD)인가. */
   const adding = $derived(orderDraft.side === 'BUY' && orderDraft.add);
@@ -404,6 +455,37 @@
           </div>
         {/if}
 
+        {#if orderDraft.tpMove}
+          {@const t = orderDraft.tpMove}
+          <div class="raise" aria-label="익절선">
+            <p class="pr"><span>익절선</span><b>{tpLot ? `${tpLot.qty}주 · 지금 ${tpLot.tp_line ?? '없음'} → ${t.price || '?'}` : `→ ${t.price || '?'}`}</b></p>
+            <label class="fld"
+              >새 익절선<input
+                class="num"
+                inputmode="decimal"
+                value={t.price}
+                oninput={(e) => (orderDraft.tpMove = { position_id: t.position_id, price: e.currentTarget.value })}
+              /></label
+            >
+            <p class="sub">증권사에 걸어 두지 않고 러너가 지켜본다 — 매수 1호가가 이 선에 닿으면 로트 전량을 이 가격에 지정가 매도로 내고, 다시 내려가면 그 주문을 거두고 계속 본다(백업 손절을 줄이지 않음). 러너가 적용하면 차트의 익절선이 옮겨진다</p>
+            {#if tpNearWhy}<p class="sub warn">{tpNearWhy}</p>{/if}
+            <label class="fld">사유<input bind:value={reason} maxlength={cmd?.limits.reason_max_chars ?? 500} placeholder="왜 익절선을 정하거나 옮기는가" /></label>
+            <div class="row2">
+              <button type="button" class="submit" aria-disabled={!tpGate.ok} onclick={() => fireTp(false)}>{tpLot?.tp_line ? '익절선 옮기기' : '익절선 정하기'}</button>
+              <button type="button" class="tb" onclick={() => (orderDraft.tpMove = null)}>제안 지우기</button>
+            </div>
+            {#if tpGate.why}<p class="why">{tpGate.why}</p>{/if}
+            {#if tpLot?.tp_line}
+              <button type="button" class="tb" aria-disabled={!tpRetireGate.ok} onclick={() => fireTp(true)}>익절선 해제 — 러너가 더는 보지 않음</button>
+            {/if}
+            {#if tpSend}
+              {#if tpSend.refused}<p class="why">보내지 않음 — {tpSend.refused.message}</p>{/if}
+              {#if tpSend.unknown}<p class="why">결과 미확정 — 영수증 확인 {tpSend.unknown === 'checking' ? '중' : '불가 — 명령 기록에서 다시 확인'}</p>{/if}
+              {#if tpSend.receipt}<CommandReceipt receipt={tpSend.receipt} />{/if}
+            {/if}
+          </div>
+        {/if}
+
         <div class="segs">
           <div class="seg2" role="group" aria-label="매수 · 매도">
             <button type="button" class="buy" aria-pressed={orderDraft.side === 'BUY'} onclick={() => (orderDraft.side = 'BUY')}>매수</button>
@@ -430,7 +512,13 @@
                 {#each lots as l (l.position_id)}<option value={l.position_id}>{l.origin && LOT_ORIGIN_WORD[l.origin] ? `${LOT_ORIGIN_WORD[l.origin]} · ` : ''}{l.qty}주 · 평단 {l.avg_price}{l.stop ? ` · 손절 ${l.stop}` : ''}{l.tp_line ? ` · 익절 ${l.tp_line}` : ''}</option>{/each}
               </select>
             </label>
-            {#if lot}<p class="sub">고른 로트 — <LotOrigin origin={lot.origin} why={lot.origin_blank_reason} /></p>{/if}
+            {#if lot}
+              {@const cur = lot}
+              <p class="sub">
+                고른 로트 — <LotOrigin origin={cur.origin} why={cur.origin_blank_reason} /> · 익절선 {cur.tp_line ?? '없음'}
+                <button type="button" class="tb" onclick={() => (orderDraft.tpMove = { position_id: cur.position_id, price: cur.tp_line ?? '' })}>{cur.tp_line ? '익절선 옮기기 · 해제' : '익절선 정하기'}</button>
+              </p>
+            {/if}
             {#if orderDraft.side === 'SELL'}<label class="check"><input type="checkbox" bind:checked={orderDraft.sellAll} /> 전량(청산)</label>{/if}
           {:else}
             <p class="note">{book ? '이 계좌에 이 종목의 보유 로트가 없음' : '계좌 장부를 읽는 중'}</p>

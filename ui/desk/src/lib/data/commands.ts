@@ -49,7 +49,7 @@ export const ORDER_VENUES = ['SHADOW', 'KIS_PAPER', 'TOSS'] as const;
  * 서버 `OFFERED` 에 있어 실거래(LIVE) 계좌 줄의 `commands` 에 서버 판정과 함께 온다. 나머지는 `OFFERED` 에 들어가기 전까지 보낼 수 없다 —
  * 계좌 줄의 `commands` 에 없고 그 까닭이 `commands_blank_reason` 이다.
  */
-export const ORDER_KINDS = ['NEW_ENTRY', 'ADD', 'REDUCE', 'EXIT', 'ORDER_MODIFY', 'ORDER_CANCEL', 'STOP_RAISE', 'LIVE_ENABLE', 'LIVE_DISABLE'] as const;
+export const ORDER_KINDS = ['NEW_ENTRY', 'ADD', 'REDUCE', 'EXIT', 'ORDER_MODIFY', 'ORDER_CANCEL', 'STOP_RAISE', 'TP_LINE', 'LIVE_ENABLE', 'LIVE_DISABLE'] as const;
 export type OrderKind = (typeof ORDER_KINDS)[number];
 export const REASON_LOG_STATUSES = ['OK', 'MISSING', 'DEFECTS', 'UNREADABLE'] as const;
 
@@ -179,8 +179,8 @@ export interface ReceiptHandoff {
   reading: (typeof HANDOFF_READINGS)[number];
   /** 기다리는 중: 처음 기다린 시각 · 브레이크가 마지막으로 바뀐 시각(그 밖에는 null). */
   since: string | null;
-  /** 주문 없이 로트에 적용(APPLIED — 손절 올림 · 익절선 옮김)의 전 · 후 가격(서버가 시장 자릿수로 바꾼 10진). 없으면 null. */
-  moved: { from: string; to: string } | null;
+  /** 주문 없이 로트에 적용(APPLIED — 손절 올림 · 익절선)의 전 · 후 가격(서버가 시장 자릿수로 바꾼 10진, 선이 없었거나 해제면 그쪽 null). */
+  moved: { from: string | null; to: string | null } | null;
   updated_at: string | null;
   order: {
     intent_id: string;
@@ -406,7 +406,7 @@ function parseHandoff(value: unknown, path: string): ReceiptHandoff | null {
       const m = opt(o, 'moved');
       if (m === null || m === undefined) return null;
       const mo = obj(m, `${path}.moved`);
-      return { from: str(has(mo, 'from', `${path}.moved`), `${path}.moved.from`), to: str(has(mo, 'to', `${path}.moved`), `${path}.moved.to`) };
+      return { from: strOrNull(has(mo, 'from', `${path}.moved`), `${path}.moved.from`), to: strOrNull(has(mo, 'to', `${path}.moved`), `${path}.moved.to`) };
     })(),
     order:
       order === null
@@ -565,6 +565,8 @@ export interface OrderFields {
   playbook?: 'PB_PULL' | 'PB_BRK';
   /** STOP_RAISE: 보유 로트의 새 손절가(올리기만, §9-3 U8). */
   stop?: string;
+  /** TP_LINE: 보유 로트의 새 익절선(de ad3a37ca5) — 싣지 않으면 익절선 해제. */
+  tp?: string;
 }
 
 export interface OrderBody {

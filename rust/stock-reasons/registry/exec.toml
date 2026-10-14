@@ -1825,8 +1825,8 @@ name_exempt = "사람 취소 · 정정의 원인 철자(de 78079c97a U8 · 리�
 
 [[reason]]
 code = "HUMAN_TP_MOVED"
-ko = "사람의 익절선을 옮김 — 걸린 익절 주문을 거두고 새 선에 다시 건다"
-detail = "원인 칸은 옮기기 전과 뒤의 익절가 — 다시 걸기까지 잠깐 걸린 익절이 없다"
+ko = "사람의 익절선을 정하거나 옮김 — 러너가 새 선을 지켜본다"
+detail = "원인 칸은 전과 뒤의 익절가(없던 선이면 전은 -) — 매수 1호가가 선에 닿으면 로트 전량 지정가 매도가 나간다"
 kind = "record"
 severity = "info"
 measure = ["pm_events"]
@@ -1835,9 +1835,9 @@ name_exempt = "사람 주문 처리 철자(human_handoff_resolutions.code · de 
 
 [[reason]]
 code = "TP_RETIRED"
-ko = "익절선이 이미 해제됨 — 옮기지 않음"
-detail = "해제한 익절선은 다시 걸지 않는다"
-kind = "refuse"
+ko = "사람의 익절선을 해제함 — 러너가 더는 보지 않음"
+detail = "원인 칸은 해제 전 익절가 — 나가 있던 익절 주문이 있으면 거둔다"
+kind = "record"
 severity = "notice"
 measure = []
 args = { detail = "text?" }
@@ -1875,8 +1875,8 @@ name_exempt = "사람 익절선의 원인 철자(de U9 6ed0d7416 · 383c359f0 ·
 
 [[reason]]
 code = "TP_LINE"
-ko = "익절선을 옮기지 못함"
-detail = "보유분 관리가 이 익절선을 받지 않았다 — 설명이 그 까닭"
+ko = "익절 주문의 정정에 새 지정가가 없음"
+detail = "나가 있는 익절 주문을 정정하면 그 지정가가 로트의 새 익절선이 된다 — 새 지정가를 적는다"
 kind = "refuse"
 severity = "notice"
 measure = []
@@ -1892,3 +1892,36 @@ severity = "notice"
 measure = []
 args = { detail = "text?" }
 name_exempt = "사람 익절선의 원인 철자(de U9 6ed0d7416 · 383c359f0 · 리드 10-15) — 원인은 `코드: 설명`, 형제 STOP_NOT_ABOVE · STOP_NOT_POSITIVE"
+
+# 사람의 익절선 명령(TP_LINE, de ad3a37ca5 · 리드 10-15) — 거부 코드와 그 원인.
+
+[[reason]]
+code = "HUMAN_TP_REFUSED"
+ko = "사람의 익절선 변경을 적용하지 않음"
+detail = "원인 칸이 그 까닭 — 같은 선 · 해제할 선 없음 · 호가 단위 밖 · 자릿수 · 0 이하 · 로트 없음 · 닫힌 로트"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문 처리 철자(human_handoff_resolutions.code · de ad3a37ca5) — 형제 HUMAN_STOP_REFUSED 와 같은 이름 규칙"
+
+[[reason]]
+code = "TP_NONE"
+ko = "해제할 익절선이 없음"
+detail = "이 로트에는 익절선이 정해져 있지 않다"
+kind = "refuse"
+severity = "info"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 익절선의 원인 철자(de ad3a37ca5) — 원인은 `코드: 설명`, 형제 TP_UNCHANGED · TP_OFF_TICK"
+
+[[reason]]
+code = "LOT_CLOSED"
+distinct = "사람 명령이 가리킨 로트가 이미 닫힘 — 후보 종결(candidate)과 다른 뜻"
+ko = "로트가 이미 닫힘 — 익절선을 바꾸지 않음"
+detail = "닫힌 로트에는 익절선을 정하지 않는다"
+kind = "refuse"
+severity = "info"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 익절선의 원인 철자(de ad3a37ca5) — 원인은 `코드: 설명`, 형제 LOT_UNKNOWN · TP_NONE"

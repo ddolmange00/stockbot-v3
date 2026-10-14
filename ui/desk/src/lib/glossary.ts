@@ -1928,6 +1928,15 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     // §9-2 실거래 계좌의 켜기 · 끄기(자동매매 실거래 패널).
     LIVE_ENABLE: '실거래 켜기',
     LIVE_DISABLE: '실거래 끄기',
+    // §9-3 · §9-6 사람의 주문(주문 창).
+    NEW_ENTRY: '신규 진입(매수)',
+    ADD: '추가 매수',
+    REDUCE: '줄이기(매도)',
+    EXIT: '청산(전량 매도)',
+    ORDER_CANCEL: '주문 취소',
+    ORDER_MODIFY: '주문 정정',
+    STOP_RAISE: '손절 올림',
+    TP_LINE: '익절선',
   },
   /** 영수증 `phase` — 컨트롤 손잡이가 따라가는 서버 상태. */
   commandPhase: {

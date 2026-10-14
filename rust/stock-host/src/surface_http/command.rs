@@ -152,6 +152,7 @@ const RESUME_NEW_RISK: HumanCommandKind =
 const LIVE_ENABLE: HumanCommandKind = HumanCommandKind::RiskIncreasing(RiskIncreasing::LiveEnable);
 const LIVE_DISABLE: HumanCommandKind = HumanCommandKind::RiskReducing(RiskReducing::LiveDisable);
 const STOP_RAISE: HumanCommandKind = HumanCommandKind::RiskReducing(RiskReducing::StopRaise);
+const TP_LINE: HumanCommandKind = HumanCommandKind::RiskReducing(RiskReducing::TpLine);
 const ORDER_CANCEL: HumanCommandKind =
     HumanCommandKind::RiskIncreasing(RiskIncreasing::OrderCancel);
 const ORDER_MODIFY: HumanCommandKind =
@@ -166,7 +167,7 @@ const EXIT: HumanCommandKind = HumanCommandKind::RiskReducing(RiskReducing::Exit
 /// the cancel / correction of their order, a new entry, an add, a reduction and
 /// an exit (IMP-60 §4 — the risk increases with every axis, the brakes with an
 /// actor).
-pub const OFFERED: [HumanCommandKind; 16] = [
+pub const OFFERED: [HumanCommandKind; 17] = [
     KILL_ACTIVATE,
     PAUSE_NEW_RISK,
     REQUEST_RECONCILE,
@@ -183,6 +184,7 @@ pub const OFFERED: [HumanCommandKind; 16] = [
     ADD,
     REDUCE,
     EXIT,
+    TP_LINE,
 ];
 
 /// The two manual releases [`OFFERED`] holds.
@@ -209,9 +211,9 @@ const LIVE_SWITCHES: [HumanCommandKind; 2] = [LIVE_ENABLE, LIVE_DISABLE];
 /// the others name the lot or the order it holds — and judged on that account
 /// ([`Gate::order_block`]), never on its market's. Risk increases (the cancel,
 /// the correction, a new entry, an add) on [`release_block`]'s terms; brakes
-/// (the stop raise, a reduction, an exit) held back only by control rows the
-/// runtime cannot read.
-const ON_ORDER_ACCOUNTS: [HumanCommandKind; 7] = [
+/// (the stop raise, the take-profit line, a reduction, an exit) held back only
+/// by control rows the runtime cannot read.
+const ON_ORDER_ACCOUNTS: [HumanCommandKind; 8] = [
     STOP_RAISE,
     ORDER_CANCEL,
     ORDER_MODIFY,
@@ -219,6 +221,7 @@ const ON_ORDER_ACCOUNTS: [HumanCommandKind; 7] = [
     ADD,
     REDUCE,
     EXIT,
+    TP_LINE,
 ];
 
 // ── configuration ────────────────────────────────────────────────────────────
@@ -1943,7 +1946,7 @@ impl Asked {
 /// `NEW_ENTRY`, `LIVE_ENABLE` / `LIVE_DISABLE`).
 fn target_kind_of(kind: &str) -> EntityKind {
     match kind {
-        "ADD" | "REDUCE" | "EXIT" | "STOP_RAISE" => EntityKind::Position,
+        "ADD" | "REDUCE" | "EXIT" | "STOP_RAISE" | "TP_LINE" => EntityKind::Position,
         "ORDER_CANCEL" | "ORDER_MODIFY" => EntityKind::Order,
         _ => EntityKind::System,
     }
@@ -1999,6 +2002,10 @@ struct OrderAsk {
     /// whether it is above the stop in force is the runner's to judge (§9-3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stop: Option<String>,
+    /// TP_LINE: the held lot's new take-profit line, a decimal string; absent
+    /// retires the line (de ad3a37ca5 — the line is watched, nothing rests).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tp: Option<String>,
 }
 
 /// The playbooks a human entry may name (§9-3): the pullback and the breakout
@@ -2023,6 +2030,7 @@ impl OrderAsk {
             ("confirm_high_value", self.confirm_high_value.is_some()),
             ("playbook", self.playbook.is_some()),
             ("stop", self.stop.is_some()),
+            ("tp", self.tp.is_some()),
         ]
         .into_iter()
         .filter_map(|(key, here)| here.then_some(key))
@@ -2068,6 +2076,8 @@ fn order_fields(kind: &str) -> &'static [&'static str] {
         // amount, not the new one.
         "ORDER_MODIFY" => &["qty", "limit_price", "confirm_high_value"],
         "STOP_RAISE" => &["stop"],
+        // Absent retires the line; nothing else is taken.
+        "TP_LINE" => &["tp"],
         _ => &[],
     }
 }
@@ -2086,6 +2096,7 @@ fn field_label(key: &str) -> &'static str {
         "confirm_high_value" => "고액 확인",
         "playbook" => "플레이북",
         "stop" => "새 손절가",
+        "tp" => "익절선",
         _ => "주문 칸",
     }
 }
@@ -2270,6 +2281,7 @@ fn order_payload(
         ("stop_line", &ask.stop_line, price_scale),
         ("tp_line", &ask.tp_line, price_scale),
         ("stop", &ask.stop, price_scale),
+        ("tp", &ask.tp, price_scale),
     ] {
         if let Some(text) = text {
             entries.insert(
@@ -3533,6 +3545,23 @@ mod tests {
             refused("NEW_ENTRY", "KR", json!({"stop": "70000"})),
             "DESK_ORDER_FIELD_INVALID"
         );
+        // A lot's take-profit line (de ad3a37ca5): its line alone at the market's
+        // price scale; none retires it.
+        assert_eq!(
+            order_payload("TP_LINE", "KR", Some(&ask(json!({"tp": "82000"}))))
+                .unwrap()
+                .get("tp"),
+            Some(&PayloadValue::Amount(Fixed::new(82_000, 0).unwrap()))
+        );
+        assert!(order_payload("TP_LINE", "KR", None).unwrap().is_empty());
+        assert_eq!(
+            refused("TP_LINE", "KR", json!({"tp": "82000", "qty": "1"})),
+            "DESK_ORDER_FIELD_INVALID"
+        );
+        assert_eq!(
+            refused("TP_LINE", "KR", json!({"tp": "0"})),
+            "DESK_ORDER_FIELD_INVALID"
+        );
     }
 
     /// Each kind names its own accounts: the brakes and releases the markets'
@@ -3608,7 +3637,7 @@ mod tests {
         assert!(LIVE_DISABLE.fail_safe_when_stale() && !LIVE_ENABLE.fail_safe_when_stale());
         // A held lot's stop raise is a brake on that lot, addressed to the order
         // account that holds it.
-        assert!(STOP_RAISE.fail_safe_when_stale());
+        assert!(STOP_RAISE.fail_safe_when_stale() && TP_LINE.fail_safe_when_stale());
         // A person's cancel and correction (§9-3 U8): risk increases on the order
         // account that holds the order.
         for kind in [ORDER_CANCEL, ORDER_MODIFY] {

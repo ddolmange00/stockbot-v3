@@ -23,7 +23,7 @@
 //! | `ISSUED` | issued, its order not read (the reason beside it) |
 //! | `PROTECT_FILLED` · `PROTECT_RECONCILED` · `PROTECT_EXPIRED` | a protective handoff's resolutions (`REDUCE` · `EXIT`) |
 //! | `EXPIRED` | any other command's `EXPIRY` (`cause` = the command id): past its TTL, the runner never acted — an entry or an add never issued, a cancel or a correction never asked, a stop never raised |
-//! | `APPLIED` | a lot command the runtime applied without an order (§9-3 `STOP_RAISE` → `HUMAN_STOP_RAISED`; a take-profit's correction → `HUMAN_TP_MOVED`, U9 — cause = `<from>-><to>` in raw prices, de 38b23f63c · 383c359f0), with `moved {from, to}` as decimals at the order account's market price scale |
+//! | `APPLIED` | a lot command the runtime applied without an order (§9-3 `STOP_RAISE` → `HUMAN_STOP_RAISED`; `TP_LINE` → `HUMAN_TP_MOVED` / `TP_RETIRED` — cause = `<from>-><to>` in raw prices, `-` = no line, de 38b23f63c · ad3a37ca5), with `moved {from, to}` as decimals at the order account's market price scale (`null` for `-`) |
 //! | `WAITING` | not resolved: the runner holds the order back for a brake that clears by itself (`human_handoff_waits`, de 930777669 — a statement of now, gone in the transaction that resolves the handoff) — `cause` the brake, `code` what it resolves under if its time runs out still waiting, `since` / `updated_at` |
 //!
 //! A file before generation 26 has no `code` column: its rows read with `code` null (only
@@ -205,19 +205,25 @@ fn read_handoff(
         "order": order.as_ref().map(|o| order_value(o, &cause, ceiling, refusal.as_deref())),
         "order_blank_reason": order_blank,
     });
-    // A lot command applied without an order: its raw `<from>-><to>` as decimals.
+    // A lot command applied without an order: its raw `<from>-><to>` as decimals, `-` = no
+    // line (a take-profit set where there was none, or retired — de ad3a37ca5).
     if resolution == "APPLIED"
         && let Some((from, to)) = cause.split_once("->")
     {
-        match (
-            price_scale,
-            from.trim().parse::<i64>(),
-            to.trim().parse::<i64>(),
-        ) {
-            (Some(scale), Ok(from), Ok(to)) => {
+        let side = |text: &str| -> Option<Option<i64>> {
+            let text = text.trim();
+            if text == "-" {
+                Some(None)
+            } else {
+                text.parse::<i64>().ok().map(Some)
+            }
+        };
+        match (price_scale, side(from), side(to)) {
+            (Some(scale), Some(from), Some(to)) => {
+                let scale = i64::from(scale);
                 block["moved"] = json!({
-                    "from": read::decimal(from, i64::from(scale)),
-                    "to": read::decimal(to, i64::from(scale)),
+                    "from": from.map(|raw| read::decimal(raw, scale)),
+                    "to": to.map(|raw| read::decimal(raw, scale)),
                 });
             }
             _ => {
@@ -555,6 +561,7 @@ mod tests {
             "1234500->1250000",
             Some("HUMAN_TP_MOVED"),
         );
+        resolve(&conn, "desk-r", "APPLIED", "1234500->-", Some("TP_RETIRED"));
         conn.execute(
             "INSERT INTO human_execution_handoffs (command_id) VALUES ('desk-g')",
             [],
@@ -594,6 +601,13 @@ mod tests {
         assert_eq!(
             moved["moved"],
             json!({"from": "123.4500", "to": "125.0000"})
+        );
+        // Retired: the line it had, none after.
+        let (retired, _) = reader.handoff("desk-r", false, false, Some(4));
+        assert_eq!(
+            retired["moved"],
+            json!({"from": "123.4500", "to": null}),
+            "{retired}"
         );
         let (unscaled, _) = reader.handoff("desk-t", false, false, None);
         assert!(
