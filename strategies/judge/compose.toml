@@ -14,7 +14,7 @@ sell = [
   "extended.e3",
   "exit.x4",
   "zone.resist.r3",
-  "zone.resist.r10",
+  "zone.tp.t2",
   "pm.v1",
   "exit.x5",
   "exit.x6",
@@ -45,7 +45,8 @@ raise = [
 # One add a tick: the zone's request before the playbook variant's, then the structural add;
 # a starter lot's main entry, then the ladder legs.
 add = [
-  "zone.add.a2",
+  "zone.add.a2b",
+  "zone.add.a2r",
   "pm.b5_pull",
   "pm.b5_brk",
   "pm.b5_mom",

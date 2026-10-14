@@ -1,0 +1,300 @@
+//! The zone machine's four tables (`strategies/judge/zone_*.toml`, design appendix A) on
+//! hand-traced subjects: the breakout, a rejection on the bar that first touches the band (D1 -
+//! the flag is set before the decision), the weak rejection's trail, a new watch, the machine
+//! idle without X and H; the take-profit retried and given up; the zone add; the retest's
+//! skip+note without M1.
+
+mod common;
+
+use std::collections::BTreeMap;
+
+use common::{COMPOSE, Spelled, catalogue, chain_row, num, pattern};
+use stock_judge::{
+    AtomMatrix, ComposeOrder, Machine, MatrixInput, Outcome, Subject, Table, Verb, decide_batch,
+};
+use stock_strategy::eval::{Column, ColumnInput};
+
+macro_rules! machine {
+    ($name:ident, $state:ident, $id:literal, [$($variant:ident),+]) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        enum $state {
+            $($variant),+
+        }
+
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        struct $name;
+
+        impl Machine for $name {
+            const ID: &'static str = $id;
+            type State = $state;
+
+            fn states() -> &'static [(&'static str, $state)] {
+                &[$((stringify!($variant), $state::$variant)),+]
+            }
+        }
+    };
+}
+
+machine!(
+    Resist,
+    ResistState,
+    "zone.resist",
+    [Idle, Watching, Touched]
+);
+machine!(
+    Support,
+    SupportState,
+    "zone.support",
+    [None, Broken, Retested]
+);
+machine!(
+    ZoneAdd,
+    AddState,
+    "zone.add",
+    [None, PendingBreakout, PendingRetest]
+);
+machine!(TakeProfit, TpState, "zone.tp", [None, Pending]);
+
+const RESIST: &str = include_str!("../../../strategies/judge/zone_resist.toml");
+const SUPPORT: &str = include_str!("../../../strategies/judge/zone_support.toml");
+const ADD: &str = include_str!("../../../strategies/judge/zone_add.toml");
+const TP: &str = include_str!("../../../strategies/judge/zone_tp.toml");
+
+fn bar() -> Option<String> {
+    Some("bar".to_owned())
+}
+
+fn numbers(values: &[Option<i64>]) -> Column {
+    Column::Number(
+        values
+            .iter()
+            .map(|value| value.and_then(|raw| num(raw)))
+            .collect(),
+    )
+}
+
+fn input(subjects: usize, columns: Vec<(&str, Column)>) -> MatrixInput {
+    MatrixInput {
+        columns: ColumnInput::new(subjects, columns).expect("columns"),
+        causes: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn the_zone_tables_load_and_every_sell_raise_and_add_is_ranked() {
+    let catalogue = catalogue();
+    let order = ComposeOrder::load(COMPOSE).expect("compose");
+    let resist = Table::<Resist>::load(RESIST, &catalogue, &Spelled).expect("resist");
+    let support = Table::<Support>::load(SUPPORT, &catalogue, &Spelled).expect("support");
+    let add = Table::<ZoneAdd>::load(ADD, &catalogue, &Spelled).expect("add");
+    let tp = Table::<TakeProfit>::load(TP, &catalogue, &Spelled).expect("tp");
+    order
+        .check_rows(
+            Resist::ID,
+            resist
+                .rows()
+                .iter()
+                .map(|r| (r.id.as_str(), r.actions.as_slice())),
+        )
+        .expect("resist ranked");
+    order
+        .check_rows(
+            Support::ID,
+            support
+                .rows()
+                .iter()
+                .map(|r| (r.id.as_str(), r.actions.as_slice())),
+        )
+        .expect("support ranked");
+    order
+        .check_rows(
+            ZoneAdd::ID,
+            add.rows()
+                .iter()
+                .map(|r| (r.id.as_str(), r.actions.as_slice())),
+        )
+        .expect("add ranked");
+    order
+        .check_rows(
+            TakeProfit::ID,
+            tp.rows()
+                .iter()
+                .map(|r| (r.id.as_str(), r.actions.as_slice())),
+        )
+        .expect("tp ranked");
+}
+
+/// | # | state | init | fresh | m15 close | hi | lo | lo-buffer | lo-approach | trigger close | m15 high | touched before | started | strength | avg | rvol | res1 | support band |
+/// |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+/// | 0 | Touched | T | T | 105 | 104 | 100 | 97 | 98 | 105 | 105 | T | T | 5 | 90 | 2 | — | — |
+/// | 1 | Watching | T | T | 95 | 104 | 100 | 97 | 98 | 99 | 100 | F | T | 5 | 90 | 2 | — | — |
+/// | 2 | Touched | T | T | 95 | 104 | 100 | 97 | 98 | 96 | 96 | T | T | — | 90 | 2 | — | — |
+/// | 3 | Idle | T | F | — | 104 | 100 | 97 | 98 | 99 | 99 | F | F | — | 90 | — | ready, 10 > 5 | not it |
+/// | 4 | Touched | F | T | 105 | 104 | 100 | 97 | 98 | 105 | 105 | T | T | 5 | 90 | 2 | — | — |
+#[test]
+fn the_resistance_side_follows_the_traced_subjects() {
+    let catalogue = catalogue();
+    let resist = Table::<Resist>::load(RESIST, &catalogue, &Spelled).expect("resist");
+    let subjects = [
+        ResistState::Touched,
+        ResistState::Watching,
+        ResistState::Touched,
+        ResistState::Idle,
+        ResistState::Touched,
+    ]
+    .into_iter()
+    .map(|state| Subject {
+        state,
+        event: bar(),
+    })
+    .collect::<Vec<_>>();
+    let input = input(
+        5,
+        vec![
+            ("zone_init_ready", pattern("TTTTF")),
+            ("m15_fresh", pattern("TTTFT")),
+            (
+                "m15_close",
+                numbers(&[Some(105), Some(95), Some(95), None, Some(105)]),
+            ),
+            ("band_hi", numbers(&[Some(104); 5])),
+            ("band_lo", numbers(&[Some(100); 5])),
+            ("band_lo_less_buffer", numbers(&[Some(97); 5])),
+            ("band_lo_less_approach", numbers(&[Some(98); 5])),
+            (
+                "trigger_close",
+                numbers(&[Some(105), Some(99), Some(96), Some(99), Some(105)]),
+            ),
+            (
+                "m15_high_since_judged",
+                numbers(&[Some(105), Some(100), Some(96), Some(99), Some(105)]),
+            ),
+            ("touched_memory", pattern("TFTFT")),
+            ("machine_started", pattern("TTTFT")),
+            (
+                "band_strength",
+                numbers(&[Some(5), Some(5), None, None, Some(5)]),
+            ),
+            (
+                "tp_min_strength",
+                Column::Number(vec![
+                    Some(
+                        stock_domain::numeric::Fixed::new(4159, 3).expect("4.159")
+                    );
+                    5
+                ]),
+            ),
+            ("avg_price", numbers(&[Some(90); 5])),
+            (
+                "tick_rvol",
+                numbers(&[Some(2), Some(2), Some(2), None, Some(2)]),
+            ),
+            (
+                "rvol_min",
+                Column::Number(vec![
+                    Some(
+                        stock_domain::numeric::Fixed::new(15, 1).expect("1.5")
+                    );
+                    5
+                ]),
+            ),
+            ("res1_ready", pattern("---T-")),
+            (
+                "res1_occurred_ns",
+                numbers(&[None, None, None, Some(10), None]),
+            ),
+            ("first_fill_ns", numbers(&[Some(5); 5])),
+            ("band_is_support", pattern("FFFFF")),
+        ],
+    );
+    let atoms = AtomMatrix::build(&catalogue, &input, &resist.predicates()).expect("atoms");
+    let out = decide_batch(&resist, &subjects, &atoms).expect("decided");
+
+    // 0: 105 > 104 with RVOL 2 >= 1.5 → the breakout: Idle, the support set to the band.
+    assert_eq!(chain_row(&out[0]), "r1");
+    if let Outcome::Decided(decision) = &out[0].chain {
+        assert_eq!(decision.next, ResistState::Idle);
+        assert!(decision.actions.iter().any(|action| action.verb == Verb::Set
+            && action.args == ["zone.support", "Broken"]));
+    }
+    // 1: watching, untouched before; this bar's M15 high 100 touches lo 100 and the close 95 is
+    // under 97 → a strong rejection (5 >= 4.159) above the average (99 > 90) on the same bar.
+    assert_eq!(chain_row(&out[1]), "r3");
+    // 2: a rejection with no strength known → weak → the trail raise.
+    assert_eq!(chain_row(&out[2]), "r5");
+    // 3: idle, res1 after the fill, not the support, 99 >= 98 near, 99 and 99 under 100 → watch.
+    assert_eq!(chain_row(&out[3]), "r8");
+    // 4: no X / H → the zone machine does nothing, whatever the bar.
+    assert_eq!(chain_row(&out[4]), "r0");
+}
+
+#[test]
+fn the_take_profit_add_and_retest_follow_the_traced_subjects() {
+    let catalogue = catalogue();
+    let tp = Table::<TakeProfit>::load(TP, &catalogue, &Spelled).expect("tp");
+    let subjects = vec![
+        Subject {
+            state: TpState::Pending,
+            event: bar(),
+        },
+        Subject {
+            state: TpState::Pending,
+            event: bar(),
+        },
+        Subject {
+            state: TpState::Pending,
+            event: bar(),
+        },
+    ];
+    let tick = input(
+        3,
+        vec![
+            ("sell_working", pattern("FFT")),
+            ("trigger_close", numbers(&[Some(95), Some(90), Some(95)])),
+            ("avg_price", numbers(&[Some(90); 3])),
+        ],
+    );
+    let atoms = AtomMatrix::build(&catalogue, &tick, &tp.predicates()).expect("atoms");
+    let out = decide_batch(&tp, &subjects, &atoms).expect("decided");
+    // 95 > 90 → sell again; 90 not above 90 → given up; a working sell → done.
+    assert_eq!(chain_row(&out[0]), "t2");
+    assert_eq!(chain_row(&out[1]), "t3");
+    assert_eq!(chain_row(&out[2]), "t1");
+
+    let add = Table::<ZoneAdd>::load(ADD, &catalogue, &Spelled).expect("add");
+    let subjects = vec![
+        Subject {
+            state: AddState::PendingBreakout,
+            event: bar(),
+        },
+        Subject {
+            state: AddState::PendingRetest,
+            event: bar(),
+        },
+    ];
+    let tick = input(
+        2,
+        vec![
+            ("adds_taken_since_pending", pattern("FF")),
+            ("trigger_close", numbers(&[Some(105), Some(99)])),
+            ("support_band_lo", numbers(&[Some(100); 2])),
+        ],
+    );
+    let atoms = AtomMatrix::build(&catalogue, &tick, &add.predicates()).expect("atoms");
+    let out = decide_batch(&add, &subjects, &atoms).expect("decided");
+    // 105 > 100 → still pending, asks; 99 under the support low → cleared.
+    assert_eq!(chain_row(&out[0]), "a2b");
+    assert_eq!(chain_row(&out[1]), "a1");
+
+    let support = Table::<Support>::load(SUPPORT, &catalogue, &Spelled).expect("support");
+    let subjects = vec![Subject {
+        state: SupportState::Broken,
+        event: bar(),
+    }];
+    let tick = input(1, vec![]);
+    let atoms = AtomMatrix::build(&catalogue, &tick, &support.predicates()).expect("atoms");
+    let out = decide_batch(&support, &subjects, &atoms).expect("decided");
+    // No M1 → the reclaim is unknown → skip+note: no retest, the cause noted.
+    assert_eq!(chain_row(&out[0]), "default");
+    assert!(atoms.noted().any(|(name, _)| name == "m5_reclaim_band"));
+}

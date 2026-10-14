@@ -84,6 +84,99 @@ type = "number"
 owner = "de"
 note = "package axis: anticipatory.rvol_min (1.5)"
 
+[[value]]
+name = "trigger_close"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "the close of the latest completed bar of the package's trigger timeframe"
+
+[[value]]
+name = "m15_close"
+kind = "feature"
+type = "number"
+owner = "8f"
+
+[[value]]
+name = "m15_high_since_judged"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "the highest high of the completed M15 bars since the last one the zone machine judged (anchor last_judged_m15_end_ns)"
+
+[[value]]
+name = "res1_ready"
+kind = "feature"
+type = "bool"
+owner = "8f"
+
+[[value]]
+name = "res1_occurred_ns"
+kind = "feature"
+type = "number"
+owner = "8f"
+
+[[value]]
+name = "first_fill_ns"
+kind = "state"
+type = "number"
+owner = "de"
+
+[[value]]
+name = "band_lo"
+kind = "state"
+type = "number"
+owner = "de"
+note = "the watched band's low edge (zone memory)"
+
+[[value]]
+name = "band_hi"
+kind = "state"
+type = "number"
+owner = "de"
+
+[[value]]
+name = "band_strength"
+kind = "state"
+type = "number"
+owner = "de"
+note = "the watched band's strength (scale 3), copied when the band was taken"
+
+[[value]]
+name = "band_lo_less_buffer"
+kind = "state"
+type = "number"
+owner = "de"
+note = "level: ceil(band_lo * (10^4 - buffer_bps) / 10^4)"
+
+[[value]]
+name = "band_lo_less_approach"
+kind = "state"
+type = "number"
+owner = "de"
+note = "level: band_lo - floor(atr_14 * 300000 / 10^6) (ZONE_APPROACH_ATR_PPM)"
+
+[[value]]
+name = "support_band_lo"
+kind = "state"
+type = "number"
+owner = "de"
+note = "the broken band's low edge (the lot's support now)"
+
+[[value]]
+name = "tp_min_strength"
+kind = "param"
+type = "number"
+owner = "de"
+note = "4.159 (6 ln 2, ZONE_TP_MIN_STRENGTH_MILLI)"
+
+[[value]]
+name = "touched_memory"
+kind = "state"
+type = "bool"
+owner = "de"
+note = "the zone memory's touched flag: the watched band touched on an earlier bar"
+
 # ── exit ───────────────────────────────────────────────────────────────────────
 
 [[predicate]]
@@ -431,6 +524,106 @@ name = "brk_pb_reclaim"
 unknown = "skip"
 owner = "8f"
 note = "kernel: the M5 reclaim of pivot +- floor(ATR/2) confirmed on the latest bar (management side)"
+
+# ── zone (design appendix A) ───────────────────────────────────────────────────
+
+[[predicate]]
+name = "zone_init_ready"
+unknown = "skip"
+owner = "de"
+note = "the lot froze X (entry_structure_lo) and has an initial stop H: without them the zone machine does nothing (zone_step returns Held, records nothing)"
+
+[[predicate]]
+name = "m15_fresh"
+unknown = "hold"
+owner = "de"
+note = "the latest completed M15 bar ended after the last one the zone machine judged"
+
+[[predicate]]
+name = "m15_close_gt_band_hi"
+definition = "m15_close > band_hi"
+unknown = "hold"
+owner = "8f"
+
+[[predicate]]
+name = "m15_close_lt_band_lo_less_buffer"
+definition = "m15_close < band_lo_less_buffer"
+unknown = "hold"
+owner = "8f"
+note = "with the level rounded up, the strict < is today's exact close * 10^4 < lo * (10^4 - b)"
+
+[[predicate]]
+name = "band_present"
+definition = "res1_ready AND res1_occurred_ns > first_fill_ns"
+unknown = "skip"
+owner = "8f"
+note = "STRUCTURE.CONFLUENCE res1 actionable, after the fill, available by now, not intraday-only, on the lot's scale"
+
+[[predicate]]
+name = "band_is_support"
+unknown = "skip"
+owner = "de"
+note = "res1 is the band last broken (ids when both have one, else the edges)"
+
+[[predicate]]
+name = "band_strength_ge_tp_min"
+definition = "band_strength >= tp_min_strength"
+unknown = "skip"
+owner = "8f"
+note = "no strength = a weak band (strong = false today)"
+
+[[predicate]]
+name = "approach"
+definition = "trigger_close >= band_lo_less_approach"
+unknown = "hold"
+owner = "8f"
+
+[[predicate]]
+name = "band_touched"
+definition = "touched_memory OR trigger_close >= band_lo OR m15_high_since_judged >= band_lo"
+unknown = "hold"
+owner = "de"
+note = "the watched band touched before or on this bar: zone_step sets the flag before zone_decide, so a bar that first touches and closes under the band rejects on that bar (D1)"
+
+[[predicate]]
+name = "touched_now"
+definition = "trigger_close >= band_lo OR m15_high_since_judged >= band_lo"
+unknown = "hold"
+owner = "8f"
+
+[[predicate]]
+name = "close_gt_avg"
+definition = "trigger_close > avg_price"
+unknown = "hold"
+owner = "8f"
+
+[[predicate]]
+name = "machine_started"
+unknown = "skip"
+owner = "de"
+note = "the legs all done or a band already broken (D2)"
+
+[[predicate]]
+name = "sell_working"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "m5_reclaim_band"
+unknown = "skip+note"
+owner = "8f"
+note = "kernel confirm::reclaim over the broken band on M5 (M1 rolled), confirmed on the latest bar; ZONE_RETEST:M1_LANE_EMPTY without M1"
+
+[[predicate]]
+name = "adds_taken_since_pending"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "close_gt_support_band_lo"
+definition = "trigger_close > support_band_lo"
+unknown = "hold"
+owner = "8f"
 
 # ── level functions (design 7-2) ──────────────────────────────────────────────
 

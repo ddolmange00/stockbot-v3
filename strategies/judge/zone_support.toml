@@ -1,0 +1,22 @@
+# The zone machine's support side (design appendix A s1): the band last broken is the lot's
+# support; its retest - the M5 reclaim of the band after a dip to hi + 0.3 ATR - asks for the
+# retest add, once per broken band, whether or not a fresh M15 bar came (A6).
+# States: None - Broken (not retested) - Retested. A new breakout sets Broken again (zone.resist r1).
+
+[table]
+machine = "zone.support"
+version = "zone.support.2026-10-14.1"
+events = ["bar"]
+
+[[row]]
+id = "s1"
+state = ["Broken"]
+event = "bar"
+when = "m5_reclaim_band"
+next = "Retested"
+do = ["set(zone.add, PendingRetest)", "record(ZONE_RETEST)"]
+code = "ZONE_RETEST"
+
+[[row]]
+id = "default"
+when = "TRUE"
