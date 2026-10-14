@@ -367,3 +367,13 @@ severity = "notice"
 measure = ["pm_events"]
 args = { detail = "text?" }
 name_exempt = "사람 주문 관리 원인 철자(composition::manage Cause::HumanAdd · de 6656e1f0e) — 형제 HUMAN_PROTECT · HUMAN_REDUCE 와 같은 이름 규칙"
+
+[[reason]]
+code = "HUMAN_STOP_RAISE"
+ko = "사람의 손절 올림 명령 — 이 보유분의 손절선을 올림"
+detail = "올리기만 한다 — 지금 손절선 이하로는 내리지 않는다"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+args = { detail = "text?" }
+name_exempt = "사람 주문 관리 원인 철자(composition::manage Cause::HumanStopRaise · de 1522a87af) — 형제 HUMAN_ADD · HUMAN_PROTECT 와 같은 이름 규칙"
