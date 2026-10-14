@@ -2739,7 +2739,18 @@ impl ExecdDriver {
             let book =
                 host.account_book(&account, now.unix_ns.saturating_sub(PAPER_SEAT_WINDOW_NS))?;
             if !self.lives[live].seated {
-                self.lives[live].venue.seat(&book);
+                // The day's new risk is rebuilt from execd's own send attempts
+                // (HIGH-3): every BUY that left counts against the daily cap.
+                let mut attempts = Vec::new();
+                for booked in &book {
+                    if booked.handoff.order.side() == stock_position::Side::Buy
+                        && let Some(attempt) =
+                            host.broker_attempt(booked.handoff.order.intent_id())?
+                    {
+                        attempts.push(attempt);
+                    }
+                }
+                self.lives[live].venue.seat(&book, &attempts, now.unix_ns);
                 // The backup-stop ledger (CRIT-1): a ledger that does not read
                 // seats nothing, and the venue then writes no conditional.
                 match host.backup_stops(&account) {

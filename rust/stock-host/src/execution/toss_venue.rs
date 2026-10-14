@@ -1334,11 +1334,15 @@ pub struct TossLiveVenue {
     faults: BTreeMap<String, String>,
     /// The last cash observation the driver published.
     published: Option<BrokerCashObservation>,
-    /// New-risk notional accepted per KST trade date (raw, money scale).
+    /// New-risk notional that left per KST trade date (raw, money scale):
+    /// every `BUY` that may stand — accepted or UNKNOWN — at its send, and
+    /// rebuilt from execd's book when a restarted venue seats (HIGH-3).
     new_risk_sent: BTreeMap<String, i128>,
+    /// The intents already in [`Self::new_risk_sent`] (each counted once).
+    new_risk_counted: BTreeSet<String>,
     /// The reservation price each `MARKET` new-risk intent was admitted at
-    /// ([`BrokerAdapter::admit_planned`], `&self`), for the daily tally on its
-    /// accept.
+    /// ([`BrokerAdapter::admit_planned`], `&self`), for the daily tally when
+    /// it leaves (taken then).
     reserved_at: std::sync::Mutex<BTreeMap<String, Price>>,
     /// The latest instant the venue was told of (poll, submit).
     clock_ns: i64,
@@ -1433,6 +1437,7 @@ impl TossLiveVenue {
             faults: BTreeMap::new(),
             published: None,
             new_risk_sent: BTreeMap::new(),
+            new_risk_counted: BTreeSet::new(),
             reserved_at: std::sync::Mutex::new(BTreeMap::new()),
             clock_ns: 0,
             ownership_ok: false,
@@ -1606,6 +1611,33 @@ impl TossLiveVenue {
         TossDec::of_fixed(cap).units_at(self.config.money_scale)
     }
 
+    /// Adds `order`'s notional to the new risk of the KST trade date of
+    /// `at_ns`, once per intent (HIGH-3). A `BUY` whose notional cannot be
+    /// stated closes the day's new risk (fail-closed for new entries only —
+    /// the cap never holds a protective exit).
+    fn count_new_risk(&mut self, order: &OrderIntent, reservation: Option<Price>, at_ns: i64) {
+        if order.side() != Side::Buy || !self.new_risk_counted.insert(order.intent_id().to_string())
+        {
+            return;
+        }
+        let day = kst_date(at_ns);
+        let notional = match self.new_risk_notional(order, reservation) {
+            Ok(notional) => notional,
+            Err(reason) => {
+                self.note_fault(
+                    "new-risk-tally",
+                    &format!(
+                        "{}: {reason} - the day's new risk is closed",
+                        order.intent_id()
+                    ),
+                );
+                i128::MAX
+            }
+        };
+        let total = self.new_risk_sent.entry(day).or_insert(0);
+        *total = total.saturating_add(notional);
+    }
+
     /// Binds `intent` to Toss's `order_id`.
     fn bind(&mut self, intent: &str, instrument: &InstrumentId, order_id: &str) {
         self.by_order_id
@@ -1622,12 +1654,33 @@ impl TossLiveVenue {
     }
 
     /// Seats execd's orders of this account (a restarted venue): every order
-    /// with a broker id this venue named is bound again.
-    pub fn seat(&mut self, book: &[BookedOrder]) {
+    /// with a broker id this venue named is bound again, and every `BUY` that
+    /// left counts again against its day's new risk (HIGH-3) — the daily cap
+    /// is execd's book's, not this process's memory. `attempts` are execd's
+    /// send attempts of the book's orders: one not `REJECTED` (`PENDING`,
+    /// `ACCEPTED`, `UNKNOWN`) left, dated by its send; an order whose record
+    /// says it left counts too, dated by its send or else `now_ns`.
+    pub fn seat(&mut self, book: &[BookedOrder], attempts: &[BrokerAttempt], now_ns: i64) {
+        self.clock_ns = self.clock_ns.max(now_ns);
+        let sent: BTreeMap<&str, &BrokerAttempt> = attempts
+            .iter()
+            .filter(|attempt| attempt.account_id == self.config.account_id)
+            .map(|attempt| (attempt.intent_id.as_str(), attempt))
+            .collect();
         for booked in book {
             let order = &booked.handoff.order;
             if order.account_id() != self.config.account_id {
                 continue;
+            }
+            let attempt = sent.get(order.intent_id());
+            let left = attempt.is_some_and(|attempt| attempt.outcome != "REJECTED")
+                || left_the_venue(&booked.record);
+            if left {
+                let at_ns = attempt
+                    .map(|attempt| attempt.attempt_at_ns)
+                    .or(booked.submitted_at_ns)
+                    .unwrap_or(now_ns);
+                self.count_new_risk(order, Some(booked.handoff.plan.reservation_price), at_ns);
             }
             if let Some(id) = booked
                 .record
@@ -2658,6 +2711,24 @@ pub const fn first_result_refusal(status: u16) -> bool {
     matches!(status, 400 | 409 | 422)
 }
 
+/// Whether execd's record of an order says it may have reached the broker
+/// (HIGH-3): a broker id, a fill, or a state past the send — `UNKNOWN`
+/// included. An order never sent, or refused before anything was placed,
+/// did not.
+fn left_the_venue(record: &OrderRecord) -> bool {
+    record.order_id().is_some()
+        || record.cumulative_filled().raw() > 0
+        || matches!(
+            record.state(),
+            OrderState::Submitted
+                | OrderState::Ack
+                | OrderState::Partial
+                | OrderState::PendingCancel
+                | OrderState::Filled
+                | OrderState::UnknownRecovery
+        )
+}
+
 /// The fixed reason of a write that did not become an acceptance.
 fn send_reason<T>(answer: &TossSend<T>) -> String {
     match answer {
@@ -2879,6 +2950,17 @@ impl BrokerAdapter for TossLiveVenue {
             live.side = Some(order.side());
             live.qty = Some(order.qty());
         }
+        // HIGH-3: a BUY that may stand counts against the day's new risk —
+        // accepted, or UNKNOWN (what it became is settled later; the day's
+        // tally is never lowered for it).
+        if matches!(answer, TossSend::Accepted(_) | TossSend::Unknown { .. }) {
+            let reserved = self
+                .reserved_at
+                .lock()
+                .ok()
+                .and_then(|mut held| held.remove(order.intent_id()));
+            self.count_new_risk(order, reserved, now_ns);
+        }
         match answer {
             TossSend::Accepted(order_id) => {
                 let Ok(broker_order_id) = OrderId::new(broker_order_id(&order_id)) else {
@@ -2888,16 +2970,6 @@ impl BrokerAdapter for TossLiveVenue {
                     };
                 };
                 self.bind(order.intent_id(), order.instrument_id(), &order_id);
-                let reserved = self
-                    .reserved_at
-                    .lock()
-                    .ok()
-                    .and_then(|held| held.get(order.intent_id()).copied());
-                if order.side() == Side::Buy
-                    && let Ok(notional) = self.new_risk_notional(order, reserved)
-                {
-                    *self.new_risk_sent.entry(kst_date(now_ns)).or_insert(0) += notional;
-                }
                 BrokerSubmitOutcome::Accepted {
                     broker_order_id,
                     msg_cd: String::new(),

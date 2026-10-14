@@ -243,6 +243,11 @@ impl LiveApprovalSource for Approval {
 const SYMBOL: &str = "005930";
 
 fn venue(io: &ScriptIo, cap: i64) -> TossLiveVenue {
+    venue_caps(io, cap, cap * 5)
+}
+
+/// A venue with its per-order and daily new-risk caps.
+fn venue_caps(io: &ScriptIo, cap: i64, daily: i64) -> TossLiveVenue {
     let config = TossLiveVenueConfig {
         account_id: ACCOUNT_KR.to_string(),
         market: MarketId::Kr,
@@ -254,7 +259,7 @@ fn venue(io: &ScriptIo, cap: i64) -> TossLiveVenue {
         cash_validity_ns: 60_000_000_000,
         unknown_escalate_after_ns: 60_000_000_000,
         order_notional_cap: Money::new(cap, 0).unwrap(),
-        daily_new_risk_cap: Money::new(cap * 5, 0).unwrap(),
+        daily_new_risk_cap: Money::new(daily, 0).unwrap(),
         fees: PaperCostSchedule::kis_contest_2026("2026-01-01")
             .unwrap()
             .schedule()
@@ -821,6 +826,76 @@ fn the_caps_hold_new_risk_and_never_a_protective_exit() {
         .unwrap_err();
     assert_eq!(refused.reason, "VENUE_TIF_UNSUPPORTED");
     assert!(!refused.escalate, "new risk refused, nobody asked");
+}
+
+/// Safety audit HIGH-3: the day's new risk is execd's book's, not one
+/// process's memory. A BUY whose answer was lost counts (it may stand), and a
+/// restarted venue counts every BUY of the day that left — once.
+#[test]
+fn the_daily_new_risk_counts_unknown_buys_and_survives_a_restart() {
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    // One 10-share BUY at 1000 is the whole day.
+    let mut venue = venue_caps(&io, 10_000, 10_000);
+    io.with(|s| {
+        s.create_answers = vec![TossSend::Unknown {
+            stage: "timeout".to_string(),
+        }]
+    });
+    let id = live_buy(&mut world, "t-day-1", 10);
+    drive(&mut world, &id, &mut venue);
+    assert_eq!(world.order_state(&id), "UNKNOWN_RECOVERY");
+    let next = limit_plan("t-day-2", "lot-2", Side::Buy, 1, Purpose::Add, 0, 11);
+    let refused = venue
+        .admit(&order_of(&next, TimeInForce::Day), Purpose::Add)
+        .unwrap_err();
+    assert_eq!(
+        refused.reason, "VENUE_DAILY_NEW_RISK_CAP",
+        "the UNKNOWN BUY counts"
+    );
+
+    // A restarted venue reads the day from execd's book and send attempts.
+    let at = world.now().unix_ns;
+    let seated = book(&mut world);
+    let attempts = vec![world.execd().broker_attempt(&id).unwrap().unwrap()];
+    assert_eq!(attempts[0].outcome, "UNKNOWN");
+    let mut restarted = venue_caps(&io, 10_000, 10_000);
+    restarted.seat(&seated, &attempts, at);
+    let _ = restarted.poll(&seated, at);
+    let refused = restarted
+        .admit(&order_of(&next, TimeInForce::Day), Purpose::Add)
+        .unwrap_err();
+    assert_eq!(
+        refused.reason, "VENUE_DAILY_NEW_RISK_CAP",
+        "rebuilt at seat"
+    );
+    // A protective exit is never held to it.
+    let sell = limit_plan(
+        "t-day-3",
+        "lot-1",
+        Side::Sell,
+        10,
+        Purpose::ProtectiveExit,
+        0,
+        12,
+    );
+    assert!(
+        restarted
+            .admit(&order_of(&sell, TimeInForce::Day), Purpose::ProtectiveExit)
+            .is_ok()
+    );
+
+    // Seated twice, counted once: room for exactly one more 10-share BUY.
+    let mut again = venue_caps(&io, 10_000, 20_000);
+    again.seat(&seated, &attempts, at);
+    again.seat(&seated, &attempts, at);
+    let _ = again.poll(&seated, at);
+    let another = limit_plan("t-day-4", "lot-3", Side::Buy, 10, Purpose::Add, 0, 13);
+    assert!(
+        again
+            .admit(&order_of(&another, TimeInForce::Day), Purpose::Add)
+            .is_ok()
+    );
 }
 
 // ── a SELL while a BUY works on the symbol (safety audit CRIT-4) ─────────────
