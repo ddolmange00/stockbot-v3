@@ -35,7 +35,7 @@ import {
 } from './companyReport';
 import { LAYOUT_REVISION, cellKindOf, layoutTable, numericKind, periodColumn, renderOf, reportLayout, unitFits } from './companyReportLayout';
 import { ContractError } from './guard';
-import { causeView, digestLine, reasonParts, reportSay, textParts } from '../glossary-report';
+import { causeView, digestLine, evidenceLabel, reasonParts, reportSay, textParts } from '../glossary-report';
 
 // ─────────────────────────────── 예시 문서 → 조회 모델 봉투 ───────────────────────────────
 
@@ -679,6 +679,14 @@ describe('glossary-report', () => {
     expect(reasonParts('REPORT_WORKER_SILENT — 리포트 워커가 120초 넘게 응답 없음')).toEqual({ code: 'REPORT_WORKER_SILENT', detail: '리포트 워커가 120초 넘게 응답 없음' });
     expect(reasonParts('market·symbol 이 맞지 않음')).toEqual({ code: null, detail: 'market·symbol 이 맞지 않음' });
     expect(causeView('REPORT_NONE — 이 종목(KR 005930)의 리포트가 아직 없음')).toMatchObject({ text: '아직 리포트 없음', known: true });
+  });
+
+  it('공시 사실 근거 — 라벨 뒤에 발견 분류의 말(해소 · 부정 문장 표시), 모르는 분류는 원문 · 분류 없는 근거는 라벨 그대로', () => {
+    expect(evidenceLabel({ label: '공시 사실', finding_category: 'going_concern' }).text).toBe('공시 사실 · 계속기업 불확실성');
+    expect(evidenceLabel({ label: '공시 사실', finding_category: 'going_concern_resolved' }).text).toBe('공시 사실 · 계속기업 불확실성 — 해소 · 부정 문장');
+    expect(evidenceLabel({ label: '공시 사실', finding_category: 'brand_new_rule' }).category).toMatchObject({ text: 'brand_new_rule', known: false });
+    expect(evidenceLabel({ label: '매출액', finding_category: null })).toEqual({ text: '매출액', category: null });
+    expect(evidenceLabel({ label: '매출액' }).text).toBe('매출액');
   });
 
   it('글 칸의 코드 조각만 옮긴다 — 공시 분류 · 셋업 표기 · 글 속 코드(괄호 설명은 툴팁) · 밑줄 없는 대문자 낱말은 그대로', () => {

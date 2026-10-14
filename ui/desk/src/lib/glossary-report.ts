@@ -7,7 +7,7 @@
  * - 사전에 없는 코드는 원문 그대로 `known: false` — 화면은 흐린 고정폭 원문 + "용어집에 아직 없는 코드" 툴팁(glossary.ts 와 같은 규칙,
  *   숨기지 않는다). 이유 코드 레지스트리가 생기면 이 사전은 그 생성물로 바뀐다 — glossary.ts 와 섞지 않는다(셋업 코드만 그쪽을 읽는다).
  */
-import { term, type Domain } from './glossary';
+import { findingCategoryTerm, term, type Domain, type Term } from './glossary';
 import { reasonByCode, reasonTerm } from './reasons.svelte';
 
 export type ReportVocab =
@@ -267,6 +267,13 @@ const CODE_WORD = /^[A-Z][A-Z0-9_]*$/;
 export function reasonParts(text: string): { code: string | null; detail: string } {
   const m = CODE_HEAD.exec(text);
   return m ? { code: m[1], detail: m[2] } : { code: null, detail: text };
+}
+
+/** 근거의 라벨 — 공시 사실 근거는 라벨 뒤에 발견 분류의 말(`finding_category`, 모르면 원문 · `known: false`). */
+export function evidenceLabel(e: { label: string; finding_category?: string | null }): { text: string; category: Term | null } {
+  if (!e.finding_category) return { text: e.label, category: null };
+  const category = findingCategoryTerm(e.finding_category);
+  return { text: `${e.label} · ${category.text}`, category };
 }
 
 /** 원인 한 개의 화면 모양 — 글자 · 툴팁 · 사전에 있었나. */
