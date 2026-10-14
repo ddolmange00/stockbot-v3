@@ -392,30 +392,6 @@ impl<'a> Doc<'a> {
             .max_by_key(|period| period.get("fiscal_year").and_then(Value::as_i64))
     }
 
-    /// The analysis' latest balance sheet — the latest period end with equity, quarters included
-    /// (an annual period ends the fiscal year): the period the valuation basis' BPS divides (G4,
-    /// `valuation::basis` `latest_balance`).
-    fn latest_balance(&self) -> Option<&'a Map<String, Value>> {
-        self.get("financial_periods")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_object)
-            .filter(|period| period.get("total_equity").is_some_and(|v| !v.is_null()))
-            .max_by_key(|period| {
-                let quarter = if period.get("period_type").and_then(Value::as_str) == Some("ANNUAL")
-                {
-                    4
-                } else {
-                    period
-                        .get("fiscal_quarter")
-                        .and_then(Value::as_i64)
-                        .unwrap_or(0)
-                };
-                (period.get("fiscal_year").and_then(Value::as_i64), quarter)
-            })
-    }
-
     /// Whether the price snapshot came through the KR candidate pin path
     /// (`analyze_stock.py` `_candidate_market_loader`), which calls no KIS quote.
     fn pinned(&self) -> bool {
@@ -514,16 +490,11 @@ impl<'a> Doc<'a> {
             "bps" if row.get("pbr_source").and_then(Value::as_str) == Some("finnhub") => {
                 blank::not_applicable("PBR 이 Finnhub 연간 비율 스탬프 — BPS 는 함께 오지 않음")
             }
-            // Stage 1's receipt names no cause where the basis had no period to read: the basis'
-            // own gap sentences (`NO_ANNUAL_PERIOD`, `NO_BALANCE_SHEET`).
-            "per" | "eps" if stage1 && has("input_receipt") && annual.is_none() => {
-                blank::unjudgeable("공시 연간 재무 없음", "밸류에이션 기준", "산출 안 됨")
-            }
-            "pbr" | "bps" if stage1 && has("input_receipt") && self.latest_balance().is_none() => {
-                blank::unjudgeable("공시 재무상태표 자본 없음", "밸류에이션 기준", "산출 안 됨")
-            }
+            // Since 8f b691c2220 every blank figure of stage 1's receipt carries the basis' gap.
             "per" | "pbr" | "bps" | "eps" => blank::unjudgeable(
-                if stage1 {
+                if stage1 && has("input_receipt") {
+                    "1단 분석 구 저장본 — 영수증에 지표별 원인을 싣기 전에 저장돼 원인이 남지 않음"
+                } else if stage1 {
                     "1단 분석 구 저장본 — 지표별 원 입력 영수증 전에 저장돼 원인이 남지 않음"
                 } else {
                     "심층 분석 구 저장본 — 지표별 기준 원인(G4) 전에 저장돼 원인이 남지 않음"
