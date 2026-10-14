@@ -1243,6 +1243,10 @@ pub struct TossConditional {
     pub quantity: TossDec,
     /// Its trigger.
     pub trigger: Option<TossDec>,
+    /// Its expiry date as Toss states it (`YYYY-MM-DD`); `None` when the
+    /// answer states none (safety audit 3 MED-1: what a conditional adopted by
+    /// its id is restated with).
+    pub expire_date: Option<String>,
 }
 
 /// execd's backup-stop ledger (`execution.sqlite` `toss_backup_stops`), the
@@ -1312,9 +1316,11 @@ pub enum BackupOutcome {
         /// The symbol.
         symbol: String,
     },
-    /// A lost answer settled from Toss's list: the one conditional standing on
-    /// the symbol that is exactly the ledger row's — our shape for certain, its
-    /// shares and trigger — is the ledger's (re-audit 5).
+    /// A lost answer settled from Toss's list: the conditional standing under
+    /// the ledger row's own id, restated as Toss states it (safety audit 3
+    /// MED-1), else the one standing on the symbol that is exactly the ledger
+    /// row's — our shape for certain, its shares and trigger — is the ledger's
+    /// (re-audit 5).
     Adopted {
         /// The symbol.
         symbol: String,

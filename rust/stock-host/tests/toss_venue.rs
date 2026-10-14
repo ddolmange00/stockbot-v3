@@ -1442,6 +1442,7 @@ fn conditional_of_ours(id: &str, shares: i64, trigger: i64) -> TossConditional {
         shape_certain: true,
         quantity: TossDec::new(shares.into(), 0),
         trigger: Some(TossDec::new(trigger.into(), 0)),
+        expire_date: Some("2027-09-01".to_string()),
     }
 }
 
@@ -1682,6 +1683,85 @@ fn a_lost_modify_is_settled_from_the_list() {
     assert!(
         matches!(&outcomes[..], [BackupOutcome::Cleared { .. }]),
         "{outcomes:?}"
+    );
+}
+
+/// Safety audit 3 MED-1: a modify Toss refused `422` (or whose answer was
+/// lost) leaves our own conditional standing as it was. The list read after
+/// the write settled shows it under the row's id at the old trigger: it is ours
+/// by identity — adopted as Toss states it, never stated as foreign — and the
+/// next sync moves it with a fresh modify.
+#[test]
+fn a_refused_modify_adopts_our_own_conditional_by_its_id_and_moves_it_again() {
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    venue.seat_backups(Vec::new(), WALL_NS);
+    broker_state(&io, 10, Vec::new(), WALL_NS + 1);
+    venue.sync_backup_stops(&[lot("pos-1", 10, 1_000)], &mut ledger, WALL_NS + 2);
+    io.with(|s| {
+        s.modify_answer = Some(TossSend::Refused {
+            status: 422,
+            code: "invalid-request".to_string(),
+            message: String::new(),
+        })
+    });
+    let raised = [lot("pos-1", 10, 1_100)];
+    let outcomes = venue.sync_backup_stops(&raised, &mut ledger, WALL_NS + 3);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Failed { .. }]),
+        "{outcomes:?}"
+    );
+    assert_eq!(
+        ledger.writes.last(),
+        Some(&(SYMBOL.to_string(), Some(BackupState::Unknown)))
+    );
+    // The list after the write settled: cond-1 as it was, 10 at 970.
+    let settled = WALL_NS + 31_000_000_000;
+    broker_state(
+        &io,
+        10,
+        vec![conditional_of_ours("cond-1", 10, 970)],
+        settled,
+    );
+    let outcomes = venue.sync_backup_stops(&raised, &mut ledger, settled + 1);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Adopted { conditional_id, .. }]
+            if conditional_id == "cond-1"),
+        "{outcomes:?}"
+    );
+    let status = venue.status(&[], settled + 1);
+    assert!(
+        status
+            .operator_notices
+            .iter()
+            .all(|line| !line.contains("BACKUP_STOP_FOREIGN")),
+        "{:?}",
+        status.operator_notices
+    );
+    assert!(
+        status.backup_stops.iter().any(|stop| {
+            stop.conditional_id.as_deref() == Some("cond-1")
+                && stop.state == BackupState::Watching
+                && stop.trigger.raw() == 970
+        }),
+        "{:?}",
+        status.backup_stops
+    );
+    // The next sync moves it to the raised trigger.
+    io.with(|s| s.modify_answer = None);
+    let outcomes = venue.sync_backup_stops(&raised, &mut ledger, settled + 2);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Moved { from, to, .. }]
+            if from.raw() == 970 && to.raw() == 1_067),
+        "{outcomes:?}"
+    );
+    let (modified, stop) = io.with(|s| s.conditional_modifies.last().cloned().unwrap());
+    assert_eq!((modified.as_str(), stop.trigger.raw()), ("cond-1", 1_067));
+    assert_eq!(
+        io.with(|s| s.conditional_creates.len()),
+        1,
+        "never a second"
     );
 }
 

@@ -265,6 +265,7 @@ fn conditional(item: &model::ConditionalOrderDetailResponse) -> TossConditional 
         shape_certain,
         quantity: dec(&item.quantity),
         trigger: item.first.trigger_price.as_ref().map(dec),
+        expire_date: item.expire_date.clone(),
     }
 }
 

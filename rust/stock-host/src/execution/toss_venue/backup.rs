@@ -1122,28 +1122,39 @@ impl TossLiveVenue {
             }
             return false;
         };
-        // Re-audit 5: only the conditional that is exactly the row is ours;
+        // Safety audit 3 MED-1: the conditional standing under the row's own
+        // id is ours by identity, whatever the list states of it — a modify
+        // refused or lost leaves it as it was, not as the row now says.
+        // Re-audit 5: of the rest only one that is exactly the row is ours;
         // any other of our kind on the symbol is stated and never touched.
-        let exact: Vec<TossConditional> = Self::standing(&list, &symbol)
-            .into_iter()
+        let own_id = row.conditional_id.clone().unwrap_or_default();
+        let (own, rest): (Vec<TossConditional>, Vec<TossConditional>) =
+            Self::standing(&list, &symbol)
+                .into_iter()
+                .cloned()
+                .partition(|item| !own_id.is_empty() && item.conditional_id == own_id);
+        let own = own.into_iter().next();
+        let exact: Vec<TossConditional> = rest
+            .iter()
             .filter(|item| Self::exactly(item, &row))
             .cloned()
             .collect();
-        let others: Vec<(String, String)> = Self::standing(&list, &symbol)
-            .into_iter()
+        let others: Vec<(String, String)> = rest
+            .iter()
             .filter(|item| !Self::exactly(item, &row))
             .map(|item| (item.symbol.clone(), item.conditional_id.clone()))
             .collect();
         for (on, id) in &others {
             self.foreign(on, id, "not what the ledger row states");
         }
-        let outcome = match exact.as_slice() {
-            [] => {
+        let outcome = match (own, exact.as_slice()) {
+            (Some(item), []) => self.adopt_own(row, &item, ledger, now_ns),
+            (None, []) => {
                 let written = self.ledger_remove(ledger, &symbol);
                 self.ledger_fault(written);
                 BackupOutcome::Cleared { symbol }
             }
-            [item] => {
+            (_, [item]) => {
                 let mut adopted = row;
                 adopted.state = BackupState::Watching;
                 adopted.conditional_id = Some(item.conditional_id.clone());
@@ -1157,7 +1168,7 @@ impl TossLiveVenue {
                     conditional_id,
                 }
             }
-            several => {
+            (_, several) => {
                 let reason = format!(
                     "{BACKUP_STOP_UNKNOWN}: {} conditional SELL orders exactly like ours stand on \
                      {symbol} where one of ours may - an operator decides which",
@@ -1169,6 +1180,46 @@ impl TossLiveVenue {
         };
         self.push_backup(outcomes, outcome);
         false
+    }
+
+    /// Safety audit 3 MED-1: `row` takes `item`, ours by its id, as Toss
+    /// states it — its shares, its trigger and its expiry — and is `WATCHING`
+    /// again; the next sync moves it toward what the lots want with a fresh
+    /// modify. A figure that does not restate at the row's scale, or an expiry
+    /// Toss does not state, leaves the row due a restating modify (an empty
+    /// expiry is always due its renewal).
+    fn adopt_own(
+        &mut self,
+        mut row: BackupStop,
+        item: &TossConditional,
+        ledger: &mut dyn BackupLedger,
+        now_ns: i64,
+    ) -> BackupOutcome {
+        let symbol = row.symbol.clone();
+        let qty = item.quantity.to_fixed(row.qty.scale());
+        let trigger = item
+            .trigger
+            .and_then(|trigger| trigger.to_fixed(row.trigger.scale()));
+        row.expire_date = match (qty, trigger, &item.expire_date) {
+            (Some(_), Some(_), Some(expire_date)) => expire_date.clone(),
+            _ => String::new(),
+        };
+        if let Some(qty) = qty {
+            row.qty = qty;
+        }
+        if let Some(trigger) = trigger {
+            row.trigger = trigger;
+        }
+        row.state = BackupState::Watching;
+        row.conditional_id = Some(item.conditional_id.clone());
+        row.at_ns = now_ns;
+        let written = self.ledger_put(ledger, row);
+        self.ledger_fault(written);
+        self.backup_tried.remove(&symbol);
+        BackupOutcome::Adopted {
+            symbol,
+            conditional_id: item.conditional_id.clone(),
+        }
     }
 
     fn push_backup(&mut self, outcomes: &mut Vec<BackupOutcome>, outcome: BackupOutcome) {
