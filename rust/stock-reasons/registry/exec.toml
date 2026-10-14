@@ -938,3 +938,33 @@ measure = ["ops_alert"]
 family = "refusal"
 args = { detail = "text?" }
 name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_IDENTITY_MISMATCH"
+ko = "실거래 집행이 선언된 격리 계정으로 돌지 않아 실거래 거래처를 열지 않음"
+detail = "자기 계정을 읽지 못해도 같다 — 계좌 설정 파일도 읽지 않는다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(실거래 안전 수정 wk/6e-livex → 1987fa490) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_ENV_EXPOSED"
+ko = "실거래 계좌 설정 파일을 다른 계정도 읽을 수 있어 읽지 않음"
+detail = "실거래 집행 계정 · SYSTEM · Administrators 밖의 계정에 읽기나 권한 다시 주기가 열려 있거나 파일 권한을 읽지 못함 — 실거래 거래처를 열지 않는다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(실거래 안전 수정 wk/6e-livex → 1987fa490) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_APPROVAL_DECLARATION_CHANGED"
+ko = "실거래 계좌 선언이 바뀌어 켜기가 풀림 — 다시 켜야 함"
+detail = "켜기 승인은 그때의 실거래 계좌 선언(시드 · 상한)에 대한 것이라, 선언이 바뀌면 새 켜기 명령 전까지 꺼진 것으로 읽는다"
+kind = "wait"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(실거래 안전 수정 wk/6e-livex → 1987fa490) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"

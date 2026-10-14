@@ -43,6 +43,8 @@ export interface LiveAccount {
   approval: (typeof APPROVALS)[number] | null;
   approval_command_id: string | null;
   approval_since: string | null;
+  /** ON 이 꺼진 것으로 읽히는 까닭(사유 레지스트리 exec — 선언이 바뀜). 집행 상태 파일에 그 칸이 생기기 전에는 null + 빈 사유. */
+  approval_reason_code: string | null;
   prerequisites: Prerequisite[];
   new_risk_ready: boolean | null;
   order_capability: boolean | null;
@@ -66,7 +68,7 @@ export interface LiveAccount {
 export interface LiveAccountsData {
   status: (typeof LIVE_STATUSES)[number];
   blank_reason: string | null;
-  /** 켜기 전제 조건 코드 여섯, 집행이 나열하는 순서. */
+  /** 켜기 전제 조건 코드 — 거래처를 여는 두 확인(격리 계정 · 설정 파일 권한) 다음 집행의 켜기 차단 여섯, 그 순서. */
   prerequisites: string[];
   accounts: LiveAccount[];
   declaration_defects: string[];
@@ -124,6 +126,7 @@ function parseLiveAccount(value: unknown, path: string): LiveAccount {
     approval: oneOfOrNull(has(o, 'approval', path), `${path}.approval`, APPROVALS),
     approval_command_id: s('approval_command_id'),
     approval_since: t('approval_since'),
+    approval_reason_code: Object.hasOwn(o, 'approval_reason_code') ? s('approval_reason_code') : null,
     prerequisites: list(has(o, 'prerequisites', path), `${path}.prerequisites`, parsePrerequisite),
     new_risk_ready: b('new_risk_ready'),
     order_capability: b('order_capability'),
