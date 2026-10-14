@@ -1,51 +1,60 @@
-//! The effector of a held lot's tick (design §12-1 A, gate.toml header): a sell compose chose
-//! goes through the `gate` table, and what the gate answers becomes reducer events, plans, tape
-//! links and holds — through the same ledger code as always (`feed_price`, `reduce`, `absorb`,
-//! `emit_exit`, `hold`, `escalate`, `cancel_first`).
+//! The effector of a held lot's tick (design §12-1 A, gate.toml header): a sell or a raise compose
+//! chose goes through the `gate` table, and what the gate answers becomes reducer events, plans,
+//! tape links and holds — through the same ledger code as always (`feed_price`, `reduce`,
+//! `absorb`, `emit_exit`, `emit_raise`, `hold`, `escalate`, `cancel_first`).
 //!
-//! # The price a held sell still feeds (gate.toml rule 11)
+//! # The price a held request still feeds (gate.toml rule 11)
 //!
-//! A sell decided on a print feeds that print to the reducer — whose breach arms the protection
-//! deadline — where an order could have gone: in the matching window, and for a print no
-//! decision may read only when its quality arms (`STALE`). How depends on the sell's origin:
+//! A request decided on a price feeds that price to the reducer — whose breach arms the protection
+//! deadline — where an order could have gone: in the matching window, and for a price no decision
+//! may read only when its quality arms (`STALE`). How depends on the request's origin:
 //!
 //! | origin | held or waiting | passed |
 //! |---|---|---|
-//! | the stop breach (`PROTECTIVE_STOP`) | fed when the deadline is not armed yet | fed, then the exit |
-//! | an early exit (`EXIT_BY_AVG_*` …) | fed | fed, then the exit |
+//! | the stop breach on a print | fed when the deadline is not armed yet (`mark_step`) | fed, then the exit |
+//! | a bar's sell or raise, an early exit | fed (`bar_step`, `early_exit`) | fed, then the exit or the stop |
 //! | the deadline, a command, a filing, a scenario's end | — | the exit (the deadline's through the clock) |
 //!
 //! An early exit of a lot holding nothing yet only withdraws its working buys: a cancel adds no
 //! risk, so the session is the only gate it passes (`early_exit`).
+//!
+//! # An unknown a sell went through (property 12)
+//!
+//! A gate atom a sell reads as false for want of its input (`skip+note`) does not hold the sell;
+//! the sell goes, and each such atom is recorded beside it, one record per cause:
+//! `UNKNOWN_PASSED{row=<gate row>,atom=<predicate>,cause=<cause code>,<the cause's own
+//! arguments>}` (the registry's text form nests no braces: the cause's code alone, its arguments
+//! beside it - `input=bars_m1`, `have=…`).
 
 use stock_data::calendar::{MarketCalendar, SessionState};
 use stock_domain::human::ActionActor;
+use stock_domain::numeric::Price;
 use stock_domain::quality::Quality;
 use stock_features::DecisionPrice;
 use stock_judge::machines::{Gate, GateState};
-use stock_judge::{Machine, Outcome};
-use stock_judge::{Subject, decide_batch};
+use stock_judge::{Machine, Outcome, Subject, Verb, decide_batch};
 use stock_position::{ExitReason, HoldPolicy, PositionEvent};
 use stock_runtime::event::EventId;
 use stock_runtime::queue::PriorityClass;
+use stock_runtime::tape::NumericObservation;
 
 use super::super::{
     AccountGates, Cause, Decision, HoldReason, InstrumentGates, IssueContext, ManageError,
-    ManageGates, ManageOutput, ManagedLot, Work, absorb, arms, backoff_holds, cancel_first,
-    escalate, feed_price, hold, hold_with, matching_window, reduce, withdrawable,
+    ManageGates, ManageOutput, ManagedLot, Work, absorb, absorb_noting, arms, backoff_holds,
+    cancel_first, escalate, feed_price, hold, hold_with, matching_window, reduce, withdrawable,
 };
-use super::request::{Request, RequestCtx, SellClass, SellRequest};
+use super::request::{RaiseRequest, Request, RequestCtx, SellClass, SellRequest};
 use super::{Judgment, LotLanes, lot_sources, matrix};
 
-/// How a sell's print reaches the reducer (module doc).
+/// How a request's price reaches the reducer (module doc).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Feed {
-    /// No print: a deadline, a command, a filing, a scenario's end.
+    /// No price: a deadline, a command, a filing, a scenario's end.
     None,
-    /// The stop breach.
-    Breach,
-    /// An early exit.
-    EarlyExit,
+    /// The stop breach on a print: held, fed while the deadline is not armed.
+    Once,
+    /// A bar's request, an early exit: fed where an order could have gone.
+    Always,
 }
 
 /// A sell compose chose, with what it read.
@@ -54,17 +63,39 @@ pub(super) struct Sell {
     pub(super) request: SellRequest,
     /// The reducer's reason for a full exit.
     pub(super) reason: ExitReason,
-    /// How its print reaches the reducer.
+    /// How its price reaches the reducer.
     pub(super) feed: Feed,
-    /// The print it read.
+    /// An early exit: a lot holding nothing withdraws its buys under the session alone.
+    pub(super) early: bool,
+    /// The price it read.
     pub(super) price: Option<DecisionPrice>,
+    /// The confirmed structural low fed with the price (a bar's `STRUCTURE.SWINGS`).
+    pub(super) structure_low: Option<Price>,
     /// The facts it read (its links name them).
     pub(super) facts: Vec<EventId>,
     /// The source sequence of what caused it.
     pub(super) source_seq: u64,
 }
 
-/// The instant and the gates one sell is judged under.
+/// A raise compose chose.
+pub(super) struct Raise {
+    /// What decided it (the row's rule).
+    pub(super) cause: Cause,
+    /// The stop it moves to, on the lot's tick grid and price scale.
+    pub(super) to: Price,
+    /// The bar it read.
+    pub(super) price: DecisionPrice,
+    /// The confirmed structural low fed with the price.
+    pub(super) structure_low: Option<Price>,
+    /// The facts it read.
+    pub(super) facts: Vec<EventId>,
+    /// The source sequence of what caused it.
+    pub(super) source_seq: u64,
+    /// Recorded on the raise's link beside its stop (a playbook raise's reason).
+    pub(super) notes: Vec<NumericObservation>,
+}
+
+/// The instant and the gates one request is judged under.
 pub(super) struct Under<'a> {
     /// The call's gates.
     pub(super) gates: &'a ManageGates,
@@ -96,12 +127,43 @@ enum Gated {
     },
 }
 
+/// A gate atom read as false for want of its input: the row that read it, and one of its causes
+/// as its code and its own arguments (`input`, `have`, `need` …).
+struct Unknown {
+    row: String,
+    atom: String,
+    cause: String,
+    args: Vec<(String, String)>,
+}
+
+/// The record of a request that went through an unknown its gate read as false.
+const UNKNOWN_PASSED: &str = "UNKNOWN_PASSED";
+
 /// The hold reason a gate row's `hold(CODE)` names.
 fn hold_reason(code: &str) -> Result<HoldReason, ManageError> {
     HoldReason::ALL
         .into_iter()
         .find(|reason| reason.code() == code)
         .ok_or_else(|| ManageError::Judgment(format!("the gate holds `{code}`, no hold reason")))
+}
+
+/// Whether a held request's price is fed (module doc): `reason` is the hold's, `None` a wait.
+fn fed_when_held(
+    feed: Feed,
+    price: Option<DecisionPrice>,
+    matching: bool,
+    armed: bool,
+    reason: Option<HoldReason>,
+) -> bool {
+    let arms_now = match reason {
+        Some(HoldReason::DataNotActionable) => price.is_some_and(|price| arms(price.quality)),
+        _ => true,
+    };
+    match feed {
+        Feed::None => false,
+        Feed::Once => matching && arms_now && !armed,
+        Feed::Always => matching && arms_now,
+    }
 }
 
 /// Judges `sell` through the gate table and acts on the answer (module doc).
@@ -113,10 +175,8 @@ pub(super) fn sell(
     under: &Under<'_>,
 ) -> Result<(), ManageError> {
     let cause = sell.request.cause;
-    let holding = lot.state.qty().raw() > 0;
     let matching = matching_window(lot.market(), under.session, under.now, under.calendar);
-    // An early exit of a lot holding nothing withdraws its buys under the session alone.
-    if sell.feed == Feed::EarlyExit && !holding {
+    if sell.early && lot.state.qty().raw() <= 0 {
         if !withdrawable(lot) {
             return Ok(());
         }
@@ -127,19 +187,20 @@ pub(super) fn sell(
         return exit(work, lot, sell, under);
     }
     let armed = lot.state.protection_due_ns().is_some();
-    let (gated, unknowns) = gate(work, lot, judgment, sell, under)?;
-    let fed_when_held = |reason: Option<HoldReason>| -> bool {
-        let quality = sell.price.map(|price| price.quality);
-        let arms_now = match reason {
-            Some(HoldReason::DataNotActionable) => quality.is_some_and(arms),
-            _ => true,
-        };
-        match sell.feed {
-            Feed::None => false,
-            Feed::Breach => matching && arms_now && !armed,
-            Feed::EarlyExit => matching && arms_now,
-        }
+    let backoff = if sell.request.class == SellClass::Protective {
+        backoff_holds(lot, &under.context, under.now)
+    } else {
+        None
     };
+    let (gated, unknowns) = gate(
+        work,
+        lot,
+        judgment,
+        Request::Sell(sell.request),
+        sell.price,
+        backoff,
+        under,
+    )?;
     match gated {
         Gated::Held {
             reason,
@@ -150,54 +211,145 @@ pub(super) fn sell(
                 cancel_first(work, lot)?;
             }
             hold_with(work, lot, cause, reason, detail);
-            if fed_when_held(Some(reason)) {
-                feed(work, lot, sell, under.now)?;
+            if fed_when_held(sell.feed, sell.price, matching, armed, Some(reason)) {
+                feed(work, lot, sell.price, sell.structure_low, sell, under.now)?;
             }
             Ok(())
         }
         Gated::Wait => {
-            if fed_when_held(None) {
-                feed(work, lot, sell, under.now)?;
+            if fed_when_held(sell.feed, sell.price, matching, armed, None) {
+                feed(work, lot, sell.price, sell.structure_low, sell, under.now)?;
             }
             Ok(())
         }
         Gated::Pass => {
-            // An unknown the sell went through is recorded beside it (property 12).
-            if !unknowns.is_empty() {
-                work.output(ManageOutput::Recorded {
-                    position_id: lot.position_id.clone(),
-                    cause,
-                    code: UNKNOWN_PASSED.to_owned(),
-                    detail: Some(format!("gate: {}", unknowns.join(","))),
-                });
-            }
+            record_unknowns(work, lot, cause, &unknowns);
             if sell.feed != Feed::None {
-                feed(work, lot, sell, under.now)?;
+                feed(work, lot, sell.price, sell.structure_low, sell, under.now)?;
             }
             exit(work, lot, sell, under)
         }
     }
 }
 
-/// The record of a sell that went through an unknown its gate read as false (`skip+note`).
-const UNKNOWN_PASSED: &str = "UNKNOWN_PASSED";
+/// Judges `raise` through the gate table and moves the stop when it passes; `true` = moved.
+pub(super) fn raise(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    judgment: &Judgment,
+    raise: &Raise,
+    under: &Under<'_>,
+) -> Result<bool, ManageError> {
+    let matching = matching_window(lot.market(), under.session, under.now, under.calendar);
+    let armed = lot.state.protection_due_ns().is_some();
+    let price = Some(raise.price);
+    let (gated, unknowns) = gate(
+        work,
+        lot,
+        judgment,
+        Request::Raise(RaiseRequest { cause: raise.cause }),
+        price,
+        None,
+        under,
+    )?;
+    let held = match gated {
+        Gated::Pass => None,
+        Gated::Wait => Some(None),
+        Gated::Held { reason, detail, .. } => {
+            hold_with(work, lot, raise.cause, reason, detail);
+            Some(Some(reason))
+        }
+    };
+    if let Some(reason) = held {
+        if fed_when_held(Feed::Always, price, matching, armed, reason) {
+            feed(work, lot, price, raise.structure_low, raise, under.now)?;
+        }
+        return Ok(false);
+    }
+    record_unknowns(work, lot, raise.cause, &unknowns);
+    lot.memory.last_hold = None;
+    feed(work, lot, price, raise.structure_low, raise, under.now)?;
+    let now = under.now;
+    let ordering = work.key(
+        PriorityClass::Position,
+        raise.source_seq,
+        format!("stop:{}:{now}", lot.lot_id.as_str()),
+    )?;
+    let transition = reduce(
+        lot,
+        &PositionEvent::StopUpdateRequested {
+            ordering,
+            new_stop: raise.to,
+        },
+        Quality::Healthy,
+        &HoldPolicy,
+    )?;
+    let decision = Decision {
+        cause: raise.cause,
+        actor: ActionActor::Auto,
+        facts: raise.facts.clone(),
+        class: PriorityClass::Position,
+        source_seq: raise.source_seq,
+        at_ns: now,
+        account: under.account,
+        context: under.context,
+    };
+    absorb_noting(work, lot, &decision, &transition, raise.notes.clone())?;
+    Ok(true)
+}
 
-/// The gate's answer for `sell`, its escalation recorded (g20x: once an episode while the lot is
-/// ahead of the durable ledger, cleared when it is not), and the unknown atoms it read as false
-/// (`atom=cause`).
+/// One record per unknown cause a passed request went through (module doc).
+fn record_unknowns(work: &mut Work<'_>, lot: &ManagedLot, cause: Cause, unknowns: &[Unknown]) {
+    for unknown in unknowns {
+        let mut code = format!(
+            "{UNKNOWN_PASSED}{{row={},atom={},cause={}",
+            unknown.row, unknown.atom, unknown.cause
+        );
+        for (name, value) in &unknown.args {
+            code.push_str(&format!(",{name}={value}"));
+        }
+        code.push('}');
+        work.output(ManageOutput::Recorded {
+            position_id: lot.position_id.clone(),
+            cause,
+            code,
+            detail: None,
+        });
+    }
+}
+
+/// A cause in the registry's text form (`CODE` or `CODE{name=value,…}`) as its code and its
+/// arguments, in their order (`INPUT_MISSING{input=quote}` → `INPUT_MISSING`, `[input=quote]`).
+fn cause_parts(text: &str) -> (String, Vec<(String, String)>) {
+    let Some((code, body)) = text.split_once('{') else {
+        return (text.to_owned(), Vec::new());
+    };
+    let args = body
+        .trim_end_matches('}')
+        .split(',')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect();
+    (code.to_owned(), args)
+}
+
+/// The gate's answer for `request`, its escalation recorded (g20x: once an episode while the lot
+/// is ahead of the durable ledger, cleared when it is not), and the unknown atoms it read as
+/// false. `backoff` is the protective backoff's refusal, read before (it drops a changed one).
 fn gate(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
     judgment: &Judgment,
-    sell: &Sell,
+    request: Request,
+    price: Option<DecisionPrice>,
+    backoff: Option<String>,
     under: &Under<'_>,
-) -> Result<(Gated, Vec<String>), ManageError> {
-    let backoff = if sell.request.class == SellClass::Protective {
-        backoff_holds(lot, &under.context, under.now)
-    } else {
-        None
-    };
+) -> Result<(Gated, Vec<Unknown>), ManageError> {
     let sell_working = work.sell_working(lot);
+    let subject = Subject {
+        state: GateState::Requested,
+        event: Some("request".to_owned()),
+    };
     let (decisions, unknowns) = {
         let ctx = RequestCtx {
             lot,
@@ -207,10 +359,10 @@ fn gate(
             session: under.session,
             calendar: under.calendar,
             now: under.now,
-            price: sell.price,
+            price,
             sell_working,
             backoff: backoff.clone(),
-            request: Request::Sell(sell.request),
+            request,
         };
         let lanes = LotLanes {
             lot,
@@ -235,29 +387,39 @@ fn gate(
             sources,
             under.now,
         )?;
-        let unknowns: Vec<String> = judged
-            .atoms
-            .noted()
-            .filter(|(_, subject)| *subject == 0)
-            .map(|(name, _)| format!("{name}={}", judged.atoms.causes(name, 0).join("+")))
-            .collect();
-        let decisions = decide_batch(
-            &judgment.set().gate,
-            &[Subject {
-                state: GateState::Requested,
-                event: Some("request".to_owned()),
-            }],
-            &judged.atoms,
-        )?;
+        let gate = &judgment.set().gate;
+        let mut unknowns = Vec::new();
+        for (atom, _) in judged.atoms.noted().filter(|(_, at)| *at == 0) {
+            let row = gate
+                .rows()
+                .iter()
+                .find(|row| {
+                    row.applies(subject.state, subject.event.as_deref())
+                        && row.condition.inputs().contains(atom)
+                })
+                .map_or_else(String::new, |row| row.id.clone());
+            for cause in judged.atoms.causes(atom, 0) {
+                let (cause, args) = cause_parts(cause);
+                unknowns.push(Unknown {
+                    row: row.clone(),
+                    atom: atom.clone(),
+                    cause,
+                    args,
+                });
+            }
+        }
+        let decisions = decide_batch(gate, std::slice::from_ref(&subject), &judged.atoms)?;
         (decisions, unknowns)
     };
     let decided = decisions
         .into_iter()
         .next()
         .ok_or(ManageError::Internal("a gate decision for no request"))?;
-    let cause = sell.request.cause;
-    let ahead = decided.independent.iter().any(|row| row.row == "g20x");
-    if ahead {
+    let cause = match request {
+        Request::Sell(sell) => sell.cause,
+        Request::Raise(raise) => raise.cause,
+    };
+    if decided.independent.iter().any(|row| row.row == "g20x") {
         let ledger = under
             .account
             .ledger_qty
@@ -275,7 +437,7 @@ fn gate(
             HoldReason::LedgerBehind,
             detail,
         );
-    } else {
+    } else if matches!(request, Request::Sell(_)) {
         lot.memory.ledger_behind = false;
     }
     let decision = match decided.chain {
@@ -286,14 +448,12 @@ fn gate(
                 .map(|atom| format!("{}={}", atom.atom, atom.causes.join("+")))
                 .collect::<Vec<_>>()
                 .join(",");
-            return Ok((
-                Gated::Held {
-                    reason: HoldReason::Unjudged,
-                    detail: Some(format!("gate.{row}: {detail}")),
-                    cancel_first: false,
-                },
-                unknowns,
-            ));
+            let held = Gated::Held {
+                reason: HoldReason::Unjudged,
+                detail: Some(format!("gate.{row}: {detail}")),
+                cancel_first: false,
+            };
+            return Ok((held, unknowns));
         }
     };
     if decision.row == "default" {
@@ -303,14 +463,14 @@ fn gate(
     let mut first = false;
     for action in &decision.actions {
         match action.verb {
-            stock_judge::Verb::Hold => {
+            Verb::Hold => {
                 let code = action.args.first().map_or("", String::as_str);
                 held = Some(hold_reason(code)?);
             }
-            stock_judge::Verb::Cancel => first = true,
+            Verb::Cancel => first = true,
             other => {
                 return Err(ManageError::Judgment(format!(
-                    "gate row `{}` asks `{}` of a sell",
+                    "gate row `{}` asks `{}` of a held lot's request",
                     decision.row,
                     other.spelling()
                 )));
@@ -330,32 +490,58 @@ fn gate(
     Ok((gated, unknowns))
 }
 
-/// Feeds the sell's print to the reducer (its breach arms the deadline).
+/// What a request read: its facts and the source sequence its feed carries.
+trait Read {
+    fn facts(&self) -> &[EventId];
+    fn source_seq(&self) -> u64;
+}
+
+impl Read for Sell {
+    fn facts(&self) -> &[EventId] {
+        &self.facts
+    }
+    fn source_seq(&self) -> u64 {
+        self.source_seq
+    }
+}
+
+impl Read for Raise {
+    fn facts(&self) -> &[EventId] {
+        &self.facts
+    }
+    fn source_seq(&self) -> u64 {
+        self.source_seq
+    }
+}
+
+/// Feeds the request's price to the reducer (its breach arms the deadline).
 fn feed(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
-    sell: &Sell,
+    price: Option<DecisionPrice>,
+    structure_low: Option<Price>,
+    read: &dyn Read,
     now: i64,
 ) -> Result<(), ManageError> {
-    let Some(price) = sell.price else {
+    let Some(price) = price else {
         return Ok(());
     };
     feed_price(
         work,
         lot,
         now,
-        sell.source_seq,
+        read.source_seq(),
         price.price,
-        None,
+        structure_low,
         price.quality,
-        &sell.facts,
+        read.facts(),
         &HoldPolicy,
     )?;
     Ok(())
 }
 
-/// The sell goes: the deadline's through the clock (the reducer's own fallback), a reduce for
-/// its quantity, every other a full exit with its reason.
+/// The sell goes: the deadline's through the clock (the reducer's own fallback), every other a
+/// full exit with its reason.
 fn exit(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,

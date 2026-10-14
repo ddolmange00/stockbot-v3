@@ -28,7 +28,9 @@
 //! values (the feature layer's, a parameter, a judgment-state value) or the host's own column. A
 //! name no arm supplies refuses the boot: the coverage check is the boot itself.
 
+mod bar;
 mod effect;
+mod levels;
 mod lot;
 mod mark;
 mod memory;
@@ -41,17 +43,18 @@ use stock_domain::arrow_schema::Timeframe;
 use stock_domain::numeric::Fixed;
 use stock_features::{AsOf, FeatureLayer, SessionActivity, Sources, Subject};
 use stock_judge::catalogue::{Catalogue, NameKind};
-use stock_judge::machines::{Exit, Gate};
+use stock_judge::machines::{Exit, Gate, Pm};
 use stock_judge::{AtomMatrix, Cell, Machine, MatrixInputBuilder, TableSet};
 use stock_strategy::eval::{Column, Kleene};
 
 use super::{BarStore, ManageError, ManagedLot, TruthView, readable_bars, session_activity};
 use crate::composition::derive::{SESSION_TURNOVER, SESSION_VOLUME, TICK_RVOL};
 
+pub(super) use bar::bar_tick;
 pub(super) use mark::mark_tick;
 
-/// The events of the exit table the host judges on so far (S6 slices: a print).
-const EXIT_EVENTS: [&str; 1] = ["mark"];
+/// The events of the exit table the host judges on so far (S6 slices: a print, a bar).
+const EXIT_EVENTS: [&str; 2] = ["mark", "bar"];
 
 /// A host column of one subject: its value, or why it is blank.
 pub(super) type Truth<C> = fn(&C, &FeatureRow<'_>) -> Cell<bool>;
@@ -74,9 +77,9 @@ pub(super) enum StateArm<C> {
 /// arm is one Rust expression; every name the catalogue says the host supplies for the family's
 /// tables has one, or the runtime does not boot.
 pub(super) trait Family: Sized {
-    /// The feature layer's columns the arms and the level functions read beyond what the
-    /// definitions read.
-    const FEATURES: &'static [&'static str];
+    /// The feature layer's columns the arms and the level functions of `machine`'s matrix on
+    /// `event` read beyond what the definitions read.
+    fn features(machine: &str, event: &str) -> &'static [&'static str];
 
     /// The predicate `name`, when the host supplies it for this family.
     fn supplied(name: &str) -> Option<Truth<Self>>;
@@ -153,7 +156,7 @@ pub(super) struct Reads {
     /// The parameters.
     params: Vec<String>,
     /// The feature layer's columns: its predicates, the values the definitions read and the
-    /// family's own ([`Family::FEATURES`]).
+    /// family's own ([`Family::features`]).
     features: Vec<String>,
 }
 
@@ -171,22 +174,19 @@ impl Judgment {
     pub(super) fn boot() -> Result<Judgment, ManageError> {
         let set = TableSet::shipped()?;
         let mut reads = BTreeMap::new();
+        let catalogue = &set.catalogue;
         for event in EXIT_EVENTS {
-            reads.insert(
-                (Exit::ID, event),
-                resolve::<lot::LotCtx<'static>>(
-                    &set.catalogue,
-                    set.exit.predicates_for(Some(event)),
-                )?,
-            );
+            let predicates = set.exit.predicates_for(Some(event));
+            let read = resolve::<lot::LotCtx<'static>>(catalogue, Exit::ID, event, predicates)?;
+            reads.insert((Exit::ID, event), read);
         }
-        reads.insert(
-            (Gate::ID, "request"),
-            resolve::<request::RequestCtx<'static>>(
-                &set.catalogue,
-                set.gate.predicates_for(Some("request")),
-            )?,
-        );
+        let predicates = set.pm.predicates_for(Some("bar"));
+        let read = resolve::<lot::LotCtx<'static>>(catalogue, Pm::ID, "bar", predicates)?;
+        reads.insert((Pm::ID, "bar"), read);
+        let predicates = set.gate.predicates_for(Some("request"));
+        let read =
+            resolve::<request::RequestCtx<'static>>(catalogue, Gate::ID, "request", predicates)?;
+        reads.insert((Gate::ID, "request"), read);
         Ok(Judgment { set, reads })
     }
 
@@ -213,13 +213,17 @@ impl Judgment {
 /// Resolves what a matrix over `predicates` reads, against the family's arms (module doc).
 fn resolve<F: Family>(
     catalogue: &Catalogue,
+    machine: &str,
+    event: &str,
     predicates: BTreeSet<String>,
 ) -> Result<Reads, ManageError> {
     let mut supplied = BTreeSet::new();
     let mut states = BTreeSet::new();
     let mut params = BTreeSet::new();
-    let mut features: BTreeSet<String> =
-        F::FEATURES.iter().map(|name| (*name).to_owned()).collect();
+    let mut features: BTreeSet<String> = F::features(machine, event)
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
     for name in &predicates {
         let predicate = catalogue.predicate(name).ok_or_else(|| {
             ManageError::Judgment(format!("`{name}` is no predicate of the catalogue"))

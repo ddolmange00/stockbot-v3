@@ -1,6 +1,6 @@
 //! A request through the `gate` table (preservation map I: one chain, the request's class
-//! decides which rows apply): a held lot's sell — and, as the S6 slices land, its raise, its add,
-//! an entry. A predicate only another class's rows read answers false for a request of this
+//! decides which rows apply): a held lot's sell and its raise — and, as the S6 slices land, its
+//! add, an entry. A predicate only another class's rows read answers false for a request of this
 //! one (its rows are guarded by their class atom); a lot's or instrument's own fact answers what
 //! it is. Every arm matches every kind of request, no wildcard: a new kind is answered on purpose.
 
@@ -45,11 +45,20 @@ pub(super) struct SellRequest {
     pub(super) qty: Option<Qty>,
 }
 
+/// A stop raise a lot's machines decided (the gate's S).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RaiseRequest {
+    /// What decided it.
+    pub(super) cause: Cause,
+}
+
 /// What goes through the gate.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Request {
     /// A held lot's sell.
     Sell(SellRequest),
+    /// A held lot's stop raise.
+    Raise(RaiseRequest),
 }
 
 /// One request judged at one instant: the lot it is of, the account's and the instrument's
@@ -82,9 +91,11 @@ pub(in crate::composition::manage) struct RequestCtx<'a> {
 }
 
 impl RequestCtx<'_> {
-    fn sell(&self) -> &SellRequest {
+    /// The sell's class; `None` for a request that sells nothing.
+    fn sell_class(&self) -> Option<SellClass> {
         match &self.request {
-            Request::Sell(sell) => sell,
+            Request::Sell(sell) => Some(sell.class),
+            Request::Raise(_) => None,
         }
     }
 
@@ -123,25 +134,36 @@ fn stop_breach(cause: Cause) -> bool {
 }
 
 impl Family for RequestCtx<'_> {
-    const FEATURES: &'static [&'static str] = &[];
+    fn features(_machine: &str, _event: &str) -> &'static [&'static str] {
+        &[]
+    }
 
     #[allow(clippy::too_many_lines)]
     fn supplied(name: &str) -> Option<Truth<Self>> {
         match name {
             // ── the request's class ──
-            "class_protective" => truth(|c, _| Ok(c.sell().class == SellClass::Protective)),
-            "class_discretionary" => truth(|c, _| Ok(c.sell().class == SellClass::Discretionary)),
-            "class_reduce" => truth(|c, _| Ok(c.sell().class == SellClass::Reduce)),
-            "class_raise" | "class_add" | "class_pyramid" | "class_entry" | "class_starter" => {
+            "class_protective" => truth(|c, _| Ok(c.sell_class() == Some(SellClass::Protective))),
+            "class_discretionary" => {
+                truth(|c, _| Ok(c.sell_class() == Some(SellClass::Discretionary)))
+            }
+            "class_reduce" => truth(|c, _| Ok(c.sell_class() == Some(SellClass::Reduce))),
+            "class_raise" => truth(|c, _| Ok(matches!(c.request, Request::Raise(_)))),
+            "class_add" | "class_pyramid" | "class_entry" | "class_starter" => {
                 truth(|c, _| match &c.request {
-                    Request::Sell(_) => Ok(false),
+                    Request::Sell(_) | Request::Raise(_) => Ok(false),
                 })
             }
-            "request_human" => truth(|c, _| Ok(c.sell().human)),
-            "request_extended" => truth(|c, _| match &c.request {
-                Request::Sell(_) => Ok(false),
+            "request_human" => truth(|c, _| match &c.request {
+                Request::Sell(sell) => Ok(sell.human),
+                Request::Raise(_) => Ok(false),
             }),
-            "request_stop_breach" => truth(|c, _| Ok(stop_breach(c.sell().cause))),
+            "request_extended" => truth(|c, _| match &c.request {
+                Request::Sell(_) | Request::Raise(_) => Ok(false),
+            }),
+            "request_stop_breach" => truth(|c, _| match &c.request {
+                Request::Sell(sell) => Ok(stop_breach(sell.cause)),
+                Request::Raise(_) => Ok(false),
+            }),
             // ── the lot ──
             "contradicted" => truth(|c, _| Ok(c.lot.memory.contradicted)),
             "unknown_recovery" => {
@@ -159,9 +181,10 @@ impl Family for RequestCtx<'_> {
             }),
             "ledger_lt_qty" => truth(|c, _| Ok(c.lot.state.qty().raw() > c.ledger())),
             "ledger_le_zero" => truth(|c, _| Ok(c.lot.state.qty().raw() > 0 && c.ledger() <= 0)),
-            "reduce_qty_gt_ledger" => {
-                truth(|c, _| Ok(c.sell().qty.is_some_and(|qty| qty.raw() > c.ledger())))
-            }
+            "reduce_qty_gt_ledger" => truth(|c, _| match &c.request {
+                Request::Sell(sell) => Ok(sell.qty.is_some_and(|qty| qty.raw() > c.ledger())),
+                Request::Raise(_) => Ok(false),
+            }),
             "pm_no_positive_r" => truth(|c, _| {
                 let Some(price) = c.price else {
                     return Err(input_missing("quote"));
@@ -176,10 +199,11 @@ impl Family for RequestCtx<'_> {
                 .map_err(|_| input_unsupported("quote"))
             }),
             "decision_data_actionable" => truth(|c, _| {
-                if !reads_print(c.sell().cause) {
-                    return Ok(true);
-                }
-                Ok(c.price.is_some_and(|price| actionable(price.quality)))
+                let reads = match &c.request {
+                    Request::Sell(sell) => reads_print(sell.cause),
+                    Request::Raise(_) => true,
+                };
+                Ok(!reads || c.price.is_some_and(|price| actionable(price.quality)))
             }),
             // ── the session ──
             "manage_window" => truth(|c, _| Ok(manage_window(c.lot.market(), c.session))),
@@ -192,7 +216,7 @@ impl Family for RequestCtx<'_> {
                 ))
             }),
             "ext_order_window" => truth(|c, _| match &c.request {
-                Request::Sell(_) => Ok(false),
+                Request::Sell(_) | Request::Raise(_) => Ok(false),
             }),
             "session_known" => truth(|c, _| Ok(c.session.is_some())),
             "session_regular" => truth(|c, _| Ok(c.session == Some(SessionState::Regular))),
@@ -242,7 +266,7 @@ impl Family for RequestCtx<'_> {
             | "scenario_has_stop"
             | "starter_stale"
             | "unknown_buy" => truth(|c, _| match &c.request {
-                Request::Sell(_) => Ok(false),
+                Request::Sell(_) | Request::Raise(_) => Ok(false),
             }),
             _ => None,
         }
@@ -257,7 +281,7 @@ impl Family for RequestCtx<'_> {
             // The market event's age a request stops at, by class (map A1.7): a sell's
             // 30 minutes (ESCALATE_TIER_NS); new risk's 15 (ENTRY_BLOCK_TIER_NS) with its slice.
             "market_stale_ns" => number(|c, _| match &c.request {
-                Request::Sell(_) => {
+                Request::Sell(_) | Request::Raise(_) => {
                     Fixed::new(ESCALATE_TIER_NS, 0).map_err(|_| input_unsupported("market_event"))
                 }
             }),
