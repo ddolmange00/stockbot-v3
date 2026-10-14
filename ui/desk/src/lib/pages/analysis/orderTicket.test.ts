@@ -7,7 +7,6 @@ import {
   modifyNeedsAmountConfirm,
   needsAmountConfirm,
   priceString,
-  requiredStopOf,
   restingSellNote,
   tifChoices,
   type Draft,
@@ -84,21 +83,15 @@ describe('추가 매수(ADD, §9-3)', () => {
     expect(fieldsOf({ ...add, qty: '0' }, 'SHADOW', null, false).ok).toBe(false);
     expect(linesOf(add).map((l) => l.key)).toEqual(['limit']);
   });
-  it('러너가 거부할 것이 보이는 지정가는 그 까닭 한 줄 — 평단 이하 · 지금 손절 이하', () => {
-    const lot = { avg_price: '70000', stop: '71000' };
+  it('평단 아래도 되고, 무효화선(지금 손절) 이하만 그 까닭 한 줄(정민님 교정 10-15)', () => {
+    const lot = { stop: '68000' };
     expect(addRuleWhy(add, lot)).toBeNull();
-    expect(addRuleWhy({ ...add, limit: '70000' }, lot)).toContain('평단(70000) 이하');
-    expect(addRuleWhy({ ...add, limit: '70500' }, { avg_price: '70000', stop: '71000' })).toContain('손절(71000) 이하');
+    // 평단(예: 70,000) 아래라도 무효화선 위면 된다.
+    expect(addRuleWhy({ ...add, limit: '69000' }, lot)).toBeNull();
+    expect(addRuleWhy({ ...add, limit: '68000' }, lot)).toContain('무효화선 68000');
     expect(addRuleWhy({ ...add, type: 'MARKET' }, lot)).toBeNull();
+    expect(addRuleWhy({ ...add, limit: '60000' }, { stop: null })).toBeNull();
     expect(addRuleWhy(buy, lot)).toBeNull();
-  });
-  it('1R 거부 문장에서 먼저 올릴 손절가를 시장 자릿수로 읽는다', () => {
-    const kr = "ADD_REFUSED: RISK_BUDGET: the stop 68000 must rise to 69500 or above first - the add's 5 at 72000 would take the lot past the 1R 30000 its entry chose";
-    expect(requiredStopOf(kr, 'KR')).toBe('69500');
-    const us = "ADD_REFUSED: RISK_BUDGET: the stop 1180000 must rise to 1234500 or above first - the add's 3 at 1300000 would take the lot past the 1R 90000 its entry chose";
-    expect(requiredStopOf(us, 'US')).toBe('123.45');
-    expect(requiredStopOf('ADD_REFUSED: RISK_BUDGET: the stop - must rise to - or above first - x', 'KR')).toBeNull();
-    expect(requiredStopOf('ADD_REFUSED: PLAN_LIVE: x', 'KR')).toBeNull();
   });
 });
 

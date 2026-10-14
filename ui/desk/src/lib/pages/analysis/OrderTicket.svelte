@@ -15,9 +15,9 @@
    * - 손절 올림(§9-3 STOP_RAISE, U8): 차트의 보유 손절선(그 로트에서 러너가 지키는 손절)을 끌면 올림 제안이 생긴다. 지금 손절 이하면
    *   보내기 전에 그 까닭으로 막고(올리기만), 위험 축소라 낡은 revision 도 통과한다. 원래 선은 러너가 적용을 확인한 뒤 장부를 다시
    *   읽을 때 옮겨진다(미리 옮기지 않는다). 서버가 이 명령을 내놓기 전에는 그 까닭과 함께 잠긴다.
-   * - 추가 매수(§9-3 ADD): 매수에서 보유 로트를 고르면 그 로트에 더 산다(대상 = 로트, revision = 로트 state_revision). 수익 중 ·
-   *   지정가 > 평단 · 손절 < 가격 · 처음 정한 1R 안 — 러너 규칙이고, 칸에서 이미 보이는 것만 보내기 전에 말한다. 1R 을 넘어 거부되면
-   *   영수증 아래 먼저 올릴 손절가로 손절 올림 제안을 만들 수 있다(보내는 것은 사람).
+   * - 추가 매수(§9-3 ADD): 매수에서 보유 로트를 고르면 그 로트에 더 산다(대상 = 로트, revision = 로트 state_revision). 정민님 교정
+   *   (10-15): 평단 아래도 되고, 지정가가 그 로트의 손절(무효화선) 이하면 러너가 거부한다(BELOW_INVALIDATION) — 칸에서 이미 보이면 보내기
+   *   전에 말한다. 사람의 추가 매수는 그 로트의 위험 예산을 늘린다.
    * - 미체결(§9-3, 리드 10-15): 고른 계좌 장부의 이 종목 주문 — 사람이 낸 진행 중 주문만 취소 · 정정(러너 판독 그대로,
    *   WorkingOrders.svelte). 정정은 원주문 취소 뒤 새 주문이라 확정 전에 그 대가를 먼저 말한다.
    */
@@ -55,7 +55,6 @@
     restingSellNote,
     fieldsOf,
     needsAmountConfirm,
-    requiredStopOf,
     tifChoices,
     type HumanPlaybook,
     type Market,
@@ -257,8 +256,7 @@
   });
   const pv = $derived(preview?.data.account_id === acct?.account_id ? (preview?.data ?? null) : null);
 
-  /** lot = 추가 매수의 대상 로트(1R 거부 때 손절 올림 제안을 그 로트로). */
-  let sends = $state.raw<{ send: CommandSend; label: string; lot: string | null; note: string | null }[]>([]);
+  let sends = $state.raw<{ send: CommandSend; label: string; note: string | null }[]>([]);
   onDestroy(() => sends.forEach((s) => s.send.dispose()));
   /** 실거래 밀어서 확정 — 보낸 그 명령의 영수증 phase 를 따른다(끝나면 칸을 고칠 때 새 손잡이). */
   let pending = $state.raw<CommandSend | null>(null);
@@ -306,7 +304,7 @@
     const send = new CommandSend(newCommandId(cmd.limits.id_prefix, Date.now(), Math.random));
     const verb = sell ? (built.kind === 'EXIT' ? '청산' : '줄이기') : adding ? '추가 매수' : '매수';
     const note = restingSellNote(acct.lane, orderDraft) ? RESTING_SELL_NOTE : null;
-    sends = [{ send, label: `${verb} · ${acct.account_id}`, lot: adding && onLot ? onLot.position_id : null, note }, ...sends].slice(0, RECEIPTS);
+    sends = [{ send, label: `${verb} · ${acct.account_id}`, note }, ...sends].slice(0, RECEIPTS);
     pending = send;
     void send.send(token, {
       command_id: send.commandId,
@@ -442,7 +440,7 @@
           <label class="fld">지정가<input class="num" inputmode="decimal" bind:value={orderDraft.limit} disabled={orderDraft.type !== 'LIMIT'} placeholder={orderDraft.type === 'LIMIT' ? '' : '시장가'} /></label>
         </div>
         {#if adding}
-          <p class="sub">추가 매수 — 수익 중일 때만 · 지정가가 평단보다 위 · 손절이 가격보다 아래 · 처음 정한 1R 안에서(러너 규칙). 손절 · 익절 · 관리 방식은 그 로트의 것 그대로. 1R 을 넘으면 러너가 거부하며 먼저 올릴 손절가를 알려 준다</p>
+          <p class="sub">추가 매수 — 평단 아래도 되지만 그 로트의 손절(무효화선) 위에서만(러너 규칙). 손절 · 익절 · 관리 방식은 그 로트의 것 그대로이고, 사람의 추가 매수는 그 로트의 위험 예산을 늘린다</p>
         {:else if orderDraft.side === 'BUY'}
           <div class="row2">
             <label class="fld">손절선<em>필수</em><input class="num" inputmode="decimal" bind:value={orderDraft.stop} /></label>
@@ -535,15 +533,6 @@
             {#if s.send.refused}<p class="why">보내지 않음 — {s.send.refused.message}</p>{/if}
             {#if s.send.unknown}<p class="why">결과 미확정 — 영수증 확인 {s.send.unknown === 'checking' ? '중' : '불가 — 명령 기록에서 다시 확인'}</p>{/if}
             {#if s.send.receipt}<CommandReceipt receipt={s.send.receipt} note={s.note} />{/if}
-            {#if s.lot && s.send.receipt?.handoff}
-              {@const need = requiredStopOf(s.send.receipt.handoff.cause, market)}
-              {#if need}
-                {@const target = s.lot}
-                <!-- §9-3 lead 10-15: 1R 을 넘어 거부된 추가 매수 — 먼저 올릴 손절가로 손절 올림 제안(위 칸에서 사유를 적고 보낸다). -->
-                <p class="sub">이 추가 매수는 처음 정한 1R 을 넘는다 — 손절을 {need} 이상으로 먼저 올리면 그 안에 든다</p>
-                <button type="button" class="tb" onclick={() => (orderDraft.raise = { position_id: target, price: need })}>손절 {need} 로 올림 제안 만들기</button>
-              {/if}
-            {/if}
           </div>
         {/each}
 

@@ -161,36 +161,18 @@ export const LANE_NOTE: Record<OrderAccount['lane'], string> = {
 export const VENUE_WORD: Record<OrderAccount['venue'], string> = { SHADOW: 'Shadow', KIS_PAPER: '모의 KIS', TOSS: '실거래 토스' };
 
 /**
- * 추가 매수를 러너가 거부할 것이 칸에서 이미 보이면 그 한 줄(§9-3 사람 ADD 안전선 — 판정은 러너): 지정가가 평단 이하(수익 중에만,
- * 물타기 금지) · 지금 손절 이하. 시장가는 러너가 그때의 매수 1호가로 판단하고, 1R 초과는 러너가 먼저 올릴 손절가와 함께 거부한다.
+ * 추가 매수를 러너가 거부할 것이 칸에서 이미 보이면 그 한 줄(§9-3 사람 ADD — 판정은 러너): 지정가가 그 로트의 지금 손절(무효화선)
+ * 이하(러너 `BELOW_INVALIDATION`). 평단 아래는 된다(정민님 교정 10-15 — 무효화선 위면 사람의 매수는 물타기 금지에 걸리지 않음).
+ * 시장가는 러너가 그때의 매수 1호가로 판단한다.
  */
-export function addRuleWhy(d: Draft, lot: { avg_price: string; stop: string | null } | null): string | null {
+export function addRuleWhy(d: Draft, lot: { stop: string | null } | null): string | null {
   if (!(d.side === 'BUY' && d.add) || d.type !== 'LIMIT' || !lot) return null;
   const limit = positive(d.limit);
   if (limit === null) return null;
-  if (limit <= Number(lot.avg_price)) return `지정가가 평단(${lot.avg_price}) 이하 — 추가 매수는 수익 중에만(물타기 금지 — 러너가 거부)`;
-  if (lot.stop !== null && limit <= Number(lot.stop)) return `지정가가 지금 손절(${lot.stop}) 이하 — 러너가 거부`;
+  if (lot.stop !== null && limit <= Number(lot.stop)) {
+    return `지정가가 이 로트의 손절(무효화선 ${lot.stop}) 이하 — 무효화선 아래로는 더 사지 않는다(러너가 거부)`;
+  }
   return null;
-}
-
-/** 원 가격 정수(`Fixed` raw) → 시장 자릿수의 10진 문자열(뒤 0 은 뗀다). */
-function rawDecimal(raw: string, scale: number): string {
-  const digits = raw.replace(/^0+(?=\d)/, '');
-  if (scale === 0) return digits;
-  const padded = digits.padStart(scale + 1, '0');
-  const whole = padded.slice(0, -scale).replace(/^0+(?=\d)/, '');
-  const frac = padded.slice(-scale).replace(/0+$/, '');
-  return frac ? `${whole}.${frac}` : whole;
-}
-
-/**
- * 추가 매수가 그 로트의 고정 1R 을 넘어 거부된 원인(de `ADD_REFUSED: RISK_BUDGET: the stop S must rise to R or above first - …`,
- * 가격은 로트 가격 자릿수의 원 정수 — 국장 0 · 미장 4)에서 먼저 올려야 할 손절가 R 을 10진 문자열로. 그 문장이 아니거나 R 이
- * 없으면(`-`) null. 화면은 이 값으로 손절 올림 제안만 만든다 — 보내는 것은 사람.
- */
-export function requiredStopOf(cause: string, market: Market): string | null {
-  const m = /^ADD_REFUSED: RISK_BUDGET: the stop \S+ must rise to (\d+) or above first\b/.exec(cause);
-  return m ? rawDecimal(m[1], market === 'KR' ? 0 : 4) : null;
 }
 
 /**
