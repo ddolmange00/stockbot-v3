@@ -111,6 +111,7 @@ pub(in crate::composition::manage) fn ext_tick(
             ext: Some(&facts),
             command: None,
             invalidated: None,
+            kill: None,
             now,
         };
         let lanes = LotLanes {
@@ -120,6 +121,7 @@ pub(in crate::composition::manage) fn ext_tick(
             trigger_tf: package.trigger_tf,
             market_event_ns: instrument.market_event_ns,
             extended: Some((mark.session_kind, mark.tape)),
+            disclosures: None,
         };
         let judged = |machine: &'static str| {
             let sources = lot_sources(judgment, machine, "ext", &lanes, calendar, now)?;

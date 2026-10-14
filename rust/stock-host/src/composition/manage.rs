@@ -605,7 +605,7 @@ use stock_execution::{
 };
 
 use crate::execution::extended_hours::ExtendedWindow;
-use stock_features::ExtendedTape;
+use stock_features::{DisclosureSource, ExtendedTape};
 use stock_position::policies::focus::{
     self as focus_kernel, FocusEvent, FocusLevel, LevelKind, NextTakeProfit, Observation,
 };
@@ -1290,6 +1290,26 @@ pub enum CancelReason {
 }
 
 impl CancelReason {
+    /// Every reason, for the code a table row names.
+    pub const ALL: [CancelReason; 16] = [
+        CancelReason::KillRestingBuy,
+        CancelReason::DrainRestingBuy,
+        CancelReason::ExitWithdrawsBuy,
+        CancelReason::ProtectCancelFirst,
+        CancelReason::MainWithdrawsLegs,
+        CancelReason::PyramidWithdrawsPlan,
+        CancelReason::AddOutOfProfit,
+        CancelReason::AddWindowClosed,
+        CancelReason::AddViHalt,
+        CancelReason::EntryHoldWithdrawn,
+        CancelReason::DisclosureWarnFreeze,
+        CancelReason::EntryWindowClosed,
+        CancelReason::EntryViHalt,
+        CancelReason::LegWindowClosed,
+        CancelReason::EntryUnfilledCancelled,
+        CancelReason::KillScopeRestingBuy,
+    ];
+
     /// Stable contract string: the `CancelRequest::reason` the runner sends.
     pub const fn code(self) -> &'static str {
         match self {
@@ -1634,20 +1654,6 @@ pub struct ProtectRequest {
     pub quantity: Qty,
     /// The command's expiry.
     pub expires_at_ns: i64,
-}
-
-/// A §7-1 ⑤ adverse filing for one open lot (`disclosure::exit_trigger`,
-/// read by the runner from the admissible `acc_inputs.v1` snapshot).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DisclosureExit {
-    /// `<account>:<lot>`.
-    pub position_id: String,
-    /// The snapshot read (`AccSnapshot::id`).
-    pub source: String,
-    /// The filing id (DART `rcept_no`).
-    pub filing: String,
-    /// What the filing is: category, severity, date, title.
-    pub detail: String,
 }
 
 /// The exit forecast one bar decision read ([`exit_forecast`]): the lean the
@@ -3894,7 +3900,7 @@ impl ManageRuntime {
                     .code()
                 );
                 let mut lot = work.take(id)?;
-                let result = kill_step(work, &mut lot, *killed, now, &what, reason);
+                let result = judge::kill_tick(work, &mut lot, *killed, now, &what, reason);
                 work.put(lot);
                 result?;
             }
@@ -3934,23 +3940,11 @@ impl ManageRuntime {
         if ids.is_empty() {
             return Ok(ManageBatch::default());
         }
-        self.run(seq, Some(at.decision_at_ns()), |work| {
+        let now = at.decision_at_ns();
+        self.run(seq, Some(now), |work| {
             for id in &ids {
                 let mut lot = work.take(id)?;
-                let working: Vec<String> = lot
-                    .memory
-                    .buys
-                    .iter()
-                    .filter(|(_, track)| track.working())
-                    .map(|(intent_id, _)| intent_id.clone())
-                    .collect();
-                let mut result = Ok(());
-                for intent_id in &working {
-                    result = want_cancel(work, &mut lot, intent_id, CancelReason::DrainRestingBuy);
-                    if result.is_err() {
-                        break;
-                    }
-                }
+                let result = judge::drain_tick(work, &mut lot, now);
                 work.put(lot);
                 result?;
             }
@@ -3995,18 +3989,18 @@ impl ManageRuntime {
         })
     }
 
-    /// `STRATEGY.md` §7-1 ⑤ 악재공시 즉시 전량청산 (module doc, "Calls"): a lot
-    /// holding shares and not already leaving takes `ExitRequested{PROTECTIVE}`
-    /// — a whole-lot `MARKET` sell the kill switch does not stop — under the
-    /// protective gates; a closed lot, one that holds nothing (its `DAY` entry
-    /// was placed before the filing could be read) or one already exiting
-    /// changes nothing. Presented on every tick while the filing stands, so a
-    /// sell that ends unfilled is issued again (a refused one after its
-    /// backoff). A decision the lot's books refuse freezes the lot.
+    /// `STRATEGY.md` §7-1 ⑤ 악재공시 즉시 전량청산 (module doc, "Calls"): each lot of `filings` —
+    /// its position and its instrument's disclosure input — that holds shares and is not already
+    /// leaving is judged on its filings (`judge::disclosure`, exit x1): an adverse filing since
+    /// its entry takes `ExitRequested{PROTECTIVE}` — a whole-lot `MARKET` sell the kill switch
+    /// does not stop — under the protective gates; a closed lot, one that holds nothing (its `DAY`
+    /// entry was placed before the filing could be read) or one already exiting changes nothing.
+    /// Presented on every tick, so a sell that ends unfilled is issued again (a refused one after
+    /// its backoff). A decision the lot's books refuse freezes the lot.
     #[allow(clippy::too_many_arguments)]
     pub fn on_disclosure(
         &mut self,
-        exit: &DisclosureExit,
+        filings: &[(String, DisclosureSource)],
         session: Option<SessionState>,
         calendar: &dyn MarketCalendar,
         gates: &ManageGates,
@@ -4016,37 +4010,43 @@ impl ManageRuntime {
         if gates.writer_fenced {
             return Err(ManageError::WriterFenced);
         }
-        let Some(lot) = self.book.lots.get(&exit.position_id) else {
-            return Err(ManageError::UnknownPosition {
-                position_id: exit.position_id.clone(),
-            });
-        };
-        if lot.state.phase().is_terminal()
-            || lot.state.phase() == PositionPhase::Exiting
-            || lot.state.qty().raw() <= 0
-        {
+        let mut judged = Vec::with_capacity(filings.len());
+        for (position_id, source) in filings {
+            let Some(lot) = self.book.lots.get(position_id) else {
+                return Err(ManageError::UnknownPosition {
+                    position_id: position_id.clone(),
+                });
+            };
+            if lot.state.phase().is_terminal()
+                || lot.state.phase() == PositionPhase::Exiting
+                || lot.state.qty().raw() <= 0
+            {
+                continue;
+            }
+            judged.push((position_id, source));
+        }
+        if judged.is_empty() {
             return Ok(ManageBatch::default());
         }
-        let what = format!(
-            "DISCLOSURE {} in {} at {}",
-            exit.detail,
-            exit.source,
-            at.decision_at_ns()
-        );
-        self.run(seq, Some(at.decision_at_ns()), |work| {
-            let mut lot = work.take(&exit.position_id)?;
-            let result = contained(
-                work,
-                &mut lot,
-                Cause::AdverseDisclosure,
-                &what,
-                |work, lot| {
-                    same_market(calendar, lot.market())?;
-                    disclosure_step(work, lot, exit, session, gates, at, calendar)
-                },
-            );
-            work.put(lot);
-            result
+        let now = at.decision_at_ns();
+        self.run(seq, Some(now), |work| {
+            for (id, source) in &judged {
+                let what = format!("DISCLOSURE {id} at {now}");
+                let mut lot = work.take(id)?;
+                let result = contained(
+                    work,
+                    &mut lot,
+                    Cause::AdverseDisclosure,
+                    &what,
+                    |work, lot| {
+                        same_market(calendar, lot.market())?;
+                        judge::disclosure_tick(work, lot, source, session, gates, at, calendar)
+                    },
+                );
+                work.put(lot);
+                result?;
+            }
+            Ok(())
         })
     }
 
@@ -11701,59 +11701,6 @@ fn pyramided(state: &PositionState) -> i64 {
 
 // ── kill and human commands ──────────────────────────────────────────────────
 
-/// The kill switch for one lot: the reducer's latch and the cancels it asks
-/// for — the lot frozen alone when its books refuse the event ([`contained`]).
-/// A frozen lot's books take nothing but truth, yet its working buys still
-/// stop, whether it was frozen before this kill or by it: their cancel needs
-/// no book, only the venue's record of each order. The reducer's latch
-/// follows once a reconciliation lifts the freeze.
-fn kill_step(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    engaged: bool,
-    now: i64,
-    what: &str,
-    reason: CancelReason,
-) -> Result<(), ManageError> {
-    // §4-1: a kill ends re-arming for good — the legs it withdrew, and any
-    // that expired around it, wait for a new decision, not the release.
-    // (A package lookup never fails a kill: the cancels below still go out.)
-    if engaged
-        && work
-            .package(lot)
-            .is_ok_and(|package| package.invalidation.is_some())
-        && let Some(ladder) = lot.memory.ladder.as_mut()
-        && ladder.rearm_off.is_none()
-    {
-        ladder.rearm_off = Some(RearmOff::Kill);
-    }
-    if !lot.memory.contradicted {
-        contained(work, lot, Cause::Kill, what, |work, lot| {
-            let ordering = work.key(PriorityClass::Safety, 0, format!("kill:{engaged}@{now}"))?;
-            let transition = reduce(
-                lot,
-                &PositionEvent::Kill { ordering, engaged },
-                Quality::Healthy,
-                &HoldPolicy,
-            )?;
-            reap(work, lot, &transition, reason)
-        })?;
-    }
-    if engaged && lot.memory.contradicted {
-        let working: Vec<String> = lot
-            .memory
-            .buys
-            .iter()
-            .filter(|(_, track)| track.working())
-            .map(|(intent_id, _)| intent_id.clone())
-            .collect();
-        for intent_id in working {
-            want_cancel(work, lot, &intent_id, reason)?;
-        }
-    }
-    Ok(())
-}
-
 /// A human command for the lot's whole quantity or more protects it; one for
 /// less reduces it.
 fn protect_cause(request: &ProtectRequest, lot: &ManagedLot) -> Cause {
@@ -11762,78 +11709,6 @@ fn protect_cause(request: &ProtectRequest, lot: &ManagedLot) -> Cause {
     } else {
         Cause::HumanReduce
     }
-}
-
-/// [`ManageRuntime::on_disclosure`] for one lot: the protective column of the
-/// gates (module doc, "Gates"), then `ExitRequested{PROTECTIVE}` — whose sell
-/// the durable ledger cuts — under an `AUTO` decision that names the filing.
-#[allow(clippy::too_many_arguments)]
-fn disclosure_step(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    exit: &DisclosureExit,
-    session: Option<SessionState>,
-    gates: &ManageGates,
-    at: Pit4,
-    calendar: &dyn MarketCalendar,
-) -> Result<(), ManageError> {
-    let now = at.decision_at_ns();
-    let account = gates_of(gates, lot)?;
-    let judge = Judge::new(gates, account, lot, session, now, calendar);
-    let cause = Cause::AdverseDisclosure;
-    if lot.memory.contradicted {
-        hold(work, lot, cause, HoldReason::LotContradiction);
-        return Ok(());
-    }
-    if !judge.matching_ok {
-        hold(work, lot, cause, HoldReason::SessionClosed);
-        return Ok(());
-    }
-    if lot.state.phase() == PositionPhase::UnknownRecovery {
-        hold(work, lot, cause, HoldReason::UnknownRecovery);
-        return Ok(());
-    }
-    if work.sell_working(lot) {
-        cancel_first(work, lot)?;
-        hold(work, lot, cause, HoldReason::ExitWorking);
-        return Ok(());
-    }
-    let context = judge.context();
-    if let Some(refusal) = backoff_holds(lot, &context, now) {
-        hold_with(work, lot, cause, HoldReason::ReissueBackoff, Some(refusal));
-        return Ok(());
-    }
-    if ledger_check(work, lot, account, cause) <= 0 {
-        return Ok(());
-    }
-    lot.memory.last_hold = None;
-    let fact =
-        EventId::new(format!("disclosure:{}:{}", exit.source, exit.filing)).map_err(tape_error)?;
-    let decision = Decision {
-        cause,
-        actor: ActionActor::Auto,
-        facts: vec![fact],
-        class: PriorityClass::Safety,
-        source_seq: 0,
-        at_ns: now,
-        account,
-        context,
-    };
-    let ordering = work.key(
-        PriorityClass::Safety,
-        0,
-        format!("disclosure:{}:{}", lot.lot_id.as_str(), exit.filing),
-    )?;
-    let transition = reduce(
-        lot,
-        &PositionEvent::ExitRequested {
-            ordering,
-            reason: ExitReason::Protective,
-        },
-        Quality::Healthy,
-        &HoldPolicy,
-    )?;
-    absorb(work, lot, &decision, &transition)
 }
 
 // ── early exits (§7-1 조기청산 ① · ③) ───────────────────────────────────────

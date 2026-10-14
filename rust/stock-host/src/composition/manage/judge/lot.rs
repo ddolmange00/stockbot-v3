@@ -56,6 +56,8 @@ pub(in crate::composition::manage) struct LotCtx<'a> {
     pub(super) command: Option<&'a ProtectRequest>,
     /// The candidate's scenario ended invalidated (`true`) or otherwise, on its close.
     pub(super) invalidated: Option<bool>,
+    /// The kill switch engages (`true`) or is released, on a kill.
+    pub(super) kill: Option<bool>,
     /// The decision instant.
     pub(super) now: i64,
 }
@@ -318,6 +320,8 @@ impl Family for LotCtx<'_> {
                 }))
             }),
             "x_close_to_record" => truth(|c, _| Ok(c.close()?.x_close_to_record)),
+            // ── the re-arm latch on a kill (kill_step) ──
+            "kill_engaged" => truth(|c, _| c.kill.ok_or_else(|| input_missing("kill"))),
             // ── exit on the candidate's close (candidate_closed_step) ──
             "scenario_invalidated" => {
                 truth(|c, _| c.invalidated.ok_or_else(|| input_missing("candidate")))

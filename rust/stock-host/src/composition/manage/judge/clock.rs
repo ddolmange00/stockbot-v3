@@ -106,6 +106,7 @@ pub(in crate::composition::manage) fn clock_tick(
             ext: None,
             command: None,
             invalidated: None,
+            kill: None,
             now,
         };
         let lanes = LotLanes {
@@ -115,6 +116,7 @@ pub(in crate::composition::manage) fn clock_tick(
             trigger_tf: package.trigger_tf,
             market_event_ns: instrument.market_event_ns,
             extended: None,
+            disclosures: None,
         };
         let sources = lot_sources(judgment, Exit::ID, "clock", &lanes, calendar, now)?;
         let judged = matrix(

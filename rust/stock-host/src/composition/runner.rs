@@ -130,8 +130,10 @@
 //!    entry's first fill moves its candidate to `ACTIVE`, an entry that ended
 //!    unfilled back to `WATCH`.
 //! 5. Management of the lots already open: `manage.on_disclosure` first (each
-//!    open lot with a §7-1 ⑤ adverse DART filing usable since its entry, read
-//!    from the admissible `acc_inputs.v1` snapshot — `disclosure.rs`), then
+//!    open lot with its instrument's disclosure input — the admissible
+//!    `acc_inputs.v1` snapshot, the poll, the US SEC receipts, `disclosure.rs`
+//!    `disclosure_source`; the exit machine leaves on a §7-1 ⑤ adverse filing
+//!    usable since its entry), then
 //!    `manage.on_bar` (each instrument's
 //!    last view, with the exit forecast's `ForecastContext` — the KR manage
 //!    regime over the market benchmark's daily bars, read once per tick, and
@@ -431,10 +433,10 @@ use super::lake_intraday::{self, IntradayHistory};
 use super::lake_tail::{LakeTailSource, TailPin, TailTape};
 use super::liquidity_floor::{self, KrFloorReading};
 use super::manage::{
-    AccountGates, CandidateMove, Cause, DisclosureExit, EntryOpening, ExecutionFact, ExtendedMark,
-    FocusNote, HoldEvidence, HoldReason, InstrumentGates, LotSnapshot, ManageBatch, ManageError,
-    ManageGates, ManageOutput, ManageRuntime, ManageSnapshot, Mark, ProtectRequest, QuoteState,
-    ViState, ViUnknown, entry_atr, in_close_confirm_span,
+    AccountGates, CandidateMove, Cause, EntryOpening, ExecutionFact, ExtendedMark, FocusNote,
+    HoldEvidence, HoldReason, InstrumentGates, LotSnapshot, ManageBatch, ManageError, ManageGates,
+    ManageOutput, ManageRuntime, ManageSnapshot, Mark, ProtectRequest, QuoteState, ViState,
+    ViUnknown, entry_atr, in_close_confirm_span,
 };
 use super::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CandidateDirective, DesignationGate,
@@ -473,6 +475,7 @@ use crate::execution::{
 };
 use crate::service::{Clock, HostError, HostService, ReadinessSource, Result, Time};
 use stock_data::screen::setups::Timing;
+use stock_features::DisclosureSource;
 use stock_strategy::disclosure::PolledFiling;
 use stock_strategy::lifecycle::CandidateRecord;
 use stock_strategy::registry::policy::{DiscoveryKind, DiscoveryRule};
@@ -2556,7 +2559,7 @@ pub struct Runner {
     /// to `WATCH` unplanned and it takes no starter (STR-31 §4 "fires again
     /// next session"). Not restored: a restart the same day may try once more.
     entry_refusals: BTreeMap<String, NaiveDate>,
-    /// The §7-1 ⑤ verdict of each open lot, per admissible snapshot and date
+    /// The §7-1c freeze verdict of each open lot, per admissible snapshot and date
     /// (`disclosure.rs`).
     disclosure_exits: disclosure::ExitMemo,
     /// Market code → the capabilities whose age is the market event.
@@ -11170,9 +11173,12 @@ impl Runner {
             .collect();
 
         // §7-1 ⑤ first: a lot leaving on an adverse filing does not wait
-        // behind a take-profit the lattice would rest in the same tick.
+        // behind a take-profit the lattice would rest in the same tick. Every
+        // open lot is presented with its instrument's disclosure input; the
+        // exit machine judges it (`manage::judge::disclosure`).
         let book = self.derivation.as_ref().map(Derivation::acc_inputs);
-        let mut exits = Vec::new();
+        let mut filings: BTreeMap<String, (MarketId, Vec<(String, DisclosureSource)>)> =
+            BTreeMap::new();
         let mut open = BTreeSet::new();
         for lot in self.manage.lots() {
             if lot.state().phase().is_terminal() {
@@ -11181,38 +11187,28 @@ impl Runner {
             open.insert(lot.position_id().to_owned());
             let market = lot.account().market();
             let instrument = lot.state().instrument_id().as_str();
-            let polled = self.polled_of(market, instrument, now_ns);
-            let Some((source, hit)) = self.disclosure_exits.exit_trigger(
-                lot.position_id(),
+            let source = disclosure::disclosure_source(
                 book,
-                &polled,
-                self.composition.boot.calendar(market),
+                self.polled_of(market, instrument, now_ns),
+                &self.receipts_of(market, instrument, now_ns),
                 market,
-                lot.state().instrument_id().as_str(),
-                lot.memory().entry_date(),
+                instrument,
                 now_ns,
-            ) else {
-                continue;
-            };
-            exits.push((
-                lot.account().account_id().to_owned(),
-                market,
-                DisclosureExit {
-                    position_id: lot.position_id().to_owned(),
-                    source,
-                    filing: hit.filing.clone(),
-                    detail: hit.describe(),
-                },
-            ));
+            );
+            filings
+                .entry(lot.account().account_id().to_owned())
+                .or_insert_with(|| (market, Vec::new()))
+                .1
+                .push((lot.position_id().to_owned(), source));
         }
         self.disclosure_exits.retain(&open);
-        for (account, market, exit) in exits {
+        for (account, (market, lots)) in filings {
             let calendar = self.composition.boot.calendar(market);
             let session = calendar.session_state(now_ns).ok();
             let mut seq = self.seq;
             let result = self
                 .manage
-                .on_disclosure(&exit, session, calendar, &gates, &mut seq, at);
+                .on_disclosure(&lots, session, calendar, &gates, &mut seq, at);
             self.manage_result(
                 "manage.on_disclosure",
                 result,

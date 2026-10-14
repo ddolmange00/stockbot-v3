@@ -278,18 +278,11 @@ owner = "8f"
 note = "the trail timeframe's last completed close (the fill day's M3, then M15)"
 
 [[value]]
-name = "trail_prev_close"
-kind = "feature"
-type = "number"
-owner = "8f"
-note = "the trail timeframe's previous completed close"
-
-[[value]]
 name = "trail_high_before_last"
 kind = "feature"
 type = "number"
 owner = "8f"
-note = "the trail timeframe's highest close since the first fill, before the last bar"
+note = "the trail timeframe's highest high since the first fill, before the last bar (new_high_on_volume's)"
 
 [[value]]
 name = "pullback_high"
@@ -690,10 +683,9 @@ note = "the add triggers' RVOL (rvol_ok): no activity = not ok, as today"
 
 [[predicate]]
 name = "pullback_high_broken"
-definition = "trail_close > pullback_high AND trail_prev_close <= pullback_high"
 unknown = "skip"
-owner = "de"
-note = "the trail close above the pullback high (the highest of the 10 D1 bars before the fill) and the close before it not"
+owner = "8f"
+note = "kernel pullback_high_break: the trail close since the first fill over the pullback high (the highest high of the 10 D1 bars before the fill) - the latest of two or more such bars over it and the one before not, the only one over it; none: false"
 
 [[predicate]]
 name = "new_high_close"

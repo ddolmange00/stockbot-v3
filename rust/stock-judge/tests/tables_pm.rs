@@ -30,7 +30,7 @@ use stock_strategy::eval::{Column, ColumnInput};
 /// | d1_close / overheat_line (overheat_clear) | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 |
 /// | pb_risk_defined, pb_breakeven_armed | F | F | F | T | F |
 /// | pb_add_pullback_high_break, adds_lt_pb_max | F | F | F | T | F |
-/// | trail_close / trail_prev_close / pullback_high (pullback_high_broken) | — | — | — | 105 / 99 / 100 | — |
+/// | pullback_high_broken | — | — | — | T | — |
 /// | tick_rvol / rvol_min | — | — | — | 2 / 1 | — |
 fn tick() -> (Vec<Subject<Pm>>, MatrixInput) {
     let subjects = (0..5)
@@ -60,15 +60,7 @@ fn tick() -> (Vec<Subject<Pm>>, MatrixInput) {
             ("pb_risk_defined", pattern("FFFTF")),
             ("pb_breakeven_armed", pattern("FFFTF")),
             ("pb_add_pullback_high_break", pattern("FFFTF")),
-            (
-                "trail_close",
-                Column::Number(vec![None, None, None, num(105), None]),
-            ),
-            (
-                "trail_prev_close",
-                Column::Number(vec![None, None, None, num(99), None]),
-            ),
-            ("pullback_high", Column::Number(vec![num(100); 5])),
+            ("pullback_high_broken", pattern("---T-")),
             ("adds_lt_pb_max", pattern("FFFTF")),
             (
                 "tick_rvol",

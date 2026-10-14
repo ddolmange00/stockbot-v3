@@ -40,6 +40,8 @@ events = ["request", "entry_rejected"]
 params = ["market_stale_ns"]
 classes = ["class_protective", "class_discretionary", "class_reduce", "class_raise", "class_add", "class_pyramid", "class_entry", "class_starter"]
 sell_classes = ["class_protective", "class_discretionary", "class_reduce"]
+protective_classes = ["class_protective"]
+new_risk_blocks = ["draining", "new_risk_blocked", "lot_kill_engaged", "kill_scope_engaged"]
 
 # ── the session's refusal latch (review C X2) ─────────────────────────────────
 
