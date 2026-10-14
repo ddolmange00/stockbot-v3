@@ -9,6 +9,7 @@
 pub(crate) mod invalid;
 mod price;
 mod session;
+mod states;
 mod trend;
 mod volatility;
 pub mod volume;
@@ -31,6 +32,8 @@ pub(crate) enum Value {
     Number(Fixed),
     /// A truth.
     Bool(bool),
+    /// A code of the column's closed set.
+    Code(String),
 }
 
 /// One cell: its value, or the cause it has none.
@@ -85,6 +88,10 @@ pub(crate) fn make(name: &str, ctx: &Ctx<'_>, subjects: &[Subject]) -> Option<Ve
         "ema20_d1" => trend::ema20_d1,
         "ema21_d1" => trend::ema21_d1,
         "atr_14" => volatility::atr_14,
+        "truth_state" => states::truth_state,
+        "quote_state" => states::quote_state,
+        "vi_state" => states::vi_state,
+        "designation_state" => states::designation_state,
         "vwap_turnover_session" => session::vwap_turnover_session,
         "tick_rvol" => session::tick_rvol,
         "market_event_age_ns" => session::market_event_age_ns,
@@ -129,6 +136,12 @@ fn reason(code: &str, args: &[(&str, serde_json::Value)]) -> String {
 /// `INPUT_MISSING{input}`: the producer ran, the row or value is not there.
 pub(crate) fn missing(input: &str) -> String {
     reason("INPUT_MISSING", &[("input", input.into())])
+}
+
+/// `INPUT_NOT_PRODUCED{input}`: its producer did not produce it for this supply (a view read
+/// without its rows).
+pub(crate) fn not_produced(input: &str) -> String {
+    reason("INPUT_NOT_PRODUCED", &[("input", input.into())])
 }
 
 /// `INPUT_UNREADABLE{input}`: there, but not readable (a lane out of order …).
@@ -229,6 +242,7 @@ mod tests {
     fn the_layers_causes_are_registered_reasons() {
         let mut causes = vec![
             super::missing("bars_d1"),
+            super::not_produced("broker_truth"),
             super::unreadable("bars_d1"),
             super::warmup("atr_14", 14, 15),
             super::undefined("market_event_age_ns", "event_after_as_of"),

@@ -7,7 +7,9 @@
 //!
 //! What a source holds is as the system knows it: a lane's bars completed, available and at the
 //! instrument's price scale (the host's `readable_bars`), a session's activity of the session of
-//! the supply's instant (the host's session check, until the calendars move here with the lanes).
+//! the supply's instant (the host's session check, until the calendars move here with the lanes),
+//! the account's broker reconciliation rows, the quotes, the VI answers and the designation fields
+//! as the runner's readers answer them (their types here, the host maps).
 //! The supply reads a lane only up to its instant ([`crate::AsOf`]): a bar ending after it is not
 //! read.
 
@@ -38,12 +40,85 @@ pub struct SessionActivity {
     pub observed_ns: i64,
 }
 
+/// One broker reconciliation row of the supply's account × an instrument (the runner's
+/// `BrokerTruthStamp`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TruthStamp {
+    /// The row's state (`MATCHED`, `DIVERGED_UNKNOWN`, `RECOVERING`).
+    pub state: String,
+    /// When the reconciliation observed it, UTC ns.
+    pub observed_ns: i64,
+    /// Until when it holds, UTC ns.
+    pub valid_until_ns: i64,
+}
+
+/// The instrument's quote as the runner's quote source answers it (`PreflightQuote`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuoteObservation {
+    /// Its quality.
+    pub quality: Quality,
+    /// The instant it is as of, UTC ns.
+    pub as_of_ns: i64,
+}
+
+/// What one VI answer says (the collector's `ViObserved`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViObserved {
+    /// A VI is on.
+    Active,
+    /// No VI.
+    Clear,
+    /// The answer carried neither VI code.
+    Unreadable,
+}
+
+/// One VI answer (the collector's `ViRow`, the fields the state reads).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViObservation {
+    /// The answer's receipt, UTC ns.
+    pub ts_ns: i64,
+    /// When it became knowable, UTC ns.
+    pub available_ns: i64,
+    /// Its correction count.
+    pub revision: u32,
+    /// What it says.
+    pub observed: ViObserved,
+}
+
+/// What the runner reads of a KR instrument's VI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ViSource {
+    /// The day's answers.
+    Rows(Vec<ViObservation>),
+    /// The runner reads no VI source.
+    NoSource,
+    /// The partition could not be read.
+    LakeUnreadable,
+}
+
+/// What the runner reads of a KR instrument's exchange designation (the `kr_status` features).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DesignationSource {
+    /// The five fields admitted for the session, in `stock_data::kr_status::REQUIRED_FIELDS`
+    /// order.
+    Fields([Option<f64>; 5]),
+    /// No features lake, or no master id for the instrument.
+    NoSource,
+    /// No answer since the session began.
+    NoObservation,
+}
+
 /// The lanes and facts of one supply (module doc).
 #[derive(Clone, Debug, Default)]
 pub struct Sources {
     bars: HashMap<(MarketId, String, Timeframe), Vec<HeldBar>>,
     session_activity: HashMap<(MarketId, String), SessionActivity>,
     market_event_ns: HashMap<(MarketId, String), i64>,
+    broker_truth: Option<HashMap<(MarketId, String), TruthStamp>>,
+    quotes: HashMap<(MarketId, String), QuoteObservation>,
+    quote_max_age_ns: Option<i64>,
+    vi: HashMap<(MarketId, String), ViSource>,
+    designation: HashMap<(MarketId, String), DesignationSource>,
 }
 
 impl Sources {
@@ -77,6 +152,44 @@ impl Sources {
             .insert((market, instrument.to_owned()), at_ns);
     }
 
+    /// The account's broker reconciliation rows, read (a supply without them states no truth).
+    pub fn set_broker_truth(
+        &mut self,
+        rows: impl IntoIterator<Item = (MarketId, String, TruthStamp)>,
+    ) {
+        self.broker_truth = Some(
+            rows.into_iter()
+                .map(|(market, instrument, stamp)| ((market, instrument), stamp))
+                .collect(),
+        );
+    }
+
+    /// The instrument's quote (none set = no quote).
+    pub fn set_quote(&mut self, market: MarketId, instrument: &str, quote: QuoteObservation) {
+        self.quotes.insert((market, instrument.to_owned()), quote);
+    }
+
+    /// The runner's quote age limit (`quote_max_age_ns`, its configuration).
+    pub fn set_quote_max_age_ns(&mut self, max_age_ns: i64) {
+        self.quote_max_age_ns = Some(max_age_ns);
+    }
+
+    /// The instrument's VI answers or why none (KR).
+    pub fn set_vi(&mut self, market: MarketId, instrument: &str, vi: ViSource) {
+        self.vi.insert((market, instrument.to_owned()), vi);
+    }
+
+    /// The instrument's designation fields or why none (KR).
+    pub fn set_designation(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        designation: DesignationSource,
+    ) {
+        self.designation
+            .insert((market, instrument.to_owned()), designation);
+    }
+
     /// The instrument's `timeframe` lane, all of it.
     pub(crate) fn bars(
         &self,
@@ -96,6 +209,35 @@ impl Sources {
         instrument: &str,
     ) -> Option<&SessionActivity> {
         self.session_activity.get(&(market, instrument.to_owned()))
+    }
+
+    /// The account's broker reconciliation rows, when read.
+    pub(crate) fn broker_truth(&self) -> Option<&HashMap<(MarketId, String), TruthStamp>> {
+        self.broker_truth.as_ref()
+    }
+
+    /// The instrument's quote.
+    pub(crate) fn quote(&self, market: MarketId, instrument: &str) -> Option<&QuoteObservation> {
+        self.quotes.get(&(market, instrument.to_owned()))
+    }
+
+    /// The runner's quote age limit.
+    pub(crate) fn quote_max_age_ns(&self) -> Option<i64> {
+        self.quote_max_age_ns
+    }
+
+    /// The instrument's VI answers.
+    pub(crate) fn vi(&self, market: MarketId, instrument: &str) -> Option<&ViSource> {
+        self.vi.get(&(market, instrument.to_owned()))
+    }
+
+    /// The instrument's designation fields.
+    pub(crate) fn designation(
+        &self,
+        market: MarketId,
+        instrument: &str,
+    ) -> Option<&DesignationSource> {
+        self.designation.get(&(market, instrument.to_owned()))
     }
 
     /// The instrument's last material market event, UTC ns.
