@@ -472,8 +472,8 @@ use super::{
 };
 use crate::execution::{
     AllocationCommit, CancelRequest, CandidateCommit, CapitalView, CrashPoint,
-    ExecutionEventRecord, ExecutionPlan, HoldRecord, HumanResolution, HumanResolutionKind, OpenLot,
-    PositionCommit, RunLink, RunOpening, RunnerState, TickCommit, TickReceipt,
+    ExecutionEventRecord, ExecutionPlan, HoldRecord, HumanResolution, HumanResolutionKind,
+    HumanWait, OpenLot, PositionCommit, RunLink, RunOpening, RunnerState, TickCommit, TickReceipt,
 };
 use crate::service::{Clock, HostError, HostService, ReadinessSource, Result, Time};
 use stock_data::screen::setups::Timing;
@@ -2503,6 +2503,19 @@ struct Gathered {
     accounts: BTreeSet<String>,
     /// A person's order handoffs this tick resolves (§9-3), written with its commit.
     human: Vec<HumanResolution>,
+    /// What a person's held-back order handoffs wait on, where it changed this tick (lead 6e
+    /// 10-15), written with its commit.
+    human_waits: Vec<HumanWait>,
+}
+
+/// What became of a person's `NEW_ENTRY` at a deciding tick ([`Runner::place_entry`]).
+enum Placing {
+    /// Resolved: `ISSUED`, or `REFUSED` with its code.
+    Resolved(HumanResolution),
+    /// Held back, its TTL permitting, by what clears by itself (lead 6e 10-15) — the clock
+    /// blocking new risk, the account's new risk not ready, its link taking no frame: the
+    /// refusal it would be were the TTL to run out still waiting.
+    Waits(super::human::HumanRefusal),
 }
 
 /// The Shadow runner (module doc).
@@ -6410,6 +6423,7 @@ impl Runner {
             || !gathered.entries.is_empty()
             || !gathered.cancels.is_empty()
             || !gathered.human.is_empty()
+            || !gathered.human_waits.is_empty()
             || !openings.is_empty();
         if needed {
             let mut journal = self.pending_steps.clone();
@@ -7840,13 +7854,21 @@ impl Runner {
         report: &mut TickReport,
     ) -> Result<()> {
         use stock_runtime::human::HumanHandoff;
-        let handoffs = match host.unresolved_order_handoffs() {
-            Ok(handoffs) => handoffs,
+        let (handoffs, waits) = match host
+            .unresolved_order_handoffs()
+            .and_then(|handoffs| Ok((handoffs, host.human_handoff_waits()?)))
+        {
+            Ok(read) => read,
             Err(error) => {
                 report.refuse("human_orders", "HUMAN_HANDOFFS_NOT_READ", &error);
                 return Ok(());
             }
         };
+        // A wait restated only when what holds it changes: its code, or its cause's first two
+        // words (a cause may carry the instant it was read at).
+        fn head(cause: &str) -> Vec<&str> {
+            cause.splitn(3, ": ").take(2).collect()
+        }
         let now_ns = at.decision_at_ns();
         // The active HUMAN_MANUAL's version, as `place_entry` reads it: the lot an expired
         // entry names is the one its placing would have opened.
@@ -7879,6 +7901,7 @@ impl Runner {
                     expires_at_ns,
                     ..
                 } => {
+                    let waited = waits.get(command_id.as_str());
                     if now_ns > *expires_at_ns {
                         let position_id = super::human::entry_position(
                             &account,
@@ -7887,14 +7910,35 @@ impl Runner {
                             command_id.as_str(),
                             now_ns,
                         );
-                        gathered
-                            .human
-                            .push(expired(command_id.as_str(), position_id));
-                    } else if decides
-                        && let Some(resolution) =
-                            self.place_entry(host, read, &handoff, views, at, gathered, report)?
-                    {
-                        gathered.human.push(resolution);
+                        // Lead 6e 10-15: a TTL run out while a brake held it back is that
+                        // brake's refusal — the receipt names the real reason, never EXPIRY.
+                        gathered.human.push(match waited {
+                            Some(wait) => HumanResolution {
+                                command_id: command_id.as_str().to_owned(),
+                                position_id,
+                                resolution: HumanResolutionKind::Refused,
+                                cause: wait.cause.clone(),
+                                code: Some(wait.code.clone()),
+                            },
+                            None => expired(command_id.as_str(), position_id),
+                        });
+                    } else if decides {
+                        match self.place_entry(host, read, &handoff, views, at, gathered, report)? {
+                            Placing::Resolved(resolution) => gathered.human.push(resolution),
+                            Placing::Waits(refusal) => {
+                                let changed = waited.is_none_or(|wait| {
+                                    wait.code != refusal.code
+                                        || head(&wait.cause) != head(&refusal.cause)
+                                });
+                                if changed {
+                                    gathered.human_waits.push(HumanWait {
+                                        command_id: command_id.as_str().to_owned(),
+                                        code: refusal.code.to_owned(),
+                                        cause: refusal.cause,
+                                    });
+                                }
+                            }
+                        }
                     }
                 }
                 // A person's add, cancel and correction: placed by their own steps; past the TTL
@@ -7938,8 +7982,11 @@ impl Runner {
     /// instrument, the time in force, the quote, the stop line, a playbook's `X` from the zone
     /// the host holds of the instrument), the cash the account has free
     /// after the tick's earlier buys, a live account's declared caps, or the lot's opening
-    /// refused; `None` while the account's link has no frame for it this tick (asked again next
-    /// tick, its TTL permitting).
+    /// refused. A brake that needs a person refuses at once — `LIVE_OFF`, a kill or a scoped
+    /// kill, a pause, a drain; one that clears by itself holds it back, its TTL permitting
+    /// ([`Placing::Waits`], lead 6e 10-15) — the clock blocking new risk, the account's new
+    /// risk not ready otherwise (its broker cash, its tradable list), its link taking no frame
+    /// this tick.
     #[allow(clippy::too_many_arguments)]
     fn place_entry(
         &mut self,
@@ -7950,11 +7997,12 @@ impl Runner {
         at: Pit4,
         gathered: &mut Gathered,
         report: &mut TickReport,
-    ) -> Result<Option<HumanResolution>> {
+    ) -> Result<Placing> {
         use super::human::{
-            self, CASH_SHORT, EntryAsk, EntryTerms, HUMAN_MANUAL, HUMAN_ORDER_BLOCKED,
-            HUMAN_ORDER_ISSUED, HUMAN_ORDER_UNPLACEABLE, HUMAN_PACKAGE_NOT_ACTIVE, HumanRefusal,
-            NEW_RISK_NOT_READY, QUOTE_ABSENT, QUOTE_UNUSABLE,
+            self, CASH_SHORT, CLOCK_BLOCKS_NEW_RISK, EntryAsk, EntryTerms, HUMAN_MANUAL,
+            HUMAN_ORDER_BLOCKED, HUMAN_ORDER_ISSUED, HUMAN_ORDER_UNPLACEABLE,
+            HUMAN_PACKAGE_NOT_ACTIVE, HumanRefusal, NEW_RISK_NOT_READY, OUTBOX_BACKPRESSURE,
+            QUOTE_ABSENT, QUOTE_UNUSABLE,
         };
         use stock_strategy::ir::RuntimeState;
         let stock_runtime::human::HumanHandoff::Entry {
@@ -7969,7 +8017,7 @@ impl Runner {
             ..
         } = handoff
         else {
-            return Ok(None);
+            return Err(HostError::Contract("place_entry places a NEW_ENTRY"));
         };
         let now_ns = at.decision_at_ns();
         let account = read.key.account_id().to_owned();
@@ -7992,7 +8040,7 @@ impl Runner {
             now_ns,
         );
         let refused = |refusal: HumanRefusal| {
-            Some(HumanResolution {
+            Placing::Resolved(HumanResolution {
                 command_id: command_id.as_str().to_owned(),
                 position_id: position_id.clone(),
                 resolution: HumanResolutionKind::Refused,
@@ -8000,15 +8048,24 @@ impl Runner {
                 code: Some(refusal.code.to_owned()),
             })
         };
-        // The account's brakes, as the planner's gate 2 reads them, and its scoped kills.
+        // The account's brakes, as the planner's gate 2 reads them, and its scoped kills: one
+        // a person must lift refuses now, one that clears by itself holds it back (lead 6e
+        // 10-15).
         if let Err(why) = &read.new_risk {
-            return Ok(refused(HumanRefusal::new(
-                HUMAN_ORDER_BLOCKED,
-                format!("{NEW_RISK_NOT_READY}: {why}"),
-            )));
+            let blocked =
+                HumanRefusal::new(HUMAN_ORDER_BLOCKED, format!("{NEW_RISK_NOT_READY}: {why}"));
+            return Ok(if why.starts_with(crate::live_on::LIVE_OFF) {
+                refused(blocked)
+            } else {
+                Placing::Waits(blocked)
+            });
         }
         if let Some(block) = human::account_block(&read.view, instrument_id) {
-            return Ok(refused(block));
+            return Ok(if block.cause == CLOCK_BLOCKS_NEW_RISK {
+                Placing::Waits(block)
+            } else {
+                refused(block)
+            });
         }
         let Some(package) = package else {
             return Ok(refused(HumanRefusal::new(
@@ -8148,10 +8205,12 @@ impl Runner {
         if *self.rooms(host, gathered)?.of(&account) == 0 {
             report.refuse(
                 "human_orders",
-                "OUTBOX_BACKPRESSURE",
+                OUTBOX_BACKPRESSURE,
                 format!("{command_id}: the account's link takes no frame this tick"),
             );
-            return Ok(None);
+            return Ok(Placing::Waits(unplaceable(format!(
+                "{OUTBOX_BACKPRESSURE}: the account's link took no frame for the order"
+            ))));
         }
         let mut seq = cursor;
         let opened = self.manage.open_entry(
@@ -8203,7 +8262,7 @@ impl Runner {
         }
         gathered.accounts.insert(account);
         gathered.entries.push(entry.plan);
-        Ok(Some(issued))
+        Ok(Placing::Resolved(issued))
     }
 
     /// [`Rooms`] at this tick: each link's outbox room less the frames
@@ -13336,6 +13395,7 @@ impl Runner {
             cancels: std::mem::take(&mut gathered.cancels),
             holds: std::mem::take(&mut gathered.holds),
             human: std::mem::take(&mut gathered.human),
+            human_waits: std::mem::take(&mut gathered.human_waits),
         })
     }
 

@@ -54,7 +54,7 @@ pub(crate) use storage::*;
 pub use storage::{BrokerAttempt, mask_digit_runs};
 pub use tick::{
     AllocationCommit, CancelRequest, CandidateCommit, HoldRecord, HumanResolution,
-    HumanResolutionKind, OpenRun, PositionCommit, RunLink, RunOpening, RunnerState,
+    HumanResolutionKind, HumanWait, OpenRun, PositionCommit, RunLink, RunOpening, RunnerState,
     StoredCandidate, StoredPosition, TickCommit, TickReceipt,
 };
 pub use view::{

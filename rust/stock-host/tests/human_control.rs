@@ -625,8 +625,10 @@ fn a_second_on_for_the_same_declaration_is_refused_and_a_changed_one_re_approves
     assert_eq!(rows(), 2);
 
     // The credential changes under the same approval: execd reads the ON as not approved
-    // (`LIVE_CREDENTIAL_CHANGED`), so an ON for the unchanged declaration re-approves it. Any
-    // other approval code the file states leaves the ON standing (lead 6e 10-14).
+    // (`LIVE_CREDENTIAL_CHANGED`), so an ON for the unchanged declaration re-approves it; so
+    // does one whose credential binding is lost (`LIVE_CREDENTIAL_BINDING_LOST`, the bindings
+    // file deleted — lead 6e 10-15). Any other approval code the file states leaves the ON
+    // standing (lead 6e 10-14).
     let approval_code = |code: &str| {
         let mut stated = document.clone();
         stated["produced_at_ns"] = serde_json::json!(now(9).unix_ns);
@@ -656,6 +658,16 @@ fn a_second_on_for_the_same_declaration_is_refused_and_a_changed_one_re_approves
         })
     );
     assert_eq!(rows(), 3);
+    approval_code("LIVE_CREDENTIAL_BINDING_LOST");
+    let re_binding = apply(&mut surface, &mut runtime, "re-on-binding", 13);
+    assert_eq!(
+        re_binding.result,
+        Ok(HumanEffect::LiveEnable {
+            venue: "TOSS".to_owned(),
+            declaration_sha256: "c".repeat(64),
+        })
+    );
+    assert_eq!(rows(), 4);
 }
 
 /// IN-0093: a controlled shutdown is an authenticated operator command on the

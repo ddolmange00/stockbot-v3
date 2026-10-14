@@ -412,6 +412,33 @@ impl DurableExecution {
         })?)
     }
 
+    /// The person's order handoffs a tick holds back now, by command (lead 6e 10-15,
+    /// `human_handoff_waits`): what each waits on — the code and the cause it would be refused
+    /// under were its TTL to run out still waiting.
+    pub fn human_handoff_waits(&self) -> Result<BTreeMap<String, crate::execution::HumanWait>> {
+        self.runtime_seam()?;
+        Ok(self.writer.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT w.command_id, w.code, w.cause FROM human_handoff_waits w \
+                 WHERE NOT EXISTS (SELECT 1 FROM human_handoff_resolutions r \
+                                    WHERE r.command_id = w.command_id)",
+            )?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok(crate::execution::HumanWait {
+                        command_id: r.get(0)?,
+                        code: r.get(1)?,
+                        cause: r.get(2)?,
+                    })
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows
+                .into_iter()
+                .map(|wait| (wait.command_id.clone(), wait))
+                .collect())
+        })?)
+    }
+
     /// Everything a restarted runner continues from ([`RunnerState`]): the
     /// engine sequence, every candidate record with its row version, the
     /// latest Family per instrument, every position state with its cursor and

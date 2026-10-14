@@ -257,7 +257,8 @@ pub fn section_publication(
 /// The `runner_structure_confluence.v1` document of a `STRUCTURE.CONFLUENCE` fact (generation 23,
 /// SB-55), published at `published_at_ns`: the bands the runner's factory reads from it
 /// (`discovery::confluence_bands_of`, the same reading) and `quality`, the capability's state the
-/// runner judged it by (its discovery reads a `HEALTHY` one only).
+/// runner judged it by (its discovery reads a `HEALTHY` one only); and the zone a person's
+/// playbook would run on (§9-3 X3, `human::band_of_fact`, the runner's own rule).
 pub fn confluence_doc(
     fact: &NormalizedFact,
     quality: stock_domain::quality::Quality,
@@ -296,6 +297,9 @@ pub fn confluence_doc(
         bands,
         unreadable: faults.into_iter().map(|fault| fault.detail).collect(),
         published_at_ns,
+        playbook_zone: super::human::band_of_fact(fact)
+            .as_ref()
+            .map(super::human::playbook_zone),
     }
 }
 
