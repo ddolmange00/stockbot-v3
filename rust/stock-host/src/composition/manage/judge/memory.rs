@@ -3,9 +3,9 @@
 //! the sidecar is still the `ManageMemory` document; when the last slice lands these accessors
 //! read and write `JudgeMemory` (`stock_judge::migrate`) instead, and nothing else changes.
 
-use stock_judge::machines::ExitState;
+use stock_judge::machines::{ExitState, ExtendedState, LadderRearmState};
 
-use super::super::{Cause, ManagedLot};
+use super::super::{Cause, ManagedLot, RearmOff};
 
 /// The exit machine's state (map §L: `x_exit`, `ladder.exit_wanted`).
 pub(super) fn exit_state(lot: &ManagedLot) -> ExitState {
@@ -34,5 +34,42 @@ pub(super) fn set_exit_state(lot: &mut ManagedLot, state: ExitState) {
     };
     if let Some(ladder) = lot.memory.ladder.as_mut() {
         ladder.exit_wanted = wanted;
+    }
+}
+
+/// The extended machine's state (D6: `ext_unorderable`).
+pub(super) fn extended_state(lot: &ManagedLot) -> ExtendedState {
+    if lot.memory.ext_unorderable {
+        ExtendedState::BreachedUnorderable
+    } else {
+        ExtendedState::Quiet
+    }
+}
+
+/// Moves the extended machine to `state`.
+pub(super) fn set_extended_state(lot: &mut ManagedLot, state: ExtendedState) {
+    lot.memory.ext_unorderable = state == ExtendedState::BreachedUnorderable;
+}
+
+/// The re-arm latch's state (map §L: `ladder.rearm_off`); a lot without a ladder plan has none.
+pub(super) fn rearm_state(lot: &ManagedLot) -> Option<LadderRearmState> {
+    lot.memory
+        .ladder
+        .as_ref()
+        .map(|ladder| match ladder.rearm_off {
+            None => LadderRearmState::On,
+            Some(RearmOff::Kill) => LadderRearmState::OffKill,
+            Some(RearmOff::ScenarioClosed) => LadderRearmState::OffScenarioClosed,
+        })
+}
+
+/// Moves the re-arm latch to `state` (a lot without a ladder plan has none to move).
+pub(super) fn set_rearm_state(lot: &mut ManagedLot, state: LadderRearmState) {
+    if let Some(ladder) = lot.memory.ladder.as_mut() {
+        ladder.rearm_off = match state {
+            LadderRearmState::On => None,
+            LadderRearmState::OffKill => Some(RearmOff::Kill),
+            LadderRearmState::OffScenarioClosed => Some(RearmOff::ScenarioClosed),
+        };
     }
 }

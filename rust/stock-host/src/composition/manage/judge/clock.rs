@@ -18,10 +18,10 @@ use super::super::{
     Cause, InstrumentGates, Judge, ManageError, ManageGates, ManagedLot, Work, deadline_passed,
     gates_of, tape_error,
 };
-use super::effect::{self, Feed, Sell, Under};
+use super::effect::{self, Feed, Issuer, Sell, Under};
 use super::lot::LotCtx;
 use super::memory::{exit_state, set_exit_state};
-use super::request::{SellClass, SellRequest};
+use super::request::{SellClass, SellOrigin, SellRequest};
 use super::{LotLanes, lot_sources, matrix};
 
 /// The clock for `lot` at `now` (module doc).
@@ -53,21 +53,23 @@ pub(in crate::composition::manage) fn clock_tick(
         matching_ok: judge.matching_ok,
         context: judge.context(),
     };
-    let protective = |cause: Cause, clock: bool, facts: Vec<EventId>| Sell {
+    let protective = |cause: Cause, origin: SellOrigin, facts: Vec<EventId>| Sell {
         request: SellRequest {
             cause,
             class: SellClass::Protective,
             human: false,
             qty: None,
+            origin,
         },
         reason: ExitReason::Protective,
         feed: Feed::None,
         early: false,
-        clock,
         price: None,
         structure_low: None,
         facts,
         source_seq: 0,
+        details: Vec::new(),
+        issuer: Issuer::Machine,
     };
 
     if !deadline_passed(lot, now) {
@@ -83,7 +85,7 @@ pub(in crate::composition::manage) fn clock_tick(
             return Ok(());
         }
         let fact = EventId::new(format!("refused:{}", reissue.refused)).map_err(tape_error)?;
-        let sell = protective(reissue.cause, false, vec![fact]);
+        let sell = protective(reissue.cause, SellOrigin::Reissue, vec![fact]);
         if effect::sell(work, lot, judgment, &sell, &under)? {
             lot.memory.reissue = None;
         }
@@ -101,6 +103,9 @@ pub(in crate::composition::manage) fn clock_tick(
             suspected: false,
             bar: None,
             close: None,
+            ext: None,
+            command: None,
+            invalidated: None,
             now,
         };
         let lanes = LotLanes {
@@ -109,6 +114,7 @@ pub(in crate::composition::manage) fn clock_tick(
             bars: None,
             trigger_tf: package.trigger_tf,
             market_event_ns: instrument.market_event_ns,
+            extended: None,
         };
         let sources = lot_sources(judgment, Exit::ID, "clock", &lanes, calendar, now)?;
         let judged = matrix(
@@ -166,7 +172,7 @@ pub(in crate::composition::manage) fn clock_tick(
         .ok_or(ManageError::Internal("a sell row without its code"))?;
     let sell = protective(
         Cause::from_code(code)?,
-        true,
+        SellOrigin::Fallback,
         lot.memory.breach_facts.clone(),
     );
     effect::sell(work, lot, judgment, &sell, &under).map(|_| ())

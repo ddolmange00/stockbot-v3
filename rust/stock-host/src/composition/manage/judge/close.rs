@@ -41,10 +41,10 @@ use super::super::{
     moves_candidate, observation, planned, pm_link, session_interval, tape_error, trading_date,
     us_judgement_minute, x_broken, x_judged_on,
 };
-use super::effect::{self, Feed, Sell, Under};
+use super::effect::{self, Feed, Issuer, Sell, Under};
 use super::lot::LotCtx;
 use super::memory::{exit_state, set_exit_state};
-use super::request::{SellClass, SellRequest};
+use super::request::{SellClass, SellOrigin, SellRequest};
 use super::{LotLanes, lot_sources, matrix};
 
 /// What a closing judgement's arms read beyond the lot (module doc).
@@ -216,6 +216,9 @@ pub(in crate::composition::manage) fn close_tick(
             suspected: false,
             bar: None,
             close: Some(&facts),
+            ext: None,
+            command: None,
+            invalidated: None,
             now,
         };
         let lanes = LotLanes {
@@ -224,6 +227,7 @@ pub(in crate::composition::manage) fn close_tick(
             bars: None,
             trigger_tf: package.trigger_tf,
             market_event_ns: instrument.market_event_ns,
+            extended: None,
         };
         let sources = lot_sources(judgment, Exit::ID, "close_window", &lanes, calendar, now)?;
         let judged = matrix(
@@ -388,15 +392,17 @@ pub(in crate::composition::manage) fn close_tick(
             class: SellClass::Discretionary,
             human: false,
             qty: None,
+            origin: SellOrigin::Decided,
         },
         reason,
         feed: Feed::Always,
         early: true,
-        clock: false,
         price,
         structure_low: None,
         facts: read,
         source_seq,
+        details: Vec::new(),
+        issuer: Issuer::Machine,
     };
     effect::sell(work, lot, judgment, &sell, &under).map(|_| ())
 }

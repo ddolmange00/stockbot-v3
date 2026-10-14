@@ -31,35 +31,59 @@
 mod bar;
 mod clock;
 mod close;
+mod closed;
 mod effect;
+mod ext;
+mod human;
 mod levels;
 mod lot;
 mod mark;
 mod memory;
 mod request;
+mod rung;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use stock_data::calendar::MarketCalendar;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::numeric::Fixed;
-use stock_features::{AsOf, FeatureLayer, SessionActivity, Sources, Subject};
+use stock_features::{AsOf, ExtendedTape, FeatureLayer, SessionActivity, Sources, Subject};
 use stock_judge::catalogue::{Catalogue, NameKind};
-use stock_judge::machines::{Exit, Gate, Pm};
-use stock_judge::{AtomMatrix, Cell, Machine, MatrixInputBuilder, TableSet};
+use stock_judge::machines::{Exit, Extended, Gate, Ladder, LadderRearm, Pm};
+use stock_judge::{AtomMatrix, Cell, Decisions, Machine, MatrixInputBuilder, Outcome, TableSet};
 use stock_strategy::eval::{Column, Kleene};
 
-use super::{BarStore, ManageError, ManagedLot, TruthView, readable_bars, session_activity};
+use super::{
+    BarStore, Cause, HoldReason, ManageError, ManagedLot, TruthView, Work, hold_with,
+    readable_bars, session_activity,
+};
 use crate::composition::derive::{SESSION_TURNOVER, SESSION_VOLUME, TICK_RVOL};
 
 pub(super) use bar::bar_tick;
 pub(super) use clock::clock_tick;
 pub(super) use close::close_tick;
+pub(super) use closed::closed_tick;
+pub(super) use ext::ext_tick;
+pub(super) use human::human_tick;
 pub(super) use mark::mark_tick;
 
 /// The events of the exit table the host judges on so far (S6 slices: a print, a bar, the
-/// clock, the close window and the judged day's settled close).
-const EXIT_EVENTS: [&str; 5] = ["mark", "bar", "clock", "close_window", "d1_settled"];
+/// clock, the close window, the judged day's settled close, an extended session's observation,
+/// a human command and the candidate's close).
+const EXIT_EVENTS: [&str; 8] = [
+    "mark",
+    "bar",
+    "clock",
+    "close_window",
+    "d1_settled",
+    "ext",
+    "human",
+    "candidate_closed",
+];
+
+/// The events of the extended table (an extended session's observation, the first regular print
+/// after a breach the account could not order in - D6).
+const EXTENDED_EVENTS: [&str; 2] = ["ext", "first_regular_mark"];
 
 /// A host column of one subject: its value, or why it is blank.
 pub(super) type Truth<C> = fn(&C, &FeatureRow<'_>) -> Cell<bool>;
@@ -185,6 +209,28 @@ impl Judgment {
             let read = resolve::<lot::LotCtx<'static>>(catalogue, Exit::ID, event, predicates)?;
             reads.insert((Exit::ID, event), read);
         }
+        for event in EXTENDED_EVENTS {
+            let predicates = set.extended.predicates_for(Some(event));
+            let read = resolve::<lot::LotCtx<'static>>(catalogue, Extended::ID, event, predicates)?;
+            reads.insert((Extended::ID, event), read);
+        }
+        // The candidate's close: the re-arm latch (the lot) and the ladder (each rung).
+        let predicates = set.ladder_rearm.predicates_for(Some("candidate_closed"));
+        let read = resolve::<lot::LotCtx<'static>>(
+            catalogue,
+            LadderRearm::ID,
+            "candidate_closed",
+            predicates,
+        )?;
+        reads.insert((LadderRearm::ID, "candidate_closed"), read);
+        let predicates = set.ladder.predicates_for(Some("candidate_closed"));
+        let read = resolve::<rung::RungCtx<'static>>(
+            catalogue,
+            Ladder::ID,
+            "candidate_closed",
+            predicates,
+        )?;
+        reads.insert((Ladder::ID, "candidate_closed"), read);
         let predicates = set.pm.predicates_for(Some("bar"));
         let read = resolve::<lot::LotCtx<'static>>(catalogue, Pm::ID, "bar", predicates)?;
         reads.insert((Pm::ID, "bar"), read);
@@ -390,6 +436,41 @@ pub(super) struct LotLanes<'a> {
     pub(super) trigger_tf: Timeframe,
     /// The instrument's last material market event.
     pub(super) market_event_ns: Option<i64>,
+    /// The extended session observed and its tape, on an extended observation.
+    pub(super) extended: Option<(&'a str, &'a ExtendedTape)>,
+}
+
+/// Holds `lot` UNJUDGED under `cause` for each row of `decided` an unknown left undecided — the
+/// chain's, then the independent ones — named `<machine>.<row>: <atom>=<causes>,…` (once an
+/// episode, as every hold).
+pub(super) fn hold_unjudged<M: Machine>(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    cause: Cause,
+    decided: &Decisions<M>,
+) {
+    let chain = match &decided.chain {
+        Outcome::Unjudged { row, atoms } => Some((row, atoms)),
+        Outcome::Decided(_) => None,
+    };
+    let independent = decided
+        .independent_unjudged
+        .iter()
+        .map(|(row, atoms)| (row, atoms));
+    for (row, atoms) in chain.into_iter().chain(independent) {
+        let detail = atoms
+            .iter()
+            .map(|atom| format!("{}={}", atom.atom, atom.causes.join("+")))
+            .collect::<Vec<_>>()
+            .join(",");
+        hold_with(
+            work,
+            lot,
+            cause,
+            HoldReason::Unjudged,
+            Some(format!("{}.{row}: {detail}", M::ID)),
+        );
+    }
 }
 
 /// The sources the feature layer reads for `lanes` at `now`, for the columns of `reads` (module
@@ -447,6 +528,11 @@ pub(super) fn lot_sources(
         && let Some(at_ns) = lanes.market_event_ns
     {
         sources.set_market_event(market, instrument, at_ns);
+    }
+    if inputs.contains("bars_ext")
+        && let Some((session, tape)) = lanes.extended
+    {
+        sources.set_extended(market, instrument, session, tape.clone());
     }
     Ok(sources)
 }

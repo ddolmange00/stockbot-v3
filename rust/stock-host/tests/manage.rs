@@ -57,9 +57,8 @@ use stock_execution::corporate::ShareAction;
 use stock_execution::{
     AccountKey, IntentId, LotId, OrderEvent, StrategyId, StrategyIntent, TimeInForce,
 };
-use stock_host::composition::extended_tape::{
-    ExtendedObservation, KRX_AFTER, NXT_AFTER, NXT_NOT_COLLECTED,
-};
+use stock_features::{ExtendedMinute, ExtendedTape};
+use stock_host::composition::extended_tape::{KRX_AFTER, NXT_AFTER};
 use stock_host::composition::manage::DisclosureExit;
 use stock_host::composition::manage::ExtendedMark;
 use stock_host::composition::manage::{
@@ -1154,13 +1153,16 @@ impl Harness {
     /// The lot's instrument in the KRX after-market at `at`, its cumulative
     /// low `low` (a minute before), and the broker's window when `window`.
     fn extended(&mut self, at: i64, low: i64, window: bool) -> ManageBatch {
-        self.extended_as(KRX_AFTER, None, at, low, window)
+        self.extended_as(KRX_AFTER, true, at, low, window)
     }
 
+    /// The `kind` session at `at`: when `collected`, its tape holds one minute
+    /// (a minute before, low `low`, received when it ended) of a session that
+    /// started half an hour before; else the lake holds no tape of it.
     fn extended_as(
         &mut self,
         kind: &'static str,
-        cause: Option<&'static str>,
+        collected: bool,
         at: i64,
         low: i64,
         window: bool,
@@ -1171,16 +1173,19 @@ impl Harness {
             stock_data::calendar::market_tz(self.venue.market),
         )
         .date_naive();
-        let observation = ExtendedObservation {
-            session_kind: kind,
-            session_date: date,
-            ext_low: cause.is_none().then(|| self.px(low)),
-            ext_low_ns: cause.is_none().then_some(at - 60 * NS),
-            ext_last: cause.is_none().then(|| self.px(low)),
-            ext_volume: 100,
-            ext_minutes: 1,
-            ext_generation: Some(1),
-            ext_cause: cause,
+        let tape = if collected {
+            ExtendedTape::Minutes {
+                start_ns: at - 30 * MINUTE,
+                minutes: vec![ExtendedMinute {
+                    ts_ns: at - MINUTE,
+                    low: self.px(low),
+                    volume: 100,
+                    received_ns: at,
+                    revision: 0,
+                }],
+            }
+        } else {
+            ExtendedTape::NotCollected
         };
         // The observation's own session's window (KRX's and NXT's after-markets overlap from
         // 16:00), as the runner hands it (D7).
@@ -1198,7 +1203,10 @@ impl Harness {
                 &ExtendedMark {
                     market: self.venue.market,
                     instrument: INSTRUMENT,
-                    observation,
+                    session_kind: kind,
+                    session_date: date,
+                    tape: &tape,
+                    generation: Some(1),
                     window,
                 },
                 &self.calendar,
@@ -2337,7 +2345,7 @@ fn an_after_hours_breach_sells_in_the_after_market() {
 fn an_after_hours_breach_without_a_window_arms_the_deadline_and_nxt_sells_in_its_own_session() {
     let (mut h, lot) = parity();
     let at = h.at(0, "16:30:00");
-    let unprinted = h.extended_as(NXT_AFTER, Some(NXT_NOT_COLLECTED), at, 0, true);
+    let unprinted = h.extended_as(NXT_AFTER, false, at, 0, true);
     assert!(
         unprinted.outputs.is_empty(),
         "nothing printed, nothing recorded: {:?}",
@@ -2359,21 +2367,24 @@ fn an_after_hours_breach_without_a_window_arms_the_deadline_and_nxt_sells_in_its
         "the breach armed it"
     );
 
-    let nxt = h.extended_as(NXT_AFTER, None, at + 60 * NS, 1_390, true);
+    let nxt = h.extended_as(NXT_AFTER, true, at + 60 * NS, 1_390, true);
     let (cause, plan) = only_plan(&nxt);
     assert_eq!(cause, Cause::AfterHoursBreach);
     assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
     assert_eq!(plan.session, stock_execution::OrderSession::NxtAfter);
 }
 
-/// ⑦ on a KIS paper account (lead 6e 2026-10-14): KIS 모의투자 takes no
-/// after-hours order ("모의투자에서는 시간외매매는 불가"), so a paper lot's
-/// breach inside the after-market's open window sends nothing — it is held
-/// `EXT_SESSION_ORDER_UNSUPPORTED`, its detail naming the venue as the cause —
-/// and arms the protection deadline, which the next regular open answers. The
-/// Shadow account's lot in the same window sells there, as before.
+/// ⑦ on a KIS paper account (lead 6e 2026-10-14; D6 정민님 2026-10-14):
+/// KIS 모의투자 takes no after-hours order ("모의투자에서는 시간외매매는
+/// 불가"), so a paper lot's breach inside the after-market's open window sends
+/// nothing — it is held `EXT_SESSION_ORDER_UNSUPPORTED`, its detail naming the
+/// venue as the cause — and arms no deadline: the first regular print that can
+/// match judges it again. Above the stop the breach is recorded recovered
+/// (`EXT_BREACH_RECOVERED_AT_OPEN`) and nothing sells; at or under it the
+/// lot's stop breach sells on that print. The Shadow account's lot in the same
+/// window sells there, as before.
 #[test]
-fn a_paper_accounts_after_hours_breach_waits_for_the_regular_open() {
+fn a_paper_accounts_after_hours_breach_is_judged_again_at_the_regular_open() {
     let (mut h, lot) = parity();
     h.account().extended_orders = false;
     let at = h.at(0, "16:30:00");
@@ -2388,17 +2399,42 @@ fn a_paper_accounts_after_hours_breach_waits_for_the_regular_open() {
                 .contains("the account's venue takes no KRX_AFTER_MARKET order"),
         "{found:?}"
     );
-    assert!(
-        h.state(&lot).protection_due_ns().is_some(),
-        "the breach armed the deadline"
+    assert_eq!(
+        h.state(&lot).protection_due_ns(),
+        None,
+        "D6: the breach arms no deadline"
     );
     assert!(
-        plans(&h.clock(h.at(0, "19:59:00"))).is_empty(),
-        "nothing matches before the regular open"
+        plans(&h.clock(h.at(1, "09:00:01"))).is_empty(),
+        "no deadline to fall back on"
     );
-    let open = h.clock(h.at(1, "09:00:01"));
-    let (cause, plan) = only_plan(&open);
-    assert_eq!(cause, Cause::ProtectionDeadline);
+    let recovered = h.mark(INSTRUMENT, h.at(1, "09:00:02"), 1_410);
+    assert!(plans(&recovered).is_empty(), "{:?}", recovered.outputs);
+    let records: Vec<&str> = recovered
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Recorded { code, cause, .. } if *cause == Cause::AfterHoursBreach => {
+                Some(code.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(records, ["EXT_BREACH_RECOVERED_AT_OPEN"]);
+    assert!(
+        h.mark(INSTRUMENT, h.at(1, "09:00:03"), 1_411)
+            .outputs
+            .iter()
+            .all(|output| !matches!(output, ManageOutput::Recorded { .. })),
+        "judged once"
+    );
+
+    let (mut h, _) = parity();
+    h.account().extended_orders = false;
+    let at = h.at(0, "16:30:00");
+    assert!(plans(&h.extended(at, 1_390, true)).is_empty());
+    let (cause, plan) = only_plan(&h.mark(INSTRUMENT, h.at(1, "09:00:02"), 1_395));
+    assert_eq!(cause, Cause::Rule(Rule::ProtectiveStop));
     assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
     assert_eq!(plan.session, stock_execution::OrderSession::Regular);
 

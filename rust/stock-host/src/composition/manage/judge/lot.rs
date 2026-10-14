@@ -1,13 +1,17 @@
-//! A held lot as a subject of its machines (`exit` on a print and a bar, `pm` on a bar): the
-//! event it is judged on and the host's arms for it — each predicate the catalogue says the host
-//! supplies, one Rust expression over the lot's books, memory, package and gates, and on a bar
-//! over the bar's facts (`bar::BarFacts`: the forecast, the V4 structure, the playbook variant).
+//! A held lot as a subject of its machines (`exit` on a print, a bar, the clock, the close window
+//! and an extended session's observation; `pm` on a bar; `extended` on an observation and the
+//! first regular print): the event it is judged on and the host's arms for it — each predicate
+//! the catalogue says the host supplies, one Rust expression over the lot's books, memory,
+//! package and gates, and on a bar over the bar's facts (`bar::BarFacts`: the forecast, the V4
+//! structure, the playbook variant). On an extended observation the subject is the lot in that
+//! session (D7: KRX's and NXT's after-markets overlap and are judged apart).
 
 use std::collections::BTreeMap;
 
 use stock_data::calendar::{local_datetime, market_tz};
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, Price, Qty};
+use stock_execution::OrderSession;
 use stock_features::{DecisionPrice, Subject, SubjectAnchors, params};
 use stock_judge::Cell;
 use stock_judge::columns::{input_missing, input_unsupported};
@@ -21,8 +25,9 @@ use stock_position::{PositionError, PositionPhase, Sleeve, StrategyParams};
 use stock_strategy::playbook::pm::{AddTrigger, MovingAverage};
 
 use super::super::{
-    Grid, InstrumentGates, ManagedLot, PmPackage, deadline_passed, fixed_statistic,
-    ladder_legs_done, lot_playbook, playbook_risk, x_judged_on,
+    EXT_BREACH_ATR_PPM, Grid, InstrumentGates, ManagedLot, PmPackage, ProtectRequest,
+    before_rebase, deadline_passed, fixed_statistic, ladder_legs_done, lot_playbook, playbook_risk,
+    x_judged_on,
 };
 use super::bar::{BarFacts, EMPTY_LADDER_FACTS};
 use super::close::CloseFacts;
@@ -45,8 +50,25 @@ pub(in crate::composition::manage) struct LotCtx<'a> {
     pub(super) bar: Option<&'a BarFacts>,
     /// A closing judgement's facts, on the close window (and x10's on a bar).
     pub(super) close: Option<&'a CloseFacts>,
+    /// The extended session observed, on an extended observation.
+    pub(super) ext: Option<&'a ExtFacts>,
+    /// The human protective command, on a command.
+    pub(super) command: Option<&'a ProtectRequest>,
+    /// The candidate's scenario ended invalidated (`true`) or otherwise, on its close.
+    pub(super) invalidated: Option<bool>,
     /// The decision instant.
     pub(super) now: i64,
+}
+
+/// The extended session a lot is judged in (`ext_step`'s).
+pub(in crate::composition::manage) struct ExtFacts {
+    /// The session's kind (`extended_tape`'s names: `KRX_AFTER_MARKET`, `NXT_PRE` …).
+    pub(super) kind: &'static str,
+    /// Its order session; `None` for a kind no order session spells (`NXT_NOT_SUPPORTED`).
+    pub(super) session: Option<OrderSession>,
+    /// The lot's account takes orders in extended sessions (`AccountGates::extended_orders`;
+    /// KIS 모의투자 does not — D6).
+    pub(super) orders: bool,
 }
 
 /// The cause of a bar fact an arm reads and does not find (or cannot compute).
@@ -79,6 +101,20 @@ impl LotCtx<'_> {
     /// The closing judgement's facts.
     fn close(&self) -> Cell<&CloseFacts> {
         self.close.ok_or_else(|| input_missing("quote"))
+    }
+
+    /// The extended session's facts.
+    fn ext(&self) -> Cell<&ExtFacts> {
+        self.ext.ok_or_else(|| input_missing("bars_ext"))
+    }
+
+    /// The lot's ATR at entry on its stop's scale (`ext_step`: another scale is no ATR).
+    fn ext_atr(&self) -> Option<Price> {
+        let stop = self.lot.state.stop()?;
+        self.lot
+            .memory
+            .atr_at_entry
+            .filter(|atr| atr.scale() == stop.scale())
     }
 
     /// The lot's geometry at the event's price ([`LotGeometry::of`]): the memory's high water —
@@ -205,6 +241,8 @@ impl Family for LotCtx<'_> {
                 "ema21_d1",
                 "trail_swing_low",
             ],
+            // The session low's minute (`ext_low_before_rebase`; the fact a sale names).
+            ("exit" | "extended", "ext") => &["ext_low_ns"],
             _ => &[],
         }
     }
@@ -221,6 +259,8 @@ impl Family for LotCtx<'_> {
                 Ok(phase == PositionPhase::Exiting || phase.is_terminal())
             }),
             "accumulate_lot" => truth(|c, _| Ok(matches!(c.package.grid, Grid::Accumulate))),
+            "ladder_lot" => truth(|c, _| Ok(c.lot.memory.ladder.is_some())),
+            "x_model" => truth(|c, _| Ok(c.package.invalidation.is_some())),
             "ca_suspect_active" => truth(|c, _| Ok(c.lot.memory.ca_suspect_since.is_some())),
             "held_entry_withdrawal" => {
                 truth(|c, _| {
@@ -278,6 +318,29 @@ impl Family for LotCtx<'_> {
                 }))
             }),
             "x_close_to_record" => truth(|c, _| Ok(c.close()?.x_close_to_record)),
+            // ── exit on the candidate's close (candidate_closed_step) ──
+            "scenario_invalidated" => {
+                truth(|c, _| c.invalidated.ok_or_else(|| input_missing("candidate")))
+            }
+            // ── exit on a human command: the whole lot or more protects it, less reduces it ──
+            "human_protect_full" => truth(|c, _| {
+                let command = c.command.ok_or_else(|| input_missing("command"))?;
+                Ok(command.quantity.raw() >= c.lot.state.qty().raw())
+            }),
+            "human_protect_partial" => truth(|c, _| {
+                let command = c.command.ok_or_else(|| input_missing("command"))?;
+                Ok(command.quantity.raw() < c.lot.state.qty().raw())
+            }),
+            // ── extended: an extended session's observation (ext_step) ──
+            "atr_at_entry_known" => truth(|c, _| Ok(c.ext_atr().is_some())),
+            "ext_session_known" => truth(|c, _| Ok(c.ext()?.session.is_some())),
+            "account_orders_session" => truth(|c, _| Ok(c.ext()?.orders)),
+            "ext_low_before_rebase" => truth(|c, row| {
+                let at = row
+                    .number("ext_low_ns")
+                    .ok_or_else(|| input_missing("bars_ext"))?;
+                Ok(before_rebase(c.lot, at.raw()))
+            }),
             // ── pm: the V4 ladder (walk_ladder) ──
             "reverse_signal_fires" => truth(|c, _| {
                 let bar = c.bar()?;
@@ -434,6 +497,16 @@ impl Family for LotCtx<'_> {
                 c.lot.state.stop().ok_or_else(|| input_missing("package"))
             })),
             "avg_price" => Some(StateArm::Number(|c, _| Ok(c.lot.state.avg_price()))),
+            // 정민님 결정 ⑦: stop − ⌈0.3 · ATR at entry⌉ (a breach needs the full buffer).
+            "ext_breach_line" => Some(StateArm::Number(|c, _| {
+                let stop = c.lot.state.stop().ok_or_else(|| input_missing("package"))?;
+                let atr = c.ext_atr().ok_or_else(|| input_missing("atr_at_entry"))?;
+                let buffer =
+                    (i128::from(atr.raw()) * i128::from(EXT_BREACH_ATR_PPM) + 999_999) / 1_000_000;
+                let line = i64::try_from(i128::from(stop.raw()) - buffer)
+                    .map_err(|_| input_unsupported("atr_at_entry"))?;
+                Fixed::new(line, stop.scale()).map_err(|_| input_unsupported("atr_at_entry"))
+            })),
             // §7-1b: EMA20 plus `overheat_atr` D1 ATR, floored (propose_structural_add).
             "overheat_line" => Some(StateArm::Number(|c, row| {
                 let params = c.v4().ok_or_else(|| input_missing("package"))?;
@@ -478,7 +551,7 @@ impl Family for LotCtx<'_> {
         Subject {
             market: lot.market(),
             instrument: lot.instrument().to_owned(),
-            session: None,
+            session: self.ext.map(|ext| ext.kind.to_owned()),
             anchors: SubjectAnchors {
                 first_fill_ns: lot.memory.first_fill_ns,
                 entry_date: lot.memory.entry_date,

@@ -1,7 +1,10 @@
 //! A print for one held lot (preservation map A.3 `mark_step`, and `ladder_mark_step`'s exit
 //! retries `retry_x_exit` · `retry_invalidation_exit`): the exit machine on the print — the
 //! deadline's fallback (x2), the stop breach (x3), a starter's invalidation exit (x6, x6r), a
-//! decided EXIT_BY_AVG tried again (x8) — and its one sell through the gate.
+//! decided EXIT_BY_AVG tried again (x8) — and its one sell through the gate. A lot whose extended
+//! session's breach its account could not order in (D6, `BreachedUnorderable`) is judged again on
+//! the first regular print that can match, not suspected: at or under the stop x3 sells on it
+//! (e5), above it the breach is recorded recovered (e6).
 //!
 //! # Before the machine (the scheduler and the observe step, in `mark_step`'s order)
 //!
@@ -19,7 +22,7 @@ use stock_data::calendar::MarketCalendar;
 use stock_domain::numeric::Price;
 use stock_domain::time::Pit4;
 use stock_features::DecisionPrice;
-use stock_judge::machines::Exit;
+use stock_judge::machines::{Exit, Extended, ExtendedState};
 use stock_judge::{
     Machine, MachineDecisions, Outcome, RaiseContext, Subject, Verb, decide_batch, settle,
 };
@@ -27,15 +30,15 @@ use stock_position::policies::focus::Observation;
 use stock_position::{ExitReason, PositionPhase, Rule};
 
 use super::super::{
-    Cause, Grid, HoldReason, InstrumentGates, Judge, ManageError, ManageGates, ManagedLot, Mark,
-    Work, actionable, before_rebase, deadline_passed, fact_event_id, gates_of, hold, hold_with,
-    note_session, observe_focus, suspect_unrebased, tape_error,
+    Cause, Grid, HoldReason, InstrumentGates, Judge, ManageError, ManageGates, ManageOutput,
+    ManagedLot, Mark, Work, actionable, before_rebase, deadline_passed, fact_event_id, gates_of,
+    hold, note_session, observe_focus, suspect_unrebased, tape_error,
 };
-use super::effect::{self, Feed, Sell, Under};
+use super::effect::{self, Feed, Issuer, Sell, Under};
 use super::lot::LotCtx;
-use super::memory::{exit_state, set_exit_state};
-use super::request::{SellClass, SellRequest};
-use super::{LotLanes, lot_sources, matrix};
+use super::memory::{exit_state, extended_state, set_exit_state, set_extended_state};
+use super::request::{SellClass, SellOrigin, SellRequest};
+use super::{LotLanes, hold_unjudged, lot_sources, matrix};
 
 /// The exit machine on `mark` for `lot`, and its sell (module doc).
 pub(in crate::composition::manage) fn mark_tick(
@@ -118,7 +121,12 @@ pub(in crate::composition::manage) fn mark_tick(
         observed_ns: mark.fact.occurred_at_ns,
     };
     let before = exit_state(lot);
-    let decisions = {
+    let extended_before = extended_state(lot);
+    let reopen = holding
+        && !suspected
+        && judge.matching_ok
+        && extended_before == ExtendedState::BreachedUnorderable;
+    let (decisions, reopened) = {
         let ctx = LotCtx {
             lot,
             package,
@@ -127,6 +135,9 @@ pub(in crate::composition::manage) fn mark_tick(
             suspected,
             bar: None,
             close: None,
+            ext: None,
+            command: None,
+            invalidated: None,
             now,
         };
         let lanes = LotLanes {
@@ -135,6 +146,7 @@ pub(in crate::composition::manage) fn mark_tick(
             bars: None,
             trigger_tf: package.trigger_tf,
             market_event_ns: instrument.market_event_ns,
+            extended: None,
         };
         let sources = lot_sources(judgment, Exit::ID, "mark", &lanes, calendar, now)?;
         let judged = matrix(
@@ -145,44 +157,62 @@ pub(in crate::composition::manage) fn mark_tick(
             sources,
             now,
         )?;
-        decide_batch(
+        let decisions = decide_batch(
             &judgment.set().exit,
             &[Subject {
                 state: before,
                 event: Some("mark".to_owned()),
             }],
             &judged.atoms,
-        )?
+        )?;
+        let reopened = if reopen {
+            const EVENT: &str = "first_regular_mark";
+            let sources = lot_sources(judgment, Extended::ID, EVENT, &lanes, calendar, now)?;
+            let judged = matrix(
+                judgment,
+                Extended::ID,
+                EVENT,
+                std::slice::from_ref(&ctx),
+                sources,
+                now,
+            )?;
+            decide_batch(
+                &judgment.set().extended,
+                &[Subject {
+                    state: extended_before,
+                    event: Some(EVENT.to_owned()),
+                }],
+                &judged.atoms,
+            )?
+            .into_iter()
+            .next()
+        } else {
+            None
+        };
+        (decisions, reopened)
     };
     let decided = decisions
         .into_iter()
         .next()
         .ok_or(ManageError::Internal("an exit decision for no lot"))?;
-    let mut unjudged = Vec::new();
-    if let Outcome::Unjudged { row, atoms } = &decided.chain {
-        unjudged.push((row.clone(), atoms.clone()));
-    }
-    unjudged.extend(decided.independent_unjudged.iter().cloned());
-    for (row, atoms) in &unjudged {
-        let detail = atoms
-            .iter()
-            .map(|atom| format!("{}={}", atom.atom, atom.causes.join("+")))
-            .collect::<Vec<_>>()
-            .join(",");
-        hold_with(
-            work,
-            lot,
-            Cause::Lattice,
-            HoldReason::Unjudged,
-            Some(format!("{}.{row}: {detail}", Exit::ID)),
-        );
+    hold_unjudged(work, lot, Cause::Lattice, &decided);
+    if let Some(reopened) = &reopened {
+        hold_unjudged(work, lot, Cause::Lattice, reopened);
     }
     if let Outcome::Decided(decision) = &decided.chain
         && decision.next != before
     {
         set_exit_state(lot, decision.next);
     }
-    let machines = [MachineDecisions::of(&decided, before)];
+    let mut machines = vec![MachineDecisions::of(&decided, before)];
+    if let Some(reopened) = &reopened {
+        if let Outcome::Decided(decision) = &reopened.chain
+            && decision.next != extended_before
+        {
+            set_extended_state(lot, decision.next);
+        }
+        machines.push(MachineDecisions::of(reopened, extended_before));
+    }
     let no_level = |_: &str| -> Option<Price> { None };
     let as_is = |level: Price| -> Option<Price> { Some(level) };
     let settled = settle(
@@ -196,11 +226,27 @@ pub(in crate::composition::manage) fn mark_tick(
             filter_each: true,
         },
     )?;
-    if let Some((row, action)) = settled.effects.first() {
-        return Err(ManageError::Judgment(format!(
-            "{row}: `{}` is not acted on a print",
-            action.verb.spelling()
-        )));
+    for (row, action) in &settled.effects {
+        match action.verb {
+            // e6: the breach the account could not order in, recovered at the open (D6).
+            Verb::Record => work.output(ManageOutput::Recorded {
+                position_id: lot.position_id.clone(),
+                cause: Cause::AfterHoursBreach,
+                code: action.args.first().cloned().unwrap_or_default(),
+                detail: Some(format!(
+                    "the first regular print {} at {} over the stop {}",
+                    mark.price.raw(),
+                    mark.fact.occurred_at_ns,
+                    lot.state.stop().map_or(0, |stop| stop.raw())
+                )),
+            }),
+            other => {
+                return Err(ManageError::Judgment(format!(
+                    "{row}: `{}` is not acted on a print",
+                    other.spelling()
+                )));
+            }
+        }
     }
     let Some(planned) = settled.sell else {
         return Ok(());
@@ -248,15 +294,21 @@ pub(in crate::composition::manage) fn mark_tick(
             class,
             human: false,
             qty: None,
+            origin: if cause == Cause::ProtectionDeadline {
+                SellOrigin::Fallback
+            } else {
+                SellOrigin::Decided
+            },
         },
         reason,
         feed,
         early,
-        clock: cause == Cause::ProtectionDeadline,
         price: Some(price),
         structure_low: None,
         facts,
         source_seq,
+        details: Vec::new(),
+        issuer: Issuer::Machine,
     };
     let under = Under {
         gates,

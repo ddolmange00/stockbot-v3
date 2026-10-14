@@ -498,7 +498,16 @@ owner = "de"
 name = "ext_session_known"
 unknown = "skip"
 under_not = "judgment state the host always has (the calendar answers for the extended session or not): never unknown"
+protective_skip_basis = "never unknown; a session of no order session has nowhere to sell (ext_step held NXT_NOT_SUPPORTED before the deadline's sell)"
 owner = "de"
+
+[[predicate]]
+name = "ext_low_before_rebase"
+unknown = "skip"
+under_not = "unknown only without a session low, where the breach atom beside it is unknown too"
+protective_skip_basis = "a low of the old basis is read by no row (LIVE-12 before_rebase: ext_step returned on it before the deadline's sell); unknown only without a low, where the breach atom is unknown too"
+owner = "de"
+note = "the minute that set the session low (ext_low_ns) is before the lot's newest capital action (LIVE-12 before_rebase)"
 
 [[predicate]]
 name = "ext_low_lt_stop_less_buffer"
@@ -1290,24 +1299,17 @@ owner = "de"
 note = "the P request answers an extended-session breach (ext_step)"
 
 [[predicate]]
-name = "request_human"
+name = "request_binds_exit"
 unknown = "skip"
-under_not = "judgment state the host always has (the request's kind): never unknown"
+under_not = "judgment state the host always has (the request's kind, the lot's phase): never unknown"
 owner = "de"
-note = "the P or R request is a human command"
+note = "a human command for a lot already Exiting under a full exit: bound to that sell by the effector once the lot's books and the session pass (protect_step) - the ceiling, a working sell, the backoff and the ledger do not hold it"
 
 [[predicate]]
 name = "unknown_buy"
 unknown = "skip"
 owner = "de"
 note = "one of the lot's buys is in an unknown state (SB-50 has_unknown_buy)"
-
-[[predicate]]
-name = "lot_exiting"
-unknown = "skip"
-under_not = "judgment state the host always has (the lot's phase): never unknown"
-owner = "de"
-note = "the lot is Exiting under a full exit (a human command binds to that sell)"
 
 [[predicate]]
 name = "manage_window"

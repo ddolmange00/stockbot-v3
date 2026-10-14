@@ -62,11 +62,11 @@ use super::super::{
     suspect_unrebased, tape_error, to_f64, worse_of, zone_fact, zone_step,
 };
 use super::close::{CloseFacts, judged_close, record_judged_close};
-use super::effect::{self, Feed, Raise, Sell, Under};
+use super::effect::{self, Feed, Issuer, Raise, Sell, Under};
 use super::levels::level;
 use super::lot::LotCtx;
 use super::memory::{exit_state, set_exit_state};
-use super::request::{SellClass, SellRequest};
+use super::request::{SellClass, SellOrigin, SellRequest};
 use super::{LotLanes, lot_sources, matrix};
 
 /// The V4 structure when none is known (`walk_ladder`'s default).
@@ -177,11 +177,15 @@ fn bar_sell(
             class,
             human: false,
             qty: None,
+            origin: if deadline {
+                SellOrigin::Fallback
+            } else {
+                SellOrigin::Decided
+            },
         },
         reason,
         feed: if deadline { Feed::None } else { Feed::Always },
         early: matches!(cause, Cause::FailedBreakout | Cause::AnticipatoryStop),
-        clock: deadline,
         price: Some(price),
         structure_low: swing_low,
         facts: if deadline {
@@ -190,6 +194,8 @@ fn bar_sell(
             read.to_vec()
         },
         source_seq: if deadline { 0 } else { source_seq },
+        details: Vec::new(),
+        issuer: Issuer::Machine,
     })
 }
 
@@ -206,6 +212,7 @@ fn lanes<'a>(
         bars: Some(input.bars),
         trigger_tf: tf,
         market_event_ns,
+        extended: None,
     }
 }
 
@@ -314,6 +321,9 @@ pub(in crate::composition::manage) fn bar_tick(
                 suspected: false,
                 bar: None,
                 close: Some(&close_facts),
+                ext: None,
+                command: None,
+                invalidated: None,
                 now,
             };
             let lanes = lanes(lot, input, tf, instrument.market_event_ns);
@@ -406,6 +416,9 @@ pub(in crate::composition::manage) fn bar_tick(
                 suspected: false,
                 bar: None,
                 close: None,
+                ext: None,
+                command: None,
+                invalidated: None,
                 now,
             };
             let sources = lot_sources(
@@ -675,6 +688,9 @@ pub(in crate::composition::manage) fn bar_tick(
             suspected: false,
             bar: Some(&facts),
             close: None,
+            ext: None,
+            command: None,
+            invalidated: None,
             now,
         };
         let sources = lot_sources(
@@ -854,6 +870,9 @@ pub(in crate::composition::manage) fn bar_tick(
             suspected: false,
             bar: Some(&facts),
             close: None,
+            ext: None,
+            command: None,
+            invalidated: None,
             now,
         };
         let sources = lot_sources(
@@ -925,6 +944,9 @@ pub(in crate::composition::manage) fn bar_tick(
             suspected: false,
             bar: Some(&facts),
             close: None,
+            ext: None,
+            command: None,
+            invalidated: None,
             now,
         };
         let wrong = |cause: String| ManageError::Judgment(format!("{}: {cause}", add.row));

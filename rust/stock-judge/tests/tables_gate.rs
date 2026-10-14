@@ -433,3 +433,51 @@ fn property_12_refuses_a_sell_held_by_an_unknown_the_tag_let_pass() {
     Table::<Gate>::load(&table("class_add AND price_le_stop"), &catalogue, &Spelled)
         .expect("new risk may wait on an unknown");
 }
+
+/// A human command for a lot already leaving (`request_binds_exit`, `protect_step`): the lot's
+/// books and the session hold it as any protective request; the sell ceiling, the working sell,
+/// the backoff and the ledger do not - it passes to the effector, which binds it to the working
+/// exit. The same command for a lot not leaving waits for the working sell as before.
+///
+/// | # | binds | sell working | backoff | ledger 0 | ceiling 0 | matching | row |
+/// |---|---|---|---|---|---|---|---|
+/// | 0 | T | T | T | T | T | T | default (no LEDGER_BEHIND) |
+/// | 1 | T | T | F | F | F | F | g5o: SESSION_CLOSED |
+/// | 2 | F | T | F | F | F | T | g17p: cancel first, EXIT_WORKING |
+#[test]
+fn a_human_command_for_a_leaving_lot_passes_to_its_bind() {
+    let catalogue = catalogue();
+    let gate = Table::<Gate>::load(GATE, &catalogue, &Spelled).expect("gate");
+    let subjects = vec![
+        Subject {
+            state: GateState::Requested,
+            event: Some("request".to_owned()),
+        };
+        3
+    ];
+    let input = MatrixInput {
+        columns: ColumnInput::new(
+            3,
+            [
+                ("class_protective", pattern("TTT")),
+                ("request_binds_exit", pattern("TTF")),
+                ("sell_working", pattern("TTT")),
+                ("reissue_backoff_holds", pattern("TFF")),
+                ("ledger_lt_qty", pattern("TFF")),
+                ("ledger_le_zero", pattern("TFF")),
+                ("sell_ceiling_zero", pattern("TFF")),
+                ("matching_window", pattern("TFT")),
+                ("request_extended", pattern("FFF")),
+                ("contradicted", pattern("FFF")),
+                ("unknown_recovery", pattern("FFF")),
+            ],
+        )
+        .expect("columns"),
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &gate.predicates()).expect("atoms");
+    let out = decide_batch(&gate, &subjects, &atoms).expect("decided");
+    let rows: Vec<String> = out.iter().map(chain_row).collect();
+    assert_eq!(rows, ["default", "g5o", "g17p"]);
+    assert!(independent_rows(&out[0]).is_empty());
+}

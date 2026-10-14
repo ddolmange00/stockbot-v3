@@ -604,8 +604,8 @@ use stock_execution::{
     OrderSession, PreflightQuote, PriceBand, StrategyId, StrategyIntent, TimeInForce,
 };
 
-use super::extended_tape::ExtendedObservation;
 use crate::execution::extended_hours::ExtendedWindow;
+use stock_features::ExtendedTape;
 use stock_position::policies::focus::{
     self as focus_kernel, FocusEvent, FocusLevel, LevelKind, NextTakeProfit, Observation,
 };
@@ -616,11 +616,11 @@ use stock_position::policies::ladder::{LadderAddFacts, LadderFacts, LadderParams
 use stock_position::policies::pyramid::PyramidParams;
 use stock_position::{
     BrokerTruth, EntryOpen, ExitReason, FillId, ForecastLean, HoldPolicy, KillState,
-    LadderQuantities, LadderRung, LadderStage, ManageFacts, ManageFactsInput, OrderId,
-    PlannedLadder, PolicyContext, PositionError, PositionEvent, PositionIntent, PositionPhase,
-    PositionPolicy, PositionState, PromotionGate, Purpose, PyramidFacts, Ratio, ReasonCode,
-    ReconciledOrder, Reservation, ReservationClass, Rule, RungId, RungKind, RungStatus, Side,
-    Sleeve, StrategyParams, StrategyPolicy, Tp1Anchor, Transition, reduce_position,
+    LadderQuantities, LadderRung, LadderStage, OrderId, PlannedLadder, PolicyContext,
+    PositionError, PositionEvent, PositionIntent, PositionPhase, PositionPolicy, PositionState,
+    PromotionGate, Purpose, Ratio, ReasonCode, ReconciledOrder, Reservation, ReservationClass,
+    Rule, RungId, RungKind, RungStatus, Side, Sleeve, StrategyParams, Tp1Anchor, Transition,
+    reduce_position,
 };
 use stock_provider::orchestrator::health::worse_of;
 use stock_runtime::config::digest;
@@ -1093,7 +1093,7 @@ pub enum Cause {
     PlaybookInvalid(stock_strategy::playbook::pm::Invalidation),
     /// 정민님 결정 ⑦ (2026-10-13): an extended session's cumulative low went
     /// under the stop in force less [`EXT_BREACH_ATR_PPM`] of the lot's entry
-    /// ATR — the protective sell goes out in that session ([`ext_step`]).
+    /// ATR — the protective sell goes out in that session (`judge::ext`).
     AfterHoursBreach,
     /// TRADING-PIPELINE §12-1 "존이 바뀔 때마다 근거" (CODEMAP A5): the record of one zone event
     /// ([`ZoneMark`]) — a PM link with no order and no stop under it ([`zone_step`]).
@@ -1594,16 +1594,24 @@ pub struct Mark<'a> {
 }
 
 /// One held instrument's extended session as the runner read it (정민님
-/// 결정 ⑦, `extended_tape.rs`): the observation, and the broker's window
-/// holding the decision instant, if any (`execution::extended_hours`).
+/// 결정 ⑦, `extended_tape.rs`): the session, its minutes as of the decision
+/// (the feature layer reads the low), and the broker's window holding the
+/// decision instant, if any (`execution::extended_hours`).
 #[derive(Clone, Copy, Debug)]
 pub struct ExtendedMark<'a> {
     /// The market.
     pub market: MarketId,
     /// The runtime's instrument id.
     pub instrument: &'a str,
-    /// The session's observation as of the decision.
-    pub observation: ExtendedObservation,
+    /// The session's kind (`extended_tape`'s names: `KRX_AFTER_MARKET`,
+    /// `NXT_PRE`, `NXT_AFTER`, `US_PRE`, `US_AFTER`).
+    pub session_kind: &'static str,
+    /// The local trading date the session belongs to.
+    pub session_date: NaiveDate,
+    /// The session's start and its minutes, or why none.
+    pub tape: &'a ExtendedTape,
+    /// The highest bucket generation read (the fact a sale names).
+    pub generation: Option<u64>,
     /// The broker window open at the decision; `None` = no order can be
     /// sent now.
     pub window: Option<ExtendedWindow>,
@@ -2464,7 +2472,7 @@ struct IssueContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lock: Option<ProtectionLock>,
     /// The session the sell goes out for (정민님 결정 ⑦): an extended
-    /// session's after an after-hours breach ([`ext_step`]). Absent when
+    /// session's after an after-hours breach (`judge::ext`). Absent when
     /// `REGULAR`, so every sidecar written before reads and writes as it did.
     #[serde(default, skip_serializing_if = "OrderSession::is_regular")]
     session: OrderSession,
@@ -2750,6 +2758,12 @@ pub struct ManageMemory {
     /// ([`HoldReason::ScenarioInvalidated`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     x_exit: Option<Cause>,
+    /// D6 (정민님 2026-10-14): an extended session's breach the account could not order in
+    /// (KIS 모의투자) — the extended machine's `BreachedUnorderable`, judged again on the first
+    /// regular print that can match. Absent while false, so every sidecar written before reads
+    /// as it did.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ext_unorderable: bool,
     /// §4-1 "사다리 leg 가 X 위에 대기 중이면 time-stop 을 세지 않는다": the
     /// sessions after the entry's in which a ladder leg was still waiting; the
     /// time-stop's `bars_held` leaves them out. Only a `SWING_PM_V3` lot counts
@@ -3664,10 +3678,12 @@ impl ManageRuntime {
     }
 
     /// Judges one extended session (정민님 결정 ⑦) for every lot of its
-    /// instrument ([`ext_step`]): a breach of the stop less
+    /// instrument (`judge::ext`): a breach of the stop less
     /// [`EXT_BREACH_ATR_PPM`] of the entry ATR sells in that session when the
-    /// broker takes orders now, and arms the protection deadline when it does
-    /// not. A lot whose books refuse its decision is frozen alone.
+    /// broker takes orders now, and arms the protection deadline while its
+    /// window is closed; an account whose venue takes no extended order holds
+    /// it for the first regular print (D6). A lot whose books refuse its
+    /// decision is frozen alone.
     pub fn on_extended(
         &mut self,
         mark: &ExtendedMark<'_>,
@@ -3683,7 +3699,7 @@ impl ManageRuntime {
         let now = at.decision_at_ns();
         let ids = self.lots_of(mark.market, mark.instrument);
         self.instant_check(&ids, now)?;
-        let what = format!("EXTENDED {} at {now}", mark.observation.session_kind);
+        let what = format!("EXTENDED {} at {now}", mark.session_kind);
         self.run(seq, Some(now), |work| {
             for id in &ids {
                 let mut lot = work.take(id)?;
@@ -3692,7 +3708,7 @@ impl ManageRuntime {
                     &mut lot,
                     Cause::AfterHoursBreach,
                     &what,
-                    |work, lot| ext_step(work, lot, mark, calendar, gates, at),
+                    |work, lot| judge::ext_tick(work, lot, mark, calendar, gates, at),
                 );
                 work.put(lot);
                 result?;
@@ -3972,7 +3988,7 @@ impl ManageRuntime {
             let cause = protect_cause(request, &lot);
             let result = contained(work, &mut lot, cause, &what, |work, lot| {
                 same_market(calendar, lot.market())?;
-                protect_step(work, lot, request, session, gates, at, calendar)
+                judge::human_tick(work, lot, request, session, gates, at, calendar)
             });
             work.put(lot);
             result
@@ -4378,7 +4394,7 @@ impl ManageRuntime {
                 let mut lot = work.take(id)?;
                 let result = contained(work, &mut lot, Cause::LadderDiscard, &what, |work, lot| {
                     same_market(calendar, lot.market())?;
-                    candidate_closed_step(
+                    judge::closed_tick(
                         work,
                         lot,
                         invalidated,
@@ -4865,52 +4881,6 @@ fn legs_waiting(lot: &ManagedLot) -> bool {
         rung.kind() == RungKind::Ladder
             && matches!(rung.status(), RungStatus::Planned | RungStatus::Working)
     })
-}
-
-/// The lattice's facts for one decision instant. `pyramid` = ⑥.5's facts, on
-/// a bar decision of a lot whose market pyramids; `None` turns the rung off.
-fn manage_facts(
-    lot: &ManagedLot,
-    calendar: &dyn MarketCalendar,
-    now: i64,
-    forecast: Option<Forecast>,
-    pyramid: Option<PyramidFacts>,
-    ladder: Option<LadderFacts>,
-) -> Result<ManageFacts, ManageError> {
-    // The holding horizon counts from the first fill's trading day (STRATEGY
-    // §7-1 "보유"): a plan made the evening before, or on a day the market's
-    // own calendar closes (a US plan on a Sunday ET), would count early or
-    // never. The plan's day stands only until a share is held.
-    let entry_day = lot
-        .memory
-        .first_fill_ns
-        .and_then(|first| trading_date(calendar, first))
-        .or(lot.memory.entry_date);
-    let trading_days_held = match (entry_day, trading_date(calendar, now)) {
-        (Some(entry), Some(today)) => trading_days_between(calendar, entry, today)
-            .map_err(|error| ManageError::Calendar(error.to_string()))?,
-        _ => None,
-    };
-    Ok(ManageFacts::new(ManageFactsInput {
-        market: lot.market(),
-        stage: lot.memory.stage,
-        high_water: lot.memory.high_water,
-        atr_at_entry: lot.memory.atr_at_entry,
-        // §4-1: the sessions a ladder leg waited in are not counted (zero for
-        // every lot but a `SWING_PM_V3` one).
-        bars_held: lot
-            .memory
-            .bars_held()
-            .map(|bars| bars.saturating_sub(lot.memory.ladder_wait_sessions)),
-        trading_days_held,
-        entry_structure_lo: lot.memory.entry_structure_lo,
-        target_at_entry: lot.memory.target_at_entry,
-        lean: forecast.map(|forecast| forecast.lean),
-        forecast_axes: forecast.map_or(0, |forecast| forecast.axes),
-        risk_anchor_stop: lot.memory.risk_anchor,
-        pyramid,
-        ladder,
-    })?)
 }
 
 /// The latest daily higher low of `daily` (completed bars, oldest first) whose
@@ -6532,22 +6502,12 @@ fn roll_minutes(bars: &[Bar], minutes: u32) -> Vec<Bar> {
     out
 }
 
-/// A `MarketData` event. The probe key is never fed: `evaluate` reads the
-/// price and the swing low only.
+/// A `MarketData` event.
 fn market_event(ordering: OrderingKey, last: Price, structure_low: Option<Price>) -> PositionEvent {
     PositionEvent::MarketData {
         ordering,
         last,
         structure_low,
-    }
-}
-
-fn probe_key() -> OrderingKey {
-    OrderingKey {
-        engine_delivery_seq: 0,
-        priority_class: PriorityClass::HotMarket.as_u8(),
-        source_seq: 0,
-        stable_id: "probe".to_owned(),
     }
 }
 
@@ -7449,64 +7409,6 @@ fn backoff_wait_ns(refusals: u32) -> i64 {
     i64::try_from(wait.min(cap).saturating_mul(1_000_000)).unwrap_or(i64::MAX)
 }
 
-/// The `PM_PROTECTION` fallback under `cause`, in `context` (its session, its matching) and naming `facts`: the
-/// regular fallback's own, or an extended session's breach that finds the deadline passed
-/// ([`ext_step`]).
-fn fallback_in(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    account: &AccountGates,
-    now: i64,
-    (cause, context, facts): (Cause, IssueContext, Vec<EventId>),
-) -> Result<(), ManageError> {
-    if lot.memory.contradicted {
-        hold(work, lot, cause, HoldReason::LotContradiction);
-        return Ok(());
-    }
-    if !context.matching {
-        hold(work, lot, cause, HoldReason::SessionClosed);
-        return Ok(());
-    }
-    if lot.state.phase() == PositionPhase::UnknownRecovery {
-        hold(work, lot, cause, HoldReason::UnknownRecovery);
-        return Ok(());
-    }
-    if work.sell_working(lot) {
-        cancel_first(work, lot)?;
-        hold(work, lot, cause, HoldReason::ExitWorking);
-        return Ok(());
-    }
-    if let Some(refusal) = backoff_holds(lot, &context, now) {
-        hold_with(work, lot, cause, HoldReason::ReissueBackoff, Some(refusal));
-        return Ok(());
-    }
-    if ledger_check(work, lot, account, cause) <= 0 {
-        return Ok(());
-    }
-    let ordering = work.key(PriorityClass::Position, 0, format!("clock:{now}"))?;
-    let transition = reduce(
-        lot,
-        &PositionEvent::Clock {
-            ordering,
-            now_ns: now,
-        },
-        Quality::Healthy,
-        &HoldPolicy,
-    )?;
-    lot.memory.last_hold = None;
-    let decision = Decision {
-        cause,
-        actor: ActionActor::Auto,
-        facts,
-        class: PriorityClass::Position,
-        source_seq: 0,
-        at_ns: now,
-        account,
-        context,
-    };
-    absorb(work, lot, &decision, &transition)
-}
-
 // ── entries ──────────────────────────────────────────────────────────────────
 
 fn open_lot(
@@ -7742,6 +7644,7 @@ fn open_lot(
         x_confirm: None,
         x_not_ready: None,
         x_exit: None,
+        ext_unorderable: false,
         ladder_wait_sessions: 0,
         ladder_add_pivot_ns: None,
         reissue: None,
@@ -9972,262 +9875,6 @@ pub(crate) fn ext_session_of(kind: &str) -> Option<OrderSession> {
         .find(|session| !session.is_regular() && session.code() == kind)
 }
 
-/// One lot's extended session (정민님 결정 ⑦, [`Manage::on_extended`]).
-///
-/// The session's cumulative low under `stop − 0.3·ATR` (the stop in force,
-/// the lot's entry ATR — [`EXT_BREACH_ATR_PPM`]) is a breach. With the
-/// broker's window for the session open, the protective sell goes out for
-/// that session (`AFTER_H_BREACH`; a KR one as the after-market's 최유리지정가,
-/// a US one as a limit under the print — the venue prices it): the same
-/// gates as a regular breach — an exit already working is cancelled first,
-/// the reissue backoff, the ledger. Without a window — or on an account whose
-/// venue takes no extended order ([`AccountGates::extended_orders`], KIS
-/// 모의투자) — the breach is held
-/// `EXT_SESSION_ORDER_UNSUPPORTED` and arms the protection deadline, which
-/// the next window or the next regular session answers. NXT's pre- and after-market are
-/// sessions like the others (D7 2026-10-14: the Shadow venue sells on NXT's own minutes, KIS
-/// 모의투자 takes no NXT order); a lot with no entry ATR holds `EXT_ATR_UNKNOWN`; a session
-/// that printed nothing (NXT before its minutes are collected: `NXT_NOT_COLLECTED`) decides
-/// nothing and records nothing. The regular stop is not moved and never read against an
-/// extended price: the extended rule is its own, with its own buffer.
-fn ext_step(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    mark: &ExtendedMark<'_>,
-    calendar: &dyn MarketCalendar,
-    gates: &ManageGates,
-    at: Pit4,
-) -> Result<(), ManageError> {
-    if matches!(
-        lot.state.phase(),
-        PositionPhase::Closed | PositionPhase::Exiting
-    ) || lot.state.qty().raw() <= 0
-    {
-        return Ok(());
-    }
-    let now = at.decision_at_ns();
-    let account = gates_of(gates, lot)?;
-    let cause = Cause::AfterHoursBreach;
-    if lot.memory.contradicted {
-        hold(work, lot, Cause::Lattice, HoldReason::LotContradiction);
-        return Ok(());
-    }
-    if lot.state.phase() == PositionPhase::UnknownRecovery {
-        hold(work, lot, Cause::Lattice, HoldReason::UnknownRecovery);
-        return Ok(());
-    }
-    let package = work.package(lot)?;
-    let Grid::Swing(params) = &package.grid else {
-        return Ok(());
-    };
-    let params = **params;
-    let observation = mark.observation;
-    let Some(low) = observation.ext_low else {
-        return Ok(());
-    };
-    let stop = lot
-        .state
-        .stop()
-        .ok_or_else(|| lot.contract("a SWING lot without a stop"))?;
-    if low.scale() != stop.scale() {
-        return Err(lot.off_grid(format!(
-            "an extended low at scale {} is not on its price grid (scale {})",
-            low.scale(),
-            stop.scale()
-        )));
-    }
-    let Some(atr) = lot
-        .memory
-        .atr_at_entry
-        .filter(|atr| atr.scale() == stop.scale())
-    else {
-        hold_with(
-            work,
-            lot,
-            cause,
-            HoldReason::ExtAtrUnknown,
-            Some(format!(
-                "{} {}",
-                observation.session_kind, observation.session_date
-            )),
-        );
-        return Ok(());
-    };
-    // stop − 0.3·ATR, the buffer rounded up (a breach needs the full buffer).
-    let buffer = (i128::from(atr.raw()) * i128::from(EXT_BREACH_ATR_PPM) + 999_999) / 1_000_000;
-    let threshold = i128::from(stop.raw()) - buffer;
-    if i128::from(low.raw()) >= threshold {
-        return Ok(());
-    }
-    // LIVE-12: a print from before the lot's newest capital action is of the
-    // old basis.
-    if observation
-        .ext_low_ns
-        .is_some_and(|at_ns| before_rebase(lot, at_ns))
-    {
-        return Ok(());
-    }
-    let Some(session) = ext_session_of(observation.session_kind) else {
-        hold_with(
-            work,
-            lot,
-            cause,
-            HoldReason::NxtNotSupported,
-            Some(format!(
-                "{} {}: low {} under the extended threshold — no order session of that kind",
-                observation.session_kind,
-                observation.session_date,
-                low.raw()
-            )),
-        );
-        return Ok(());
-    };
-    let fact = EventId::new(format!(
-        "ext:{}:{}:{}:{}:{}",
-        observation.session_kind,
-        mark.instrument,
-        observation.session_date,
-        observation.ext_low_ns.unwrap_or_default(),
-        observation.ext_generation.unwrap_or_default()
-    ))
-    .map_err(tape_error)?;
-    let read = vec![fact];
-    let evidence = format!(
-        "{} {}: low {} at {} under stop {} - {} ppm of ATR {}",
-        observation.session_kind,
-        observation.session_date,
-        low.raw(),
-        observation.ext_low_ns.unwrap_or_default(),
-        stop.raw(),
-        EXT_BREACH_ATR_PPM,
-        atr.raw()
-    );
-    let judge = Judge::new(gates, account, lot, None, now, calendar);
-    let mut context = judge.context();
-    context.session = session;
-    let armed = lot.state.protection_due_ns().is_some();
-    let window_open = account.extended_orders
-        && mark
-            .window
-            .is_some_and(|window| window.session == session && window.contains(now));
-    // D-7: the extended session's matching is its broker window.
-    context.matching = window_open;
-    let closed = if !account.extended_orders {
-        Some(format!(
-            "{evidence}; the account's venue takes no {} order (KIS 모의투자: \
-             시간외매매 불가) — the next regular session answers",
-            session.code()
-        ))
-    } else if !window_open {
-        Some(format!(
-            "{evidence}; no broker window for {} now",
-            session.code()
-        ))
-    } else {
-        None
-    };
-    // A deadline an earlier breach armed (no window then, a gate) that has passed: never through
-    // `feed_price` — its clock would fire the deadline's sell and drop it, leaving the lot EXITING
-    // with nothing sent (Mac n23). This session's window open, the deadline's sell goes out here
-    // under this breach, in this session ([`fallback_in`]); closed, it waits for the next window
-    // or the regular open.
-    if deadline_passed(lot, now) {
-        if let Some(detail) = closed {
-            hold_with(
-                work,
-                lot,
-                cause,
-                HoldReason::ExtSessionOrderUnsupported,
-                Some(detail),
-            );
-            return Ok(());
-        }
-        let mut facts = lot.memory.breach_facts.clone();
-        for fact in read {
-            if !facts.contains(&fact) {
-                facts.push(fact);
-            }
-        }
-        return fallback_in(work, lot, account, now, (cause, context, facts));
-    }
-    let held = if let Some(detail) = closed {
-        Some((HoldReason::ExtSessionOrderUnsupported, Some(detail)))
-    } else if work.sell_working(lot) {
-        cancel_first(work, lot)?;
-        Some((HoldReason::ExitWorking, None))
-    } else {
-        backoff_holds(lot, &context, now).map(|refusal| (HoldReason::ReissueBackoff, Some(refusal)))
-    };
-    let arm = match held {
-        Some((reason, detail)) => {
-            hold_with(work, lot, cause, reason, detail);
-            Some(true)
-        }
-        None if ledger_check(work, lot, account, cause) <= 0 => Some(true),
-        None => None,
-    };
-    if let Some(arm) = arm {
-        if arm && !armed {
-            feed_price(
-                work,
-                lot,
-                now,
-                0,
-                low,
-                None,
-                Quality::Healthy,
-                &read,
-                &HoldPolicy,
-            )?;
-        }
-        return Ok(());
-    }
-    let policy =
-        StrategyPolicy::with_facts(params, manage_facts(lot, calendar, now, None, None, None)?);
-    let fired = policy.evaluate(&lot.state, &market_event(probe_key(), low, None))?;
-    if fired.is_none_or(|fired| fired.rule != Rule::ProtectiveStop) {
-        // The lattice cannot see this breach (no 1R left): the deadline it
-        // arms is the answer, as for a regular mark.
-        if !armed {
-            feed_price(
-                work,
-                lot,
-                now,
-                0,
-                low,
-                None,
-                Quality::Healthy,
-                &read,
-                &HoldPolicy,
-            )?;
-        }
-        return Ok(());
-    }
-    lot.memory.last_hold = None;
-    let transition = feed_price(
-        work,
-        lot,
-        now,
-        0,
-        low,
-        None,
-        Quality::Healthy,
-        &read,
-        &policy,
-    )?;
-    let decision = Decision {
-        cause,
-        actor: ActionActor::Auto,
-        facts: read,
-        class: PriorityClass::Position,
-        source_seq: 0,
-        at_ns: now,
-        account,
-        context,
-    };
-    absorb(work, lot, &decision, &transition)
-}
-
 // ── starter lots: legs, the main entry, the scenario's end ───────────────────
 
 /// Basis points in one.
@@ -10799,8 +10446,8 @@ fn recaused<'a>(decision: &Decision<'a>, cause: Cause) -> Decision<'a> {
 }
 
 /// A starter lot's ladder on one price (`STRATEGY.md` §5-2), after the
-/// lattice had its say — an invalidation exit still wanted first
-/// ([`retry_invalidation_exit`]), then:
+/// lattice had its say — an invalidation exit still wanted first (exit x6
+/// on a print), then:
 ///
 /// * the next `PLANNED` leg whose price the market already traded through is
 ///   written off — no fill is invented at a price the order never rested at
@@ -11336,133 +10983,6 @@ fn main_step(
     }
     let legs = planned(lot, &[RungKind::Ladder]);
     discard_rungs(work, lot, &recaused(&decision, Cause::LadderDiscard), &legs)
-}
-
-/// [`ManageRuntime::on_candidate_closed`] for one starter lot: every planned
-/// rung is written off — the plan's scenario is over — and, when the
-/// scenario was invalidated, the lot leaves at the market under the
-/// discretionary gates; a gate that holds the exit keeps it wanted, and the
-/// lot's next price tries again ([`retry_invalidation_exit`]).
-#[allow(clippy::too_many_arguments)]
-fn candidate_closed_step(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    invalidated: bool,
-    evidence: &[EventId],
-    session: Option<SessionState>,
-    gates: &ManageGates,
-    at: Pit4,
-    calendar: &dyn MarketCalendar,
-) -> Result<(), ManageError> {
-    let now = at.decision_at_ns();
-    let account = gates_of(gates, lot)?;
-    let judge = Judge::new(gates, account, lot, session, now, calendar);
-    // §4-1: no scenario, no re-arm — a leg its `DAY` ended stays written off,
-    // whatever closed the scenario.
-    if work.package(lot)?.invalidation.is_some()
-        && let Some(ladder) = lot.memory.ladder.as_mut()
-        && ladder.rearm_off.is_none()
-    {
-        ladder.rearm_off = Some(RearmOff::ScenarioClosed);
-    }
-    if !lot.memory.contradicted && lot.state.phase() != PositionPhase::UnknownRecovery {
-        let decision = Decision {
-            cause: Cause::LadderDiscard,
-            actor: ActionActor::Auto,
-            facts: evidence.to_vec(),
-            class: PriorityClass::Position,
-            source_seq: 0,
-            at_ns: now,
-            account,
-            context: judge.context(),
-        };
-        let rungs = planned(lot, &[RungKind::Main, RungKind::Ladder]);
-        discard_rungs(work, lot, &decision, &rungs)?;
-    }
-    // A decided EXIT_BY_AVG already owns the lot's way out.
-    if invalidated && lot.memory.x_exit.is_none() {
-        if let Some(memory) = lot.memory.ladder.as_mut() {
-            memory.exit_wanted = true;
-        }
-        retry_invalidation_exit(work, lot, &judge, account, evidence)?;
-    }
-    Ok(())
-}
-
-/// The invalidation exit of a starter lot whose scenario ended invalidated
-/// (`STRATEGY.md` §5-2 "스타터 후 시나리오가 무효화되면 스타터도 … 청산"),
-/// under the discretionary gates; held, it stays wanted. A lot that holds no
-/// share yet only withdraws its working buys.
-fn retry_invalidation_exit(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    judge: &Judge,
-    account: &AccountGates,
-    facts: &[EventId],
-) -> Result<(), ManageError> {
-    if !lot
-        .memory
-        .ladder
-        .as_ref()
-        .is_some_and(|memory| memory.exit_wanted)
-    {
-        return Ok(());
-    }
-    if lot.state.phase().is_terminal() || lot.state.phase() == PositionPhase::Exiting {
-        if let Some(memory) = lot.memory.ladder.as_mut() {
-            memory.exit_wanted = false;
-        }
-        return Ok(());
-    }
-    let cause = Cause::ThesisInvalidated;
-    if lot.memory.contradicted {
-        hold(work, lot, cause, HoldReason::LotContradiction);
-        return Ok(());
-    }
-    if lot.state.phase() == PositionPhase::UnknownRecovery {
-        hold(work, lot, cause, HoldReason::UnknownRecovery);
-        return Ok(());
-    }
-    let held = judge
-        .hold(Action::Discretionary, true)
-        .or_else(|| work.sell_working(lot).then_some(HoldReason::ExitWorking));
-    if let Some(reason) = held {
-        hold(work, lot, cause, reason);
-        return Ok(());
-    }
-    if lot.state.qty().raw() > 0 && ledger_check(work, lot, account, cause) < lot.state.qty().raw()
-    {
-        return Ok(());
-    }
-    lot.memory.last_hold = None;
-    let decision = Decision {
-        cause,
-        actor: ActionActor::Auto,
-        facts: facts.to_vec(),
-        class: PriorityClass::Position,
-        source_seq: 0,
-        at_ns: judge.now_ns,
-        account,
-        context: judge.context(),
-    };
-    let ordering = work.key(
-        PriorityClass::Position,
-        0,
-        format!("invalidated:{}:{}", lot.lot_id.as_str(), judge.now_ns),
-    )?;
-    let transition = reduce(
-        lot,
-        &PositionEvent::ExitRequested {
-            ordering,
-            reason: ExitReason::ThesisInvalidated,
-        },
-        Quality::Healthy,
-        &HoldPolicy,
-    )?;
-    if let Some(memory) = lot.memory.ladder.as_mut() {
-        memory.exit_wanted = false;
-    }
-    absorb(work, lot, &decision, &transition)
 }
 
 /// STR-31 v1.15-b (lead 46): a ladder profile lot holding no share yet whose
@@ -12242,132 +11762,6 @@ fn protect_cause(request: &ProtectRequest, lot: &ManagedLot) -> Cause {
     } else {
         Cause::HumanReduce
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn protect_step(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    request: &ProtectRequest,
-    session: Option<SessionState>,
-    gates: &ManageGates,
-    at: Pit4,
-    calendar: &dyn MarketCalendar,
-) -> Result<(), ManageError> {
-    let now = at.decision_at_ns();
-    if now > request.expires_at_ns
-        || lot
-            .memory
-            .protect_commands
-            .contains_key(&request.command_id)
-        || lot.state.phase().is_terminal()
-    {
-        return Ok(());
-    }
-    let account = gates_of(gates, lot)?;
-    let judge = Judge::new(gates, account, lot, session, now, calendar);
-    let cause = protect_cause(request, lot);
-    let full = cause == Cause::HumanProtect;
-    if lot.memory.contradicted {
-        hold(work, lot, cause, HoldReason::LotContradiction);
-        return Ok(());
-    }
-    if !judge.matching_ok {
-        hold(work, lot, cause, HoldReason::SessionClosed);
-        return Ok(());
-    }
-    if lot.state.phase() == PositionPhase::UnknownRecovery {
-        hold(work, lot, cause, HoldReason::UnknownRecovery);
-        return Ok(());
-    }
-    if lot.state.phase() == PositionPhase::Exiting {
-        // The lot is already leaving under a full exit: the command is
-        // answered by that sell, for as long as it works.
-        let leaving = lot
-            .memory
-            .exits
-            .iter()
-            .find(|(_, ticket)| {
-                ticket.order.working()
-                    && matches!(ticket.registered, Purpose::Exit | Purpose::ProtectiveExit)
-            })
-            .map(|(intent_id, _)| intent_id.clone());
-        if let Some(intent_id) = leaving {
-            lot.memory
-                .protect_commands
-                .insert(request.command_id.clone(), intent_id);
-        }
-        return Ok(());
-    }
-    if work.sell_working(lot) {
-        cancel_first(work, lot)?;
-        hold(work, lot, cause, HoldReason::ExitWorking);
-        return Ok(());
-    }
-    let context = judge.context();
-    if let Some(refusal) = backoff_holds(lot, &context, now) {
-        hold_with(work, lot, cause, HoldReason::ReissueBackoff, Some(refusal));
-        return Ok(());
-    }
-    // A lot that holds shares sells what the durable ledger lets it; one that
-    // holds none only withdraws its working buys.
-    if lot.state.qty().raw() > 0 && ledger_check(work, lot, account, cause) <= 0 {
-        return Ok(());
-    }
-    lot.memory.last_hold = None;
-    let decision = Decision {
-        cause,
-        actor: ActionActor::Human,
-        facts: Vec::new(),
-        class: PriorityClass::Safety,
-        source_seq: 0,
-        at_ns: now,
-        account,
-        context,
-    };
-    let answered_by = decision.id(lot);
-    if full {
-        let ordering = work.key(
-            PriorityClass::Safety,
-            0,
-            format!("protect:{}", request.command_id),
-        )?;
-        let transition = reduce(
-            lot,
-            &PositionEvent::ExitRequested {
-                ordering,
-                reason: ExitReason::Protective,
-            },
-            Quality::Healthy,
-            &HoldPolicy,
-        )?;
-        absorb(work, lot, &decision, &transition)?;
-    } else {
-        emit_exit(
-            work,
-            lot,
-            &decision,
-            &Sell {
-                qty: request.quantity,
-                limit: None,
-                purpose: Purpose::ProtectiveExit,
-                registered: Purpose::Reduce,
-                stop_to: None,
-            },
-        )?;
-    }
-    // The command is answered by the sell it issued — or, for a lot with no
-    // share, by the withdrawal alone. A sell that ends unfilled opens it
-    // again (`exit_cancelled`).
-    let answer = if lot.memory.exits.contains_key(&answered_by) {
-        answered_by
-    } else {
-        String::new()
-    };
-    lot.memory
-        .protect_commands
-        .insert(request.command_id.clone(), answer);
-    Ok(())
 }
 
 /// [`ManageRuntime::on_disclosure`] for one lot: the protective column of the

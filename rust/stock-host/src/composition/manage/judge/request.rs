@@ -29,6 +29,20 @@ pub(super) enum SellClass {
     Reduce,
 }
 
+/// Where a sell comes from beyond its cause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SellOrigin {
+    /// Decided on this event (on its print, when its cause reads one).
+    Decided,
+    /// The protection deadline's fallback: the reducer's own sell on the clock (`fallback_in`) —
+    /// it answers no print, whatever its cause (an extended session's names `AFTER_H_BREACH`).
+    Fallback,
+    /// A protective sell the venue refused `STALE_POSITION_REVISION`, issued again under its
+    /// cause (`reissue_step`: the lot's books, the session, a working sell, the backoff, the
+    /// ledger — no print read).
+    Reissue,
+}
+
 /// A sell a lot's machines decided.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SellRequest {
@@ -40,6 +54,8 @@ pub(super) struct SellRequest {
     pub(super) human: bool,
     /// A reduce's quantity.
     pub(super) qty: Option<Qty>,
+    /// Where it comes from.
+    pub(super) origin: SellOrigin,
 }
 
 /// A stop raise a lot's machines decided (the gate's S).
@@ -74,8 +90,11 @@ pub(in crate::composition::manage) struct RequestCtx<'a> {
     pub(super) session: Option<SessionState>,
     /// The manage window is open (the tick's `Judge::session_ok`).
     pub(super) manage_ok: bool,
-    /// An order may match now (the tick's `Judge::matching_ok`).
+    /// An order may match now (the tick's `Judge::matching_ok`; an extended session's: its broker
+    /// window open and the account ordering in it).
     pub(super) matching_ok: bool,
+    /// The request goes out in an extended session (its issue context's session).
+    pub(super) extended: bool,
     /// The market's calendar.
     pub(super) calendar: &'a dyn MarketCalendar,
     /// The decision instant.
@@ -110,28 +129,30 @@ impl RequestCtx<'_> {
     }
 }
 
-/// Whether a sell of `cause` decides on the print it read: the stop breach, the closing
-/// judgement's retry, the early exits of a bar. A deadline, a command, a filing, a scenario's
-/// end read none.
-fn reads_print(cause: Cause) -> bool {
-    matches!(
-        cause,
-        Cause::Rule(_)
-            | Cause::ExitByAvgStopLoss
-            | Cause::ExitByAvgTakeProfit
-            | Cause::AnticipatoryStop
-            | Cause::FailedBreakout
-            | Cause::ZoneRejectTakeProfit
-            | Cause::AfterHoursBreach
-    )
+/// Whether `sell` decides on the print it read: the stop breach, the closing judgement's retry,
+/// the early exits of a bar. A deadline, a command, a filing, a scenario's end read none.
+fn reads_print(sell: &SellRequest) -> bool {
+    sell.origin == SellOrigin::Decided
+        && matches!(
+            sell.cause,
+            Cause::Rule(_)
+                | Cause::ExitByAvgStopLoss
+                | Cause::ExitByAvgTakeProfit
+                | Cause::AnticipatoryStop
+                | Cause::FailedBreakout
+                | Cause::ZoneRejectTakeProfit
+                | Cause::AfterHoursBreach
+        )
 }
 
-/// Whether a protective sell of `cause` answers a stop breach on a print (exit x3, extended e3).
-fn stop_breach(cause: Cause) -> bool {
-    matches!(
-        cause,
-        Cause::Rule(Rule::ProtectiveStop) | Cause::AfterHoursBreach
-    )
+/// Whether a protective `sell` answers a stop breach on a print (exit x3, extended e3) — the
+/// deadline's fallback and a re-issue answer none.
+fn stop_breach(sell: &SellRequest) -> bool {
+    sell.origin == SellOrigin::Decided
+        && matches!(
+            sell.cause,
+            Cause::Rule(Rule::ProtectiveStop) | Cause::AfterHoursBreach
+        )
 }
 
 impl Family for RequestCtx<'_> {
@@ -154,15 +175,18 @@ impl Family for RequestCtx<'_> {
                     Request::Sell(_) | Request::Raise(_) => Ok(false),
                 })
             }
-            "request_human" => truth(|c, _| match &c.request {
-                Request::Sell(sell) => Ok(sell.human),
+            "request_binds_exit" => truth(|c, _| match &c.request {
+                Request::Sell(sell) => {
+                    Ok(sell.human && c.lot.state.phase() == PositionPhase::Exiting)
+                }
                 Request::Raise(_) => Ok(false),
             }),
             "request_extended" => truth(|c, _| match &c.request {
-                Request::Sell(_) | Request::Raise(_) => Ok(false),
+                Request::Sell(_) => Ok(c.extended),
+                Request::Raise(_) => Ok(false),
             }),
             "request_stop_breach" => truth(|c, _| match &c.request {
-                Request::Sell(sell) => Ok(stop_breach(sell.cause)),
+                Request::Sell(sell) => Ok(stop_breach(sell)),
                 Request::Raise(_) => Ok(false),
             }),
             // ── the lot ──
@@ -170,7 +194,6 @@ impl Family for RequestCtx<'_> {
             "unknown_recovery" => {
                 truth(|c, _| Ok(c.lot.state.phase() == PositionPhase::UnknownRecovery))
             }
-            "lot_exiting" => truth(|c, _| Ok(c.lot.state.phase() == PositionPhase::Exiting)),
             "x_exit_decided" => truth(|c, _| Ok(c.lot.memory.x_exit.is_some())),
             "sell_working" => truth(|c, _| Ok(c.sell_working)),
             "reissue_backoff_holds" => truth(|c, _| Ok(c.backoff.is_some())),
@@ -201,7 +224,7 @@ impl Family for RequestCtx<'_> {
             }),
             "decision_data_actionable" => truth(|c, _| {
                 let reads = match &c.request {
-                    Request::Sell(sell) => reads_print(sell.cause),
+                    Request::Sell(sell) => reads_print(sell),
                     Request::Raise(_) => true,
                 };
                 Ok(!reads || c.price.is_some_and(|price| actionable(price.quality)))
@@ -210,7 +233,8 @@ impl Family for RequestCtx<'_> {
             "manage_window" => truth(|c, _| Ok(c.manage_ok)),
             "matching_window" => truth(|c, _| Ok(c.matching_ok)),
             "ext_order_window" => truth(|c, _| match &c.request {
-                Request::Sell(_) | Request::Raise(_) => Ok(false),
+                Request::Sell(_) => Ok(c.extended && c.matching_ok),
+                Request::Raise(_) => Ok(false),
             }),
             "session_known" => truth(|c, _| Ok(c.session.is_some())),
             "session_regular" => truth(|c, _| Ok(c.session == Some(SessionState::Regular))),

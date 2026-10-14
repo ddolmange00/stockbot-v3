@@ -32,7 +32,7 @@ code = "ADVERSE_DISCLOSURE"
 id = "x2e"
 protective = true
 event = "ext"
-when = "deadline_passed"
+when = "deadline_passed AND ext_session_known AND ext_low_lt_stop_less_buffer AND NOT ext_low_before_rebase"
 do = ["sell.protective"]
 code = "AFTER_H_BREACH"
 
