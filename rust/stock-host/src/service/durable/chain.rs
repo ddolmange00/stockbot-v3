@@ -1029,12 +1029,13 @@ impl DurableExecution {
     /// `ApprovalEvidence::none()` this is exactly `stock_execution::preflight`).
     ///
     /// For a live intent the evidence is completed here with what execd's own
-    /// book says of the pair (`chain::live_open_qty`: what live orders filled,
-    /// buys less sells — the carve-out reaches at most that),
-    /// the one ground on which an order adding no risk passes check 5 while the
-    /// account is OFF or its ON does not read (`AGENTS.md` §2).
+    /// book says of the pair (`chain::live_fills` across the pair's share
+    /// actions, [`Self::live_open`]: what live orders filled, buys less sells —
+    /// the carve-out reaches at most that), the one ground on which an order
+    /// adding no risk passes check 5 while the account is OFF or its ON does not
+    /// read (`AGENTS.md` §2).
     fn preflight_answer(
-        &self,
+        &mut self,
         request: &IntentHandoff,
         prepared: &crate::execution::PreflightInput,
         paper: Option<&PaperVenueAuthority>,
@@ -1043,18 +1044,25 @@ impl DurableExecution {
     ) -> Result<std::result::Result<PreflightPermit, PreflightDeny>> {
         let account = request.order.account_id();
         let instrument = request.order.instrument_id().as_str();
-        let (fresh, live_open) = self.writer.read(|conn| {
+        let (fresh, live_fills) = self.writer.read(|conn| {
             let fresh = chain::fresh(conn, account, instrument, now.unix_ns)?;
-            let open = if request.mode.is_real_money() {
-                chain::live_open_qty(conn, account, instrument)?
+            let fills = if request.mode.is_real_money() {
+                chain::live_fills(conn, account, instrument)?
             } else {
                 None
             };
-            Ok((fresh, open))
+            Ok((fresh, fills))
         })?;
         let approval = if request.mode.is_real_money() {
-            match live_open {
-                Some(open) => approval.clone().with_live_open_qty(open),
+            match live_fills {
+                Some((scale, fills)) => {
+                    let market = request.account().market();
+                    let open = self.live_open(account, market, instrument, &fills, now)?;
+                    let open = stock_domain::numeric::Qty::new(open, scale).map_err(|_| {
+                        HostError::Contract("the live open quantity is out of range")
+                    })?;
+                    approval.clone().with_live_open_qty(open)
+                }
                 None => approval.clone().with_live_holding(false),
             }
         } else {
@@ -1102,6 +1110,35 @@ impl DurableExecution {
             paper,
             PreflightClock::new(now.unix_ns),
         ))
+    }
+
+    /// What a live pair's `fills` (`chain::live_fills`) hold now: their signed
+    /// sum across the pair's share actions, by the rule the reconcile judges the
+    /// broker's holding by (LIVE-12, `expected_holding`) — a lot a 2:1 split
+    /// doubled is held doubled — or, when the actions cannot be stated (no
+    /// ledger read, a settlement the calendar cannot place, an unreadable
+    /// ledger), their bare sum: the bound as it was, never a looser one. Never
+    /// below zero.
+    fn live_open(
+        &mut self,
+        account: &str,
+        market: stock_domain::market::MarketId,
+        instrument: &str,
+        fills: &[(i64, i64)],
+        now: Time,
+    ) -> Result<i64> {
+        let bare = fills
+            .iter()
+            .try_fold(0_i64, |held, (_, qty)| held.checked_add(*qty))
+            .ok_or(HostError::Contract("position overflow"))?;
+        let rebased = self.share_actions.as_mut().and_then(|book| {
+            let actions = book
+                .actions(account, market, instrument, now.unix_ns)
+                .ok()?;
+            let shares: Vec<_> = actions.iter().map(|action| action.share).collect();
+            stock_execution::corporate::expected_holding(fills, &shares).ok()
+        });
+        Ok(rebased.unwrap_or(bare).max(0))
     }
 
     /// Turns execd's open cancel attempt for `id` into order events, as far as
