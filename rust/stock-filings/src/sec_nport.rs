@@ -36,6 +36,8 @@ use arrow::array::RecordBatch;
 use chrono::{Datelike, NaiveDate};
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
+pub use stock_analysis::nport::{exact_decimal, exact_sum};
+use stock_analysis::py_compat::{is_py_space as py_space, py_strip};
 use stock_analysis::relations_lake::edge_id;
 use stock_domain::canonical::{
     RELATIONS_DATASET, RelationRow, relations_batch, validate_partition,
@@ -84,21 +86,8 @@ pub const HOLDING_COLUMNS: [&str; 15] = [
 ];
 /// Edges per Arrow batch.
 pub const EDGE_CHUNK: usize = 65_536;
-/// `stock_domain::numeric` — the most decimal places a scaled value carries.
-pub const MAX_SCALE: u32 = 18;
 
 // ── Python's text rules ─────────────────────────────────────────────────────────────────────
-
-/// Python's `str.isspace()` — what `str.strip()` and `str.split()` drop: Unicode `White_Space`
-/// and the information separators U+001C–U+001F.
-pub fn py_space(c: char) -> bool {
-    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
-}
-
-/// Python's `str(value).strip()` (`as_text`).
-pub fn py_strip(text: &str) -> &str {
-    text.trim_matches(py_space)
-}
 
 /// `node(namespace, identifier)`: `<ns>:<id>` with the identifier's whitespace runs as one space
 /// (Python `" ".join(identifier.split())`); `None` for a blank identifier.
@@ -284,152 +273,6 @@ fn day_mon_year(raw: &str) -> Option<Option<NaiveDate>> {
         .position(|m| m.eq_ignore_ascii_case(month))
         .map(|i| i as u32 + 1);
     Some(month.and_then(|m| NaiveDate::from_ymd_opt(year.parse().ok()?, m, day.parse().ok()?)))
-}
-
-/// `exact_decimal`: the printed number as `(raw, scale)` — Python `Decimal(text).normalize()`
-/// (28 significant digits, half-even), the trailing zeros dropped, a scale of at most
-/// [`MAX_SCALE`] and a raw inside `i64`; else `None` (blank, not a number, not finite, too fine,
-/// too large).
-pub fn exact_decimal(text: &str) -> Option<(i64, u8)> {
-    let (negative, mut digits, mut exponent) = parse_decimal(py_strip(text))?;
-    // Leading zeros carry nothing.
-    let first = digits.iter().position(|d| *d != 0);
-    let Some(first) = first else {
-        return Some((0, 0));
-    };
-    digits.drain(..first);
-    if digits.len() > 28 {
-        let dropped = digits.split_off(28);
-        exponent += dropped.len() as i64;
-        let tail_nonzero = dropped[1..].iter().any(|d| *d != 0);
-        let round_up = match dropped[0] {
-            0..=4 => false,
-            5 if !tail_nonzero => digits.last().is_some_and(|d| d % 2 == 1),
-            _ => true,
-        };
-        if round_up {
-            let mut index = digits.len();
-            loop {
-                if index == 0 {
-                    digits.insert(0, 1);
-                    break;
-                }
-                index -= 1;
-                if digits[index] == 9 {
-                    digits[index] = 0;
-                } else {
-                    digits[index] += 1;
-                    break;
-                }
-            }
-            if digits.len() > 28 {
-                digits.pop();
-                exponent += 1;
-            }
-        }
-    }
-    while digits.last() == Some(&0) {
-        digits.pop();
-        exponent += 1;
-    }
-    let scale = (-exponent).max(0);
-    if scale > i64::from(MAX_SCALE) {
-        return None;
-    }
-    let mut raw: i128 = 0;
-    for digit in &digits {
-        raw = raw.checked_mul(10)?.checked_add(i128::from(*digit))?;
-    }
-    if exponent > 0 {
-        for _ in 0..exponent {
-            raw = raw.checked_mul(10)?;
-            if raw > i128::from(i64::MAX) + 1 {
-                return None;
-            }
-        }
-    }
-    let raw = if negative { -raw } else { raw };
-    let raw = i64::try_from(raw).ok()?;
-    Some((raw, scale as u8))
-}
-
-/// Python `Decimal(text)` grammar → (negative, coefficient digits, exponent); `None` for
-/// anything else (infinities and NaNs included — not finite). Underscores are dropped first, as
-/// the pure-Python decimal does.
-fn parse_decimal(text: &str) -> Option<(bool, Vec<u8>, i64)> {
-    let cleaned: String = text.chars().filter(|c| *c != '_').collect();
-    let mut chars = cleaned.chars().peekable();
-    let negative = match chars.peek() {
-        Some('-') => {
-            chars.next();
-            true
-        }
-        Some('+') => {
-            chars.next();
-            false
-        }
-        _ => false,
-    };
-    let mut digits = Vec::new();
-    let mut fraction = 0_i64;
-    let mut seen_point = false;
-    let mut seen_digit = false;
-    while let Some(c) = chars.peek().copied() {
-        if let Some(d) = c.to_digit(10).filter(|_| c.is_ascii_digit()) {
-            digits.push(d as u8);
-            seen_digit = true;
-            if seen_point {
-                fraction += 1;
-            }
-            chars.next();
-        } else if c == '.' && !seen_point {
-            seen_point = true;
-            chars.next();
-        } else {
-            break;
-        }
-    }
-    if !seen_digit {
-        return None;
-    }
-    let mut exponent = 0_i64;
-    if let Some(c) = chars.peek().copied()
-        && (c == 'e' || c == 'E')
-    {
-        chars.next();
-        let sign = match chars.peek() {
-            Some('-') => {
-                chars.next();
-                -1
-            }
-            Some('+') => {
-                chars.next();
-                1
-            }
-            _ => 1,
-        };
-        let mut any = false;
-        let mut value: i64 = 0;
-        while let Some(c) = chars.peek().copied() {
-            if c.is_ascii_digit() {
-                value = value
-                    .saturating_mul(10)
-                    .saturating_add(i64::from(c as u8 - b'0'));
-                any = true;
-                chars.next();
-            } else {
-                break;
-            }
-        }
-        if !any {
-            return None;
-        }
-        exponent = sign * value.min(i64::MAX / 4);
-    }
-    if chars.next().is_some() {
-        return None;
-    }
-    Some((negative, digits, exponent.saturating_sub(fraction)))
 }
 
 /// The attrs a holding's edge carries: every non-empty field, sorted, as the lake's canonical
@@ -1210,7 +1053,9 @@ fn content_digest(
 /// The edges of one filing quarter onto its partition of the canonical lake `root` (module
 /// doc): `produce` hands every edge of the quarter to the sink it is given; the partition's
 /// committed edges are kept as `(source_edge_id → revision, content digest)` only, and its
-/// batches are carried into the next generation unchanged.
+/// batches are carried into the next generation unchanged. `force_merge` reads a release the
+/// lineage already names (the symbol master resolves more funds or holdings than when it was
+/// first read).
 ///
 /// # Errors
 ///
@@ -1221,6 +1066,7 @@ pub fn commit_quarter(
     quarter: Quarter,
     revision: &str,
     stamps: Stamps,
+    force_merge: bool,
     dry_run: bool,
     produce: impl FnOnce(&mut dyn FnMut(Vec<EdgeRow>) -> Result<(), String>) -> Result<(), String>,
 ) -> Result<QuarterWrite, String> {
@@ -1237,7 +1083,7 @@ pub fn commit_quarter(
     if let Some(generation) = current {
         let manifest = read_manifest_at(root, RELATIONS_DATASET, &segment, generation)
             .map_err(|e| format!("{segment}: {e}"))?;
-        if manifest.source_revisions().iter().any(|r| r == revision) {
+        if !force_merge && manifest.source_revisions().iter().any(|r| r == revision) {
             write.known_release = true;
             produce(&mut |chunk: Vec<EdgeRow>| {
                 write.offered += chunk.len();

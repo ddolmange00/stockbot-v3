@@ -71,6 +71,13 @@ pub use dart_list_receipts::{
     validate_dart_list_receipt_row, validate_dart_list_receipts_batches,
     visit_dart_list_receipt_rows,
 };
+mod nport_contributions;
+pub use nport_contributions::{
+    NPORT_CONTRIBUTIONS_DATASET, NPORT_ROW_KINDS, NportContributionRow, nport_contribution_id,
+    nport_contributions_batch, validate_nport_contribution_row,
+    validate_nport_contributions_batches, visit_nport_contribution_rows,
+};
+use nport_contributions::{NportContributionColumns, check_nport_contribution_partition};
 mod sec_fetch_receipts;
 use sec_fetch_receipts::SecFetchReceiptColumns;
 pub use sec_fetch_receipts::{
@@ -4137,6 +4144,7 @@ pub fn has_supersedes_lineage(dataset: &str) -> bool {
             | VOLUME_PROFILES_DATASET
             | SEC_FETCH_RECEIPTS_DATASET
             | DART_LIST_RECEIPTS_DATASET
+            | NPORT_CONTRIBUTIONS_DATASET
     )
 }
 
@@ -4246,6 +4254,20 @@ fn lineage_rows(dataset: &str, batches: &[RecordBatch]) -> Result<Vec<LineageRow
                         investor_flow_logical_key(&row),
                         row.revision,
                         row.supersedes.map(str::to_owned),
+                    ));
+                    index += 1;
+                }
+            }
+            NPORT_CONTRIBUTIONS_DATASET => {
+                // A filing's part is never restated: its own id is its logical key.
+                let columns = NportContributionColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    out.push((
+                        row.contribution_id.to_owned(),
+                        row.contribution_id.to_owned(),
+                        0,
+                        None,
                     ));
                     index += 1;
                 }
@@ -4666,6 +4688,15 @@ pub fn validate_partition(
                 for position in 0..batch.num_rows() {
                     let row = columns.row(position).map_err(|err| at_row(index, err))?;
                     check_month_partition(index, partition, row.market, row.session_date)?;
+                    index += 1;
+                }
+            }
+            NPORT_CONTRIBUTIONS_DATASET => {
+                let columns = NportContributionColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    check_nport_contribution_partition(partition, &row)
+                        .map_err(|err| at_row(index, err))?;
                     index += 1;
                 }
             }

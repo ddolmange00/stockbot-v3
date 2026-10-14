@@ -605,6 +605,49 @@ pub fn relations_quarter_segment(
     ))
 }
 
+/// `source=<source_id>/period=<YYYY>q<N>` — an `nport_contributions.v1` partition
+/// (`crate::canonical::NPORT_CONTRIBUTIONS_DATASET`): the parts filed in that calendar quarter,
+/// as [`relations_quarter_segment`] partitions the same source's edges.
+pub fn nport_contributions_segment(
+    source_id: &str,
+    year: i32,
+    quarter: u8,
+) -> Result<String, DomainError> {
+    if !is_feature_set(source_id) {
+        return Err(DomainError::InvalidField {
+            field: "source_id".to_string(),
+            reason: format!("{source_id:?} is not [a-z0-9]+(_[a-z0-9]+)*"),
+        });
+    }
+    if !(0..=9999).contains(&year) || !(1..=4).contains(&quarter) {
+        return Err(DomainError::InvalidField {
+            field: "period".to_string(),
+            reason: format!("{year}q{quarter} is not a four-digit year and a quarter 1-4"),
+        });
+    }
+    Ok(format!(
+        "source={source_id}/period={}",
+        RelationsPeriod::Quarter { year, quarter }.label()
+    ))
+}
+
+/// Partition directory of `nport_contributions.v1` rows filed in `year` q`quarter`.
+///
+/// ```text
+/// lake/canonical/nport_contributions/source=sec_nport/period=2026q3
+/// ```
+pub fn nport_contributions_partition(
+    source_id: &str,
+    year: i32,
+    quarter: u8,
+) -> Result<String, DomainError> {
+    Ok(format!(
+        "{LAKE_CANONICAL}/{}/{}",
+        crate::canonical::NPORT_CONTRIBUTIONS_DATASET,
+        nport_contributions_segment(source_id, year, quarter)?
+    ))
+}
+
 /// Partition directory of a quarterly source's edges filed in `year` q`quarter`.
 ///
 /// ```text

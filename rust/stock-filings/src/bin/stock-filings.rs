@@ -61,14 +61,18 @@
 //!      time; at most --max-calls requests (the index days' too), paced with the Python SEC
 //!      client's shared lock; SEC_USER_AGENT alone from the env file, never printed; --dry-run
 //!      plans from what the lake holds, no call — the index is not read)
-//! stock-filings sec-nport --data-root <data> --env-file <env> [--period 2026q3 [--zip <file>]]
-//!     [--backfill-quarters 4] [--max-quarters 5] [--keep-cache] [--dry-run]
+//! stock-filings sec-nport --data-root <data> --env-file <env> [--period 2026q3 [--zip <file>]
+//!     | --received] [--force-merge] [--backfill-quarters 4] [--max-quarters 5] [--keep-cache]
+//!     [--dry-run]
 //!     (SEC N-PORT data sets -> relations.v1 source=sec_nport/period=<filing quarter>: the newest
 //!      listed quarter and the ones before it within --backfill-quarters the received-quarter
 //!      ledger lacks, at most --max-quarters a run, or --period; refused while a sec_nport year
 //!      partition is not moved (nport-quarters migrate); SEC_USER_AGENT from the env file, else
 //!      this process's environment, never printed; --zip = a held copy of --period's zip, no
-//!      download, the ledger not marked; --dry-run reads and counts, no commit, no ledger)
+//!      download, the ledger not marked; --received = every quarter the ledger lists, again
+//!      (the nport_contributions backfill); --force-merge reads a release the lineage already
+//!      names (funds the master resolves now get their edges); --dry-run reads and counts, no
+//!      commit, no ledger)
 //! stock-filings nport-quarters (migrate [--dry-run] | retire) --data-root <data>
 //!     (the one-time move of the sec_nport year partitions into filing-quarter partitions with
 //!      per-year parity — the source_edge_id set and the content digest before and after —
@@ -107,7 +111,8 @@ const USAGE: &str = "stock-filings treasury-yields --data-root <data> [--years 2
                      [--max-calls 500] [--dry-run] | stock-filings sec-10k \
                      --data-root <data> --env-file <env> (--all | --symbols-file <file>) \
                      [--max-calls N] [--max-mb 3000] [--dry-run] | stock-filings sec-nport \
-                     --data-root <data> --env-file <env> [--period 2026q3 [--zip <file>]] \
+                     --data-root <data> --env-file <env> [--period 2026q3 [--zip <file>] | \
+                     --received] [--force-merge] \
                      [--backfill-quarters 4] [--max-quarters 5] [--keep-cache] [--dry-run] | \
                      stock-filings nport-quarters (migrate [--dry-run] | retire) --data-root <data>";
 
@@ -1727,6 +1732,8 @@ fn sec_nport(mut args: impl Iterator<Item = String>) -> ExitCode {
     let mut options = RunOptions {
         data_root: PathBuf::new(),
         period: None,
+        received: false,
+        force_merge: false,
         zip: None,
         backfill: NPORT_BACKFILL,
         max_per_run: NPORT_MAX_PER_RUN,
@@ -1761,6 +1768,8 @@ fn sec_nport(mut args: impl Iterator<Item = String>) -> ExitCode {
                 }
             },
             "--keep-cache" => options.keep_cache = true,
+            "--received" => options.received = true,
+            "--force-merge" => options.force_merge = true,
             "--dry-run" => options.dry_run = true,
             other => {
                 eprintln!("unknown flag {other}; {USAGE}");
@@ -1772,6 +1781,10 @@ fn sec_nport(mut args: impl Iterator<Item = String>) -> ExitCode {
         eprintln!("--data-root required; {USAGE}");
         return ExitCode::from(1);
     };
+    if options.received && options.period.is_some() {
+        eprintln!("--received and --period name different quarters; {USAGE}");
+        return ExitCode::from(1);
+    }
     if options.zip.is_some() && options.period.is_none() {
         eprintln!("--zip needs --period; {USAGE}");
         return ExitCode::from(1);
@@ -1851,6 +1864,15 @@ fn sec_nport(mut args: impl Iterator<Item = String>) -> ExitCode {
                     "revised": w.revised, "held": w.held, "known_release": w.known_release,
                     "generation": w.generation,
                 })).collect::<Vec<_>>(),
+                "contributions": serde_json::json!({
+                    "filings": one.contributions.filings, "issuers": one.contributions.issuers,
+                    "issuers_resolved": one.contributions.resolved,
+                    "writes": one.contribution_writes.iter().map(|w| serde_json::json!({
+                        "partition": w.partition, "added": w.added, "held": w.held,
+                        "conflicts": w.conflicts, "known_release": w.known_release,
+                        "generation": w.generation,
+                    })).collect::<Vec<_>>(),
+                }),
                 "exit": one.exit, "error": one.error, "manifest": one.manifest,
             })
         })
