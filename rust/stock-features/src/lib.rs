@@ -49,5 +49,8 @@ pub use catalogue::{CATALOGUE, ColumnKind, ColumnSpec, NumberScale, Provision, s
 pub use families::invalid::PULLBACK_WINDOW;
 pub use families::volume;
 pub use plan::plan;
-pub use sources::{HeldBar, SessionActivity, Sources};
+pub use sources::{
+    DesignationSource, HeldBar, QuoteObservation, SessionActivity, Sources, TruthStamp,
+    ViObservation, ViObserved, ViSource,
+};
 pub use supply::{AsOf, FeatureError, FeatureLayer, Supplied};

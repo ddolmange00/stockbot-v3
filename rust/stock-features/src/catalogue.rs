@@ -111,8 +111,10 @@ pub const VI_STATES: &[&str] = &[
     "UNREADABLE",
     "LAKE_UNREADABLE",
 ];
-/// The KR designation verdict's kinds (`kr_status::Designation`).
-pub const DESIGNATION_STATES: &[&str] = &["BLOCKED", "CLEAR", "UNKNOWN"];
+/// The KR designation verdict's kinds (`kr_status::Designation`), and the reader's two unobserved
+/// answers (the gate's `observed: false` — de's Replay exemption reads them).
+pub const DESIGNATION_STATES: &[&str] =
+    &["BLOCKED", "CLEAR", "UNKNOWN", "NO_SOURCE", "NO_OBSERVATION"];
 
 /// Every column the layer supplies, by section of the predicate table.
 pub const CATALOGUE: &[ColumnSpec] = &[

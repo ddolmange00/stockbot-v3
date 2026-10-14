@@ -20,7 +20,7 @@ pub struct Subject {
     pub market: MarketId,
     /// The instrument (the venue ticker).
     pub instrument: String,
-    /// The extended session a `(lot, session)` subject is of (`KRX_AFTER_HOURS`, `NXT_AFTER`,
+    /// The extended session a `(lot, session)` subject is of (`KRX_AFTER_MARKET`, `NXT_AFTER`,
     /// `US_PRE`, `US_AFTER` — D7: the sessions overlap and are judged apart); `None` = the
     /// instrument's regular session.
     pub session: Option<String>,
