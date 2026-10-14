@@ -1693,3 +1693,73 @@ severity = "info"
 measure = ["ops_alert"]
 args = { detail = "text?" }
 name_exempt = "파이프 종료 원인 철자 — 형제 CLOSED_BY_HOST · READ_FAILED · FRAME_REJECTED"
+
+[[reason]]
+code = "LIVE_EXECD_TASK_RUN_FAILED"
+ko = "실거래 집행 예약 작업을 실행하지 못함"
+detail = "작업이 없거나 권한이 없거나 작업 스케줄러가 멈춤 — 세부는 작업 스케줄러의 답. Shadow · 모의는 그것 없이 돈다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 실행 경로 철자(병합 b3ebd4b07, supervisor::adopt · local) — 형제 EXECUTION_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_EXECD_NOT_ADOPTED"
+ko = "실거래 집행 작업을 실행했으나 제어 통로가 시한 안에 열리지 않음"
+detail = "감독기가 시작 시한 동안 제어 통로를 기다렸다 — 실거래 계좌는 그동안 쓸 수 없다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 실행 경로 철자(병합 b3ebd4b07, supervisor::adopt · local) — 형제 EXECUTION_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_EXECD_PIPE_REFUSED"
+ko = "실거래 집행의 제어 통로 주인이 선언된 격리 계정이 아니어서 쓰지 않음"
+detail = "다른 계정의 프로세스가 그 이름의 통로를 열었다 — 연결하지 않고 잠시 뒤 다시 본다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 실행 경로 철자(병합 b3ebd4b07, supervisor::adopt · local) — 형제 EXECUTION_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_EXECD_PIPE_CLOSED"
+ko = "실거래 집행이 멈춘다는 말 없이 제어 통로가 닫힘"
+detail = "프로세스가 끝났거나 통로가 끊긴 것으로 보고 재시작 예산 안에서 작업을 다시 실행한다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 실행 경로 철자(병합 b3ebd4b07, supervisor::adopt · local) — 형제 EXECUTION_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_EXECD_TASK_REFUSED"
+ko = "실거래 집행이 예약 작업의 실행 인자를 받지 않음"
+detail = "맡겨진 실행의 인자가 계약과 다르다 — 실거래 집행이 뜨지 않는다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 실행 경로 철자(병합 b3ebd4b07, supervisor::adopt · local) — 형제 EXECUTION_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "CONTROL_PEER_REFUSED"
+ko = "제어 통로의 상대가 런타임 계정이 아니어서 응답하지 않음"
+detail = "맞는 상대가 다시 붙을 때까지 한 번만 기록한다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 실행 경로 철자(병합 b3ebd4b07, supervisor::adopt · local) — 형제 EXECUTION_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "CONTROL_REQUEST_REFUSED"
+ko = "제어 통로로 온 요청을 읽지 못해 거절"
+detail = "요청 형식이 계약과 다르다 — 그 요청은 실행되지 않는다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 실행 경로 철자(병합 b3ebd4b07, supervisor::adopt · local) — 형제 EXECUTION_* · LIVE_* 와 같은 이름 규칙"

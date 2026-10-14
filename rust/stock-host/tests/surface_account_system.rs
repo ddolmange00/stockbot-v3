@@ -1548,6 +1548,62 @@ async fn stack_health_is_200_only_while_every_child_serves() {
     );
     cases.insert("execd_driver_stalled".into(), projection(status, &body));
 
+    // The adopted live execd not up (b3ebd4b07: stockctl health's UNAVAILABLE row, its report not ok) is
+    // not a stack failure on the desk (lead 2026-10-14): alone it stays 200 and says so; with any
+    // other child down it is 503 for that child, never hidden behind the live one.
+    green();
+    let mut with_live = supervisor(now_ns());
+    with_live["services"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("STOCK_EXECD_LIVE"));
+    publish("stockctl.json", &with_live);
+    publish(
+        "stock-execd-live.json",
+        &json!({
+            "service": "STOCK_EXECD_LIVE",
+            "supervisor": {"running": false, "health_stale": false, "restarts": 0,
+                           "observed_at_ns": now_ns(),
+                           "fault": "LIVE_EXECD_NOT_ADOPTED: no control pipe within 30000 ms",
+                           "adopted": {"task": "STOCK-Live-execd", "control_connected": false,
+                                       "status_file_age_ms": null}},
+            "snapshot": null,
+        }),
+    );
+    let (status, body) = http::get(addr, "/api/v1/stack/health").await;
+    assert_eq!(
+        status, 200,
+        "the live execd alone is not a stack failure: {body:#}"
+    );
+    assert_eq!(
+        body["deployments"][0]["live_execd"]["status"], "UNAVAILABLE",
+        "{body:#}"
+    );
+    assert!(
+        body["deployments"][0]["live_execd"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("LIVE_EXECD_NOT_ADOPTED"),
+        "{body:#}"
+    );
+    cases.insert("live_execd_unavailable".into(), projection(status, &body));
+    publish(
+        "stock-runtime.json",
+        &child(
+            "STOCK_RUNTIME",
+            json!({"lifecycle_state": "DRAINING", "execution_connected": true}),
+        ),
+    );
+    let (status, body) = http::get(addr, "/api/v1/stack/health").await;
+    assert_eq!(status, 503, "{body:#}");
+    let reason = body["reason"].as_str().unwrap();
+    assert!(reason.contains("stock-runtime.json DRAINING"), "{body:#}");
+    assert!(!reason.contains("stock-execd-live.json"), "{body:#}");
+    cases.insert(
+        "live_execd_unavailable_runtime_draining".into(),
+        projection(status, &body),
+    );
+
     golden("stack_health_cases", &Value::Object(cases));
     running.stop().await.unwrap();
     lock.release().unwrap();
