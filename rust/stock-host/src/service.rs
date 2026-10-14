@@ -1601,6 +1601,12 @@ impl HostService {
         }
     }
 
+    /// Runtime: the new risk of `account`'s live `BUY`s handed off on today's KST trade date
+    /// (`DurableExecution::live_new_risk_today`, the Toss venue's measure).
+    pub fn live_new_risk_today(&self, account: &str, money_scale: u8, now: Time) -> Result<i128> {
+        self.durable.live_new_risk_today(account, money_scale, now)
+    }
+
     /// Frames the live link's outbox still admits (§9-5); `None` without one.
     pub fn live_outbox_room(&self) -> Result<Option<u64>> {
         self.durable.live_outbox_room()

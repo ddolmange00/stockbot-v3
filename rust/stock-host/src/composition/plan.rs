@@ -407,6 +407,7 @@
 //! the scan's registry.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Datelike, NaiveDate};
@@ -642,6 +643,22 @@ pub struct PlanPolicy {
     /// (`StaleThresholds::quote_ns`, check 13), so the planner never grants
     /// an order preflight refuses for its quote's age. Positive.
     pub quote_max_age_ns: i64,
+    /// A live account's declared order caps ([`LiveCaps`]); `None` for every other account.
+    pub live_caps: Option<LiveCaps>,
+}
+
+/// A live account's declared order caps (`[[live]]` `order_notional_cap`,
+/// `daily_new_risk_cap`; `plan/impl/STAGE-BOUNDARIES.md` §9-1, lead 6e 10-14): the owner's own
+/// limits, so the planner holds a request to them (`live_clip`) rather than burn an intent the
+/// venue's admit refuses — the venue stays the authority (`execution::live_caps`). A clip is
+/// recorded, never a multiplier.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveCaps {
+    /// The largest new-risk order's notional, at the account's money scale.
+    pub per_order: Money,
+    /// What the daily new-risk cap leaves today, at the money scale: the cap less the day's
+    /// live `BUY`s handed off (`HostService::live_new_risk_today`), never below 0.
+    pub daily_left: Money,
 }
 
 impl PlanPolicy {
@@ -662,6 +679,7 @@ impl PlanPolicy {
             limits,
             fees,
             quote_max_age_ns,
+            live_caps: None,
         })
     }
 }
@@ -2217,6 +2235,7 @@ fn trigger_stage<'a>(
     input: &PlanInput<'a>,
     gates: &GateInput<'_>,
     seq: u64,
+    daily: &Cell<i128>,
 ) -> Result<TriggerStage<'a>, PlanError> {
     let PlanInput {
         drafts,
@@ -2265,7 +2284,10 @@ fn trigger_stage<'a>(
             standing: standing(entry, input.candidates, account, now),
         };
         let outcome = match gate::decide(request, gates, |usable, card| {
-            trigger_size(entry, usable, input, base, card)
+            match trigger_size(entry, usable, input, base, card)? {
+                Ok(sized) => live_clip(entry, sized, input.policy, daily),
+                Err(refusal) => Ok(Err(refusal)),
+            }
         })? {
             gate::Decided::Sized(sized) => {
                 claimed.insert(
@@ -2312,15 +2334,24 @@ fn plan_sides(
             "the triggers and the starters are not one account's tick".to_owned(),
         ));
     }
+    // A live account's room of the day (`live_clip`): both sides take from the one, the
+    // triggers first, each in its capital order.
+    let daily = Cell::new(
+        triggers
+            .map(|input| input.policy)
+            .or(starters.map(|input| input.policy))
+            .and_then(|policy| policy.live_caps.as_ref())
+            .map_or(i128::MAX, |caps| i128::from(caps.daily_left.raw())),
+    );
     let trigger = match triggers {
-        Some(input) => trigger_stage(input, gates, *seq)?,
+        Some(input) => trigger_stage(input, gates, *seq, &daily)?,
         None => TriggerStage {
             prepared: Vec::new(),
             outcomes: Vec::new(),
         },
     };
     let starter = match starters {
-        Some(input) => starter_stage(input, gates, *seq)?,
+        Some(input) => starter_stage(input, gates, *seq, &daily)?,
         None => StarterStage::default(),
     };
     // The account, its limits, its budget and the instant: both sides' one.
@@ -5088,6 +5119,84 @@ impl InstrumentFacts {
 /// plus the rounding the venue adds when it charges each fill its own fee
 /// rounded up — at most one unit less than one per fill, and `qty` shares fill
 /// in at most `qty` fills (module doc, "Sizing").
+/// A live account's request held to its declared caps ([`LiveCaps`], lead 6e 10-14): its
+/// shares floored to what the per-order cap and what the day's cap still leaves hold at its
+/// limit (`execution::live_caps::notional`, the venue's measure) — the owner's own limits, so
+/// the clip is recorded (`live_cap_clipped_from_qty`, the binding cap's `live_cap_order` or
+/// `live_cap_daily`), never a multiplier, and its notional, fee budget and loss follow the
+/// shares. Less than one share refuses it `CAPITAL_DENY` (`LIVE_ORDER_NOTIONAL_CAP`,
+/// `LIVE_DAILY_NEW_RISK_CAP`): no intent is burned on the venue's refusal. The day's room
+/// `daily` takes the request's notional, so a later request of the batch is held to what the
+/// earlier ones left. Any other account's request passes as it is.
+fn live_clip(
+    entry: &Prepared<'_>,
+    mut sized: Sized,
+    policy: &PlanPolicy,
+    daily: &Cell<i128>,
+) -> Result<Result<Sized, Refusal>, PlanError> {
+    let Some(caps) = &policy.live_caps else {
+        return Ok(Ok(sized));
+    };
+    let scale = sized.requested.scale();
+    let notional = |shares: i64| -> Result<i128, PlanError> {
+        crate::execution::live_caps::notional(
+            sized.limit,
+            Qty::new(shares, 0).map_err(internal)?,
+            scale,
+        )
+        .ok_or_else(|| internal("a live request's notional overflows"))
+    };
+    let per_share = notional(1)?;
+    if per_share <= 0 {
+        return Err(internal("a live request's limit has no notional"));
+    }
+    let per_order = i128::from(caps.per_order.raw());
+    let left = daily.get();
+    let (by_order, by_day) = (per_order.max(0) / per_share, left.max(0) / per_share);
+    if by_order.min(by_day) < 1 {
+        let (code, what, cap) = if by_order < 1 {
+            ("LIVE_ORDER_NOTIONAL_CAP", "per-order cap", per_order)
+        } else {
+            ("LIVE_DAILY_NEW_RISK_CAP", "daily new-risk cap", left)
+        };
+        return Ok(Err(entry.refusal(
+            Gate::Size,
+            NoTradeReason::CapitalDeny,
+            format!(
+                "{code}: the account's {what} leaves {cap} (raw, money scale {scale}), below one \
+                 share at {}",
+                sized.limit.raw()
+            ),
+        )));
+    }
+    let shares = i128::from(sized.qty);
+    let fits = by_order.min(by_day);
+    if fits < shares {
+        let money = |raw: i128| -> Result<Money, PlanError> {
+            Money::new(i64::try_from(raw).map_err(internal)?, scale).map_err(internal)
+        };
+        let clipped = i64::try_from(fits).map_err(internal)?;
+        let at_cap = notional(clipped)?;
+        let fee = fee_budget(at_cap, fits, &policy.fees);
+        let binding = if by_order <= by_day {
+            "live_cap_order"
+        } else {
+            "live_cap_daily"
+        };
+        sized
+            .evidence
+            .push(("live_cap_clipped_from_qty".into(), shares, 0));
+        sized.evidence.push((binding.into(), 1, 0));
+        sized.loss = money(i128::from(sized.loss.raw()) * fits / shares)?;
+        sized.qty = clipped;
+        sized.fee_budget = money(fee)?;
+        sized.exposure = money(at_cap)?;
+        sized.requested = money(at_cap + fee)?;
+    }
+    daily.set(left.saturating_sub(notional(sized.qty)?));
+    Ok(Ok(sized))
+}
+
 fn fee_budget(notional: i128, qty: i128, fees: &FeeSchedule) -> i128 {
     let rate = match fees {
         FeeSchedule::Kr(model) => model.commission_rate(),
@@ -5439,6 +5548,7 @@ fn starter_stage<'a>(
     input: &StarterInput<'a>,
     gates: &GateInput<'_>,
     seq: u64,
+    daily: &Cell<i128>,
 ) -> Result<StarterStage<'a>, PlanError> {
     let StarterInput {
         starters,
@@ -5533,7 +5643,16 @@ fn starter_stage<'a>(
                     entry.draft.scenario.coordinates().stop().ok_or_else(|| {
                         internal("a RISK_BASED starter passed gate 3 without a stop")
                     })?;
-                size_starter(entry, starter, usable, &plan_input, base, stop, risk_bp)
+                match size_starter(entry, starter, usable, &plan_input, base, stop, risk_bp)? {
+                    Ok(mut result) => match live_clip(entry, result.sized, policy, daily)? {
+                        Ok(sized) => {
+                            result.sized = sized;
+                            Ok(Ok(result))
+                        }
+                        Err(refusal) => Ok(Err(refusal)),
+                    },
+                    Err(refusal) => Ok(Err(refusal)),
+                }
             }
             // Unreachable from the runner (`plans_starter`): the tag's words, at the sizing.
             Sizing::TargetWeight { .. } => Ok(Err(entry.refusal(
