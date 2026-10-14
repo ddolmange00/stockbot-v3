@@ -3324,7 +3324,7 @@ fn trigger_size(
 /// `valid_until` and the decision's `now` stated as stamped, never as a
 /// computed age, so the no-trade row can be audited against
 /// `execution_truth`. Without them (`None`), the plain wording.
-fn truth_condition(
+pub(crate) fn truth_condition(
     instrument: &str,
     rows: Option<&BTreeMap<String, BrokerTruthStamp>>,
     now: i64,

@@ -130,7 +130,10 @@ pub const DRAINING: &str = "DRAINING";
 /// instrument (`KILL_SCOPE_ENGAGED: <scope>`).
 pub const KILL_SCOPE_ENGAGED: &str = "KILL_SCOPE_ENGAGED";
 /// A cause of [`HUMAN_ORDER_BLOCKED`]: the account's new risk is not ready this tick (a paper
-/// account without usable broker cash or tradable list), `NEW_RISK_NOT_READY: <why>`.
+/// account without usable broker cash or tradable list), or the instrument's broker truth is not
+/// `MATCHED` and valid at it (`NEW_RISK_NOT_READY: TRUTH_MISSING: …` — `TRUTH_LAPSED`,
+/// `TRUTH_DIVERGED`, `TRUTH_RECOVERING`, `TRUTH_UNREADABLE`, the planner's words; audit #4
+/// HIGH-1), `NEW_RISK_NOT_READY: <why>`. It clears by itself: the runner waits on it.
 pub const NEW_RISK_NOT_READY: &str = "NEW_RISK_NOT_READY";
 /// A cause of [`HUMAN_ORDER_UNPLACEABLE`]: the account's free cash does not cover the order's
 /// reservation and fee (`CASH_SHORT: …`).
