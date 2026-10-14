@@ -101,6 +101,13 @@ id = "dilution"
 ko = "사채 희석 원장"
 source = ["dilution.v1"]
 
+# 위험 요인 원장(stock_analysis::risk_factors, 8f RPT-N6) — 국장 증권신고서 투자위험요소 · 사업보고서 위험관리 절, 미장 10-K Item 1A.
+# 러너 관심 종목과 분석 · 리포트 요청 종목만 받는다. 리포트 위험 절의 위험 요인 표가 읽는다.
+[[input]]
+id = "risk_factors"
+ko = "위험 요인 원장"
+source = ["risk_factors.v1"]
+
 [[input]]
 id = "valuation"
 ko = "밸류에이션 입력"
@@ -363,6 +370,10 @@ ko = "지분 · 내부자 거래 공시 원장"
 [[source]]
 id = "dilution.v1"
 ko = "사채 희석 공시 원장"
+
+[[source]]
+id = "risk_factors.v1"
+ko = "위험 요인 공시 원장"
 
 [[source]]
 id = "opendart_disclosure_list"
