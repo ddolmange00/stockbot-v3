@@ -10,58 +10,11 @@ use std::collections::BTreeMap;
 use common::{
     COMPOSE, EXIT, EXTENDED, Spelled, catalogue, chain_row, independent_rows, num, pattern, truths,
 };
+use stock_judge::machines::{Exit, ExitState, Extended, ExtendedState};
 use stock_judge::{
     AtomMatrix, ComposeOrder, Machine, MatrixInput, Outcome, Subject, Table, decide_batch,
 };
 use stock_strategy::eval::{Column, ColumnInput};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum ExitState {
-    Holding,
-    XBrokenLoss,
-    XBrokenProfit,
-    StarterExitWanted,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Exit;
-
-impl Machine for Exit {
-    const ID: &'static str = "exit";
-    type State = ExitState;
-
-    fn states() -> &'static [(&'static str, ExitState)] {
-        &[
-            ("Holding", ExitState::Holding),
-            ("XBrokenLoss", ExitState::XBrokenLoss),
-            ("XBrokenProfit", ExitState::XBrokenProfit),
-            ("StarterExitWanted", ExitState::StarterExitWanted),
-        ]
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum ExtendedState {
-    Quiet,
-    Breached,
-    BreachedUnorderable,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Extended;
-
-impl Machine for Extended {
-    const ID: &'static str = "extended";
-    type State = ExtendedState;
-
-    fn states() -> &'static [(&'static str, ExtendedState)] {
-        &[
-            ("Quiet", ExtendedState::Quiet),
-            ("Breached", ExtendedState::Breached),
-            ("BreachedUnorderable", ExtendedState::BreachedUnorderable),
-        ]
-    }
-}
 
 #[test]
 fn the_tables_load_and_every_sell_is_ranked_by_the_compose_order() {

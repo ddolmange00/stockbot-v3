@@ -8,53 +8,12 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::{Spelled, catalogue, chain_row, pattern};
+use stock_judge::machines::{Pm, Scenario, ScenarioState};
 use stock_judge::{
     AtomMatrix, ComposeOrder, JudgeError, Machine, MatrixInput, Outcome, Subject, Table,
     decide_batch,
 };
 use stock_strategy::eval::ColumnInput;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum ScenarioState {
-    Own,
-    BrkPb,
-    Support,
-    Closed,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Scenario;
-
-impl Machine for Scenario {
-    const ID: &'static str = "scenario";
-    type State = ScenarioState;
-
-    fn states() -> &'static [(&'static str, ScenarioState)] {
-        &[
-            ("Own", ScenarioState::Own),
-            ("BrkPb", ScenarioState::BrkPb),
-            ("Support", ScenarioState::Support),
-            ("Closed", ScenarioState::Closed),
-        ]
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Plain {
-    Holding,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Pm;
-
-impl Machine for Pm {
-    const ID: &'static str = "pm";
-    type State = Plain;
-
-    fn states() -> &'static [(&'static str, Plain)] {
-        &[("Holding", Plain::Holding)]
-    }
-}
 
 const SCENARIO: &str = include_str!("../../../strategies/judge/scenario.toml");
 

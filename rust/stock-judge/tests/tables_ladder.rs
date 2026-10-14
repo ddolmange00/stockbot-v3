@@ -12,62 +12,13 @@ use std::collections::BTreeMap;
 
 use common::{COMPOSE, Spelled, catalogue, chain_row, pattern};
 use stock_domain::numeric::Fixed;
+use stock_judge::machines::{
+    Ladder, LadderRearm as Rearm, LadderRearmState as RearmState, RungState,
+};
 use stock_judge::{
     Action, AtomMatrix, ComposeOrder, Machine, MatrixInput, Outcome, Subject, Table, decide_batch,
 };
 use stock_strategy::eval::{Column, ColumnInput};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum RungState {
-    Planned,
-    Working,
-    CancelPending,
-    Filled,
-    Reaped,
-    Discarded,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Ladder;
-
-impl Machine for Ladder {
-    const ID: &'static str = "ladder";
-    type State = RungState;
-
-    fn states() -> &'static [(&'static str, RungState)] {
-        &[
-            ("Planned", RungState::Planned),
-            ("Working", RungState::Working),
-            ("CancelPending", RungState::CancelPending),
-            ("Filled", RungState::Filled),
-            ("Reaped", RungState::Reaped),
-            ("Discarded", RungState::Discarded),
-        ]
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum RearmState {
-    On,
-    OffKill,
-    OffScenarioClosed,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Rearm;
-
-impl Machine for Rearm {
-    const ID: &'static str = "ladder.rearm";
-    type State = RearmState;
-
-    fn states() -> &'static [(&'static str, RearmState)] {
-        &[
-            ("On", RearmState::On),
-            ("OffKill", RearmState::OffKill),
-            ("OffScenarioClosed", RearmState::OffScenarioClosed),
-        ]
-    }
-}
 
 const LADDER: &str = include_str!("../../../strategies/judge/ladder.toml");
 const REARM: &str = include_str!("../../../strategies/judge/ladder_rearm.toml");

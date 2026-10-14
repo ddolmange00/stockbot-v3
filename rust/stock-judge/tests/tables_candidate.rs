@@ -9,37 +9,11 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::{Spelled, catalogue, chain_row, pattern};
+use stock_judge::machines::{Candidate, CandidateState};
 use stock_judge::{
     AtomMatrix, ComposeOrder, Machine, MatrixInput, Outcome, Subject, Table, decide_batch,
 };
 use stock_strategy::eval::{Column, ColumnInput};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum CandidateState {
-    Absent,
-    Discovered,
-    Observing,
-    ScenarioReady,
-    Closed,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Candidate;
-
-impl Machine for Candidate {
-    const ID: &'static str = "candidate";
-    type State = CandidateState;
-
-    fn states() -> &'static [(&'static str, CandidateState)] {
-        &[
-            ("Absent", CandidateState::Absent),
-            ("Discovered", CandidateState::Discovered),
-            ("Observing", CandidateState::Observing),
-            ("ScenarioReady", CandidateState::ScenarioReady),
-            ("Closed", CandidateState::Closed),
-        ]
-    }
-}
 
 const CANDIDATE: &str = include_str!("../../../strategies/judge/candidate.toml");
 

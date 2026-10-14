@@ -43,11 +43,13 @@ pub mod catalogue;
 pub mod compose;
 pub mod decide;
 pub mod error;
+pub mod machines;
 pub mod matrix;
 pub mod migrate;
 pub mod property;
 mod reasons;
 pub mod table;
+pub mod tableset;
 
 pub use action::{Action, Verb};
 pub use catalogue::{Catalogue, CatalogueBuilder, CodeCatalogue, NameKind, UnknownMeaning};
@@ -60,3 +62,4 @@ pub use error::JudgeError;
 pub use matrix::{AtomMatrix, MatrixInput};
 pub use property::{Finding, Severity};
 pub use table::{Machine, Row, Table, TableHash};
+pub use tableset::TableSet;

@@ -12,35 +12,11 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::{Spelled, catalogue, chain_row, independent_rows, num, pattern};
+use stock_judge::machines::{Gate, GateState};
 use stock_judge::{
     AtomMatrix, ComposeOrder, Machine, MatrixInput, Outcome, Subject, Table, decide_batch,
 };
 use stock_strategy::eval::{Column, ColumnInput};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum GateState {
-    Requested,
-    HeldTruth,
-    HeldQuote,
-    RefusedToday,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Gate;
-
-impl Machine for Gate {
-    const ID: &'static str = "gate";
-    type State = GateState;
-
-    fn states() -> &'static [(&'static str, GateState)] {
-        &[
-            ("Requested", GateState::Requested),
-            ("HeldTruth", GateState::HeldTruth),
-            ("HeldQuote", GateState::HeldQuote),
-            ("RefusedToday", GateState::RefusedToday),
-        ]
-    }
-}
 
 const GATE: &str = include_str!("../../../strategies/judge/gate.toml");
 

@@ -9,52 +9,16 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::{COMPOSE, Spelled, catalogue, chain_row, num, pattern};
+use stock_judge::machines::{
+    ZoneAdd, ZoneAddState as AddState, ZoneResist as Resist, ZoneResistState as ResistState,
+    ZoneSupport as Support, ZoneSupportState as SupportState, ZoneTp as TakeProfit,
+    ZoneTpState as TpState,
+};
 use stock_judge::{
     AtomMatrix, ComposeOrder, Machine, MatrixInput, Outcome, Subject, Table, Verb, check_sets,
     decide_batch, machine_states,
 };
 use stock_strategy::eval::{Column, ColumnInput};
-
-macro_rules! machine {
-    ($name:ident, $state:ident, $id:literal, [$($variant:ident),+]) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-        enum $state {
-            $($variant),+
-        }
-
-        #[derive(Clone, Debug, PartialEq, Eq)]
-        struct $name;
-
-        impl Machine for $name {
-            const ID: &'static str = $id;
-            type State = $state;
-
-            fn states() -> &'static [(&'static str, $state)] {
-                &[$((stringify!($variant), $state::$variant)),+]
-            }
-        }
-    };
-}
-
-machine!(
-    Resist,
-    ResistState,
-    "zone.resist",
-    [Idle, Watching, Touched]
-);
-machine!(
-    Support,
-    SupportState,
-    "zone.support",
-    [None, Broken, Retested]
-);
-machine!(
-    ZoneAdd,
-    AddState,
-    "zone.add",
-    [None, PendingBreakout, PendingRetest]
-);
-machine!(TakeProfit, TpState, "zone.tp", [None, Pending]);
 
 const RESIST: &str = include_str!("../../../strategies/judge/zone_resist.toml");
 const SUPPORT: &str = include_str!("../../../strategies/judge/zone_support.toml");

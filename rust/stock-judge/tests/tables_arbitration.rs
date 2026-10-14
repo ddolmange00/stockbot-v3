@@ -8,25 +8,9 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::{Spelled, catalogue, chain_row, independent_rows, pattern};
+use stock_judge::machines::{Arbitration, ArbitrationState};
 use stock_judge::{AtomMatrix, ComposeOrder, Machine, MatrixInput, Subject, Table, decide_batch};
 use stock_strategy::eval::{Column, ColumnInput};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum ArbitrationState {
-    Requested,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Arbitration;
-
-impl Machine for Arbitration {
-    const ID: &'static str = "arbitration";
-    type State = ArbitrationState;
-
-    fn states() -> &'static [(&'static str, ArbitrationState)] {
-        &[("Requested", ArbitrationState::Requested)]
-    }
-}
 
 const ARBITRATION: &str = include_str!("../../../strategies/judge/arbitration.toml");
 

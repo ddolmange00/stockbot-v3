@@ -11,28 +11,12 @@ use std::collections::BTreeMap;
 
 use common::{COMPOSE, Spelled, catalogue, chain_row, independent_rows, pattern};
 use stock_domain::numeric::Price;
+use stock_judge::machines::{Invalid, InvalidState};
 use stock_judge::{
     Action, AtomMatrix, ComposeOrder, Decided, Machine, MachineDecisions, MatrixInput,
     RaiseContext, RowRef, Subject, Table, Verb, decide_batch, settle,
 };
 use stock_strategy::eval::ColumnInput;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum InvalidState {
-    Watching,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Invalid;
-
-impl Machine for Invalid {
-    const ID: &'static str = "invalid";
-    type State = InvalidState;
-
-    fn states() -> &'static [(&'static str, InvalidState)] {
-        &[("Watching", InvalidState::Watching)]
-    }
-}
 
 const INVALID: &str = include_str!("../../../strategies/judge/invalid.toml");
 

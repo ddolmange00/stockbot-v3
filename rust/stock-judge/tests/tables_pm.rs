@@ -9,28 +9,12 @@ use std::collections::BTreeMap;
 
 use common::{PM, Spelled, catalogue, chain_row, independent_rows, num, pattern};
 use stock_domain::numeric::Price;
+use stock_judge::machines::{Pm, PmState};
 use stock_judge::{
     AtomMatrix, ComposeOrder, Machine, MachineDecisions, MatrixInput, RaiseContext, Subject, Table,
     compose_add, decide_batch, settle,
 };
 use stock_strategy::eval::{Column, ColumnInput};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum PmState {
-    Live,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Pm;
-
-impl Machine for Pm {
-    const ID: &'static str = "pm";
-    type State = PmState;
-
-    fn states() -> &'static [(&'static str, PmState)] {
-        &[("Live", PmState::Live)]
-    }
-}
 
 /// | atom | 0 V4 | 1 V4 | 2 V4 | 3 PULL | 4 ACC |
 /// |---|---|---|---|---|---|
