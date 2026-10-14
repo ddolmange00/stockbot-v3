@@ -33,6 +33,13 @@
 //! | [`compaction::compact`] | rewrite the current generation with duplicates collapsed |
 //! | [`compaction::gc`] | delete superseded generations that are past their grace window |
 //!
+//! Beside them: [`reader::visit_partition`] reads a partition one batch at a
+//! time with [`reader::read_partition`]'s checks (a reader that must not hold a
+//! whole partition), and [`retire::retire_partition`] closes a partition whose
+//! rows moved to successors — named reads and commits refuse it, listing
+//! readers skip it ([`retire::is_retired`]), and [`compaction::gc_retired`]
+//! collects it, `CURRENT` included.
+//!
 //! Every reader of a daily `bars` partition reads it through
 //! [`d1_session::read_d1_partition`] (or [`d1_session::normalize_outcome`]):
 //! one bar per instrument and session date, the exchange print over migrated
@@ -75,6 +82,7 @@ pub mod price_basis;
 pub mod reader;
 pub mod recover;
 pub mod regular_session_values;
+pub mod retire;
 pub mod schema;
 pub mod volume_profiles;
 
@@ -85,13 +93,15 @@ pub use commit::{
 pub use compaction::{
     CompactionReport, DEFAULT_MIN_GRACE_NS, DeferredSweep, GcLimits, GcReport, GcRequest,
     MaintenanceFailPoint, TieBreak, TombstonePlan, compact, compact_with, gc, gc_deferred, gc_plan,
-    gc_with, plan_tombstone_purge, purge_tombstones, tombstone_planned,
+    gc_retired, gc_retired_plan, gc_with, plan_tombstone_purge, purge_tombstones,
+    tombstone_planned, tombstone_retired_planned,
 };
 pub use error::LakeError;
 pub use layout::PartitionLock;
 pub use manifest::{FileEntry, GenerationManifest, ManifestDraft};
 pub use reader::{
-    Quarantine, QuarantineReason, ReadOutcome, StringEq, Verify, read_generation, read_partition,
-    read_partition_where,
+    Quarantine, QuarantineReason, ReadOutcome, StringEq, VISIT_BATCH_ROWS, Verify, VisitError,
+    VisitOutcome, read_generation, read_partition, read_partition_where, visit_partition,
 };
 pub use recover::{RecoveryReport, recover};
+pub use retire::{RETIRED_SCHEMA, RetireRequest, RetiredMarker, is_retired, retire_partition};
