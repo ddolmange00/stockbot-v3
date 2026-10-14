@@ -91,9 +91,9 @@ def test_financial_policy_refresh_keeps_score_formula_and_old_receipt(tmp_path, 
 
 
 def test_the_request_peer_cache_scores_as_a_full_read_and_rereads_only_what_was_written(tmp_path):
-    """요청형 분석 감시 루프의 동료 캐시(``PeerCache``): 정본·순서·요약이 전체를 새로 읽은 것과 같고, 그래서 판정
-    (``metric_evaluations``)도 같다. 세대가 그대로면 다시 읽지 않고, 다른 쓰기(이 프로세스든 배치든)가 오면 바뀐
-    정본만 다시 읽어 같은 값이 된다."""
+    """요청형 분석 감시 루프의 동료 캐시(``PeerCache``): 동료 요약과 그 순서가 전체를 새로 읽은 것과 같고, 그래서 판정
+    (``metric_evaluations``)도 같다 — 정본 문서는 들지 않는다(메모리 인벤토리 #8). 세대가 그대로면 다시 읽지 않고,
+    다른 쓰기(이 프로세스든 배치든)가 오면 바뀐 정본만 다시 읽어 같은 값이 된다."""
     from tests.unit._analysis_lake import store_raw_analysis
 
     base = json.loads((_FIXTURE_ANALYSES / "KR_005930.json").read_bytes())
@@ -118,10 +118,9 @@ def test_the_request_peer_cache_scores_as_a_full_read_and_rereads_only_what_was_
         return items, analysis_scores.market_peers(items)
 
     def same_as_full(cache) -> None:
-        items, peers = cache.snapshot(tmp_path, "KR")
-        want_items, want_peers = full()
-        assert items == want_items
-        assert len(peers) == len(want_peers)
+        _, peers = cache.peers(tmp_path, "KR")
+        items, want_peers = full()
+        assert peers == want_peers
         for item in items:
             assert analysis_scores.evaluate_metrics(item.raw, peers) == analysis_scores.evaluate_metrics(
                 item.raw, want_peers), item.name
@@ -135,8 +134,8 @@ def test_the_request_peer_cache_scores_as_a_full_read_and_rereads_only_what_was_
     store("068270", 0.5)  # a new instrument
     same_as_full(cache)
     assert (cache.full_reads, cache.partial_reads) == (1, 1), "only what was written is read again"
-    items, _ = cache.snapshot(tmp_path, "KR")
-    assert [item.name for item in items] == ["KR_000660.json", "KR_005930.json", "KR_035420.json", "KR_051910.json", "KR_068270.json"]
+    _, peers = cache.peers(tmp_path, "KR")
+    assert [peer.symbol for peer in peers] == ["000660", "005930", "035420", "051910", "068270"]
 
 
 def test_scores_read_the_documents_laid_over_stage_1_and_a_new_stage_1_rereads_all(tmp_path, monkeypatch):
@@ -178,17 +177,22 @@ def test_scores_read_the_documents_laid_over_stage_1_and_a_new_stage_1_rereads_a
     assert document["analysis"]["document_sha256"] == hashlib.sha256(item.raw).hexdigest()
 
     cache = analysis_scores.PeerCache()
-    cache.snapshot(tmp_path, "KR")
-    cache.snapshot(tmp_path, "KR")
+    cache.peers(tmp_path, "KR")
+    cache.peers(tmp_path, "KR")
     assert (cache.full_reads, cache.partial_reads) == (1, 0)
     stage1["key"] = "2026-10-14:1:1:1"  # a new stage-1 run: every merged document changed
-    [again], _ = cache.snapshot(tmp_path, "KR")
+    used, [peer] = cache.peers(tmp_path, "KR")
     assert cache.full_reads == 2
-    assert "stage1:2026-10-14:1:1:1" in json.loads(again.raw)["missing_capabilities"]
+    assert (used, peer.symbol) == ("2026-10-14:1:1:1", "005930")
 
     moment = datetime(2026, 10, 14, tzinfo=UTC)
     lines: list[str] = []
     assert analysis_scores.score_symbols(tmp_path, "KR", ["005930"], now=moment, log=lines.append) == {"005930": "written"}
+    # The scored document is the one laid over the current stage 1, read for that instrument alone.
+    [current] = analysis_scores.stored_analyses(tmp_path, "KR")
+    assert "stage1:2026-10-14:1:1:1" in json.loads(current.raw)["missing_capabilities"]
+    scored = json.loads(analysis_lake.score_documents(analysis_lake_dir(tmp_path / "observe"), "KR")["005930"])
+    assert scored["analysis"]["document_sha256"] == hashlib.sha256(current.raw).hexdigest()
     assert analysis_scores.score_symbols(tmp_path, "KR", ["005930"], now=moment, log=lines.append) == {"005930": "skipped"}
     stage1["key"], stage1["refuse"] = "2026-10-15:1:1:1", True
     assert analysis_scores.score_symbols(tmp_path, "KR", ["005930"], now=moment, log=lines.append) == {"005930": "failed"}
@@ -649,6 +653,7 @@ def test_a_batch_walks_a_bucket_at_a_time_and_scores_as_one_read(tmp_path, monke
     for i, symbol in enumerate(symbols):
         doc = json.loads(json.dumps(base))
         doc["identity"] = {**doc["identity"], "symbol": symbol}
+        doc["evidence"] = {**doc["evidence"], "symbol": symbol}  # the contract ties them
         doc.pop("analysis_id", None)
         for section in ("valuation", "derived_metrics"):
             block = doc.get(section)

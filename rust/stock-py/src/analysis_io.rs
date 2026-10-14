@@ -173,7 +173,12 @@ fn analysis_deep_latest(
             (true, Some(bucket), _) => deep::check_bucket(bucket)
                 .and_then(|()| deep::read_bucket(lake, market, bucket))
                 .map(|(_, rows)| rows),
-            (false, None, None) => deep::latest(lake, market).map(|m| m.into_values().collect()),
+            // `written_since` filters a bucket at a time: only the documents that pass are held.
+            (false, None, None) => match written_since_ns {
+                Some(since) => deep::latest_written_since(lake, market, since),
+                None => deep::latest(lake, market),
+            }
+            .map(|m| m.into_values().collect()),
             (false, Some(bucket), _) => {
                 deep::latest_in_bucket(lake, market, bucket).map(|m| m.into_values().collect())
             }
@@ -663,20 +668,28 @@ fn analysis_scores_put(
 }
 
 /// `market` 의 저장된 점수 문서 전부 — `{종목: 문서 원문}`. `bucket` 을 주면 그 버킷
-/// (`0..analysis_deep_buckets()`, 종목의 심층 분석과 같은 버킷)의 문서만.
+/// (`0..analysis_deep_buckets()`, 종목의 심층 분석과 같은 버킷)의 문서만, `symbols` 를 주면 그
+/// 종목들의 문서만(그 버킷들만 읽음). 둘을 함께 주면 `ValueError`.
 #[pyfunction]
-#[pyo3(signature = (lake_root, market, *, bucket=None))]
+#[pyo3(signature = (lake_root, market, *, bucket=None, symbols=None))]
 fn analysis_scores_all(
     py: Python<'_>,
     lake_root: &str,
     market: &str,
     bucket: Option<u32>,
+    symbols: Option<Vec<String>>,
 ) -> PyResult<Py<PyDict>> {
     let lake = Path::new(lake_root);
+    if bucket.is_some() && symbols.is_some() {
+        return Err(PyValueError::new_err(
+            "bucket 과 symbols 는 둘 중 하나만 — 문서를 두 가지로 고르지 않는다",
+        ));
+    }
     let rows = py
-        .detach(|| match bucket {
-            None => stock_analysis::scores::all(lake, market),
-            Some(bucket) => stock_analysis::scores::in_bucket(lake, market, bucket),
+        .detach(|| match (bucket, symbols.as_deref()) {
+            (None, None) => stock_analysis::scores::all(lake, market),
+            (Some(bucket), _) => stock_analysis::scores::in_bucket(lake, market, bucket),
+            (None, Some(symbols)) => stock_analysis::scores::of(lake, market, symbols),
         })
         .map_err(analysis_err)?;
     let out = PyDict::new(py);

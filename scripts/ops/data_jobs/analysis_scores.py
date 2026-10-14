@@ -231,33 +231,46 @@ def merged_bucket(lake: Path, market: str, bucket: int) -> tuple[str | None, lis
     return merged_analyses(lake, market, analysis_lake.deep_texts(lake, market, bucket=bucket))
 
 
-def bucket_peers(lake: Path, market: str, expected: Any) -> tuple[str | None, list[Any]]:
-    """1차 패스: 버킷마다 정본을 읽어 판정용 요약만 남긴다 — ``(1단 열쇠, 시장 동료 요약(종목 순))``, 곧
-    :func:`market_peers` ( :func:`stored_analyses` ) 와 같은 동료. 1단이 바뀌면 :class:`StageMoved`."""
+def bucket_summaries(lake: Path, market: str, expected: Any) -> tuple[str | None, dict[str, Any | None]]:
+    """시장 정본을 버킷 하나씩 걸어 판정용 요약만 남긴다 — ``(1단 열쇠, {종목: 요약, 겹치지 못했거나 JSON 객체가
+    아니면 None})``. ``expected`` 는 :func:`same_stage1` 의 기준(:data:`_FIRST` = 첫 버킷의 것), 1단이 바뀌면
+    :class:`StageMoved`."""
     from stockbot.shared import analysis_lake
 
     stage1: Any = expected
-    held: dict[str, Any] = {}
+    held: dict[str, Any | None] = {}
     for bucket in range(analysis_lake.deep_buckets()):
         used, items = merged_bucket(lake, market, bucket)
         stage1 = same_stage1(stage1, used)
         for item in items:
-            summary = summary_of(item.raw)
-            if summary is not None:
-                held[item.name] = summary
-    return (None if stage1 is _FIRST else stage1), [held[name] for name in sorted(held)]
+            held[item.name.removeprefix(f"{market}_").removesuffix(".json")] = summary_of(item.raw)
+    return (None if stage1 is _FIRST else stage1), held
+
+
+def ordered_peers(held: dict[str, Any | None]) -> list[Any]:
+    """요약들을 종목 순 동료로 — 요약이 없는 정본은 비교군에서 빠진다(:func:`market_peers` 와 같이)."""
+    return [held[symbol] for symbol in sorted(held) if held[symbol] is not None]
+
+
+def bucket_peers(lake: Path, market: str, expected: Any) -> tuple[str | None, list[Any]]:
+    """1차 패스: ``(1단 열쇠, 시장 동료 요약(종목 순))`` — :func:`market_peers` ( :func:`stored_analyses` ) 와 같은 동료를
+    버킷 하나씩 읽어서(:func:`bucket_summaries`)."""
+    stage1, held = bucket_summaries(lake, market, expected)
+    return stage1, ordered_peers(held)
 
 
 class PeerCache:
-    """같은 시장 저장 정본과 그 판정용 요약을 프로세스 안에 둔다 — 요청형 분석 감시 루프(``analysis_requests.py``)가
+    """같은 시장 저장 정본의 판정용 요약(동료)을 프로세스 안에 둔다 — 요청형 분석 감시 루프(``analysis_requests.py``)가
     요청마다 시장 전체를 다시 읽고 요약하지 않게(2026-10-11 실측: US 649건 읽기 2.0 s + 요약 3.1 s, KR 798건 1.3 s).
+    정본 문서는 들지 않는다(메모리 인벤토리 #8): 전체 읽기는 버킷 하나씩 걸어 요약만 남기고(:func:`bucket_summaries`),
+    채점할 종목의 문서는 :func:`score_symbols` 가 그 종목만 읽는다.
 
-    키 = 분석 lake ``analysis_deep`` 의 그 시장 파티션(버킷)마다 커밋 세대. 하나라도 바뀌면(이 프로세스가 방금 쓴
-    종목이든 30분 배치가 쓴 것이든) 앞서 읽은 시각보다 :data:`SINCE_MARGIN_NS` 앞부터 쓰인 정본만 다시 읽어 바꾼다
-    (``written_since`` — 경계를 넉넉히 잡아 한 번 더 읽는 쪽으로 틀린다). 돌려주는 정본·순서·요약은 전체를 새로 읽은
-    것(:func:`stored_analyses` + :func:`market_peers`)과 같다. 정본이 lake 에서 빠지는 경로는 없다 — 세대가 줄면
-    (lake 를 다시 만든 경우) 전체를 다시 읽는다. 정본은 1단 위에 겹친 것이라 1단 스냅숏 열쇠가 바뀌면(새 1단 실행)
-    모든 종목이 바뀐다 — 전체를 다시 읽는다.
+    키 = 분석 lake ``analysis_deep`` 의 그 시장 파티션(버킷)마다 커밋 세대와 1단 스냅숏 열쇠. 세대가 하나라도 바뀌면(이
+    프로세스가 방금 쓴 종목이든 30분 배치가 쓴 것이든) 앞서 읽은 시각보다 :data:`SINCE_MARGIN_NS` 앞부터 쓰인 정본만
+    다시 읽어 그 요약을 바꾼다(``written_since`` — 경계를 넉넉히 잡아 한 번 더 읽는 쪽으로 틀린다). 돌려주는 동료는
+    전체를 새로 읽은 것(:func:`stored_analyses` + :func:`market_peers`)과 같다. 정본이 lake 에서 빠지는 경로는 없다 —
+    세대가 줄면(lake 를 다시 만든 경우) 전체를 다시 읽는다. 정본은 1단 위에 겹친 것이라 1단 스냅숏 열쇠가 바뀌면(새
+    1단 실행) 모든 종목이 바뀐다 — 전체를 다시 읽는다(걷는 동안 1단이 또 바뀌면 한 번 더 걷는다).
     """
 
     #: 증분 다시 읽기를 앞서 읽은 시각보다 이만큼 앞부터(쓰기 시각 도장과 커밋 사이 지연을 덮는다).
@@ -280,8 +293,8 @@ class PeerCache:
             for name in names
         )
 
-    def snapshot(self, data_root: Path, market: str) -> tuple[list[Stored], list[Any]]:
-        """``(stored_analyses, market_peers)`` 와 같은 값 — 바뀐 정본만 다시 읽어서."""
+    def peers(self, data_root: Path, market: str) -> tuple[str | None, list[Any]]:
+        """``(1단 열쇠, 동료)`` — :func:`market_peers` ( :func:`stored_analyses` ) 와 같은 동료를, 바뀐 정본만 다시 읽어서."""
         import time
 
         from stockbot.shared import analysis_lake
@@ -294,16 +307,13 @@ class PeerCache:
         started = time.time_ns()
         held = self._held.get(slot)
 
-        def entries_of(items: list[Stored]) -> dict[str, tuple[Stored, Any | None]]:
-            return {
-                item.name.removeprefix(f"{market}_").removesuffix(".json"): (item, summary_of(item.raw))
-                for item in items
-            }
-
         def read_all() -> dict[str, Any]:
-            used, items = merged_analyses(lake, market, analysis_lake.deep_texts(lake, market))
+            try:
+                used, entries = bucket_summaries(lake, market, _FIRST)
+            except StageMoved:  # stage 1 committed during the walk: walk once more
+                used, entries = bucket_summaries(lake, market, _FIRST)
             self.full_reads += 1
-            return {"key": key, "stage1": used, "read_ns": started, "entries": entries_of(items)}
+            return {"key": key, "stage1": used, "read_ns": started, "entries": entries}
 
         now_at = dict(key)
         # A partition gone or a generation that went back: the lake was rebuilt — read it all. A new
@@ -321,13 +331,14 @@ class PeerCache:
             if used != held["stage1"]:  # stage 1 moved between the key and the merge
                 held = read_all()
             else:
-                held["entries"].update(entries_of(items))
+                held["entries"].update(
+                    {item.name.removeprefix(f"{market}_").removesuffix(".json"): summary_of(item.raw) for item in items}
+                )
                 held["key"] = key
                 held["read_ns"] = started
                 self.partial_reads += 1
         self._held[slot] = held
-        ordered = [held["entries"][symbol] for symbol in sorted(held["entries"])]
-        return [item for item, _ in ordered], [s for _, s in ordered if s is not None]
+        return held["stage1"], ordered_peers(held["entries"])
 
 
 #: The process's peer cache (the request watch loop scores one instrument per request).
@@ -336,15 +347,18 @@ PEERS = PeerCache()
 
 class ScoreStore:
     """그 시장의 저장된 점수 문서(분석 lake ``analysis_scores``)와 이번 실행이 쓸 문서 — 쓰기는
-    :meth:`flush` 한 번(버킷마다 커밋 1회). ``bucket`` = 그 버킷의 문서만(배치의 2차 패스)."""
+    :meth:`flush` 한 번(버킷마다 커밋 1회). ``bucket`` = 그 버킷의 문서만(배치의 2차 패스), ``symbols`` = 그 종목들의
+    문서만(요청형 채점)."""
 
-    def __init__(self, data_root: Path, market: str, *, bucket: int | None = None) -> None:
+    def __init__(
+        self, data_root: Path, market: str, *, bucket: int | None = None, symbols: list[str] | None = None
+    ) -> None:
         from stockbot.shared.analysis_lake import score_documents
         from stockbot.shared.paths import analysis_lake_dir
 
         self.market = market
         self.lake = analysis_lake_dir(data_root / "observe")
-        self.stored = score_documents(self.lake, market, bucket=bucket)
+        self.stored = score_documents(self.lake, market, bucket=bucket, symbols=symbols)
         self.pending: list[str] = []
 
     def old(self, name: str) -> dict[str, Any] | None:
@@ -523,10 +537,26 @@ def score_symbols(
     data_root: Path, market: str, symbols: list[str], *, now: datetime, log: Any
 ) -> dict[str, str]:
     """``symbols`` 의 정본만 다시 계산한다(요청형 분석 직후 — ``analysis_requests.py``). 동료 비교군은
-    배치와 같이 같은 시장 저장 정본 전부다(판정이 배치와 갈리지 않게) — 프로세스의 :data:`PEERS` 에서, 바뀐
-    정본만 다시 읽어. 종목마다 결과(``score_one``)."""
-    items, peers = PEERS.snapshot(data_root, market)
-    store = ScoreStore(data_root, market)
+    배치와 같이 같은 시장 저장 정본 전부의 요약이다(판정이 배치와 갈리지 않게) — 프로세스의 :data:`PEERS` 에서, 바뀐
+    정본만 다시 읽어. 채점할 문서와 그 저장 점수 문서는 그 종목들 것만 읽는다(메모리 인벤토리 #8). 동료와 같은 1단
+    스냅숏이어야 한다 — 동료를 읽은 뒤 1단이 바뀌었으면 동료를 다시 읽고, 그 사이 또 바뀌면 :class:`StageMoved`.
+    종목마다 결과(``score_one``)."""
+    from stockbot.shared import analysis_lake
+    from stockbot.shared.paths import analysis_lake_dir
+
+    lake = analysis_lake_dir(data_root / "observe")
+
+    def documents() -> tuple[str | None, list[Stored]]:
+        return merged_analyses(lake, market, analysis_lake.deep_texts(lake, market, symbols=symbols))
+
+    stage1, peers = PEERS.peers(data_root, market)
+    used, items = documents()
+    if used != stage1:
+        # Stage 1 committed after the peers were read: the cache sees the new key and reads them again.
+        stage1, peers = PEERS.peers(data_root, market)
+        used, items = documents()
+        same_stage1(stage1, used)
+    store = ScoreStore(data_root, market, symbols=symbols)
     by_name = {item.name: item for item in items}
     revision = formula_revision()
     outcome: dict[str, str] = {}

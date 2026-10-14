@@ -583,6 +583,27 @@ pub fn latest_of(
     Ok(out)
 }
 
+/// The current analyses written at or after `since_ns` ([`DeepRow::written_at_ns`]), by instrument
+/// — [`latest`] filtered, a bucket at a time, so only what passes is held (an instrument is stored
+/// in its own bucket, [`bucket_of`]).
+pub fn latest_written_since(
+    lake: &Path,
+    market: &str,
+    since_ns: i64,
+) -> Result<BTreeMap<String, DeepRow>> {
+    check_market(market)?;
+    let mut out = BTreeMap::new();
+    for bucket in 0..DEEP_BUCKETS {
+        let mut held = BTreeMap::new();
+        fold_latest(&mut held, read_bucket(lake, market, bucket)?.1);
+        out.extend(
+            held.into_iter()
+                .filter(|(_, row)| row.written_at_ns() >= since_ns),
+        );
+    }
+    Ok(out)
+}
+
 /// `bucket` is one of the `0..DEEP_BUCKETS` partitions.
 pub fn check_bucket(bucket: u32) -> Result<()> {
     if bucket < DEEP_BUCKETS {

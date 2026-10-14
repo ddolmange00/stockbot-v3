@@ -282,13 +282,18 @@ def filing_documents(
     ))
 
 
-def score_documents(lake: Path, market: str, *, bucket: int | None = None) -> dict[str, str]:
+def score_documents(
+    lake: Path, market: str, *, bucket: int | None = None, symbols: Iterable[str] | None = None
+) -> dict[str, str]:
     """Stored ``company_analysis_scores.v1`` documents of ``market`` by symbol (``analysis_scores``);
-    ``bucket`` = only that bucket's (the instrument's ``analysis_deep`` bucket)."""
-    binding = core("analysis_scores_all")
-    if bucket is None:
-        return dict(binding.analysis_scores_all(str(lake), _market(market)))
-    return dict(binding.analysis_scores_all(str(lake), _market(market), bucket=bucket))
+    ``bucket`` = only that bucket's (the instrument's ``analysis_deep`` bucket), ``symbols`` = only those
+    instruments' (their buckets alone). Not both."""
+    extra: dict[str, Any] = {}
+    if bucket is not None:
+        extra["bucket"] = bucket
+    if symbols is not None:
+        extra["symbols"] = list(symbols)
+    return dict(core("analysis_scores_all").analysis_scores_all(str(lake), _market(market), **extra))
 
 
 def store_score_documents(
