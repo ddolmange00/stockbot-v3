@@ -355,11 +355,16 @@
     overflow-wrap: anywhere;
   }
 
-  /* 원문 인용 칸 — 좁은 열로 쪼개지지 않게 최소 폭, 한 줄이 너무 길지 않게 최대 폭(줄바꿈, 말줄임 없음). */
+  /* 원문 인용 칸 — 좁은 열로 쪼개지지 않게 칸에 최소 폭, 한 줄이 너무 길지 않게 안쪽 글에 최대 폭(표 칸의 max-width 는 자동 배치가
+     무시한다). 줄바꿈만, 말줄임 없음. */
   .cell.quote {
     min-width: 18em;
-    max-width: 44em;
     line-height: 1.45;
+  }
+
+  .cell.quote .cv {
+    display: block;
+    max-width: 44em;
   }
 
   .stated {
