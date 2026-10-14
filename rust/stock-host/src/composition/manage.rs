@@ -1734,6 +1734,11 @@ pub struct HumanAddRequest {
     pub tif: TimeInForce,
     /// The popup's second amount confirmation, carried on the intent.
     pub confirm_high_value: bool,
+    /// The instrument's fresh bid at the tick, at the lot's price scale (audit #4 MED-1,
+    /// 10-15): fed to the lot as its mark before the add is judged, so "in profit" (no 물타기,
+    /// `AGENTS.md` §2) is the market's price now — what the lot would sell at — never a mark an
+    /// earlier bar left.
+    pub mark: Price,
     /// Recorded on the order's link beside its own numbers: a market buy's reservation and cap.
     pub evidence: Vec<NumericObservation>,
 }
@@ -4192,7 +4197,9 @@ impl ManageRuntime {
     /// 10-15): a `PYRAMID` rung of the shares they asked at their limit
     /// (`PositionEvent::HumanAddRequested`) — the system's own sizing of its adds (×0.5 of the
     /// previous leg, at most three) does not apply; every safety line does: in profit (no
-    /// 물타기, `AGENTS.md` §2), one add at a time, the stop in force below the add's price, and the
+    /// 물타기, `AGENTS.md` §2) on the instrument's fresh bid ([`HumanAddRequest::mark`], fed to
+    /// the books first — audit #4 MED-1), no breach of the stop armed (`PROTECTION_DUE`), one add
+    /// at a time, the stop in force below the add's price, and the
     /// frozen 1R the person chose at the entry, at the stop in force (`ADD_REFUSED: RISK_BUDGET:
     /// …`, the stop it must rise to first — [`ManageRuntime::on_human_stop_raise`]) — sent as a
     /// `LIMIT` `BUY` for their time in force, actor `HUMAN`, the popup's amount confirmation on
@@ -4200,7 +4207,8 @@ impl ManageRuntime {
     /// cancels an order for them: a
     /// lot whose entry, main entry or ladder legs still work, or whose sell works, refuses it, as
     /// does a live account's cap it does not fit whole, the account's free cash after the call's
-    /// buys, or a lot not open — [`HumanAddOutcome::Refused`], nothing changed. The account's
+    /// buys, or a lot not open — [`HumanAddOutcome::Refused`], nothing changed but the mark the
+    /// fresh bid set once the add reached it. The account's
     /// brakes and its link's room are the caller's to judge before it asks.
     #[allow(clippy::too_many_arguments)]
     pub fn on_human_add(
@@ -10833,6 +10841,52 @@ fn human_add(
                 "the add's limit is at scale {}, the account's money at {}",
                 request.limit.scale(),
                 account.money_scale
+            ),
+        );
+    }
+    // A lot an earlier breach left with its protection due is to be sold, not added to — judged
+    // before the bid is fed, whose clock step must never reach a missed deadline here: it would
+    // emit the protective exit, and the feed keeps no transition (the clock steps act on it).
+    if let Some(due) = lot.state.protection_due_ns() {
+        return refused(
+            "PROTECTION_DUE",
+            format!("{lot_id}'s stop was breached: its protection is due at {due}, no add"),
+        );
+    }
+    // Audit #4 MED-1 (10-15): in profit on the market's price now (`AGENTS.md` §2) — the fresh
+    // bid the runner read is the lot's mark before the add is judged, as the machine's pyramid
+    // feeds its bar first.
+    if request.mark.scale() != lot.state.avg_price().scale() {
+        return refused(
+            "PRICE_SCALE",
+            format!(
+                "the add's mark is at scale {}, the lot's prices at {}",
+                request.mark.scale(),
+                lot.state.avg_price().scale()
+            ),
+        );
+    }
+    let quote = EventId::new(format!("quote:{}@{now}", lot.instrument())).map_err(tape_error)?;
+    feed_price(
+        work,
+        lot,
+        now,
+        0,
+        request.mark,
+        None,
+        Quality::Healthy,
+        &[quote],
+        &HoldPolicy,
+    )?;
+    // The bid at or below the stop arms the lot's protection: likewise refused, whatever the
+    // average.
+    if lot.state.protection_due_ns().is_some() {
+        return refused(
+            "PROTECTION_DUE",
+            format!(
+                "{lot_id}'s stop {} is breached (the bid {}): its protection is due, no add",
+                lot.state.stop().map_or(0, |stop| stop.raw()),
+                request.mark.raw()
             ),
         );
     }

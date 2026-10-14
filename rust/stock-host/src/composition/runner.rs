@@ -2524,13 +2524,21 @@ enum Placing {
     Waits(super::human::HumanRefusal),
 }
 
-/// What of `read`'s account holds a person's new risk on `instrument` back (§9-3, lead 6e
-/// 10-15), and whether it waits. A brake a person must lift refuses at once and is named first,
-/// whatever else holds: a kill or a scoped kill, a pause, a drain
+/// What of `read`'s account holds a person's new risk on `instrument` back at `now_ns` (§9-3,
+/// lead 6e 10-15), and whether it waits. A brake a person must lift refuses at once and is named
+/// first, whatever else holds: a kill or a scoped kill, a pause, a drain
 /// ([`super::human::account_block`]), the account `LIVE_OFF`. One that clears by itself waits:
 /// the clock, then the account's new risk not ready otherwise (its broker cash, its tradable
-/// list).
-fn human_brake(read: &AccountRead, instrument: &str) -> Option<(super::human::HumanRefusal, bool)> {
+/// list), then the instrument's broker truth not `MATCHED` and valid (audit #4 HIGH-1, 10-15:
+/// `NEW_RISK_NOT_READY: TRUTH_…` in [`super::plan::truth_condition`]'s words). The commit admits
+/// a buy only on that truth, as the planner holds an automatic entry for it, so an order placed
+/// without it would have the whole tick refused; meanwhile the HOT demand claims the instrument
+/// ([`Runner::human_claims`]), which has execd reconcile it.
+fn human_brake(
+    read: &AccountRead,
+    instrument: &str,
+    now_ns: i64,
+) -> Option<(super::human::HumanRefusal, bool)> {
     use super::human::{
         CLOCK_BLOCKS_NEW_RISK, HUMAN_ORDER_BLOCKED, HumanRefusal, NEW_RISK_NOT_READY, account_block,
     };
@@ -2551,10 +2559,13 @@ fn human_brake(read: &AccountRead, instrument: &str) -> Option<(super::human::Hu
     if let Some(clock) = block {
         return Some((clock, true));
     }
-    read.new_risk
-        .as_ref()
-        .err()
-        .map(|why| (not_ready(why.as_str()), true))
+    if let Err(why) = &read.new_risk {
+        return Some((not_ready(why.as_str()), true));
+    }
+    (!read.view.fresh_instruments.contains(instrument)).then(|| {
+        let why = super::plan::truth_condition(instrument, read.view.broker_truth.as_ref(), now_ns);
+        (not_ready(why.as_str()), true)
+    })
 }
 
 /// A person's handoff past its TTL (§9-3): `EXPIRY`, or — held back by a brake that clears by
@@ -2720,6 +2731,11 @@ pub struct Runner {
     /// view without the fact keeps the last statement. Not carried: the boot's replay and
     /// every later view state them again.
     band_statements: BTreeMap<String, Option<super::human::PlaybookBand>>,
+    /// §9-3 (audit #4 HIGH-1, 10-15): the instruments of a person's `NEW_ENTRY` and `ADD`
+    /// handoffs the latest tick left unplaced, by their account's market — the HOT demand's
+    /// `PENDING_ENTRY` claims ([`Runner::human_claims`]), so execd reconciles the broker truth
+    /// their placing waits on ([`human_brake`]). Not carried: every tick reads the handoffs again.
+    human_claims: BTreeMap<String, MarketId>,
     /// Lead 46 2026-10-13: candidate id → a trigger the Shadow account's
     /// planner refused only because the instrument's broker truth was not
     /// fresh (`TRUTH_LAPSED` / `TRUTH_MISSING` / `TRUTH_RECOVERING`), held
@@ -4358,6 +4374,7 @@ impl Runner {
             setup_watch: BTreeMap::new(),
             entry_holds: BTreeSet::new(),
             band_statements: BTreeMap::new(),
+            human_claims: BTreeMap::new(),
             truth_holds: BTreeMap::new(),
             entry_refusals: BTreeMap::new(),
             disclosure_exits: disclosure::ExitMemo::default(),
@@ -7556,6 +7573,12 @@ impl Runner {
         refused
     }
 
+    /// The instruments of a person's orders the latest tick left unplaced, by market
+    /// (`hot_set.rs` [`super::hot_set::person_entries`]; §9-3, audit #4 HIGH-1).
+    pub fn human_claims(&self) -> &BTreeMap<String, MarketId> {
+        &self.human_claims
+    }
+
     /// The `SETUP_WATCH` claims (`hot_set.rs`, "The watch list"; B v1): every instrument whose
     /// latest judged day names a WATCH pair (`D1_WATCH`, its nearest distance), and every member
     /// of the ranking lists with a setup pair — a candidate-shaped one (distance 0) or a WATCH one
@@ -7982,6 +8005,26 @@ impl Runner {
             .filter(|member| member.runtime_state == stock_strategy::ir::RuntimeState::Active)
             .map(|member| member.verified.compiled.frozen.ir.identity.version.clone())
             .unwrap_or_default();
+        // The instruments of the person's entries and adds, by their account's market: what the
+        // tick leaves unplaced the HOT demand claims ([`Runner::human_claims`]).
+        let pending: Vec<(String, String, MarketId)> = handoffs
+            .iter()
+            .filter_map(|handoff| {
+                let instrument = match handoff {
+                    HumanHandoff::Entry { instrument_id, .. } => instrument_id.as_str(),
+                    HumanHandoff::Add { position, .. } => position.instrument_id.as_str(),
+                    _ => return None,
+                };
+                let read = reads
+                    .iter()
+                    .find(|read| read.key.account_id() == handoff.account().as_str())?;
+                Some((
+                    handoff.command_id().as_str().to_owned(),
+                    instrument.to_owned(),
+                    read.key.market(),
+                ))
+            })
+            .collect();
         for handoff in handoffs {
             let Some(read) = reads
                 .iter()
@@ -8086,6 +8129,16 @@ impl Runner {
                 _ => {}
             }
         }
+        let resolved: BTreeSet<&str> = gathered
+            .human
+            .iter()
+            .map(|resolution| resolution.command_id.as_str())
+            .collect();
+        self.human_claims = pending
+            .into_iter()
+            .filter(|(command, ..)| !resolved.contains(command.as_str()))
+            .map(|(_, instrument, market)| (instrument, market))
+            .collect();
         Ok(())
     }
 
@@ -8099,8 +8152,8 @@ impl Runner {
     /// refused. A brake that needs a person refuses at once — `LIVE_OFF`, a kill or a scoped
     /// kill, a pause, a drain; one that clears by itself holds it back, its TTL permitting
     /// ([`Placing::Waits`], lead 6e 10-15) — the clock blocking new risk, the account's new
-    /// risk not ready otherwise (its broker cash, its tradable list), its link taking no frame
-    /// this tick.
+    /// risk not ready otherwise (its broker cash, its tradable list, the instrument's broker
+    /// truth not fresh), its link taking no frame this tick.
     #[allow(clippy::too_many_arguments)]
     fn place_entry(
         &mut self,
@@ -8161,7 +8214,7 @@ impl Runner {
                 code: Some(refusal.code.to_owned()),
             })
         };
-        if let Some((block, waits)) = human_brake(read, instrument_id) {
+        if let Some((block, waits)) = human_brake(read, instrument_id, now_ns) {
             return Ok(if waits {
                 Placing::Waits(block)
             } else {
@@ -8436,23 +8489,23 @@ impl Runner {
         })
     }
 
-    /// A person's market buy's reservation on `read`'s account: the best ask of `instrument` the
-    /// gates read (`quote_state`), or why there is none (`QUOTE_ABSENT`, `QUOTE_UNUSABLE`; a
-    /// quote that could not be read is reported and unusable).
-    fn human_ask(
+    /// The quote of `instrument` on `read`'s account a person's order is judged on: the gates'
+    /// usable one (`quote_state`), or why there is none (`QUOTE_ABSENT`, `QUOTE_UNUSABLE`; a quote
+    /// that could not be read is reported and unusable).
+    fn human_quote(
         &mut self,
         read: &AccountRead,
         instrument: &str,
         now_ns: i64,
         report: &mut TickReport,
-    ) -> std::result::Result<Price, &'static str> {
+    ) -> std::result::Result<PreflightQuote, &'static str> {
         use super::human::{QUOTE_ABSENT, QUOTE_UNUSABLE};
         match self.quotes.quote(read.key.market(), instrument, now_ns) {
             Ok(quote) => match (
                 quote_state(quote, now_ns, read.policy.quote_max_age_ns),
                 quote,
             ) {
-                (QuoteState::Usable, Some(quote)) => Ok(quote.ask()),
+                (QuoteState::Usable, Some(quote)) => Ok(quote),
                 (QuoteState::Unusable, _) => Err(QUOTE_UNUSABLE),
                 _ => Err(QUOTE_ABSENT),
             },
@@ -8463,11 +8516,26 @@ impl Runner {
         }
     }
 
+    /// A person's market buy's reservation on `read`'s account: the best ask of `instrument` the
+    /// gates read ([`Runner::human_quote`]), or why there is none.
+    fn human_ask(
+        &mut self,
+        read: &AccountRead,
+        instrument: &str,
+        now_ns: i64,
+        report: &mut TickReport,
+    ) -> std::result::Result<Price, &'static str> {
+        self.human_quote(read, instrument, now_ns, report)
+            .map(PreflightQuote::ask)
+    }
+
     /// A person's `ADD` to a held lot on `read`'s account (§9-3, U5d): the account's brakes as an
     /// entry's ([`human_brake`]: one a person must lift refuses, one that clears by itself holds
-    /// it back), the order's own fields (whole shares, the time in force for the market, a market
-    /// buy's ceiling on the gates' ask under `HUMAN_MANUAL`'s cap, recorded with its reservation),
-    /// the account's link taking a frame (else it waits), then management's judgement of the lot
+    /// it back), the order's own fields (whole shares, the time in force for the market), the
+    /// instrument's usable quote — without one it waits (audit #4 MED-1): its bid is the mark
+    /// management judges the add in profit on, its ask a market buy's reservation under
+    /// `HUMAN_MANUAL`'s cap (the ceiling recorded with it) — the account's link taking a frame
+    /// (else it waits), then management's judgement of the lot
     /// ([`super::manage::ManageRuntime::on_human_add`], on the tick's gates with the cash and the
     /// live daily room the tick's earlier buys left): `ISSUED` with the add's intent, or
     /// `REFUSED` `HUMAN_ORDER_UNPLACEABLE` with management's code and what exactly.
@@ -8512,7 +8580,7 @@ impl Runner {
                 code: Some(refusal.code.to_owned()),
             })
         };
-        if let Some((block, waits)) = human_brake(read, instrument) {
+        if let Some((block, waits)) = human_brake(read, instrument, now_ns) {
             return Ok(if waits {
                 Placing::Waits(block)
             } else {
@@ -8538,16 +8606,24 @@ impl Runner {
         if let Err(refusal) = human::order_tif(tif, market, limit.is_some()) {
             return Ok(refused(refusal));
         }
+        // Audit #4 MED-1 (10-15): any add is judged in profit on the instrument's fresh bid
+        // (`HumanAddRequest::mark`, `AGENTS.md` §2), a market add priced on its ask: with no usable
+        // quote the add waits, its TTL permitting — a quote clears by itself, and the HOT demand
+        // claims the instrument meanwhile ([`Runner::human_claims`]).
+        let quote = match self.human_quote(read, instrument, now_ns, report) {
+            Ok(quote) => quote,
+            Err(cause) => {
+                return Ok(Placing::Waits(HumanRefusal::new(
+                    HUMAN_QUOTE_UNUSABLE,
+                    cause,
+                )));
+            }
+        };
         // A market buy goes as a `LIMIT` at its ceiling (lead 6e X2), as an entry does.
         let (limit, evidence) = match limit {
             Some(limit) => (limit, Vec::new()),
             None => {
-                let best = match self.human_ask(read, instrument, now_ns, report) {
-                    Ok(best) => best,
-                    Err(cause) => {
-                        return Ok(refused(HumanRefusal::new(HUMAN_QUOTE_UNUSABLE, cause)));
-                    }
-                };
+                let best = quote.ask();
                 let Some(cap) = self
                     .active
                     .members
@@ -8557,8 +8633,14 @@ impl Runner {
                 else {
                     return Ok(refused(unplaceable(HUMAN_PACKAGE_NOT_ACTIVE.to_owned())));
                 };
+                // At most the session's upper limit (KR 상한가, audit #4 L7).
+                let upper = self
+                    .price_band(market, instrument, now_ns)
+                    .ok()
+                    .map(|band| band.upper);
                 let ceiling = match cap.and_then(|cap| {
-                    human::market_ceiling(market, best, cap).map(|ceiling| (ceiling, cap))
+                    human::market_ceiling_under(market, best, cap, upper)
+                        .map(|ceiling| (ceiling, cap))
                 }) {
                     Ok(ceiling) => ceiling,
                     Err(refusal) => return Ok(refused(refusal)),
@@ -8613,6 +8695,7 @@ impl Runner {
             limit,
             tif,
             confirm_high_value: *confirm_high_value,
+            mark: quote.bid(),
             evidence,
         };
         let session = self
