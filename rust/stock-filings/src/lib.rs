@@ -29,6 +29,7 @@ pub mod dart_statements;
 pub mod finnhub_earnings;
 pub mod ir_notices;
 pub mod kis_consensus;
+pub mod kis_etf_holdings;
 pub mod nport_contributions;
 pub mod nport_quarters;
 pub mod nport_run;

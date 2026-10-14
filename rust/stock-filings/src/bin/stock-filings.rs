@@ -73,6 +73,13 @@
 //!      (the nport_contributions backfill); --force-merge reads a release the lineage already
 //!      names (funds the master resolves now get their edges); --dry-run reads and counts, no
 //!      commit, no ledger)
+//! stock-filings kis-etf-holdings --data-root <data> --env-file <env> --token-cache-dir <dir>
+//!     [--rest-rate N] [--max-calls 1500] [--dry-run]
+//!     (every KR ETF's composition, KIS FHKST121600C0 ETF 구성종목시세, after the close ->
+//!      analysis kr_etf_holdings.v1 market=KR/date=<Seoul day>: the ETFs the KR master states,
+//!      those not read today first; the collector's quote client and token cache, the second
+//!      quote key when configured; a re-run the same day reads what is left; --dry-run plans,
+//!      no call)
 //! stock-filings nport-sector --data-root <data> [--taxonomy <file>] [--as-of-ns N] [--dry-run]
 //!     (the N-PORT positioning by atlas sector and report quarter -> analysis
 //!      nport_sector_flow.v1 market=US/computed=<day>, as of the latest filing in the lake or
@@ -123,6 +130,8 @@ const USAGE: &str = "stock-filings treasury-yields --data-root <data> [--years 2
                      [--backfill-quarters 4] [--max-quarters 5] [--keep-cache] \
                      [--taxonomy <file>] [--dry-run] | stock-filings nport-sector \
                      --data-root <data> [--taxonomy <file>] [--as-of-ns N] [--dry-run] | \
+                     stock-filings kis-etf-holdings --data-root <data> --env-file <env> \
+                     --token-cache-dir <dir> [--rest-rate N] [--max-calls 1500] [--dry-run] | \
                      stock-filings nport-quarters (migrate [--dry-run] | retire) --data-root <data>";
 
 fn now_ns() -> i64 {
@@ -150,6 +159,7 @@ fn main() -> ExitCode {
         Some("sec-10k") => sec_10k(args),
         Some("sec-nport") => sec_nport(args),
         Some("nport-sector") => nport_sector(args),
+        Some("kis-etf-holdings") => kis_etf_holdings(args),
         Some("nport-quarters") => nport_quarters(args),
         Some(other) => {
             eprintln!("unknown command {other}; {USAGE}");
@@ -1950,6 +1960,143 @@ fn sector_run(
             serde_json::json!({"error": e.to_string(), "taxonomy": taxonomy.display().to_string()}),
             3,
         ),
+    }
+}
+
+/// `kis-etf-holdings` (module doc, `stock_filings::kis_etf_holdings`).
+fn kis_etf_holdings(mut args: impl Iterator<Item = String>) -> ExitCode {
+    use stock_filings::kis_etf_holdings::{MAX_CALLS, plan, read_today, run, universe};
+    use stock_stream::rest::{KisRest, RestConfig};
+
+    let mut rest = RestConfig::default();
+    let (mut data_root, mut env_file, mut max_calls, mut dry_run) =
+        (None::<PathBuf>, None::<PathBuf>, MAX_CALLS, false);
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--data-root" => data_root = args.next().map(PathBuf::from),
+            "--env-file" => env_file = args.next().map(PathBuf::from),
+            "--token-cache-dir" => rest.token_cache_dir = args.next().map(PathBuf::from),
+            "--rest-rate" => match args.next().and_then(|v| v.parse::<u32>().ok()) {
+                Some(rate) if rate > 0 => rest.rate_per_sec = rate,
+                _ => {
+                    eprintln!("--rest-rate needs a positive rate; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--max-calls" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
+                Some(value) if value > 0 => max_calls = value,
+                _ => {
+                    eprintln!("--max-calls needs a positive count; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--dry-run" => dry_run = true,
+            other => {
+                eprintln!("unknown flag {other}; {USAGE}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let Some(data_root) = data_root else {
+        eprintln!("--data-root required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    let canonical = data_root.join("lake").join("canonical");
+    let analysis = data_root.join("lake").join("analysis");
+    let now = now_ns();
+    let lake_error = |why: String| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "kis-etf-holdings", "lake_error": why})
+        );
+        ExitCode::from(3)
+    };
+    let master = match stock_symbol::arrow_io::load_committed(
+        &canonical,
+        stock_domain::market::MarketId::Kr,
+    ) {
+        Ok(master) if !master.events().is_empty() => master,
+        Ok(_) => return lake_error("KR symbol master not committed".to_string()),
+        Err(e) => return lake_error(e.to_string()),
+    };
+    let found = universe(&master, now);
+    drop(master);
+    let today = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(now)
+        .with_timezone(&chrono_tz::Asia::Seoul)
+        .date_naive();
+    let day = stock_analysis::time::date32(today);
+    let read = match read_today(&analysis, day) {
+        Ok(read) => read,
+        Err(why) => return lake_error(why),
+    };
+    let planned = plan(&found, &read, max_calls);
+    if dry_run || planned.is_empty() {
+        println!(
+            "{}",
+            serde_json::json!({
+                "producer": "kis-etf-holdings", "day": today.to_string(),
+                "etfs": found.etfs.len(), "listings": found.listings.len(),
+                "read_today": read.len(), "planned": planned.len(), "dry_run": dry_run,
+            })
+        );
+        return ExitCode::SUCCESS;
+    }
+    let source_error = |why: &str| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "kis-etf-holdings", "error": why})
+        );
+        ExitCode::from(2)
+    };
+    if rest.token_cache_dir.is_none() {
+        eprintln!("--token-cache-dir required (the collector's shared token cache); {USAGE}");
+        return ExitCode::from(1);
+    }
+    let Some(env_file) = env_file else {
+        eprintln!("--env-file required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    // The keys are read by name and go into the client only — no line carries them. The second
+    // quote key (SB-42) when configured, else the first: the data reads stay off the collector's.
+    let Ok(file) = stock_stream::config::EnvFile::read(&env_file) else {
+        return source_error("KIS_ENV_FILE_UNREADABLE");
+    };
+    let credentials = match stock_stream::config::StreamCredentials::all_from_env_file(&file) {
+        Ok(mut all) => match all.pop() {
+            Some(last) => last,
+            None => return source_error("KIS_QUOTE_KEY_MISSING"),
+        },
+        Err(e) => return source_error(e.code()),
+    };
+    let runtime = match runtime() {
+        Ok(runtime) => runtime,
+        Err(code) => return code,
+    };
+    let mut api = match KisRest::new(&credentials, &rest) {
+        Ok(api) => api,
+        Err(e) => return source_error(e.code()),
+    };
+    let outcome = runtime.block_on(run(&mut api, &analysis, &found, &planned, day, now));
+    match outcome {
+        Ok(done) => {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "producer": "kis-etf-holdings", "day": today.to_string(),
+                    "key": credentials.namespace().code(), "etfs": found.etfs.len(),
+                    "planned": done.planned, "calls": done.calls, "read": done.read,
+                    "empty": done.empty, "short": done.short, "components": done.components,
+                    "resolved": done.resolved, "failed": done.failed, "stopped": done.stopped,
+                    "generations": done.generations, "sample": done.sample,
+                })
+            );
+            if done.stopped.is_none() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            }
+        }
+        Err(why) => lake_error(why),
     }
 }
 
