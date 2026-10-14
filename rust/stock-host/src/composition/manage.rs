@@ -3186,6 +3186,39 @@ pub struct ManageMemory {
     /// sidecar written before it reads and writes as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     human_tp: Option<HumanTp>,
+    /// Who opened the lot ([`LotOrigin`], §9-3): `"origin": "HUMAN"` for a person's; absent
+    /// for the system's, so every sidecar written before it reads and writes as it did.
+    #[serde(default, skip_serializing_if = "LotOrigin::is_auto")]
+    origin: LotOrigin,
+}
+
+/// Who opened a lot (`plan/impl/STAGE-BOUNDARIES.md` §9-3: "lot 에 origin HUMAN|AUTO", lead 6e):
+/// its entry's actor. It is the lot's, not each order's — a person's add to the system's lot
+/// leaves it `AUTO` (that order's actor is `HUMAN`, its book the lot's).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LotOrigin {
+    /// The system's: a scan's trigger, a starter, a setup ladder.
+    #[default]
+    #[serde(rename = "AUTO")]
+    Auto,
+    /// A person's `NEW_ENTRY` (`HUMAN_MANUAL`).
+    #[serde(rename = "HUMAN")]
+    Human,
+}
+
+impl LotOrigin {
+    /// The contract spelling.
+    pub const fn code(self) -> &'static str {
+        match self {
+            LotOrigin::Auto => "AUTO",
+            LotOrigin::Human => "HUMAN",
+        }
+    }
+
+    /// The sidecar's default, written by its absence.
+    const fn is_auto(&self) -> bool {
+        matches!(self, LotOrigin::Auto)
+    }
 }
 
 /// A person's take-profit on their lot (`plan/impl/STAGE-BOUNDARIES.md` §9-3 U9; lead 6e 10-14,
@@ -3400,6 +3433,11 @@ const fn is_zero(value: &u32) -> bool {
 }
 
 impl ManageMemory {
+    /// Who opened the lot (§9-3, [`LotOrigin`]).
+    pub const fn origin(&self) -> LotOrigin {
+        self.origin
+    }
+
     /// A person's take-profit line on the lot (§9-3 U9); `None` for a lot without one.
     pub fn human_tp(&self) -> Option<Price> {
         self.human_tp.as_ref().map(|tp| tp.line)
@@ -7911,6 +7949,11 @@ fn open_lot(
             .map(|playbook| playbook.code().to_owned()),
         mom_day_low: None,
         unjudged: BTreeMap::new(),
+        origin: if provenance.actor == ActionActor::Human {
+            LotOrigin::Human
+        } else {
+            LotOrigin::Auto
+        },
         human_tp: opening.take_profit.map(|line| HumanTp {
             line,
             refused_on: None,
