@@ -72,6 +72,13 @@ describe('modifyFieldsOf', () => {
     expect(modifyFieldsOf(order(), '', '-1')).toMatchObject({ ok: false });
   });
 
+  it("moves a take-profit's price alone (U9)", () => {
+    const tp = order({ take_profit: true, side: 'SELL', qty: '10', filled: '0', limit_price: '80000' });
+    expect(tp.take_profit).toBe(true);
+    expect(modifyFieldsOf(tp, '10', '82000')).toEqual({ ok: true, fields: { limit_price: '82000' }, cut: false });
+    expect(modifyFieldsOf(tp, '6', '82000')).toMatchObject({ ok: false });
+  });
+
   it('refuses a new limit outside the day band before the original is cancelled', () => {
     const band = { upper: '91000', lower: '49000' };
     expect(modifyFieldsOf(order(), '', '91100', band)).toMatchObject({ ok: false });

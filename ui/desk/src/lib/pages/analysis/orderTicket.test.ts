@@ -31,6 +31,11 @@ describe('주문 창 칸 규칙(§9-6)', () => {
     const sold = fieldsOf({ ...buy, side: 'SELL', qty: '3', playbook: 'PB_BRK' }, 'SHADOW', null, false);
     expect(sold.ok && 'playbook' in sold.fields).toBe(false);
   });
+  it('익절선은 진입 지정가보다 위(U9 TP_NOT_ABOVE_ENTRY) — 시장가는 러너 몫', () => {
+    expect(fieldsOf({ ...buy, tp: '71200' }, 'SHADOW', 'KR-005930', false).ok).toBe(false);
+    expect(fieldsOf({ ...buy, tp: '71300' }, 'SHADOW', 'KR-005930', false).ok).toBe(true);
+    expect(fieldsOf({ ...buy, type: 'MARKET', tp: '71200' }, 'SHADOW', 'KR-005930', false).ok).toBe(true);
+  });
   it('손절선 없는 매수 · 러너 종목 표에 없는 종목 · 소수 수량은 보내기 전에 막는다', () => {
     expect(fieldsOf({ ...buy, stop: '' }, 'SHADOW', 'KR-005930', false).ok).toBe(false);
     expect(fieldsOf(buy, 'SHADOW', null, false).ok).toBe(false);

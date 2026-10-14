@@ -155,6 +155,12 @@ export function orderEndedOf(cause: string): OrderEnded {
   return { kind: 'WITHDRAWN', reason: head };
 }
 
+/** 사람의 익절 주문인가(§9-3 U9, de `manage::is_take_profit_intent`): 주문 id `pm:<로트>:HUMAN_TP:<ns>`. */
+export function isTakeProfitIntent(id: string): boolean {
+  const parts = id.split(':');
+  return id.startsWith('pm:') && parts.length >= 4 && parts[parts.length - 2] === 'HUMAN_TP' && /^\d+$/.test(parts[parts.length - 1] ?? '');
+}
+
 /** `코드: 원인` 의 원인(첫 `: ` 뒤) — 정정의 새 주문이 기다리는 브레이크처럼 겹친 원인의 안쪽. 없으면 null. */
 export function innerCause(cause: string): string | null {
   const at = cause.indexOf(': ');
@@ -173,6 +179,8 @@ export interface ReceiptHandoff {
   reading: (typeof HANDOFF_READINGS)[number];
   /** 기다리는 중: 처음 기다린 시각 · 브레이크가 마지막으로 바뀐 시각(그 밖에는 null). */
   since: string | null;
+  /** 주문 없이 로트에 적용(APPLIED — 손절 올림 · 익절선 옮김)의 전 · 후 가격(서버가 시장 자릿수로 바꾼 10진). 없으면 null. */
+  moved: { from: string; to: string } | null;
   updated_at: string | null;
   order: {
     intent_id: string;
@@ -394,6 +402,12 @@ function parseHandoff(value: unknown, path: string): ReceiptHandoff | null {
     reading: oneOf(has(o, 'reading', path), `${path}.reading`, HANDOFF_READINGS),
     since: timeOrNull(opt(o, 'since') ?? null, `${path}.since`),
     updated_at: timeOrNull(opt(o, 'updated_at') ?? null, `${path}.updated_at`),
+    moved: (() => {
+      const m = opt(o, 'moved');
+      if (m === null || m === undefined) return null;
+      const mo = obj(m, `${path}.moved`);
+      return { from: str(has(mo, 'from', `${path}.moved`), `${path}.moved.from`), to: str(has(mo, 'to', `${path}.moved`), `${path}.moved.to`) };
+    })(),
     order:
       order === null
         ? null

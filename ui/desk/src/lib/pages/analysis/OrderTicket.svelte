@@ -139,6 +139,13 @@
   const lots = $derived<LotRow[]>((book?.data.lots ?? []).filter((l) => ids.has(l.instrument_id)));
   const openOrders = $derived((book?.data.open_orders ?? []).filter((o) => typeof o.instrument_id === 'string' && ids.has(o.instrument_id)));
   const working = $derived(openOrders.map(workingOrderOf).filter((o): o is WorkingOrder => o !== null));
+  // 걸린 사람의 익절 주문(U9) — 차트에 그리고, 끌면 그 주문의 가격 정정 제안(미체결 칸이 받는다).
+  $effect(() => {
+    if (!shown) return;
+    orderDraft.heldTp = working
+      .filter((o) => o.take_profit === true && o.working === true && o.cancelling !== true && o.limit_price !== null)
+      .map((o) => ({ intent_id: o.intent_id, price: o.limit_price as string, qty: o.qty ?? '' }));
+  });
   const lot = $derived<LotRow | null>(lots.find((l) => l.position_id === orderDraft.sellLot) ?? lots[0] ?? null);
   /** 매수가 고른 보유 로트에 더 사는 것(ADD)인가. */
   const adding = $derived(orderDraft.side === 'BUY' && orderDraft.add);
@@ -413,7 +420,7 @@
             <label class="fld">
               보유 로트
               <select bind:value={orderDraft.sellLot}>
-                {#each lots as l (l.position_id)}<option value={l.position_id}>{l.qty}주 · 평단 {l.avg_price}{l.stop ? ` · 손절 ${l.stop}` : ''}</option>{/each}
+                {#each lots as l (l.position_id)}<option value={l.position_id}>{l.qty}주 · 평단 {l.avg_price}{l.stop ? ` · 손절 ${l.stop}` : ''}{l.tp_line ? ` · 익절 ${l.tp_line}` : ''}</option>{/each}
               </select>
             </label>
             {#if orderDraft.side === 'SELL'}<label class="check"><input type="checkbox" bind:checked={orderDraft.sellAll} /> 전량(청산)</label>{/if}

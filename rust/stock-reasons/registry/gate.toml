@@ -1027,3 +1027,25 @@ severity = "warn"
 measure = ["pm_events", "ops_alert"]
 family = "protective"
 name_exempt = "판단 층 관문 표 g4l 의 보류 철자(de 3a255c673) — 형제 보류 코드와 같은 이름 규칙"
+
+# 사람의 익절 주문(U9)과 같은 종목의 매수 — 증권사는 같은 종목에 반대 방향 주문이 걸려 있으면 매수를 받지 않는다.
+
+[[reason]]
+code = "HUMAN_TP_YIELDING"
+ko = "걸린 사람의 익절 주문을 먼저 거두는 중 — 매수 대기"
+detail = "익절 주문 취소가 확인되면 산다 — 매수가 끝나면 그때 로트 수량으로 익절을 다시 건다"
+kind = "wait"
+severity = "notice"
+measure = ["pm_events"]
+args = { detail = "text?" }
+name_exempt = "보유분 매수 보류 철자(composition::manage HoldReason · de U9 6ed0d7416 · 383c359f0 · 리드 10-15) — 형제 ADD_REFUSED · CASH_SHORT 와 같은 이름 규칙"
+
+[[reason]]
+code = "HUMAN_TP_HOLDS"
+ko = "이 장에 익절 주문을 거둘 수 있는 횟수(6번)를 다 써 매수를 보류함"
+detail = "걸린 사람의 익절 주문이 그대로 남는다 — 익절선을 해제하거나 다음 장에 다시"
+kind = "wait"
+severity = "notice"
+measure = ["pm_events"]
+args = { detail = "text?" }
+name_exempt = "보유분 매수 보류 철자(composition::manage HoldReason · de U9 6ed0d7416 · 383c359f0 · 리드 10-15) — 형제 ADD_REFUSED · CASH_SHORT 와 같은 이름 규칙"

@@ -1467,11 +1467,19 @@ fn reason_auto(data: &mut Map<String, Value>) {
 }
 
 /// The keys [`put_order_reading`] puts on an `open_orders` row.
-const ORDER_READING_KEYS: [&str; 5] = ["human", "working", "cancelling", "position_id", "filled"];
+const ORDER_READING_KEYS: [&str; 6] = [
+    "human",
+    "working",
+    "cancelling",
+    "position_id",
+    "filled",
+    "take_profit",
+];
 
 /// Puts on one `open_orders` row how a person's `ORDER_CANCEL` / `ORDER_MODIFY` reads that order
 /// (§9-3, [`read::OrderReading`] — the runtime's own reader): `human`, `working`, `cancelling`,
-/// `position_id` (the lot it was placed for) and `filled`; each `null` with its reason when the
+/// `position_id` (the lot it was placed for), `filled` and `take_profit` (a person's take-profit,
+/// U9: its correction moves the price alone); each `null` with its reason when the
 /// order could not be read. A cancel or a correction is a person's working order's alone (`human`,
 /// `working`, not `cancelling`) — the runtime refuses any other.
 fn put_order_reading(
@@ -1492,6 +1500,7 @@ fn put_order_reading(
             object.insert("cancelling".into(), Value::Bool(r.cancelling));
             object.insert("position_id".into(), Value::String(r.position_id.clone()));
             object.insert("filled".into(), Value::String(r.filled.clone()));
+            object.insert("take_profit".into(), Value::Bool(r.take_profit));
             return;
         }
         Some(Err(error)) => blank::error(
@@ -2727,11 +2736,43 @@ fn account_model(
                     let (name, reason) = named(names, Some(lot.market.as_str()), symbol);
                     // The stop in force (position_state): the order popup draws it and a person's
                     // STOP_RAISE must go above it (§9-3, raise-only).
-                    let state = facts
+                    let position = facts
                         .positions
                         .iter()
-                        .find(|p| p.position_id == lot.position_id)
-                        .map(|p| &p.state);
+                        .find(|p| p.position_id == lot.position_id);
+                    let state = position.map(|p| &p.state);
+                    // A person's take-profit line (§9-3 U9, the runner's record beside the
+                    // reducer): the popup lists its resting order and moves it by its line.
+                    let (tp_line, tp_why) = match position
+                        .map(|p| serde_json::from_value::<ManageMemory>(p.sidecar.clone()))
+                    {
+                        None => (
+                            Value::Null,
+                            blank::unjudgeable(
+                                "러너 관리 상태(position_state)에 이 로트가 없음 — 익절선을 읽을 행이 없음",
+                                "runtime.sqlite position_state",
+                                "행 없음",
+                            ),
+                        ),
+                        Some(Err(error)) => (
+                            Value::Null,
+                            blank::error(
+                                "러너 관리 기록(sidecar)을 읽지 못함 — 익절선을 읽지 못함",
+                                "runtime.sqlite position_state sidecar_json",
+                                &error.to_string(),
+                                None,
+                            ),
+                        ),
+                        Some(Ok(memory)) => match memory.human_tp() {
+                            Some(line) => (Value::String(fixed(line)), Value::Null),
+                            None => (
+                                Value::Null,
+                                blank::not_applicable(
+                                    "익절선 없음 — 사람이 정하지 않았거나 해제함",
+                                ),
+                            ),
+                        },
+                    };
                     let stop = state.and_then(|s| s.stop()).map(fixed);
                     let stop_why = match (state, &stop) {
                         (_, Some(_)) => Value::Null,
@@ -2759,6 +2800,8 @@ fn account_model(
                         "valuation": shown.lot(&lot.position_id, &lot.instrument_id),
                         "stop": stop,
                         "stop_blank_reason": stop_why,
+                        "tp_line": tp_line,
+                        "tp_line_blank_reason": tp_why,
                         "blank_reason": reason,
                     })
                 })
@@ -4136,6 +4179,7 @@ mod tests {
                     cancelling: false,
                     position_id: "KR-SHADOW-1:L-1".into(),
                     filled: "3".into(),
+                    take_profit: true,
                 }),
             ),
             ("I-2".to_string(), Err("record unreadable".to_string())),
@@ -4152,6 +4196,7 @@ mod tests {
         );
         assert_eq!(read["position_id"], "KR-SHADOW-1:L-1");
         assert_eq!(read["filled"], "3");
+        assert_eq!(read["take_profit"], true);
         assert!(read.get("human_blank_reason").is_none());
         for (id, needle) in [("I-2", "record unreadable"), ("I-3", "행 없음")] {
             let row = put(id);

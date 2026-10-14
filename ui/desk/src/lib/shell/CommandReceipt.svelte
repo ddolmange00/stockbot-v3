@@ -3,7 +3,7 @@
    * §22 명령 영수증 한 건(ui.human_command_receipt.v1) — 명령 id · 무엇 · 대상 · 사유 · 원장 상태 · 판정 · 거부 사유 원문 ·
    * revision(화면이 본 값 → 원장이 본 값) · 시각. P-11 결과와 P-10 기록이 같이 쓴다. 값은 서버 영수증 그대로.
    */
-  import { innerCause, orderEndedOf, type Receipt, type ReceiptHandoff } from '../data/commands';
+  import { innerCause, isTakeProfitIntent, orderEndedOf, type Receipt, type ReceiptHandoff } from '../data/commands';
   import { kstStamp } from '../format';
   import { reasonText } from '../blank';
   import { say } from '../glossary';
@@ -42,6 +42,8 @@
     const tip = [h.code ? `코드 ${h.code}` : null, `원인 ${h.cause}`, o?.refusal ? `거부 ${o.refusal}` : null].filter((x) => x !== null).join(' · ');
     // 정정이 낸 새 주문(MODIFY_REPLACED, 원인 = 새 주문 id) — 그 주문의 지금 상태 앞에 정정됐다는 말.
     const replaced = h.code === 'MODIFY_REPLACED' ? '정정됨 · 새 ' : '';
+    // 사람의 익절 주문 취소(U9 — 원인 = 그 주문 id) = 익절선 해제.
+    const takeProfit = receipt.kind === 'ORDER_CANCEL' && isTakeProfitIntent(h.cause);
     switch (h.reading) {
       case 'WORKING':
         return {
@@ -52,10 +54,12 @@
       case 'FILLED':
         return { text: `${replaced}${replaced ? '주문 ' : ''}체결 완료 — ${o?.filled ?? ''}주 · ${price}`, warn: false, tip };
       case 'CANCELLED':
+        if (takeProfit) return { text: '익절선 해제됨 — 익절 주문을 거뒀고 다시 걸지 않음(로트 · 손절 관리는 그대로)', warn: false, tip };
         return { text: `${replaced}주문 취소됨${o ? ` — ${o.filled}/${o.qty}주 체결 뒤` : ''}`, warn: false, tip };
       case 'REJECTED':
         return { text: `주문이 거부됨${why ? ` — ${why}` : ''}`, warn: true, tip };
       case 'CANCEL_SENT':
+        if (takeProfit) return { text: '익절선 해제 — 익절 주문의 취소 요청이 나감, 다시 걸지 않음', warn: false, tip };
         return { text: '취소 요청이 나감 — 증권사의 답을 기다림', warn: false, tip };
       case 'ORDER_GONE':
         return { text: `정정 실패 — 원주문은 취소됐고 새 주문은 ${h.code === 'MODIFY_REPLACE_REFUSED' ? '나가지 못함' : '거부됨'}${why ? `(${why})` : ''}: 지금 이 주문은 없음`, warn: true, tip };
@@ -81,9 +85,11 @@
       case 'PROTECT_EXPIRED':
         return { text: '보호 매도 위임이 기한 만료로 종료', warn: false, tip };
       case 'APPLIED': {
-        // §9-3 U8(de 38b23f63c): 주문 없이 로트에 적용 — 손절 올림의 cause = `<전>-><후>`(원 가격).
-        const [from, to] = h.cause.split('->');
-        if (h.code === 'HUMAN_STOP_RAISED' && from && to) return { text: `적용됨 — 손절 ${from} → ${to}`, warn: false, tip };
+        // §9-3 U8 · U9: 주문 없이 로트에 적용 — 원인 `<전>-><후>` 은 원 가격, 서버가 시장 자릿수로 바꾼 값이 moved.
+        const m = h.moved;
+        const span = m ? ` ${m.from} → ${m.to}` : '';
+        if (h.code === 'HUMAN_STOP_RAISED') return { text: `적용됨 — 손절${span || ' 올림'}`, warn: false, tip };
+        if (h.code === 'HUMAN_TP_MOVED') return { text: `익절선 옮김${span ? ` —${span}` : ''} · 걸린 익절 주문을 거두고 새 선에 다시 건다`, warn: false, tip };
         return { text: `적용됨 — ${codeWord(h.code) ?? '러너가 로트에 적용'}`, warn: false, tip };
       }
       case 'ORDER_ENDED': {
