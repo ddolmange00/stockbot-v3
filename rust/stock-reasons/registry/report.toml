@@ -697,6 +697,16 @@ args = { detail = "text?" }
 name_exempt = "리포트 칸 원인 어휘 — 형제 코드(STATEMENTS_NOT_PRODUCED · EPS_NOT_FILED · SHARES_MISSING 등)와 같은 철자(8f 63dba594c)"
 
 [[reason]]
+code = "Q4_EPS_NOT_FILED"
+ko = "4분기 EPS 미공시 — 연간에서 3분기 누적을 빼 만들지 않음"
+detail = "4분기 EPS 는 따로 공시되지 않고, 연간과 3분기 누적의 주식 수가 달라 빼면 틀린 값이 된다(4분기 열의 매출 · 이익은 전 계정에서 뺀 값)"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(STATEMENTS_NOT_PRODUCED · EPS_NOT_FILED · SHARES_MISSING 등)와 같은 철자(8f cc5f971c5)"
+
+[[reason]]
 code = "BAND_SHORT_HISTORY"
 ko = "배수 밴드 이력 부족"
 kind = "data_gap"
