@@ -364,10 +364,12 @@ impl DurableExecution {
             stmt.query_map([],|r|r.get::<_,String>(0))?.map(|r|parse(&r?)).collect()
         })?;
         for handoff in pending {
-            if self.counts()?.1 >= super::MAX_UNACKED {
+            // A live account's handoff goes on the live link (§9-5).
+            let link = self.link_for_account(handoff.account().as_str());
+            if self.unacked_on(link)? >= super::MAX_UNACKED {
                 break;
             }
-            self.enqueue_handoff(&handoff, now)?;
+            self.enqueue_handoff(&handoff, link, now)?;
             self.writer.write_transaction(|tx| {
                 tx.execute(
                     "UPDATE human_execution_handoffs SET enqueued=1 WHERE command_id=?1",
@@ -378,7 +380,12 @@ impl DurableExecution {
         }
         Ok(())
     }
-    fn enqueue_handoff(&mut self, handoff: &HumanHandoff, now: Time) -> Result<()> {
+    fn enqueue_handoff(
+        &mut self,
+        handoff: &HumanHandoff,
+        link: super::Link,
+        now: Time,
+    ) -> Result<()> {
         let id = format!("human:{}", handoff.command_id());
         let body = serde_json::to_vec(&Wire::HumanHandoff {
             handoff: handoff.clone(),
@@ -389,23 +396,23 @@ impl DurableExecution {
         {
             return Ok(());
         }
-        if self.counts()?.1 >= super::MAX_UNACKED {
+        if self.unacked_on(link)? >= super::MAX_UNACKED {
             return Err(HostError::Contract("execution outbox backpressure"));
         }
-        let mut staged = self.session.clone();
-        let frame = staged.send(&body)?;
+        let mut staged = self.session_on(link)?.clone();
+        let frame = super::stage(&mut staged, &body)?;
         self.writer.write_transaction(|tx| {
             super::record(tx, &id, &body, now.unix_ns)?;
             stock_domain::sqlite::ipc::enqueue(
                 tx,
-                super::CHANNEL,
+                link.channel(),
                 staged.session_id(),
                 frame.header().seq,
                 &stock_ipc::encode(&frame),
                 now.unix_ns,
             )
         })?;
-        self.session = staged;
+        self.adopt_on(link, staged);
         Ok(())
     }
 }

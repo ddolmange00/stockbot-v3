@@ -583,17 +583,20 @@ impl DurableExecution {
         {
             return Ok(());
         }
-        if self.counts()?.1 >= MAX_UNACKED {
+        // The runtime's live account goes on the live link (§9-5); every
+        // other frame, and every frame of an execd, on the primary.
+        let link = self.link_of(wire)?;
+        if self.unacked_on(link)? >= MAX_UNACKED {
             return Err(HostError::Contract("execution outbox backpressure"));
         }
-        let mut staged = self.session.clone();
+        let mut staged = self.session_on(link)?.clone();
         let frame = stage(&mut staged, &body)?;
         self.writer.write_transaction(|tx| {
             effect(tx)?;
             record(tx, &id, &body, now.unix_ns)?;
             ipc::enqueue(
                 tx,
-                CHANNEL,
+                link.channel(),
                 staged.session_id(),
                 frame.header().seq,
                 &stock_ipc::encode(&frame),
@@ -601,7 +604,7 @@ impl DurableExecution {
             )?;
             chain::crash(fault, CrashPoint::BeforeCommit)
         })?;
-        self.session = staged;
+        self.adopt_on(link, staged);
         chain::crash(fault, CrashPoint::AfterEvent)?;
         Ok(())
     }

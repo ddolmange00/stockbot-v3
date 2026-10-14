@@ -1018,7 +1018,9 @@ fn the_declared_paths_match_the_committed_generations() {
             (21, 22),
             (22, 23),
             (23, 24),
-            (24, sqlite::RUNTIME_SCHEMA_VERSION)
+            (24, 25),
+            // gen 26: judgment-layer memory (other session)
+            (26, sqlite::RUNTIME_SCHEMA_VERSION)
         ]
     );
 
@@ -2555,7 +2557,11 @@ fn human_generation_3_to_4_adds_the_live_approval_ledger_empty() {
     let report = migrate::migrate(&mut conn, DbKind::Human, 3, 4).expect("3 -> 4");
     assert_eq!((report.steps_applied, report.rows_rewritten), (1, 0));
     assert_eq!(user_version(scratch.path()), 4);
-    assert_eq!(count(&conn, "live_account_approvals"), 0, "nothing invented");
+    assert_eq!(
+        count(&conn, "live_account_approvals"),
+        0,
+        "nothing invented"
+    );
     assert_eq!(dump(&conn, "human_commands"), commands);
 
     conn.execute_batch(
@@ -2599,13 +2605,31 @@ fn human_generation_3_to_4_adds_the_live_approval_ledger_empty() {
     ] {
         assert!(conn.execute_batch(&sql).is_err(), "must be refused: {why}");
     }
-    conn.execute_batch(&approval("KR-LIVE-1", "CMD-ON", "LIVE_ENABLE", "15", "NULL"))
-        .expect("an ON row");
-    conn.execute_batch(&approval("KR-LIVE-1", "CMD-OFF", "LIVE_DISABLE", "NULL", "25"))
-        .expect("an OFF row");
+    conn.execute_batch(&approval(
+        "KR-LIVE-1",
+        "CMD-ON",
+        "LIVE_ENABLE",
+        "15",
+        "NULL",
+    ))
+    .expect("an ON row");
+    conn.execute_batch(&approval(
+        "KR-LIVE-1",
+        "CMD-OFF",
+        "LIVE_DISABLE",
+        "NULL",
+        "25",
+    ))
+    .expect("an OFF row");
     assert!(
-        conn.execute_batch(&approval("KR-LIVE-1", "CMD-ON", "LIVE_ENABLE", "15", "NULL"))
-            .is_err(),
+        conn.execute_batch(&approval(
+            "KR-LIVE-1",
+            "CMD-ON",
+            "LIVE_ENABLE",
+            "15",
+            "NULL"
+        ))
+        .is_err(),
         "one row per command"
     );
     assert!(
@@ -3301,4 +3325,110 @@ fn runtime_generation_21_to_22_lets_a_candidate_close_lot_closed_and_carries_eve
         columns(&conn, "candidate_record"),
         columns(&fresh_conn, "candidate_record")
     );
+}
+
+/// Generation 26 → 27 (STAGE-BOUNDARIES §9-5): both IPC tables rebuilt to
+/// admit `EXECUTION_LIVE`, the runtime's second execution link — every session
+/// and frame carried unchanged, the outbox's two indexes back, the foreign key
+/// whole, and a live session admitted afterwards. Generation 26 changes no IPC
+/// table, so a generation-25 file stamped 26 is its stand-in here until that
+/// step is joined.
+#[test]
+fn runtime_generation_26_to_27_admits_the_live_link_and_carries_every_frame() {
+    let scratch = Scratch::new("runtime-26-to-27");
+    write_generation_one(scratch.path(), RUNTIME_V1, &runtime_rows(&["CONSUMED"]));
+    let mut conn = Connection::open(scratch.path()).expect("open");
+    migrate::migrate(&mut conn, DbKind::Runtime, 1, 25).expect("reach generation 25");
+    conn.execute_batch(
+        "INSERT INTO ipc_session_state VALUES ('EXECUTION', 'session-a', \
+           X'0000000000000002', X'0000000000000000', X'0000000000000001', \
+           X'0000000000000000', 7);",
+    )
+    .expect("a session");
+    let frame = |seq: u64| {
+        stock_ipc::encode(
+            &stock_ipc::Frame::new(stock_ipc::Channel::Execution, seq, b"{}").expect("frame"),
+        )
+    };
+    for (seq, acked) in [(1_u64, Some(8_i64)), (2, None)] {
+        conn.execute(
+            "INSERT INTO ipc_outbox VALUES ('EXECUTION', 'session-a', ?1, ?2, 7, ?3)",
+            rusqlite::params![seq.to_be_bytes().to_vec(), frame(seq), acked],
+        )
+        .expect("a frame");
+    }
+    assert!(
+        conn.execute_batch(
+            "INSERT INTO ipc_session_state VALUES ('EXECUTION_LIVE', 'session-a.live', \
+               X'0000000000000000', X'0000000000000000', X'0000000000000000', \
+               X'0000000000000000', 7);"
+        )
+        .is_err(),
+        "generation 25 has no live channel"
+    );
+    let sessions = dump(&conn, "ipc_session_state");
+    let frames = |conn: &Connection| -> Vec<(String, String, String, String, i64, Option<i64>)> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT channel, session_id, hex(seq), hex(frame), created_at_ns, acked_at_ns                  FROM ipc_outbox ORDER BY channel, session_id, seq",
+            )
+            .expect("prepare");
+        stmt.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ))
+        })
+        .expect("query")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("collect")
+    };
+    let outbox = frames(&conn);
+    assert_eq!(outbox.len(), 2);
+    conn.pragma_update(None, "user_version", 26_i64)
+        .expect("stamped 26");
+
+    let step = migrate::RUNTIME_MIGRATIONS
+        .iter()
+        .find(|step| step.from == 26)
+        .expect("the 26 -> 27 step");
+    assert_eq!(step.to, 27);
+    let report = migrate::apply_plan(&mut conn, &[step], 26, 27).expect("generation 26 migrates");
+    assert_eq!((report.from, report.to, report.steps_applied), (26, 27, 3));
+    assert_eq!(user_version(scratch.path()), 27);
+    assert_eq!(dump(&conn, "ipc_session_state"), sessions);
+    assert_eq!(frames(&conn), outbox);
+    for index in ["ix_ipc_outbox_unacked", "ix_ipc_outbox_retention"] {
+        assert_eq!(
+            conn.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                [index],
+                |row| row.get::<_, i64>(0),
+            )
+            .expect("master"),
+            1,
+            "{index}"
+        );
+    }
+    let violation = {
+        let mut stmt = conn.prepare("PRAGMA foreign_key_check").expect("check");
+        let mut rows = stmt.query([]).expect("rows");
+        rows.next().expect("row").is_some()
+    };
+    assert!(!violation, "the outbox still names its sessions");
+    assert!(
+        table_sql(&conn, "ipc_outbox").contains("REFERENCES ipc_session_state"),
+        "{}",
+        table_sql(&conn, "ipc_outbox")
+    );
+    conn.execute_batch(
+        "INSERT INTO ipc_session_state VALUES ('EXECUTION_LIVE', 'session-a.live', \
+           X'0000000000000000', X'0000000000000000', X'0000000000000000', \
+           X'0000000000000000', 9);",
+    )
+    .expect("generation 27 admits the live link");
 }

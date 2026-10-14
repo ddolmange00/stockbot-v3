@@ -8,6 +8,9 @@
 //! execution file in its own state directory and reads the runtime's
 //! (`--shared-state`) for kills, HOT demand, the owner's ON and the lots its
 //! backup stops protect. The default role is the Shadow/paper execd, unchanged.
+//! The runtime reaches it over a second pipe (`--live-pipe NAMESPACE
+//! --live-execd-sid SID`): its own durable session (`EXECUTION_LIVE`), the live
+//! accounts' frames alone; without the option nothing of it exists.
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -32,6 +35,9 @@ use crate::shadow_config::{
 };
 
 const TICK: Duration = Duration::from_millis(50);
+/// The execution session id a service uses without `--session`; the live
+/// execd's is it with `live_config::LIVE_SESSION_SUFFIX`.
+pub const DEFAULT_SESSION_ID: &str = "stock-host.execution.v1";
 const IPC_TIMEOUT_NS: i64 = 2_000_000_000;
 /// IMP-90 §11: soak metrics every 1~5 minutes; the lower bound is taken. The
 /// external clock measurement runs on the same cadence
@@ -104,7 +110,7 @@ enum DataCommand {
     Data { input: RuntimeInput },
 }
 
-const USAGE: &str = "usage: <service> <state-directory> --deployment MANIFEST [--authority-root PATH] [--session ID] [--pipe NAMESPACE --runtime-sid SID --execd-sid SID] [--shadow-config PATH --shadow-config-sha256 HASH] [--execd-role SHADOW|LIVE --shared-state PATH]";
+const USAGE: &str = "usage: <service> <state-directory> --deployment MANIFEST [--authority-root PATH] [--session ID] [--pipe NAMESPACE --runtime-sid SID --execd-sid SID] [--shadow-config PATH --shadow-config-sha256 HASH] [--execd-role SHADOW|LIVE --shared-state PATH] [--live-pipe NAMESPACE --live-execd-sid SID]";
 
 struct Options {
     directory: PathBuf,
@@ -127,6 +133,9 @@ struct Options {
     /// The live execd's read of the runtime's state directory
     /// (`--shared-state`), required with the live role and refused without it.
     shared_state: Option<PathBuf>,
+    /// The runtime's second pipe, to the live execd (`--live-pipe`,
+    /// `--live-execd-sid`, with the runtime's own `--runtime-sid`).
+    live_pipe: Option<PipeOptions>,
 }
 struct PipeOptions {
     namespace: String,
@@ -137,7 +146,7 @@ struct PipeOptions {
 fn options() -> Result<Options> {
     let mut args = std::env::args().skip(1);
     let directory = PathBuf::from(args.next().ok_or(HostError::Contract(USAGE))?);
-    let mut session = "stock-host.execution.v1".to_string();
+    let mut session = DEFAULT_SESSION_ID.to_string();
     let mut namespace = None;
     let mut runtime_sid = None;
     let mut execd_sid = None;
@@ -153,6 +162,8 @@ fn options() -> Result<Options> {
     let mut shadow_hash = None;
     let mut execd_role = None;
     let mut shared_state = None;
+    let mut live_namespace = None;
+    let mut live_execd_sid = None;
     while let Some(flag) = args.next() {
         let value = args
             .next()
@@ -182,6 +193,8 @@ fn options() -> Result<Options> {
             "--shadow-config-sha256" => &mut shadow_hash,
             "--execd-role" => &mut execd_role,
             "--shared-state" => &mut shared_state,
+            "--live-pipe" => &mut live_namespace,
+            "--live-execd-sid" => &mut live_execd_sid,
             _ => return Err(HostError::Contract("unknown service option")),
         };
         if slot.replace(value).is_some() {
@@ -219,6 +232,21 @@ fn options() -> Result<Options> {
             "authenticated human pipe requires Windows",
         ));
     }
+    // The live execd's pipe: its own namespace and identity, the runtime's own
+    // identity on this end.
+    let live_pipe = match (live_namespace, live_execd_sid, runtime_sid.clone()) {
+        (None, None, _) => None,
+        (Some(namespace), Some(execd_sid), Some(runtime_sid)) => Some(PipeOptions {
+            namespace,
+            runtime_sid,
+            execd_sid,
+        }),
+        _ => {
+            return Err(HostError::Contract(
+                "the live pipe requires --live-pipe, --live-execd-sid and --runtime-sid",
+            ));
+        }
+    };
     let pipe = match (namespace, runtime_sid, execd_sid) {
         (None, None, None) => None,
         #[cfg(windows)]
@@ -301,6 +329,7 @@ fn options() -> Result<Options> {
         shadow,
         execd_role,
         shared_state,
+        live_pipe,
     })
 }
 
@@ -704,6 +733,13 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         Some(pipe) => Some(pipe_worker(kind, pipe, origin)?),
         None => None,
     };
+    // The runtime's second pipe, to the live execd (§9-5): a client of the
+    // live execd's server, as the primary is of execd's.
+    let live_transport = match options.live_pipe {
+        Some(pipe) if kind == ServiceKind::Runtime => Some(pipe_worker(kind, pipe, origin)?),
+        Some(_) => return Err(HostError::Contract("the live pipe is the runtime's")),
+        None => None,
+    };
     let mut clock = OsClock(origin);
     let now = clock.sample()?;
     let mut open_stages = HostOpenStages::new(kind);
@@ -757,6 +793,11 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     // and the peer timed out behind it. A failed check still fences; a check that
     // has not passed recently enough withdraws readiness without fencing.
     host.watch_integrity(OsClock(origin))?;
+    // The live execd's durable session, before its first connection.
+    if live_transport.is_some() {
+        let at = clock.sample()?;
+        host.enable_live_link(at)?;
+    }
     // A failing first sample is NOT a startup failure: an absent execd, a shrinking disk or a
     // rollback whose procedure is unproven must leave the service running, read-only and not
     // READY. The refusal code is on the snapshot (`fault`), which is why it is not returned.
@@ -1126,6 +1167,11 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     tokio::pin!(signal);
     let mut transport = transport;
     let mut generation = None;
+    // The live execd's connection (§9-5), beside the primary's.
+    let mut live_transport = live_transport;
+    let mut live_generation = None;
+    let mut live_sent_through = 0;
+    let mut live_last_ping = now.monotonic_ns;
     let mut sent_through = 0;
     let mut last_ping = now.monotonic_ns;
     let mut transport_visit = Instant::now();
@@ -1173,6 +1219,11 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             && let Some(arrived) = transport.arrived(epoch)
         {
             host.note_peer_traffic(arrived);
+        }
+        if let (Some(live), Some(epoch)) = (live_transport.as_ref(), live_generation)
+            && let Some(arrived) = live.arrived(epoch)
+        {
+            host.note_live_peer_traffic(arrived);
         }
         let step_started = Instant::now();
         let stepped = host.step(&mut clock, &mut stop, &mut evidence);
@@ -1445,6 +1496,75 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                 } else if let Some(reason @ "EXECUTION_PEER_TIMEOUT") = host.snapshot().fault {
                     transport.close(epoch, reason, loop_gap_ms)?;
                     generation = None;
+                }
+            }
+        }
+        // The live execd's connection, the same protocol on its own session: a
+        // refusal or a silence drops this connection alone.
+        if let Some(live) = live_transport.as_mut() {
+            for _ in 0..16 {
+                if live.commands.capacity() < 2 {
+                    break;
+                }
+                let Ok(event) = live.events.try_recv() else {
+                    break;
+                };
+                now = clock.sample()?;
+                match event {
+                    PipeEvent::Connected(epoch) => {
+                        live_generation = Some(epoch);
+                        live_sent_through = 0;
+                        let hello = host.begin_live_connection(now)?;
+                        live.send(epoch, hello)?;
+                        live.ping(epoch, host.live_ping()?)?;
+                    }
+                    PipeEvent::Frame(epoch, frame) if live_generation == Some(epoch) => {
+                        match host.receive_live_frame(frame, now) {
+                            Ok(Some(reply)) => live.send(epoch, reply)?,
+                            Ok(None) => {}
+                            Err(error) => {
+                                eprintln!(
+                                    "{}",
+                                    serde_json::json!({
+                                        "event": "EXECUTION_FRAME_REFUSED", "link": "LIVE",
+                                        "epoch": epoch, "code": code(&error),
+                                        "detail": error.to_string(),
+                                    })
+                                );
+                                live.close(epoch, "EXECUTION_PROTOCOL_REJECTED", loop_gap_ms)?;
+                                live_generation = None;
+                            }
+                        }
+                    }
+                    PipeEvent::Disconnected(epoch) if live_generation == Some(epoch) => {
+                        host.disconnect_live(now, "EXECUTION_PEER_UNAVAILABLE");
+                        live_generation = None;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(epoch) = live_generation {
+                if host.live_connected() {
+                    for frame in host
+                        .replay_live(now)?
+                        .into_iter()
+                        .filter(|f| f.header().seq > live_sent_through)
+                        .take(live.commands.capacity().saturating_sub(2).min(8))
+                        .collect::<Vec<_>>()
+                    {
+                        let seq = frame.header().seq;
+                        live.send(epoch, frame)?;
+                        live_sent_through = seq;
+                    }
+                    if now.monotonic_ns - live_last_ping >= IPC_TIMEOUT_NS / 4
+                        && live.commands.capacity() > 0
+                    {
+                        live.ping(epoch, host.live_ping()?)?;
+                        live_last_ping = now.monotonic_ns;
+                    }
+                } else if let Some(reason @ "EXECUTION_PEER_TIMEOUT") = host.live_fault() {
+                    live.close(epoch, reason, loop_gap_ms)?;
+                    live_generation = None;
                 }
             }
         }

@@ -2522,6 +2522,19 @@ fn the_live_tables_need_the_isolated_identity_and_turn_nothing_on() {
         std::fs::write(&path, body).expect("operator written");
         deploy::init(&path, at)
     };
+    // The live execd's own Windows principal.
+    let sid = "S-1-5-80-11-22-33-44-55";
+    assert!(text.contains("operator_sid = \"S-1-5-21-1-2-3-1001\""));
+    let without_sid = text.clone();
+    let text = text.replace(
+        "operator_sid = \"S-1-5-21-1-2-3-1001\"",
+        &format!("operator_sid = \"S-1-5-21-1-2-3-1001\"\nlive_execd_sid = \"{sid}\""),
+    );
+    let error = init("operator-live-no-sid.toml", without_sid + &live).expect_err("no live sid");
+    assert!(
+        error.to_string().contains("identities.live_execd_sid"),
+        "{error}"
+    );
 
     for (name, body) in [
         (
@@ -2589,6 +2602,57 @@ fn the_live_tables_need_the_isolated_identity_and_turn_nothing_on() {
             "{file}"
         );
     }
+    // The Shadow file supervises the live execd and opens the runtime's live
+    // link; the first boot's has neither.
+    let shadow_ctl = Config::parse(
+        &std::fs::read_to_string(world.out().join(deploy::STOCKCTL_FILE)).expect("stockctl toml"),
+    )
+    .expect("stockctl");
+    let live_execd = shadow_ctl.live_execd.as_ref().expect("[live_execd]");
+    assert!(
+        live_execd
+            .exe
+            .as_ref()
+            .is_some_and(|exe| exe.ends_with("stock-execd-live.exe")),
+        "{live_execd:?}"
+    );
+    assert!(live_execd.state_dir.ends_with(deploy::LIVE_EXECD_STATE_DIR));
+    let live_args = args(&live_execd.args);
+    let pair = |args: &[&str], flag: &str| {
+        args.windows(2)
+            .find(|pair| pair[0] == flag)
+            .map(|pair| pair[1].to_owned())
+    };
+    assert_eq!(pair(&live_args, "--execd-role").as_deref(), Some("live"));
+    assert_eq!(pair(&live_args, "--execd-sid").as_deref(), Some(sid));
+    assert!(
+        pair(&live_args, "--shared-state").is_some(),
+        "{live_args:?}"
+    );
+    assert!(
+        pair(&live_args, "--shadow-config").is_some(),
+        "{live_args:?}"
+    );
+    assert!(
+        pair(&live_args, "--session").is_some_and(|session| session.ends_with(".live")),
+        "{live_args:?}"
+    );
+    let runtime_args = args(&shadow_ctl.runtime_args);
+    assert_eq!(
+        pair(&runtime_args, "--live-execd-sid").as_deref(),
+        Some(sid)
+    );
+    assert_eq!(
+        pair(&runtime_args, "--live-pipe"),
+        pair(&live_args, "--pipe"),
+        "the runtime opens the pipe the live execd serves"
+    );
+    let first = Config::parse(
+        &std::fs::read_to_string(world.out().join(deploy::FIRST_BOOT_FILE)).expect("first boot"),
+    )
+    .expect("first boot");
+    assert!(first.live_execd.is_none());
+    assert!(!args(&first.runtime_args).contains(&"--live-pipe"));
 }
 
 /// The US universe from a folder of versions (the §2 producer's,
