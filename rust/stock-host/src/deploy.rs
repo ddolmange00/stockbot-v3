@@ -200,6 +200,15 @@
 //! the runtime opens its second link to it (`--live-pipe`, `--live-execd-sid`).
 //! The first boot's file has neither.
 //!
+//! Execd itself — the Shadow venues' and the paper venues' — runs in its own
+//! state directory in both files, `<state_dir>/paper-execd`
+//! ([`PAPER_EXECD_STATE_DIR`], `stockctl.toml` `execd_state_dir`), with its
+//! own authority root there and the runtime's directory read only
+//! (`--shared-state <state_dir>`): an isolated paper execd's account is given
+//! write there, never in `<state_dir>` (item A, lead 6e 2026-10-14). It refuses
+//! to start while its execution file still lies in `<state_dir>`
+//! ([`EXECD_STATE_NOT_MOVED`]); readers find it through [`execd_state_dir`].
+//!
 //! Nothing here starts a process, opens a socket or reads the collector's,
 //! the account reader's or a paper account's env file (their paths are passed
 //! through). Nothing is
@@ -2315,6 +2324,7 @@ struct StockctlToml {
     runtime_args: Vec<String>,
     execd_args: Vec<String>,
     surface_args: Vec<String>,
+    execd_state_dir: PathBuf,
     #[serde(skip_serializing_if = "Option::is_none")]
     restart_limit: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2420,7 +2430,23 @@ fn stockctl_files(
     for live in &operator.live {
         runtime_args.extend(["--human-account".to_owned(), live.account_id.clone()]);
     }
-    let mut execd_args = common;
+    // The Shadow / paper execd in its own state directory (item A,
+    // [`PAPER_EXECD_STATE_DIR`]): its own authority root there — the marker
+    // binds a root to one state directory, and the runtime's root is the
+    // runtime's, as the live execd's is — and the runtime's directory read only.
+    let execd_state = operator.paths.state_dir.join(PAPER_EXECD_STATE_DIR);
+    let mut execd_args: Vec<String> = Vec::with_capacity(common.len() + 2);
+    for pair in common.chunks(2) {
+        execd_args.push(pair[0].clone());
+        if let Some(value) = pair.get(1) {
+            execd_args.push(if pair[0] == "--authority-root" {
+                text(&execd_state)
+            } else {
+                value.clone()
+            });
+        }
+    }
+    execd_args.extend(["--shared-state".to_owned(), text(&operator.paths.state_dir)]);
     let mut collector = None;
     let mut broker_view = None;
     let mut live_execd = None;
@@ -2558,6 +2584,7 @@ fn stockctl_files(
         runtime_args,
         execd_args,
         surface_args: vec!["--deployment".to_owned(), text(deployment)],
+        execd_state_dir: execd_state,
         restart_limit: operator.supervisor.restart_limit,
         restart_reset_after_ms: operator.supervisor.restart_reset_after_ms,
         start_timeout_ms: operator.supervisor.start_timeout_ms,
@@ -3276,6 +3303,58 @@ pub const LIVE_EXECD_BUILD: &str = "cargo build --release --locked -p stock-host
 /// The live execd's state directory under `paths.state_dir`: its own
 /// `execution.sqlite`, lock and `live_venue_status.json`.
 pub const LIVE_EXECD_STATE_DIR: &str = "live-execd";
+
+/// The Shadow / paper execd's state directory under `paths.state_dir` (item A,
+/// lead 6e 2026-10-14): its own `execution.sqlite` (with `-wal` / `-shm`),
+/// process lock (`STOCK_EXECD.lock`), `paper_venue_status.json` and authority
+/// marker — the pattern of [`LIVE_EXECD_STATE_DIR`]. An isolated paper
+/// execd's account may then be given modify here and on its token cache and
+/// nowhere in `paths.state_dir` itself, which the live execd holds to the
+/// runtime's writers (`live_config::LIVE_INPUT_WRITABLE`). stockctl starts it
+/// there (`stockctl.toml` `execd_state_dir`) with the runtime's directory read
+/// only (`--shared-state`: the kill rows in `runtime.sqlite`, the HOT demand).
+/// `deploy-20261006.ps1` step p moves an existing install's files in.
+pub const PAPER_EXECD_STATE_DIR: &str = "paper-execd";
+
+/// The Shadow / paper execd's execution file and its SQLite companions, by
+/// name (`service::durable` names the file).
+pub const EXECD_STATE_FILES: [&str; 3] = [
+    "execution.sqlite",
+    "execution.sqlite-wal",
+    "execution.sqlite-shm",
+];
+
+/// A Shadow / paper execd started in its own state directory refuses to start
+/// while one of [`EXECD_STATE_FILES`] still lies in the runtime's
+/// (`--shared-state`): the install's existing book has not been moved (deploy
+/// step p), and an execd that opened an empty file beside it would trade
+/// without its orders, fills and reconcile rows.
+pub const EXECD_STATE_NOT_MOVED: &str = "EXECD_STATE_NOT_MOVED";
+
+/// [`EXECD_STATE_FILES`] that still lie in the runtime's state directory
+/// `shared` ([`EXECD_STATE_NOT_MOVED`]).
+pub fn unmoved_execd_files(shared: &Path) -> Vec<PathBuf> {
+    EXECD_STATE_FILES
+        .iter()
+        .map(|name| shared.join(name))
+        .filter(|path| path.exists())
+        .collect()
+}
+
+/// Where a reader of the supervisor's state directory `state_dir` finds the
+/// Shadow / paper execd's files (`execution.sqlite`,
+/// `paper_venue_status.json`): its own directory
+/// ([`PAPER_EXECD_STATE_DIR`]) once its execution file is there, else
+/// `state_dir` — an install whose files step p has not moved yet, where they
+/// still are (an execd never runs beside them: [`EXECD_STATE_NOT_MOVED`]).
+pub fn execd_state_dir(state_dir: &Path) -> PathBuf {
+    let own = state_dir.join(PAPER_EXECD_STATE_DIR);
+    if own.join(EXECD_STATE_FILES[0]).is_file() {
+        own
+    } else {
+        state_dir.to_path_buf()
+    }
+}
 
 /// The live execd's scheduled task (`[live_execd] task`): registered at
 /// install to run as `identities.live_execd_sid`, run and ended by stockctl
@@ -4703,6 +4782,43 @@ impl Generated {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Item A: a reader of the state directory finds execd's files where they
+    /// are — its own directory once its execution file is there, else the state
+    /// directory (an install not moved yet) — and every execution file still in
+    /// the state directory is named, which execd refuses to start beside.
+    #[test]
+    fn execd_files_are_read_where_they_are_and_unmoved_ones_are_named() {
+        let state =
+            std::env::temp_dir().join(format!("stockbot-6e-execd-dir-{}", std::process::id()));
+        let own = state.join(PAPER_EXECD_STATE_DIR);
+        std::fs::create_dir_all(&own).expect("scratch");
+        assert_eq!(
+            execd_state_dir(&state),
+            state,
+            "nothing anywhere: the state directory"
+        );
+        assert!(unmoved_execd_files(&state).is_empty());
+        std::fs::write(state.join("execution.sqlite"), b"").expect("legacy file");
+        std::fs::write(state.join("execution.sqlite-wal"), b"").expect("legacy wal");
+        assert_eq!(execd_state_dir(&state), state, "not moved yet: where it is");
+        assert_eq!(
+            unmoved_execd_files(&state),
+            [
+                state.join("execution.sqlite"),
+                state.join("execution.sqlite-wal")
+            ]
+        );
+        std::fs::rename(state.join("execution.sqlite"), own.join("execution.sqlite"))
+            .expect("move");
+        assert_eq!(execd_state_dir(&state), own, "moved: execd's own directory");
+        assert_eq!(
+            unmoved_execd_files(&state),
+            [state.join("execution.sqlite-wal")],
+            "a companion left behind still holds execd back"
+        );
+        std::fs::remove_dir_all(&state).expect("scratch removed");
+    }
 
     /// The KR universe's class rule (lead 46 2026-10-13): a company share is a
     /// member, an ETF or ETN is not; a REIT, infrastructure fund, depositary

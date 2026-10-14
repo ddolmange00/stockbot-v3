@@ -792,17 +792,29 @@ impl Supervisor {
         // shutdown mirror, the reaper — takes it from this vector. The indices
         // are fixed: runtime 0, execd 1, read model 2; then the collector and
         // the Toss account reader, each when configured.
+        // Execd in its own state directory when the file names one (item A,
+        // `deploy::PAPER_EXECD_STATE_DIR`): never the supervisor's own.
+        let mut execd_service = Managed::new(
+            execd,
+            exe(&config.execd_exe, execd)?,
+            config.execd_args.clone(),
+        );
+        if let Some(dir) = &config.execd_state_dir {
+            if dir == state_dir {
+                return Err(SupervisorError::Refused(
+                    "execd_state_dir is the supervisor's own state directory: name execd's own"
+                        .to_string(),
+                ));
+            }
+            execd_service = execd_service.in_own_state_dir(dir.clone());
+        }
         let mut services = vec![
             Managed::new(
                 runtime,
                 exe(&config.runtime_exe, runtime)?,
                 config.runtime_args.clone(),
             ),
-            Managed::new(
-                execd,
-                exe(&config.execd_exe, execd)?,
-                config.execd_args.clone(),
-            ),
+            execd_service,
             Managed::new(
                 surface,
                 exe(&config.surface_exe, surface)?,

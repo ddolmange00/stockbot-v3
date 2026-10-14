@@ -516,7 +516,10 @@ def make_live_base(args: argparse.Namespace, base: Path) -> dict:
         )
     live = resolved(args.live_state)
     guard_writable("the L base", base, also=(live,))
-    names = [RUNTIME_DB, EXECUTION_DB] + (["human.sqlite"] if (live / "human.sqlite").is_file() else [])
+    # execution.sqlite is execd's, in its own paper-execd once deploy step p moved it there (item A): state_db.py backs
+    # it up from that folder under its own name, so the copy and the manifest's name stay execution.sqlite.
+    execution = f"paper-execd/{EXECUTION_DB}" if (live / "paper-execd" / EXECUTION_DB).is_file() else EXECUTION_DB
+    names = [RUNTIME_DB, execution] + (["human.sqlite"] if (live / "human.sqlite").is_file() else [])
     command = [sys.executable, "-X", "utf8", str(STATE_DB), "backup", "--state-dir", str(live), "--out-dir", str(base), "--quick-check"]
     for name in names:
         command += ["--db", name]

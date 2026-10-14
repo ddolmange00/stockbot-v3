@@ -309,7 +309,13 @@ fn broker_cash(
             None,
         );
     };
-    let path = state_dir.join(&rel);
+    // The paper venues' file is execd's, in its own directory once deploy moved
+    // it there (item A); the live execd's lies in its own already.
+    let path = if lane == "PAPER" {
+        crate::deploy::execd_state_dir(state_dir).join(&rel)
+    } else {
+        state_dir.join(&rel)
+    };
     let file = |status: SourceStatus, why: Option<String>| SourceFile {
         name,
         path: path.display().to_string(),
