@@ -620,6 +620,39 @@ fn a_second_on_for_the_same_declaration_is_refused_and_a_changed_one_re_approves
         })
     );
     assert_eq!(rows(), 2);
+
+    // The credential changes under the same approval: execd reads the ON as not approved
+    // (`LIVE_CREDENTIAL_CHANGED`), so an ON for the unchanged declaration re-approves it. Any
+    // other approval code the file states leaves the ON standing (lead 6e 10-14).
+    let approval_code = |code: &str| {
+        let mut stated = document.clone();
+        stated["produced_at_ns"] = serde_json::json!(now(9).unix_ns);
+        stated["venues"][0]["approval_code"] = serde_json::json!(code);
+        std::fs::write(
+            status_dir.join("live_venue_status.json"),
+            serde_json::to_vec(&stated).unwrap(),
+        )
+        .unwrap();
+    };
+    approval_code("LIVE_APPROVAL_UNREADABLE");
+    let standing = apply(&mut surface, &mut runtime, "on-unreadable", 9);
+    let rejection = standing.result.as_ref().unwrap_err();
+    assert!(
+        rejection.detail().starts_with("LIVE_ALREADY_ON"),
+        "{}",
+        rejection.detail()
+    );
+    assert_eq!(rows(), 2);
+    approval_code("LIVE_CREDENTIAL_CHANGED");
+    let re_credential = apply(&mut surface, &mut runtime, "re-on-credential", 11);
+    assert_eq!(
+        re_credential.result,
+        Ok(HumanEffect::LiveEnable {
+            venue: "TOSS".to_owned(),
+            declaration_sha256: "c".repeat(64),
+        })
+    );
+    assert_eq!(rows(), 3);
 }
 
 /// IN-0093: a controlled shutdown is an authenticated operator command on the

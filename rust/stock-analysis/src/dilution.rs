@@ -15,6 +15,12 @@
 //!   series' balance as of the filing: the face at issue, the unconverted balance, the price and
 //!   the convertible shares — the balance row is the state, prior conversions included; the claims
 //!   are not summed into it). Read by label, not position ([`crate::dart_tables`]).
+//! * `ACQUIRE` ([`documents`]): the exchange filing 사채(…)발행후만기전사채취득 — the issuer's
+//!   acquisition of its own bonds before maturity (the same `pblntf_ty=I` listing): the face
+//!   acquired, the day, the price, and the face left after it (취득후 권면총액·잔액) — the
+//!   series' outstanding from that day. The issuer's resale of acquired bonds (a voluntary
+//!   filing, 만기전취득후재매각) is not read: until the next adjustment or claims filing a
+//!   resold face is not in the balance.
 //! * A series is (bond, 회차); its state at an instant is its latest filing's. A filing of a kind
 //!   the parser does not read is counted with its title, never guessed.
 //! * Available: from the receipt's day (`rcept_no`'s first eight digits) — the next day's 00:00 UTC.
@@ -103,6 +109,8 @@ pub enum Event {
     Refix,
     /// Claims (conversions, exercises, exchanges) and the balance after them.
     Exercise,
+    /// The issuer's acquisition before maturity and the face left after it.
+    Acquire,
 }
 
 impl Event {
@@ -112,12 +120,13 @@ impl Event {
             Event::Issue => "ISSUE",
             Event::Refix => "REFIX",
             Event::Exercise => "EXERCISE",
+            Event::Acquire => "ACQUIRE",
         }
     }
 
     /// The event of an `event` code.
     pub fn from_code(code: &str) -> Option<Event> {
-        [Event::Issue, Event::Refix, Event::Exercise]
+        [Event::Issue, Event::Refix, Event::Exercise, Event::Acquire]
             .into_iter()
             .find(|event| event.code() == code)
     }
@@ -159,6 +168,8 @@ pub struct DilutionRow {
     pub shares: Option<f64>,
     /// The shares the outstanding face converts into, after the filing.
     pub convertible_shares: Option<f64>,
+    /// The face the issuer acquired before maturity (an acquisition).
+    pub acquired_face: Option<f64>,
     /// The conversion window's first day.
     pub convertible_from: Option<i32>,
     /// Its last day.
@@ -213,6 +224,7 @@ impl DilutionRow {
             refix_floor: None,
             shares: None,
             convertible_shares: None,
+            acquired_face: None,
             convertible_from: None,
             convertible_to: None,
             matures_on: None,
@@ -393,7 +405,10 @@ pub mod documents {
         pub shares: Option<f64>,
         /// The convertible shares after the filing.
         pub convertible_shares: Option<f64>,
-        /// The last claim day (claims) or the day the price applies from (an adjustment).
+        /// The face acquired before maturity (an acquisition).
+        pub acquired_face: Option<f64>,
+        /// The last claim day (claims), the day the price applies from (an adjustment), the
+        /// acquisition day.
         pub day: Option<i32>,
     }
 
@@ -408,15 +423,27 @@ pub mod documents {
         pub series: Vec<Stated>,
     }
 
-    /// Whether a filing name is one this parser reads (an adjustment or claims of a bond — a
-    /// convertible preferred share's is not).
+    /// Whether a filing name is one this parser reads (an adjustment, claims or an acquisition
+    /// before maturity of a bond — a convertible preferred share's is not).
     pub fn is_read(report_name: &str) -> bool {
         let k = key(report_name);
         !k.contains("전환주식")
             && (k.contains("가액의조정")
                 || k.contains("가액조정")
                 || k.contains("청구권행사")
-                || k.contains("신주인수권행사"))
+                || k.contains("신주인수권행사")
+                || k.contains("만기전사채취득"))
+    }
+
+    /// The second cell of the first row whose first cell's key holds every one of `parts`.
+    fn labelled<'a>(rows: &'a [Vec<String>], parts: &[&str]) -> Option<&'a String> {
+        rows.iter()
+            .find(|cells| {
+                cells
+                    .first()
+                    .is_some_and(|c| parts.iter().all(|part| key(c).contains(part)))
+            })
+            .and_then(|cells| cells.get(1))
     }
 
     /// The numbers of `cells` (texts skipped), in order.
@@ -486,10 +513,51 @@ pub mod documents {
             .and_then(|cells| cells.get(1))
             .and_then(|kind| Bond::named_in(kind));
         let bond = named.or_else(|| titled(report_name));
+        if key(report_name).contains("만기전사채취득") {
+            return acquisition(&rows, bond.ok_or("DILUTION_BOND_UNKNOWN")?);
+        }
         if key(report_name).contains("행사") && !key(report_name).contains("가액") {
             return claims(&rows, bond);
         }
         adjustment(&rows, bond.ok_or("DILUTION_BOND_UNKNOWN")?)
+    }
+
+    /// An acquisition before maturity: the series (the form's first row, `<bond> | <회차> |
+    /// 회차`), the price, the face acquired, the day, the face left after it.
+    fn acquisition(rows: &[Vec<String>], bond: Bond) -> Result<Read, &'static str> {
+        let series = rows
+            .iter()
+            .take(3)
+            .find_map(|cells| {
+                let at = cells.iter().position(|c| key(c) == "회차")?;
+                cells[..at].iter().rev().find(|c| is_series(c)).cloned()
+            })
+            .ok_or("DILUTION_TABLE_MISSING")?;
+        let after = labelled(rows, &["취득후", "권면"])
+            .and_then(|cell| number(cell))
+            .ok_or("DILUTION_TABLE_MISSING")?;
+        let price = rows
+            .iter()
+            .find(|cells| {
+                cells.first().is_some_and(|c| {
+                    let k = key(c);
+                    k.contains("주당") && k.contains("가액")
+                })
+            })
+            .and_then(|cells| cells.get(1))
+            .and_then(|cell| number(cell));
+        Ok(Read {
+            bond,
+            event: Event::Acquire,
+            series: vec![Stated {
+                series,
+                price,
+                outstanding: Some(after),
+                acquired_face: labelled(rows, &["취득한사채의권면"]).and_then(|cell| number(cell)),
+                day: labelled(rows, &["취득일자"]).and_then(|cell| day(cell)),
+                ..Stated::default()
+            }],
+        })
     }
 
     /// An adjustment: the before / after price per series, the unexercised face and the
@@ -660,6 +728,7 @@ pub fn document_rows(
             price_before: stated.price_before,
             shares: stated.shares,
             convertible_shares: stated.convertible_shares,
+            acquired_face: stated.acquired_face,
             text: Some(title.to_owned()),
             ..DilutionRow::new(
                 instrument,
@@ -694,6 +763,7 @@ pub fn batch(rows: &[DilutionRow]) -> Result<RecordBatch> {
             r.refix_floor,
             r.shares,
             r.convertible_shares,
+            r.acquired_face,
         ];
         if numbers.iter().flatten().any(|v| !v.is_finite()) {
             return Err(invalid(format!(
@@ -723,6 +793,7 @@ pub fn batch(rows: &[DilutionRow]) -> Result<RecordBatch> {
             "convertible_shares",
             Cell::opt_f64(r.convertible_shares),
         )?;
+        table.set(&mut c, "acquired_face", Cell::opt_f64(r.acquired_face))?;
         table.set(
             &mut c,
             "convertible_from",
@@ -779,6 +850,7 @@ pub fn rows_of(batch: &RecordBatch) -> Result<Vec<DilutionRow>> {
         f("shares")?,
         f("convertible_shares")?,
     );
+    let acquired = f("acquired_face")?;
     let available = column::<Int64Array>(batch, "available_at_ns")?;
     let computed = column::<Int64Array>(batch, "computed_at_ns")?;
     let mut out = Vec::with_capacity(batch.num_rows());
@@ -802,6 +874,7 @@ pub fn rows_of(batch: &RecordBatch) -> Result<Vec<DilutionRow>> {
             refix_floor: opt_f64(floor, i),
             shares: opt_f64(shares, i),
             convertible_shares: opt_f64(convertible, i),
+            acquired_face: opt_f64(acquired, i),
             convertible_from: opt_date(from, i),
             convertible_to: opt_date(to, i),
             matures_on: opt_date(matures, i),

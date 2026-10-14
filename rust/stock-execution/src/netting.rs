@@ -216,6 +216,11 @@ pub struct StrategyIntent {
     qty: Qty,
     limit: Option<Price>,
     ordering: OrderingKey,
+    /// The human command's confirmation of a high-value order (`confirm_high_value`,
+    /// `STAGE-BOUNDARIES.md` §9-3, [`StrategyIntent::with_high_value_confirmed`]). Absent from
+    /// the document when unset, so every intent on file keeps its bytes.
+    #[serde(default, skip_serializing_if = "is_false")]
+    high_value_confirmed: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -232,6 +237,12 @@ struct StrategyIntentWire {
     qty: Qty,
     limit: Option<Price>,
     ordering: OrderingKey,
+    #[serde(default)]
+    high_value_confirmed: bool,
+}
+
+const fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl TryFrom<StrategyIntentWire> for StrategyIntent {
@@ -250,6 +261,7 @@ impl TryFrom<StrategyIntentWire> for StrategyIntent {
             wire.ordering,
         )?;
         intent.provenance = wire.provenance;
+        intent.high_value_confirmed = wire.high_value_confirmed;
         Ok(intent)
     }
 }
@@ -265,6 +277,21 @@ impl StrategyIntent {
     /// Attribution of this action; `None` is legacy/unknown, never AUTO by default.
     pub const fn provenance(&self) -> Option<ActionProvenance> {
         self.provenance
+    }
+
+    /// The same intent with its human command's confirmation of a high-value order stated
+    /// (`confirm_high_value`, `STAGE-BOUNDARIES.md` §9-3): set on a human-origin new-risk `BUY`
+    /// whose command carried it, and nowhere else — a `SELL` and an automatic `BUY` are
+    /// confirmed by the venue's own rule (`toss_venue::confirm_high_value`).
+    pub fn with_high_value_confirmed(mut self) -> Self {
+        self.high_value_confirmed = true;
+        self
+    }
+
+    /// Whether its human command confirmed a high-value order
+    /// ([`StrategyIntent::with_high_value_confirmed`]).
+    pub const fn high_value_confirmed(&self) -> bool {
+        self.high_value_confirmed
     }
 
     /// The one construction path.
@@ -328,6 +355,7 @@ impl StrategyIntent {
             qty,
             limit,
             ordering,
+            high_value_confirmed: false,
         })
     }
 

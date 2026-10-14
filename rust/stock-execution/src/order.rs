@@ -565,6 +565,10 @@ pub struct OrderIntent {
     /// wire when `REGULAR`.
     #[serde(default, skip_serializing_if = "OrderSession::is_regular")]
     session: OrderSession,
+    /// The human command's confirmation of a high-value order
+    /// ([`OrderIntent::with_high_value_confirmed`]); absent on the wire when unset.
+    #[serde(default, skip_serializing_if = "is_false")]
+    high_value_confirmed: bool,
 }
 
 /// Untrusted on-the-wire shape of [`OrderIntent`].
@@ -586,6 +590,12 @@ struct OrderIntentWire {
     entry_decision_id: String,
     #[serde(default)]
     session: OrderSession,
+    #[serde(default)]
+    high_value_confirmed: bool,
+}
+
+const fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl TryFrom<OrderIntentWire> for OrderIntent {
@@ -593,6 +603,7 @@ impl TryFrom<OrderIntentWire> for OrderIntent {
 
     fn try_from(wire: OrderIntentWire) -> Result<Self, Self::Error> {
         let session = wire.session;
+        let confirmed = wire.high_value_confirmed;
         OrderIntent::new(
             wire.intent_id,
             wire.idempotency_key,
@@ -609,6 +620,7 @@ impl TryFrom<OrderIntentWire> for OrderIntent {
             wire.entry_decision_id,
         )?
         .with_session(session)
+        .map(|order| order.with_high_value_confirmed(confirmed))
     }
 }
 
@@ -684,6 +696,7 @@ impl OrderIntent {
             package_pin,
             entry_decision_id,
             session: OrderSession::Regular,
+            high_value_confirmed: false,
         })
     }
 
@@ -707,6 +720,20 @@ impl OrderIntent {
     /// The session the order is for.
     pub const fn session(&self) -> OrderSession {
         self.session
+    }
+
+    /// The same intent with its human command's confirmation of a high-value order
+    /// (`confirm_high_value`, `STAGE-BOUNDARIES.md` §9-3) stated: the venue that requires one
+    /// (Toss `confirmHighValueOrder`) sends it for a human-origin new-risk order only when set.
+    pub fn with_high_value_confirmed(mut self, confirmed: bool) -> OrderIntent {
+        self.high_value_confirmed = confirmed;
+        self
+    }
+
+    /// Whether its human command confirmed a high-value order
+    /// ([`OrderIntent::with_high_value_confirmed`]).
+    pub const fn high_value_confirmed(&self) -> bool {
+        self.high_value_confirmed
     }
 
     /// Intent identity.
