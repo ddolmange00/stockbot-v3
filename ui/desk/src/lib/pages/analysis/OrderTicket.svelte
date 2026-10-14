@@ -148,7 +148,17 @@
   );
   $effect(() => {
     const account = acct?.account_id;
-    const q = { market, symbol, account: account ?? '', side: orderDraft.side, price: previewPrice, qty: orderDraft.qty.trim() || null, order_type: orderDraft.type };
+    const q = {
+      market,
+      symbol,
+      account: account ?? '',
+      side: orderDraft.side,
+      price: previewPrice,
+      qty: orderDraft.qty.trim() || null,
+      order_type: orderDraft.type,
+      playbook: orderDraft.side === 'BUY' ? orderDraft.playbook : null,
+      stop_line: orderDraft.stop.trim() || null,
+    };
     if (!shown || !account) return;
     const mine = ++previewSeq;
     const timer = setTimeout(() => {
@@ -337,6 +347,15 @@
             <!-- §9-3 H2 ②: 시장가 매수는 최대 체결가가 있는 지정가로 나간다 — 서버가 러너와 같은 함수로 낸 추정. -->
             <p class="pr"><span>주문 방식</span><b>{mc ? `시장가 (최대 체결가 ≈ ${mc.ceiling}, +${mc.cap_pct}%)` : `시장가 — ${reasonText(pv.market_ceiling_blank_reason)}`}</b></p>
             {#if mc}<p class="sub">매도 1호가 {mc.basis.ask}{#if mc.basis.observed_at} · {kstStamp(mc.basis.observed_at, now.ms)}{/if} 기준 추정 — 러너가 주문을 낼 때 그때의 매도 1호가로 다시 정하고, 넘는 수량은 그 가격에 걸려 남는다(취소 · 정정 가능)</p>{/if}
+          {/if}
+          {#if pv && orderDraft.side === 'BUY' && orderDraft.playbook !== 'none'}
+            {@const pz = pv.playbook_zone}
+            <!-- §9-3 X3: 플레이북 진입의 무효선 X — 러너가 게시한 합류 띠로 러너와 같은 함수가 낸 추정. -->
+            <p class="pr" class:warn={pz?.below_entry === false}>
+              <span>무효선 X</span>
+              <b>{pz ? `≈ ${pz.x}${pz.below_entry === false ? ' — 진입가 이상이라 러너가 거부함' : ''}` : reasonText(pv.playbook_zone_blank_reason)}</b>
+            </p>
+            {#if pz}<p class="sub">존 {pz.zone.lo}–{pz.zone.hi} · {pz.zone.holds_price ? '가격을 품은 띠' : '가격 아래 지지 띠'}{#if pz.observed_at} · {kstStamp(pz.observed_at, now.ms)} 관측{/if}{#if pz.entry} · 진입가 {pz.entry.price}{pz.entry.kind === 'MARKET_CEILING' ? '(최대 체결가 추정)' : ''}{/if} 기준 추정 — 러너가 판단 회차에 자기 보기로 다시 정한다</p>{/if}
           {/if}
           {#if pv}
             <p class="pr"><span>호가 단위</span><b>{pv.tick ? `${pv.tick.size}${pv.tick.aligned ? '' : ` · 단위 밖(${pv.tick.down} / ${pv.tick.up})`}` : reasonText(pv.tick_blank_reason)}</b></p>
