@@ -1671,6 +1671,20 @@ market_note = "예탁원은 국장 기업 일정 원천이다(미장 일정은 �
 legacy = true
 
 [[reason]]
+code = "REPORT_KR_EARNINGS_FILINGS_UNREADABLE"
+ko = "국장 실적 공시(IR 공시 · 잠정실적)를 읽지 못함"
+detail = "공시 lake 의 IR 공시 · 잠정실적 공시 파티션을 열거나 해석하지 못함"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "disclosures"
+args = { detail = "text?" }
+markets = ["KR"]
+market_note = "국장 실적 공시 일정만 읽는다(미장 실적일은 Finnhub 일정)"
+
+[[reason]]
 code = "KSD_DATE_UNREADABLE"
 ko = "예탁원 일정의 날짜를 읽지 못해 그 행은 뺌"
 detail = "날짜 모양을 읽지 못한 일정은 행을 만들지 않고 표 설명에만 남긴다"
