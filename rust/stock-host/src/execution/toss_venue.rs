@@ -139,9 +139,20 @@ pub const MAX_UNKNOWN_REASKS: u32 = 6;
 /// always acts first while the stack is up, close enough to cap a gap-down while
 /// it is not.
 pub const BACKUP_STOP_BUFFER_BP: u32 = 300;
-/// How long a backup stop's conditional order is set to live (spec: at most one
-/// year); renewed by a modify before it lapses. `[U]` prior: 30 days.
-pub const BACKUP_STOP_LIFETIME_DAYS: i64 = 30;
+/// How long a backup stop's conditional order is set to live, from the KST date
+/// it is written on. Spec (`openapi.json` `ConditionalOrderCreateRequest.expireDate`,
+/// `ConditionalOrderModifyRequest.expireDate`): "조건주문 만료일 (YYYY-MM-DD, 필수).
+/// 오늘로부터 최대 1년까지 지정할 수 있습니다. 만료일까지 조건이 충족되지 않으면 자동
+/// 만료됩니다." — a date, inclusive, at most one year from today. 360 days stays
+/// inside that whatever the year's length and the KST/UTC edge (re-audit 2: there
+/// is no holding-time limit, so a stop unchanged for a month is normal and must
+/// not lapse). Renewed by a modify within [`BACKUP_STOP_RENEW_WITHIN_DAYS`].
+pub const BACKUP_STOP_LIFETIME_DAYS: i64 = 360;
+/// A standing backup conditional whose expiry is this many days away or fewer
+/// (by KST date) is renewed by a modify that restates it with a fresh expiry
+/// (re-audit 2); a renewal that does not take is tried again every
+/// [`BACKUP_RETRY_NS`] for the month left.
+pub const BACKUP_STOP_RENEW_WITHIN_DAYS: i64 = 30;
 /// Most backup-stop writes one sync makes (each may wait on the broker).
 pub const MAX_BACKUP_WRITES_PER_SYNC: usize = 1;
 /// How long after a backup-stop write that did not take the same lot is tried
@@ -151,6 +162,11 @@ pub const BACKUP_RETRY_NS: i64 = 60 * 1_000_000_000;
 /// was lost past its key's window: whether a conditional order stands, and
 /// which, is an operator's to establish (`GET /api/v1/conditional-orders`).
 pub const BACKUP_STOP_UNKNOWN: &str = "BACKUP_STOP_UNKNOWN";
+/// The prefix of an escalation for a `WATCHING` backup stop a later `OPEN`
+/// conditional list no longer shows (re-audit 2): it fired, expired or was
+/// cancelled outside this venue — the list settles it, and a new one is placed
+/// while its lot is open.
+pub const BACKUP_STOP_VANISHED: &str = "BACKUP_STOP_VANISHED";
 /// Consecutive cancels of one order that did not leave before an operator is
 /// told; past it the cancel is tried again only every
 /// [`CANCEL_RETRY_BACKOFF_NS`]. `[U]` prior: ten (as the paper venue).
@@ -1189,6 +1205,22 @@ pub enum BackupOutcome {
         /// The symbol.
         symbol: String,
     },
+    /// The conditional's expiry was near: it was restated by a modify with a
+    /// fresh one, its shares and trigger as they were (re-audit 2).
+    Renewed {
+        /// The symbol.
+        symbol: String,
+        /// The new expiry date as sent (`YYYY-MM-DD`).
+        expire_date: String,
+    },
+    /// A `WATCHING` conditional a later `OPEN` list no longer shows: the row
+    /// is `UNKNOWN`, an operator is told, and the list settles it (re-audit 2).
+    Vanished {
+        /// The symbol.
+        symbol: String,
+        /// The conditional the ledger held.
+        conditional_id: String,
+    },
     /// A conditional fired after our own sale and its order was refused by
     /// sellable quantity — the duplicate the contract expects to be refused.
     FiredAfterSaleRefused {
@@ -1414,6 +1446,9 @@ pub struct TossLiveVenue {
     backup_seated_ns: Option<i64>,
     /// The seated ledger was reconciled against Toss's list read after it.
     backup_reconciled: bool,
+    /// The receive instant of the last `OPEN` conditional list every
+    /// `WATCHING` row was judged against (re-audit 2).
+    backup_list_judged_ns: Option<i64>,
     /// When the conditional list was last asked for.
     conditional_asked_ns: Option<i64>,
     /// Our own `SELL`s waiting for their symbol's conditional, by intent.
@@ -1504,6 +1539,7 @@ impl TossLiveVenue {
             backup_reasks: BTreeMap::new(),
             backup_seated_ns: None,
             backup_reconciled: false,
+            backup_list_judged_ns: None,
             conditional_asked_ns: None,
             sell_holds: BTreeMap::new(),
             last_lots: Vec::new(),

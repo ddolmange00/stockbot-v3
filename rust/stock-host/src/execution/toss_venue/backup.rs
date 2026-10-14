@@ -21,6 +21,18 @@
 //! taken as yes): the `SELL` waits, never longer than
 //! [`BACKUP_SELL_HOLD_NS`], for the next sync to do it — a protective exit is
 //! never held behind a backup write that does not answer (AGENTS §2).
+//!
+//! A conditional lives until its expiry date ([`BACKUP_STOP_LIFETIME_DAYS`],
+//! within the spec's one year), and there is no holding-time limit: a standing
+//! one whose expiry is [`BACKUP_STOP_RENEW_WITHIN_DAYS`] away or fewer is
+//! restated by a modify with a fresh expiry, its shares and trigger as they
+//! were (re-audit 2). Every whole `OPEN` list read after the boot's — at least
+//! every [`BACKUP_LIST_REFRESH_NS`] — is held against the `WATCHING` rows: one
+//! whose conditional the list does not show, read after its last write
+//! settled, lapsed outside this venue (fired, expired, cancelled in the app). It
+//! is `UNKNOWN` and an operator is told ([`BACKUP_STOP_VANISHED`]); the list
+//! settles it like any lost answer, and while the lot is open the next sync
+//! places a new one — never beside a conditional of our kind that may stand.
 
 use super::*;
 
@@ -74,6 +86,18 @@ struct Wanted {
 /// A whole TossDec at `scale`, raw; `None` when it does not divide out.
 fn units(value: TossDec, scale: u8) -> Option<i128> {
     value.units_at(scale)
+}
+
+/// Whether a conditional expiring on `expire_date` (`YYYY-MM-DD`, as sent) is
+/// due its renewal at `now_ns`: [`BACKUP_STOP_RENEW_WITHIN_DAYS`] days or fewer
+/// left by KST date — or a date that does not parse, restated well-formed.
+pub fn renewal_due(expire_date: &str, now_ns: i64) -> bool {
+    let today = chrono::NaiveDate::parse_from_str(&kst_date(now_ns), "%Y%m%d");
+    let expiry = chrono::NaiveDate::parse_from_str(expire_date, "%Y-%m-%d");
+    match (today, expiry) {
+        (Ok(today), Ok(expiry)) => (expiry - today).num_days() <= BACKUP_STOP_RENEW_WITHIN_DAYS,
+        _ => true,
+    }
 }
 
 impl TossLiveVenue {
@@ -378,6 +402,7 @@ impl TossLiveVenue {
             self.reconcile_seated(&list, ledger);
             self.backup_reconciled = true;
         }
+        self.check_watching(ledger, &mut outcomes);
         let wanted = self.wanted(lots, &mut outcomes);
         let mut symbols: Vec<String> = self
             .backups
@@ -397,13 +422,32 @@ impl TossLiveVenue {
             if writes >= MAX_BACKUP_WRITES_PER_SYNC {
                 break;
             }
-            // Lots that could not be sized: whatever stands is kept as it is.
+            // Lots that could not be sized: whatever stands is kept as it is —
+            // renewed as it is when its expiry nears (re-audit 2).
             if matches!(wanted.get(&symbol), Some(None)) {
-                if let Some(row) = self.backups.get(&symbol).cloned()
-                    && row.state != BackupState::Watching
-                    && self.settle_unknown(row, ledger, now_ns, &mut outcomes)
-                {
-                    writes += 1;
+                let held = self.backups.get(&symbol).cloned();
+                let tried_recently = self
+                    .backup_tried
+                    .get(&symbol)
+                    .is_some_and(|at| now_ns.saturating_sub(*at) < BACKUP_RETRY_NS);
+                match held {
+                    Some(row) if row.state != BackupState::Watching => {
+                        if self.settle_unknown(row, ledger, now_ns, &mut outcomes) {
+                            writes += 1;
+                        }
+                    }
+                    Some(row) if renewal_due(&row.expire_date, now_ns) && !tried_recently => {
+                        let same = Wanted {
+                            instrument: row.instrument.clone(),
+                            qty: row.qty,
+                            trigger: row.trigger,
+                            holds_sell: false,
+                        };
+                        let trigger = row.trigger;
+                        writes += 1;
+                        self.modify_backup(row, &same, trigger, ledger, now_ns, &mut outcomes);
+                    }
+                    _ => {}
                 }
                 continue;
             }
@@ -440,7 +484,10 @@ impl TossLiveVenue {
                     } else {
                         want.trigger
                     };
-                    if row.qty == want.qty && row.trigger == trigger {
+                    if row.qty == want.qty
+                        && row.trigger == trigger
+                        && !renewal_due(&row.expire_date, now_ns)
+                    {
                         continue;
                     }
                     if tried_recently && !urgent {
@@ -510,6 +557,71 @@ impl TossLiveVenue {
                 let written = self.ledger_put(ledger, unknown);
                 self.ledger_fault(written);
             }
+        }
+    }
+
+    /// Re-audit 2: every whole `OPEN` list newer than the last one judged is
+    /// held against the `WATCHING` rows (module doc). A row whose conditional
+    /// the list does not show — the list read after its last write settled — is
+    /// `UNKNOWN`, its ledger row first, and an operator is told; the symbols'
+    /// loop settles it from the list.
+    fn check_watching(
+        &mut self,
+        ledger: &mut dyn BackupLedger,
+        outcomes: &mut Vec<BackupOutcome>,
+    ) {
+        let Some(list) = self.io.conditional_orders() else {
+            return;
+        };
+        if self
+            .backup_list_judged_ns
+            .is_some_and(|judged| judged >= list.at_ns)
+        {
+            return;
+        }
+        self.backup_list_judged_ns = Some(list.at_ns);
+        let rows: Vec<BackupStop> = self
+            .backups
+            .values()
+            .filter(|row| row.state == BackupState::Watching)
+            .cloned()
+            .collect();
+        for row in rows {
+            let settled = row
+                .sent_at_ns
+                .max(row.at_ns)
+                .saturating_add(BACKUP_SETTLE_NS);
+            if settled > list.at_ns {
+                continue;
+            }
+            let shown = list.value.iter().any(|item| {
+                item.active && row.conditional_id.as_deref() == Some(item.conditional_id.as_str())
+            });
+            if shown {
+                continue;
+            }
+            let symbol = row.symbol.clone();
+            let conditional_id = row.conditional_id.clone().unwrap_or_default();
+            let mut unknown = row;
+            unknown.state = BackupState::Unknown;
+            let written = self.ledger_put(ledger, unknown);
+            self.ledger_fault(written);
+            self.escalate(
+                &format!("backup:{symbol}"),
+                &format!(
+                    "{BACKUP_STOP_VANISHED}: the backup stop of {symbol} ({conditional_id}) is no \
+                     longer on Toss's conditional list - it fired, expired or was cancelled \
+                     outside this venue; the list settles it and a new one is placed while the \
+                     lot is open"
+                ),
+            );
+            self.push_backup(
+                outcomes,
+                BackupOutcome::Vanished {
+                    symbol,
+                    conditional_id,
+                },
+            );
         }
     }
 
@@ -638,13 +750,22 @@ impl TossLiveVenue {
                 pending.state = BackupState::Watching;
                 pending.conditional_id = Some(new_id);
                 pending.at_ns = now_ns;
+                let renewed = pending.qty == row.qty && pending.trigger == row.trigger;
+                let expire_date = pending.expire_date.clone();
                 let written = self.ledger_put(ledger, pending);
                 self.ledger_fault(written);
                 self.backup_tried.remove(&symbol);
-                BackupOutcome::Moved {
-                    symbol,
-                    from: row.trigger,
-                    to: trigger,
+                if renewed {
+                    BackupOutcome::Renewed {
+                        symbol,
+                        expire_date,
+                    }
+                } else {
+                    BackupOutcome::Moved {
+                        symbol,
+                        from: row.trigger,
+                        to: trigger,
+                    }
                 }
             }
             // A lost answer, or the conditional not found (fired, expired,

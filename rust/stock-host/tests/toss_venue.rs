@@ -1497,6 +1497,140 @@ fn a_sell_waits_for_its_symbols_conditional_to_be_reduced() {
     ));
 }
 
+/// One day, ns.
+const DAY_NS: i64 = 86_400 * 1_000_000_000;
+/// 2026-09-20 00:00 UTC, a wall instant the expiry dates are judged from.
+const WALL_NS: i64 = 1_789_862_400 * 1_000_000_000;
+
+/// Re-audit 2: a backup stop unchanged for months does not lapse — its
+/// expiry is set well inside the spec's year, and once it is within the
+/// renewal window a modify restates it with a fresh one, its shares and
+/// trigger as they were.
+#[test]
+fn a_backup_stop_near_its_expiry_is_renewed_by_a_modify() {
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    let lots = [lot("pos-1", 10, 1_000)];
+    venue.seat_backups(Vec::new(), WALL_NS);
+    broker_state(&io, 10, Vec::new(), WALL_NS + 1);
+    let outcomes = venue.sync_backup_stops(&lots, &mut ledger, WALL_NS + 2);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Placed { .. }]),
+        "{outcomes:?}"
+    );
+    let placed = io.with(|s| s.conditional_creates[0].clone());
+    assert!(
+        placed.expire_date.as_str() > "2027-09-01",
+        "set far inside the spec's year: {}",
+        placed.expire_date
+    );
+    // Months later, still outside the window: nothing written.
+    let later = WALL_NS
+        + (stock_host::execution::toss_venue::BACKUP_STOP_LIFETIME_DAYS
+            - stock_host::execution::toss_venue::BACKUP_STOP_RENEW_WITHIN_DAYS
+            - 2)
+            * DAY_NS;
+    assert!(
+        venue
+            .sync_backup_stops(&lots, &mut ledger, later)
+            .is_empty()
+    );
+    assert!(io.with(|s| s.conditional_modifies.is_empty()));
+    // Inside the window: renewed — the same shares and trigger, a later expiry.
+    let due = later + 3 * DAY_NS;
+    let outcomes = venue.sync_backup_stops(&lots, &mut ledger, due);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Renewed { expire_date, .. }]
+            if expire_date.as_str() > placed.expire_date.as_str()),
+        "{outcomes:?}"
+    );
+    let (modified, renewed) = io.with(|s| s.conditional_modifies[0].clone());
+    assert_eq!(modified, "cond-1");
+    assert_eq!(
+        (renewed.quantity, renewed.trigger),
+        (placed.quantity, placed.trigger)
+    );
+    assert_eq!(
+        ledger.writes.last(),
+        Some(&(SYMBOL.to_string(), Some(BackupState::Watching)))
+    );
+    // Renewed: nothing more to write.
+    assert!(
+        venue
+            .sync_backup_stops(&lots, &mut ledger, due + 1)
+            .is_empty()
+    );
+}
+
+/// Re-audit 2: a `WATCHING` backup stop a later conditional list no longer
+/// shows (it fired, expired, or was cancelled in the app) is `UNKNOWN`, an
+/// operator is told, the list settles it, and while its lot is open a new one
+/// is placed — never two at once.
+#[test]
+fn a_vanished_backup_stop_is_settled_from_the_list_and_placed_again() {
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    let lots = [lot("pos-1", 10, 1_000)];
+    venue.seat_backups(Vec::new(), WALL_NS);
+    broker_state(&io, 10, Vec::new(), WALL_NS + 1);
+    venue.sync_backup_stops(&lots, &mut ledger, WALL_NS + 2);
+    assert_eq!(io.with(|s| s.conditional_creates.len()), 1);
+    // A list read before the create settled says nothing of it.
+    broker_state(&io, 10, Vec::new(), WALL_NS + 3);
+    assert!(
+        venue
+            .sync_backup_stops(&lots, &mut ledger, WALL_NS + 4)
+            .is_empty()
+    );
+    // The next whole list, well after: it shows the conditional — fine.
+    let shown = WALL_NS + 61_000_000_000;
+    broker_state(&io, 10, vec![conditional_of_ours("cond-1", 10, 970)], shown);
+    assert!(
+        venue
+            .sync_backup_stops(&lots, &mut ledger, shown + 1)
+            .is_empty()
+    );
+    // A later one does not: it vanished.
+    let gone = shown + 61_000_000_000;
+    broker_state(&io, 10, Vec::new(), gone);
+    let outcomes = venue.sync_backup_stops(&lots, &mut ledger, gone + 1);
+    assert!(
+        matches!(&outcomes[..], [
+            BackupOutcome::Vanished { conditional_id, .. },
+            BackupOutcome::Cleared { .. },
+        ] if conditional_id == "cond-1"),
+        "{outcomes:?}"
+    );
+    assert!(
+        ledger
+            .writes
+            .contains(&(SYMBOL.to_string(), Some(BackupState::Unknown))),
+        "UNKNOWN in the ledger first"
+    );
+    assert!(
+        venue
+            .status(&[], gone + 1)
+            .manual_intervention
+            .iter()
+            .any(|line| line.contains("BACKUP_STOP_VANISHED")),
+        "an operator is told"
+    );
+    assert_eq!(
+        io.with(|s| s.conditional_creates.len()),
+        1,
+        "nothing placed beside it while it was unsettled"
+    );
+    // The lot is still open: the next sync places a new one.
+    let outcomes = venue.sync_backup_stops(&lots, &mut ledger, gone + 2);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Placed { .. }]),
+        "{outcomes:?}"
+    );
+    assert_eq!(io.with(|s| s.conditional_creates.len()), 2);
+}
+
 /// Without the order sender (a build without `toss-live-order`) nothing is
 /// sent and the venue says so: the deployment's half of the lock is off.
 #[test]
