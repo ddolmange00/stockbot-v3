@@ -5,6 +5,8 @@
 //!   price scale: of the minutes that started at or after the session's start, have ended by the
 //!   instant (`ts + 60 s ≤ now`) and were received by it, per minute the highest revision; the
 //!   earliest minute wins a tie (the host's `extended_tape.rs` `read`, one implementation).
+//! * `ext_low_ns` — the start of the minute that set it (the earliest of equal lows; the fact a
+//!   sale decision names, and LIVE-12's `before_rebase`).
 //! * `ext_low_present` — the session has such a minute (false otherwise, never undecidable).
 //!
 //! Which sessions are open and where each starts is the host's (wall-clock minutes, until the
@@ -12,7 +14,7 @@
 
 use std::collections::BTreeMap;
 
-use stock_domain::numeric::Price;
+use stock_domain::numeric::{Fixed, Price};
 
 use super::{Cell, Ctx, Value, missing, not_produced, undefined, unreadable};
 use crate::anchors::Subject;
@@ -21,13 +23,13 @@ use crate::sources::{ExtendedMinute, ExtendedTape};
 /// One minute, ns.
 const MINUTE_NS: i64 = 60_000_000_000;
 
-/// `ext_low_session` (module doc).
-pub(super) fn ext_low_session(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
-    const F: &str = "ext_low_session";
+/// The subject's extended session low and the start of the minute that set it (module doc), or
+/// why none — `feature` names the column in an undefined cause.
+fn session_low(ctx: &Ctx<'_>, subject: &Subject, feature: &str) -> Result<(Price, i64), String> {
     let session = subject
         .session
         .as_deref()
-        .ok_or_else(|| undefined(F, "not_an_extended_session_subject"))?;
+        .ok_or_else(|| undefined(feature, "not_an_extended_session_subject"))?;
     let (start_ns, minutes) = match ctx
         .sources
         .extended(subject.market, &subject.instrument, session)
@@ -48,22 +50,37 @@ pub(super) fn ext_low_session(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cel
             *held = minute;
         }
     }
-    let mut low: Option<Price> = None;
+    let mut low: Option<(Price, i64)> = None;
     for minute in latest.values().filter(|m| m.volume > 0) {
         let below = match low {
             None => true,
-            Some(held) => {
-                super::less(minute.low, held).ok_or_else(|| undefined(F, "price_scale"))?
+            Some((held, _)) => {
+                super::less(minute.low, held).ok_or_else(|| undefined(feature, "price_scale"))?
             }
         };
         if below {
-            low = Some(minute.low);
+            low = Some((minute.low, minute.ts_ns));
         }
     }
-    let low = low.ok_or_else(|| missing("bars_ext"))?;
+    low.ok_or_else(|| missing("bars_ext"))
+}
+
+/// `ext_low_session` (module doc).
+pub(super) fn ext_low_session(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+    const F: &str = "ext_low_session";
+    let (low, _) = session_low(ctx, subject, F)?;
     low.normalize_to(subject.market.price_scale())
         .map(Value::Number)
         .map_err(|_| undefined(F, "price_scale"))
+}
+
+/// `ext_low_ns` (module doc).
+pub(super) fn ext_low_ns(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+    const F: &str = "ext_low_ns";
+    let (_, at_ns) = session_low(ctx, subject, F)?;
+    Fixed::new(at_ns, 0)
+        .map(Value::Number)
+        .map_err(|_| undefined(F, "out_of_range"))
 }
 
 /// `ext_low_present` (module doc).
@@ -122,8 +139,9 @@ mod tests {
 
     /// NXT after its start (minute 10): the minute before the start is not read; a minute without
     /// volume is not a low; a revision that takes the volume away drops its minute; the minute
-    /// still running (14 at minute 14) is not read, ended (at 15) it is. The KRX after-market (its
-    /// own subject) is not collected; a regular-session subject has no extended low.
+    /// still running (14 at minute 14) is not read, ended (at 15) it is; the low's minute is the
+    /// earliest of equal lows. The KRX after-market (its own subject) is not collected; a
+    /// regular-session subject has no extended low.
     #[test]
     fn the_extended_low_reads_ended_traded_minutes_of_its_session() {
         let mut sources = Sources::default();
@@ -166,6 +184,19 @@ mod tests {
             ]
         );
         assert_eq!(lows(&sources, &subjects[..1], 15)[0], (Ok(9_700), true));
+        // The minute that set it: 14 at minute 15; at 14 the two 9,950 lows (10 and 13) give the
+        // earlier.
+        let at_ns = |at: i64| {
+            let (columns, _) = FeatureLayer::new(sources.clone())
+                .subject_columns(&["ext_low_ns"], &subjects[..1], AsOf::at(at * M))
+                .expect("supply");
+            let Column::Number(values) = &columns[0].1 else {
+                panic!("a number column");
+            };
+            values[0].map(|v| v.raw())
+        };
+        assert_eq!(at_ns(15), Some(14 * M));
+        assert_eq!(at_ns(14), Some(10 * M));
         assert_eq!(
             lows(&sources, &subjects[..1], 10)[0],
             (Err("INPUT_MISSING{input=bars_ext}".to_owned()), false),
