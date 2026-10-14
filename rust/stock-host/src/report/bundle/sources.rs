@@ -12,6 +12,7 @@ use stock_analysis::daily_view::{ViewSeries, read_daily_panel, view_series};
 use stock_analysis::dilution::DilutionRow;
 use stock_analysis::ownership::OwnershipRow;
 use stock_analysis::report::contract::Cause;
+use stock_analysis::risk_factors::RiskRow;
 use stock_analysis::staging::{PeriodRow, ReferenceRow, reference_rows};
 use stock_analysis::statements::StatementRow;
 use stock_domain::market::MarketId;
@@ -147,6 +148,10 @@ pub struct Sources {
     /// KR: the bonds' dilution ledger (`dilution.v1`, RPT-N4 — the instruments in the fetchers'
     /// scope), or why none.
     pub dilution: Result<Vec<DilutionRow>, Cause>,
+    /// What the company's own filings say could go wrong (`risk_factors.v1`, RPT-N6 — the
+    /// instruments in the fetchers' scope), or why none; the section reads what is available at
+    /// the bundle's instant.
+    pub risk_factors: Result<Vec<RiskRow>, Cause>,
 }
 
 /// The foreign fields of KIS's current-price answer (`FHKST01010100`) the open-data job keeps
@@ -502,6 +507,8 @@ pub struct Needs {
     pub ownership: bool,
     /// KR: the bonds' dilution ledger (`dilution.v1`).
     pub dilution: bool,
+    /// The filings' risk sections (`risk_factors.v1`).
+    pub risk_factors: bool,
 }
 
 impl Needs {
@@ -520,6 +527,7 @@ impl Needs {
         foreign: true,
         ownership: true,
         dilution: true,
+        risk_factors: true,
     };
 
     /// What `sections` read — each one's own sources and those of the facts it cites (the cover
@@ -539,6 +547,7 @@ impl Needs {
             foreign: false,
             ownership: false,
             dilution: false,
+            risk_factors: false,
         };
         for section in sections {
             match *section {
@@ -584,6 +593,7 @@ impl Needs {
                     needs.shares = true;
                     needs.dilution = true;
                 }
+                "risks" => needs.risk_factors = true,
                 _ => {}
             }
         }
@@ -892,6 +902,11 @@ impl Sources {
                 )),
                 (true, MarketId::Kr) => read_dilution(&lake, symbol),
             },
+            risk_factors: if needs.risk_factors {
+                read_risk_factors(&lake, market_id, symbol)
+            } else {
+                not_requested("위험 요인")
+            },
         })
     }
 }
@@ -1151,6 +1166,28 @@ fn read_dilution(lake: &Path, symbol: &str) -> Result<Vec<DilutionRow>, Cause> {
         Ok(_) => Err(cause(
             "DILUTION_NOT_FETCHED",
             "희석 원장(dilution.v1)에 이 종목의 사채 행이 없음 — 러너 관심 종목과 분석·리포트 요청 종목만 받으며(요청 뒤 다음 수집에서 채워짐), 2015년 이후 사채 발행 결정이 없는 종목도 행이 없음",
+        )),
+    }
+}
+
+/// The instrument's `risk_factors.v1` rows, or why none.
+fn read_risk_factors(lake: &Path, market: MarketId, symbol: &str) -> Result<Vec<RiskRow>, Cause> {
+    match stock_analysis::risk_factors::read(lake, market.code(), symbol) {
+        Err(e) => Err(cause(
+            "RISK_FACTORS_UNREADABLE",
+            format!("risk_factors.v1 을 읽지 못함 — {e}"),
+        )),
+        Ok(Some(rows)) if !rows.is_empty() => Ok(rows),
+        Ok(_) => Err(cause(
+            "RISK_FACTORS_NOT_FETCHED",
+            match market {
+                MarketId::Kr => {
+                    "위험 요인 원장(risk_factors.v1)에 이 종목이 없음 — 러너 관심 종목과 분석·리포트 요청 종목만 받으며(요청 뒤 다음 수집에서 채워짐), 1년 안 증권신고서도 1년 3개월 안 사업보고서도 없는 종목은 행이 없음"
+                }
+                MarketId::Us => {
+                    "위험 요인 원장(risk_factors.v1)에 이 종목이 없음 — 러너 관심 종목과 분석·리포트 요청 종목만 받으며(요청 뒤 다음 수집에서 채워짐), 550일 안 10-K 가 없는 종목(20-F·40-F 제출사 포함)은 행이 없음"
+                }
+            },
         )),
     }
 }

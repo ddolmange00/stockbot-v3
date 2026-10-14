@@ -33,6 +33,13 @@
 //!     [--max-calls 2000] [--dry-run]
 //!     (RPT-N5: SEC Form 4 / 4/A of each US instrument in the file, the last two years, the
 //!      filings not held; the shared SEC pace)
+//! stock-filings dart-risk --data-root <data> --env-file <env> --symbols-file <file>
+//!     [--max-calls 500] [--dry-run]
+//!     (RPT-N6: each KR instrument's latest 증권신고서 of a year (투자위험요소), else its latest
+//!      사업보고서 (위험관리 및 파생거래), the section alone when not held)
+//! stock-filings sec-10k --data-root <data> --env-file <env> --symbols-file <file>
+//!     [--max-calls 1000] [--dry-run]
+//!     (RPT-N6: each US instrument's latest 10-K Item 1A when not held; the shared SEC pace)
 //! stock-filings kis-consensus --data-root <data> --env-file <env> --token-cache-dir <dir>
 //!     [--rest-rate N] [--max-calls 3000] [--dry-run]
 //!     (RPT-N3: KIS FHKST663300C0 of every KR instrument not read today, a year back, merged
@@ -69,7 +76,11 @@ const USAGE: &str = "stock-filings treasury-yields --data-root <data> [--years 2
                      dart-dilution --data-root <data> --env-file <env> --symbols-file <file> \
                      [--max-calls 500] [--dry-run] | stock-filings sec-form4 \
                      --data-root <data> --env-file <env> --symbols-file <file> \
-                     [--max-calls 2000] [--dry-run]";
+                     [--max-calls 2000] [--dry-run] | stock-filings dart-risk \
+                     --data-root <data> --env-file <env> --symbols-file <file> \
+                     [--max-calls 500] [--dry-run] | stock-filings sec-10k \
+                     --data-root <data> --env-file <env> --symbols-file <file> \
+                     [--max-calls 1000] [--dry-run]";
 
 fn now_ns() -> i64 {
     std::time::SystemTime::now()
@@ -91,6 +102,8 @@ fn main() -> ExitCode {
         Some("dart-ownership") => dart_ownership(args),
         Some("dart-dilution") => dart_dilution(args),
         Some("sec-form4") => sec_form4(args),
+        Some("dart-risk") => dart_risk(args),
+        Some("sec-10k") => sec_10k(args),
         Some(other) => {
             eprintln!("unknown command {other}; {USAGE}");
             ExitCode::from(1)
@@ -576,6 +589,226 @@ fn sec_form4(args: impl Iterator<Item = String>) -> ExitCode {
                     "calls": done.calls, "listed": done.listed, "kept": done.kept,
                     "failed": done.failed, "stopped": done.stopped, "left": done.left,
                     "written": done.written,
+                })
+            );
+            if done.failed.is_empty() && done.stopped.is_none() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            }
+        }
+        Err(why) => lake_error(why),
+    }
+}
+
+/// `dart-risk` (module doc, `stock_filings::dart_risk`).
+fn dart_risk(args: impl Iterator<Item = String>) -> ExitCode {
+    use stock_filings::dart_risk::{held, run};
+    use stock_filings::dart_statements::{DAILY_LIMIT, TIMEOUT};
+
+    let flags = match scoped_flags(args, 500, DAILY_LIMIT) {
+        Ok(flags) => flags,
+        Err(code) => return code,
+    };
+    let lake = flags.data_root.join("lake").join("analysis");
+    let now = now_ns();
+    let lake_error = |why: String| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "dart-risk", "lake_error": why})
+        );
+        ExitCode::from(3)
+    };
+    let instruments = match stock_analysis::statements::kr::corp_codes(&lake, now) {
+        Ok(instruments) => instruments,
+        Err(e) => return lake_error(e.to_string()),
+    };
+    let mut corps: Vec<String> = Vec::new();
+    let mut without_corp = 0_usize;
+    for symbol in &flags.symbols {
+        match instruments.get(symbol) {
+            Some(corp) if !corps.contains(corp) => corps.push(corp.clone()),
+            Some(_) => {}
+            None => without_corp += 1,
+        }
+    }
+    let held = match held(&lake) {
+        Ok(held) => held,
+        Err(why) => return lake_error(why),
+    };
+    if flags.dry_run || corps.is_empty() {
+        println!(
+            "{}",
+            serde_json::json!({
+                "producer": "dart-risk", "symbols": flags.symbols.len(),
+                "symbols_without_corp": without_corp, "companies": corps.len(),
+                "held": held.len(), "dry_run": flags.dry_run,
+            })
+        );
+        return ExitCode::SUCCESS;
+    }
+    let source_error = |why: &str| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "dart-risk", "error": why})
+        );
+        ExitCode::from(2)
+    };
+    let Some(env_file) = flags.env_file else {
+        eprintln!("--env-file required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    // The key is read by name and goes into the request only — no line carries it.
+    let Ok(file) = stock_stream::config::EnvFile::read(&env_file) else {
+        return source_error("DISCLOSURE_ENV_FILE_UNREADABLE");
+    };
+    let Some(key) = file
+        .get("DART_API_KEY")
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+    else {
+        return source_error("DISCLOSURE_DART_API_KEY_MISSING");
+    };
+    let runtime = match runtime() {
+        Ok(runtime) => runtime,
+        Err(code) => return code,
+    };
+    let Ok(client) = reqwest::Client::builder().timeout(TIMEOUT).build() else {
+        return source_error("DISCLOSURE_HTTP_CLIENT");
+    };
+    let today = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(now)
+        .with_timezone(&chrono_tz::Asia::Seoul)
+        .date_naive();
+    match runtime.block_on(run(
+        &lake,
+        &client,
+        key,
+        &corps,
+        &held,
+        flags.max_calls,
+        today,
+        now_ns,
+    )) {
+        Ok(done) => {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "producer": "dart-risk", "symbols": flags.symbols.len(),
+                    "symbols_without_corp": without_corp, "companies": done.companies,
+                    "calls": done.calls, "held": done.held, "kept": done.kept,
+                    "no_section": done.no_section, "none": done.none, "failed": done.failed,
+                    "stopped": done.stopped, "left": done.left, "written": done.written,
+                })
+            );
+            if done.failed.is_empty() && done.stopped.is_none() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            }
+        }
+        Err(why) => lake_error(why),
+    }
+}
+
+/// `sec-10k` (module doc, `stock_filings::sec_tenk`).
+fn sec_10k(args: impl Iterator<Item = String>) -> ExitCode {
+    use stock_filings::sec_facts::{TIMEOUT, Throttle};
+    use stock_filings::sec_tenk::{held, run};
+
+    let flags = match scoped_flags(args, 1_000, 100_000) {
+        Ok(flags) => flags,
+        Err(code) => return code,
+    };
+    let lake = flags.data_root.join("lake").join("analysis");
+    let now = now_ns();
+    let lake_error = |why: String| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "sec-10k", "lake_error": why})
+        );
+        ExitCode::from(3)
+    };
+    let ciks = match stock_analysis::statements::us::ciks(&lake, now) {
+        Ok(ciks) => ciks,
+        Err(e) => return lake_error(e.to_string()),
+    };
+    let mut filers: Vec<i64> = Vec::new();
+    let mut without_cik = 0_usize;
+    for symbol in &flags.symbols {
+        match ciks.get(symbol) {
+            Some(cik) if !filers.contains(cik) => filers.push(*cik),
+            Some(_) => {}
+            None => without_cik += 1,
+        }
+    }
+    let held = match held(&lake) {
+        Ok(held) => held,
+        Err(why) => return lake_error(why),
+    };
+    if flags.dry_run || filers.is_empty() {
+        println!(
+            "{}",
+            serde_json::json!({
+                "producer": "sec-10k", "symbols": flags.symbols.len(),
+                "symbols_without_cik": without_cik, "filers": filers.len(),
+                "held": held.len(), "dry_run": flags.dry_run,
+            })
+        );
+        return ExitCode::SUCCESS;
+    }
+    let source_error = |why: &str| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "sec-10k", "error": why})
+        );
+        ExitCode::from(2)
+    };
+    let Some(env_file) = flags.env_file else {
+        eprintln!("--env-file required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    // The User-Agent is read by name and goes into the requests only — no line carries it.
+    let Ok(file) = stock_stream::config::EnvFile::read(&env_file) else {
+        return source_error("SEC_ENV_FILE_UNREADABLE");
+    };
+    let Some(user_agent) = file
+        .get("SEC_USER_AGENT")
+        .map(str::trim)
+        .filter(|ua| !ua.is_empty() && !ua.contains(['\r', '\n']))
+    else {
+        return source_error("SEC_USER_AGENT_MISSING");
+    };
+    let runtime = match runtime() {
+        Ok(runtime) => runtime,
+        Err(code) => return code,
+    };
+    let Ok(client) = reqwest::Client::builder().timeout(TIMEOUT).build() else {
+        return source_error("SEC_HTTP_CLIENT");
+    };
+    let today = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(now)
+        .with_timezone(&chrono_tz::America::New_York)
+        .date_naive();
+    let throttle = Throttle::shared();
+    match runtime.block_on(run(
+        &lake,
+        &client,
+        user_agent,
+        &throttle,
+        &filers,
+        &held,
+        flags.max_calls,
+        today,
+        now_ns,
+    )) {
+        Ok(done) => {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "producer": "sec-10k", "symbols": flags.symbols.len(),
+                    "symbols_without_cik": without_cik, "filers": done.filers,
+                    "calls": done.calls, "none": done.none, "held": done.held,
+                    "kept": done.kept, "no_item_1a": done.no_item_1a, "failed": done.failed,
+                    "stopped": done.stopped, "left": done.left, "written": done.written,
                 })
             );
             if done.failed.is_empty() && done.stopped.is_none() {

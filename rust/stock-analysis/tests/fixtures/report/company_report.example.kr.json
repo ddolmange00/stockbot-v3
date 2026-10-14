@@ -9342,6 +9342,10 @@
         },
         "columns": [
           {
+            "id": "category",
+            "label": "구분"
+          },
+          {
             "id": "title",
             "label": "위험 요인"
           },
@@ -9361,7 +9365,7 @@
         "note": null,
         "rows": [],
         "section": "risks",
-        "title": "위험 요인 (사업보고서 / 10-K Item 1A)"
+        "title": "위험 요인 (증권신고서 · 사업보고서 / 10-K Item 1A)"
       },
       {
         "columns": [
