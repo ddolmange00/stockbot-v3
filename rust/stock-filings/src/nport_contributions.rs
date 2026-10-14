@@ -19,7 +19,7 @@ use std::path::Path;
 use arrow::array::RecordBatch;
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
-use stock_analysis::nport::exact_sum;
+use stock_analysis::nport::{exact_decimal, exact_sum};
 use stock_domain::canonical::{
     NPORT_CONTRIBUTIONS_DATASET, NportContributionRow, nport_contribution_id,
     nport_contributions_batch, validate_nport_contributions_batches, validate_partition,
@@ -49,6 +49,12 @@ pub struct ContributionRow {
     pub holder_key: String,
     /// The series id.
     pub series_id: Option<String>,
+    /// `FILING`: the series name, else the registrant's.
+    pub holder_name: Option<String>,
+    /// `FILING`: the fund's id.
+    pub fund_instrument_id: Option<String>,
+    /// `FILING`: net assets, exact.
+    pub net_assets: Option<(i64, u8)>,
     /// `Date32` of the report date.
     pub report_date: i32,
     /// `Date32` of the filing date.
@@ -80,6 +86,10 @@ impl ContributionRow {
             accession: &self.accession,
             holder_key: &self.holder_key,
             series_id: self.series_id.as_deref(),
+            holder_name: self.holder_name.as_deref(),
+            fund_instrument_id: self.fund_instrument_id.as_deref(),
+            net_assets_raw: self.net_assets.map(|n| n.0),
+            net_assets_scale: self.net_assets.map(|n| n.1),
             report_date: self.report_date,
             filing_date: self.filing_date,
             ticker: self.ticker.as_deref(),
@@ -115,6 +125,8 @@ fn content_digest(row: &NportContributionRow<'_>) -> [u8; 32] {
         Some(row.accession),
         Some(row.holder_key),
         row.series_id,
+        row.holder_name,
+        row.fund_instrument_id,
         row.ticker,
         row.instrument_id,
     ] {
@@ -124,6 +136,8 @@ fn content_digest(row: &NportContributionRow<'_>) -> [u8; 32] {
         Some(i64::from(row.report_date)),
         row.filing_date.map(i64::from),
         Some(row.holdings_n),
+        row.net_assets_raw,
+        row.net_assets_scale.map(i64::from),
         row.shares_raw,
         row.shares_scale.map(i64::from),
         Some(row.shares_n),
@@ -203,7 +217,8 @@ fn date32(iso: &str) -> Option<i32> {
 }
 
 /// Streams `quarter`'s rows (module doc) into `each` in chunks of [`CHUNK`]: the `FILING` rows,
-/// then the `ISSUER` rows by instrument id (unresolved last). [`stage_resolution`] first.
+/// then the `ISSUER` rows by instrument id (unresolved last). [`stage_resolution`] and
+/// `crate::sec_nport::stage_funds` first (the fund table names each filing's fund id).
 ///
 /// # Errors
 ///
@@ -239,9 +254,12 @@ pub fn contributions(
         let mut statement = db
             .prepare(
                 "SELECT s.acc, COALESCE(NULLIF(s.series_id,''), 'cik:' || s.cik), s.series_id,
-                   s.report_date, s.filing_date
-                 FROM sub s JOIN win w ON w.acc = s.acc WHERE s.report_date <> ''
-                 ORDER BY s.acc",
+                   s.report_date, s.filing_date,
+                   COALESCE(NULLIF(s.series_name,''), NULLIF(s.registrant,'')), f.instrument_id,
+                   s.net_assets
+                 FROM sub s JOIN win w ON w.acc = s.acc
+                 LEFT JOIN fund f ON f.series_id = s.series_id
+                 WHERE s.report_date <> '' ORDER BY s.acc",
             )
             .map_err(sql)?;
         let mut rows = statement.query([]).map_err(sql)?;
@@ -257,10 +275,14 @@ pub fn contributions(
                 continue;
             };
             let series: String = row.get(2).map_err(sql)?;
+            let net_assets: String = row.get(7).map_err(sql)?;
             report.filings += 1;
             report.undated += usize::from(undated);
             chunk.push(ContributionRow {
                 row_kind: "FILING",
+                holder_name: row.get(5).map_err(sql)?,
+                fund_instrument_id: row.get(6).map_err(sql)?,
+                net_assets: exact_decimal(&net_assets),
                 holdings_n: counts.get(&accession).copied().unwrap_or(0),
                 accession,
                 holder_key: row.get(1).map_err(sql)?,
@@ -313,6 +335,9 @@ pub fn contributions(
         report.undated += usize::from(undated);
         chunk.push(ContributionRow {
             row_kind: "ISSUER",
+            holder_name: None,
+            fund_instrument_id: None,
+            net_assets: None,
             accession: row.get(0).map_err(sql)?,
             holder_key: row.get(1).map_err(sql)?,
             series_id: (!series.is_empty()).then_some(series),

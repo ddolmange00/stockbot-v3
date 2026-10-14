@@ -13,7 +13,9 @@
 //!
 //! * `FILING` — one per winning filing of a data set (`contribution_id` = the accession): the
 //!   holder it speaks for (`holder_key` = the series id, else `cik:<cik>` — the data set's winner
-//!   key), its report and filing dates, its holding rows. The reader picks each holder's latest
+//!   key) and its name (series name, else the registrant's), the fund's own instrument id when
+//!   its class ticker resolved, its net assets (exact, as printed), its report and filing dates,
+//!   its holding rows. The reader picks each holder's latest
 //!   filing from these, so a later filing that no longer holds a stock removes that stock's part.
 //! * `ISSUER` — one per (filing, holding ticker) (`contribution_id` = `<accession>:<ticker>`):
 //!   the holding rows of that ticker, the exact sum of their `BALANCE` in shares (`UNIT` = `NS`)
@@ -65,6 +67,14 @@ pub struct NportContributionRow<'a> {
     pub holder_key: &'a str,
     /// The series id, when the filing has one.
     pub series_id: Option<&'a str>,
+    /// `FILING`: the series name, else the registrant's name.
+    pub holder_name: Option<&'a str>,
+    /// `FILING`: the fund's symbol-master id (its class ticker resolved at the write).
+    pub fund_instrument_id: Option<&'a str>,
+    /// `FILING`: `NET_ASSETS`, exact, as printed.
+    pub net_assets_raw: Option<i64>,
+    /// Scale of `net_assets_raw`.
+    pub net_assets_scale: Option<u8>,
     /// `REPORT_DATE` (`Date32`).
     pub report_date: i32,
     /// `FILING_DATE` (`Date32`), when it reads.
@@ -129,6 +139,19 @@ pub fn validate_nport_contribution_row(row: &NportContributionRow<'_>) -> Result
     require_text("holder_key", row.holder_key)?;
     no_control("holder_key", row.holder_key)?;
     require_optional_text("series_id", row.series_id)?;
+    require_optional_text("holder_name", row.holder_name)?;
+    if let Some(name) = row.holder_name {
+        no_control("holder_name", name)?;
+    }
+    if let Some(id) = row.fund_instrument_id {
+        require_instrument_id("fund_instrument_id", id)?;
+    }
+    validate_scaled_value(
+        "net_assets_raw",
+        "net_assets_scale",
+        row.net_assets_raw,
+        row.net_assets_scale,
+    )?;
     date32_to_iso(row.report_date).map_err(|_| invalid("report_date", "not a calendar date"))?;
     if let Some(filed) = row.filing_date {
         date32_to_iso(filed).map_err(|_| invalid("filing_date", "not a calendar date"))?;
@@ -160,6 +183,15 @@ pub fn validate_nport_contribution_row(row: &NportContributionRow<'_>) -> Result
             None
         }
         _ => {
+            if row.holder_name.is_some()
+                || row.fund_instrument_id.is_some()
+                || row.net_assets_raw.is_some()
+            {
+                return Err(invalid(
+                    "row_kind",
+                    "an ISSUER row leaves the fund's name, id and size to its FILING row",
+                ));
+            }
             let ticker = row
                 .ticker
                 .ok_or_else(|| invalid("ticker", "an ISSUER row names its ticker"))?;
@@ -206,6 +238,10 @@ pub(super) struct NportContributionColumns<'a> {
     accession: &'a StringArray,
     holder_key: &'a StringArray,
     series_id: &'a StringArray,
+    holder_name: &'a StringArray,
+    fund_instrument_id: &'a StringArray,
+    net_assets_raw: &'a Int64Array,
+    net_assets_scale: &'a UInt8Array,
     report_date: &'a Date32Array,
     filing_date: &'a Date32Array,
     ticker: &'a StringArray,
@@ -230,6 +266,10 @@ impl<'a> NportContributionColumns<'a> {
             accession: column(batch, "accession")?,
             holder_key: column(batch, "holder_key")?,
             series_id: column(batch, "series_id")?,
+            holder_name: column(batch, "holder_name")?,
+            fund_instrument_id: column(batch, "fund_instrument_id")?,
+            net_assets_raw: column(batch, "net_assets_raw")?,
+            net_assets_scale: column(batch, "net_assets_scale")?,
             report_date: column(batch, "report_date")?,
             filing_date: column(batch, "filing_date")?,
             ticker: column(batch, "ticker")?,
@@ -254,6 +294,10 @@ impl<'a> NportContributionColumns<'a> {
             accession: text(self.accession, index, "accession")?,
             holder_key: text(self.holder_key, index, "holder_key")?,
             series_id: opt_text(self.series_id, index),
+            holder_name: opt_text(self.holder_name, index),
+            fund_instrument_id: opt_text(self.fund_instrument_id, index),
+            net_assets_raw: opt_number(self.net_assets_raw, index),
+            net_assets_scale: opt_number(self.net_assets_scale, index),
             report_date: number(self.report_date, index, "report_date")?,
             filing_date: opt_number(self.filing_date, index),
             ticker: opt_text(self.ticker, index),
@@ -325,6 +369,12 @@ pub fn nport_contributions_batch(
         utf8(rows.iter().map(|row| row.accession)),
         utf8(rows.iter().map(|row| row.holder_key)),
         opt_utf8(rows.iter().map(|row| row.series_id)),
+        opt_utf8(rows.iter().map(|row| row.holder_name)),
+        opt_utf8(rows.iter().map(|row| row.fund_instrument_id)),
+        Arc::new(Int64Array::from_iter(
+            rows.iter().map(|row| row.net_assets_raw),
+        )),
+        opt_u8(rows.iter().map(|row| row.net_assets_scale)),
         date32(rows.iter().map(|row| row.report_date)),
         opt_date32(rows.iter().map(|row| row.filing_date)),
         opt_utf8(rows.iter().map(|row| row.ticker)),
