@@ -1004,6 +1004,24 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                     }
                 }
                 host.declare_live_accounts(live_admitted.iter().cloned());
+                // Their ON terms (§9-2): a `LIVE_ENABLE` of an account not admitted here is
+                // refused `LIVE_ACCOUNT_UNDECLARED`.
+                host.declare_live_on(
+                    config
+                        .live_venues()
+                        .iter()
+                        .filter(|live| live_admitted.contains(&live.account_id))
+                        .filter_map(|live| {
+                            let declared = crate::live_on::LiveDeclared {
+                                venue: live.venue.clone(),
+                                declaration_sha256: live.declaration_sha256()?,
+                                cash_validity_ns: i64::try_from(live.cash_validity_ms)
+                                    .ok()?
+                                    .checked_mul(1_000_000)?,
+                            };
+                            Some((live.account_id.clone(), declared))
+                        }),
+                );
             }
             let mut booted = serde_json::json!({
                 "event": "SHADOW_RUNNER_BOOTED", "config_sha256": config.sha256(),
