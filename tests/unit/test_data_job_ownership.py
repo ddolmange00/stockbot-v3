@@ -72,7 +72,7 @@ def test_a_requested_symbol_skips_the_scope_and_a_partial_fetch_still_produces(j
     codes["sec-form4"] = 2
     code = module.main([*argv, "--market", "US", "--symbol", " AAPL "])
     assert code == module.rd.EXIT_PARTIAL
-    assert [c[1] for c in calls] == ["sec-form4", "sec-10k", "ownership", "risk-factors"]
+    assert [c[1] for c in calls] == ["sec-form4", "sec-10k", "ownership", "risk-factors", "segments"]
     request = tmp_path / "data" / "state" / "ownership" / "scope_US_request.txt"
     assert request.read_text(encoding="utf-8") == "AAPL\n"
 

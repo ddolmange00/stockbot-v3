@@ -1,0 +1,10 @@
+SKIPPED	METRIC=6
+ifrs-full_Revenue	C	D	CONSOLIDATED	entity00130091:TheSegmentOfAHoldingCompanyOfSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	지주회사부문	11455326655	0	11,455,326,655	0	False	4/4/1
+ifrs-full_Revenue	C	D	CONSOLIDATED	entity00130091:TheSegmentOfFoodBusinessOfSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	식품사업부문	436669024631	0	436,669,024,631	0	False	4/4/2
+dart_OperatingIncomeLoss	C	D	CONSOLIDATED	entity00130091:TheSegmentOfAHoldingCompanyOfSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	지주회사부문	10075987919	0	10,075,987,919	0	False	4/5/1
+dart_OperatingIncomeLoss	C	D	CONSOLIDATED	entity00130091:TheSegmentOfFoodBusinessOfSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	식품사업부문	25316235254	0	25,316,235,254	0	False	4/5/2
+ifrs-full_Revenue	P	D	CONSOLIDATED	entity00130091:TheSegmentOfAHoldingCompanyOfSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	지주회사부문	7093202993	0	7,093,202,993	0	False	7/4/1
+ifrs-full_Revenue	P	D	CONSOLIDATED	entity00130091:TheSegmentOfFoodBusinessOfSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	식품사업부문	436144291032	0	436,144,291,032	0	False	7/4/2
+dart_OperatingIncomeLoss	P	D	CONSOLIDATED	entity00130091:TheSegmentOfAHoldingCompanyOfSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	지주회사부문	5729241770	0	5,729,241,770	0	False	7/5/1
+dart_OperatingIncomeLoss	P	D	CONSOLIDATED	entity00130091:TheSegmentOfFoodBusinessOfSegmentsMemberOfDisclosureOfOperatingSegmentsTableOfMember	식품사업부문	6453546176	0	6,453,546,176	0	False	7/5/2
+SKIPPED	DIMENSIONS=8
