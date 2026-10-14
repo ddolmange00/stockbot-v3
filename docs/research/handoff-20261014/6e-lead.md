@@ -6,7 +6,7 @@
 - 설계: `docs/research/2026-10-14-architecture-simplification.md`(§2-4 다차원·§4-0 실행·§4-1 기능 보존) · 기준 태그 `pre-restructure-20261014` = 96f3731d4 · 중간 빌드 없음, 마지막 한 번.
 - de = 판단 층 `stock-judge`(설계 wk/de-codemap `docs/research/2026-10-14-judgment-layer-design.md`; 의도된 변경 I1 손절 > 강한 존 익절 · I2 실패 돌파 > ⑥ 부분 익절 · I3 실패 돌파도 일하는 익절 취소 후 보호 사슬; 보호 관문 사슬 5벌 → 하나; stock-strategy eval Lane 일반화도 de; 열린 Shadow lot 4 → 설치 때 사이드카 1회 변환).
 - 8f = 리포트 계약 → 데스크 공백 G4·G6·G7·G9·G11·G12·G15 → 특징 층(레지스트리·텐서, eval Lane 소비).
-- 84 = 사유 코드 레지스트리(키 = (소유 기계, 코드), 별칭, 조립 코드 가족; 전수 약 260 core) → 데스크 정비(명세 https://claude.ai/artifact/UpbAF6z6nDkY8Xj8bUehT2, D1–D5 리드 승인, 대응표 70여 행) + 공백 G2·G5·G8·G10·G14; de 몫 G1·G13.
+- 84 = 사유 코드 레지스트리(키 = (소유 기계, 코드), 별칭, 조립 코드 가족; 전수 약 260 core) → 데스크 정비(명세 https://claude.ai/artifact/Aqcuoq1DoXeXvPEicfKmS8 — 계정 전환으로 옛 UpbAF6z6nDkY8Xj8bUehT2 대신, D1–D5 결정 이어받음 + 주문 팝업·실거래 ON 명세, D6–D8 정민님 선택 대기, 대응표 70여 행) + 공백 G2·G5·G8·G10·G14; de 몫 G1·G13.
 - 리드: 경계 문서 `plan/impl/STAGE-BOUNDARIES.md`(세 설계에서 모음) · 병합 트리 C:\t\6e-int · 정적 대조.
 - 세션 이름(07:0x 재시작 뒤): 리드 = '이미지 속 진행상황', de = stockbot-v3-0d, 84 = stockbot-v3-c7, 8f = stockbot-v3-80.
 
