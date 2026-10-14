@@ -4848,8 +4848,12 @@ fn one_trigger_is_planned_once_per_account_and_handed_off_in_each_accounts_mode(
         "{report:?}\n{}",
         explain(&rig)
     );
-    assert!(report.paper_not_ready.is_empty(), "{report:?}");
-    assert!(report.paper_notes.is_empty(), "{:?}", report.paper_notes);
+    assert!(report.account_not_ready.is_empty(), "{report:?}");
+    assert!(
+        report.account_notes.is_empty(),
+        "{:?}",
+        report.account_notes
+    );
     assert_eq!(rig.entry(), Some(EntryState::OrderPending));
     assert_eq!(
         rig.strings("SELECT json_extract(record_json, '$.order.intent_id') FROM candidate_record"),
@@ -4978,7 +4982,7 @@ fn a_paper_account_without_usable_broker_cash_holds_its_new_risk_and_nothing_els
         let report = paper_trigger(&mut rig, cash);
         let receipt = report.receipt.as_ref().expect("the trigger committed");
         assert_eq!(receipt.admitted, vec![shadow_entry()], "{code}");
-        let why = report.paper_not_ready.get(PAPER).expect("NOT_READY");
+        let why = report.account_not_ready.get(PAPER).expect("NOT_READY");
         assert!(why.starts_with(code), "{why}");
         assert_eq!(rig.entry(), Some(EntryState::OrderPending));
         assert_eq!(
@@ -5006,10 +5010,10 @@ fn a_paper_entry_needs_the_instrument_on_the_tradable_list() {
     let report = paper_trigger(&mut rig, Some(Quality::Healthy));
     let receipt = report.receipt.as_ref().expect("the trigger committed");
     assert_eq!(receipt.admitted, vec![shadow_entry()]);
-    assert!(report.paper_not_ready.is_empty(), "{report:?}");
+    assert!(report.account_not_ready.is_empty(), "{report:?}");
     assert_eq!(
         report
-            .paper_notes
+            .account_notes
             .iter()
             .map(|note| (note.account_id.as_str(), note.code))
             .collect::<Vec<_>>(),
@@ -5023,7 +5027,7 @@ fn a_paper_entry_needs_the_instrument_on_the_tradable_list() {
         report.receipt.as_ref().expect("committed").admitted,
         vec![shadow_entry()]
     );
-    let why = report.paper_not_ready.get(PAPER).expect("NOT_READY");
+    let why = report.account_not_ready.get(PAPER).expect("NOT_READY");
     assert!(why.starts_with("PAPER_UNIVERSE_NOT_READY"), "{why}");
 }
 
@@ -5060,13 +5064,13 @@ fn a_kill_holds_its_own_account_and_a_paper_order_keeps_the_instrument_hot() {
     );
     assert!(
         report
-            .paper_notes
+            .account_notes
             .iter()
             .any(|note| note.account_id == PAPER
                 && note.code == "NO_TRADE"
                 && note.detail.contains("SAFETY_DENY")),
         "{:?}",
-        report.paper_notes
+        report.account_notes
     );
     assert_eq!(rig.entry(), Some(EntryState::OrderPending));
 
@@ -5182,7 +5186,7 @@ fn each_accounts_lot_takes_its_own_protective_exit() {
     assert_eq!(rig.entry(), Some(EntryState::Active));
 
     let breach = rig.tick(day(9, 20, 1));
-    assert!(breach.paper_not_ready.contains_key(PAPER), "{breach:?}");
+    assert!(breach.account_not_ready.contains_key(PAPER), "{breach:?}");
     let admitted = &breach.receipt.as_ref().expect("committed").admitted;
     assert_eq!(admitted.len(), 2, "{admitted:?}");
     let lot = stock_host::composition::plan::entry_lot_id(&candidate(), trigger_at());
@@ -5549,7 +5553,7 @@ fn a_paper_ledger_opens_on_the_first_usable_cash_holding_nothing() {
         "{report:?}\n{}",
         explain(&rig)
     );
-    assert!(report.paper_not_ready.is_empty(), "{report:?}");
+    assert!(report.account_not_ready.is_empty(), "{report:?}");
 
     // A restart finds the ledger and the record it was opened on.
     let again = RunnerPaper::new(
@@ -5897,7 +5901,7 @@ fn a_live_account_plans_the_trigger_and_hands_it_off_limited_live() {
         "{report:?}\n{}",
         explain(&rig)
     );
-    assert!(report.paper_not_ready.is_empty(), "{report:?}");
+    assert!(report.account_not_ready.is_empty(), "{report:?}");
     assert_eq!(rig.entry(), Some(EntryState::OrderPending));
     rig.pump(trigger_at() + 100 * MS);
     assert_eq!(
@@ -5973,7 +5977,7 @@ fn an_off_live_account_plans_no_new_risk_and_keeps_its_daily_room() {
         explain(&rig)
     );
     let off = report
-        .paper_not_ready
+        .account_not_ready
         .get(LIVE)
         .expect("the live account's new risk is not ready");
     assert!(
@@ -6486,7 +6490,7 @@ fn a_persons_entry_waits_on_new_risk_not_ready_and_its_ttl_refuses_it_with_that_
         "a deciding tick: {report:?}"
     );
     assert_eq!(
-        report.paper_not_ready.get(PAPER).map(String::as_str),
+        report.account_not_ready.get(PAPER).map(String::as_str),
         Some(why),
         "the paper account's new risk is NOT_READY, and not LIVE_OFF"
     );

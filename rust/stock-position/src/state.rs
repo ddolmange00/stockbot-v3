@@ -1537,7 +1537,9 @@ impl EntryOrder {
 ///
 /// * Ladder legs: strictly descending price, non-increasing size
 ///   (`STRATEGY.md` §5-2 "가격 DESCEND ∧ 수량 NON-INCREASING").
-/// * Pyramid legs: strictly ascending price, each at most half the previous
+/// * Pyramid legs of the system's own (a person's add, carrying
+///   [`LadderRung::human_risk`], is held to its own 1R budget and the stop instead,
+///   lead 6e 10-15): strictly ascending price, each at most half the previous
 ///   one, at most [`MAX_PYRAMID_ADDS`] of them (`STRATEGY.md` §7 "최대 3회 ·
 ///   직전 leg × 0.5").
 ///
@@ -1718,10 +1720,12 @@ impl PlannedLadder {
         // with nothing bought — reaped unfilled, or written off — was never an
         // add (`STRATEGY.md` §7-1 counts adds, and the Python counted a grown
         // position), so it neither uses one of the three nor is the "previous
-        // leg" the next one halves.
+        // leg" the next one halves. A person's add (`human_risk`) is none of the
+        // system's: its price and size are the person's, within the 1R they raised
+        // and above the stop (lead 6e 10-15).
         let pyramid: Vec<&LadderRung> = rungs
             .iter()
-            .filter(|r| r.kind == RungKind::Pyramid && r.counts_as_add())
+            .filter(|r| r.kind == RungKind::Pyramid && r.counts_as_add() && r.human_risk.is_none())
             .collect();
         if pyramid.len() > MAX_PYRAMID_ADDS {
             return Err(PositionError::invalid_field(
@@ -1883,7 +1887,8 @@ pub struct PyramidBook {
     /// Shares bought before any add: the entry order's and every planned
     /// main/ladder rung's fills — the first add's "previous leg".
     pub base_qty: i64,
-    /// Adds that are live or bought something (`STRATEGY.md` §7-1 "최대 3회").
+    /// Adds of the system's own that are live or bought something (`STRATEGY.md` §7-1
+    /// "최대 3회"); a person's add is out of the cap, as out of the x0.5 (lead 6e 10-15).
     pub adds_taken: u32,
     /// Shares the latest add of the system's own that bought anything bought — the next
     /// add's "previous leg" (§7-1 x0.5). A person's add (a rung carrying
@@ -2833,7 +2838,7 @@ impl PositionState {
                     plan_live |= !rung.status().is_terminal();
                 }
                 RungKind::Pyramid => {
-                    if rung.counts_as_add() {
+                    if rung.counts_as_add() && rung.human_risk().is_none() {
                         adds_taken = adds_taken.saturating_add(1);
                     }
                     if let Some(order) = rung.order()

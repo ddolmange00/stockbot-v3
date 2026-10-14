@@ -327,12 +327,12 @@
 //!   nothing (`manage.rs` `moves_candidate`). A paper account plans against
 //!   the candidates as the scan left them, before the Shadow account's answer
 //!   moved one, and its refusals commit no no-trade row — the ledger is the
-//!   candidate's — but are reported ([`TickReport::paper_notes`]).
+//!   candidate's — but are reported ([`TickReport::account_notes`]).
 //! * **Cash.** The sizing denominator is the lesser of the ledger's free cash
 //!   and the broker's orderable cash (`HostService::broker_cash`, execd's
 //!   `Wire::BrokerCash`). No observation, one `STALE` or `MISSING` or past its
 //!   validity, one of another market or money scale, or no tradable list
-//!   holds the account's new risk `NOT_READY` ([`TickReport::paper_not_ready`])
+//!   holds the account's new risk `NOT_READY` ([`TickReport::account_not_ready`])
 //!   — never cash 0, never the ledger alone. New risk only: the account's
 //!   exits, and the Shadow account, never read it.
 //! * **Tradable list.** A paper account opens new risk only in the
@@ -1604,15 +1604,16 @@ pub struct TickReport {
     /// ([`DailyFeed`]): the source's name and the provenance of what it
     /// opened, what the universe left out of it included.
     pub daily_opened: Vec<(String, SourceProvenance)>,
-    /// Paper accounts whose new risk this tick held `NOT_READY`, with why
-    /// (module doc, "Paper accounts"): no usable broker cash, no tradable
-    /// list. Their exits, and every Shadow decision, went on.
-    pub paper_not_ready: BTreeMap<String, String>,
-    /// What a paper account's planning left undone this tick, account by
-    /// account — a refusal's row, a skipped draft, an instrument off its
-    /// tradable list. Never committed: the no-trade ledger is the
-    /// candidate's, and the candidate is the Shadow account's.
-    pub paper_notes: Vec<PaperNote>,
+    /// Broker accounts — paper or live — whose new risk this tick held
+    /// `NOT_READY`, with why (module doc, "Paper accounts"; a live account
+    /// plans as one): no usable broker cash, no tradable list. Their exits,
+    /// and every Shadow decision, went on.
+    pub account_not_ready: BTreeMap<String, String>,
+    /// What a broker account's planning — paper or live — left undone this
+    /// tick, account by account: a refusal's row, a skipped draft, an
+    /// instrument off its tradable list. Never committed: the no-trade
+    /// ledger is the candidate's, and the candidate is the Shadow account's.
+    pub account_notes: Vec<AccountNote>,
     /// The KR §2 universe floors computed since the last report
     /// (`universe_gate.rs`, `liquidity_floor.rs`): one per month anchor and
     /// knowable reference rows, with its lineage — the fixed fallback's
@@ -1694,10 +1695,11 @@ pub struct SessionInputsRecord {
     pub floor: Option<X1Floor>,
 }
 
-/// One thing a paper account's planning left undone ([`TickReport::paper_notes`]).
+/// One thing a broker account's planning — paper or live — left undone
+/// ([`TickReport::account_notes`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PaperNote {
-    /// The paper account.
+pub struct AccountNote {
+    /// The account.
     pub account_id: String,
     /// The candidate.
     pub candidate_id: String,
@@ -1748,8 +1750,8 @@ impl TickReport {
             position_ns: Vec::new(),
             stage_ns: Vec::new(),
             daily_opened: Vec::new(),
-            paper_not_ready: BTreeMap::new(),
-            paper_notes: Vec::new(),
+            account_not_ready: BTreeMap::new(),
+            account_notes: Vec::new(),
             liquidity_floors: Vec::new(),
             universe_excluded: Vec::new(),
             watch_excluded: Vec::new(),
@@ -1773,14 +1775,14 @@ impl TickReport {
         self.refusals.push(format!("{stage}: {code}: {error}"));
     }
 
-    fn paper_note(
+    fn account_note(
         &mut self,
         account_id: &str,
         candidate: &CandidateId,
         code: &'static str,
         detail: impl Into<String>,
     ) {
-        self.paper_notes.push(PaperNote {
+        self.account_notes.push(AccountNote {
             account_id: account_id.to_owned(),
             candidate_id: candidate.as_str().to_owned(),
             code,
@@ -6388,7 +6390,7 @@ impl Runner {
         for read in &reads {
             if let Err(why) = &read.new_risk {
                 report
-                    .paper_not_ready
+                    .account_not_ready
                     .insert(read.key.account_id().to_owned(), why.clone());
             }
         }
@@ -9750,15 +9752,6 @@ impl Runner {
             sector: self.sector_of(market, instrument, now_ns),
             family,
             hidden_gem_grade: decided_grade(view),
-            disclosure: disclosure::entry_gate(
-                self.derivation.as_ref().map(Derivation::acc_inputs),
-                &self.polled_of(market, instrument, now_ns),
-                &self.receipts_of(market, instrument, now_ns),
-                self.composition.boot.calendar(market),
-                market,
-                instrument,
-                now_ns,
-            ),
             designation: self.designation_gate(market, instrument, now_ns),
             sizing: self.sizing_context(market, instrument, scale, now_ns),
             macro_window: self.macro_dial(market, now_ns),
@@ -11937,7 +11930,7 @@ impl Runner {
     /// instrument on its tradable list while its new risk is ready (module
     /// doc, "Paper accounts"). A paper account's batch moves no candidate and
     /// commits no no-trade row: what it refused is reported
-    /// ([`TickReport::paper_notes`]).
+    /// ([`TickReport::account_notes`]).
     #[allow(clippy::too_many_arguments)]
     fn plan_entries(
         &mut self,
@@ -12017,7 +12010,7 @@ impl Runner {
                     && read.new_risk.is_ok()
                     && !self.tradable(&account, candidate.instrument_id())
                 {
-                    report.paper_note(
+                    report.account_note(
                         &account,
                         candidate,
                         "NOT_TRADABLE",
@@ -12031,7 +12024,7 @@ impl Runner {
                 mine.push(draft.clone());
             }
             // A paper account whose new risk is not ready plans nothing new:
-            // its reason is the tick's (`TickReport::paper_not_ready`).
+            // its reason is the tick's (`TickReport::account_not_ready`).
             if read.new_risk.is_err() {
                 continue;
             }
@@ -12220,7 +12213,7 @@ impl Runner {
                         .map(|draft| &draft.candidate_id)
                         .chain(starters.iter().map(|starter| &starter.draft.candidate_id));
                     for candidate in candidates {
-                        report.paper_note(
+                        report.account_note(
                             &account,
                             candidate,
                             "PLAN_REFUSED",
@@ -12775,7 +12768,7 @@ impl Runner {
             ))?;
         let suffix = account_suffix(account, mode);
         for skipped in batch.skipped {
-            report.paper_note(
+            report.account_note(
                 account,
                 &skipped.candidate,
                 "SKIPPED",
@@ -12788,7 +12781,7 @@ impl Runner {
             if let Some(condition) = row.missing_condition() {
                 detail = format!("{detail}: {condition}");
             }
-            report.paper_note(account, row.candidate_id(), "NO_TRADE", detail);
+            report.account_note(account, row.candidate_id(), "NO_TRADE", detail);
         }
         let mut dropped = BTreeSet::new();
         for plan in batch.plans {
@@ -12835,7 +12828,7 @@ impl Runner {
                     gathered.entries.push(plan);
                 }
                 Err(error) => {
-                    report.paper_note(
+                    report.account_note(
                         account,
                         &draft.candidate_id,
                         "LOT_REFUSED",
@@ -12996,7 +12989,7 @@ impl Runner {
                 }
                 Ok(None) => false,
                 Err(error) if !*shadow => {
-                    report.paper_note(
+                    report.account_note(
                         account,
                         &draft.candidate_id,
                         "MAIN_REFUSED",
@@ -13356,7 +13349,7 @@ impl Runner {
             report.skipped.extend(batch.skipped);
         } else {
             for skipped in batch.skipped {
-                report.paper_note(
+                report.account_note(
                     &account,
                     &skipped.candidate,
                     "SKIPPED",

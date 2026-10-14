@@ -6,8 +6,8 @@
 //! entry. The package is the declared-only S04 fixture
 //! (`stock-strategy/tests/fixtures/accept`) with its take-profit keys set to
 //! the §7-1 canonical numbers (40 % at 1R, 50 % at 2R, a 1R trail) by text
-//! substitution; two goldens run the fixture's own values and one a key the
-//! fixture leaves to the pinned definition.
+//! substitution — keys no judgment table reads since K3 retired the grid's
+//! rungs; they stay the package these goldens pin.
 //!
 //! The draft the scan would have produced and the planner's `CAPITAL_DECISION`
 //! and `ORDER_INTENT` links are built here by hand on the same engine
@@ -17,12 +17,12 @@
 //!
 //! The four axes of `plan/impl/IMP-CODE-RULES.md` §11:
 //!
-//! * **happy path** — each §7-1 rung through `on_bar` at the parity values
-//!   (K3 retired TP1, TP2 and the runner trail: a +1R bar takes nothing); a
-//!   protective exit on a mark; a human protective command; the tape assembles;
-//! * **boundary** — the time stop at four and five sessions; the holding
-//!   limit at 59 and 60 trading days; the 15- and 30-minute stale tiers; the protection deadline at and past
-//!   1,000 ms; the manage window's end;
+//! * **happy path** — the §7-1 rungs K3 left a lot through `on_bar` at the
+//!   parity values (③, ③.42, a V4 lot's raises and structural add; no TP1,
+//!   TP2, trail, giveback or time rung); a protective exit on a mark; a human
+//!   protective command; the tape assembles;
+//! * **boundary** — the 15- and 30-minute stale tiers; the protection deadline
+//!   at and past 1,000 ms; the manage window's end;
 //! * **malformed / missing** — execution facts no lot owns; a fenced writer;
 //!   a stale bar; truth not matched; no quote; an `ACCUMULATE` package; a
 //!   sequence below the one issued; a snapshot whose package is not loaded; a
@@ -141,17 +141,6 @@ fn canonical_source() -> String {
 
 static CANONICAL: LazyLock<VerifiedPackage> = LazyLock::new(|| verified(&canonical_source()));
 static FIXTURE: LazyLock<VerifiedPackage> = LazyLock::new(|| verified(&s04_source()));
-/// Canonical, plus a declared `giveback_frac` — one of the eleven keys the
-/// fixture leaves to the pinned `SWING_PM_V1` definition (0.4 there).
-static GIVEBACK_60: LazyLock<VerifiedPackage> = LazyLock::new(|| {
-    verified(&substituted(
-        canonical_source(),
-        &[(
-            "holding_limit_trading_days = 60",
-            "holding_limit_trading_days = 60\ngiveback_frac = 0.6",
-        )],
-    ))
-});
 static ACC: LazyLock<VerifiedPackage> = LazyLock::new(|| {
     verified(&lf(include_str!(
         "../../stock-strategy/tests/fixtures/accept/ACC_HIDDEN_GEM_declared_only.toml"
@@ -1503,8 +1492,6 @@ fn fire(open: Open<'static>, spec: BarSpec) -> (ManageBatch, Harness, Lot) {
     (batch, h, lot)
 }
 
-const TP1_BAR: [i64; 4] = [1_580, 1_605, 1_575, 1_600];
-const GIVEBACK_BAR: [i64; 4] = [1_550, 1_600, 1_540, 1_550];
 const BREACH_BAR: [i64; 4] = [1_450, 1_460, 1_390, 1_395];
 const STALL_BAR: [i64; 4] = [1_505, 1_515, 1_500, 1_510];
 
@@ -1562,88 +1549,9 @@ fn each_rung_of_the_lattice_fires_through_the_manage_tick() {
         (Purpose::ProtectiveExit, 100, None)
     );
 
-    // ③.4 1R reached, half of it handed back.
-    let (batch, ..) = fire(base, BarSpec::at(0, 1, GIVEBACK_BAR));
-    assert_eq!(rung(&batch), Some(Rule::Giveback));
-    assert_eq!(sell(&only_plan(&batch).1), (Purpose::Exit, 100, None));
-
-    // ③.42 an EXIT lean on a loser under its structure — only with the lean.
-    // The forecast: structure (VWAP 1,500 above, under the 1,450 level, the
-    // range's bottom third) −1, volume dried up (RVOL 0.3) −0.5 × 0.5:
-    // −1.25 on two axes, an EXIT lean.
-    let reverse = Open {
-        structure_lo: Some(1_450),
-        ..Open::parity("REV")
-    };
-    let spec = BarSpec {
-        activity: Some(Activity {
-            rvol_bp: 3_000,
-            turnover: 1_500_000,
-            volume: 1_000,
-        }),
-        ..BarSpec::at(0, 1, [1_460, 1_460, 1_430, 1_440])
-    };
-    let (batch, ..) = fire(reverse, spec);
-    assert_eq!(rung(&batch), Some(Rule::ReverseSignal));
-    assert_eq!(sell(&only_plan(&batch).1), (Purpose::Exit, 100, None));
-    let (batch, ..) = fire(
-        reverse,
-        BarSpec {
-            activity: None,
-            ..spec
-        },
-    );
-    assert_eq!(
-        rung(&batch),
-        None,
-        "the structure axis alone is a HOLD lean: no reverse signal"
-    );
-    assert!(batch.outputs.is_empty());
-
-    // ③.43 a confirmed swing low under the mark after 0.5R: 1500 − ⌈1.5⌉.
-    let spec = BarSpec {
-        swing_low: Some(1_500),
-        ..BarSpec::at(0, 1, [1_540, 1_560, 1_530, 1_550])
-    };
-    let (batch, h, lot) = fire(base, spec);
-    assert_eq!(rung(&batch), Some(Rule::StructureBreakeven));
-    assert_eq!(moved_stop(&batch), Some(1_498));
-    assert_eq!(h.state(&lot).stop(), Some(price(1_498)));
-    assert!(plans(&batch).is_empty(), "a raise sends no order");
-
-    // ③.5 no structure, MFE 0.8R: the stop to entry.
-    let (batch, h, lot) = fire(base, BarSpec::at(0, 1, [1_560, 1_580, 1_550, 1_570]));
-    assert_eq!(rung(&batch), Some(Rule::BreakevenArm));
-    assert_eq!(moved_stop(&batch), Some(1_500));
-    assert_eq!(h.state(&lot).stop(), Some(price(1_500)));
-
-    // ④ ⑤ retired (K3: no judgment table emits TAKE_PROFIT_1 / _2): +1R takes no profit, the
-    // stop stays, and the stage stays INITIAL_RISK.
-    let (batch, h, lot) = fire(base, BarSpec::at(0, 1, TP1_BAR));
-    assert!(plans(&batch).is_empty(), "{:?}", batch.outputs);
-    assert_eq!(h.state(&lot).qty(), shares(100));
-    assert_eq!(h.state(&lot).stop(), Some(price(1_400)));
-    assert_eq!(h.lot(&lot).memory().stage(), LadderStage::InitialRisk);
-
-    // ⑦ sixty trading days after the entry.
-    let (mut h, lot) = parity();
-    let day60 = h.bar(60, 1, STALL_BAR);
-    assert_eq!(rung(&day60), Some(Rule::HoldingLimit));
-    assert_eq!(sell(&only_plan(&day60).1), (Purpose::Exit, 100, None));
-    assert_eq!(h.state(&lot).phase(), PositionPhase::Exiting);
-}
-
-#[test]
-fn the_package_values_drive_the_lattice_not_the_canonical_table() {
-    // The declared tp1_fraction's half (25 of 100, not 40) went with TP1 (K3).
-
-    // Declared: giveback_frac = 0.6 (the pinned definition's is 0.4). Half of
-    // 1R handed back is not enough; the break-even arm fires instead.
-    let (mut h, lot) = filled(&GIVEBACK_60, Open::parity("GIVE"));
-    let batch = h.bar(0, 1, GIVEBACK_BAR);
-    assert_eq!(rung(&batch), Some(Rule::BreakevenArm));
-    assert!(plans(&batch).is_empty());
-    assert_eq!(h.state(&lot).stop(), Some(price(1_500)));
+    // K3 retired the rest of a `SWING_PM_V1` lot's grid on a bar (giveback, the break-even and
+    // structure raises, TP1 / TP2, the holding limit — `strategies/judge/pm.toml`); ③.42 runs
+    // in the `reverse_bar` tests.
 }
 
 /// D-5-BAND-MANAGE: a priced sell carries the daily limits the runner states for its
@@ -1703,70 +1611,6 @@ fn a_persons_priced_sell_carries_its_instruments_daily_limits_or_why_not() {
             vec!["price_band_unknown:NO_REFERENCE_CLOSE".to_owned()]
         )
     );
-}
-
-// ── 5 · 6. the time stop and the holding limit ──────────────────────────────
-
-#[test]
-fn the_time_stop_holds_at_four_sessions_and_exits_at_five() {
-    let (mut h, lot) = parity();
-    for day in 0..5 {
-        let batch = h.bar(day, 1, STALL_BAR);
-        assert!(plans(&batch).is_empty(), "day {day}");
-    }
-    assert_eq!(h.lot(&lot).memory().bars_held(), Some(4));
-    let fifth = h.bar(5, 1, STALL_BAR);
-    assert_eq!(h.lot(&lot).memory().bars_held(), Some(5));
-    let (cause, plan) = only_plan(&fifth);
-    assert_eq!(cause, Cause::Rule(Rule::TimeStop));
-    assert_eq!(sell(&plan), (Purpose::Exit, 100, None));
-}
-
-#[test]
-fn the_time_stop_spares_a_lot_that_moved_half_an_r() {
-    let (mut h, _) = parity();
-    h.bar(0, 1, [1_540, 1_550, 1_535, 1_545]); // MFE 50 = 0.5R
-    for day in 1..7 {
-        let batch = h.bar(day, 1, STALL_BAR);
-        assert!(plans(&batch).is_empty(), "day {day}");
-    }
-}
-
-#[test]
-fn the_holding_limit_holds_at_59_trading_days_and_exits_at_60() {
-    let (mut h, lot) = parity();
-    assert_eq!(h.lot(&lot).memory().entry_date(), Some(day0()));
-    let day59 = h.bar(59, 1, STALL_BAR);
-    assert!(plans(&day59).is_empty());
-    let day60 = h.bar(60, 1, STALL_BAR);
-    let (cause, plan) = only_plan(&day60);
-    assert_eq!(cause, Cause::Rule(Rule::HoldingLimit));
-    assert_eq!(sell(&plan), (Purpose::Exit, 100, None));
-}
-
-#[test]
-fn the_holding_limit_counts_from_the_first_fill_not_the_plan() {
-    let mut h = Harness::new(&CANONICAL);
-    let lot = h.open(&CANONICAL, Open::parity("LATEFILL"));
-    // Planned on day 0, filled on day 2: the horizon starts at the fill.
-    let at = h.open_at(2, 2);
-    h.submit(&lot.entry, at);
-    let qty = h.orders[&lot.entry].qty;
-    h.fill(
-        &lot.entry,
-        &format!("fill-{}", lot.entry),
-        qty,
-        lot.limit,
-        at,
-    );
-    let day61 = h.bar(61, 1, STALL_BAR);
-    assert!(
-        plans(&day61).is_empty(),
-        "61 trading days after the plan, 59 after the fill"
-    );
-    let day62 = h.bar(62, 1, STALL_BAR);
-    let (cause, _) = only_plan(&day62);
-    assert_eq!(cause, Cause::Rule(Rule::HoldingLimit));
 }
 
 // ── 7. kill ─────────────────────────────────────────────────────────────────
@@ -3000,16 +2844,19 @@ fn draining_admits_protective_exits_only() {
     assert_eq!(only_plan(&breach).0, Cause::Rule(Rule::ProtectiveStop));
 }
 
+/// The discretionary `MARKET` exit is ③.42's (K3: no table emits `GIVEBACK`): held
+/// `QUOTE_UNUSABLE` without a quote (gate g15d), the protection not.
 #[test]
 fn a_discretionary_market_exit_needs_a_quote_and_protection_does_not() {
-    let (mut h, lot) = parity();
+    let (mut h, lot) = reverse_lot("REV_QUOTE");
     h.instrument(INSTRUMENT).quote = QuoteState::Absent;
-    let giveback = h.bar(0, 1, GIVEBACK_BAR);
+    let reverse = h.bar_with(reverse_bar(0, 1));
+    assert!(plans(&reverse).is_empty());
     assert_eq!(
-        held(&giveback),
+        held(&reverse),
         vec![(
             lot.position_id.clone(),
-            Cause::Rule(Rule::Giveback),
+            Cause::Rule(Rule::ReverseSignal),
             HoldReason::QuoteUnusable
         )]
     );
@@ -6350,7 +6197,7 @@ fn the_participation_denominator_reads_a_reported_value_off_its_price_grid() {
     );
 }
 
-// ── §7-1 US 관리: 계획 target 도달 전량청산 ──────────────────────────────────
+// ── §7-1 US 관리 (TARGET_REACHED retired: a fixed take-profit, owner 10-06) ──────
 
 const US_INSTRUMENT: &str = "NASDAQ:AAPL";
 
@@ -6375,71 +6222,9 @@ fn us_lot(tag: &'static str) -> (Harness, Lot) {
     (h, lot)
 }
 
-fn us_bar(index: i64, ohlc: [i64; 4]) -> BarSpec {
-    BarSpec {
-        instrument: US_INSTRUMENT,
-        ..BarSpec::at(0, index, ohlc)
-    }
-}
-
-/// `UsShadowBook._manage_one` (13dc15eb) step 2: a US close at or above the
-/// scenario's planned target sells the whole lot — a discretionary `MARKET`
-/// exit, `TARGET_REACHED`. Under the target nothing is taken: K3 retired the
-/// grid's take-profits (TP1's partial at $160.00 is gone).
-#[test]
-fn a_us_close_at_the_planned_target_sells_the_whole_lot_before_the_grid() {
-    let (mut h, lot) = us_lot("US_TARGET");
-    let batch = h.bar_with(us_bar(1, [17_500, 18_050, 17_450, 18_000]));
-    let (cause, plan) = only_plan(&batch);
-    assert_eq!(cause, Cause::TargetReached);
-    assert_eq!(sell(&plan), (Purpose::Exit, 100, None));
-    assert_eq!(h.state(&lot).phase(), PositionPhase::Exiting);
-    assert_eq!(
-        intent_of(&plan),
-        format!(
-            "pm:{}:TARGET_REACHED:{}",
-            lot.lot_id,
-            h.open_at(0, 0) + 2 * BAR + NS
-        )
-    );
-    h.assert_tape();
-
-    let (mut h, _lot) = us_lot("US_UNDER_TARGET");
-    let batch = h.bar_with(us_bar(1, [17_500, 18_050, 17_450, 17_990]));
-    assert!(plans(&batch).is_empty(), "{:?}", batch.outputs);
-}
-
-/// The target exit is discretionary: the gates of new risk never hold it,
-/// broker truth that is not fresh does; and a stop breach on the same close
-/// is protective first (③ before the target, as the legacy ordered them).
-#[test]
-fn the_us_target_exit_waits_for_fresh_truth_and_never_preempts_the_stop() {
-    let (mut h, lot) = us_lot("US_TARGET_GATES");
-    h.account().new_risk_block = Some("killed".to_owned());
-    h.instrument(US_INSTRUMENT).truth_fresh = false;
-    let held_exit = h.bar_with(us_bar(1, [17_500, 18_050, 17_450, 18_000]));
-    assert!(plans(&held_exit).is_empty(), "{:?}", held_exit.outputs);
-    assert_eq!(
-        held(&held_exit),
-        vec![(
-            lot.position_id.clone(),
-            Cause::TargetReached,
-            HoldReason::TruthNotFresh
-        )]
-    );
-    h.instrument(US_INSTRUMENT).truth_fresh = true;
-    let exit = h.bar_with(us_bar(2, [18_000, 18_100, 17_950, 18_050]));
-    assert_eq!(only_plan(&exit).0, Cause::TargetReached);
-
-    let (mut h, _lot) = us_lot("US_STOP");
-    let breach = h.bar_with(us_bar(1, [14_500, 14_600, 13_900, 13_950]));
-    let (cause, plan) = only_plan(&breach);
-    assert_eq!(cause, Cause::Rule(Rule::ProtectiveStop));
-    assert_eq!(sell(&plan).0, Purpose::ProtectiveExit);
-}
-
-/// The KR book has no such rung: a KR close over the same 3R target (1,810 over 1,800) sells
-/// nothing — not the US rung, and since K3 no take-profit ladder either.
+/// A KR close over the scenario's 3R target (1,810 over 1,800) sells nothing: `TARGET_REACHED`
+/// is retired (a fixed take-profit, owner 10-06; `Cause::TargetReached` only reads old rows) and
+/// K3 left no take-profit ladder.
 #[test]
 fn a_kr_close_over_the_target_takes_neither_the_us_rung_nor_a_take_profit() {
     let (mut h, _lot) = parity();
@@ -6569,8 +6354,9 @@ fn the_package_pyramid_values_reach_the_lattice() {
 }
 
 /// K — a lot that stays far from every level is never in focus and decides
-/// exactly what the same lot under `SWING_PM_V1` decides: the time-stop
-/// script. (The grid's ⑥.5 add after TP1 went with K3: neither lot adds.)
+/// exactly what the same lot under `SWING_PM_V1` decides over six stalled
+/// sessions. (K3 retired the grid's time stop and its ⑥.5 add: neither lot
+/// exits on time or adds.)
 #[test]
 fn a_lot_far_from_every_level_decides_what_the_v1_lot_decides() {
     let stall = |package: &'static VerifiedPackage| {
@@ -6592,11 +6378,6 @@ fn a_lot_far_from_every_level_decides_what_the_v1_lot_decides() {
     let v2 = stall(&V2);
     assert!(v2.1.is_empty(), "never in focus: {:?}", v2.1);
     assert_eq!(v1, v2);
-    assert!(
-        v2.0.iter().flatten().any(|d| d.contains("TimeStop")),
-        "{:?}",
-        v2.0
-    );
 }
 
 /// K — a print in the stop's zone enters focus; prints never leave it; a
@@ -9320,18 +9101,19 @@ fn a_persons_add_settles_the_1r_to_what_it_bought() {
 }
 
 /// Owner-decision 9's machine half (lead 6e 10-15): the structural add that follows a person's
-/// settled add is sized on the lot that add left. On [`pyramid_lot`]'s 1.4.0 geometry a person's
-/// add of 50 at 1,480 — under the 1,500 average, over the 1,400 stop — raises the 1R to 10,000 +
-/// 50 × 80 = 14,000; 20 fill and the rest is cancelled, so it settles at 10,000 + 20 × 80 =
-/// 11,600, the lot 120 at ⌈(150,000 + 20 × 1,480) / 120⌉ = ⌈1,496.7⌉ = 1,497. The higher low's
-/// raise (1,502) puts the stop at or above that average and the next close over the swing high
-/// asks the add:
+/// settled add is the system's own, on the lot that add left. On [`pyramid_lot`]'s 1.4.0
+/// geometry a person's add of 50 at 1,480 — under the 1,500 average, over the 1,400 stop — raises
+/// the 1R to 10,000 + 50 × 80 = 14,000; 20 fill and the rest is cancelled, so it settles at
+/// 10,000 + 20 × 80 = 11,600, the lot 120 at ⌈(150,000 + 20 × 1,480) / 120⌉ = ⌈1,496.7⌉ = 1,497.
+/// The higher low's raise (1,502) puts the stop at or above that average and the next close over
+/// the swing high asks the add:
 ///
-/// * its size is the previous leg × 0.5 — `sized_add` reads `last_add_qty`, and the person's 20
-///   are the last filled `PYRAMID` rung — ⌊0.5 × 20⌋ = 10, not half the base's 50;
-/// * its stop requirement reads the settled 1R: ⌈(179,600 + 10 × 1,542 − 11,600) / 130⌉ =
-///   ⌈1,410.9⌉ = 1,411 — under the raised 1,502, which binds (`projected_stop_full_fill`), as it
-///   would under the unsettled 14,000 (⌈1,392.5⌉ = 1,393): after a raise to the average the 1R
+/// * its size is the system's ×0.5 of its own previous leg, else the base — a person's add sizes
+///   nothing of the system's (`PyramidBook::last_add_qty` skips rungs carrying `human_risk`, de
+///   63912c25f): ⌊0.5 × base 100⌋ = 50;
+/// * its stop requirement reads the settled 1R: ⌈(179,600 + 50 × 1,542 − 11,600) / 170⌉ =
+///   ⌈1,441.8⌉ = 1,442 — under the raised 1,502, which binds (`projected_stop_full_fill`), as it
+///   would under the unsettled 14,000 (⌈1,427.6⌉ = 1,428): after a raise to the average the 1R
 ///   term is slack.
 #[test]
 fn a_persons_settled_add_sizes_the_structural_add_that_follows() {
@@ -9374,7 +9156,7 @@ fn a_persons_settled_add_sizes_the_structural_add_that_follows() {
     let add = h.bar(7, 2, ADD_BAR);
     let (cause, plan) = only_plan(&add);
     assert_eq!(cause, Cause::Rule(Rule::Pyramid));
-    assert_eq!(order_of(&plan), (Side::Buy, 10, Some(1_542), Purpose::Add));
+    assert_eq!(order_of(&plan), (Side::Buy, 50, Some(1_542), Purpose::Add));
     let pm = pm_link(&add).expect("the add is on the tape");
     assert_eq!(link_number(pm, "projected_stop_full_fill"), Some(1_502));
     assert_eq!(
@@ -10524,5 +10306,26 @@ fn a_persons_add_below_the_average_is_not_withdrawn_out_of_profit() {
         cancels(&under).is_empty(),
         "the person's add stays: {:?}",
         under.outputs
+    );
+}
+
+/// Lead 6e 10-15: a person's add is none of the system's adds — out of the 3-add cap and of the
+/// x0.5's previous leg (`PyramidBook`). 50 at 1,450 filled on 100 at 1,500: the book still counts
+/// no add and no last add, the base the entry's 100.
+#[test]
+fn a_persons_filled_add_is_out_of_the_systems_add_count() {
+    let (mut h, lot) = parity();
+    open_gates(&mut h, INSTRUMENT);
+    let at = h.at(0, "10:00:00");
+    h.mark(INSTRUMENT, at, 1_450);
+    let (_, outcome) = h.human_add(&person_add(&lot, 50, 1_450), at + NS);
+    let add = sent_add(outcome);
+    h.submit(&add, at + 2 * NS);
+    h.fill(&add, "fill-person-add", 50, 1_450, at + 3 * NS);
+    assert_eq!(h.state(&lot).qty(), shares(150));
+    let book = h.state(&lot).pyramid_book().expect("the book");
+    assert_eq!(
+        (book.adds_taken, book.last_add_qty, book.base_qty),
+        (0, None, 100)
     );
 }
