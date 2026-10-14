@@ -98,7 +98,7 @@ from stockbot.markets.us.sources.sec_edgar_client import (
 )
 from stockbot.markets.us.sources.sec_form4 import SecForm4Client
 from stockbot.markets.us.sources.sec_ftd import SecFtdCacheClient
-from stockbot.markets.us.sources.sec_nport import SecNportCacheClient
+from stockbot.markets.us.sources.sec_nport import NportHoldersClient
 from stockbot.markets.us.sources.sec_research import (
     build_capital_quality_component,
     build_equity_supply_component,
@@ -373,7 +373,7 @@ def produce_us_company_analysis(
     sec_filing_client: SecCompanyFilingClient | None = None,
     sec_submissions_client: SecSubmissionsClient | None = None,
     sec_ftd_client: SecFtdCacheClient | None = None,
-    sec_nport_client: SecNportCacheClient | None = None,
+    sec_nport_client: NportHoldersClient | None = None,
     official_sector_client: OfficialSectorDataClient | None = None,
     company_name: str | None = None,
     exchange: str | None = None,
@@ -403,11 +403,6 @@ def produce_us_company_analysis(
     cutoff = datetime.fromisoformat(request.pit_cutoff.replace("Z", "+00:00"))
     cutoff_et = cutoff.astimezone(_ET)
     market_cache: dict[str, object] = {}
-    nport_warm = getattr(sec_nport_client, "warm", None)
-    if nport_warm is not None and concurrent_sections:
-        # 펀드 보유(심층)는 13D/G CUSIP 을 기다린 뒤 N-PORT 색인(~1.4GB) 해시를 검증한다 — 그
-        # 검증을 지금 배경에서 해 두면 CUSIP 이 정해진 뒤엔 조회만 남는다(같은 검증).
-        start_in_background(nport_warm)
 
     def identity_loader(inner: CompanyAnalysisRequest):
         name = (company_name or "").strip()
@@ -1418,16 +1413,9 @@ def produce_us_company_analysis(
 
         def fund_holdings():
             if sec_nport_client is None:
-                raise SectionUnavailable("SEC N-PORT 로컬 세대가 이 실행에 미주입되었습니다.")
-            holders = _major_holders()
-            cusips = {
-                row.cusip for row in holders or ()
-                if isinstance(row.cusip, str) and row.cusip.strip()
-            }
-            return sec_nport_client.fetch_component(
-                inner.symbol, pit_cutoff=inner.pit_cutoff,
-                cusip=(next(iter(cusips)) if len(cusips) == 1 else None),
-            )
+                raise SectionUnavailable("N-PORT 펀드 보유 리더(nport_contributions.v1)가 이 실행에 미주입되었습니다.")
+            # 심볼 마스터 id 로 연결한다(13D/G CUSIP 을 기다리지 않는다) — Rust 생산자가 lake 를 최신으로 둔다.
+            return sec_nport_client.fetch_component(inner.symbol, pit_cutoff=inner.pit_cutoff)
 
         component_loaders = (
             ("capital_quality", capital_quality), ("equity_supply", equity_supply),

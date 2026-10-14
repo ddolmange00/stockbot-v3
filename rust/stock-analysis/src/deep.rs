@@ -604,6 +604,52 @@ pub fn latest_written_since(
     Ok(out)
 }
 
+/// The identity of an instrument's current analysis, without its document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeepIdentity {
+    /// The instrument.
+    pub symbol: String,
+    /// The current analysis.
+    pub analysis_id: String,
+    /// Its producer revision.
+    pub revision: String,
+    /// Its `pit_cutoff`, verbatim.
+    pub pit_cutoff: String,
+    /// The same instant, UTC ns.
+    pub pit_cutoff_ns: i64,
+    /// [`DeepRow::written_at_ns`].
+    pub written_at_ns: i64,
+    /// [`DeepRow::source_path`].
+    pub source_path: String,
+}
+
+/// The identity of every instrument's current analysis of a market, by instrument — a bucket at a
+/// time, the documents dropped with their bucket ([`latest`] would hold every current document,
+/// 564 MB of US text, only to strip them).
+///
+/// # Errors
+///
+/// A bucket that cannot be read.
+pub fn index(lake: &Path, market: &str) -> Result<Vec<DeepIdentity>> {
+    check_market(market)?;
+    let mut out = Vec::new();
+    for bucket in 0..DEEP_BUCKETS {
+        for (symbol, row) in latest_in_bucket(lake, market, bucket)? {
+            out.push(DeepIdentity {
+                written_at_ns: row.written_at_ns(),
+                symbol,
+                analysis_id: row.analysis_id,
+                revision: row.revision,
+                pit_cutoff: row.pit_cutoff,
+                pit_cutoff_ns: row.pit_cutoff_ns,
+                source_path: row.source_path,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+    Ok(out)
+}
+
 /// One `evidence.sections[]` statement of a stored analysis: the section, its source and its blank
 /// reason, as the document states them (a non-string value as its JSON text).
 #[derive(Clone, Debug, PartialEq, Eq)]

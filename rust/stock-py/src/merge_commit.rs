@@ -13,6 +13,10 @@
 //! bindings did; the next generation is the committed batch and the appended rows interleaved in the
 //! kernel's snapshot order, committed through `lake_commit_rows`' own path (`commit_batch`). Only the
 //! appended rows go back to Python.
+//!
+//! `events_relayout` is the events layout migration's rule (`migrate_events_layout.plan_target`,
+//! memory inventory §2 #20): no kernel — rows move verbatim keyed by `event_id`, compared in Arrow's
+//! row format only where an id meets one the target holds.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -20,10 +24,14 @@ use std::sync::Arc;
 
 use arrow::array::{
     Array, ArrayRef, BooleanArray, Date32Array, FixedSizeBinaryArray, Float64Array, Int32Array,
-    Int64Array, RecordBatch, StringArray, UInt8Array, UInt32Array,
+    Int64Array, RecordBatch, StringArray, UInt8Array, UInt32Array, UInt64Array,
 };
-use arrow::compute::{concat_batches, interleave_record_batch};
+use arrow::compute::{
+    SortColumn, concat, concat_batches, interleave_record_batch, lexsort_to_indices,
+    take_record_batch,
+};
 use arrow::datatypes::{DataType, Schema};
+use arrow::row::{RowConverter, SortField};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
@@ -56,6 +64,9 @@ enum Rule {
     Immutable,
     /// `ingest_fundamentals.py` `merge_rows` (DART as-filed facts).
     DartFundamentals,
+    /// `migrate_events_layout.py` `plan_target` + `snapshot_order` (DAT-24c: rows moved verbatim,
+    /// keyed by `event_id`).
+    Relayout,
 }
 
 fn rule_of(rule: &str, dataset: &str, regress: Option<&str>) -> PyResult<Rule> {
@@ -63,9 +74,10 @@ fn rule_of(rule: &str, dataset: &str, regress: Option<&str>) -> PyResult<Rule> {
         "events" => (Rule::Events(regress_of(regress)?), "events"),
         "immutable_events" => (Rule::Immutable, "events"),
         "dart_fundamentals" => (Rule::DartFundamentals, "fundamentals"),
+        "events_relayout" => (Rule::Relayout, "events"),
         other => {
             return Err(PyValueError::new_err(format!(
-                "rule {other:?} 는 events|immutable_events|dart_fundamentals 밖이다"
+                "rule {other:?} 는 events|immutable_events|dart_fundamentals|events_relayout 밖이다"
             )));
         }
     };
@@ -507,14 +519,165 @@ fn plan_fundamentals<'py>(
     Ok(Plan { added, picks })
 }
 
+/// `migrate_events_layout.plan_target` + `snapshot_order` (DAT-24c, the one-shot move of `events`
+/// rows into the source-family layout): rows move verbatim, keyed by `event_id` — each revision of
+/// an event is its own row. An id the target holds (or this call already appends) with the same
+/// row in every column is there already; with another row it is the caller's conflict, a
+/// `ValueError` naming the columns that differ in the original's words. New ids are appended in
+/// arrival order. The next generation is sorted by `snapshot_order` — `(available_date or "",
+/// available_at_ns or 0, source_id, source_event_id, event_kind, revision)` — stable over the
+/// committed rows, then the appended ones.
+fn plan_relayout<'py>(
+    py: Python<'py>,
+    base: &RecordBatch,
+    incoming: &[Bound<'py, PyDict>],
+    contract: &Arc<Schema>,
+) -> PyResult<Plan<'py>> {
+    let inc = rows_to_batch(contract, PyList::new(py, incoming)?.as_any())?;
+    let ids_base = typed::<StringArray>(base, "event_id")?;
+    let ids_inc = typed::<StringArray>(&inc, "event_id")?;
+    // The original's `held`: every committed row by its id (of an id twice, the last), then each
+    // appended row (`true` = an incoming row).
+    let mut held: HashMap<&str, (bool, usize)> =
+        HashMap::with_capacity(base.num_rows() + inc.num_rows());
+    for i in 0..base.num_rows() {
+        required(ids_base, "event_id", i)?;
+        held.insert(ids_base.value(i), (false, i));
+    }
+    let converter = RowConverter::new(
+        contract
+            .fields()
+            .iter()
+            .map(|field| SortField::new(field.data_type().clone()))
+            .collect(),
+    )
+    .map_err(arrow_err)?;
+    // One row over every column, encoded only where two ids meet.
+    let encoded = |batch: &RecordBatch, i: usize| -> PyResult<Vec<u8>> {
+        let rows = converter
+            .convert_columns(batch.slice(i, 1).columns())
+            .map_err(arrow_err)?;
+        Ok(rows.row(0).as_ref().to_vec())
+    };
+    let added = PyList::empty(py);
+    let mut fresh: Vec<u64> = Vec::new();
+    for j in 0..inc.num_rows() {
+        required(ids_inc, "event_id", j)?;
+        let id = ids_inc.value(j);
+        let Some(&(appended, i)) = held.get(id) else {
+            held.insert(id, (true, j));
+            fresh.push(j as u64);
+            added.append(incoming[j].copy()?)?;
+            continue;
+        };
+        let before = if appended { &inc } else { base };
+        if encoded(before, i)? != encoded(&inc, j)? {
+            let differ = differing_columns(contract, before, i, &inc, j)?;
+            return Err(PyValueError::new_err(format!(
+                "{id}: 새 배치에 다른 내용으로 있다(다른 칸 [{}])",
+                differ
+                    .iter()
+                    .map(|name| format!("'{name}'"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+    }
+
+    // `snapshot_order` over the committed rows then the appended ones — only the sort columns are
+    // joined. `available_date` sorts its nulls first (the original's `or ""`, before every ISO
+    // date); `available_at_ns` reads a null as 0 (`or 0`).
+    let appended = take_record_batch(&inc, &UInt64Array::from(fresh)).map_err(arrow_err)?;
+    let joined = |name: &str| -> PyResult<ArrayRef> {
+        let pick = |batch: &RecordBatch| {
+            batch
+                .column_by_name(name)
+                .cloned()
+                .ok_or_else(|| PyRuntimeError::new_err(format!("열 {name} 이 없다")))
+        };
+        let (committed, new) = (pick(base)?, pick(&appended)?);
+        concat(&[&*committed, &*new]).map_err(arrow_err)
+    };
+    let at = joined("available_at_ns")?;
+    let at = at
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .ok_or_else(|| PyRuntimeError::new_err("available_at_ns 열이 계약 타입이 아니다"))?;
+    let at_or_zero: Int64Array = at.iter().map(|v| Some(v.unwrap_or(0))).collect();
+    let total = base.num_rows() + appended.num_rows();
+    let mut keys = vec![
+        SortColumn {
+            values: joined("available_date")?,
+            options: None,
+        },
+        SortColumn {
+            values: Arc::new(at_or_zero),
+            options: None,
+        },
+    ];
+    for name in ["source_id", "source_event_id", "event_kind", "revision"] {
+        keys.push(SortColumn {
+            values: joined(name)?,
+            options: None,
+        });
+    }
+    keys.push(SortColumn {
+        values: Arc::new(UInt64Array::from_iter_values(0..total as u64)),
+        options: None,
+    });
+    let order = lexsort_to_indices(&keys, None).map_err(arrow_err)?;
+    let committed = base.num_rows();
+    let picks = order
+        .values()
+        .iter()
+        .map(|&k| {
+            let k = k as usize;
+            if k < committed {
+                (0, k)
+            } else {
+                (1, k - committed)
+            }
+        })
+        .collect();
+    Ok(Plan { added, picks })
+}
+
+/// The columns rows `a[i]` and `b[j]` differ in, sorted — the original's `sorted(k for k in row
+/// if before.get(k) != row.get(k))`.
+fn differing_columns(
+    contract: &Schema,
+    a: &RecordBatch,
+    i: usize,
+    b: &RecordBatch,
+    j: usize,
+) -> PyResult<Vec<String>> {
+    let mut out = Vec::new();
+    for (index, field) in contract.fields().iter().enumerate() {
+        let converter = RowConverter::new(vec![SortField::new(field.data_type().clone())])
+            .map_err(arrow_err)?;
+        let x = converter
+            .convert_columns(&[a.column(index).slice(i, 1)])
+            .map_err(arrow_err)?;
+        let y = converter
+            .convert_columns(&[b.column(index).slice(j, 1)])
+            .map_err(arrow_err)?;
+        if x.row(0) != y.row(0) {
+            out.push(field.name().clone());
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
 // ── the binding ────────────────────────────────────────────────────────────
 
 /// One partition's read → kernel merge → commit (see the module doc).
 ///
 /// `rule` = `"events"` (`merge_events`, with `regress` = `None` or `"dart_detail_status"`),
-/// `"immutable_events"` (SEC: a replay with other content is the kernel's `RuntimeError`) or
-/// `"dart_fundamentals"` (a conflicting replay or an older filing is a `RuntimeError`); `dataset`
-/// must be the rule's (`events` / `fundamentals`). Lineage = `revisions` ∪ the committed
+/// `"immutable_events"` (SEC: a replay with other content is the kernel's `RuntimeError`),
+/// `"dart_fundamentals"` (a conflicting replay or an older filing is a `RuntimeError`) or
+/// `"events_relayout"` (the events layout migration: another row under a held `event_id` is a
+/// `ValueError`, [`plan_relayout`]); `dataset` must be the rule's (`events` / `fundamentals`). Lineage = `revisions` ∪ the committed
 /// generation's, sorted. `verify_unchanged` (DART): when nothing is appended, the committed rows in
 /// the merge's order are committed again as the retry of the current generation (`expected_prev`
 /// = current − 1) — the lake's idempotent check verifies writer, bytes and lineage and returns that
@@ -568,6 +731,7 @@ pub(crate) fn merge_snapshot_commit<'py>(
         Rule::Events(policy) => plan_events(py, &base, &incoming, policy, &out)?,
         Rule::Immutable => plan_immutable(py, &base, &incoming)?,
         Rule::DartFundamentals => plan_fundamentals(py, &base, &incoming)?,
+        Rule::Relayout => plan_relayout(py, &base, &incoming, &contract)?,
     };
     drop(incoming);
     let source_revisions: Vec<String> = revisions

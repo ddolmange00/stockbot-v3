@@ -98,7 +98,7 @@ from stockbot.markets.us.sources.sec_edgar_client import (  # noqa: E402
 )
 from stockbot.markets.us.sources.sec_form4 import SecForm4Client  # noqa: E402
 from stockbot.markets.us.sources.sec_ftd import SecFtdCacheClient  # noqa: E402
-from stockbot.markets.us.sources.sec_nport import SecNportCacheClient  # noqa: E402
+from stockbot.markets.us.sources.sec_nport import NportHoldersClient  # noqa: E402
 from stockbot.markets.us.sources.sec_schedule13 import SecSchedule13Client  # noqa: E402
 from stockbot.markets.us.sources.sec_submissions import SecSubmissionsClient  # noqa: E402
 from stockbot.markets.us.sources.us_sector_provider import load_us_sectors  # noqa: E402
@@ -117,6 +117,7 @@ from stockbot.shared.contracts.instrument_evidence import (  # noqa: E402
 from stockbot.shared.kis.config import from_trader_quote_settings  # noqa: E402
 from stockbot.shared.market_freshness import MARK_STALE_AFTER_SECONDS  # noqa: E402
 from stockbot.shared.paths import (  # noqa: E402
+    analysis_lake_dir,
     index_history_cache_path,
     kis_value_master_cache_path,
     resolve_inbox_dir,
@@ -679,7 +680,10 @@ def analyze_us_once(
     sec_filing_client = SecCompanyFilingClient(submissions_client)
     sec13f_client = Sec13FCacheClient(observe_dir / "sec_13f")
     sec_ftd_client = SecFtdCacheClient(observe_dir / "sec_ftd")
-    sec_nport_client = SecNportCacheClient(observe_dir / "sec_nport")
+    # 등록 펀드 보유 = Rust N-PORT 생산자의 lake(nport_contributions.v1) — 옛 수동 SQLite 색인(2026q2 고정) 아님.
+    sec_nport_client = NportHoldersClient(
+        observe_dir.parent / "lake" / "canonical", analysis_lake_dir(observe_dir),
+    )
     official_sector_client = OfficialSectorDataClient()
     # Finnhub 무료 티어(SU-2) — 뉴스·사업(프로필)·컨센서스(의견 집계) + SEC 부재 시 재무/PBR 폴백.
     # 키 부재 = None(fail-soft, 그 축들은 사유 있는 UNSUPPORTED). httpx INFO 는 모듈 상단에서 음소거해

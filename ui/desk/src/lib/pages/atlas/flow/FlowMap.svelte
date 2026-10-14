@@ -622,7 +622,7 @@
             {/if}
             {#if display.build.hidden > 0}<p class="dim">그림에는 시총 큰 {display.build.scene.items.length + display.build.unplaced.length}종목 — 나머지 {display.build.hidden.toLocaleString('ko-KR')}종목은 오른쪽 순위 목록에 있다.</p>{/if}
             {#if display.build.unplaced.length}
-              <p class="dim" use:tip={display.build.unplaced.map((u) => `${u.name}: ${coordBlank(u, axes, 'y') ?? coordBlank(u, axes, 'x') ?? '값 없음'}`).join('\n')}>{useRot ? '상대 추세 값이 없어' : '창 값이 없어'} 그림에 못 올림 {display.build.unplaced.length} — {display.build.unplaced.slice(0, 6).map((u) => u.name).join(', ')}{display.build.unplaced.length > 6 ? ' 외' : ''}</p>
+              <p class="dim" use:tip={display.build.unplaced.map((u) => `${u.name}: ${coordBlank(u, axes, 'y') ?? coordBlank(u, axes, 'x') ?? '값 없음'}`).join('\n')}>{useFund ? '분기 펀드 포지셔닝 값이 없어' : useRot ? '상대 추세 값이 없어' : '창 값이 없어'} 그림에 못 올림 {display.build.unplaced.length} — {display.build.unplaced.slice(0, 6).map((u) => u.name).join(', ')}{display.build.unplaced.length > 6 ? ' 외' : ''}</p>
             {/if}
             {#if !useRot && !useFund}<ContractGap field="꼬리·지난 시점 재생·사분면 체류 일수" reason={flowState.basis === 'rotation' ? '상대 추세 회전을 받지 못함(위 사유)' : flowState.basis === 'fund' ? '분기 펀드 포지셔닝을 그리지 못함(위 사유)' : '창 차이 보기 — 꼬리·재생은 상대 추세 회전 보기에서'} compact />{/if}
             {#if !windows.includes(5)}<ContractGap field="5세션 창" reason="서버 창이 20·60세션뿐(이전 판 서버)" compact />{/if}

@@ -148,6 +148,9 @@ pub(in crate::composition::manage) struct RequestCtx<'a> {
     /// A person's sell of the lot's account and instrument rests (`Work::human_sell_resting`,
     /// §9-3, audit #5 HIGH-2).
     pub(super) human_sell_resting: bool,
+    /// A person's buy of the lot's account and instrument is live (`Work::human_buy_working`,
+    /// lead decision 10, safety audit #7 F6).
+    pub(super) human_buy_working: bool,
     /// The refusal a running protective backoff still holds a sell back for
     /// (`backoff_holds`, read before the gate: it drops a backoff whose context changed).
     pub(super) backoff: Option<String>,
@@ -264,6 +267,7 @@ impl Family for RequestCtx<'_> {
             "lot_kill_engaged" => truth(|c, _| Ok(c.lot.state.kill() == KillState::Engaged)),
             "sell_working" => truth(|c, _| Ok(c.sell_working)),
             "human_sell_resting" => truth(|c, _| Ok(c.human_sell_resting)),
+            "human_buy_working" => truth(|c, _| Ok(c.human_buy_working)),
             "protection_overdue" => truth(|c, _| Ok(protection_overdue(c.lot, c.now))),
             "reissue_backoff_holds" => truth(|c, _| Ok(c.backoff.is_some())),
             "sell_ceiling_zero" => truth(|c, _| {

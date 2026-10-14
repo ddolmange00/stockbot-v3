@@ -1638,6 +1638,60 @@ pub fn fund_overlap(
     overlap
 }
 
+/// The symbol master's provider the US tickers resolve as.
+pub const SYMBOL_PROVIDER: &str = "kis";
+
+/// The US ticker of `id` at `at_ns`: its US listing valid then (of two, the one that started
+/// last).
+pub fn us_ticker_at(master: &stock_symbol::SymbolMaster, id: &str, at_ns: i64) -> Option<String> {
+    let id = stock_symbol::CanonicalId::parse(id).ok()?;
+    master
+        .listings_of(&id)
+        .into_iter()
+        .filter(|listing| {
+            listing
+                .venue()
+                .is_some_and(|venue| venue.market() == stock_domain::market::MarketId::Us)
+                && listing.is_valid_at(at_ns)
+        })
+        .max_by_key(|listing| listing.valid_from_ns())
+        .map(|listing| listing.symbol().to_string())
+}
+
+/// [`load_stock_holders`] of US `ticker`, resolved through the canonical lake's US symbol master
+/// at `as_of_ns` (tickers of the funds likewise); `None` when the master does not know it then.
+///
+/// # Errors
+///
+/// The master or a partition that cannot be read.
+pub fn load_stock_holders_by_ticker(
+    lakes: Lakes<'_>,
+    ticker: &str,
+    as_of_ns: i64,
+    funds_limit: usize,
+) -> Result<Option<StockHolders>> {
+    use stock_symbol::Resolver;
+
+    let master = stock_symbol::arrow_io::load_committed_cached(
+        lakes.canonical,
+        stock_domain::market::MarketId::Us,
+    )
+    .map_err(|e| invalid(format!("US symbol master: {e}")))?;
+    let Some(id) = master
+        .resolve(&stock_symbol::ResolveQuery::any_venue(
+            SYMBOL_PROVIDER,
+            ticker,
+            as_of_ns,
+        ))
+        .instrument()
+        .map(|id| id.as_str().to_string())
+    else {
+        return Ok(None);
+    };
+    let tickers = |id: &str| us_ticker_at(&master, id, as_of_ns);
+    load_stock_holders(lakes, &id, Some(ticker), &tickers, as_of_ns, funds_limit).map(Some)
+}
+
 // ── loaders (the desk's routes) ─────────────────────────────────────────────────────────────
 
 /// The lakes the models read: the canonical lake (`relations.v1`, `nport_contributions.v1`)
