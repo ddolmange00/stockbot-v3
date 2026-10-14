@@ -1776,3 +1776,15 @@ severity = "warn"
 measure = ["ops_alert"]
 args = { detail = "text?" }
 name_exempt = "러너 회차 거부 철자(composition/runner.rs · de 4d1b1addd) — 형제 회차 거부 코드(ACC_INPUTS_NOT_READ · REFERENCE_NOT_READ)와 같은 이름 규칙"
+
+# 집행 상태 폴더 이전(리드 livex 후속 413c045ac) — 모의 · 섀도 집행은 자기 폴더(state\paper-execd)에서 돈다.
+
+[[reason]]
+code = "EXECD_STATE_NOT_MOVED"
+ko = "집행 장부가 아직 러너 상태 폴더에 있어 집행을 띄우지 않음"
+detail = "집행 기록 파일(과 그 보조 파일)이 집행 전용 폴더로 옮겨지기 전이다 — 빈 장부로 띄우면 주문 · 체결 · 대사 기록 없이 거래하게 되므로 거부한다. 설치의 옮기기 단계를 마치면 뜬다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "집행 기동 거부 철자(deploy.rs · 리드 413c045ac) — 형제 LIVE_EXECD_* 와 같은 운영 이벤트 이름 규칙"
