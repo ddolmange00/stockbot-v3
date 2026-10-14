@@ -2514,7 +2514,7 @@ impl TossLiveVenue {
             .collect();
         for key in lost {
             let reason = format!(
-                "{BACKUP_STOP_UNKNOWN}: lot {key} is gone and its backup stop's create answer was                  lost — a conditional may still stand at the broker, an operator decides"
+                "{BACKUP_STOP_UNKNOWN}: lot {key} is gone and its backup stop's create answer was lost — a conditional may still stand at the broker, an operator decides"
             );
             self.escalate(&format!("backup:{key}"), &reason);
         }
@@ -2606,7 +2606,7 @@ impl TossLiveVenue {
             {
                 if !self.io.resend_is_idempotent(first_sent_ns, now_ns) {
                     let reason = format!(
-                        "{BACKUP_STOP_UNKNOWN}: the backup stop of lot {key} was sent and its                          answer lost past the key's window — whether it stands is an operator's"
+                        "{BACKUP_STOP_UNKNOWN}: the backup stop of lot {key} was sent and its answer lost past the key's window — whether it stands is an operator's"
                     );
                     self.escalate(&format!("backup:{key}"), &reason);
                     continue;
@@ -2707,7 +2707,7 @@ impl TossLiveVenue {
                             // A modify issues a new id; with its answer lost
                             // the conditional cannot be named any more.
                             let reason = format!(
-                                "{BACKUP_STOP_UNKNOWN}: the backup stop of lot {key} was modified                                  and the answer lost ({stage}) — which conditional stands is an                                  operator's"
+                                "{BACKUP_STOP_UNKNOWN}: the backup stop of lot {key} was modified and the answer lost ({stage}) — which conditional stands is an operator's"
                             );
                             self.escalate(&format!("backup:{key}"), &reason);
                         }
