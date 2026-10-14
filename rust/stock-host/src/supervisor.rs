@@ -67,13 +67,22 @@
 //! # The live execd
 //!
 //! With a `[live_execd]` table (a deployment declaring `[[live]]`,
-//! `crate::live_config`) the supervisor also parents `stock-execd-live.exe`
-//! ([`health::Child::LiveExecd`]) in its own state directory. It owns execution
-//! state, so it is execd's peer here: started right after execd, held to the
-//! same execution-handshake gate, told `DRAIN` with execd and `STOP` with it
-//! once settled, and a spent restart budget fails the platform. Its orphan
-//! record is `stockctl.live_execd.json`. Without the table nothing changes.
+//! `crate::live_config`) the supervisor also **adopts** `stock-execd-live.exe`
+//! ([`health::Child::LiveExecd`], [`adopt`]). It runs as its own principal
+//! (safety audit HIGH-1), so its scheduled task starts it and the supervisor
+//! never spawns, opens or terminates it: right after execd it runs the task,
+//! and speaks to the process over its control pipe — requests in, health out,
+//! the stdin/stdout protocol one line per frame, the pipe owned by the live
+//! execd's principal or not used. It owns execution state, so it is told
+//! `DRAIN` with execd and `STOP` with it once settled (a working protective
+//! sell keeps working, `AGENTS.md` §2), and a stop it does not follow ends its
+//! task. But it is no boot gate and never fails the platform: not up, or its
+//! restart budget (the task run again) spent, it is a red health row with its
+//! code while Shadow and paper run and the live accounts stay unavailable. It
+//! leaves no orphan record (it is not this supervisor's child). Without the
+//! table nothing changes.
 
+pub mod adopt;
 pub mod attestation;
 pub mod config;
 pub mod health;
@@ -236,6 +245,13 @@ struct Managed {
     /// brought back. Set for a service the supervisor has given up on but whose
     /// death does not end the platform ([`Supervisor::supervise_children`]).
     exhausted: bool,
+    /// The live execd's adoption ([`adopt`]): `Some` for a child this
+    /// supervisor does not spawn, which is up while its control pipe is.
+    adoption: Option<adopt::Adoption>,
+    /// The adopted child's control pipe was connected at the last pump.
+    adopted_up: bool,
+    /// Until when a task just run may take to connect its control pipe.
+    adopt_deadline: Option<Instant>,
 }
 
 impl Managed {
@@ -273,7 +289,41 @@ impl Managed {
             closing_write: None,
             restart_at: None,
             exhausted: false,
+            adoption: None,
+            adopted_up: false,
+            adopt_deadline: None,
         }
+    }
+
+    /// The child adopted through `adoption` rather than spawned ([`adopt`]).
+    fn adopting(mut self, adoption: adopt::Adoption) -> Managed {
+        self.adoption = Some(adoption);
+        self
+    }
+
+    /// Up: a spawned child's process is running, or an adopted one's control
+    /// pipe is connected.
+    fn up(&self) -> bool {
+        self.running.is_some() || self.adopted_up
+    }
+
+    /// Runs the adopted child's task and gives it `start_timeout` to connect
+    /// its control pipe (opened once, kept for the supervisor's life). A task
+    /// that does not run is recorded, never raised: the platform goes on.
+    fn start_adopted(&mut self, start_timeout: Duration) {
+        let Some(adoption) = self.adoption.as_mut() else {
+            return;
+        };
+        if let Some(lines) = adoption.open() {
+            self.lines = Some(lines);
+        }
+        match adopt::run_task(adoption.task()) {
+            Ok(()) => {}
+            Err(why) => {
+                self.fault = Some(format!("{}: {why}", adopt::LIVE_EXECD_TASK_RUN_FAILED));
+            }
+        }
+        self.adopt_deadline = Some(Instant::now() + start_timeout);
     }
 
     /// The child with its own state directory.
@@ -366,6 +416,35 @@ impl Managed {
 
     /// Consumes everything the child said and notices that it has exited.
     fn pump(&mut self, now_ns: i64) {
+        // An adopted child is up while its control pipe is: a pipe that comes
+        // is a (re)adopted process, one that goes is judged like an exit.
+        if let Some(adoption) = self.adoption.as_ref() {
+            let connected = adoption.connected();
+            if connected && !self.adopted_up {
+                self.adopted_up = true;
+                self.pid = adoption.pid();
+                self.started_at_ns = Some(now_ns);
+                self.exit_code = None;
+                self.snapshot = None;
+                self.last_snapshot_ns = None;
+                self.last_health = None;
+                self.probe_outstanding = None;
+                self.stop_requested = false;
+                self.closing_write = None;
+                self.exhausted = false;
+                self.adopt_deadline = None;
+                self.fault = None;
+            } else if !connected && self.adopted_up {
+                self.adopted_up = false;
+                if !self.ended_cleanly() {
+                    self.fault = Some(format!(
+                        "{}: the live execd's control pipe closed in state {}",
+                        adopt::LIVE_EXECD_PIPE_CLOSED,
+                        self.lifecycle_state().unwrap_or("NO_SNAPSHOT")
+                    ));
+                }
+            }
+        }
         let mut received = Vec::new();
         if let Some(lines) = self.lines.as_ref() {
             while let Ok(line) = lines.try_recv() {
@@ -421,9 +500,9 @@ impl Managed {
     /// Writes one request on the child's own stdin control channel, in the
     /// vocabulary the child itself defines ([`Request`]).
     fn send(&mut self, request: &Request) {
-        let Some(running) = self.running.as_mut() else {
+        if !self.up() {
             return;
-        };
+        }
         if self.stop_requested || self.closing_write.is_some() {
             // The child is shutting down on our own instruction, or its pipe
             // was already found closing; a later probe proves nothing and its
@@ -452,6 +531,20 @@ impl Managed {
                 self.fault = Some(format!("{} control encode: {error}", request.code()));
                 return;
             }
+        };
+        // An adopted child's control channel is its pipe ([`adopt`]): a
+        // request that cannot be queued is recorded; its health goes stale.
+        if let Some(adoption) = self.adoption.as_ref() {
+            if !adoption.send(payload) {
+                self.fault = Some(format!(
+                    "{} control write: the live execd's control pipe did not take it",
+                    request.code()
+                ));
+            }
+            return;
+        }
+        let Some(running) = self.running.as_mut() else {
+            return;
         };
         let written = running
             .stdin
@@ -513,7 +606,7 @@ impl Managed {
     /// no unacknowledged frame — `ARCHITECTURE.md` §9-4's "graceful shutdown 이
     /// pending order/capital reservation 을 깨뜨리지 않음".
     fn settled(&self) -> bool {
-        if self.running.is_none() {
+        if !self.up() {
             return true;
         }
         // The read model holds no order, no capital reservation and no
@@ -539,7 +632,7 @@ impl Managed {
 
     /// The child is serving and has not begun to shut down.
     fn serving(&self) -> bool {
-        self.running.is_some()
+        self.up()
             && matches!(
                 self.lifecycle_state(),
                 Some("STARTING" | "RECOVERING" | "READY" | "DEGRADED")
@@ -578,7 +671,8 @@ impl Managed {
     /// without the service and lease axes they do not have
     /// ([`lock::CollectorRecord`]).
     fn aux_record(&self) -> Option<lock::CollectorRecord> {
-        if self.child.service().is_some() {
+        // An adopted child is not this supervisor's to reap.
+        if self.child.service().is_some() || self.adoption.is_some() {
             return None;
         }
         let pid = self.pid?;
@@ -597,7 +691,7 @@ impl Managed {
                 now_ns.saturating_sub(seen)
                     > i64::try_from(stale_after_ms).unwrap_or(i64::MAX) * 1_000_000
             }
-            None => self.running.is_some(),
+            None => self.up(),
         };
         ChildMeta {
             supervisor_pid,
@@ -606,14 +700,25 @@ impl Managed {
             started_at_ns: self.started_at_ns,
             last_snapshot_ns: self.last_snapshot_ns,
             observed_at_ns: now_ns,
-            running: self.running.is_some(),
+            running: self.up(),
             restarts: self.restarts,
             restarts_total: Some(self.restarts_total),
             health_stale: stale,
             drain_observed: self.drain_observed,
             unrecognised_output: self.unrecognised_output,
             exit_code: self.exit_code,
-            fault: self.fault.clone(),
+            fault: self.fault.clone().or_else(|| {
+                // Not up and nothing recorded: what its connection last met.
+                self.adoption
+                    .as_ref()
+                    .filter(|_| !self.adopted_up)
+                    .and_then(adopt::Adoption::note)
+            }),
+            adopted: self.adoption.as_ref().map(|adoption| health::AdoptedMeta {
+                task: adoption.task().to_owned(),
+                control_connected: self.adopted_up,
+                status_file_age_ms: adoption.status_file_age_ms(),
+            }),
         }
     }
 }
@@ -708,7 +813,9 @@ impl Supervisor {
             ));
         }
         // The live execd last in the vector — the indices above stay fixed —
-        // though it starts right after execd ([`Supervisor::boot`]).
+        // though its task is run right after execd ([`Supervisor::boot`]).
+        // Adopted, not spawned ([`adopt`]).
+        let mut leftovers = boot.leftovers;
         if let Some(live) = &config.live_execd {
             if live.state_dir == state_dir {
                 return Err(SupervisorError::Refused(
@@ -723,8 +830,18 @@ impl Supervisor {
                     exe(&live.exe, Child::LiveExecd)?,
                     live.args.clone(),
                 )
-                .in_own_state_dir(live.state_dir.clone()),
+                .in_own_state_dir(live.state_dir.clone())
+                .adopting(adopt::Adoption::new(
+                    live.task.clone(),
+                    live.pipe_namespace.clone(),
+                    live.sid.clone(),
+                    live.state_dir.clone(),
+                )),
             );
+            // A record a spawning release left names no child of ours now.
+            leftovers
+                .retain(|leftover| !matches!(leftover, lock::Leftover::Aux(Child::LiveExecd, _)));
+            let _ = std::fs::remove_file(lock::live_execd_path(state_dir));
         }
         Ok(Supervisor {
             state_dir: state_dir.to_path_buf(),
@@ -737,7 +854,7 @@ impl Supervisor {
             legacy_scanned: Instant::now(),
             fault: None,
             boot_report: boot.report,
-            leftovers: boot.leftovers,
+            leftovers,
             orphan_count: None,
             orphans: Vec::new(),
             orphans_scanned: None,
@@ -846,7 +963,8 @@ impl Supervisor {
     fn execution_linked(&self) -> bool {
         self.services
             .iter()
-            .filter(|service| service.owns_execution_state())
+            // The adopted live execd is no gate: it never holds Shadow up.
+            .filter(|service| service.owns_execution_state() && service.adoption.is_none())
             .all(Managed::execution_connected)
     }
 
@@ -899,10 +1017,11 @@ impl Supervisor {
         })?;
         let now = now_ns()?;
         self.execd().spawn(&state_dir, now)?;
-        // The live execd beside it, under the same handshake gate: its own
-        // link to the runtime's live pipe.
+        // The live execd's task beside it — no gate: adopted when its control
+        // pipe comes, a red row (never a refused boot) while it does not.
+        let start_timeout = Duration::from_millis(self.config.start_timeout_ms);
         if let Some(live) = self.live_execd() {
-            live.spawn(&state_dir, now)?;
+            live.start_adopted(start_timeout);
         }
         self.wait_until(
             deadline,
@@ -971,7 +1090,7 @@ impl Supervisor {
             if let Some(service) = self
                 .services
                 .iter()
-                .find(|s| s.started_at_ns.is_some() && s.running.is_none())
+                .find(|s| s.adoption.is_none() && s.started_at_ns.is_some() && s.running.is_none())
             {
                 let message = format!(
                     "{} exited with code {:?} during boot",
@@ -1015,7 +1134,7 @@ impl Supervisor {
         let interval = Duration::from_millis(self.config.health_interval_ms);
         let unanswered = Duration::from_millis(self.config.health_stale_after_ms);
         for service in &mut self.services {
-            if service.running.is_none() {
+            if !service.up() {
                 continue;
             }
             if service
@@ -1057,7 +1176,7 @@ impl Supervisor {
             self.request_health();
             self.publish(false);
             if matches!(self.phase, Phase::Draining | Phase::Stopping)
-                && self.services.iter().all(|s| s.running.is_none())
+                && self.services.iter().all(|s| !s.up())
             {
                 self.phase = Phase::Stopped;
                 self.publish(true);
@@ -1148,12 +1267,53 @@ impl Supervisor {
             .unwrap_or(i64::MAX)
             .saturating_mul(1_000_000);
         let now = now_ns()?;
+        let start_timeout = Duration::from_millis(self.config.start_timeout_ms);
         let mut restart = Vec::new();
+        let mut rerun = Vec::new();
         for (index, service) in self.services.iter_mut().enumerate() {
             if service.exhausted {
                 continue;
             }
-            if service.running.is_some() {
+            // The adopted live execd: brought back by running its task again,
+            // under the same budget — and a spent budget only stops that,
+            // never the platform.
+            if service.adoption.is_some() && !service.up() {
+                if let Some(deadline) = service.adopt_deadline {
+                    if Instant::now() < deadline {
+                        continue;
+                    }
+                    service.adopt_deadline = None;
+                    if service.fault.is_none() {
+                        service.fault = Some(format!(
+                            "{}: no control pipe within {}ms of running {}",
+                            adopt::LIVE_EXECD_NOT_ADOPTED,
+                            self.config.start_timeout_ms,
+                            service.adoption.as_ref().map_or("", adopt::Adoption::task)
+                        ));
+                    }
+                }
+                match service.restart_at {
+                    Some(at) if Instant::now() >= at => {
+                        service.restart_at = None;
+                        service.restarts += 1;
+                        service.restarts_total = service.restarts_total.saturating_add(1);
+                        rerun.push(index);
+                    }
+                    Some(_) => {}
+                    None if service.restarts >= limit => {
+                        service.fault = Some(format!(
+                            "{} not up after {} run(s) of its task; limit is {limit} [{}]",
+                            service.child.code(),
+                            service.restarts,
+                            service.fault.clone().unwrap_or_default()
+                        ));
+                        service.exhausted = true;
+                    }
+                    None => service.restart_at = Some(Instant::now() + backoff),
+                }
+                continue;
+            }
+            if service.up() {
                 // Running `restart_reset_after_ms` since its last start: the budget comes back.
                 if reset_after_ns > 0
                     && service.restarts > 0
@@ -1202,6 +1362,10 @@ impl Supervisor {
                     service.restart_at = Some(Instant::now() + backoff);
                 }
             }
+        }
+        for index in rerun {
+            // No relink deadline: the live execd is no handshake gate.
+            self.services[index].start_adopted(start_timeout);
         }
         for index in restart {
             let now = now_ns()?;
@@ -1319,11 +1483,11 @@ impl Supervisor {
             }
             return Ok(());
         }
-        if expired && self.services.iter().any(|s| s.running.is_some()) {
+        if expired && self.services.iter().any(Managed::up) {
             let stuck: Vec<String> = self
                 .services
                 .iter()
-                .filter(|s| s.running.is_some())
+                .filter(|s| s.up())
                 .map(Managed::shutdown_position)
                 .collect();
             let message = format!(
@@ -1346,7 +1510,7 @@ impl Supervisor {
     /// always end its own child, and asking it to shut down first is what keeps
     /// the durable state intact. Nothing outside this process can reach it.
     pub fn shutdown(&mut self) {
-        if self.services.iter().all(|s| s.running.is_none()) {
+        if self.services.iter().all(|s| !s.up()) {
             return;
         }
         // Reverse start order, the same direction `stop_read_models` and
@@ -1360,14 +1524,25 @@ impl Supervisor {
             for service in &mut self.services {
                 service.pump(now);
             }
-            if self.services.iter().all(|s| s.running.is_none()) {
+            if self.services.iter().all(|s| !s.up()) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(self.config.tick_ms));
         }
         let budget = self.config.stop_timeout_ms;
         for service in &mut self.services {
-            if service.running.is_none() {
+            if !service.up() {
+                continue;
+            }
+            // An adopted child is never signalled: its task is ended.
+            if let Some(adoption) = service.adoption.as_ref() {
+                service.fault = Some(match adopt::end_task(adoption.task()) {
+                    Ok(()) => format!("did not exit within {budget}ms of STOP; its task was ended"),
+                    Err(why) => format!(
+                        "did not exit within {budget}ms of STOP; ending its task failed: {why}"
+                    ),
+                });
+                service.adopted_up = false;
                 continue;
             }
             let (Some(pid), Some(start_time_ns)) = (service.pid, service.start_time_ns) else {
