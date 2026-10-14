@@ -13,15 +13,18 @@ use stock_analysis::fiscal_calendar::period_end;
 use stock_analysis::report::contract::{Cause, Grade, Row, Unit};
 use stock_analysis::report::layout::grid_ids;
 use stock_analysis::staging::PeriodRow;
+use stock_analysis::statements::{self, Basis as Covers, Line, StatementRow};
+use stock_analysis::time::date_of;
 use stock_analysis::valuation::{
-    BasisPeriod, CapitalInputs, DcfInputs, Figure, Gap, MethodRange, basis, beta, cost_of_equity,
-    dcf, gap_pct, percentile_rank, quantile, s_rim, scenario_range, wacc,
+    BasisPeriod, CapitalInputs, DcfInputs, Figure, Gap, MethodRange, StatementFigures, basis, beta,
+    cost_of_equity, dcf, ebitda, gap_pct, percentile_rank, quantile, s_rim, scenario_range,
+    statement_figures, statements_scope, wacc,
 };
 
 use super::{
     Quote, amount, annual, b_id, currency, fiscal_month, local_today, period_label, price_decimals,
 };
-use crate::report::bundle::sources::{PEERS_MAX, Sources};
+use crate::report::bundle::sources::{PEERS_MAX, Sources, statements_cutoff_day};
 use crate::report::bundle::{Builder, Num, cause, row, table};
 use crate::report::config::ReportConfig;
 
@@ -134,7 +137,16 @@ pub(super) fn fill(
         .map(|(_, shares)| *shares)
         .or(quote.shares);
     let basis_periods: Vec<BasisPeriod> = periods.iter().map(BasisPeriod::of).collect();
-    let base = basis(mcode, quote.price, shares, &basis_periods);
+    // The full statements a reader at the instant sees (RPT-N1): the basis's TTM EPS, controlling
+    // equity and treasury count, and EBITDA.
+    let rows: &[StatementRow] = s.statements.as_deref().unwrap_or(&[]);
+    let seen = statements::as_of(rows, statements_cutoff_day(at));
+    let scope = statements_scope(mcode, &seen);
+    let figures: Option<StatementFigures> = s
+        .statements
+        .is_ok()
+        .then(|| statement_figures(mcode, scope, &seen));
+    let base = basis(mcode, quote.price, shares, &basis_periods, figures.as_ref());
     let gap_cause = |g: &Gap| cause(g.code, g.detail.clone());
     let equity = latest.and_then(|p| amount(p, "total_equity"));
     let net_income = latest.and_then(|p| amount(p, "net_income"));
@@ -146,7 +158,14 @@ pub(super) fn fill(
             Ok(f) => calc(
                 b,
                 id,
-                &format!("{label} — {}", f.basis),
+                &format!(
+                    "{label} — {}{}",
+                    f.basis,
+                    f.caveat
+                        .as_ref()
+                        .map(|c| format!(" · {}", c.detail))
+                        .unwrap_or_default()
+                ),
                 f.value,
                 unit,
                 decimals,
@@ -174,29 +193,47 @@ pub(super) fn fill(
         )
         .ok_or_else(|| cause("NOT_COMPUTABLE", label.to_owned()))
     };
-    // The EPS cell cites the earnings table's fact (one fact, one id).
+    // The EPS cell cites the earnings table's fact (one fact, one id); a TTM EPS is its own.
     let eps_cell = match &base.eps {
-        Ok(f) => b_id(
-            b,
-            &format!("FIN-{}-EPS", period_label(&periods[f.period])),
-            cause("FIELD_NOT_FILED", "최근 연간 EPS 가 실적 표에 없음"),
-        ),
+        Ok(f) => match f.period {
+            Some(i) => b_id(
+                b,
+                &format!("FIN-{}-EPS", period_label(&periods[i])),
+                cause("FIELD_NOT_FILED", "최근 연간 EPS 가 실적 표에 없음"),
+            ),
+            None => calc(
+                b,
+                "VAL-EPS-TTM",
+                &format!("기준 EPS — {}", f.basis),
+                f.value,
+                unit,
+                decimals,
+            )
+            .ok_or_else(|| cause("NOT_COMPUTABLE", "TTM EPS")),
+        },
         Err(g) => Err(gap_cause(g)),
     };
-    // The balance sheet's date: its fiscal period's end.
+    // The balance sheet's date: its fiscal period's end (the controlling equity's own).
     let bps_on = match &base.bps {
-        Ok(f) => {
-            let p = &periods[f.period];
-            fiscal_month
-                .and_then(|m| period_end(s.market.code(), p.fiscal_year, p.fiscal_quarter, m))
-                .map(|d| d.to_string())
-                .ok_or_else(|| {
-                    cause(
-                        "FISCAL_MONTH_MISSING",
-                        "결산월이 없어 재무상태표 날짜를 셀 수 없음",
-                    )
-                })
-        }
+        Ok(f) => match f.period {
+            Some(i) => {
+                let p = &periods[i];
+                fiscal_month
+                    .and_then(|m| period_end(s.market.code(), p.fiscal_year, p.fiscal_quarter, m))
+                    .map(|d| d.to_string())
+                    .ok_or_else(|| {
+                        cause(
+                            "FISCAL_MONTH_MISSING",
+                            "결산월이 없어 재무상태표 날짜를 셀 수 없음",
+                        )
+                    })
+            }
+            None => figures
+                .as_ref()
+                .and_then(|x| x.equity_controlling.as_ref())
+                .map(|equity| equity.on.clone())
+                .ok_or_else(|| cause("NOT_COMPUTABLE", "지배주주 자본의 날짜 없음")),
+        },
         Err(g) => Err(gap_cause(g)),
     };
     let basis_rows = vec![
@@ -275,7 +312,8 @@ pub(super) fn fill(
         basis_rows,
         Some(
             "PER = 기준 가격 ÷ 기준 EPS, PBR = ÷ BPS, PSR = ÷ 주당 매출 — 1단 분석·심층 분석·데스크와 \
-             같은 정의 하나. EPS 는 최근 회계연도(4개 분기 합은 4분기 행이 아직 생산되지 않음)"
+             같은 정의 하나. EPS = 지배주주 TTM(직전 회계연도 + 올해 누적 − 전년 같은 누적, 공시 EPS), \
+             없으면 최근 회계연도 · BPS = 지배주주 자본 ÷ 주당 수(국장: 상장주식수 − 자기주식)"
                 .into(),
         ),
     ));
@@ -328,12 +366,46 @@ pub(super) fn fill(
             .find(|(known, _)| *known <= day)
             .map(|(_, value)| *value)
     };
-    let (eps_filed, equity_filed, revenue_filed) = (
+    let (eps_filed, equity_filed, revenue_filed, net_debt_filed) = (
         filed(annual(periods, 10), "eps", true),
         filed(periods.iter().collect(), "total_equity", false),
         filed(annual(periods, 10), "revenue", false),
+        filed(periods.iter().collect(), "net_debt", false),
     );
     let shares_by_day: &[(NaiveDate, f64)] = s.shares.as_deref().unwrap_or(&[]);
+    // The full statements as they stood after each filing day (a value is known the day after its
+    // receipt, the periods' convention): the TTM EPS, the controlling equity, the treasury count
+    // and EBITDA — the bands' figures point in time.
+    let mut receipt_days: Vec<i32> = rows.iter().map(|row| row.available_date).collect();
+    receipt_days.sort_unstable();
+    receipt_days.dedup();
+    let history: Vec<(NaiveDate, StatementFigures, Option<f64>)> = receipt_days
+        .iter()
+        .filter_map(|day| {
+            let seen = statements::as_of(rows, *day);
+            let scope = statements_scope(mcode, &seen);
+            Some((
+                date_of(day + 1)?,
+                statement_figures(mcode, scope, &seen),
+                ebitda(&seen, scope).map(|(value, _)| value),
+            ))
+        })
+        .collect();
+    let stood = |day: NaiveDate| {
+        history
+            .iter()
+            .rev()
+            .find(|(known, _, _)| *known <= day)
+            .map(|(_, figures, ebitda)| (figures, *ebitda))
+    };
+    // The per-share count of a day: its listed shares, less the treasury count known by then (KR).
+    let count_on = |day: NaiveDate| -> Option<f64> {
+        let listed = known_by(shares_by_day, day)?;
+        let treasury = stood(day)
+            .and_then(|(f, _)| f.treasury_shares.as_ref().map(|t| t.value))
+            .filter(|held| s.market == stock_domain::market::MarketId::Kr && listed - held > 0.0);
+        Some(listed - treasury.unwrap_or(0.0))
+    };
     let window_start = s
         .raw_close
         .keys()
@@ -348,21 +420,61 @@ pub(super) fn fill(
     let band_per: Vec<f64> = window
         .iter()
         .filter_map(|(day, close)| {
-            let eps = known_by(&eps_filed, *day).filter(|e| *e > 0.0)?;
+            let ttm = stood(*day).and_then(|(f, _)| f.eps_ttm.as_ref().map(|t| t.value));
+            let eps = ttm
+                .or_else(|| known_by(&eps_filed, *day))
+                .filter(|e| *e > 0.0)?;
             Some(close / eps)
         })
         .collect();
-    let per_shares_of = |filed: &[(NaiveDate, f64)]| -> Vec<f64> {
+    let per_count_of = |figure_on: &dyn Fn(NaiveDate) -> Option<f64>| -> Vec<f64> {
         window
             .iter()
             .filter_map(|(day, close)| {
-                let shares = known_by(shares_by_day, *day)?;
-                let figure = known_by(filed, *day).filter(|v| *v > 0.0)?;
-                Some(close * shares / figure)
+                let count = count_on(*day)?;
+                let figure = figure_on(*day).filter(|v| *v > 0.0)?;
+                Some(close * count / figure)
             })
             .collect()
     };
-    let (band_pbr, band_psr) = (per_shares_of(&equity_filed), per_shares_of(&revenue_filed));
+    let equity_on = |day: NaiveDate| {
+        stood(day)
+            .and_then(|(f, _)| f.equity_controlling.as_ref().map(|e| e.value))
+            .or_else(|| known_by(&equity_filed, day))
+    };
+    let revenue_on = |day: NaiveDate| known_by(&revenue_filed, day);
+    let (band_pbr, band_psr) = (per_count_of(&equity_on), per_count_of(&revenue_on));
+    // EV/EBITDA: (close × the per-share count + the net debt filed by then) ÷ EBITDA known by then.
+    let band_ev_ebitda: Vec<f64> = window
+        .iter()
+        .filter_map(|(day, close)| {
+            let ebitda = stood(*day).and_then(|(_, e)| e).filter(|e| *e > 0.0)?;
+            let ev = close * count_on(*day)? + known_by(&net_debt_filed, *day)?;
+            Some(ev / ebitda)
+        })
+        .collect();
+    let ebitda_now = ebitda(&seen, scope);
+    let net_debt_now = known_by(&net_debt_filed, today);
+    let count_now = count_on(today).or(shares);
+    let ev_ebitda: Result<(f64, String), Cause> = match (ebitda_now, net_debt_now, count_now) {
+        (Some((e, how)), Some(net_debt), Some(count)) if e > 0.0 => {
+            Ok(((quote.price * count + net_debt) / e, how))
+        }
+        (Some((e, how)), ..) if e <= 0.0 => Err(cause(
+            "FIGURE_NOT_POSITIVE",
+            format!("EBITDA 0 이하 ({how}) — EV/EBITDA 없음"),
+        )),
+        (None, ..) => Err(match &s.statements {
+            Err(c) => c.clone(),
+            Ok(_) => cause(
+                "EBITDA_NOT_FILED",
+                "영업이익과 감가상각비가 함께 있는 기간이 없음 — EBITDA 없음",
+            ),
+        }),
+        (_, None, _) => Err(cause("FIELD_NOT_FILED", "순차입금 없음 — EV 없음")),
+        (_, _, None) => Err(cause("SHARES_MISSING", "주식수 없음 — EV 없음")),
+        _ => Err(cause("NOT_COMPUTABLE", "EV/EBITDA 산술 범위 밖")),
+    };
     let band_years = assumptions.band_years;
     let q = &assumptions.band_quantiles;
     // One band row: the current multiple, the band's min / p25 / median / p75 / max, and where
@@ -454,20 +566,36 @@ pub(super) fn fill(
             psr,
             shares_series.clone().map(|()| band_psr.as_slice()),
         ),
-        row(
-            "ev_ebitda",
-            "EV/EBITDA",
-            (0..7)
-                .map(|_| {
-                    Err(cause(
-                        "EBITDA_NOT_PRODUCED",
-                        "감가상각비 계정이 재무 전 계정(statements.v1, N1) 뒤에 생김",
-                    ))
-                })
-                .collect(),
-        ),
+        {
+            let current = match &ev_ebitda {
+                Ok((value, how)) => calc(
+                    b,
+                    "VAL-EV-EBITDA",
+                    &format!(
+                        "EV/EBITDA ((기준 가격 × 주당 수 + 순차입금) ÷ EBITDA {how}, 비지배지분 제외)"
+                    ),
+                    *value,
+                    Unit::Multiple,
+                    2,
+                )
+                .ok_or_else(|| cause("NOT_COMPUTABLE", "EV/EBITDA")),
+                Err(c) => Err(c.clone()),
+            };
+            band_row(
+                b,
+                "ev_ebitda",
+                "EV/EBITDA",
+                current,
+                ev_ebitda.as_ref().ok().map(|(value, _)| *value),
+                shares_series.clone().map(|()| band_ev_ebitda.as_slice()),
+            )
+        },
     ];
-    if band_per.is_empty() && band_pbr.is_empty() && band_psr.is_empty() {
+    if band_per.is_empty()
+        && band_pbr.is_empty()
+        && band_psr.is_empty()
+        && band_ev_ebitda.is_empty()
+    {
         b.missing(
             "valuation_history",
             "BAND_SHORT_HISTORY",
@@ -497,8 +625,10 @@ pub(super) fn fill(
         ],
         mult_rows,
         Some(format!(
-            "밴드 = 최근 {band_years}년 매 거래일의 원주가(그날 체결 가격, 수정주가 아님) ÷ 그날까지 공시된 연간 EPS · \
-             BPS(최근 재무상태표 자본 ÷ 그날 상장주식수) · SPS(연간 매출 ÷ 그날 상장주식수){shares_span}"
+            "밴드 = 최근 {band_years}년 매 거래일의 원주가(그날 체결 가격, 수정주가 아님) ÷ 그날까지 접수된 값 — \
+             EPS(지배 TTM, 없으면 연간) · BPS(지배주주 자본, 없으면 자본총계 ÷ 그날 주당 수) · \
+             SPS(연간 매출 ÷ 그날 주당 수) · EV/EBITDA((원주가 × 주당 수 + 순차입금) ÷ EBITDA) · \
+             주당 수 = 상장주식수(국장은 − 그날까지 기재된 자기주식){shares_span}"
         )),
     ));
 
@@ -827,7 +957,7 @@ pub(super) fn fill(
             debt.map(|d| d - cash)
         })
     });
-    let dcf_at = |wacc_rate: f64, growth_pct: f64, terminal: f64| match (fcf, shares, net_debt) {
+    let dcf_at = |wacc_rate: f64, growth_pct: f64, terminal: f64| match (fcf, count_now, net_debt) {
         (Some(fcf), Some(shares), Some(net_debt)) => dcf(&DcfInputs {
             fcff: fcf,
             growth: growth_pct / 100.0,
@@ -869,11 +999,41 @@ pub(super) fn fill(
         }
     });
     put(b, "dcf", "DCF", "DCF (FCF 2단계)", dcf_values);
-    let roe = match (net_income, equity) {
-        (Some(ni), Some(eq)) if eq > 0.0 => Some(ni / eq),
-        _ => None,
+    // S-RIM on the parent's figures where the full statements state them (G4's basis): B₀ = the
+    // latest controlling equity, ROE = the latest fiscal year's controlling net income over that
+    // year end's controlling equity; else the filed periods' (with non-controlling interests).
+    let parent_year = seen
+        .iter()
+        .filter(|row| {
+            row.line == Line::NetIncomeControlling
+                && row.scope == scope
+                && row.basis == Covers::FiledAnnual
+        })
+        .max_by_key(|row| row.period_end)
+        .and_then(|ni| {
+            let eq = seen.iter().find(|row| {
+                row.line == Line::EquityControlling
+                    && row.scope == scope
+                    && row.basis == Covers::Balance
+                    && row.fiscal_quarter.is_none()
+                    && row.period_end == ni.period_end
+            })?;
+            (eq.value > 0.0).then(|| ni.value / eq.value)
+        });
+    let (equity, roe) = match (
+        figures.as_ref().and_then(|f| f.equity_controlling.as_ref()),
+        parent_year,
+    ) {
+        (Some(b0), Some(roe)) => (Some(b0.value), Some(roe)),
+        _ => (
+            equity,
+            match (net_income, equity) {
+                (Some(ni), Some(eq)) if eq > 0.0 => Some(ni / eq),
+                _ => None,
+            },
+        ),
     };
-    let rim_at = |ke: f64, omega: f64| match (equity, roe, shares) {
+    let rim_at = |ke: f64, omega: f64| match (equity, roe, count_now) {
         (Some(eq), Some(roe), Some(sh)) => {
             s_rim(eq, roe, ke, omega, sh).map_err(|gap| cause(gap.code, gap.detail))
         }

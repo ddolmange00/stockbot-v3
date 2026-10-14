@@ -394,12 +394,17 @@ fn compute_market(args: &Args) -> Result<(), (u8, String)> {
         .map_err(|e| (2, format!("instrument_reference: {e}")))?;
     let periods =
         read_periods(&lake, market).map_err(|e| (2, format!("fundamental_periods: {e}")))?;
+    // RPT-N1 / G4: the full statements' TTM EPS, controlling equity and treasury count as of the
+    // run's known day (an empty map before the statements producer ran).
+    let statements = stock_analysis::valuation::market_figures(&lake, market, known)
+        .map_err(|e| (2, format!("statements: {e}")))?;
     log(&format!(
-        "  inputs: reference_rows={} period_rows={} benchmark={} kosdaq_index={} ({:.2}s)",
+        "  inputs: reference_rows={} period_rows={} benchmark={} kosdaq_index={} statements={} ({:.2}s)",
         references.len(),
         periods.len(),
         benchmark.len(),
         benchmark_kosdaq.len(),
+        statements.len(),
         started.elapsed().as_secs_f64()
     ));
     // DAT-13: every lane on its price basis as of the run (module doc of `compute`, "Series
@@ -423,6 +428,7 @@ fn compute_market(args: &Args) -> Result<(), (u8, String)> {
         benchmark,
         benchmark_kosdaq,
         computed_at_ns,
+        statements,
     };
     let t = Instant::now();
     let output = compute::compute_with(&inputs, &basis).map_err(|e| (2, e.to_string()))?;

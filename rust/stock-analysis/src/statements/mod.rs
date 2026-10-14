@@ -612,8 +612,8 @@ pub fn read(
     Ok(any.then_some(out))
 }
 
-/// Every row of `market`, one bucket at a time, handed to `each` (stage 1's read: the whole
-/// market without holding it twice). Returns the buckets read.
+/// Every row of `market`, one bucket at a time (all of an instrument's rows together), handed to
+/// `each` (stage 1's read: the whole market without holding it twice). Returns the buckets read.
 ///
 /// # Errors
 ///
@@ -629,9 +629,11 @@ pub fn read_market(
             read_committed(lake, STATEMENTS_DATASET, &partition(market, bucket))?
         {
             read += 1;
+            let mut rows = Vec::new();
             for batch in &batches {
-                each(rows_of(batch)?)?;
+                rows.extend(rows_of(batch)?);
             }
+            each(rows)?;
         }
     }
     Ok(read)
@@ -640,10 +642,13 @@ pub fn read_market(
 /// The rows a reader on `as_of` (Date32) sees: per period and line ([`StatementRow::period_key`])
 /// of the revisions available by then, the one of the latest report period, then the latest
 /// receipt (module doc). In period order.
-pub fn as_of(rows: &[StatementRow], as_of: i32) -> Vec<&StatementRow> {
+pub fn as_of<'a>(
+    rows: impl IntoIterator<Item = &'a StatementRow>,
+    as_of: i32,
+) -> Vec<&'a StatementRow> {
     let mut latest: BTreeMap<(i32, Option<i32>, Basis, Scope, Line), &StatementRow> =
         BTreeMap::new();
-    for row in rows.iter().filter(|row| row.available_date <= as_of) {
+    for row in rows.into_iter().filter(|row| row.available_date <= as_of) {
         let key = row.period_key();
         let newer = latest.get(&key).is_none_or(|held| {
             (
