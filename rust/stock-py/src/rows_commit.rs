@@ -305,13 +305,13 @@ fn investor_flow_values() -> Vec<String> {
     out
 }
 
-fn column<'a>(batch: &'a RecordBatch, name: &str) -> PyResult<&'a ArrayRef> {
+pub(crate) fn column<'a>(batch: &'a RecordBatch, name: &str) -> PyResult<&'a ArrayRef> {
     batch
         .column_by_name(name)
         .ok_or_else(|| PyRuntimeError::new_err(format!("열 {name} 이 없다")))
 }
 
-fn as_i64(batch: &RecordBatch, name: &str) -> PyResult<Int64Array> {
+pub(crate) fn as_i64(batch: &RecordBatch, name: &str) -> PyResult<Int64Array> {
     let array = cast(column(batch, name)?, &DataType::Int64).map_err(arrow_err)?;
     Ok(array
         .as_any()
@@ -320,7 +320,7 @@ fn as_i64(batch: &RecordBatch, name: &str) -> PyResult<Int64Array> {
         .clone())
 }
 
-fn as_utf8(batch: &RecordBatch, name: &str) -> PyResult<StringArray> {
+pub(crate) fn as_utf8(batch: &RecordBatch, name: &str) -> PyResult<StringArray> {
     let array = cast(column(batch, name)?, &DataType::Utf8).map_err(arrow_err)?;
     Ok(array
         .as_any()
@@ -329,12 +329,12 @@ fn as_utf8(batch: &RecordBatch, name: &str) -> PyResult<StringArray> {
         .clone())
 }
 
-fn arrow_err(err: arrow::error::ArrowError) -> PyErr {
+pub(crate) fn arrow_err(err: arrow::error::ArrowError) -> PyErr {
     PyRuntimeError::new_err(err.to_string())
 }
 
 /// Arrow's row format of `names` over both batches (one converter, so the bytes compare).
-fn rows_of(
+pub(crate) fn rows_of(
     schema: &Schema,
     names: &[String],
     a: &RecordBatch,
@@ -399,7 +399,7 @@ fn rank_of(source: &str) -> PyResult<u8> {
 }
 
 /// `str(value)` of a dict cell (Python's f-string formatting of a str/int/date).
-fn text(row: &Bound<'_, PyDict>, key: &str) -> PyResult<String> {
+pub(crate) fn text(row: &Bound<'_, PyDict>, key: &str) -> PyResult<String> {
     match row.get_item(key)? {
         Some(value) => Ok(value.str()?.to_string()),
         None => Err(PyValueError::new_err(format!("{key} 키 누락"))),
