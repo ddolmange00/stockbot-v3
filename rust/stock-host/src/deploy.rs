@@ -3420,7 +3420,11 @@ fn live_identity(operator: &OperatorFile) -> Result<Option<String>> {
          Run as another principal every live venue is DISABLED (LIVE_IDENTITY_MISMATCH) and \
          the runtime refuses its pipe; the Toss env file must be readable by that identity, \
          SYSTEM and Administrators alone (LIVE_ENV_EXPOSED) (STAGE-BOUNDARIES §9-5, safety \
-         audit HIGH-1)",
+         audit HIGH-1); its image, stockctl.toml, the shadow config, host_deployment.json, \
+         human.sqlite, runtime.sqlite and their directories writable by SYSTEM, \
+         Administrators, TrustedInstaller and identities.runtime_sid alone, or every live \
+         venue is DISABLED (LIVE_INPUT_WRITABLE; deploy-20261006.ps1 step p sets the ACLs, \
+         re-audit 1b)",
         accounts.join(", "),
         operator
             .paths

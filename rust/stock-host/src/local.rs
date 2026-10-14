@@ -146,6 +146,9 @@ struct Options {
     /// Started by its scheduled task (`--stockctl-config`): the live execd
     /// stockctl adopts — control pipe, stderr to its own files.
     adopted: bool,
+    /// The `stockctl.toml` an adopted live execd's task names: an input whose
+    /// writers it judges before any venue opens (re-audit 1b).
+    stockctl_config: Option<PathBuf>,
 }
 struct PipeOptions {
     namespace: String,
@@ -154,6 +157,11 @@ struct PipeOptions {
 }
 
 fn options() -> Result<Options> {
+    // The live execd task's one argument names stockctl.toml (re-audit 1b).
+    let named_config = match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
+        [flag, path] if flag == "--stockctl-config" => Some(PathBuf::from(path)),
+        _ => None,
+    };
     let (argv, adopted) = crate::live_config::adopted_argv(std::env::args().skip(1).collect())
         .inspect_err(|error| {
             eprintln!(
@@ -361,6 +369,7 @@ fn options() -> Result<Options> {
         shared_state,
         live_pipe,
         adopted,
+        stockctl_config: named_config.filter(|_| adopted),
     })
 }
 
@@ -772,6 +781,8 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         path.parent()
             .map(|dir| dir.join(crate::deploy::UNIVERSE_DIFF_FILE))
     });
+    // Its path stays: the live execd judges its writers (re-audit 1b).
+    let shadow_path = options.shadow.as_ref().map(|(path, _)| path.clone());
     let shadow = match options.shadow {
         Some((path, hash)) => Some(ShadowConfig::load(&path, &hash)?),
         None => None,
@@ -1086,7 +1097,42 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                     })
                 );
             }
-            let mut opener = crate::live_config::live_opener(ownership_ok, identity);
+            // Re-audit 1b: every input that decides what this process does may
+            // be written by SYSTEM, Administrators, TrustedInstaller and the
+            // runtime principal host_deployment.json pins alone — its own image
+            // and directory, stockctl.toml, the shadow config, the manifest, the
+            // runtime's human.sqlite and runtime.sqlite and their directory —
+            // or no venue opens (LIVE_INPUT_WRITABLE, the path and principal
+            // named).
+            let inputs = match (deployment.live_identity_pin(), shadow_path.as_deref()) {
+                (Some(pin), Some(shadow_file)) => std::env::current_exe()
+                    .map_err(|error| format!("this process's image cannot be named: {error}"))
+                    .and_then(|image| {
+                        crate::live_config::live_inputs_unwritable(
+                            &crate::live_config::live_inputs(
+                                &image,
+                                options.stockctl_config.as_deref(),
+                                shadow_file,
+                                &options.deployment,
+                                &shared,
+                            ),
+                            &pin.runtime_sid,
+                        )
+                    }),
+                _ => Err(
+                    "no live_identity pin or no shadow config: the inputs cannot be judged"
+                        .to_string(),
+                ),
+            };
+            if let Err(why) = &inputs {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({
+                        "event": crate::live_config::LIVE_INPUT_WRITABLE, "detail": why,
+                    })
+                );
+            }
+            let mut opener = crate::live_config::live_opener(ownership_ok, identity, inputs);
             // An ON is ON for the declaration it was given for (safety audit
             // MED): the reader knows each live account's as this execd runs it.
             let declarations: Vec<(String, String)> = config

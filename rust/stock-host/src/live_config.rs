@@ -63,11 +63,15 @@
 //! rendered from `identities.live_execd_sid`, and the same SID pinned in
 //! `host_deployment.json` `live_identity` with the runtime's — re-audit 1c;
 //! [`live_identity`], else every venue `DISABLED` [`LIVE_IDENTITY_MISMATCH`]),
-//! and reads an env file only
-//! when no principal but that one, `SYSTEM` and `Administrators` may read it or
-//! re-grant itself access ([`LIVE_ENV_EXPOSED`]). Its pipe admits the
-//! runtime's principal alone, and the runtime's end admits the live execd's
-//! alone (`local.rs`).
+//! opens none while a principal outside `SYSTEM`, `Administrators`,
+//! `TrustedInstaller` and the pinned runtime principal may write an input that
+//! decides what it does — its image, `stockctl.toml`, the shadow config, the
+//! manifest, `human.sqlite`, `runtime.sqlite`, or their directories
+//! ([`live_inputs_unwritable`], [`LIVE_INPUT_WRITABLE`], re-audit 1b) — and
+//! reads an env file only when no principal but its own, `SYSTEM` and
+//! `Administrators` may read or write it or re-grant itself access
+//! ([`LIVE_ENV_EXPOSED`]). Its pipe admits the runtime's principal alone, and
+//! the runtime's end admits the live execd's alone (`local.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -100,10 +104,20 @@ pub const LIVE_VENUE_REFUSED: &str = "LIVE_VENUE_REFUSED";
 /// The live execd does not run as its declared own principal (`--execd-sid`),
 /// or that cannot be read: no venue opened, no env file read (HIGH-1).
 pub const LIVE_IDENTITY_MISMATCH: &str = "LIVE_IDENTITY_MISMATCH";
-/// The account's env file may be read (or its access re-granted) by a
-/// principal other than the live execd's, `SYSTEM` and `Administrators`, or
-/// its security cannot be read: not read (HIGH-1).
+/// The account's env file may be read or written (or its access re-granted)
+/// by a principal other than the live execd's, `SYSTEM` and `Administrators`,
+/// or its security cannot be read: not read (HIGH-1; writes since re-audit 1b).
 pub const LIVE_ENV_EXPOSED: &str = "LIVE_ENV_EXPOSED";
+/// An input that decides what the live execd does — its own image and the
+/// image's directory, the `stockctl.toml` its task names, the shadow config,
+/// the deployment manifest, the runtime's `human.sqlite` and `runtime.sqlite`
+/// and their directory — may be written (data, append, `WRITE_DAC`,
+/// `WRITE_OWNER`, `DELETE`, generic write or all; on a directory also add-file,
+/// add-subdirectory, delete-child) or is owned by a principal outside
+/// [`LIVE_INPUT_TRUSTED_SIDS`] and the runtime principal `host_deployment.json`
+/// pins, or its security cannot be read: no venue opened, no env file read
+/// (re-audit 1b). The detail names the path and the principal.
+pub const LIVE_INPUT_WRITABLE: &str = "LIVE_INPUT_WRITABLE";
 /// An account's ON was given for another `[[live]]` declaration than the one
 /// this execd runs (`LiveVenueDecl::declaration_sha256`): it reads OFF until a
 /// new `LIVE_ENABLE` names this one (safety audit MED).
@@ -111,6 +125,14 @@ pub const LIVE_APPROVAL_DECLARATION_CHANGED: &str = "LIVE_APPROVAL_DECLARATION_C
 /// The well-known principals that may read a live env file beside the live
 /// execd's own: `SYSTEM`, `BUILTIN\Administrators`.
 pub const LIVE_ENV_TRUSTED_SIDS: [&str; 2] = ["S-1-5-18", "S-1-5-32-544"];
+/// The well-known principals that may write the live execd's inputs beside
+/// the pinned runtime principal (re-audit 1b): `SYSTEM`,
+/// `BUILTIN\Administrators`, `NT SERVICE\TrustedInstaller`.
+pub const LIVE_INPUT_TRUSTED_SIDS: [&str; 3] = [
+    "S-1-5-18",
+    "S-1-5-32-544",
+    "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+];
 
 /// Whether this build links the Toss client (`toss-live`).
 pub const TOSS_LIVE_LINKED: bool = cfg!(feature = "toss-live");
@@ -405,12 +427,14 @@ impl LiveBrokerOpener for TossLiveOpener {
 }
 
 /// The opener a live execd uses: the Toss client when this build links it,
-/// the deployment declares the isolated identity and this process holds it
-/// (`identity`, [`live_identity`]), otherwise a refusal that reads nothing
-/// (module doc, "The live execd").
+/// the deployment declares the isolated identity, this process holds it
+/// (`identity`, [`live_identity`]) and no principal outside the allowlist may
+/// write its inputs (`inputs`, [`live_inputs_unwritable`], re-audit 1b),
+/// otherwise a refusal that reads nothing (module doc, "The live execd").
 pub fn live_opener(
     isolated_identity: bool,
     identity: std::result::Result<String, String>,
+    inputs: std::result::Result<(), String>,
 ) -> Box<dyn LiveBrokerOpener> {
     if !TOSS_LIVE_LINKED {
         return Box::new(RefusingLiveOpener(LiveOpenRefused::new(
@@ -434,6 +458,9 @@ pub fn live_opener(
             )));
         }
     };
+    if let Err(why) = inputs {
+        return Box::new(RefusingLiveOpener(LiveOpenRefused::new(LIVE_INPUT_WRITABLE, why)));
+    }
     #[cfg(feature = "toss-live")]
     {
         Box::new(TossLiveOpener { live_sid })
@@ -517,11 +544,13 @@ pub fn live_identity(
 }
 
 /// Whether the env file at `path` is private to `live_sid` (HIGH-1): its
-/// owner and every principal an allow entry lets read its data or re-grant
-/// access (`WRITE_DAC`, `WRITE_OWNER`, generic all) is `live_sid` or one of
-/// [`LIVE_ENV_TRUSTED_SIDS`]; a NULL DACL, an allow entry of a type this does
-/// not read, or a descriptor that cannot be read is refused. Inherit-only and
-/// deny entries are passed over (they grant nothing on the file).
+/// owner and every principal an allow entry lets read its data, write it or
+/// re-grant access (`WRITE_DAC`, `WRITE_OWNER`, generic all) is `live_sid` or
+/// one of [`LIVE_ENV_TRUSTED_SIDS`]; a NULL DACL, an allow entry of a type this
+/// does not read, or a descriptor that cannot be read is refused. Inherit-only
+/// and deny entries are passed over (they grant nothing on the file). Writes
+/// count since re-audit 1b: a principal that may write the file may swap the
+/// credential under an account's ON.
 ///
 /// # Errors
 ///
@@ -529,7 +558,15 @@ pub fn live_identity(
 pub fn env_file_private(path: &Path, live_sid: &str) -> std::result::Result<(), String> {
     #[cfg(windows)]
     {
-        env_acl::private(path, live_sid, &LIVE_ENV_TRUSTED_SIDS)
+        let allowed = |sid: &str| sid == live_sid || LIVE_ENV_TRUSTED_SIDS.contains(&sid);
+        acl::judge(
+            path,
+            acl::Judged::File {
+                mask: acl::READ_OR_REGRANT | acl::WRITE_FILE,
+                optional: false,
+            },
+            &allowed,
+        )
     }
     #[cfg(not(windows))]
     {
@@ -538,8 +575,135 @@ pub fn env_file_private(path: &Path, live_sid: &str) -> std::result::Result<(), 
     }
 }
 
+/// One input the live execd judges before it opens a venue (re-audit 1b).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LiveInput {
+    /// The path.
+    pub path: PathBuf,
+    /// A directory: a principal that may add or delete in it may replace a
+    /// file of it, so its own entries and the ones its files inherit count.
+    pub directory: bool,
+    /// A file that may not exist yet (a database before its first write, its
+    /// write-ahead log): absent, it is judged by its directory, an input too.
+    pub optional: bool,
+}
+
+/// The inputs of a live execd (re-audit 1b): its own image and the image's
+/// directory; the `stockctl.toml` its task names (`stockctl`, an adopted live
+/// execd's) and its directory; the shadow config, the deployment manifest and
+/// their directories; the runtime's state directory (`shared_state`) and its
+/// `human.sqlite` (the ON ledger) and `runtime.sqlite` (kills, lots), each with
+/// its `-wal` and `-shm`. Each path once.
+pub fn live_inputs(
+    image: &Path,
+    stockctl: Option<&Path>,
+    shadow_config: &Path,
+    deployment: &Path,
+    shared_state: &Path,
+) -> Vec<LiveInput> {
+    let mut inputs = BTreeSet::new();
+    let mut file = |path: &Path, optional: bool| {
+        inputs.insert(LiveInput {
+            path: path.to_path_buf(),
+            directory: false,
+            optional,
+        });
+        if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+            inputs.insert(LiveInput {
+                path: parent.to_path_buf(),
+                directory: true,
+                optional: false,
+            });
+        }
+    };
+    file(image, false);
+    if let Some(stockctl) = stockctl {
+        file(stockctl, false);
+    }
+    file(shadow_config, false);
+    file(deployment, false);
+    let human = crate::execution::live_approval::HUMAN_DB;
+    for database in [human, crate::packages::RUNTIME_DATABASE] {
+        for suffix in ["", "-wal", "-shm"] {
+            let mut name = shared_state.join(database).into_os_string();
+            name.push(suffix);
+            file(Path::new(&name), true);
+        }
+    }
+    inputs.insert(LiveInput {
+        path: shared_state.to_path_buf(),
+        directory: true,
+        optional: false,
+    });
+    inputs.into_iter().collect()
+}
+
+/// Whether no principal but [`LIVE_INPUT_TRUSTED_SIDS`] and `runtime_sid` (the
+/// one `host_deployment.json` pins) may write any of `inputs` or owns one
+/// (re-audit 1b) — the env file's check ([`env_file_private`]) with a write
+/// mask: write data, append, `WRITE_DAC`, `WRITE_OWNER`, `DELETE`, generic
+/// write or all, and on a directory also add-file, add-subdirectory and
+/// delete-child. An owner holds `WRITE_DAC` implicitly, so it must be allowed
+/// too. Inherit-only entries grant nothing on the object itself and are passed
+/// over; on a directory the entries a file created in it would inherit are
+/// judged as that file's (a database's `-wal` is created there later) —
+/// `CREATOR OWNER` / `CREATOR GROUP` aside: they become whoever creates, one
+/// that may already write there.
+///
+/// # Errors
+///
+/// The first input refused, naming its path and the principal.
+pub fn live_inputs_unwritable(
+    inputs: &[LiveInput],
+    runtime_sid: &str,
+) -> std::result::Result<(), String> {
+    #[cfg(windows)]
+    {
+        let allowed = |sid: &str| sid == runtime_sid || LIVE_INPUT_TRUSTED_SIDS.contains(&sid);
+        for input in inputs {
+            let judged = if input.directory {
+                acl::Judged::Directory
+            } else {
+                acl::Judged::File {
+                    mask: acl::WRITE_FILE,
+                    optional: input.optional,
+                }
+            };
+            acl::judge(&input.path, judged, &allowed)?;
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (inputs, runtime_sid);
+        Err("the live execd's inputs are verified on Windows only".to_string())
+    }
+}
+
+/// Whether no principal outside `allowed` may write the directory `dir` or a
+/// file created in it, or owns it (re-audit 3: the token cache's directory —
+/// a writer there may plant the token every process of the client id takes).
+///
+/// # Errors
+///
+/// Why not, naming the principal.
+pub fn directory_unwritable(dir: &Path, allowed: &[&str]) -> std::result::Result<(), String> {
+    #[cfg(windows)]
+    {
+        acl::judge(dir, acl::Judged::Directory, &|sid: &str| allowed.contains(&sid))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (dir, allowed);
+        Err("a directory's writers are verified on Windows only".to_string())
+    }
+}
+
+/// The DACL reader behind [`env_file_private`], [`live_inputs_unwritable`] and
+/// [`directory_unwritable`]: one walk of an object's owner and allow entries,
+/// judged by an access mask.
 #[cfg(windows)]
-mod env_acl {
+mod acl {
     use std::ffi::c_void;
     use std::path::Path;
     use std::ptr::null_mut;
@@ -556,14 +720,45 @@ mod env_acl {
     const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
     /// `ACCESS_DENIED`, `_OBJECT`, `_CALLBACK`, `_CALLBACK_OBJECT`: grant nothing.
     const DENY_TYPES: [u8; 4] = [1, 6, 10, 12];
+    /// Inherited by a file created in a directory.
+    const OBJECT_INHERIT_ACE: u8 = 0x01;
     const INHERIT_ONLY_ACE: u8 = 0x08;
+    /// `CREATOR OWNER`, `CREATOR GROUP`: placeholders a child's creator takes.
+    const CREATOR_SIDS: [&str; 2] = ["S-1-3-0", "S-1-3-1"];
+    /// `ERROR_FILE_NOT_FOUND`, `ERROR_PATH_NOT_FOUND`.
+    const ABSENT: [u32; 2] = [2, 3];
     /// Reads the data, or lets its holder grant itself that.
-    const READ_OR_REGRANT: u32 = 0x0000_0001 // FILE_READ_DATA
+    pub(super) const READ_OR_REGRANT: u32 = 0x0000_0001 // FILE_READ_DATA
         | 0x0004_0000 // WRITE_DAC
         | 0x0008_0000 // WRITE_OWNER
         | 0x0200_0000 // MAXIMUM_ALLOWED
         | 0x1000_0000 // GENERIC_ALL
         | 0x8000_0000; // GENERIC_READ
+    /// Changes a file or lets it be replaced.
+    pub(super) const WRITE_FILE: u32 = 0x0000_0002 // FILE_WRITE_DATA (dir: ADD_FILE)
+        | 0x0000_0004 // FILE_APPEND_DATA (dir: ADD_SUBDIRECTORY)
+        | 0x0001_0000 // DELETE
+        | 0x0004_0000 // WRITE_DAC
+        | 0x0008_0000 // WRITE_OWNER
+        | 0x0200_0000 // MAXIMUM_ALLOWED
+        | 0x1000_0000 // GENERIC_ALL
+        | 0x4000_0000; // GENERIC_WRITE
+    /// On a directory also `FILE_DELETE_CHILD`.
+    pub(super) const WRITE_DIRECTORY: u32 = WRITE_FILE | 0x0000_0040;
+
+    /// What one object is judged as.
+    pub(super) enum Judged {
+        /// A file, by `mask`; `optional` when it may be absent.
+        File {
+            /// The rights no outside principal may hold.
+            mask: u32,
+            /// Absent is no refusal.
+            optional: bool,
+        },
+        /// A directory: [`WRITE_DIRECTORY`] on itself, [`WRITE_FILE`] on what
+        /// its files inherit.
+        Directory,
+    }
 
     /// One LocalAlloc-family allocation the OS handed over.
     struct Local(*mut c_void);
@@ -577,11 +772,11 @@ mod env_acl {
         }
     }
 
-    fn sid_text(sid: *mut c_void) -> Result<String, String> {
+    fn sid_text(sid: *mut c_void, label: &str) -> Result<String, String> {
         let mut text: *mut u16 = null_mut();
         // SAFETY: `sid` points into a live security descriptor; `text` is writable.
         if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 || text.is_null() {
-            return Err("a principal of the env file cannot be named".to_string());
+            return Err(format!("{label}: a principal of its security cannot be named"));
         }
         let _text = Local(text.cast());
         let mut len = 0;
@@ -593,11 +788,21 @@ mod env_acl {
         }
         // SAFETY: `len` covers the initialized string without its terminator.
         String::from_utf16(unsafe { std::slice::from_raw_parts(text, len) })
-            .map_err(|_| "a principal of the env file cannot be named".to_string())
+            .map_err(|_| format!("{label}: a principal of its security cannot be named"))
     }
 
-    pub(super) fn private(path: &Path, own: &str, trusted: &[&str]) -> Result<(), String> {
+    /// `path`'s owner and allow entries against `allowed` (module doc).
+    pub(super) fn judge(
+        path: &Path,
+        judged: Judged,
+        allowed: &dyn Fn(&str) -> bool,
+    ) -> Result<(), String> {
         use std::os::windows::ffi::OsStrExt;
+        let label = path.display().to_string();
+        let (mask, optional, directory) = match judged {
+            Judged::File { mask, optional } => (mask, optional, false),
+            Judged::Directory => (WRITE_DIRECTORY, false, true),
+        };
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
         let mut owner: *mut c_void = null_mut();
         let mut dacl = null_mut();
@@ -617,25 +822,25 @@ mod env_acl {
                 &mut descriptor,
             )
         };
+        if optional && ABSENT.contains(&status) {
+            return Ok(());
+        }
         if status != 0 {
-            return Err(format!(
-                "the env file's security cannot be read (Windows error {status})"
-            ));
+            return Err(format!("{label}: its security cannot be read (Windows error {status})"));
         }
         let _descriptor = Local(descriptor);
-        let allowed = |sid: &str| sid == own || trusted.contains(&sid);
         if owner.is_null() {
-            return Err("the env file has no owner".to_string());
+            return Err(format!("{label} has no owner"));
         }
-        let owner = sid_text(owner)?;
+        let owner = sid_text(owner, &label)?;
         if !allowed(&owner) {
             return Err(format!(
-                "the env file is owned by another principal ({owner}): its owner may re-grant \
-                 itself read"
+                "{label} is owned by another principal ({owner}): its owner may re-grant itself \
+                 any access"
             ));
         }
         if dacl.is_null() {
-            return Err("the env file has a NULL DACL: everybody may read it".to_string());
+            return Err(format!("{label} has a NULL DACL: every principal has every access"));
         }
         // SAFETY: a non-null DACL inside the live descriptor.
         let count = unsafe { (*dacl).AceCount };
@@ -643,31 +848,46 @@ mod env_acl {
             let mut ace = null_mut();
             // SAFETY: `index` is below the DACL's own count; `ace` is writable.
             if unsafe { GetAce(dacl, index, &mut ace) } == 0 || ace.is_null() {
-                return Err("an access entry of the env file cannot be read".to_string());
+                return Err(format!("{label}: an access entry cannot be read"));
             }
             // SAFETY: every ACE starts with its header.
             let header = unsafe { &*ace.cast::<ACE_HEADER>() };
-            if header.AceFlags & INHERIT_ONLY_ACE != 0 || DENY_TYPES.contains(&header.AceType) {
+            if DENY_TYPES.contains(&header.AceType) {
+                continue;
+            }
+            let inherit_only = header.AceFlags & INHERIT_ONLY_ACE != 0;
+            let to_files = directory && header.AceFlags & OBJECT_INHERIT_ACE != 0;
+            if inherit_only && !to_files {
                 continue;
             }
             if header.AceType != ACCESS_ALLOWED_ACE_TYPE {
                 return Err(format!(
-                    "the env file's DACL holds an allow entry of type {} this check does not read",
+                    "{label}: its DACL holds an allow entry of type {} this check does not read",
                     header.AceType
                 ));
             }
             // SAFETY: an `ACCESS_ALLOWED_ACE_TYPE` entry has this layout.
             let entry = unsafe { &*ace.cast::<ACCESS_ALLOWED_ACE>() };
-            if entry.Mask & READ_OR_REGRANT == 0 {
+            let own = !inherit_only && entry.Mask & mask != 0;
+            let inherited = to_files && entry.Mask & WRITE_FILE != 0;
+            if !own && !inherited {
                 continue;
             }
-            let sid = sid_text(std::ptr::addr_of!(entry.SidStart).cast_mut().cast())?;
-            if !allowed(&sid) {
-                return Err(format!(
-                    "the env file may be read by another principal ({sid}): only the live \
-                     execd's, SYSTEM and Administrators may"
-                ));
+            let sid = sid_text(std::ptr::addr_of!(entry.SidStart).cast_mut().cast(), &label)?;
+            if CREATOR_SIDS.contains(&sid.as_str()) || allowed(&sid) {
+                continue;
             }
+            return Err(if own {
+                format!(
+                    "{label} may be written (or read and re-granted) by another principal \
+                     ({sid}): only the allowed principals may"
+                )
+            } else {
+                format!(
+                    "{label}: a file created in it would inherit write for another principal \
+                     ({sid}): only the allowed principals may"
+                )
+            });
         }
         Ok(())
     }
@@ -1330,7 +1550,7 @@ mod tests {
     /// identity, opens nothing and reads no env file.
     #[test]
     fn the_live_opener_refuses_without_client_or_isolation() {
-        let mut opener = live_opener(false, Ok("S-1-5-21-1-2-3-1001".to_string()));
+        let mut opener = live_opener(false, Ok("S-1-5-21-1-2-3-1001".to_string()), Ok(()));
         let refused = match opener.open(&decl()) {
             Err(why) => why,
             Ok(_) => panic!("a live venue must not open without the isolated identity"),
@@ -1340,7 +1560,7 @@ mod tests {
             "{refused:?}"
         );
         if !TOSS_LIVE_LINKED {
-            let mut opener = live_opener(true, Ok("S-1-5-21-1-2-3-1001".to_string()));
+            let mut opener = live_opener(true, Ok("S-1-5-21-1-2-3-1001".to_string()), Ok(()));
             assert!(matches!(opener.open(&decl()), Err(why) if why.code == LIVE_CLIENT_ABSENT));
         }
     }
@@ -1349,7 +1569,7 @@ mod tests {
     /// is DISABLED with its own code, no env file read.
     #[test]
     fn the_live_opener_refuses_an_identity_not_held() {
-        let mut opener = live_opener(true, Err("another principal".to_string()));
+        let mut opener = live_opener(true, Err("another principal".to_string()), Ok(()));
         let refused = match opener.open(&decl()) {
             Err(why) => why,
             Ok(_) => panic!("a live venue must not open as another principal"),
@@ -1396,6 +1616,163 @@ mod tests {
         assert!(other_runtime.contains("--runtime-sid"), "{other_runtime}");
         // Whatever this test runs as, it is not this principal.
         assert!(live_identity(Some(declared), Some(&pin)).is_err());
+    }
+
+    /// Re-audit 1b: inputs another principal may write open nothing — the
+    /// venue is DISABLED with its own code, the path and principal named, no
+    /// env file read.
+    #[test]
+    fn the_live_opener_refuses_writable_inputs() {
+        let why = "stockctl.toml may be written by another principal (S-1-5-11)";
+        let mut opener = live_opener(
+            true,
+            Ok("S-1-5-21-1-2-3-1001".to_string()),
+            Err(why.to_string()),
+        );
+        let refused = match opener.open(&decl()) {
+            Err(why) => why,
+            Ok(_) => panic!("a live venue must not open over writable inputs"),
+        };
+        if TOSS_LIVE_LINKED {
+            assert_eq!(refused.code, LIVE_INPUT_WRITABLE, "{refused:?}");
+            assert!(refused.detail.contains("S-1-5-11"), "{refused:?}");
+        } else {
+            assert_eq!(refused.code, LIVE_CLIENT_ABSENT, "{refused:?}");
+        }
+    }
+
+    /// Re-audit 1b: what the live execd judges — its image and every file the
+    /// boot reads, with each one's directory, each once.
+    #[test]
+    fn the_live_inputs_are_every_file_that_decides_and_its_directory() {
+        let root = PathBuf::from(if cfg!(windows) { "C:/stock" } else { "/stock" });
+        let inputs = live_inputs(
+            &root.join("bin").join("stock-execd-live.exe"),
+            Some(&root.join("deploy").join("stockctl.toml")),
+            &root.join("deploy").join("shadow_config.json"),
+            &root.join("deploy").join("host_deployment.json"),
+            &root.join("state"),
+        );
+        let has = |path: PathBuf, directory: bool| {
+            inputs
+                .iter()
+                .any(|input| input.path == path && input.directory == directory)
+        };
+        assert!(has(root.join("bin").join("stock-execd-live.exe"), false));
+        assert!(has(root.join("bin"), true));
+        assert!(has(root.join("deploy").join("stockctl.toml"), false));
+        assert!(has(root.join("deploy").join("shadow_config.json"), false));
+        assert!(has(root.join("deploy").join("host_deployment.json"), false));
+        assert!(has(root.join("deploy"), true));
+        assert!(has(root.join("state"), true));
+        for name in [
+            "human.sqlite",
+            "human.sqlite-wal",
+            "human.sqlite-shm",
+            "runtime.sqlite",
+            "runtime.sqlite-wal",
+            "runtime.sqlite-shm",
+        ] {
+            assert!(
+                inputs
+                    .iter()
+                    .any(|input| input.path == root.join("state").join(name) && input.optional),
+                "{name}: {inputs:?}"
+            );
+        }
+        let mut paths: Vec<(&PathBuf, bool)> = inputs
+            .iter()
+            .map(|input| (&input.path, input.directory))
+            .collect();
+        let all = paths.len();
+        paths.dedup();
+        assert_eq!(paths.len(), all, "each input once");
+        // Not adopted: no stockctl.toml to judge.
+        let plain = live_inputs(
+            &root.join("bin").join("stock-execd-live.exe"),
+            None,
+            &root.join("deploy").join("shadow_config.json"),
+            &root.join("deploy").join("host_deployment.json"),
+            &root.join("state"),
+        );
+        assert!(
+            !plain
+                .iter()
+                .any(|input| input.path.ends_with("stockctl.toml"))
+        );
+    }
+
+    /// Re-audit 1b: an input only the allowed principals may write passes; a
+    /// write grant to another principal — on the file, on its directory, or
+    /// one a file created in the directory would inherit — is refused naming
+    /// the path and the principal, and a missing optional file is judged by
+    /// its directory.
+    #[cfg(windows)]
+    #[test]
+    fn an_input_another_principal_may_write_is_refused() {
+        let own = stock_ipc::windows::process_user_sid(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("live-input-acl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let icacls = |path: &Path, args: &[&str]| {
+            let status = std::process::Command::new("icacls")
+                .arg(path)
+                .args(args)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "icacls {} {args:?}", path.display());
+        };
+        // The directory: inheritance off, this principal alone (the runtime's
+        // place in the allowlist), its files inheriting the same.
+        icacls(&dir, &["/inheritance:r"]);
+        icacls(&dir, &["/grant:r", &format!("*{own}:(OI)(CI)F")]);
+        icacls(&dir, &["/setowner", &format!("*{own}")]);
+        let file = dir.join("stockctl.toml");
+        std::fs::write(&file, "[live_execd]\n").unwrap();
+        icacls(&file, &["/setowner", &format!("*{own}")]);
+        let inputs = [
+            LiveInput {
+                path: dir.clone(),
+                directory: true,
+                optional: false,
+            },
+            LiveInput {
+                path: file.clone(),
+                directory: false,
+                optional: false,
+            },
+            LiveInput {
+                path: dir.join("human.sqlite-wal"),
+                directory: false,
+                optional: true,
+            },
+        ];
+        assert_eq!(live_inputs_unwritable(&inputs, &own), Ok(()));
+        // Read for everybody is no write.
+        icacls(&file, &["/grant", "*S-1-1-0:R"]);
+        assert_eq!(live_inputs_unwritable(&inputs, &own), Ok(()));
+        // Everybody may modify the file: refused, naming both.
+        icacls(&file, &["/grant", "*S-1-1-0:M"]);
+        let refused = live_inputs_unwritable(&inputs, &own).unwrap_err();
+        assert!(
+            refused.contains("S-1-1-0") && refused.contains("stockctl.toml"),
+            "{refused}"
+        );
+        icacls(&file, &["/remove:g", "*S-1-1-0"]);
+        assert_eq!(live_inputs_unwritable(&inputs, &own), Ok(()));
+        // A file created in the directory would inherit modify: refused too.
+        icacls(&dir, &["/grant", "*S-1-1-0:(OI)(IO)M"]);
+        let refused = live_inputs_unwritable(&inputs[..1], &own).unwrap_err();
+        assert!(refused.contains("S-1-1-0"), "{refused}");
+        icacls(&dir, &["/remove:g", "*S-1-1-0"]);
+        // Authenticated Users may add files to the directory: refused.
+        icacls(&dir, &["/grant", "*S-1-5-11:(AD)"]);
+        let refused = live_inputs_unwritable(&inputs[..1], &own).unwrap_err();
+        assert!(refused.contains("S-1-5-11"), "{refused}");
+        icacls(&dir, &["/remove:g", "*S-1-5-11"]);
+        // Another runtime principal: this one is not allowed, and it owns them.
+        assert!(live_inputs_unwritable(&inputs, "S-1-5-21-1-2-3-999999").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// HIGH-1: the env file's readers. A file only this process's principal
