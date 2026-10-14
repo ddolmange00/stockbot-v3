@@ -232,14 +232,14 @@ fn ir_notices(mut args: impl Iterator<Item = String>) -> ExitCode {
     };
     // The key is read by name and goes into the request only — no line carries it.
     let Ok(file) = stock_stream::config::EnvFile::read(&env_file) else {
-        return source_error("ENV_FILE_UNREADABLE");
+        return source_error("DISCLOSURE_ENV_FILE_UNREADABLE");
     };
     let Some(key) = file
         .get("DART_API_KEY")
         .map(str::trim)
         .filter(|key| !key.is_empty())
     else {
-        return source_error("DART_API_KEY_MISSING");
+        return source_error("DISCLOSURE_DART_API_KEY_MISSING");
     };
     let runtime = match runtime() {
         Ok(runtime) => runtime,
@@ -249,7 +249,7 @@ fn ir_notices(mut args: impl Iterator<Item = String>) -> ExitCode {
         .timeout(Duration::from_secs(60))
         .build()
     else {
-        return source_error("HTTP_CLIENT");
+        return source_error("DISCLOSURE_HTTP_CLIENT");
     };
     let mut events = Vec::new();
     let mut failed: BTreeMap<String, usize> = BTreeMap::new();

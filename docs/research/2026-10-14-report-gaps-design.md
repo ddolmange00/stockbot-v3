@@ -42,7 +42,7 @@
   - 키: `--env-file` 의 `DART_API_KEY` 하나만.
 - **L1 잠정실적**: 원문이 필요 없습니다. 리포트가 `dart_list_poll` 의 영업(잠정)실적(공정공시) 접수일을 '직전 실적 발표'로 읽습니다.
 - **리포트 calendar(5c76325b4)**: 실적 IR 은 '실적 발표 (IR)' 확정(A)이고, 그 밖의 IR 은 '기업설명회 (IR)'입니다. 정정은 원 공시를 대체합니다. 직전 잠정실적은 메모로 둡니다. 종목은 payload `stock_code` 로 맞춥니다.
-- **남은 것**: 리드 설치 때 예약입니다(제안: 매일 08:00·19:00 KST, `--days 7 --max-calls 200`). 첫 실가동의 unread 원인 분포를 확인해야 합니다. 디코드는 UTF-8 → EUC-KR 순서이고, 대체 문자는 DOCUMENT_DECODED_LOSSY 로 기록합니다(encoding_rs =0.8.35, 리드 승인). fixture 는 리드가 받은 OpenDART 실응답 zip 4건(zip 안은 거래소 서식 HTML, UTF-8)입니다. 정정 XML 에는 원 rcept_no 가 없어서, 정정 짝은 '정정관련 공시서류제출일'로 맞춥니다(알려진 한계: 같은 날 IR 공시가 둘인 종목).
+- **남은 것**: 리드 설치 때 예약입니다(제안: 매일 08:00·19:00 KST, `--days 7 --max-calls 200`). 첫 실가동의 unread 원인 분포를 확인해야 합니다. 디코드는 UTF-8 → EUC-KR 순서이고, 대체 문자는 DISCLOSURE_DOCUMENT_DECODED_LOSSY 로 기록합니다(encoding_rs =0.8.35, 리드 승인). fixture 는 리드가 받은 OpenDART 실응답 zip 4건(zip 안은 거래소 서식 HTML, UTF-8)입니다. 정정 XML 에는 원 rcept_no 가 없어서, 정정 짝은 '정정관련 공시서류제출일'로 맞춥니다(알려진 한계: 같은 날 IR 공시가 둘인 종목).
 
 ## RPT-FYE 결산월 — 구현 (7d1d32dce · 935129bef)
 

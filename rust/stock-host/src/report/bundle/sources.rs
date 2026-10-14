@@ -188,7 +188,7 @@ pub fn is_preliminary_results(report_nm: &str) -> bool {
 /// the text before the JSON is parsed — the poll holds every listed company's filings.
 fn read_kr_earnings(canonical: &Path, symbol: &str, as_of_ns: i64) -> Result<KrEarnings, Cause> {
     use arrow::array::{Array, Int64Array, StringArray};
-    let unreadable = |what: String| cause("KR_EARNINGS_FILINGS_UNREADABLE", what);
+    let unreadable = |what: String| cause("REPORT_KR_EARNINGS_FILINGS_UNREADABLE", what);
     let marker = format!("\"stock_code\":\"{symbol}\"");
     let day = |text: &str, format: &str| NaiveDate::parse_from_str(text.trim(), format).ok();
     let mut out = KrEarnings::default();

@@ -10,7 +10,7 @@
 //! * **Document** — OpenDART `document.xml`: a zip of the filing's XML files, each read as UTF-8,
 //!   else as EUC-KR (the Python readers' CP949 fallback; WHATWG euc-kr is its superset) — a
 //!   replacement character recorded (`decoded` `EUC-KR_LOSSY`, `decode_cause`
-//!   `DOCUMENT_DECODED_LOSSY`), never hidden; the payload keeps the response's `document_sha256`.
+//!   `DISCLOSURE_DOCUMENT_DECODED_LOSSY`), never hidden; the payload keeps the response's `document_sha256`.
 //!   One call per filing under the run's budget; the key `DART_API_KEY` alone, from the env file
 //!   the binary names. A transport failure or a status answer (not a zip) writes nothing: the next
 //!   run asks again.
@@ -209,16 +209,19 @@ pub async fn fetch_document(
         ))
         .send()
         .await
-        .map_err(|_| "DART_DOCUMENT_TRANSPORT".to_owned())?;
+        .map_err(|_| "DISCLOSURE_DART_DOCUMENT_TRANSPORT".to_owned())?;
     let status = response.status();
     if !status.is_success() {
-        return Err(format!("DART_DOCUMENT_HTTP:{}", status.as_u16()));
+        return Err(format!(
+            "DISCLOSURE_DART_DOCUMENT_HTTP{{status={}}}",
+            status.as_u16()
+        ));
     }
     response
         .bytes()
         .await
         .map(|bytes| bytes.to_vec())
-        .map_err(|_| "DART_DOCUMENT_TRANSPORT".to_owned())
+        .map_err(|_| "DISCLOSURE_DART_DOCUMENT_TRANSPORT".to_owned())
 }
 
 /// How a document file's bytes were read as text.
@@ -228,7 +231,7 @@ pub enum Decoded {
     Utf8,
     /// EUC-KR, every byte mapped.
     EucKr,
-    /// EUC-KR with a replacement character: some text is lost (`DOCUMENT_DECODED_LOSSY`).
+    /// EUC-KR with a replacement character: some text is lost (`DISCLOSURE_DOCUMENT_DECODED_LOSSY`).
     EucKrLossy,
 }
 
@@ -276,7 +279,7 @@ pub fn document_sha256(bytes: &[u8]) -> String {
 }
 
 /// The document's files, oldest name first, each as text ([`decode`]) — `Err` when the answer is
-/// no zip (OpenDART answers a status as XML: `DART_DOCUMENT_STATUS:<code>`, a fetch failure).
+/// no zip (OpenDART answers a status as XML: `DISCLOSURE_DART_DOCUMENT_STATUS{status=<code>}`, a fetch failure).
 pub fn read_archive(bytes: &[u8]) -> Result<Vec<ArchiveFile>, String> {
     let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(bytes)) else {
         let text = String::from_utf8_lossy(bytes);
@@ -284,17 +287,19 @@ pub fn read_archive(bytes: &[u8]) -> Result<Vec<ArchiveFile>, String> {
             .split_once("<status>")
             .and_then(|(_, rest)| rest.split_once("</status>"))
             .map_or("?", |(code, _)| code.trim());
-        return Err(format!("DART_DOCUMENT_STATUS:{status}"));
+        return Err(format!(
+            "DISCLOSURE_DART_DOCUMENT_STATUS{{status={status}}}"
+        ));
     };
     let mut files = Vec::new();
     for index in 0..archive.len() {
         let mut file = archive
             .by_index(index)
-            .map_err(|e| format!("DART_DOCUMENT_ZIP:{e}"))?;
+            .map_err(|_| "DISCLOSURE_DART_DOCUMENT_ZIP".to_owned())?;
         let name = file.name().to_owned();
         let mut data = Vec::new();
         file.read_to_end(&mut data)
-            .map_err(|e| format!("DART_DOCUMENT_ZIP:{e}"))?;
+            .map_err(|_| "DISCLOSURE_DART_DOCUMENT_ZIP".to_owned())?;
         let (text, decoded) = decode(&data);
         files.push(ArchiveFile {
             name,
@@ -318,7 +323,7 @@ pub struct Read {
 
 /// The notice of a document's files ([`Read`]).
 pub fn notice_of(files: &[ArchiveFile]) -> Read {
-    let mut why = "DOCUMENT_EMPTY".to_owned();
+    let mut why = "DISCLOSURE_DOCUMENT_EMPTY".to_owned();
     for file in files {
         match parse(&file.text) {
             Ok(notice) => {
@@ -349,7 +354,7 @@ pub fn event(polled: &Polled, read: &Read, document_sha256: &str, received_ns: i
     if let Some(decoded) = read.decoded {
         payload["decoded"] = json!(decoded.code());
         if decoded == Decoded::EucKrLossy {
-            payload["decode_cause"] = json!("DOCUMENT_DECODED_LOSSY");
+            payload["decode_cause"] = json!("DISCLOSURE_DOCUMENT_DECODED_LOSSY");
         }
     }
     let quality = match &read.notice {
@@ -543,16 +548,19 @@ mod tests {
         assert_eq!(
             read,
             Read {
-                notice: Err("IR_DAY_ROW_MISSING: no 일시 및 장소 · 일시 row".to_owned()),
+                notice: Err("DISCLOSURE_IR_DAY_ROW_MISSING".to_owned()),
                 decoded: None,
             }
         );
         let row = event(&polled(), &read, "ab", 7);
         assert_eq!(row.quality, "DEGRADED");
-        assert!(row.payload_json.contains("\"unread\":\"IR_DAY_ROW_MISSING"));
+        assert!(
+            row.payload_json
+                .contains("\"unread\":\"DISCLOSURE_IR_DAY_ROW_MISSING\"")
+        );
         assert_eq!(
             read_archive(b"<result><status>013</status><message>no data</message></result>"),
-            Err("DART_DOCUMENT_STATUS:013".to_owned())
+            Err("DISCLOSURE_DART_DOCUMENT_STATUS{status=013}".to_owned())
         );
     }
 
@@ -566,13 +574,13 @@ mod tests {
         assert_eq!(decode(&euc_kr), (label.to_owned(), Decoded::EucKr));
         assert_eq!(decode(&[0xFF, 0xFF]).1, Decoded::EucKrLossy);
         let lossy = Read {
-            notice: Err("IR_DAY_ROW_MISSING: no 일시 및 장소 · 일시 row".to_owned()),
+            notice: Err("DISCLOSURE_IR_DAY_ROW_MISSING".to_owned()),
             decoded: Some(Decoded::EucKrLossy),
         };
         let row = event(&polled(), &lossy, "ab", 7);
         assert!(
             row.payload_json
-                .contains("\"decode_cause\":\"DOCUMENT_DECODED_LOSSY\"")
+                .contains("\"decode_cause\":\"DISCLOSURE_DOCUMENT_DECODED_LOSSY\"")
         );
     }
 }

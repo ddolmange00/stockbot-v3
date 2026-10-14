@@ -56,10 +56,10 @@ pub struct IrNotice {
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum IrError {
     /// No `1. 일시 및 장소` · `일시` row.
-    #[error("IR_DAY_ROW_MISSING: no 일시 및 장소 · 일시 row")]
+    #[error("DISCLOSURE_IR_DAY_ROW_MISSING")]
     DayRowMissing,
     /// The row's day is not a date.
-    #[error("IR_DAY_UNREADABLE: {0:?}")]
+    #[error("DISCLOSURE_IR_DAY_UNREADABLE")]
     DayUnreadable(String),
 }
 
