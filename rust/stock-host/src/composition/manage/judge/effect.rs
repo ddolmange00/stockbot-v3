@@ -651,6 +651,7 @@ fn gate(
 ) -> Result<(Gated, Vec<Unknown>), ManageError> {
     let sell_working = work.sell_working(lot);
     let human_sell_resting = work.human_sell_resting(lot);
+    let human_buy_working = work.human_buy_working(lot);
     let subject = Subject {
         state: GateState::Requested,
         event: Some("request".to_owned()),
@@ -670,6 +671,7 @@ fn gate(
             price,
             sell_working,
             human_sell_resting: human_sell_resting.is_some(),
+            human_buy_working: human_buy_working.is_some(),
             backoff: backoff.clone(),
             request,
         };
@@ -804,6 +806,14 @@ fn gate(
                 human_sell_resting.map(|resting| {
                     format!(
                         "a person's sell {resting} of {} rests: the buy waits until it ends",
+                        lot.instrument()
+                    )
+                })
+            } else if reason == HoldReason::HumanBuyWorking {
+                human_buy_working.map(|buy| {
+                    format!(
+                        "a person's buy {buy} of {} works: the discretionary exit waits until it \
+                         ends (only a protective exit cancels it)",
                         lot.instrument()
                     )
                 })
