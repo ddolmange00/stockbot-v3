@@ -720,11 +720,26 @@ fn document(
             }
             if f("bps").is_some() {
                 let shares = &retained["metrics"]["bps"]["inputs"][1];
-                let basis = shares["shares_basis"]
-                    .as_str()
-                    .or_else(|| shares["source_id"].as_str());
+                // G4 (KR): the listed shares less the treasury count the receipt retains beside them.
+                let treasury = &retained["metrics"]["bps"]["inputs"][2];
+                let (count, basis) = if treasury["kind"] == "STATEMENTS_TREASURY_SHARES" {
+                    (
+                        shares["value"]
+                            .as_f64()
+                            .zip(treasury["value"].as_f64())
+                            .map(|(listed, held)| listed - held),
+                        Some("COMMON_LISTED_LESS_TREASURY"),
+                    )
+                } else {
+                    (
+                        shares["value"].as_f64(),
+                        shares["shares_basis"]
+                            .as_str()
+                            .or_else(|| shares["source_id"].as_str()),
+                    )
+                };
                 if shares["field"] != "listed_shares"
-                    || shares["value"].as_f64() != f("valuation_bps_shares")
+                    || count != f("valuation_bps_shares")
                     || basis != s("valuation_bps_shares_basis").as_deref()
                 {
                     return Err(crate::error::invalid(

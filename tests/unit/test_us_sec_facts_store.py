@@ -244,6 +244,20 @@ def test_balance_axes_carry_their_own_asof():
     assert record.shares_basis == "SEC_DILUTED_WAVG"
 
 
+def test_book_shares_prefer_the_outstanding_count_over_the_diluted_average():
+    """BPS·시가총액의 분모 = 그 시점 유통 보통주(dei, 자기주식 제외) — 희석 가중평균은 dei 가 없을 때만
+    (리드 6e 2026-10-14 G4)."""
+    payload = _facts_payload()
+    payload["facts"]["dei"] = {
+        "EntityCommonStockSharesOutstanding": {"units": {"shares": [
+            _inst("2026-07-25", 48.0, "2026-08-05"),
+        ]}},
+    }
+    record = _build(payload)
+    assert record.shares_basis == "SEC_COMMON_OUTSTANDING"
+    assert record.shares_outstanding == pytest.approx(48.0)
+
+
 def test_no_annual_period_yields_empty_facts_with_reason():
     payload = _facts_payload()
     for tag in ("Revenues", "NetIncomeLoss", "GrossProfit"):

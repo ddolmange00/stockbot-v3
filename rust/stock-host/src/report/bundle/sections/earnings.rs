@@ -1,19 +1,31 @@
 //! Section `earnings` (실적): the annual and quarterly results with their margins and growth,
 //! the consensus and how it moved, the surprises (layout `earnings_annual`,
 //! `earnings_quarterly`, `consensus_revisions`, `earnings_surprises`).
+//!
+//! The quarters are the filed periods' and, for a fiscal year whose fourth quarter no filed period
+//! states (none does — the filings carry the year and the first three quarters), that quarter of
+//! the full statements (`statements.v1`, RPT-N1: the year less its nine months, `DERIVED_3M`) —
+//! revenue, operating profit, net income and their year-on-year change against the year before's
+//! fourth quarter. A fourth quarter's EPS is not filed and not derived (the year's and the nine
+//! months' share counts differ). The columns run in period order (by the period's end, the fiscal
+//! month's: a fiscal year not ending in December labels its quarters by the calendar year they
+//! end in).
 
 use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
 use serde_json::Value;
+use stock_analysis::fiscal_calendar::period_end;
 use stock_analysis::report::contract::{Cause, Grade, Row, Unit};
 use stock_analysis::staging::PeriodRow;
+use stock_analysis::statements::{self, Basis as Covers, Line, Scope};
+use stock_lake::analysis_schema::PERIOD_NUMBER_COLUMNS;
 
 use super::{
-    amount, annual, computed_cell, currency, doc_array, doc_at, doc_number, num_of, period_cell,
-    period_label, price_decimals, prior_year, quarters, str_of, unnumbered_quarters,
+    amount, annual, computed_cell, currency, doc_array, doc_at, doc_number, fiscal_month, num_of,
+    period_cell, period_label, price_decimals, prior_year, quarters, str_of, unnumbered_quarters,
 };
-use crate::report::bundle::sources::Sources;
+use crate::report::bundle::sources::{Sources, statements_cutoff_day};
 use crate::report::bundle::{Builder, Num, cause, row, table};
 
 /// The consensus estimates by fiscal year and their revision history are `consensus.v1` (N3).
@@ -55,7 +67,145 @@ fn surprise_columns() -> Vec<(String, String)> {
 }
 
 /// The annual (5) and quarterly (8) results.
+/// The source of a fourth quarter made from the full statements (module doc).
+const Q4_SOURCE: &str = "statements.v1";
+
+/// The filed periods and the fourth quarters of the full statements no filed period states (module
+/// doc), as quarterly periods of revenue, operating profit, net income and their YoY.
+fn with_fourth_quarters(s: &Sources, periods: &[PeriodRow]) -> Vec<PeriodRow> {
+    let mut out = periods.to_vec();
+    let Ok(rows) = &s.statements else {
+        return out;
+    };
+    let seen = statements::as_of(rows, statements_cutoff_day(s.as_of_ns));
+    let quarterly: Vec<&PeriodRow> = periods
+        .iter()
+        .filter(|p| p.period_type == "QUARTERLY")
+        .collect();
+    let scope = match s.market {
+        stock_domain::market::MarketId::Us => Scope::UsGaap,
+        _ if quarterly
+            .iter()
+            .any(|p| p.statement_scope == "CONSOLIDATED")
+            || quarterly.is_empty() =>
+        {
+            Scope::Cfs
+        }
+        _ => Scope::Ofs,
+    };
+    let q4 = |year: i32, line: Line| {
+        seen.iter().copied().find(|row| {
+            row.line == line
+                && row.scope == scope
+                && row.basis == Covers::Derived3m
+                && row.fiscal_quarter == Some(4)
+                && row.fiscal_year == year
+        })
+    };
+    let mut years: Vec<i32> = seen
+        .iter()
+        .filter(|row| {
+            row.basis == Covers::Derived3m && row.fiscal_quarter == Some(4) && row.scope == scope
+        })
+        .map(|row| row.fiscal_year)
+        .collect();
+    years.sort_unstable();
+    years.dedup();
+    let index = |name: &str| PERIOD_NUMBER_COLUMNS.iter().position(|c| *c == name);
+    for year in years {
+        if quarterly
+            .iter()
+            .any(|p| p.fiscal_year == year && p.fiscal_quarter == Some(4))
+        {
+            continue;
+        }
+        let lines = [
+            ("revenue", Line::Revenue, "revenue_yoy_pct"),
+            (
+                "operating_profit",
+                Line::OperatingProfit,
+                "operating_profit_yoy_pct",
+            ),
+            ("net_income", Line::NetIncome, ""),
+        ];
+        let found: Vec<_> = lines
+            .iter()
+            .filter_map(|(_, line, _)| q4(year, *line))
+            .collect();
+        let Some(first) = found.first() else {
+            continue;
+        };
+        let mut numbers: Vec<Option<f64>> = vec![None; PERIOD_NUMBER_COLUMNS.len()];
+        for (field, line, yoy) in lines {
+            let Some(now) = q4(year, line) else {
+                continue;
+            };
+            if let Some(i) = index(field) {
+                numbers[i] = Some(now.value);
+            }
+            if let (Some(i), Some(before)) = (index(yoy), q4(year - 1, line))
+                && before.value > 0.0
+            {
+                numbers[i] = Some((now.value / before.value - 1.0) * 100.0);
+            }
+        }
+        let currency = first.currency.clone();
+        out.push(PeriodRow {
+            instrument_id: s.symbol.clone(),
+            market: s.market.code().to_owned(),
+            period: format!("{year}Q4"),
+            period_type: "QUARTERLY".to_owned(),
+            fiscal_year: year,
+            fiscal_quarter: Some(4),
+            statement_scope: if scope == Scope::Ofs {
+                "SEPARATE"
+            } else {
+                "CONSOLIDATED"
+            }
+            .to_owned(),
+            currency,
+            unit: 1,
+            income_basis: Some("QUARTER_3M".to_owned()),
+            cash_flow_basis: None,
+            flow_receipt: None,
+            cash_flow_derivation: None,
+            coverage: found.len() as f64 / 3.0,
+            proxy_fields: Vec::new(),
+            numbers,
+            source_id: Q4_SOURCE.to_owned(),
+            source_revision: format!(
+                "4분기 = 연간 − 3분기 누적 ({})",
+                first
+                    .derivation
+                    .as_deref()
+                    .unwrap_or(&first.source_revision)
+            ),
+            available_date: found.iter().map(|row| row.available_date).max(),
+            ingested_at_ns: 0,
+            quality: "HEALTHY".to_owned(),
+            revision: 0,
+        });
+    }
+    out
+}
+
+/// The last `n` quarters in period order: by the period's end at the fiscal month (else the
+/// labels' order).
+fn quarters_in_order<'a>(s: &Sources, periods: &'a [PeriodRow], n: usize) -> Vec<&'a PeriodRow> {
+    let month = fiscal_month(s);
+    let mut out = quarters(periods, usize::MAX);
+    out.sort_by_key(|p| {
+        let end =
+            month.and_then(|m| period_end(s.market.code(), p.fiscal_year, p.fiscal_quarter, m));
+        (end, p.fiscal_year, p.fiscal_quarter)
+    });
+    let from = out.len().saturating_sub(n);
+    out.split_off(from)
+}
+
 fn results(b: &mut Builder, s: &Sources, periods: &[PeriodRow]) {
+    let extended = with_fourth_quarters(s, periods);
+    let periods = extended.as_slice();
     let unit = currency(s.market);
     for (input, list, title, id) in [
         (
@@ -66,7 +216,7 @@ fn results(b: &mut Builder, s: &Sources, periods: &[PeriodRow]) {
         ),
         (
             "financials_quarterly",
-            quarters(periods, 8),
+            quarters_in_order(s, periods, 8),
             "분기 실적",
             "earnings_quarterly",
         ),
@@ -94,7 +244,18 @@ fn results(b: &mut Builder, s: &Sources, periods: &[PeriodRow]) {
         }
         let eps = list
             .iter()
-            .map(|p| period_cell(b, p, input, "eps", "EPS", unit, price_decimals(s.market)))
+            .map(|p| {
+                if p.source_id == Q4_SOURCE {
+                    return Err(cause(
+                        "Q4_EPS_NOT_FILED",
+                        format!(
+                            "{} EPS — 4분기 EPS 는 공시되지 않고, 연간과 3분기 누적의 주식수가 달라 빼서 만들지 않음",
+                            period_label(p)
+                        ),
+                    ));
+                }
+                period_cell(b, p, input, "eps", "EPS", unit, price_decimals(s.market))
+            })
             .collect();
         rows.push(row("eps", "EPS", eps));
         for (rid, id_part, label, numerator) in [
@@ -193,6 +354,11 @@ fn results(b: &mut Builder, s: &Sources, periods: &[PeriodRow]) {
         let mut note = "공시 재무(연결 우선), 금액은 기본 통화 단위로 환산, 비율은 코드 계산 · \
                         전망(E) 열은 연도별 컨센서스(consensus.v1, N3) 뒤"
             .to_owned();
+        if input == "financials_quarterly" && list.iter().any(|p| p.source_id == Q4_SOURCE) {
+            note.push_str(
+                " · 4분기 = 재무 전 계정의 연간 − 3분기 누적(3개월, 같은 회계연도 보고서끼리) — 4분기 EPS 없음",
+            );
+        }
         let unnumbered = unnumbered_quarters(periods);
         if input == "financials_quarterly" && unnumbered > 0 {
             note.push_str(&format!(

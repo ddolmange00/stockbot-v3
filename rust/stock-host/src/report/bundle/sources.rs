@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 use stock_analysis::daily_view::{ViewSeries, read_daily_panel, view_series};
 use stock_analysis::report::contract::Cause;
 use stock_analysis::staging::{PeriodRow, ReferenceRow, reference_rows};
+use stock_analysis::statements::StatementRow;
 use stock_domain::market::MarketId;
 use stock_lake::analysis_schema::INSTRUMENT_REFERENCE_DATASET;
 use stock_lake::{LakeError, StringEq, Verify, read_partition_where};
@@ -124,6 +125,10 @@ pub struct Sources {
     /// The instrument's KR earnings filings known at the instant (G7 L1/L2: its IR notices and
     /// its preliminary results; empty for US), or why none.
     pub kr_earnings: Result<KrEarnings, Cause>,
+    /// The instrument's full statements (`statements.v1`, RPT-N1), every revision — a section
+    /// reads them as of the bundle's instant ([`statements_cutoff_day`],
+    /// `stock_analysis::statements::as_of`) — or why none.
+    pub statements: Result<Vec<StatementRow>, Cause>,
 }
 
 /// One KR IR notice as read from its document (`events.v1` `market=KR/source=dart_ir`,
@@ -454,6 +459,8 @@ pub struct Needs {
     pub ksd: bool,
     /// The KR earnings filings (`events.v1` `dart_ir` IR notices, the poll's preliminary results).
     pub kr_earnings: bool,
+    /// The full statements (`statements.v1`).
+    pub statements: bool,
 }
 
 impl Needs {
@@ -467,6 +474,7 @@ impl Needs {
         pattern: true,
         ksd: true,
         kr_earnings: true,
+        statements: true,
     };
 
     /// What `sections` read — each one's own sources and those of the facts it cites (the cover
@@ -481,6 +489,7 @@ impl Needs {
             pattern: false,
             ksd: false,
             kr_earnings: false,
+            statements: false,
         };
         for section in sections {
             match *section {
@@ -489,13 +498,16 @@ impl Needs {
                     needs.shares = true;
                     needs.risk_free = true;
                     needs.dividends = true;
+                    needs.statements = true;
                 }
                 "valuation" => {
                     needs.series = true;
                     needs.shares = true;
                     needs.risk_free = true;
                     needs.peers = true;
+                    needs.statements = true;
                 }
+                "statements" | "earnings" => needs.statements = true,
                 "shareholder" => {
                     needs.series = true;
                     needs.shares = true;
@@ -605,6 +617,41 @@ fn canonical_lake(root: &Path) -> PathBuf {
 /// The UTC midnight after `days` since the epoch, ns (a filing date's conservative availability).
 pub fn day_after_ns(days: i32) -> i64 {
     (i64::from(days) + 1) * 86_400_000_000_000
+}
+
+/// The latest filing day (Date32) whose values are available at `as_of_ns` ([`day_after_ns`]):
+/// a statements reader's day (`stock_analysis::statements::as_of`).
+pub fn statements_cutoff_day(as_of_ns: i64) -> i32 {
+    i32::try_from(as_of_ns.div_euclid(86_400_000_000_000) - 1).unwrap_or(i32::MIN)
+}
+
+/// The instrument's full statements, every revision, or why none.
+fn read_statements(
+    lake: &Path,
+    market: MarketId,
+    symbol: &str,
+) -> Result<Vec<StatementRow>, Cause> {
+    let not_produced = || match market {
+        MarketId::Us => cause(
+            "STATEMENTS_NOT_FETCHED",
+            "미장 재무 전 계정 없음 — SEC companyfacts 받기(stock-filings sec-facts)·생산(stock-analysis statements --market US) 전",
+        ),
+        MarketId::Kr => cause(
+            "STATEMENTS_NOT_PRODUCED",
+            "이 종목의 재무 전 계정(statements.v1) 행 없음 — 생산(stock-analysis statements) 전, 또는 DART 캐시에 이 회사 보고서가 없거나 결산월 미상",
+        ),
+    };
+    match stock_analysis::statements::read(lake, market.code(), &[symbol]) {
+        Err(e) => Err(cause(
+            "STATEMENTS_UNREADABLE",
+            format!("statements.v1 을 읽지 못함 — {e}"),
+        )),
+        Ok(None) => Err(not_produced()),
+        Ok(Some(mut by)) => match by.remove(symbol) {
+            Some(rows) if !rows.is_empty() => Ok(rows),
+            _ => Err(not_produced()),
+        },
+    }
 }
 
 fn date_of_ns(ns: i64) -> NaiveDate {
@@ -731,6 +778,11 @@ impl Sources {
                 (false, _) => not_requested("IR·잠정실적 공시"),
                 (true, MarketId::Us) => Ok(KrEarnings::default()),
                 (true, MarketId::Kr) => read_kr_earnings(&canonical_lake(root), symbol, as_of_ns),
+            },
+            statements: if needs.statements {
+                read_statements(&lake, market_id, symbol)
+            } else {
+                not_requested("재무 전 계정")
             },
         })
     }

@@ -340,6 +340,7 @@ fn original_account_durations_exclusions_and_both_pins_survive_native_pipeline()
         benchmark: BTreeMap::new(),
         benchmark_kosdaq: BTreeMap::new(),
         computed_at_ns: (i64::from(date32(*days.last().expect("last"))) + 1) * DAY_NS,
+        statements: Default::default(),
     };
     let output = compute::compute(&inputs).expect("compute");
     assert_eq!(
@@ -540,6 +541,7 @@ fn selected_provider_receipts_survive_native_staging_parquet_and_stage1_document
             benchmark: BTreeMap::new(),
             benchmark_kosdaq: BTreeMap::new(),
             computed_at_ns: (i64::from(date32(*days.last().expect("last"))) + 1) * DAY_NS,
+            statements: Default::default(),
         };
         let out = compute::compute(&inputs).expect("compute");
         commit_outputs(&lake, market, out, &[]).expect("universe commit");
@@ -707,6 +709,7 @@ fn valuation_pins_annual_income_quarter_equity_and_actual_share_reference_separa
         benchmark: BTreeMap::new(),
         benchmark_kosdaq: BTreeMap::new(),
         computed_at_ns: (i64::from(date32(last)) + 1) * DAY_NS,
+        statements: Default::default(),
     };
     let output = compute::compute(&inputs).expect("compute");
     let legacy_schema = stock_lake::analysis_schema::analysis_universe_schema_v1();
@@ -971,6 +974,7 @@ fn original_sec_share_metadata_survives_staging_schema_upgrade_and_native_valuat
         benchmark: BTreeMap::new(),
         benchmark_kosdaq: BTreeMap::new(),
         computed_at_ns: (i64::from(date32(last)) + 1) * DAY_NS,
+        statements: Default::default(),
     };
     commit_outputs(
         &lake,
@@ -1116,6 +1120,7 @@ fn us_valuation_uses_book_row_shares_only_and_keeps_currency_unknowns() {
         benchmark: BTreeMap::new(),
         benchmark_kosdaq: BTreeMap::new(),
         computed_at_ns: (i64::from(date32(last)) + 1) * DAY_NS,
+        statements: Default::default(),
     };
     commit_outputs(
         &lake,
@@ -1224,6 +1229,7 @@ fn native_currency_conflict_and_scaled_denominator_overflow_are_not_normal_value
         benchmark: BTreeMap::new(),
         benchmark_kosdaq: BTreeMap::new(),
         computed_at_ns: (i64::from(date32(last)) + 1) * DAY_NS,
+        statements: Default::default(),
     };
     commit_outputs(
         &lake,
@@ -1451,6 +1457,7 @@ fn stage1_pipeline_end_to_end() {
         benchmark: lake_closes(&bars, tz, "KOSPI"),
         benchmark_kosdaq: BTreeMap::new(),
         computed_at_ns: computed_at,
+        statements: Default::default(),
     };
     let out = compute::compute(&inputs).expect("compute");
     assert_eq!(out.as_of_date, date32(last));
@@ -1647,6 +1654,7 @@ fn stage1_reads_each_lane_on_its_price_basis() {
         benchmark: lake_closes(&bars, tz, "KOSPI"),
         benchmark_kosdaq: BTreeMap::new(),
         computed_at_ns: computed_at,
+        statements: Default::default(),
     };
     let plain = compute::compute(&inputs).expect("compute");
 
@@ -1772,6 +1780,7 @@ fn stage1_reads_a_provider_history_through_the_day_it_was_received() {
             benchmark: lake_closes(bars, tz, "KOSPI"),
             benchmark_kosdaq: BTreeMap::new(),
             computed_at_ns,
+            statements: Default::default(),
         }
     }
 
