@@ -315,6 +315,81 @@ impl Serialize for ReasonRef {
     }
 }
 
+/// The text form of a reason in a string-only field (the feature layer's causes, 8f
+/// 2026-10-14): `CODE`, or `CODE{name=value,…}` with the arguments in the row's `args` order
+/// (any other name after, in map order). A number is written as its digits, text as is; a value
+/// holds none of `{` `}` `,` `=` ([`ReasonRef::parse_text`] reads it back).
+impl std::fmt::Display for ReasonRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.reason.code())?;
+        if self.args.is_empty() {
+            return Ok(());
+        }
+        let declared = self.reason.entry().args;
+        let names = declared
+            .iter()
+            .map(|(name, _)| *name)
+            .filter(|name| self.args.contains_key(*name))
+            .chain(
+                self.args
+                    .keys()
+                    .map(String::as_str)
+                    .filter(|key| !declared.iter().any(|(name, _)| name == key)),
+            );
+        f.write_str("{")?;
+        for (i, name) in names.enumerate() {
+            if i > 0 {
+                f.write_str(",")?;
+            }
+            match &self.args[name] {
+                serde_json::Value::String(text) => write!(f, "{name}={text}")?,
+                other => write!(f, "{name}={other}")?,
+            }
+        }
+        f.write_str("}")
+    }
+}
+
+impl ReasonRef {
+    /// Reads the text form (`CODE` or `CODE{name=value,…}`, [`ReasonRef`]'s `Display`) of
+    /// `owner`. Every name must be one of the row's arguments, once, and every required argument
+    /// present; a `u64` / `i64` argument is read as an integer, any other as text. `None` = not
+    /// registered, or not this form.
+    pub fn parse_text(owner: Owner, text: &str) -> Option<ReasonRef> {
+        let (code, body) = match text.split_once('{') {
+            None => (text, None),
+            Some((code, rest)) => (code, Some(rest.strip_suffix('}')?)),
+        };
+        let reason = Reason::parse(owner, code)?;
+        let declared = reason.entry().args;
+        let mut args = serde_json::Map::new();
+        for pair in body
+            .unwrap_or("")
+            .split(',')
+            .filter(|pair| !pair.is_empty())
+        {
+            let (name, value) = pair.split_once('=')?;
+            let ty = declared.iter().find(|(n, _)| *n == name)?.1;
+            if value.contains(['{', '}', '=']) || args.contains_key(name) {
+                return None;
+            }
+            let value = match ty.trim_end_matches('?') {
+                "u64" => serde_json::Value::from(value.parse::<u64>().ok()?),
+                "i64" => serde_json::Value::from(value.parse::<i64>().ok()?),
+                _ => serde_json::Value::from(value),
+            };
+            args.insert(name.to_owned(), value);
+        }
+        if declared
+            .iter()
+            .any(|(name, ty)| !ty.ends_with('?') && !args.contains_key(*name))
+        {
+            return None;
+        }
+        Some(ReasonRef { reason, args })
+    }
+}
+
 /// Reads a string-only field: `CODE` or `CODE:tail` (the old composed form, also `CODE: tail`)
 /// of `owner` — the reason and the tail. `None` = not registered.
 pub fn parse_legacy(owner: Owner, text: &str) -> Option<(Reason, Option<&str>)> {

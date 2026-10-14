@@ -233,6 +233,48 @@ id = "edgar_8k"
 ko = "미장 8-K 공시"
 source = ["sec_edgar_submissions"]
 
+# 특징 층 카탈로그 입력(8f 0393eadf9 · a40f82935, 10-14) — INPUT_* 원인이 이 id 를 인자로 낸다. 연장 세션 분봉은 bars_ext 를 쓴다.
+
+[[input]]
+id = "session_activity"
+ko = "세션 거래 활동(거래대금 · 거래량 · 틱 RVOL)"
+source = ["SESSION.ACTIVITY"]
+
+[[input]]
+id = "market_event"
+ko = "종목의 마지막 시장 사건"
+source = []
+
+[[input]]
+id = "reference_close"
+ko = "상 · 하한가 기준 종가"
+source = []
+
+[[input]]
+id = "session_state"
+ko = "거래 정지 · 세션 상태"
+source = []
+
+[[input]]
+id = "structure_confluence"
+ko = "구조 합류(지지 · 저항 겹침)"
+source = ["STRUCTURE.CONFLUENCE"]
+
+[[input]]
+id = "structure_setups"
+ko = "구조 셋업"
+source = ["STRUCTURE.SETUPS"]
+
+[[input]]
+id = "discovery"
+ko = "발견 사건"
+source = []
+
+[[input]]
+id = "score"
+ko = "플레이북 점수 행"
+source = []
+
 # 원천 이름(백엔드 공백 G8) — 조회 모델 · 근거 구획이 내보내는 원천 id 의 화면 이름. 위 입력의 source 칸이 이 id 를 쓴다.
 
 [[source]]
@@ -486,3 +528,15 @@ ko = "연준 FOMC 일정"
 [[source]]
 id = "macro_release"
 ko = "거시 지표 발표 일정"
+
+[[source]]
+id = "SESSION.ACTIVITY"
+ko = "세션 거래 활동 계산(특징 층)"
+
+[[source]]
+id = "STRUCTURE.CONFLUENCE"
+ko = "구조 합류 계산(특징 층)"
+
+[[source]]
+id = "STRUCTURE.SETUPS"
+ko = "구조 셋업 계산(특징 층)"

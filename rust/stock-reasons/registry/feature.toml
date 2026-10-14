@@ -109,6 +109,16 @@ args = { feature = "text?", why = "text?" }
 legacy = true
 
 [[reason]]
+code = "FEATURE_NOT_BUILT"
+ko = "{feature} 계산 가족이 아직 없음"
+detail = "특징 층에 이 열을 채우는 가족이 아직 들어오지 않아 값을 내지 않는다 — 임시 원인(마지막 가족이 들어오면 사라진다, 8f 10-14)"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+args = { feature = "text" }
+
+[[reason]]
 code = "BARS_SHORT_FOR_SETUP"
 ko = "상장 · 이력 봉이 셋업 판정 최소(60)에 못 미침 — 판정하지 않음"
 kind = "data_gap"
