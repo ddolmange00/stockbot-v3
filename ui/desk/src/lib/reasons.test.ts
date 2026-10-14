@@ -80,13 +80,12 @@ describe('사유 사전(rust/stock-reasons 생성본)', () => {
     expect(plain.tip).toContain('잔고 대조 행 없음');
     expect(plain.tip).toContain('원 코드 TRUTH_MISSING');
     expect(conditionView('스캔 봉 없음')).toMatchObject({ text: '스캔 봉 없음', known: false });
-    // 관문 결함(de 722b6ad7d) — 생성 사전(reasons.v1.json)을 다시 만든 뒤에 있는 코드. 확인 칸 이름은 말로, 진단 문장은 툴팁.
-    const parity = conditionView("PLAN_GATE_PARITY{row=g4,check=Vi}: left undecided (VI_UNKNOWN) where the planner's check refuses nothing");
-    expect(parity.known).toBe(true);
-    expect(parity.text).not.toContain('PLAN_GATE');
-    expect(parity.tip).toContain('어긋난 확인 변동성 완화 장치');
-    expect(parity.tip).toContain('행 g4');
-    expect(parity.tip).toContain('left undecided');
+    // 관문 결함(de 722b6ad7d · B4 cf5087382) — 생성 사전(reasons.v1.json)을 다시 만든 뒤에 있는 코드. 행은 이름표로, 진단 문장은 툴팁.
+    const defect = conditionView('PLAN_GATE_DEFECT{row=g0s2}: outside the band where `decide_starter_band` states no reason');
+    expect(defect.known).toBe(true);
+    expect(defect.text).not.toContain('PLAN_GATE');
+    expect(defect.tip).toContain('행 g0s2');
+    expect(defect.tip).toContain('outside the band');
   });
 
   it('소유 없는 철자는 한 소유만 가질 때만 옮긴다', () => {
