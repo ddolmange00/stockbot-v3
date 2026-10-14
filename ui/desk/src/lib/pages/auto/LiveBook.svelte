@@ -29,9 +29,18 @@
   let error = $state.raw<RequestError | null>(null);
   let open = $state(false);
 
+  /** 앞 요청이 끝나기 전에는 다시 묻지 않는다(서버 작업이 쌓이지 않게) · 숨은 탭은 묻지 않는다(첫 읽기 제외). */
+  // 반응 상태가 아닌 일반 변수 — $effect 안의 load 가 읽어도 효과를 다시 돌리지 않는다.
+  let loading = false;
+  let loaded = false;
+
   function load(): void {
+    if (loading || (loaded && document.visibilityState === 'hidden')) return;
+    loading = true;
     void requestJson(liveBookPath(accountId), { method: 'GET' }, parseLiveBookModel).then((got) => {
+      loading = false;
       if (got.ok) {
+        loaded = true;
         model = got.value;
         error = null;
       } else error = got.error;

@@ -344,21 +344,22 @@ pub(super) async fn read_model(
         }
     };
     let store = Arc::clone(&state.store);
-    let task = tokio::task::spawn_blocking(move || {
-        let now = now_us();
-        read(&store, &pairs, now).map(|(data, files)| {
-            Published::build_kind(
-                kind,
-                schema,
-                &data,
-                &files,
-                now,
-                String::new(),
-                Effort::Dynamic,
-            )
+    let task = super::blocking::reads()
+        .run(schema, move || {
+            let now = now_us();
+            read(&store, &pairs, now).map(|(data, files)| {
+                Published::build_kind(
+                    kind,
+                    schema,
+                    &data,
+                    &files,
+                    now,
+                    String::new(),
+                    Effort::Dynamic,
+                )
+            })
         })
-    })
-    .await;
+        .await;
     match task {
         Ok(Ok(published)) => respond(&published, &headers),
         Ok(Err(Refused::Invalid(code, message))) => {
@@ -378,11 +379,7 @@ pub(super) async fn read_model(
                 .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
             response
         }
-        Err(_) => json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "INSTRUMENT_TASK_FAILED",
-            "instrument read task failed",
-        ),
+        Err(denied) => denied.response(),
     }
 }
 

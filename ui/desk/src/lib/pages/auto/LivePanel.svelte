@@ -51,9 +51,18 @@
   /** 보낸 명령(계좌마다 하나 — 다시 열면 새 id). */
   let sends = $state.raw<Record<string, { kind: 'LIVE_ENABLE' | 'LIVE_DISABLE'; send: CommandSend }>>({});
 
+  /** 앞 요청이 끝나기 전에는 다시 묻지 않는다 · 숨은 탭은 묻지 않는다(첫 읽기 제외). */
+  // 반응 상태가 아닌 일반 변수 — $effect 안의 load 가 읽어도 효과를 다시 돌리지 않는다.
+  let loading = false;
+  let loaded = false;
+
   function load(): void {
+    if (loading || (loaded && document.visibilityState === 'hidden')) return;
+    loading = true;
     void requestJson(liveAccountsPath(), { method: 'GET' }, parseLiveAccountsModel).then((got) => {
+      loading = false;
       if (got.ok) {
+        loaded = true;
         model = got.value;
         error = null;
       } else error = got.error;
