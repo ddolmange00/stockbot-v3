@@ -17,6 +17,7 @@ import { parseEventRow, parseInvestorFlowRow, type EventRow, type InvestorFlowRo
 import { parseMark, parseWeek52, type MarkBlock, type Week52 } from './valuation';
 import { parseEdgeStats, type EdgeStats } from './edge';
 import { parseMarketStructure, type MarketStructure } from './structure';
+import { parseJudgeRow, type JudgeRow } from './judge';
 import { parseChartPatterns, type ChartPatterns } from './patterns';
 import { parseSetupOverlay, type SetupOverlay } from './setups';
 import { parseZoneList, type ZoneList } from './zones';
@@ -1426,6 +1427,9 @@ export interface BotData {
   no_trades_total_count: number;
   positions: PositionRow[];
   closed_positions: number;
+  /** 봇 판단 표(G13, judge_view) — 옛 서버면 null(사유 = judge_blank_reason). */
+  judge: JudgeRow[] | null;
+  judge_blank_reason: string | null;
   timeline: InstrumentTimelineRow[];
   gaps: Gap[];
   row_defects: { table: string; key: string; reason: string }[];
@@ -1486,6 +1490,14 @@ function parseBotData(o: Obj, path: string, defects: RowDefect[]): BotData {
     no_trades_total_count: num(has(o, 'no_trades_total_count', path), `${path}.no_trades_total_count`),
     positions: lenientList(has(o, 'positions', path), `${path}.positions`, parsePositionRow, defects, looseId('position_id')),
     closed_positions: num(has(o, 'closed_positions', path), `${path}.closed_positions`),
+    judge: (() => {
+      const v = opt(o, 'judge');
+      return v === undefined || v === null ? null : lenientList(v, `${path}.judge`, parseJudgeRow, defects, looseId('entity_id'));
+    })(),
+    judge_blank_reason:
+      opt(o, 'judge') === undefined
+        ? '서버가 봇 판단 표를 싣지 않음(이전 판 서버)'
+        : strOrNull(opt(o, 'judge_blank_reason') ?? null, `${path}.judge_blank_reason`),
     timeline: lenientList(has(o, 'timeline', path), `${path}.timeline`, parseTimelineRow, defects, looseId('candidate_id')),
     gaps: parseGaps(has(o, 'gaps', path), `${path}.gaps`),
     row_defects: list(has(o, 'row_defects', path), `${path}.row_defects`, (v, p) => {

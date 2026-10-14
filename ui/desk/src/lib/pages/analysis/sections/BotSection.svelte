@@ -5,7 +5,8 @@
    * 옛 종합 전망의 패턴 · 시나리오 · 꿀종목 + 근거) → 열린 시나리오(러너 카드,
    * 없으면 [시나리오 보기] 분석용 요청) → 열린 후보·최근 종결 → 상태 전이 타임라인 → 미진입 기록(접힘).
    * 값은 러너 원천(`ui.runtime_instrument.v1`)과 계획(`ui.symbol_plan.v1`) 그대로 — 판정을 만들지 않는다. 판단 층(de)의 기계 상태·마지막 결정 행·
-   * 원자 참/거짓/모름(JudgeView, runtime 세대 26)은 생산자가 나오면 이 절 맨 위에 붙는다(백엔드 공백 G13).
+   * 원자 참/거짓/모름(JudgeView, runtime 세대 26)은 이 절 맨 위의 봇 판단 표(G13, blocks/JudgeTable) — 마지막 결정 · 기다리는 원자는
+   * 판단 층 효과기가 남기기 전까지 이름 붙은 공백.
    * 러너 원천을 못 읽었으면 아래 목록의 '없음'은 사실이 아니다 — 모름으로 쓴다.
    */
   import type { RequestError } from '../../../data/http';
@@ -22,6 +23,7 @@
   import ContractGap from '../../../widgets/state/ContractGap.svelte';
   import ErrorState from '../../../widgets/state/ErrorState.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
+  import JudgeTable from '../blocks/JudgeTable.svelte';
   import RuleOutlook from '../blocks/RuleOutlook.svelte';
   import PlanBlock from '../PlanBlock.svelte';
   import RunnerGateLine from '../RunnerGateLine.svelte';
@@ -67,6 +69,7 @@
 </script>
 
 <div class="bot">
+  {#if b}<JudgeTable rows={b.judge} why={b.judge_blank_reason} positions={b.positions} />{/if}
   <PlanBlock {plan} error={planError} pending={planPending} since={planSince} onretry={onplanretry} summarized />
   <RunnerGateLine {market} {symbol} />
 
