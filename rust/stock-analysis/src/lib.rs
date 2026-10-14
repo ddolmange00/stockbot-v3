@@ -44,6 +44,7 @@ pub mod ingest;
 pub mod knowledge;
 pub mod macro_window_feature;
 pub mod market_breadth;
+pub mod ownership;
 pub mod piotroski;
 pub mod price_basis;
 pub mod provider_cache;

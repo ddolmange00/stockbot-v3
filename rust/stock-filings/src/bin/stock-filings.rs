@@ -20,6 +20,15 @@
 //!     (RPT-N3: Finnhub /stock/earnings of the US instruments never read or read a week ago ->
 //!      provider_cache source=finnhub earnings_<ticker>_<day>; a request a 1.1 s;
 //!      FINNHUB_API_KEY alone from the env file, never printed; --dry-run plans, no call)
+//! stock-filings dart-ownership --data-root <data> --env-file <env> --symbols-file <file>
+//!     [--max-calls 500] [--dry-run]
+//!     (RPT-N5: OpenDART elestock + majorstock of each KR instrument in the file not read today,
+//!      hyslrSttus of its periodic reports of the last two years not held; the file = one symbol
+//!      a line, `stock-surface interest-symbols --market KR` or one requested symbol)
+//! stock-filings sec-form4 --data-root <data> --env-file <env> --symbols-file <file>
+//!     [--max-calls 2000] [--dry-run]
+//!     (RPT-N5: SEC Form 4 / 4/A of each US instrument in the file, the last two years, the
+//!      filings not held; the shared SEC pace)
 //! stock-filings kis-consensus --data-root <data> --env-file <env> --token-cache-dir <dir>
 //!     [--rest-rate N] [--max-calls 3000] [--dry-run]
 //!     (RPT-N3: KIS FHKST663300C0 of every KR instrument not read today, a year back, merged
@@ -50,7 +59,11 @@ const USAGE: &str = "stock-filings treasury-yields --data-root <data> [--years 2
                      [--max-calls 6000] [--dry-run] | stock-filings finnhub-earnings \
                      --data-root <data> --env-file <env> [--max-calls 600] [--dry-run] | \
                      stock-filings kis-consensus --data-root <data> --env-file <env> \
-                     --token-cache-dir <dir> [--rest-rate N] [--max-calls 3000] [--dry-run]";
+                     --token-cache-dir <dir> [--rest-rate N] [--max-calls 3000] [--dry-run] | \
+                     stock-filings dart-ownership --data-root <data> --env-file <env> \
+                     --symbols-file <file> [--max-calls 500] [--dry-run] | stock-filings sec-form4 \
+                     --data-root <data> --env-file <env> --symbols-file <file> \
+                     [--max-calls 2000] [--dry-run]";
 
 fn now_ns() -> i64 {
     std::time::SystemTime::now()
@@ -69,6 +82,8 @@ fn main() -> ExitCode {
         Some("sec-facts") => sec_facts(args),
         Some("finnhub-earnings") => finnhub_earnings(args),
         Some("kis-consensus") => kis_consensus(args),
+        Some("dart-ownership") => dart_ownership(args),
+        Some("sec-form4") => sec_form4(args),
         Some(other) => {
             eprintln!("unknown command {other}; {USAGE}");
             ExitCode::from(1)
@@ -171,6 +186,288 @@ fn treasury_yields(mut args: impl Iterator<Item = String>) -> ExitCode {
             );
             ExitCode::from(3)
         }
+    }
+}
+
+/// The flags of a scoped fetcher: data root, env file, symbols file, call budget, dry run.
+struct Scoped {
+    data_root: PathBuf,
+    env_file: Option<PathBuf>,
+    symbols: Vec<String>,
+    max_calls: usize,
+    dry_run: bool,
+}
+
+/// Reads a scoped fetcher's flags (`--max-calls` within `1..=limit`, `default` when absent).
+fn scoped_flags(
+    mut args: impl Iterator<Item = String>,
+    default: usize,
+    limit: usize,
+) -> Result<Scoped, ExitCode> {
+    let (mut data_root, mut env_file, mut symbols_file, mut max_calls, mut dry_run) = (
+        None::<PathBuf>,
+        None::<PathBuf>,
+        None::<PathBuf>,
+        default,
+        false,
+    );
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--data-root" => data_root = args.next().map(PathBuf::from),
+            "--env-file" => env_file = args.next().map(PathBuf::from),
+            "--symbols-file" => symbols_file = args.next().map(PathBuf::from),
+            "--max-calls" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
+                Some(value) if value > 0 && value <= limit => max_calls = value,
+                _ => {
+                    eprintln!("--max-calls needs 1..={limit}; {USAGE}");
+                    return Err(ExitCode::from(1));
+                }
+            },
+            "--dry-run" => dry_run = true,
+            other => {
+                eprintln!("unknown flag {other}; {USAGE}");
+                return Err(ExitCode::from(1));
+            }
+        }
+    }
+    let (Some(data_root), Some(symbols_file)) = (data_root, symbols_file) else {
+        eprintln!("--data-root and --symbols-file required; {USAGE}");
+        return Err(ExitCode::from(1));
+    };
+    let symbols = match stock_filings::scope::read_symbols(&symbols_file) {
+        Ok(symbols) => symbols,
+        Err(why) => {
+            eprintln!("--symbols-file unreadable: {why}");
+            return Err(ExitCode::from(1));
+        }
+    };
+    Ok(Scoped {
+        data_root,
+        env_file,
+        symbols,
+        max_calls,
+        dry_run,
+    })
+}
+
+/// `dart-ownership` (module doc, `stock_filings::dart_ownership`).
+fn dart_ownership(args: impl Iterator<Item = String>) -> ExitCode {
+    use stock_filings::dart_ownership::{held, plan, run};
+    use stock_filings::dart_statements::{DAILY_LIMIT, TIMEOUT};
+
+    let flags = match scoped_flags(args, 500, DAILY_LIMIT) {
+        Ok(flags) => flags,
+        Err(code) => return code,
+    };
+    let lake = flags.data_root.join("lake").join("analysis");
+    let now = now_ns();
+    let lake_error = |why: String| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "dart-ownership", "lake_error": why})
+        );
+        ExitCode::from(3)
+    };
+    let instruments = match stock_analysis::statements::kr::corp_codes(&lake, now) {
+        Ok(instruments) => instruments,
+        Err(e) => return lake_error(e.to_string()),
+    };
+    let months = match stock_analysis::read::fiscal_months_for(&lake, "KR", now, None) {
+        Ok(months) => months,
+        Err(e) => return lake_error(e.to_string()),
+    };
+    // The companies in scope, each with its fiscal month (December when the reference states
+    // none — a non-December filer's report then asks early and is asked again).
+    let mut corps: BTreeMap<String, u32> = BTreeMap::new();
+    let mut without_corp = 0_usize;
+    for symbol in &flags.symbols {
+        match instruments.get(symbol) {
+            Some(corp) => {
+                let month = months.get(symbol).copied().unwrap_or(12);
+                corps.entry(corp.clone()).or_insert(month);
+            }
+            None => without_corp += 1,
+        }
+    }
+    let held = match held(&lake) {
+        Ok(held) => held,
+        Err(why) => return lake_error(why),
+    };
+    let today = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(now)
+        .with_timezone(&chrono_tz::Asia::Seoul)
+        .date_naive();
+    let asks = plan(&corps, &held, today);
+    if flags.dry_run || asks.is_empty() {
+        println!(
+            "{}",
+            serde_json::json!({
+                "producer": "dart-ownership", "symbols": flags.symbols.len(),
+                "symbols_without_corp": without_corp, "companies": corps.len(),
+                "planned": asks.len(), "dry_run": flags.dry_run,
+            })
+        );
+        return ExitCode::SUCCESS;
+    }
+    let source_error = |why: &str| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "dart-ownership", "error": why})
+        );
+        ExitCode::from(2)
+    };
+    let Some(env_file) = flags.env_file else {
+        eprintln!("--env-file required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    // The key is read by name and goes into the request only — no line carries it.
+    let Ok(file) = stock_stream::config::EnvFile::read(&env_file) else {
+        return source_error("DISCLOSURE_ENV_FILE_UNREADABLE");
+    };
+    let Some(key) = file
+        .get("DART_API_KEY")
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+    else {
+        return source_error("DISCLOSURE_DART_API_KEY_MISSING");
+    };
+    let runtime = match runtime() {
+        Ok(runtime) => runtime,
+        Err(code) => return code,
+    };
+    let Ok(client) = reqwest::Client::builder().timeout(TIMEOUT).build() else {
+        return source_error("DISCLOSURE_HTTP_CLIENT");
+    };
+    match runtime.block_on(run(&lake, &client, key, &asks, flags.max_calls, now_ns)) {
+        Ok(done) => {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "producer": "dart-ownership", "symbols": flags.symbols.len(),
+                    "symbols_without_corp": without_corp, "companies": corps.len(),
+                    "planned": done.planned, "calls": done.calls, "history": done.history,
+                    "largest": done.largest, "asked_without_answer": done.asked,
+                    "failed": done.failed, "stopped": done.stopped, "left": done.left,
+                    "written": done.written,
+                })
+            );
+            if done.failed.is_empty() && done.stopped.is_none() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            }
+        }
+        Err(why) => lake_error(why),
+    }
+}
+
+/// `sec-form4` (module doc, `stock_filings::sec_form4`).
+fn sec_form4(args: impl Iterator<Item = String>) -> ExitCode {
+    use stock_filings::sec_facts::{TIMEOUT, Throttle};
+    use stock_filings::sec_form4::{held, run};
+
+    let flags = match scoped_flags(args, 2_000, 100_000) {
+        Ok(flags) => flags,
+        Err(code) => return code,
+    };
+    let lake = flags.data_root.join("lake").join("analysis");
+    let now = now_ns();
+    let lake_error = |why: String| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "sec-form4", "lake_error": why})
+        );
+        ExitCode::from(3)
+    };
+    let ciks = match stock_analysis::statements::us::ciks(&lake, now) {
+        Ok(ciks) => ciks,
+        Err(e) => return lake_error(e.to_string()),
+    };
+    let mut filers: Vec<i64> = Vec::new();
+    let mut without_cik = 0_usize;
+    for symbol in &flags.symbols {
+        match ciks.get(symbol) {
+            Some(cik) if !filers.contains(cik) => filers.push(*cik),
+            Some(_) => {}
+            None => without_cik += 1,
+        }
+    }
+    let held = match held(&lake) {
+        Ok(held) => held,
+        Err(why) => return lake_error(why),
+    };
+    if flags.dry_run || filers.is_empty() {
+        println!(
+            "{}",
+            serde_json::json!({
+                "producer": "sec-form4", "symbols": flags.symbols.len(),
+                "symbols_without_cik": without_cik, "filers": filers.len(),
+                "held": held.len(), "dry_run": flags.dry_run,
+            })
+        );
+        return ExitCode::SUCCESS;
+    }
+    let source_error = |why: &str| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "sec-form4", "error": why})
+        );
+        ExitCode::from(2)
+    };
+    let Some(env_file) = flags.env_file else {
+        eprintln!("--env-file required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    // The User-Agent is read by name and goes into the requests only — no line carries it.
+    let Ok(file) = stock_stream::config::EnvFile::read(&env_file) else {
+        return source_error("SEC_ENV_FILE_UNREADABLE");
+    };
+    let Some(user_agent) = file
+        .get("SEC_USER_AGENT")
+        .map(str::trim)
+        .filter(|ua| !ua.is_empty() && !ua.contains(['\r', '\n']))
+    else {
+        return source_error("SEC_USER_AGENT_MISSING");
+    };
+    let runtime = match runtime() {
+        Ok(runtime) => runtime,
+        Err(code) => return code,
+    };
+    let Ok(client) = reqwest::Client::builder().timeout(TIMEOUT).build() else {
+        return source_error("SEC_HTTP_CLIENT");
+    };
+    let today = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(now)
+        .with_timezone(&chrono_tz::America::New_York)
+        .date_naive();
+    let throttle = Throttle::shared();
+    match runtime.block_on(run(
+        &lake,
+        &client,
+        user_agent,
+        &throttle,
+        &filers,
+        &held,
+        flags.max_calls,
+        today,
+        now_ns,
+    )) {
+        Ok(done) => {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "producer": "sec-form4", "symbols": flags.symbols.len(),
+                    "symbols_without_cik": without_cik, "filers": done.filers,
+                    "calls": done.calls, "listed": done.listed, "kept": done.kept,
+                    "failed": done.failed, "stopped": done.stopped, "left": done.left,
+                    "written": done.written,
+                })
+            );
+            if done.failed.is_empty() && done.stopped.is_none() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            }
+        }
+        Err(why) => lake_error(why),
     }
 }
 

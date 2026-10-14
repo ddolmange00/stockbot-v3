@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""지분 공시(RPT-N5 ``ownership.v1``) — 범위 종목의 받기 → 생산. Python 은 실행만 한다.
+
+    python scripts/ops/data_jobs/ownership.py --market KR|US --env-file <env> [--data-root data]
+        (--runtime-state C:/stock/state --shadow-config C:/stock/deploy/shadow_config.json ... | --symbol 005930)
+        [--surface-bin C:\\stock\\bin\\stock-surface.exe] [--filings-bin C:\\stock\\bin\\stock-filings.exe]
+        [--compute-bin C:\\stock\\bin\\stock-analysis.exe] [--max-calls N]
+
+1. 범위: ``stock-surface interest-symbols``(러너 보유 + 열린 후보 + 분석·리포트 요청 — 규칙의 유일한 읽기)가
+   ``<data>/state/ownership/scope_<M>.txt`` 를 쓴다. 0 이 아니면 받지 않고 끝낸다(낡은 파일로 받지 않는다).
+   요청 한 종목(``--symbol``)이면 그 종목 하나를 ``scope_<M>_request.txt`` 에 쓰고 이 단계를 건너뛴다.
+2. 받기: ``stock-filings dart-ownership``(KR: elestock·majorstock 하루 한 번, hyslrSttus 2년) ·
+   ``sec-form4``(US: Form 4 2년, 없는 제출만). 키는 env 파일에서 이름으로만 읽힌다(이 job 은 읽지 않는다).
+   받기가 중간에 멈춰도(종료 2) 받은 것은 남아 있으므로 생산은 돈다.
+3. 생산: ``stock-analysis ownership --mode commit`` → 분석 lake ``ownership.v1``.
+
+권장 일정: KR 매일 18:20 KST(장 마감 뒤, kis-consensus 18:10 다음) · US 매일 07:30 KST(뉴욕 마감 뒤).
+"""
+
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _refdata as rd
+
+JOB = "ownership"
+DEFAULT_SURFACE_BIN = r"C:\stock\bin\stock-surface.exe"
+DEFAULT_FILINGS_BIN = r"C:\stock\bin\stock-filings.exe"
+DEFAULT_COMPUTE_BIN = r"C:\stock\bin\stock-analysis.exe"
+#: 시장 → 받기 하위 명령.
+FETCH = {"KR": "dart-ownership", "US": "sec-form4"}
+TIMEOUTS = {"scope": 300, "fetch": 3600, "produce": 1800}
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="지분 공시(ownership.v1) 범위 받기 → 생산")
+    parser.add_argument("--market", required=True, choices=("KR", "US"))
+    parser.add_argument("--data-root", default=str(rd.default_data_root()))
+    parser.add_argument("--env-file", required=True, help="DART_API_KEY(KR) · SEC_USER_AGENT(US) 가 든 env 파일")
+    parser.add_argument("--symbol", default=None, help="요청 한 종목(범위 읽기 생략)")
+    parser.add_argument("--repo-root", default=str(rd.REPO))
+    parser.add_argument("--runtime-state", action="append", default=[])
+    parser.add_argument("--shadow-config", action="append", default=[])
+    parser.add_argument("--surface-bin", default=DEFAULT_SURFACE_BIN)
+    parser.add_argument("--filings-bin", default=DEFAULT_FILINGS_BIN)
+    parser.add_argument("--compute-bin", default=DEFAULT_COMPUTE_BIN)
+    parser.add_argument("--max-calls", type=int, default=None)
+    return parser
+
+
+def run_step(command: list[str], step: str, log) -> int:
+    """명령 한 번 — 출력은 job 로그로, 종료코드를 그대로 돌려준다(시간 초과·실행 실패 = -1)."""
+    started = time.monotonic()
+    try:
+        proc = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=TIMEOUTS[step],
+        )
+    except subprocess.TimeoutExpired:
+        log(f"{step}: 시간 초과({TIMEOUTS[step]}s)")
+        return -1
+    except OSError as exc:
+        log(f"{step}: 실행 실패 — {exc}")
+        return -1
+    for line in (proc.stdout + proc.stderr).splitlines():
+        log(line)
+    log(f"{step}: {Path(command[0]).name} {command[1]} exit={proc.returncode} ({time.monotonic() - started:.1f}s)")
+    return proc.returncode
+
+
+def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    data_root = Path(args.data_root)
+    log = rd.JobLog(data_root, JOB, args.market, now or datetime.now(UTC))
+    for name, binary in (("filings", args.filings_bin), ("compute", args.compute_bin)) + (
+        () if args.symbol else (("surface", args.surface_bin),)
+    ):
+        if not Path(binary).is_file():
+            log(f"실행 파일 없음({name}): {binary} — 배포 전에는 받지도 만들지도 않는다")
+            return rd.EXIT_SOURCE
+    scope_dir = data_root / "state" / "ownership"
+    scope_dir.mkdir(parents=True, exist_ok=True)
+    if args.symbol:
+        symbols_file = scope_dir / f"scope_{args.market}_request.txt"
+        symbols_file.write_text(args.symbol.strip() + "\n", encoding="utf-8")
+    else:
+        if not args.runtime_state or not args.shadow_config:
+            log("--runtime-state 와 --shadow-config 가 필요하다(또는 --symbol)")
+            return rd.EXIT_USAGE
+        symbols_file = scope_dir / f"scope_{args.market}.txt"
+        command = [args.surface_bin, "interest-symbols", "--repo-root", args.repo_root,
+                   "--market", args.market, "--out", str(symbols_file)]  # fmt: skip
+        for state in args.runtime_state:
+            command += ["--runtime-state", state]
+        for config in args.shadow_config:
+            command += ["--shadow-config", config]
+        code = run_step(command, "scope", log)
+        if code != 0:
+            log("범위를 읽지 못했다 — 지난 범위 파일로 받지 않고 끝낸다")
+            return rd.EXIT_USAGE if code == 64 else rd.EXIT_SOURCE
+    command = [args.filings_bin, FETCH[args.market], "--data-root", str(data_root),
+               "--env-file", args.env_file, "--symbols-file", str(symbols_file)]  # fmt: skip
+    if args.max_calls:
+        command += ["--max-calls", str(args.max_calls)]
+    fetched = run_step(command, "fetch", log)
+    if fetched == 1:
+        return rd.EXIT_USAGE
+    if fetched == 3:
+        return rd.EXIT_WRITE
+    produced = run_step(
+        [args.compute_bin, "ownership", "--market", args.market, "--data-root", str(data_root),
+         "--mode", "commit"],
+        "produce",
+        log,
+    )  # fmt: skip
+    if produced != 0:
+        return {1: rd.EXIT_USAGE, 3: rd.EXIT_WRITE}.get(produced, rd.EXIT_SOURCE)
+    return rd.EXIT_OK if fetched == 0 else rd.EXIT_PARTIAL
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

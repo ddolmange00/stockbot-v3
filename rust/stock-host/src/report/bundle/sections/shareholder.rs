@@ -2,19 +2,23 @@
 //! holders, the insiders' trades (KR 임원·주요주주 소유 보고 / US Form 4) and, for US, the 13F
 //! holders (layout `dividends`, `major_holders`, `insider_trades`, `institutional_holders`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Datelike, NaiveDate};
 use serde_json::Value;
-use stock_analysis::report::contract::{Cause, Grade, Unit};
+use stock_analysis::ownership::{Kind as OwnershipKind, OwnershipRow};
+use stock_analysis::report::contract::{Cause, Grade, Row, Unit};
 use stock_analysis::staging::PeriodRow;
+use stock_analysis::statements::{self, Basis, Line, Scope, StatementRow};
 use stock_domain::market::MarketId;
 
 use super::{
     Quote, amount, currency, doc_array, doc_at, doc_path, governance_none, num_of, price_decimals,
     str_of,
 };
-use crate::report::bundle::sources::{Sources, filed_instant_ns};
+use crate::report::bundle::sources::{
+    Sources, day_after_ns, filed_instant_ns, statements_cutoff_day,
+};
 use crate::report::bundle::{Builder, Num, cause, row, table};
 
 const A: Grade = Grade::A;
@@ -26,8 +30,15 @@ pub(super) fn fill(b: &mut Builder, s: &Sources, periods: &[PeriodRow], quote: O
         return;
     };
     b.ok("ownership");
-    major_holders(b, s, doc);
-    insider_trades(b, s, doc);
+    let kept: Vec<&OwnershipRow> = match &s.ownership {
+        Ok(rows) => rows
+            .iter()
+            .filter(|row| row.available_at_ns <= s.as_of_ns)
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    major_holders(b, s, doc, &kept);
+    insider_trades(b, s, doc, &kept);
     if s.market == MarketId::Us {
         institutional_holders(b, s, doc, quote);
     }
@@ -83,6 +94,20 @@ fn dividends(b: &mut Builder, s: &Sources, periods: &[PeriodRow], quote: Option<
     }
     let years: Vec<i32> = per_year.keys().rev().take(5).rev().copied().collect();
     let buybacks = Buybacks::of(s);
+    // The common shares retired per fiscal year (KR, statements.v1 — the annual business report's
+    // treasury table), as known at the bundle's instant.
+    let retired: BTreeMap<i32, &StatementRow> = match &s.statements {
+        Ok(rows) => statements::as_of(rows, statements_cutoff_day(s.as_of_ns))
+            .into_iter()
+            .filter(|row| {
+                row.line == Line::TreasuryRetiredCommon
+                    && row.basis == Basis::FiledAnnual
+                    && row.scope == Scope::Issuer
+            })
+            .map(|row| (row.fiscal_year, row))
+            .collect(),
+        Err(_) => BTreeMap::new(),
+    };
     let mut rows: Vec<Vec<Result<String, Cause>>> = vec![Vec::new(); 7];
     for year in &years {
         let dps = per_year[year];
@@ -189,10 +214,47 @@ fn dividends(b: &mut Builder, s: &Sources, periods: &[PeriodRow], quote: Option<
             Err(c) => Err(c.clone()),
         });
         let buyback = buyback.map(|(v, _, _)| v);
-        rows[5].push(Err(cause(
-            "TREASURY_CANCELLATION_NOT_READ",
-            "자기주식 소각 결정(DART)을 아직 읽지 않음 — 취득·처분 결정만",
-        )));
+        // The shares retired, valued at the year's last close — the table's own rule for a
+        // year's amount (the dividends' total is DPS × the year-end shares); not the price the
+        // shares were retired at.
+        rows[5].push(match s.market {
+            MarketId::Us => Err(cause(
+                "TREASURY_CANCELLATION_NOT_READ",
+                "미장 자기주식 소각액은 아직 읽지 않음 — SEC companyfacts 의 소각 항목을 연결하지 않음",
+            )),
+            MarketId::Kr => match (retired.get(year), close) {
+                (Some(row), Some(c)) if c > 0.0 => b
+                    .number(Num {
+                        id: format!("DIV-{year}-BUYBACK_CANCELLED"),
+                        input: "ownership",
+                        label: format!(
+                            "{year} 자기주식 소각 {:.0}주 × 그해 마지막 종가",
+                            row.value
+                        ),
+                        value: row.value * c,
+                        unit,
+                        decimals: 0,
+                        grade: A,
+                        source: "사업보고서 자기주식 취득 및 처분 현황 소각 수량 (statements.v1) × 원주가 종가 — 코드 계산"
+                            .into(),
+                        available_ns: day_after_ns(row.available_date),
+                    })
+                    .ok_or_else(|| cause("NOT_COMPUTABLE", "자기주식 소각")),
+                (Some(_), _) => Err(cause(
+                    "YEAR_END_CLOSE_MISSING",
+                    "그해 마지막 종가 없음 — 소각 수량은 있음",
+                )),
+                (None, _) => Err(match &s.statements {
+                    Err(c) => c.clone(),
+                    Ok(_) => cause(
+                        "NOT_STATED",
+                        format!(
+                            "{year} 사업보고서에 보통주 소각 수량이 없음 (자기주식 취득 및 처분 현황)"
+                        ),
+                    ),
+                }),
+            },
+        });
         let market_cap = shares.zip(close).map(|(sh, c)| sh * c);
         rows[6].push(number(
             b,
@@ -394,7 +456,191 @@ impl<'a> Buybacks<'a> {
     }
 }
 
-fn major_holders(b: &mut Builder, s: &Sources, doc: &serde_json::Map<String, Value>) {
+/// Why a table the stored analysis fills is blank: the ownership ledger's cause first (the
+/// instrument is not in the fetchers' scope yet — when it will be), else the stored analysis's.
+fn blank_cause(s: &Sources, doc: &serde_json::Map<String, Value>, axis: &str, what: &str) -> Cause {
+    match &s.ownership {
+        Err(c) if c.code != "NOT_REQUESTED" => cause(&c.code, format!("{what} — {}", c.detail)),
+        _ => governance_none(doc, axis, what),
+    }
+}
+
+/// KR major holders from `ownership.v1` (RPT-N5): the latest periodic report's largest
+/// shareholder and related parties (`LARGEST`, as of its 결산기준일), then each 5 % holder's
+/// latest report (`MAJOR_HOLDER`) the periodic report does not name; the largest stake first.
+fn kept_major_holders(b: &mut Builder, kept: &[&OwnershipRow]) -> Vec<Row> {
+    let report = kept
+        .iter()
+        .filter(|row| row.kind == OwnershipKind::Largest)
+        .map(|row| (row.filed_on, row.receipt_no.as_str()))
+        .max();
+    let mut holders: Vec<&OwnershipRow> = report
+        .map(|(_, receipt)| {
+            kept.iter()
+                .copied()
+                .filter(|row| row.kind == OwnershipKind::Largest && row.receipt_no == receipt)
+                .collect()
+        })
+        .unwrap_or_default();
+    let named: BTreeSet<&str> = holders
+        .iter()
+        .copied()
+        .map(|row| row.reporter.as_str())
+        .collect();
+    let mut latest: BTreeMap<&str, &OwnershipRow> = BTreeMap::new();
+    for row in kept
+        .iter()
+        .copied()
+        .filter(|row| row.kind == OwnershipKind::MajorHolder)
+    {
+        if latest
+            .get(row.reporter.as_str())
+            .is_none_or(|held| (row.filed_on, &row.receipt_no) > (held.filed_on, &held.receipt_no))
+        {
+            latest.insert(&row.reporter, row);
+        }
+    }
+    holders.extend(
+        latest
+            .into_values()
+            .filter(|row| !named.contains(row.reporter.as_str())),
+    );
+    holders.sort_by(|x, y| {
+        y.holding_pct
+            .unwrap_or(0.0)
+            .total_cmp(&x.holding_pct.unwrap_or(0.0))
+    });
+    let mut rows = Vec::new();
+    for (i, holder) in holders.iter().take(15).enumerate() {
+        // The periodic report's total line is the group's sum, not a holder: said so.
+        let total = holder.kind == OwnershipKind::Largest
+            && matches!(holder.reporter.trim(), "계" | "합계" | "총계");
+        let name = if total {
+            "최대주주·특수관계인 합계".to_owned()
+        } else {
+            holder.reporter.clone()
+        };
+        let label = match holder.security.as_deref() {
+            Some(kind) if kind != "보통주" => format!("{name} ({kind})"),
+            _ => name,
+        };
+        let source = match holder.kind {
+            OwnershipKind::Largest => format!(
+                "{} 최대주주 현황 {}",
+                holder.report_type.as_deref().unwrap_or("정기보고서"),
+                holder.receipt_no
+            ),
+            _ => format!("대량보유 상황 보고 {}", holder.receipt_no),
+        };
+        let when = holder.available_at_ns;
+        let relation = match holder.kind {
+            OwnershipKind::Largest if total => "합계".to_owned(),
+            OwnershipKind::Largest => holder
+                .role
+                .clone()
+                .unwrap_or_else(|| "최대주주 현황".to_owned()),
+            _ => match holder.report_type.as_deref() {
+                Some(kind) => format!("대량보유 보고 ({kind})"),
+                None => "대량보유 보고".to_owned(),
+            },
+        };
+        let as_of = stock_analysis::time::date_label(holder.event_date.unwrap_or(holder.filed_on));
+        let text = |b: &mut Builder, col: &str, what: &str, value: &str, unit: Unit| {
+            b.text(
+                format!("OWN-HOLDER-{i}-{}", col.to_ascii_uppercase()),
+                "ownership",
+                format!("{label} {what}"),
+                value,
+                unit,
+                A,
+                source.clone(),
+                None,
+                when,
+            )
+            .ok_or_else(|| cause("NOT_STATED", format!("{what} 없음")))
+        };
+        let number =
+            |b: &mut Builder, col: &str, what: &str, value: Option<f64>, unit: Unit, d: u32| {
+                value
+                    .and_then(|v| {
+                        b.number(Num {
+                            id: format!("OWN-HOLDER-{i}-{}", col.to_ascii_uppercase()),
+                            input: "ownership",
+                            label: format!("{label} {what}"),
+                            value: v,
+                            unit,
+                            decimals: d,
+                            grade: A,
+                            source: source.clone(),
+                            available_ns: when,
+                        })
+                    })
+                    .ok_or_else(|| cause("NOT_STATED", format!("{what} 없음")))
+            };
+        let cells = vec![
+            text(b, "relation", "관계", &relation, Unit::Text),
+            number(
+                b,
+                "shares",
+                "보유 주식 수",
+                holder.shares_after,
+                Unit::Shares,
+                0,
+            ),
+            number(b, "stake", "지분율", holder.holding_pct, Unit::Pct, 2),
+            number(
+                b,
+                "change",
+                match holder.kind {
+                    OwnershipKind::Largest => "기초 대비",
+                    _ => "직전 보고 대비",
+                },
+                holder.holding_pct_change,
+                Unit::Pp,
+                2,
+            ),
+            text(b, "as_of", "기준일", &as_of, Unit::Date),
+        ];
+        rows.push(row(&format!("holder-{i}"), &label, cells));
+    }
+    rows
+}
+
+fn major_holders(
+    b: &mut Builder,
+    s: &Sources,
+    doc: &serde_json::Map<String, Value>,
+    kept: &[&OwnershipRow],
+) {
+    if s.market == MarketId::Kr
+        && kept.iter().any(|row| {
+            matches!(
+                row.kind,
+                OwnershipKind::Largest | OwnershipKind::MajorHolder
+            )
+        })
+    {
+        let rows = kept_major_holders(b, kept);
+        b.table(table(
+            "major_holders",
+            "shareholder",
+            "주요 주주 (최대주주 · 특수관계인 · 5% 이상)",
+            &["ownership"],
+            vec![
+                ("relation".into(), "관계".into()),
+                ("shares".into(), "주식 수".into()),
+                ("stake".into(), "지분율".into()),
+                ("change".into(), "직전 보고 대비".into()),
+                ("as_of".into(), "기준일".into()),
+            ],
+            rows,
+            Some(
+                "최근 정기보고서의 최대주주·특수관계인 (결산기준일) + 보유자마다 가장 최근 대량보유 보고 (ownership.v1)"
+                    .into(),
+            ),
+        ));
+        return;
+    }
     let at = doc_at(s);
     // The latest filing of each holder.
     let mut latest: BTreeMap<String, &Value> = BTreeMap::new();
@@ -513,9 +759,154 @@ fn major_holders(b: &mut Builder, s: &Sources, doc: &serde_json::Map<String, Val
         Some("보유자마다 가장 최근 보고 (KR 대량보유 상황 보고 / US 13D·13G)".into()),
     );
     if t.rows.is_empty() {
-        t.blank = Some(governance_none(doc, "major_holders", "대량보유 보고"));
+        t.blank = Some(match s.market {
+            MarketId::Kr => blank_cause(s, doc, "major_holders", "대량보유 보고"),
+            MarketId::Us => governance_none(doc, "major_holders", "대량보유 보고"),
+        });
     }
     b.table(t);
+}
+
+/// The insiders' trades from `ownership.v1` (RPT-N5): the latest 20 filing lines, newest
+/// filing first — a KR insider's holding report or a US Form 4 transaction each.
+fn kept_insider_trades(b: &mut Builder, s: &Sources, kept: &[&OwnershipRow]) -> Vec<Row> {
+    let unit = currency(s.market);
+    let mut lines: Vec<&OwnershipRow> = kept
+        .iter()
+        .copied()
+        .filter(|row| row.kind == OwnershipKind::Insider)
+        .collect();
+    lines.sort_by(|x, y| {
+        (y.filed_on, &y.receipt_no, std::cmp::Reverse(y.line_no)).cmp(&(
+            x.filed_on,
+            &x.receipt_no,
+            std::cmp::Reverse(x.line_no),
+        ))
+    });
+    let mut rows = Vec::new();
+    for line in lines.into_iter().take(20) {
+        let receipt = &line.receipt_no;
+        let when = line.available_at_ns;
+        let person = line.reporter.as_str();
+        let source = match line.source_id.as_str() {
+            "sec_form4" => format!(
+                "SEC Form {} {receipt}",
+                line.report_type.as_deref().unwrap_or("4")
+            ),
+            _ => format!("임원·주요주주 소유 보고 {receipt}"),
+        };
+        let id = |col: &str| {
+            format!(
+                "OWN-INSIDER-{receipt}-{}-{}",
+                line.line_no,
+                col.to_ascii_uppercase()
+            )
+        };
+        let traded = stock_analysis::time::date_label(line.event_date.unwrap_or(line.filed_on));
+        let text = |b: &mut Builder, col: &str, label: &str, value: Option<&str>, unit: Unit| {
+            value
+                .and_then(|value| {
+                    b.text(
+                        id(col),
+                        "ownership",
+                        format!("{person} {label}"),
+                        value,
+                        unit,
+                        A,
+                        source.clone(),
+                        None,
+                        when,
+                    )
+                })
+                .ok_or_else(|| cause("NOT_STATED", format!("{label} 없음")))
+        };
+        let number = |b: &mut Builder,
+                      col: &str,
+                      label: &str,
+                      value: Option<f64>,
+                      unit: Unit,
+                      d: u32,
+                      why: Cause| {
+            value
+                .and_then(|v| {
+                    b.number(Num {
+                        id: id(col),
+                        input: "ownership",
+                        label: format!("{person} {label}"),
+                        value: v,
+                        unit,
+                        decimals: d,
+                        grade: A,
+                        source: source.clone(),
+                        available_ns: when,
+                    })
+                })
+                .ok_or(why)
+        };
+        let no_price = || {
+            cause(
+                "NOT_STATED",
+                match s.market {
+                    MarketId::Kr => {
+                        "보고에 거래 단가 없음 (KR 임원·주요주주 소유 보고는 변동 수량만)"
+                    }
+                    MarketId::Us => "이 거래에 단가가 적혀 있지 않음 (부여·증여 등)",
+                },
+            )
+        };
+        let change = line.shares_change;
+        let transaction = transaction_word(line.transaction_code.as_deref().unwrap_or(""), change);
+        let cells = vec![
+            text(b, "traded_on", "거래일", Some(traded.as_str()), Unit::Date),
+            text(b, "person", "보고자", Some(person), Unit::Text),
+            text(b, "role", "지위", line.role.as_deref(), Unit::Text),
+            text(
+                b,
+                "transaction",
+                "거래",
+                Some(transaction.as_str()),
+                Unit::Text,
+            ),
+            number(
+                b,
+                "shares",
+                "주식 수",
+                change.map(f64::abs),
+                Unit::Shares,
+                0,
+                cause("NOT_STATED", "변동 수량 없음"),
+            ),
+            number(
+                b,
+                "price",
+                "단가",
+                line.price,
+                unit,
+                price_decimals(s.market),
+                no_price(),
+            ),
+            number(
+                b,
+                "value",
+                "금액",
+                change.zip(line.price).map(|(c, p)| c.abs() * p),
+                unit,
+                0,
+                no_price(),
+            ),
+            number(
+                b,
+                "holding_after",
+                "거래 후 보유",
+                line.shares_after,
+                Unit::Shares,
+                0,
+                cause("NOT_STATED", "거래 후 보유 없음"),
+            ),
+        ];
+        rows.push(row(&format!("{receipt}-{}", line.line_no), person, cells));
+    }
+    rows
 }
 
 /// Form 4 transaction codes in words.
@@ -536,10 +927,23 @@ fn transaction_word(code: &str, change: Option<f64>) -> String {
     }
 }
 
-fn insider_trades(b: &mut Builder, s: &Sources, doc: &serde_json::Map<String, Value>) {
+fn insider_trades(
+    b: &mut Builder,
+    s: &Sources,
+    doc: &serde_json::Map<String, Value>,
+    kept: &[&OwnershipRow],
+) {
     let unit = currency(s.market);
     let at = doc_at(s);
-    let mut items = doc_array(doc, &["governance", "insider_trades"]);
+    let kept_rows = kept
+        .iter()
+        .any(|row| row.kind == OwnershipKind::Insider)
+        .then(|| kept_insider_trades(b, s, kept));
+    let mut items = if kept_rows.is_some() {
+        Vec::new()
+    } else {
+        doc_array(doc, &["governance", "insider_trades"])
+    };
     items.sort_by(|x, y| str_of(y, "filed_date").cmp(str_of(x, "filed_date")));
     let mut rows = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
@@ -660,6 +1064,10 @@ fn insider_trades(b: &mut Builder, s: &Sources, doc: &serde_json::Map<String, Va
         ];
         rows.push(row(receipt, person, cells));
     }
+    let from_ledger = kept_rows.is_some();
+    if let Some(kept_rows) = kept_rows {
+        rows = kept_rows;
+    }
     let mut t = table(
         "insider_trades",
         "shareholder",
@@ -679,10 +1087,13 @@ fn insider_trades(b: &mut Builder, s: &Sources, doc: &serde_json::Map<String, Va
             ("holding_after".into(), "거래 후 보유".into()),
         ],
         rows,
-        None,
+        from_ledger.then(|| {
+            "최근 20건 (ownership.v1 — KR 임원·주요주주 소유 보고 / US Form 4 거래마다)".to_owned()
+        }),
     );
     if t.rows.is_empty() {
-        t.blank = Some(governance_none(
+        t.blank = Some(blank_cause(
+            s,
             doc,
             "insider_trades",
             "임원·주요주주 소유 보고",

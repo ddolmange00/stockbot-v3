@@ -252,14 +252,25 @@ US:
 - Rust 로 새로 받으면 같은 TR 을 하루 2.6k 번 더 부르게 됩니다. → **결정 필요 ①**: 기존 Python 일과에 두 칸을 더할지(권장), Rust 새 받기로 할지.
 - 리포트 market·cover 칸은 그 feature 의 최신 값과 날짜로 채웁니다.
 
-**N5 `ownership.v1`**
-- KR:
-  - `stock-filings dart-ownership` 이 종목마다 `elestock`·`majorstock`(창 없음, 전체 이력)·`hyslrSttus`(최대주주·특수관계인, 보고서마다 — N1 의 보고서 순회와 같은 계획)를 받습니다. 이미 캐시에 있는 회사는 다시 묻지 않습니다.
-  - 자기주식은 dart-statements 가 받는 `tesstkAcqsDspsSttus` 의 `change_qy_incnr`(소각)를 파서에 더합니다. 취득·처분 결정은 dart_ds005 이벤트를 읽습니다.
-  - 지금 30일 창 JSON(`ownership_events.v1`)은 이 데이터셋이 대신합니다. 브리핑 소비자는 옮긴 뒤 지웁니다(그건 84·de 와 협의).
-- US:
-  - Form 4 전체 이력은 submissions 의 Form 4 목록과 각 XML 입니다(종목당 수십~수백 호출). 이건 **결정 필요 ②**: 분석·리포트를 요청한 종목만 받기(권장), 아니면 전 종목.
-  - 13D/G·13F 는 Python 생산자가 있습니다. 옮기기는 이 단위 밖입니다.
+**N5 `ownership.v1`** (구현 — 리드 결정 ①②③, 9c9ae9d24 · 75392f8ca · b10f839df · 소각)
+- 범위: 러너 관심 종목(보유 + 열린 후보)과 분석·리포트 요청 종목입니다. KR·US 가 같은 규칙입니다.
+  - 규칙은 한 곳에서 읽습니다. `stock-surface interest-symbols`(84)가 시장별 종목 파일을 쓰고, 받기는 `--symbols-file` 만 받습니다.
+  - `scripts/ops/data_jobs/ownership.py` 가 범위 → 받기 → 생산을 잇습니다. 범위 읽기가 실패하면 낡은 파일로 받지 않습니다. 요청 한 종목은 `--symbol` 로 받습니다.
+- 이력 바닥은 상수 하나입니다: `stock_analysis::ownership::HISTORY_DAYS = 730`. Form 4 와 최대주주 현황이 함께 씁니다. 범위에 새로 든 종목도 그 바닥까지 한 번에 받습니다.
+- KR (`stock-filings dart-ownership`):
+  - `elestock`·`majorstock` 은 회사 전체 이력을 한 번에 받아 통째로 바꿉니다(하루 한 번).
+  - `hyslrSttus`(최대주주·특수관계인)는 범위 종목의 정기보고서마다 받습니다(②a: 전 종목 순회는 첫 회 약 8만 호출이라 뺐습니다). 결산기준일이 보고서 기간 끝과 다르면 그 보고서가 아닌 것으로 봅니다.
+  - 필드 이름은 OpenDART 개발가이드 DS004·DS002 에서 확인했습니다(2026-10-14).
+- US (`stock-filings sec-form4`): 제출 목록 → 바닥 안의 4·4/A 중 없는 것만 XML 을 받습니다(제출은 바뀌지 않습니다). 최근 목록이 바닥에 못 미치면 옛 쪽(`filings.files`)도 읽습니다. XML 은 quick-xml 로 읽습니다(워크스페이스 의존성).
+- `ownership.v1`: 한 행 = 공시 한 줄(INSIDER · MAJOR_HOLDER · LARGEST). KR 은 접수일 다음 00:00 UTC 부터, US 는 접수 시각부터 씁니다.
+- 리포트:
+  - KR 주요 주주 = 최근 정기보고서의 최대주주·특수관계인 + 그 보고서에 없는 5% 보유자의 최근 대량보유 보고입니다.
+  - 임원·주요주주 거래 = 최근 20줄입니다(KR 소유 보고, US Form 4 거래마다).
+  - 원장에 행이 없으면 저장 분석으로 돌아가고, 그것도 비면 원장의 원인(범위·다음 수집)을 먼저 씁니다. US 13D/G 는 이 단위 밖이라 저장 분석에 남습니다.
+- 자기주식 소각: 사업보고서의 자기주식 표에서 보통주 총계의 `change_qy_incnr` 를 `statements.v1` `treasury_retired_common`(연간 수량, ISSUER)으로 씁니다.
+  - 삼성전자 2025 실응답: 29,700,000 + 118,314,495 − 6,040,880 − 50,144,628 = 91,828,987.
+  - 리포트의 소각 칸(금액)은 소각 수량 × 그해 마지막 종가입니다. 같은 표의 배당 총액(DPS × 연말 주식 수)과 같은 규칙이며, 소각 시점 가격이 아님을 칸 설명에 적습니다.
+- `ownership_events.v1`(브리핑의 30일 시장 전체 레이더)은 목록 기반 그대로 둡니다(③). `ownership.v1` 은 범위 종목의 전체 이력이고 레이더는 시장 전체라, 범위가 다른 두 산출물이지 중복이 아닙니다.
 
 **N4 `dilution.v1`** — 사채 회차마다 원장.
 - 발행 결정: 회차, 권면총액, 전환가액, 리픽싱 하한, 전환청구 기간, 만기입니다. DS005 `cvbdIsDecsn`·`bdwtIsDecsn`·`exbdIsDecsn` 를 받기로 채웁니다. 지금 CB/BW 백필이 없어서 2015 부터 회사·연도로 받습니다.

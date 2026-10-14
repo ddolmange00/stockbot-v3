@@ -103,6 +103,11 @@ pub const SEC_FACTS_V1: &str = "sec_facts.v1";
 pub const CONSENSUS_DATASET: &str = "consensus";
 /// First contract of [`CONSENSUS_DATASET`].
 pub const CONSENSUS_V1: &str = "consensus.v1";
+/// Who holds and trades an instrument's shares (`stock_analysis::ownership`, RPT-N5): one row per
+/// filing line.
+pub const OWNERSHIP_DATASET: &str = "ownership";
+/// First contract of [`OWNERSHIP_DATASET`].
+pub const OWNERSHIP_V1: &str = "ownership.v1";
 /// Deep (per-request) analyses, one row per instrument and analysis revision.
 pub const ANALYSIS_DEEP_DATASET: &str = "analysis_deep";
 /// First contract of [`ANALYSIS_DEEP_DATASET`].
@@ -726,6 +731,49 @@ pub fn consensus_schema_v1() -> Schema {
         utf8("source_id", false),
         utf8("source_revision", false),
         utf8("currency", true),
+        utf8("rule_version", false),
+        Field::new("computed_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// `ownership.v1` — who holds and trades an instrument's shares (`stock_analysis::ownership`,
+/// RPT-N5): one row per filing line, partition `market=<M>/bucket=<NN>`
+/// (`stock_analysis::statements::bucket_of` of the instrument).
+///
+/// * `kind`: `INSIDER` (an insider's holding report, KR `elestock`, or trade, US Form 4),
+///   `MAJOR_HOLDER` (a 5 %+ holder's report, KR `majorstock`), `LARGEST` (the largest
+///   shareholder's or a related party's holding in a periodic report, KR `hyslrSttus`).
+/// * `receipt_no` + `line_no` the filing and its line (a Form 4's transaction, a periodic
+///   report's holder); `reporter` who reported, `role` the relation to the issuer, `report_type`
+///   the filing's own type, `security` and `transaction_code` as filed.
+/// * `event_date` the day the line is of (the transaction, 결산기준일), `filed_on` the filing day,
+///   `available_at_ns` when this system could know it (US the acceptance instant, KR the filing
+///   day's next 00:00 UTC).
+/// * `shares_change` (a disposal negative), `shares_after`, `holding_pct`, `holding_pct_change`
+///   (percentage points), `price` (Form 4), `text` the filing's words — NULL when not stated.
+pub fn ownership_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("instrument_id", false),
+        utf8("market", false),
+        utf8("kind", false),
+        utf8("receipt_no", false),
+        Field::new("line_no", DataType::Int32, false),
+        utf8("reporter", false),
+        utf8("role", true),
+        utf8("report_type", true),
+        utf8("security", true),
+        utf8("transaction_code", true),
+        Field::new("event_date", DataType::Date32, true),
+        Field::new("filed_on", DataType::Date32, false),
+        Field::new("shares_change", DataType::Float64, true),
+        Field::new("shares_after", DataType::Float64, true),
+        Field::new("holding_pct", DataType::Float64, true),
+        Field::new("holding_pct_change", DataType::Float64, true),
+        Field::new("price", DataType::Float64, true),
+        utf8("text", true),
+        Field::new("available_at_ns", DataType::Int64, false),
+        utf8("source_id", false),
+        utf8("source_revision", false),
         utf8("rule_version", false),
         Field::new("computed_at_ns", DataType::Int64, false),
     ])
