@@ -633,3 +633,66 @@ def test_a_batch_skips_a_market_whose_inputs_did_not_change(tmp_path):
     assert analysis_scores.main([*args, "--force"], now=moment) == 0
     assert log_text().count("KR 입력 변화 없음") == 1, "--force never skips"
     assert last_done() == (1, 0)
+
+
+def test_a_batch_walks_a_bucket_at_a_time_and_scores_as_one_read(tmp_path, monkeypatch):
+    """메모리 인벤토리 #8: 배치는 분석 lake 를 버킷 하나씩 두 번 걷는다(동료 요약 → 채점) — 시장 정본을 한꺼번에
+    들지 않는다. 저장된 판정은 시장을 한 번에 읽은 동료로 계산한 것과 같다(같은 요약 · 같은 지문). 1단이 두 번의
+    걷기 사이에 바뀌면 그 시장은 실패로 세고 입력 열쇠를 남기지 않는다(다음 배치가 다시 계산)."""
+    from stockbot.shared import analysis_lake
+    from stockbot.shared.paths import analysis_lake_dir
+    from tests.unit._analysis_lake import store_raw_analysis
+
+    base = json.loads((_FIXTURE_ANALYSES / "KR_005930.json").read_bytes())
+    observe = tmp_path / "observe"
+    symbols = ["000660", "005930", "035420", "051910", "068270", "105560", "207940", "373220", "000270"]
+    for i, symbol in enumerate(symbols):
+        doc = json.loads(json.dumps(base))
+        doc["identity"] = {**doc["identity"], "symbol": symbol}
+        doc.pop("analysis_id", None)
+        for section in ("valuation", "derived_metrics"):
+            block = doc.get(section)
+            for key, value in list(block.items() if isinstance(block, dict) else []):
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    block[key] = value * (1.0 + i / 10)
+        store_raw_analysis(observe, "KR", symbol, doc)
+
+    reads: list[object] = []
+    deep_texts = analysis_lake.deep_texts
+
+    def counted(lake, market, **kwargs):
+        reads.append(kwargs.get("bucket"))
+        return deep_texts(lake, market, **kwargs)
+
+    monkeypatch.setattr(analysis_lake, "deep_texts", counted)
+    moment = datetime(2026, 10, 14, tzinfo=UTC)
+    args = ["--markets", "KR", "--data-root", str(tmp_path)]
+    assert analysis_scores.main(args, now=moment) == 0
+    buckets = analysis_lake.deep_buckets()
+    assert reads == [*range(buckets), *range(buckets)], "two walks, one bucket at a time, never the whole market"
+
+    items = analysis_scores.stored_analyses(tmp_path, "KR")
+    peers = analysis_scores.market_peers(items)
+    stored = analysis_lake.score_documents(analysis_lake_dir(observe), "KR")
+    assert sorted(stored) == sorted(symbols)
+    for item in items:
+        symbol = item.name.removeprefix("KR_").removesuffix(".json")
+        want = analysis_scores.evaluate_metrics(item.raw, peers)["digest"]
+        assert json.loads(stored[symbol])["metric_evaluations"]["digest"] == want, symbol
+
+    # Stage 1 commits a new snapshot between the two walks.
+    key_path = tmp_path / "state" / "analysis_scores" / "KR.batch_key.json"
+    key_path.unlink()
+    merged = analysis_lake.merged_texts
+    calls = {"n": 0}
+
+    def moving(lake, market, texts):
+        calls["n"] += 1
+        used, rows = merged(lake, market, texts)
+        return (used if calls["n"] <= buckets else f"{used}-moved"), rows
+
+    monkeypatch.setattr(analysis_lake, "merged_texts", moving)
+    assert analysis_scores.main([*args, "--force"], now=moment) == 3
+    assert not key_path.exists(), "the market's key stays unwritten"
+    logs = tmp_path / "state" / "logs" / "analysis_scores"
+    assert "1단 스냅숏이 읽는 동안 바뀜" in "".join(p.read_text(encoding="utf-8") for p in logs.glob("*.log"))
