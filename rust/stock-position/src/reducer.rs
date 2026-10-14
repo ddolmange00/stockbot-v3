@@ -60,7 +60,7 @@ use std::collections::BTreeSet;
 
 use crate::capital::SagaState;
 use crate::error::{Invariant, PositionError};
-use crate::event::{BrokerTruth, ExitReason, PositionEvent, ReconciledOrder};
+use crate::event::{BrokerTruth, ExitReason, PositionEvent, ReconciledOrder, RevisedLeg};
 use crate::fill::{FillFacts, FillLedger, FillVerdict};
 use crate::intent::{PositionIntent, Purpose, ReasonCode, Side, Transition};
 use crate::policy::{PolicyContext, PositionPolicy};
@@ -262,6 +262,11 @@ fn apply_mechanical(
         }
         PositionEvent::RungDiscarded { tranche_idx, .. } => on_rung_discarded(state, *tranche_idx),
         PositionEvent::RungRearmed { tranche_idx, .. } => on_rung_rearmed(state, *tranche_idx),
+        PositionEvent::LadderRevised {
+            scenario_revision_link,
+            legs,
+            ..
+        } => on_ladder_revised(state, scenario_revision_link, legs),
         PositionEvent::ExitRequested { reason, .. } => on_exit_requested(state, *reason),
         PositionEvent::SleeveChangeRequested { to, .. } => on_sleeve_change(state, *to, ctx),
         PositionEvent::ExitOrderSubmitted {
@@ -1498,17 +1503,125 @@ fn on_rung_rearmed(state: &PositionState, tranche_idx: usize) -> Result<Mechanic
             rung.filled_qty()
         )));
     }
+    // A leg a revision laid stays in its generation (D3).
     let fresh = LadderRung::new(
         rung.id().clone(),
         rung.kind(),
         rung.trigger_price(),
         rung.planned_qty(),
-    )?;
+    )?
+    .in_generation(rung.generation());
     let ladder = state.ladder().replace(tranche_idx, fresh)?;
     Ok((
         state.with_ladder(ladder),
         Vec::new(),
         ReasonCode::RungRearmed,
+    ))
+}
+
+/// Lays a holding scenario revision's legs (`STRATEGY.md` §7-3 "새 E·새 다리", decision D3
+/// 2026-10-14): every ladder leg still `PLANNED` is written off and `legs` join the plan as its
+/// next generation ([`PlannedLadder`] checks their geometry within it). Nothing is sent.
+///
+/// Refused as new risk is: on a closed, recovering or leaving lot, under an unknown buy or the
+/// kill latch. Refused too while a ladder leg's order is live — the revision replaces planned
+/// legs only, so the working ones end first — on a lot without a stop, for a leg at or under
+/// the stop, and when the legs' planned risk `Σ qty × (price − stop)` does not fit in the
+/// frozen 1R less what is committed (filled, live and the entry's): that is
+/// [`Invariant::RiskBudgetFixed`].
+fn on_ladder_revised(
+    state: &PositionState,
+    scenario_revision_link: &str,
+    legs: &[RevisedLeg],
+) -> Result<Mechanical, PositionError> {
+    refuse_if_closed(state)?;
+    refuse_if_unknown(state)?;
+    refuse_if_unknown_buy(state)?;
+    if !matches!(state.phase(), PositionPhase::Open | PositionPhase::Reducing) {
+        return Err(PositionError::UnplannedAdd(format!(
+            "a {} lot lays no leg",
+            state.phase()
+        )));
+    }
+    if state.kill() == KillState::Engaged {
+        return Err(PositionError::UnplannedAdd(
+            "the kill latch is engaged: no leg is laid".to_string(),
+        ));
+    }
+    if scenario_revision_link.is_empty() || scenario_revision_link.len() > 512 {
+        return Err(PositionError::invalid_field(
+            "ladder_revised.scenario_revision_link",
+            "names the scenario revision, in at most 512 bytes",
+        ));
+    }
+    if let Some(live) = state.ladder().rungs().iter().find(|rung| {
+        rung.kind() == RungKind::Ladder
+            && matches!(
+                rung.status(),
+                RungStatus::Working | RungStatus::CancelPending
+            )
+    }) {
+        return Err(PositionError::UnplannedAdd(format!(
+            "ladder leg {} is {}: a revision lays its legs once the working ones end",
+            live.id(),
+            live.status()
+        )));
+    }
+    let Some(stop) = state.stop() else {
+        return Err(PositionError::UnplannedAdd(
+            "a lot without a stop lays no leg".to_string(),
+        ));
+    };
+    let budget = state.initial_risk_1r();
+    if budget.scale() != stop.scale() {
+        return Err(PositionError::ScaleMismatch("ladder_revised.budget"));
+    }
+    let mut planned: i64 = 0;
+    let mut rungs = Vec::with_capacity(legs.len());
+    for leg in legs {
+        if leg.trigger_price.scale() != stop.scale() {
+            return Err(PositionError::ScaleMismatch("ladder_revised.trigger_price"));
+        }
+        let per_share = leg
+            .trigger_price
+            .raw()
+            .checked_sub(stop.raw())
+            .ok_or(PositionError::Overflow("ladder_revised.risk"))?;
+        if per_share <= 0 {
+            return Err(PositionError::UnplannedAdd(format!(
+                "leg {} at {} is not above the stop {}",
+                leg.id,
+                leg.trigger_price.raw(),
+                stop.raw()
+            )));
+        }
+        rungs.push(LadderRung::new(
+            leg.id.clone(),
+            RungKind::Ladder,
+            leg.trigger_price,
+            leg.planned_qty,
+        )?);
+        let risk = leg
+            .planned_qty
+            .raw()
+            .checked_mul(per_share)
+            .ok_or(PositionError::Overflow("ladder_revised.risk"))?;
+        planned = planned
+            .checked_add(risk)
+            .ok_or(PositionError::Overflow("ladder_revised.risk"))?;
+    }
+    let headroom = budget
+        .raw()
+        .checked_sub(state.total_committed_risk()?.raw())
+        .ok_or(PositionError::Overflow("ladder_revised.headroom"))?;
+    if planned > headroom {
+        return Err(PositionError::InvariantViolated(Invariant::RiskBudgetFixed));
+    }
+    let ladder = state.ladder().revised(rungs)?;
+    Ok((
+        state.with_ladder(ladder),
+        Vec::new(),
+        ReasonCode::LadderRevised,
     ))
 }
 

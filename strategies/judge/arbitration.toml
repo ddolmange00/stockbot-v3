@@ -1,0 +1,82 @@
+# The arbitration machine (design appendix F, A7; map G gate 6, M15). One subject per sized
+# request of an account's tick - triggers and starters in ONE batch (A7, decided: the tag
+# arbitrates starters apart, plan_starters) - judged in the capital order: grade A < B < C < D,
+# then the higher score, then no score, then the entry key (정민님 10-13 03:2x); keys are minted
+# in that order when a setup draft is in the batch, the grade reorders the entry keys or
+# triggers and starters meet. The ordering and the allocation (stock-position arbitrate: one
+# snapshot, the four denial axes in that order, all or nothing) are the kernel's computation;
+# the rows map its result for each request. A refused trigger is released with its code, a
+# starter's refusal written STARTER_REFUSED(<code>) (the effector, as for the gate); a denial is
+# one no-trade row CAPITAL_DENY carrying the denial and, when the request alone would have been
+# granted, COMPETING_OPPORTUNITY. A granted request goes to the effector's plan and order.
+
+[table]
+machine = "arbitration"
+version = "arbitration.2026-10-14.1"
+events = ["arbitrate"]
+
+[[row]]
+id = "a0"
+event = "arbitrate"
+when = "class_starter AND trigger_planned_same_instrument"
+do = ["record(STARTER_SUPERSEDED_BY_TRIGGER)"]
+code = "STARTER_SUPERSEDED_BY_TRIGGER"
+
+[[row]]
+id = "a1"
+event = "arbitrate"
+when = "instrument_claimed_earlier"
+do = ["record(INSTRUMENT_TAKEN)"]
+code = "INSTRUMENT_TAKEN"
+
+[[row]]
+id = "a2s"
+event = "arbitrate"
+when = "class_starter AND beyond_frame_budget"
+
+[[row]]
+id = "a2"
+event = "arbitrate"
+when = "beyond_frame_budget"
+do = ["record(OUTBOX_BACKPRESSURE)"]
+code = "OUTBOX_BACKPRESSURE"
+
+[[row]]
+id = "a3"
+event = "arbitrate"
+when = "arb_insufficient_cash"
+do = ["record(INSUFFICIENT_CASH)"]
+code = "INSUFFICIENT_CASH"
+
+[[row]]
+id = "a4"
+event = "arbitrate"
+when = "arb_pending_exposure_limit"
+do = ["record(PENDING_EXPOSURE_LIMIT)"]
+code = "PENDING_EXPOSURE_LIMIT"
+
+[[row]]
+id = "a5"
+event = "arbitrate"
+when = "arb_instrument_concentration"
+do = ["record(INSTRUMENT_CONCENTRATION)"]
+code = "INSTRUMENT_CONCENTRATION"
+
+[[row]]
+id = "a6"
+event = "arbitrate"
+when = "arb_sector_concentration"
+do = ["record(SECTOR_CONCENTRATION)"]
+code = "SECTOR_CONCENTRATION"
+
+[[row]]
+id = "a7c"
+independent = true
+event = "arbitrate"
+when = "arb_denied AND arb_competing"
+do = ["record(COMPETING_OPPORTUNITY)"]
+code = "COMPETING_OPPORTUNITY"
+
+[[row]]
+id = "default"
+when = "TRUE"

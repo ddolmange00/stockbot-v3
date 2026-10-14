@@ -1,0 +1,23 @@
+[package]
+name = "stock-features"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "stock_features"
+path = "src/lib.rs"
+
+# The feature layer (docs/research/2026-10-14-feature-layer-design.md). One-way dependencies only
+# (STAGE-BOUNDARIES §1): domain, the data kernels the kernel columns read, the strategy crate's
+# column type the judgment layer's atom matrix takes, and the reason registry whose text form its
+# causes are written in — never stock-judge, stock-host or stock-stream.
+[dependencies]
+stock-domain = { path = "../stock-domain" }
+stock-data = { path = "../stock-data" }
+stock-strategy = { path = "../stock-strategy" }
+stock-reasons = { path = "../stock-reasons" }
+chrono = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

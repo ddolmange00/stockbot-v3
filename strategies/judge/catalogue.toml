@@ -1,0 +1,2109 @@
+# The judgment layer's catalogue (docs/research/2026-10-14-judgment-layer-design.md §5-0, §6;
+# the feature layer's predicate table docs/research/2026-10-14-feature-predicates.md, 8f).
+#
+# One namespace. A value is a feature column (owner 8f), an axis parameter or a judgment-state
+# value (owner de, levels included: a level function's value for the subject is a state
+# column). A predicate is what a table row reads: defined by a guard-language expression over
+# values (every comparison lives here, once), or supplied as a boolean column. `unknown` is
+# what its U means: hold (the machine stops at the row: UNJUDGED), skip (false by definition),
+# skip+note (false, the cause kept). A protective trigger that reads U as false names the
+# canonical rule that lets it (protective_skip_basis; lead 6e 2026-10-14).
+#
+# Grown machine by machine with the tables (S4): exit and extended first.
+
+[catalogue]
+version = "judge-catalogue.2026-10-14.1"
+
+# ── prices and lines ───────────────────────────────────────────────────────────
+
+[[value]]
+name = "mark"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "the last print the lot may act on (actionable quality, the lot's scale, the session's); absent otherwise"
+
+[[value]]
+name = "mark_raw"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "the last print whatever its quality: the stop breach (exit x3) is seen on it, the gate holds a print that cannot be acted on (g6p)"
+
+[[value]]
+name = "stop"
+kind = "state"
+type = "number"
+owner = "de"
+
+[[value]]
+name = "avg_price"
+kind = "state"
+type = "number"
+owner = "de"
+
+[[value]]
+name = "close_window_print"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "KR the latest print of the closing call (+ the 2-minute close VI) / US the print after 15:55 ET"
+
+[[value]]
+name = "ext_low_session"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "per (lot, extended session): the lowest print of the session's traded minutes so far (D7: KRX after-hours and NXT after overlap from 16:00, each judged apart)"
+
+[[value]]
+name = "ext_breach_line"
+kind = "state"
+type = "number"
+owner = "de"
+note = "level: stop - ceil(atr_at_entry * 300000 / 10^6) (EXT_BREACH_ATR_PPM)"
+
+[[value]]
+name = "tick_rvol"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "SESSION.ACTIVITY tick_rvol (the published key is the feature id - 8f 10-14) of the current session, actionable and available by now"
+
+[[value]]
+name = "anticipatory_rvol_min"
+kind = "param"
+type = "number"
+owner = "de"
+note = "package axis: anticipatory.rvol_min"
+
+[[value]]
+name = "rvol_min"
+kind = "param"
+type = "number"
+owner = "de"
+note = "package axis: anticipatory.rvol_min (1.5)"
+
+[[value]]
+name = "trigger_close"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "the close of the latest completed bar of the package's trigger timeframe"
+
+[[value]]
+name = "m15_close"
+kind = "feature"
+type = "number"
+owner = "8f"
+
+[[value]]
+name = "m15_high_since_judged"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "the highest high of the completed M15 bars since the last one the zone machine judged (anchor last_judged_m15_end_ns)"
+
+[[value]]
+name = "res1_ready"
+kind = "feature"
+type = "bool"
+owner = "8f"
+
+[[value]]
+name = "res1_occurred_ns"
+kind = "feature"
+type = "number"
+owner = "8f"
+
+[[value]]
+name = "first_fill_ns"
+kind = "state"
+type = "number"
+owner = "de"
+
+[[value]]
+name = "band_lo"
+kind = "state"
+type = "number"
+owner = "de"
+note = "the watched band's low edge (zone memory)"
+
+[[value]]
+name = "band_hi"
+kind = "state"
+type = "number"
+owner = "de"
+
+[[value]]
+name = "band_strength"
+kind = "state"
+type = "number"
+owner = "de"
+note = "the watched band's strength (scale 3), copied when the band was taken"
+
+[[value]]
+name = "band_lo_less_buffer"
+kind = "state"
+type = "number"
+owner = "de"
+note = "level: ceil(band_lo * (10^4 - buffer_bps) / 10^4)"
+
+[[value]]
+name = "band_lo_less_approach"
+kind = "state"
+type = "number"
+owner = "de"
+note = "level: band_lo - floor(atr_14 * 300000 / 10^6) (ZONE_APPROACH_ATR_PPM)"
+
+[[value]]
+name = "support_band_lo"
+kind = "state"
+type = "number"
+owner = "de"
+note = "the broken band's low edge (the lot's support now)"
+
+[[value]]
+name = "tp_min_strength"
+kind = "param"
+type = "number"
+owner = "de"
+note = "4.159 (6 ln 2, ZONE_TP_MIN_STRENGTH_MILLI)"
+
+[[value]]
+name = "touched_memory"
+kind = "state"
+type = "bool"
+owner = "de"
+note = "the zone memory's touched flag: the watched band touched on an earlier bar"
+
+[[value]]
+name = "leg_trigger"
+kind = "state"
+type = "number"
+owner = "de"
+note = "the rung's trigger price (a ladder leg's planned price)"
+
+[[value]]
+name = "ladder_floor"
+kind = "state"
+type = "number"
+owner = "de"
+note = "ladder_step's floor (정민님 X10): max(X, stop) - X the structure line frozen at the entry, the stop without one"
+
+[[value]]
+name = "leg_arming_ceiling"
+kind = "state"
+type = "number"
+owner = "de"
+note = "the rung's trigger x (1 + LEG_ARMING_BAND_BP / 10^4), exact - the arming band (LEG_ARMING_BAND_BP = T4_BAND_BP, M10)"
+
+[[value]]
+name = "truth_state"
+kind = "feature"
+type = "code"
+owner = "8f"
+note = "the instrument's broker truth (execution_truth): MATCHED (valid now), LAPSED (MATCHED, outside its window), MISSING (no answer on record), DIVERGED (DIVERGED_UNKNOWN), RECOVERING, UNREADABLE (any other state); absent = the account's truth rows not read (plan.rs truth_condition)"
+
+[[value]]
+name = "quote_state"
+kind = "feature"
+type = "code"
+owner = "8f"
+note = "the instrument's preflight quote in the venue's order (plan.rs / runner.rs quote_state): USABLE (healthy, as_of <= now, age <= quote_max_age), ABSENT, AHEAD (as_of after now), STALE (older than quote_max_age), UNHEALTHY"
+
+[[value]]
+name = "vi_state"
+kind = "feature"
+type = "code"
+owner = "8f"
+note = "the KRX VI state at now (vi.rs vi_hold): ACTIVE (a single-price call in force), RESUMING (one may have ended less than vi_resume 60 s ago), CLEAR (a market without VI included), or why it is unknown: NO_SOURCE, NO_OBSERVATION, STALE (newest row older than 30 s), UNREADABLE, LAKE_UNREADABLE"
+
+[[value]]
+name = "designation_state"
+kind = "feature"
+type = "code"
+owner = "8f"
+note = "the kr_status verdict of the decision date (A16): BLOCKED (a HARD designation - the categories in designation_detail), CLEAR (a market without the source included), UNKNOWN (no observation, a field missing, a code outside the table); a replay with no observation passes by the account axis"
+
+[[value]]
+name = "compose_outcome"
+kind = "state"
+type = "code"
+owner = "de"
+note = "discovery's composition of an OBSERVING candidate's scenario (compose / compose_setup / momentum, the factories kept as computation): ATTACH (the facts attach, noted or not), WAIT (an input missing, an earlier detection), STRUCTURE_LOST (DETECTION_ENDED, CALENDAR_UNKNOWN, SETUP_NOT_LIVE, a kernel's or factory's refusal code - the detail), SUPERSEDED (DETECTION_SUPERSEDED), HORIZON_EXPIRED (the facts would expire by now)"
+
+[[value]]
+name = "arb_denial"
+kind = "state"
+type = "code"
+owner = "de"
+note = "the account's one arbitration of the tick (stock-position arbitrate, atomic, in the capital order) for this request: NONE (granted), INSUFFICIENT_CASH, PENDING_EXPOSURE_LIMIT, INSTRUMENT_CONCENTRATION, SECTOR_CONCENTRATION - the first that holds after the earlier grants"
+
+# ── 8f value columns the definitions read (stock-features CATALOGUE) ─────────
+
+[[value]]
+name = "market_event_age_ns"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "now - the last material market event, ns; none observed or from the future = undecided (INPUT_STALE{market_event})"
+
+[[value]]
+name = "market_stale_ns"
+kind = "param"
+type = "number"
+owner = "de"
+note = "the market event's age that stops a request, by the request's class: 30 min for D R (ESCALATE_TIER_NS), 15 min for A E (ENTRY_BLOCK_TIER_NS)"
+
+[[value]]
+name = "setup_fire"
+kind = "feature"
+type = "bool"
+owner = "8f"
+note = "the setup kernel's fire (PE::decide on V2 packages, SE::arm_fire otherwise; scan setup_slot T1-T6)"
+
+[[value]]
+name = "setup_hold_pressure"
+kind = "feature"
+type = "bool"
+owner = "8f"
+note = "SE::hold_pressure (T4): the trigger's hold pressure, before the RVOL floor"
+
+[[value]]
+name = "trail_close"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "the trail timeframe's last completed close (the fill day's M3, then M15)"
+
+[[value]]
+name = "trail_prev_close"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "the trail timeframe's previous completed close"
+
+[[value]]
+name = "trail_high_before_last"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "the trail timeframe's highest close since the first fill, before the last bar"
+
+[[value]]
+name = "pullback_high"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "the highest of the 10 D1 bars before the first fill"
+
+[[value]]
+name = "detection_live"
+kind = "feature"
+type = "bool"
+owner = "8f"
+note = "a HEALTHY discovery fact with breakout_detected, level > 0, a known detector, 0 < detected_at <= occurred"
+
+[[value]]
+name = "setup_pair_live"
+kind = "feature"
+type = "bool"
+owner = "8f"
+note = "STRUCTURE.SETUPS / SETUPS_M15 judged and naming the rule's pair (its U causes are SETUPS_UNREADABLE, apart from the breakout's)"
+
+[[value]]
+name = "d1_close"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "the last completed D1 close"
+
+[[value]]
+name = "overheat_line"
+kind = "state"
+type = "number"
+owner = "de"
+note = "propose_structural_add's overheat line: EMA20 + floor(overheat_atr x the D1 ATR), from 8f's ema20_d1 and atr_14 (the judgment layer computes it, as a level)"
+
+# ── exit ───────────────────────────────────────────────────────────────────────
+
+[[predicate]]
+name = "adverse_disclosure"
+unknown = "skip+note"
+protective_skip_basis = "STRATEGY.md 7-1 5: assessment 없음 = 절대 발동 안 함 (disclosure.rs: an exit never fires on unknown input)"
+owner = "8f"
+note = "kernel stock_strategy::disclosure::exit_trigger_polled since the lot's entry date"
+
+[[predicate]]
+name = "deadline_passed"
+unknown = "hold"
+owner = "de"
+note = "the PM_PROTECTION deadline armed and now past it"
+
+[[predicate]]
+name = "price_le_stop"
+definition = "mark <= stop"
+unknown = "hold"
+owner = "8f"
+
+[[predicate]]
+name = "price_le_stop_raw"
+definition = "mark_raw <= stop"
+unknown = "hold"
+owner = "8f"
+
+[[predicate]]
+name = "mark_actionable"
+unknown = "skip"
+under_not = "an unknown mark cannot be acted on"
+protective_skip_basis = "an unknown mark is a mark that cannot be acted on"
+owner = "8f"
+
+[[predicate]]
+name = "pm_inputs_ready"
+unknown = "hold"
+owner = "de"
+note = "the lot can be judged at the decision price: live, qty > 0, a stop and an initial stop, risk > 0 (stock_position LotGeometry::of)"
+
+[[predicate]]
+name = "price_suspected"
+unknown = "skip"
+under_not = "judgment state the host always has (the decision print against the lot's basis): never unknown"
+protective_skip_basis = "a print the lot's basis cannot explain is no trade on it (LIVE-12 3b): nothing is decided on it; no print is no suspicion"
+owner = "de"
+note = "the decision print cannot be a trade on the lot's basis - a capital action the lot has not taken (suspect_unrebased: the hold CORPORATE_ACTION_SUSPECTED is the scheduler's record); false without a print"
+
+[[predicate]]
+name = "breakout_failed"
+unknown = "skip+note"
+protective_skip_basis = "today failed_breakout needs the frozen breakout bar (Found) and M15 bars after it; without them nothing is judged and BREAKOUT_BAR:M1_LANE_EMPTY is noted"
+owner = "8f"
+note = "kernel stock_data::confirm::failed_breakout == Confirmed"
+
+[[predicate]]
+name = "failed_breakout_applies"
+unknown = "skip"
+protective_skip_basis = "without an invalidation model or a frozen breakout mark there is no failed-breakout judgement at all (bar_step S22 today)"
+owner = "de"
+note = "the package states an invalidation model and the lot froze a breakout mark"
+
+[[predicate]]
+name = "playbook_lot"
+unknown = "skip"
+under_not = "judgment state the host always has (the package's axis): never unknown"
+owner = "de"
+note = "the lot is managed by the playbook PM (playbook::playbook_pm: a V2-factory package or a PB-EVT 1.1.x version): core invalidation replaces the anticipatory stop and the reverse signal; the variant's raises and adds replace the V4 ladder's"
+
+[[predicate]]
+name = "x_focus"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "x_known"
+unknown = "skip"
+owner = "de"
+note = "the lot froze its structure level X (entry_structure_lo)"
+
+[[predicate]]
+name = "below_streak_ge_confirm"
+unknown = "skip"
+owner = "de"
+note = "below_streak >= anticipatory.confirm"
+
+[[predicate]]
+name = "rvol_session_ge_anticipatory_min"
+definition = "tick_rvol >= anticipatory_rvol_min"
+unknown = "skip"
+owner = "8f"
+note = "today an absent or unactionable activity leaves the anticipatory stop unfired"
+
+[[predicate]]
+name = "in_close_judgement_span"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "close_window_print_actionable"
+unknown = "skip"
+under_not = "an unknown closing print is not actionable: the closing judgement holds (X_CONFIRM_NOT_READY / DATA_NOT_ACTIONABLE)"
+owner = "8f"
+
+[[predicate]]
+name = "x_confirmed"
+unknown = "skip"
+owner = "de"
+note = "the close-window print under X by the buffer on confirm_bars judged days in a row"
+
+[[predicate]]
+name = "close_window_print_lt_avg"
+definition = "close_window_print < avg_price"
+unknown = "hold"
+owner = "8f"
+
+[[predicate]]
+name = "x_judged_today"
+unknown = "skip"
+under_not = "judgment state the host always has (the lot's closing-judgement memory): never unknown"
+owner = "de"
+
+[[predicate]]
+name = "x_judged_once_a_day"
+unknown = "skip"
+under_not = "judgment state the host always has (the market's axis): never unknown"
+owner = "de"
+note = "market axis capability: the US judges X once a day (15:55 ET) and says NOT_READY; KR judges every print of the call"
+
+[[predicate]]
+name = "human_protect_full"
+unknown = "skip"
+under_not = "judgment state the host always has (the command's quantity against the lot's): never unknown"
+protective_skip_basis = "no human command = nothing to act on"
+owner = "de"
+
+[[predicate]]
+name = "human_protect_partial"
+unknown = "skip"
+protective_skip_basis = "no human command = nothing to act on"
+owner = "de"
+
+[[predicate]]
+name = "x_close_to_record"
+unknown = "skip"
+owner = "de"
+note = "the latest judged print has no actual D1 close beside it yet and that day's D1 close is actionable"
+
+# ── extended ───────────────────────────────────────────────────────────────────
+
+[[predicate]]
+name = "ext_low_present"
+unknown = "skip"
+owner = "8f"
+
+[[predicate]]
+name = "atr_at_entry_known"
+unknown = "skip"
+under_not = "judgment state the host always has (the lot's frozen ATR at entry is there or not): never unknown"
+owner = "de"
+
+[[predicate]]
+name = "ext_session_known"
+unknown = "skip"
+under_not = "judgment state the host always has (the calendar answers for the extended session or not): never unknown"
+owner = "de"
+
+[[predicate]]
+name = "ext_low_lt_stop_less_buffer"
+definition = "ext_low_session < ext_breach_line"
+unknown = "skip+note"
+protective_skip_basis = "no print of the session yet = no breach (ext_step decides nothing without ext_low; EXT_NO_PRINTS_YET is not recorded)"
+owner = "8f"
+
+[[predicate]]
+name = "account_orders_session"
+unknown = "skip"
+under_not = "judgment state the host always has (the account's configured capability): never unknown"
+owner = "de"
+note = "account axis capability: the account takes orders in this extended session (Shadow yes, KIS paper no - D6)"
+
+# ── pm (design appendix B) ─────────────────────────────────────────────────────
+# The V4 ladder's predicates are computed by the judgment layer with today's kernels, so the
+# open V4 lots keep their exact semantics: reverse_signal_fires = giveback::should_reverse_signal_exit,
+# structure_raise_ready / breakeven_raise_ready = ladder::raise_candidate's two stages,
+# the structural add's atoms = ladder::propose_structural_add's checks in their order.
+
+[[predicate]]
+name = "accumulate_lot"
+unknown = "skip"
+under_not = "judgment state the host always has (the package's grid): never unknown"
+protective_skip_basis = "an ACCUMULATE lot has no stop: there is no breach to protect against"
+owner = "de"
+note = "the package's grid is ACCUMULATE (no stop): held NO_STOP_ACCUMULATE"
+
+[[predicate]]
+name = "reverse_signal_fires"
+unknown = "skip"
+owner = "de"
+note = "giveback::should_reverse_signal_exit(lean, mfe, mark < X, axes; reverse_signal_min_mfe_r, reverse_signal_min_axes); no forecast lean = no exit, as today"
+
+[[predicate]]
+name = "structure_raise_ready"
+unknown = "skip"
+owner = "de"
+note = "raise_candidate stage 2: the daily higher low and the D1 ATR known, HL - ceil(cushion_atr * ATR) > 0 and below the mark"
+
+[[predicate]]
+name = "breakeven_raise_ready"
+unknown = "skip"
+owner = "de"
+note = "raise_candidate stages 1 / 1': break-even below the mark and (no daily higher low and the intraday low at or above break-even, or MFE >= breakeven_fallback_mfe_r)"
+
+[[predicate]]
+name = "pyramid_enabled"
+unknown = "skip"
+owner = "de"
+note = "market x package axis: the add rung is on (KR, or a playbook ladder in either market - SB-75) and the lot has a pyramid book"
+
+[[predicate]]
+name = "sleeve_swing"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "adds_lt_max"
+unknown = "skip"
+owner = "de"
+note = "adds taken < the ladder's max_adds"
+
+[[predicate]]
+name = "adds_lt_pb_max"
+unknown = "skip"
+owner = "de"
+note = "adds taken < the playbook variant's max_adds"
+
+[[predicate]]
+name = "stop_ge_avg"
+unknown = "skip"
+owner = "de"
+note = "the stop at or above the average; read on the raised stop when the add follows a raise in the tick (compose step 3)"
+
+[[predicate]]
+name = "new_high_close_and_mark"
+unknown = "skip"
+owner = "de"
+note = "the D1 close and the mark both above the prior swing high (propose_structural_add)"
+
+[[predicate]]
+name = "overheat_known"
+unknown = "skip"
+owner = "de"
+note = "the overheat line prices: EMA20 and the D1 ATR known (8f ema20_d1, atr_14)"
+
+[[predicate]]
+name = "overheat_clear"
+definition = "d1_close <= overheat_line"
+unknown = "skip"
+owner = "de"
+note = "the D1 close at or under the overheat line (propose_structural_add's overheat check)"
+
+[[predicate]]
+name = "add_qty_ge_1"
+unknown = "skip"
+owner = "de"
+note = "floor(size_ratio * the previous leg) >= 1 share"
+
+[[predicate]]
+name = "projected_stop_lt_mark"
+unknown = "skip"
+owner = "de"
+note = "the stop the add brings stays below the price"
+
+[[predicate]]
+name = "pb_risk_defined"
+unknown = "skip"
+owner = "de"
+note = "a hard stop H on the lot's scale below the average (playbook_risk)"
+
+[[predicate]]
+name = "pb_breakeven_armed"
+unknown = "skip"
+owner = "de"
+note = "MFE >= the variant's breakeven_r and (no wait for all legs, or all legs filled) - pm::raise"
+
+[[predicate]]
+name = "pb_switched"
+unknown = "skip"
+under_not = "judgment state the host always has (the variant's switch from the lot's memory: its high water and legs): never unknown"
+owner = "de"
+note = "the variant switches to its D1 moving average: switch_r reached, or break-even armed when the variant has no switch_r - pm::raise"
+
+[[predicate]]
+name = "switch_ma_known"
+unknown = "skip"
+owner = "de"
+note = "the variant's switch MA prices: 8f's ema10_d1 or ema21_d1 by its switch_ma (the level d1_ema_switch)"
+
+[[predicate]]
+name = "legs_done"
+unknown = "skip"
+owner = "de"
+note = "no ladder rung planned, working or cancel-pending (ladder_legs_done; design M6)"
+
+[[predicate]]
+name = "trail_swing_low_known"
+unknown = "skip"
+owner = "de"
+note = "the trail swing low prices: 8f's trail_swing_low (the trail timeframe's last confirmed fractal low since the fill, pivot_bars)"
+
+[[predicate]]
+name = "mom_after_first_session"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "mom_day_low_known"
+unknown = "skip"
+owner = "de"
+note = "the frozen PB-MOM first-session structure low (A10), on the lot's scale"
+
+[[predicate]]
+name = "pb_add_pullback_high_break"
+unknown = "skip"
+owner = "de"
+note = "playbook axis capability: the variant's add trigger is PullbackHighBreak (PM-PULL)"
+
+[[predicate]]
+name = "pb_add_new_high_on_volume"
+unknown = "skip"
+owner = "de"
+note = "playbook axis capability: NewHighOnVolume (PM-MOM)"
+
+[[predicate]]
+name = "pb_add_breakout_pullback_reclaim"
+unknown = "skip"
+owner = "de"
+note = "playbook axis capability: BreakoutPullbackReclaim (PM-BRK)"
+
+[[predicate]]
+name = "rvol_session_ge_min"
+definition = "tick_rvol >= rvol_min"
+unknown = "skip"
+owner = "8f"
+note = "the add triggers' RVOL (rvol_ok): no activity = not ok, as today"
+
+[[predicate]]
+name = "pullback_high_broken"
+definition = "trail_close > pullback_high AND trail_prev_close <= pullback_high"
+unknown = "skip"
+owner = "de"
+note = "the trail close above the pullback high (the highest of the 10 D1 bars before the fill) and the close before it not"
+
+[[predicate]]
+name = "new_high_close"
+definition = "trail_close > trail_high_before_last"
+unknown = "skip+note"
+owner = "de"
+note = "the trail close above the highest before it since the fill; MOM_M3_TRAIL:M1_LANE_EMPTY on the fill day without M1 (the cause of trail_close)"
+
+[[predicate]]
+name = "brk_pb_reclaim_ready"
+unknown = "skip"
+owner = "de"
+note = "the frozen breakout pivot, the D1 ATR and the buffer known"
+
+[[predicate]]
+name = "brk_pb_reclaim"
+unknown = "skip"
+owner = "8f"
+note = "kernel: the M5 reclaim of pivot +- floor(ATR/2) confirmed on the latest bar (management side)"
+
+# ── zone (design appendix A) ───────────────────────────────────────────────────
+
+[[predicate]]
+name = "zone_init_ready"
+unknown = "skip"
+owner = "de"
+note = "the lot froze X (entry_structure_lo) and has an initial stop H: without them the zone machine does nothing (zone_step returns Held, records nothing)"
+
+[[predicate]]
+name = "m15_fresh"
+unknown = "hold"
+owner = "de"
+note = "the latest completed M15 bar ended after the last one the zone machine judged"
+
+[[predicate]]
+name = "m15_close_gt_band_hi"
+definition = "m15_close > band_hi"
+unknown = "hold"
+owner = "8f"
+
+[[predicate]]
+name = "m15_close_lt_band_lo_less_buffer"
+definition = "m15_close < band_lo_less_buffer"
+unknown = "hold"
+owner = "8f"
+note = "with the level rounded up, the strict < is today's exact close * 10^4 < lo * (10^4 - b)"
+
+[[predicate]]
+name = "band_present"
+definition = "res1_ready AND res1_occurred_ns > first_fill_ns"
+unknown = "skip"
+owner = "8f"
+note = "STRUCTURE.CONFLUENCE res1 actionable, after the fill, available by now, not intraday-only, on the lot's scale"
+
+[[predicate]]
+name = "band_is_support"
+unknown = "skip"
+under_not = "judgment state the host always has (the zone memory's broken band against res1; with res1 unread band_present is false first): never unknown"
+owner = "de"
+note = "res1 is the band last broken (ids when both have one, else the edges)"
+
+[[predicate]]
+name = "band_strength_ge_tp_min"
+definition = "band_strength >= tp_min_strength"
+unknown = "skip"
+under_not = "an unknown strength is a weak band: the weak rejection's trail raise (today strong = false without a strength)"
+owner = "8f"
+note = "no strength = a weak band (strong = false today)"
+
+[[predicate]]
+name = "approach"
+definition = "trigger_close >= band_lo_less_approach"
+unknown = "hold"
+owner = "8f"
+
+[[predicate]]
+name = "band_touched"
+definition = "touched_memory OR trigger_close >= band_lo OR m15_high_since_judged >= band_lo"
+unknown = "hold"
+owner = "de"
+note = "the watched band touched before or on this bar: zone_step sets the flag before zone_decide, so a bar that first touches and closes under the band rejects on that bar (D1)"
+
+[[predicate]]
+name = "touched_now"
+definition = "trigger_close >= band_lo OR m15_high_since_judged >= band_lo"
+unknown = "hold"
+owner = "8f"
+
+[[predicate]]
+name = "close_gt_avg"
+definition = "trigger_close > avg_price"
+unknown = "hold"
+owner = "8f"
+
+[[predicate]]
+name = "machine_started"
+unknown = "skip"
+under_not = "judgment state the host always has (the ladder's rungs and the zone memory): never unknown"
+owner = "de"
+note = "the legs all done or a band already broken (D2)"
+
+[[predicate]]
+name = "sell_working"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "m5_reclaim_band"
+unknown = "skip+note"
+owner = "8f"
+note = "kernel confirm::reclaim over the broken band on M5 (M1 rolled), confirmed on the latest bar; ZONE_RETEST:M1_LANE_EMPTY without M1"
+
+[[predicate]]
+name = "adds_taken_since_pending"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "close_gt_support_band_lo"
+definition = "trigger_close > support_band_lo"
+unknown = "hold"
+owner = "8f"
+
+# ── invalid (core invalidation, map B.3) ─────────────────────────────────────
+# A condition acts once a lot: <code>_applies is the playbook's list (Invalidation::of, PB-BRK
+# with its breakout bar confirmed before the fill read as PB-BRK-PB), <code>_condition the
+# kernel's verdict on the completed bars (invalid.rs, one implementation; an input the lot
+# does not hold = the condition does not hold, as today), <code>_taken the machine's memory of
+# the codes it recorded (InvalidMemory.held).
+
+[[predicate]]
+name = "invalid_ready"
+unknown = "skip"
+owner = "de"
+note = "bar_step's gate for the core invalidation: the session open for the lot (session_ok), the bar's quality actionable, the lot filled (first_fill_ns)"
+
+[[predicate]]
+name = "legs_open"
+unknown = "skip"
+owner = "de"
+note = "a ladder rung of the lot planned, working or cancel-pending (invalid_step legs_open)"
+
+[[predicate]]
+name = "entry_bar_low_to_freeze"
+unknown = "skip"
+owner = "de"
+note = "a PB-MOM lot whose entry bar low is not frozen yet and prices now (invalid::entry_bar_low over the M1 bars to the fill)"
+
+[[predicate]]
+name = "gap_mid_to_freeze"
+unknown = "skip"
+owner = "de"
+note = "a PB-EVT lot whose gap midpoint is not frozen yet and prices now (invalid::gap_midpoint over the D1 bars)"
+
+[[predicate]]
+name = "invalid_brk_b2_applies"
+unknown = "skip"
+owner = "de"
+note = "playbook axis capability: PM_INVALID_BRK_B2 is one of the playbook's core invalidations"
+
+[[predicate]]
+name = "invalid_brk_b2_condition"
+unknown = "skip"
+owner = "8f"
+note = "F kernel - invalid.rs brk_b2: within 3 D1 bars of the breakout bar a close under the pivot before any close over pivot + ceil(1 D1 ATR). Anchors: breakout_bar, pivot."
+
+[[predicate]]
+name = "invalid_brk_b2_taken"
+unknown = "skip"
+under_not = "judgment state the host always has (the invalid machine's recorded codes): never unknown"
+owner = "de"
+note = "the invalid machine recorded PM_INVALID_BRK_B2 for the lot (it acted already)"
+
+[[predicate]]
+name = "invalid_brkpb_p2_applies"
+unknown = "skip"
+owner = "de"
+note = "playbook axis capability: PM_INVALID_BRKPB_P2 is one of the playbook's core invalidations"
+
+[[predicate]]
+name = "invalid_brkpb_p2_condition"
+unknown = "skip"
+owner = "8f"
+note = "F kernel - invalid.rs p2 (PB-BRK-PB): the pullback volume ratio (the score row pullback_volume_ratio) over 1.5. Anchors: first_fill_ns."
+
+[[predicate]]
+name = "invalid_brkpb_p2_taken"
+unknown = "skip"
+under_not = "judgment state the host always has (the invalid machine's recorded codes): never unknown"
+owner = "de"
+note = "the invalid machine recorded PM_INVALID_BRKPB_P2 for the lot (it acted already)"
+
+[[predicate]]
+name = "invalid_ret_p2_applies"
+unknown = "skip"
+owner = "de"
+note = "playbook axis capability: PM_INVALID_RET_P2 is one of the playbook's core invalidations"
+
+[[predicate]]
+name = "invalid_ret_p2_condition"
+unknown = "skip"
+owner = "8f"
+note = "F kernel - invalid.rs p2 (PB-RET): the pullback volume ratio (the score row pullback_volume_ratio) over 1.5. Anchors: first_fill_ns."
+
+[[predicate]]
+name = "invalid_ret_p2_taken"
+unknown = "skip"
+under_not = "judgment state the host always has (the invalid machine's recorded codes): never unknown"
+owner = "de"
+note = "the invalid machine recorded PM_INVALID_RET_P2 for the lot (it acted already)"
+
+[[predicate]]
+name = "invalid_ret_p3_applies"
+unknown = "skip"
+owner = "de"
+note = "playbook axis capability: PM_INVALID_RET_P3 is one of the playbook's core invalidations"
+
+[[predicate]]
+name = "invalid_ret_p3_condition"
+unknown = "skip"
+owner = "8f"
+note = "F kernel - invalid.rs ret_p3: the last 2 completed M15 closes since the fill under level * (1 - buffer), the last over X. Anchors: first_fill_ns, entry_e, x."
+
+[[predicate]]
+name = "invalid_ret_p3_taken"
+unknown = "skip"
+under_not = "judgment state the host always has (the invalid machine's recorded codes): never unknown"
+owner = "de"
+note = "the invalid machine recorded PM_INVALID_RET_P3 for the lot (it acted already)"
+
+[[predicate]]
+name = "invalid_pull_l1_applies"
+unknown = "skip"
+owner = "de"
+note = "playbook axis capability: PM_INVALID_PULL_L1 is one of the playbook's core invalidations"
+
+[[predicate]]
+name = "invalid_pull_l1_condition"
+unknown = "skip"
+owner = "8f"
+note = "F kernel - invalid.rs pull_l1: two confirmed D1 swing lows after the fill, the later lower, the latest D1 close under SMA 50. Anchors: first_fill_ns."
+
+[[predicate]]
+name = "invalid_pull_l1_taken"
+unknown = "skip"
+under_not = "judgment state the host always has (the invalid machine's recorded codes): never unknown"
+owner = "de"
+note = "the invalid machine recorded PM_INVALID_PULL_L1 for the lot (it acted already)"
+
+[[predicate]]
+name = "invalid_pull_l2_applies"
+unknown = "skip"
+owner = "de"
+note = "playbook axis capability: PM_INVALID_PULL_L2 is one of the playbook's core invalidations"
+
+[[predicate]]
+name = "invalid_pull_l2_condition"
+unknown = "skip"
+owner = "8f"
+note = "F kernel - invalid.rs pull_l2 without its legs-open check (legs_open): the latest D1 close more than 3 D1 ATR under the highest D1 high of the pullback window."
+
+[[predicate]]
+name = "invalid_pull_l2_taken"
+unknown = "skip"
+under_not = "judgment state the host always has (the invalid machine's recorded codes): never unknown"
+owner = "de"
+note = "the invalid machine recorded PM_INVALID_PULL_L2 for the lot (it acted already)"
+
+[[predicate]]
+name = "invalid_rev_r2_applies"
+unknown = "skip"
+owner = "de"
+note = "playbook axis capability: PM_INVALID_REV_R2 is one of the playbook's core invalidations"
+
+[[predicate]]
+name = "invalid_rev_r2_condition"
+unknown = "skip"
+owner = "8f"
+note = "F kernel - invalid.rs rev_r2: 3 D1 bars ended after the fill, none closed over the level (E). Anchors: first_fill_ns, entry_e."
+
+[[predicate]]
+name = "invalid_rev_r2_taken"
+unknown = "skip"
+under_not = "judgment state the host always has (the invalid machine's recorded codes): never unknown"
+owner = "de"
+note = "the invalid machine recorded PM_INVALID_REV_R2 for the lot (it acted already)"
+
+[[predicate]]
+name = "invalid_mom_m2_applies"
+unknown = "skip"
+owner = "de"
+note = "playbook axis capability: PM_INVALID_MOM_M2 is one of the playbook's core invalidations"
+
+[[predicate]]
+name = "invalid_mom_m2_condition"
+unknown = "skip"
+owner = "8f"
+note = "F kernel - invalid.rs mom_m2: the entry bar low known, the latest M15 since the fill closed under the session VWAP (turnover / volume, healthy only), the session RVOL under 1.0. Anchors: first_fill_ns, entry_bar_low."
+
+[[predicate]]
+name = "invalid_mom_m2_taken"
+unknown = "skip"
+under_not = "judgment state the host always has (the invalid machine's recorded codes): never unknown"
+owner = "de"
+note = "the invalid machine recorded PM_INVALID_MOM_M2 for the lot (it acted already)"
+
+[[predicate]]
+name = "invalid_evt_e2_applies"
+unknown = "skip"
+owner = "de"
+note = "playbook axis capability: PM_INVALID_EVT_E2 is one of the playbook's core invalidations"
+
+[[predicate]]
+name = "invalid_evt_e2_condition"
+unknown = "skip"
+owner = "8f"
+note = "F kernel - invalid.rs evt_e2: the latest D1 bar ended after the fill closed under the gap midpoint. Anchors: first_fill_ns, gap_mid."
+
+[[predicate]]
+name = "invalid_evt_e2_taken"
+unknown = "skip"
+under_not = "judgment state the host always has (the invalid machine's recorded codes): never unknown"
+owner = "de"
+note = "the invalid machine recorded PM_INVALID_EVT_E2 for the lot (it acted already)"
+
+# ── ladder (design appendix D, map C.6-C.10) ──────────────────────────────────
+# The ladder machine's subject is one rung of a lot (a leg, the main entry, a pyramid add) or
+# the lot's own entry; lot facts are the same for each of its rungs. ladder.rearm is the lot's.
+
+[[predicate]]
+name = "rung_is_leg"
+unknown = "skip"
+owner = "de"
+note = "the subject is a ladder leg (RungKind::Ladder)"
+
+[[predicate]]
+name = "rung_is_main"
+unknown = "skip"
+owner = "de"
+note = "the subject is the main entry rung (RungKind::Main)"
+
+[[predicate]]
+name = "rung_is_pyramid"
+unknown = "skip"
+owner = "de"
+note = "the subject is a pyramid add rung (RungKind::Pyramid)"
+
+[[predicate]]
+name = "rung_is_entry"
+unknown = "skip"
+under_not = "judgment state the host always has (the subject's kind): never unknown"
+owner = "de"
+note = "the subject is the lot's own entry order (PositionState::entry)"
+
+[[predicate]]
+name = "lot_terminal"
+unknown = "skip"
+owner = "de"
+note = "the lot's phase is terminal"
+
+[[predicate]]
+name = "lot_exiting_or_terminal"
+unknown = "skip"
+under_not = "judgment state the host always has (the lot's phase): never unknown"
+protective_skip_basis = "a lot leaving under a full exit has its protective sell already: the reducer keeps no deadline beside it (settle_protection)"
+owner = "de"
+note = "the lot's phase is Exiting or terminal (a sell owns its way out)"
+
+[[predicate]]
+name = "lot_open_or_reducing"
+unknown = "skip"
+owner = "de"
+note = "the lot's phase is Open or Reducing"
+
+[[predicate]]
+name = "lot_holds_shares"
+unknown = "skip"
+protective_skip_basis = "a lot holding no share has nothing to protect: the reducer arms no deadline for it"
+owner = "de"
+note = "the lot holds a share (qty > 0)"
+
+[[predicate]]
+name = "unknown_recovery"
+unknown = "skip"
+under_not = "judgment state the host always has (the lot's phase): never unknown"
+owner = "de"
+note = "the lot's phase is UnknownRecovery"
+
+[[predicate]]
+name = "contradicted"
+unknown = "skip"
+under_not = "judgment state the host always has (the lot's memory): never unknown"
+owner = "de"
+note = "the lot's books contradicted the venue (memory.contradicted)"
+
+[[predicate]]
+name = "mark_before_rebase"
+unknown = "skip"
+under_not = "judgment state the host always has (the print's instant against the lot's newest capital action): never unknown"
+owner = "de"
+note = "the print is of the old basis (LIVE-12 before_rebase): read for nothing"
+
+[[predicate]]
+name = "x_exit_decided"
+unknown = "skip"
+owner = "de"
+note = "the exit machine holds a decided EXIT_BY_AVG (XBrokenLoss / XBrokenProfit): it owns the way out"
+
+[[predicate]]
+name = "ca_suspect_active"
+unknown = "skip"
+under_not = "judgment state the host always has (the lot's memory): never unknown"
+owner = "de"
+note = "this session's prices are suspected of a capital action the lot has not taken (LIVE-12 3b ca_suspect_since)"
+
+[[predicate]]
+name = "ladder_lot"
+unknown = "skip"
+owner = "de"
+note = "the lot has a ladder plan (a starter or ladder-profile lot: memory.ladder)"
+
+[[predicate]]
+name = "profile_lot"
+unknown = "skip"
+owner = "de"
+note = "a ladder-profile lot (STR-31: profile_leg_ttl_sessions)"
+
+[[predicate]]
+name = "held_entry_withdrawal"
+unknown = "skip"
+under_not = "judgment state the host always has (the lot's entry, its profile and the scan's entry hold): never unknown"
+owner = "de"
+note = "a ladder-profile lot holding no share, its entry order open, the T4 entry hold pressing (withdraw_held_entry)"
+
+[[predicate]]
+name = "entry_is_live"
+unknown = "skip"
+owner = "de"
+note = "the lot's own entry order is Working or CancelPending (PositionState::entry_is_live)"
+
+[[predicate]]
+name = "x_model"
+unknown = "skip"
+under_not = "judgment state the host always has (the package's axis): never unknown"
+owner = "de"
+note = "the package states an invalidation model (section 4-1, the X model)"
+
+[[predicate]]
+name = "leg_partially_filled"
+unknown = "skip"
+owner = "de"
+note = "the leg ended part-filled: Reaped, 0 < filled < planned (note_partial_legs)"
+
+[[predicate]]
+name = "leg_partial_noted"
+unknown = "skip"
+under_not = "judgment state the host always has (the rung's recorded codes): never unknown"
+owner = "de"
+note = "the ladder machine recorded LADDER_LEG_PARTIAL for this rung"
+
+[[predicate]]
+name = "rearm_allowed"
+unknown = "skip"
+owner = "de"
+note = "no EXIT_BY_AVG decided, kill clear, the latest closing judgement not broken, no warn freeze, no unknown buy, ladder.rearm On (rearm_legs)"
+
+[[predicate]]
+name = "rung_rearmable"
+unknown = "skip"
+owner = "de"
+note = "nothing bought, the trigger over the stop, sent on an earlier trading day, its DAY order ended Cancelled at or after that day's session end with no cancel asked here, or withdrawn LEG_WINDOW_CLOSED (rearm_legs)"
+
+[[predicate]]
+name = "first_planned_leg"
+unknown = "skip"
+owner = "de"
+note = "the plan's first Planned ladder leg with its trigger over the stop and not traded through at or under the floor (mark <= trigger AND mark <= ladder_floor): ladder_step's leg after the under-stop and gap discards"
+
+[[predicate]]
+name = "warn_freeze"
+unknown = "skip"
+owner = "de"
+note = "a section 7-1c warn filing freezes the instrument's new legs (InstrumentGates::warn_freeze)"
+
+[[predicate]]
+name = "add_window_open"
+unknown = "skip"
+under_not = "an unknown session is not open: the request holds and a resting buy is withdrawn (today session_state unknown is not REGULAR)"
+owner = "de"
+note = "the session is REGULAR now and 60 s later (add_window_open); an unknown session is not open"
+
+[[predicate]]
+name = "entry_unfilled_window_passed"
+unknown = "skip"
+owner = "de"
+note = "a trigger entry (the entry or the main) still unfilled ENTRY_UNFILLED_CANCEL_NS after it went out (WP8 trigger_entries)"
+
+[[predicate]]
+name = "kill_engaged"
+unknown = "skip"
+owner = "de"
+note = "the kill event engages (not a release)"
+
+[[predicate]]
+name = "scenario_invalidated"
+unknown = "skip"
+owner = "de"
+note = "the candidate_closed event says the scenario was invalidated"
+
+[[predicate]]
+name = "mark_le_avg"
+definition = "mark <= avg_price"
+unknown = "skip"
+owner = "8f"
+note = "withdraw_losing_add: the print at or under the lot's average"
+
+[[predicate]]
+name = "price_le_leg_level"
+definition = "mark <= leg_trigger"
+unknown = "hold"
+owner = "de"
+note = "the price traded at or through the leg"
+
+[[predicate]]
+name = "price_gt_ladder_floor"
+definition = "mark > ladder_floor"
+unknown = "hold"
+owner = "de"
+note = "the price over the floor: a traded-through leg is kept and sent marketable"
+
+[[predicate]]
+name = "within_arming_band"
+definition = "mark <= leg_arming_ceiling"
+unknown = "hold"
+owner = "de"
+note = "the price within the arming band above the leg"
+
+[[predicate]]
+name = "leg_trigger_le_stop"
+definition = "leg_trigger <= stop"
+unknown = "hold"
+owner = "de"
+note = "the stop rose to the leg after it was planned (LADDER_UNDER_STOP)"
+
+# ── gate (map I: one chain, the class decides which rows apply) ──────────────────
+# A subject is one request: a lot's chosen sell, raise or add, or a new entry. Truth, quote and
+# VI are 8f's state codes; every boolean the gate reads of them is defined here once.
+
+[[predicate]]
+name = "class_protective"
+unknown = "skip"
+owner = "de"
+note = "the request is a protective full sell (P): the stop breach, the deadline fallback, a protective trigger, a human protective command"
+
+[[predicate]]
+name = "class_discretionary"
+unknown = "skip"
+owner = "de"
+note = "the request is a discretionary MARKET sell (D)"
+
+[[predicate]]
+name = "class_reduce"
+unknown = "skip"
+owner = "de"
+note = "the request is a LIMIT reduce (R): a take-profit or a human reduce"
+
+[[predicate]]
+name = "class_raise"
+unknown = "skip"
+owner = "de"
+note = "the request is a stop raise (S): no order"
+
+[[predicate]]
+name = "class_add"
+unknown = "skip"
+owner = "de"
+note = "the request is new risk on a held lot (A): a ladder leg, the main entry or a pyramid add"
+
+[[predicate]]
+name = "class_pyramid"
+unknown = "skip"
+owner = "de"
+note = "the A request is a pyramid add (a structural or playbook add)"
+
+[[predicate]]
+name = "class_entry"
+unknown = "skip"
+owner = "de"
+note = "the request is a new entry (E): a trigger draft or a starter"
+
+[[predicate]]
+name = "class_starter"
+unknown = "skip"
+under_not = "judgment state the host always has (the request's kind): never unknown"
+owner = "de"
+note = "the E request is a starter (plan_starters): refused it is recorded STARTER_REFUSED and held for nothing"
+
+[[predicate]]
+name = "request_extended"
+unknown = "skip"
+under_not = "judgment state the host always has (the request's kind): never unknown"
+owner = "de"
+note = "the P request answers an extended-session breach (ext_step)"
+
+[[predicate]]
+name = "request_human"
+unknown = "skip"
+under_not = "judgment state the host always has (the request's kind): never unknown"
+owner = "de"
+note = "the P or R request is a human command"
+
+[[predicate]]
+name = "unknown_buy"
+unknown = "skip"
+owner = "de"
+note = "one of the lot's buys is in an unknown state (SB-50 has_unknown_buy)"
+
+[[predicate]]
+name = "lot_exiting"
+unknown = "skip"
+under_not = "judgment state the host always has (the lot's phase): never unknown"
+owner = "de"
+note = "the lot is Exiting under a full exit (a human command binds to that sell)"
+
+[[predicate]]
+name = "manage_window"
+unknown = "skip"
+under_not = "an unknown session is not the manage window: the raise holds"
+owner = "de"
+note = "the market's manage window is open (manage_window: the lattice may decide)"
+
+[[predicate]]
+name = "matching_window"
+unknown = "skip"
+under_not = "an unknown session does not match: the sell holds"
+owner = "de"
+note = "an order may match now (matching_window)"
+
+[[predicate]]
+name = "session_regular"
+unknown = "skip"
+under_not = "an unknown session is not REGULAR - session_known false refuses it first (SESSION_UNKNOWN)"
+owner = "de"
+note = "the session is REGULAR now"
+
+[[predicate]]
+name = "session_known"
+unknown = "skip"
+under_not = "judgment state the host always has (the calendar has a verdict or not): never unknown"
+owner = "de"
+note = "the calendar has a session verdict now"
+
+[[predicate]]
+name = "ext_order_window"
+unknown = "skip"
+under_not = "an unknown extended window is not open: the protective sell holds and the deadline stays armed (ext_step)"
+owner = "de"
+note = "the extended session's window is open for the lot and the account orders in it (ext_step)"
+
+[[predicate]]
+name = "request_stop_breach"
+unknown = "skip"
+under_not = "judgment state the host always has (the request's cause): never unknown"
+owner = "de"
+note = "the P request answers a stop breach on a print (exit x3 PROTECTIVE_STOP, extended e3 AFTER_H_BREACH): the print's quality and the lattice's inputs are read for it"
+
+[[predicate]]
+name = "decision_data_actionable"
+unknown = "skip"
+under_not = "data of unknown quality is not actionable: the request holds (today's DATA_NOT_ACTIONABLE)"
+owner = "de"
+note = "the bar or print the decision read is of actionable quality"
+
+[[predicate]]
+name = "sell_ceiling_zero"
+unknown = "skip"
+owner = "de"
+note = "the lot's sell ceiling is at or under zero: shares a provisional capital action brings are not delivered yet (LIVE-12)"
+
+[[predicate]]
+name = "draining"
+unknown = "skip"
+owner = "de"
+note = "the host is draining: only protective exits are admitted"
+
+[[predicate]]
+name = "new_risk_blocked"
+unknown = "skip"
+owner = "de"
+note = "the account's new risk is blocked - kill ENGAGED or UNREADABLE, paused by a durable control, clock health, exits first, a paper account not ready (cause = its type, M8)"
+
+[[predicate]]
+name = "lot_kill_engaged"
+unknown = "skip"
+owner = "de"
+note = "the lot's kill latch is engaged"
+
+[[predicate]]
+name = "kill_scope_engaged"
+unknown = "skip"
+owner = "de"
+note = "a scoped kill covers the request's strategy or instrument (scope_block)"
+
+[[predicate]]
+name = "capital_policy_unsupported"
+unknown = "skip"
+owner = "de"
+note = "the package sizes by a capital policy other than RISK_BASED or TARGET_WEIGHT (usability)"
+
+[[predicate]]
+name = "risk_budget_unsupported"
+unknown = "skip"
+owner = "de"
+note = "the package names a risk budget with no rate here (usability)"
+
+[[predicate]]
+name = "accumulation_plan_unsupported"
+unknown = "skip"
+owner = "de"
+note = "the package names an accumulation plan not planned here (usability)"
+
+[[predicate]]
+name = "facts_missing"
+unknown = "skip"
+owner = "de"
+note = "no market facts for the instrument (usability)"
+
+[[predicate]]
+name = "facts_market_mismatch"
+unknown = "skip"
+owner = "de"
+note = "the facts are another market's (usability)"
+
+[[predicate]]
+name = "facts_scale_mismatch"
+unknown = "skip"
+owner = "de"
+note = "scenario prices or ADV are off the account's money scale (usability)"
+
+[[predicate]]
+name = "facts_adv_negative"
+unknown = "skip"
+owner = "de"
+note = "the ADV is negative (usability, CONFLICTED)"
+
+[[predicate]]
+name = "refused_today"
+unknown = "skip"
+owner = "de"
+note = "the RefusedToday state's date is the market's local date now (entry_refusals)"
+
+[[predicate]]
+name = "draft_stale"
+unknown = "skip"
+owner = "de"
+note = "the candidate record is no longer the draft's trigger: absent or closed, another scenario, an earlier tick's trigger, ordered under another intent, another entry state, before its floor, its revision exhausted (plan.rs standing: STALE_DRAFT)"
+
+[[predicate]]
+name = "draft_already_ordered"
+unknown = "skip"
+owner = "de"
+note = "the candidate is ordered under this draft's intent (standing: ALREADY_ORDERED)"
+
+[[predicate]]
+name = "draft_expired"
+unknown = "skip"
+owner = "de"
+note = "the draft's scenario expired by now - the scan's TTL closes it (standing: EXPIRED_DRAFT)"
+
+[[predicate]]
+name = "intent_registered"
+unknown = "skip"
+owner = "de"
+note = "the account's registered intents hold the draft's intent (gate 1: the candidate is only marked ordered)"
+
+[[predicate]]
+name = "starter_stale"
+unknown = "skip"
+owner = "de"
+note = "starter_standing refuses the starter draft (STARTER_STALE)"
+
+[[predicate]]
+name = "in_starter_band"
+unknown = "skip"
+owner = "8f"
+note = "the starter's price is inside its band below E (decide_starter_band, the one definition the runner, the planner and the hot set read - M17)"
+
+[[predicate]]
+name = "entry_hold_window_open"
+unknown = "skip"
+owner = "de"
+note = "the trigger was first held for its truth or quote less than TRUTH_HOLD_NS (30 s) ago, or is not held yet (hold_for_truth)"
+
+[[predicate]]
+name = "instrument_held"
+unknown = "skip"
+owner = "de"
+note = "the account holds the instrument"
+
+[[predicate]]
+name = "instrument_working"
+unknown = "skip"
+owner = "de"
+note = "the account has a working BUY on the instrument"
+
+[[predicate]]
+name = "risk_sizing"
+unknown = "skip"
+owner = "de"
+note = "the package sizes RISK_BASED"
+
+[[predicate]]
+name = "scenario_has_stop"
+unknown = "skip"
+under_not = "judgment state the host always has (the draft's scenario): never unknown"
+owner = "de"
+note = "the draft's scenario has a price stop"
+
+[[predicate]]
+name = "disclosure_blocked"
+unknown = "skip"
+owner = "de"
+note = "A11: a block-grade DART filing in the 90 days before the decision date (DisclosureGate::Blocked)"
+
+[[predicate]]
+name = "disclosure_unknown"
+unknown = "skip"
+owner = "de"
+note = "A11 cannot show the window clear: no admissible snapshot, the instrument unlisted, the feed short (DisclosureGate::Unknown; a market without the rule passes)"
+
+[[predicate]]
+name = "paper_not_tradable"
+unknown = "skip"
+owner = "de"
+note = "a paper account's tradable list does not hold the instrument"
+
+[[predicate]]
+name = "ca_unresolved"
+unknown = "skip"
+owner = "de"
+note = "a capital action of a held lot of the instrument is unresolved (LIVE-12 corporate_blocks)"
+
+[[predicate]]
+name = "replay_mode"
+unknown = "skip"
+under_not = "judgment state the host always has (the account's mode): never unknown"
+owner = "de"
+note = "the account runs in Replay mode (an unobserved quote or VI passes)"
+
+[[predicate]]
+name = "unquoted_adds"
+unknown = "skip"
+under_not = "judgment state the host always has (the account's configured capability): never unknown"
+owner = "de"
+note = "the account lets a pyramid add go out with no top of book (unquoted_adds)"
+
+[[predicate]]
+name = "reissue_backoff_holds"
+unknown = "skip"
+owner = "de"
+note = "a protective re-issue backoff still holds: same date, its refusal's axis not released, no lock lifted, now before its end (backoff_holds; an expired one is dropped)"
+
+[[predicate]]
+name = "add_live"
+unknown = "skip"
+owner = "de"
+note = "the lot's pyramid book has an add live"
+
+[[predicate]]
+name = "add_limit_off_scale"
+unknown = "skip"
+owner = "de"
+note = "the pyramid add's limit is off the account's money scale"
+
+[[predicate]]
+name = "pyramid_size_liquidity"
+unknown = "skip"
+owner = "de"
+note = "pyramid_size: the ADV 1 % clip leaves less than one share (Liquidity)"
+
+[[predicate]]
+name = "pyramid_size_notional_cap"
+unknown = "skip"
+owner = "de"
+note = "pyramid_size: the instrument's notional cap (the account's, or a ladder profile's own) leaves less than one share, or the capital base is unknown (NotionalCap)"
+
+[[predicate]]
+name = "pyramid_cash_short"
+unknown = "skip"
+owner = "de"
+note = "cash_short: the account's free cash does not hold the sized pyramid add and its fee"
+
+[[predicate]]
+name = "plan_rungs_open"
+unknown = "skip"
+owner = "de"
+note = "a main or ladder rung Working or CancelPending, or the lot's entry live: the plan stays live after withdraw_plan's discards (PyramidBook::plan_live)"
+
+[[predicate]]
+name = "entry_size_safety_deny"
+unknown = "skip"
+owner = "de"
+note = "the entry's sizing refuses SAFETY_DENY (gate 4: chase limit not placeable, limit not above the stop, STOP_TOO_WIDE, NO_INVALIDATION_LINE, PRICE_BAND_MISMATCH, ACCUMULATE_UNMANAGED, grade C) - the condition is the detail (M19: one row per code after the per-function order check)"
+
+[[predicate]]
+name = "entry_size_capital_deny"
+unknown = "skip"
+owner = "de"
+note = "the entry's sizing refuses CAPITAL_DENY (1R below one share, the notional cap, TARGET_WEIGHT caps; a starter's score refusal - a trigger's has its own rows)"
+
+[[predicate]]
+name = "entry_size_liquidity_deny"
+unknown = "skip"
+owner = "de"
+note = "the entry's sizing refuses LIQUIDITY_DENY (ADV 1 % below one share)"
+
+[[predicate]]
+name = "entry_size_data_not_ready"
+unknown = "skip"
+owner = "de"
+note = "the entry's sizing refuses DATA_NOT_READY (TARGET_WEIGHT: no decided HIDDEN_GEM.GRADE)"
+
+[[predicate]]
+name = "ledger_lt_qty"
+unknown = "skip"
+owner = "de"
+note = "the lot holds more shares than the durable lot ledger (ledger_check: escalated once an episode)"
+
+[[predicate]]
+name = "ledger_le_zero"
+unknown = "skip"
+owner = "de"
+note = "the lot holds shares and the durable lot ledger lets it sell none"
+
+[[predicate]]
+name = "reduce_qty_gt_ledger"
+unknown = "skip"
+owner = "de"
+note = "the reduce's quantity is over the durable lot ledger"
+
+[[predicate]]
+name = "truth_fresh"
+definition = "truth_state == 'MATCHED'"
+unknown = "hold"
+owner = "8f"
+note = "broker truth MATCHED and valid now; unread rows leave the gate undecided (held, the cause kept)"
+
+[[predicate]]
+name = "truth_hold_cause"
+definition = "truth_state == 'LAPSED' OR truth_state == 'MISSING' OR truth_state == 'RECOVERING'"
+unknown = "skip"
+owner = "de"
+note = "a trigger refused for this truth is held and judged again (TRUTH_HOLD_CODES) - never DIVERGED"
+
+[[predicate]]
+name = "truth_lapsed"
+definition = "truth_state == 'LAPSED'"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "truth_missing"
+definition = "truth_state == 'MISSING'"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "truth_diverged"
+definition = "truth_state == 'DIVERGED'"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "truth_recovering"
+definition = "truth_state == 'RECOVERING'"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "truth_unreadable"
+definition = "truth_state == 'UNREADABLE'"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "quote_usable"
+definition = "quote_state == 'USABLE'"
+unknown = "skip"
+under_not = "an unknown quote is not usable: the request holds (today's QuoteState Absent / Unusable)"
+owner = "de"
+note = "QuoteState::Usable"
+
+[[predicate]]
+name = "quote_present"
+definition = "quote_state != 'ABSENT'"
+unknown = "skip"
+under_not = "an unknown quote is not on record: a pyramid add with no book holds (QUOTE_UNUSABLE)"
+owner = "de"
+note = "a quote on record"
+
+[[predicate]]
+name = "quote_absent"
+definition = "quote_state == 'ABSENT'"
+unknown = "skip"
+under_not = "an unknown quote is no hold cause either (quote_hold_cause false): the row cannot hold on it"
+owner = "de"
+
+[[predicate]]
+name = "quote_ahead"
+definition = "quote_state == 'AHEAD'"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "quote_stale"
+definition = "quote_state == 'STALE'"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "quote_unhealthy"
+definition = "quote_state == 'UNHEALTHY'"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "quote_hold_cause"
+definition = "quote_state == 'ABSENT' OR quote_state == 'STALE' OR quote_state == 'UNHEALTHY'"
+unknown = "skip"
+owner = "de"
+note = "a trigger refused for this quote is held and judged again (QUOTE_HOLD_CODES) - never AHEAD"
+
+[[predicate]]
+name = "vi_active"
+definition = "vi_state == 'ACTIVE'"
+unknown = "skip"
+owner = "8f"
+note = "a VI single-price call in force"
+
+[[predicate]]
+name = "vi_recent"
+definition = "vi_state == 'RESUMING'"
+unknown = "skip"
+owner = "8f"
+note = "a VI call may have ended less than vi_resume (60 s) ago"
+
+[[predicate]]
+name = "vi_clear"
+definition = "vi_state == 'CLEAR'"
+unknown = "skip"
+under_not = "an unknown VI is not clear: a working pyramid add is withdrawn (vi_hold holds unknown, ADD_VI_HALT)"
+owner = "de"
+note = "the VI state is known and clear (NOT vi_clear = vi_hold holds: in force, resuming or unknown)"
+
+[[predicate]]
+name = "vi_unknown"
+definition = "vi_state == 'NO_SOURCE' OR vi_state == 'NO_OBSERVATION' OR vi_state == 'STALE' OR vi_state == 'UNREADABLE' OR vi_state == 'LAKE_UNREADABLE'"
+unknown = "skip"
+owner = "de"
+note = "the VI state cannot show the instrument clear"
+
+[[predicate]]
+name = "designation_blocked"
+definition = "designation_state == 'BLOCKED'"
+unknown = "skip"
+owner = "de"
+note = "A16: a KRX HARD designation in the decision date's kr_status"
+
+[[predicate]]
+name = "designation_unknown"
+definition = "designation_state == 'UNKNOWN'"
+unknown = "skip"
+owner = "de"
+note = "A16 cannot decide (a replay with no observation passes by the account axis, 8f)"
+
+[[predicate]]
+name = "vi_unobserved"
+definition = "vi_state == 'NO_SOURCE' OR vi_state == 'NO_OBSERVATION'"
+unknown = "skip"
+under_not = "an unknown VI state counts as observed: the replay exemption is not taken and vi_unknown refuses it"
+owner = "de"
+note = "no VI recorded at all (a replay passes it, vi_unobserved)"
+
+[[predicate]]
+name = "market_fresh"
+definition = "market_event_age_ns < market_stale_ns"
+unknown = "hold"
+owner = "de"
+note = "the last material market event younger than the request's class threshold; none or from the future = undecided (held, the cause kept)"
+
+# ── entry (design appendix G, map E; lifecycle/entry.rs table) ─────────────────────
+# A subject is one candidate's entry. The three guards are the package's programs evaluated
+# once on the view (evaluate_entry, Kleene): undecidable = undecided here (the inputs are the
+# causes), as the kernel's DataNotReady wait.
+
+[[predicate]]
+name = "entry_required_ready"
+unknown = "hold"
+owner = "de"
+note = "the package's required capabilities are ready for the view (Judgement: none blocked); blocked = undecided, each capability=quality a cause (plan_decision #1)"
+
+[[predicate]]
+name = "entry_invalidate"
+unknown = "hold"
+owner = "de"
+note = "the package's invalidate guard on the view (False when the entry declares none)"
+
+[[predicate]]
+name = "entry_can_arm"
+unknown = "hold"
+owner = "de"
+note = "the package's can_arm guard on the view"
+
+[[predicate]]
+name = "entry_can_trigger"
+unknown = "hold"
+owner = "de"
+note = "the package's can_trigger guard on the view"
+
+[[predicate]]
+name = "entry_fire_held"
+definition = "setup_fire AND setup_hold_pressure AND tick_rvol >= anticipatory_rvol_min"
+unknown = "skip"
+owner = "de"
+note = "the setup fired and the T4 entry hold keeps it back: hold pressure with the session RVOL at the anticipatory floor (ENTRY_HELD marker)"
+
+[[predicate]]
+name = "entry_chase_exceeded"
+unknown = "skip"
+owner = "de"
+note = "playbook_entry recorded chase_exceeded = 1: a fire the chase cap kept back (ENTRY_CHASE_EXCEEDED marker, CODEMAP A9)"
+
+[[predicate]]
+name = "entry_family_mismatch"
+unknown = "skip"
+owner = "de"
+note = "the package allows only some families and the instrument's known family is not among them (family_refusal)"
+
+[[predicate]]
+name = "entry_family_unresolved"
+unknown = "skip"
+owner = "de"
+note = "the package allows only some families, the family is not known now and UNRESOLVED is not among them (family_refusal: DATA_NOT_READY family=UNRESOLVED)"
+
+# ── scenario (design appendix E, map F9-F12, E15) ───────────────────────────────
+
+[[predicate]]
+name = "revisable_setup"
+unknown = "skip"
+owner = "de"
+note = "a WATCH or ARMED candidate of a SetupV2 package on a D1 scope (revise_setup / revise_to_support)"
+
+[[predicate]]
+name = "first_revision"
+unknown = "skip"
+owner = "de"
+note = "the scenario is at its first revision (FIRST_SCENARIO_REVISION)"
+
+[[predicate]]
+name = "has_support"
+unknown = "skip"
+under_not = "judgment state the host always has (the scenario's coordinates): never unknown"
+owner = "de"
+note = "the scenario is a support scenario (coordinates.support)"
+
+[[predicate]]
+name = "structure_floor_known"
+unknown = "skip"
+owner = "de"
+note = "the scenario's X (structure floor) is known"
+
+[[predicate]]
+name = "after_breakout_now"
+unknown = "skip"
+owner = "8f"
+note = "scan::after_breakout over the D1 bars available now (the pair's setup and timing, E, the detection instant)"
+
+[[predicate]]
+name = "after_breakout_at_ready"
+unknown = "hold"
+owner = "8f"
+note = "scan::after_breakout over the D1 bars ended by the ready instant (anchor ready_ns); U holds: an unread lane revises nothing (s1-s2 read it under NOT)"
+
+[[predicate]]
+name = "x_close_broken_since_ready"
+unknown = "skip"
+owner = "8f"
+note = "a completed D1 close since ready under X x (1 - b): setup_entry::x_broken's close leg (anchors x, ready_ns; b = the invalidation model's confirm buffer; no model = not known)"
+
+[[predicate]]
+name = "brkpb_revision_ok"
+unknown = "skip"
+owner = "de"
+note = "setup_scenario_v2 at AfterBreakout answers a PB-BRK-PB scenario (the factory, kept as computation)"
+
+[[predicate]]
+name = "brkpb_revision_refused"
+unknown = "skip"
+owner = "de"
+note = "setup_scenario_v2 at AfterBreakout refuses (any refusal but CalendarUnknown)"
+
+[[predicate]]
+name = "next_support_found"
+unknown = "hold"
+owner = "de"
+note = "next_support_v2 finds the next support band under min(X, the latest close), depth + 1 (the factory); U holds: a factory that could not answer (CalendarUnknown, an input missing) neither revises nor closes (S7-7's s2c reads it under NOT)"
+
+[[predicate]]
+name = "next_support_refused"
+unknown = "skip"
+owner = "de"
+note = "next_support_v2 refuses (any refusal but CalendarUnknown)"
+
+[[predicate]]
+name = "trigger_break_first"
+unknown = "skip"
+owner = "8f"
+note = "the trigger lane's latest completed bar closes under the trigger's break line and the bars before it did not, the touch since ready known (scan weakened_link, breakout_geometry)"
+
+# ── candidate (design appendix E; map E, F2-F8, H9, H11, H14) ─────────────────────
+
+[[predicate]]
+name = "signal_live"
+definition = "detection_live OR setup_pair_live"
+unknown = "skip"
+owner = "de"
+note = "a live detection the package's rule counts: the breakout fact, or the setups fact naming the rule's pair (discovery F.2)"
+
+[[predicate]]
+name = "signal_recordable"
+unknown = "skip"
+owner = "de"
+note = "the identity's newest candidate is not open, was not discovered from this detection or a later one and did not close at or after the decision instant; an M15 pair's daily candidate is not open (discovery F.2)"
+
+[[predicate]]
+name = "in_discovery_universe"
+unknown = "skip"
+owner = "de"
+note = "the instrument is in the market's discovery universe (gate_kr_discoveries / gate_us_discoveries)"
+
+[[predicate]]
+name = "package_stepping"
+unknown = "skip"
+owner = "de"
+note = "the package steps entries (Package::steps): a DISCOVERED candidate is observed"
+
+[[predicate]]
+name = "intraday_scope"
+unknown = "skip"
+owner = "de"
+note = "the candidate is of an M15 setup scope"
+
+[[predicate]]
+name = "intraday_superseded_by_d1"
+unknown = "skip"
+owner = "de"
+note = "the daily judgment of the session the M15 candidate was detected in names its pair (intraday_end)"
+
+[[predicate]]
+name = "intraday_session_ended"
+unknown = "skip"
+owner = "de"
+note = "the session the M15 candidate was detected in has ended (intraday_end)"
+
+[[predicate]]
+name = "entry_open_for_expiry"
+unknown = "skip"
+owner = "de"
+note = "the entry is WATCH, ARMED or TRIGGERED"
+
+[[predicate]]
+name = "scenario_expired"
+unknown = "skip"
+owner = "de"
+note = "now is at or after the scenario's expiry"
+
+[[predicate]]
+name = "entry_triggered"
+unknown = "skip"
+owner = "de"
+note = "the entry is TRIGGERED"
+
+[[predicate]]
+name = "trigger_unregistered"
+unknown = "skip"
+owner = "de"
+note = "no registered intent carries the TRIGGERED draft (release_unplanned at a restart)"
+
+[[predicate]]
+name = "entry_score_coverage_low"
+unknown = "skip"
+owner = "de"
+note = "the entry's score refuses by its coverage (below_threshold: SCORE_COVERAGE_LOW)"
+
+[[predicate]]
+name = "entry_score_below_threshold"
+unknown = "skip"
+owner = "de"
+note = "the entry's score is under its rule's threshold (below_threshold: SCORE_BELOW_THRESHOLD)"
+
+[[predicate]]
+name = "compose_attach"
+definition = "compose_outcome == 'ATTACH'"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "compose_structure_lost"
+definition = "compose_outcome == 'STRUCTURE_LOST'"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "compose_superseded"
+definition = "compose_outcome == 'SUPERSEDED'"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "compose_expired"
+definition = "compose_outcome == 'HORIZON_EXPIRED'"
+unknown = "skip"
+owner = "de"
+
+# ── arbitration (design appendix F, A7) ─────────────────────────────────────────
+
+[[predicate]]
+name = "trigger_planned_same_instrument"
+unknown = "skip"
+owner = "de"
+note = "a trigger request of the same instrument is in this tick's batch (A7: one request per instrument, the trigger before the starter)"
+
+[[predicate]]
+name = "instrument_claimed_earlier"
+unknown = "skip"
+owner = "de"
+note = "a request earlier in the capital order passed the gate on the same instrument (one position per instrument whatever pair or package, STR-31 2-1; plan.rs claimed)"
+
+[[predicate]]
+name = "beyond_frame_budget"
+unknown = "skip"
+owner = "de"
+note = "the request falls after the execution outbox's frame budget in the capital order (within_budget); the requests within it are arbitrated again"
+
+[[predicate]]
+name = "arb_competing"
+unknown = "skip"
+owner = "de"
+note = "the request alone would have been granted (Contest::competitor): its denial names a competing opportunity"
+
+[[predicate]]
+name = "arb_insufficient_cash"
+definition = "arb_denial == 'INSUFFICIENT_CASH'"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "arb_pending_exposure_limit"
+definition = "arb_denial == 'PENDING_EXPOSURE_LIMIT'"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "arb_instrument_concentration"
+definition = "arb_denial == 'INSTRUMENT_CONCENTRATION'"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "arb_sector_concentration"
+definition = "arb_denial == 'SECTOR_CONCENTRATION'"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "arb_denied"
+definition = "arb_denial != 'NONE'"
+unknown = "skip"
+owner = "de"
+
+# ── level functions (design 7-2) ──────────────────────────────────────────────
+# A level a freeze action names reads its frozen value once frozen (the machine's memory);
+# before that it prices as it does now.
+
+[[level]]
+name = "h_prime"
+
+[[level]]
+name = "hl_less_cushion"
+
+[[level]]
+name = "breakeven"
+
+[[level]]
+name = "trail_swing_low"
+note = "8f's trail_swing_low: the trail timeframe's last confirmed fractal low since the fill (pivot_bars)"
+
+[[level]]
+name = "d1_ema_switch"
+note = "8f's ema10_d1 or ema21_d1, by the variant's switch_ma"
+
+[[level]]
+name = "mom_day_low"
+
+[[level]]
+name = "m15_swing_low_since_fill"
+
+[[level]]
+name = "x_prime"
+
+[[level]]
+name = "entry_bar_low"
+note = "PB-MOM: the low of the M1 bar of the first fill (invalid::entry_bar_low); frozen by invalid.freeze_entry_bar_low"
+
+[[level]]
+name = "rev_r2_raise"
+note = "PB-REV R2: the spring's low X as it stands when invalid.rev_r2 first holds; frozen then (InvalidMark.raise_to)"
+
+[[level]]
+name = "brk_b2_raise"
+note = "PB-BRK B2: the breakout band floor pivot - ceil(0.5 D1 ATR) - the cushion (the zone's, else X - the initial stop); frozen by invalid.brk_b2 when it first holds (InvalidMark.raise_to)"
+
+[[level]]
+name = "gap_mid"
+note = "PB-EVT: the gap midpoint (prior close + gap open) / 2 (invalid::gap_midpoint); frozen by invalid.freeze_gap_mid"
+
+[[level]]
+name = "revised_legs"
+note = "D3: a held lot's new E and legs under the band the zone broke, priced by the playbook axis and sized within the remaining risk budget and the instrument's 30 % cap (stock-position LadderRevised checks them again)"

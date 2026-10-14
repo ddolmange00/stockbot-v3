@@ -1,0 +1,167 @@
+# The entry machine (design appendix G; map E). The kernel table (stock-strategy
+# lifecycle/entry.rs 136-165, state x outcome) row for row, the outcome being classify's over
+# the three guards: invalidate true decides first; a guard left undecidable leaves the step
+# undecided (the kernel's Wait(DataNotReady): the inputs are the causes, no state moves); WATCH
+# arms on Armed and on Triggered alike (one step never crosses two states) but not while
+# can_trigger is undecidable; ARMED disarms to WATCH when can_arm stops holding.
+#
+# Event: scan (the scan's evaluation of a WATCH or ARMED candidate on a view; TRIGGERED and on
+# belong to capital, execution and management - the default row). A step that arms is
+# followed by one more step on the same input from ARMED (plan_decision #4): the host decides
+# the entry again; the effector writes the arm link for WATCH -> ARMED and the entry intent
+# (the draft, its three links and records) for ARMED -> TRIGGERED. The family gate refuses
+# only what would arm or trigger. A wait is written when its marker changes (marked_wait, the
+# effector); a wait of an X-model candidate may also weaken the scenario (scenario s7).
+# States: Watch - Armed - Triggered - OrderPending - Active (stock_domain EntryState).
+
+[table]
+machine = "entry"
+version = "entry.2026-10-14.1"
+events = ["scan"]
+params = ["anticipatory_rvol_min"]
+
+[[row]]
+id = "blocked"
+state = ["Watch", "Armed"]
+event = "scan"
+when = "NOT entry_required_ready"
+do = ["record(DATA_NOT_READY)"]
+code = "DATA_NOT_READY"
+
+[[row]]
+id = "invalidate"
+state = ["Watch", "Armed"]
+event = "scan"
+when = "entry_invalidate"
+next = "Watch"
+do = ["record(THESIS_INVALIDATED)", "candidate.close(THESIS_INVALIDATED)"]
+code = "THESIS_INVALIDATED"
+
+# ── WATCH ───────────────────────────────────────────────────────────────────────────
+
+[[row]]
+id = "w_held"
+state = ["Watch"]
+event = "scan"
+when = "NOT entry_can_arm AND entry_fire_held"
+do = ["record(ENTRY_HELD)"]
+code = "ENTRY_HELD"
+
+[[row]]
+id = "w_chase"
+state = ["Watch"]
+event = "scan"
+when = "NOT entry_can_arm AND entry_chase_exceeded"
+do = ["record(ENTRY_CHASE_EXCEEDED)"]
+code = "ENTRY_CHASE_EXCEEDED"
+
+[[row]]
+id = "w_wait"
+state = ["Watch"]
+event = "scan"
+when = "NOT entry_can_arm"
+do = ["record(ENTRY_NOT_TRIGGERED)"]
+code = "ENTRY_NOT_TRIGGERED"
+
+[[row]]
+id = "w_family"
+state = ["Watch"]
+event = "scan"
+when = "entry_can_arm AND (entry_can_trigger OR NOT entry_can_trigger) AND entry_family_mismatch"
+do = ["record(FAMILY_MISMATCH)"]
+code = "FAMILY_MISMATCH"
+
+[[row]]
+id = "w_family_unresolved"
+state = ["Watch"]
+event = "scan"
+when = "entry_can_arm AND (entry_can_trigger OR NOT entry_can_trigger) AND entry_family_unresolved"
+do = ["record(DATA_NOT_READY)"]
+code = "DATA_NOT_READY"
+
+[[row]]
+id = "w_arm"
+state = ["Watch"]
+event = "scan"
+when = "entry_can_arm AND (entry_can_trigger OR NOT entry_can_trigger)"
+next = "Armed"
+
+# ── ARMED ───────────────────────────────────────────────────────────────────────────
+
+[[row]]
+id = "a_held"
+state = ["Armed"]
+event = "scan"
+when = "NOT entry_can_arm AND entry_fire_held"
+next = "Watch"
+do = ["record(ENTRY_HELD)"]
+code = "ENTRY_HELD"
+
+[[row]]
+id = "a_chase"
+state = ["Armed"]
+event = "scan"
+when = "NOT entry_can_arm AND entry_chase_exceeded"
+next = "Watch"
+do = ["record(ENTRY_CHASE_EXCEEDED)"]
+code = "ENTRY_CHASE_EXCEEDED"
+
+[[row]]
+id = "a_disarm"
+state = ["Armed"]
+event = "scan"
+when = "NOT entry_can_arm"
+next = "Watch"
+do = ["record(ENTRY_NOT_TRIGGERED)"]
+code = "ENTRY_NOT_TRIGGERED"
+
+[[row]]
+id = "a_held_armed"
+state = ["Armed"]
+event = "scan"
+when = "NOT entry_can_trigger AND entry_fire_held"
+do = ["record(ENTRY_HELD)"]
+code = "ENTRY_HELD"
+
+[[row]]
+id = "a_chase_armed"
+state = ["Armed"]
+event = "scan"
+when = "NOT entry_can_trigger AND entry_chase_exceeded"
+do = ["record(ENTRY_CHASE_EXCEEDED)"]
+code = "ENTRY_CHASE_EXCEEDED"
+
+[[row]]
+id = "a_wait"
+state = ["Armed"]
+event = "scan"
+when = "NOT entry_can_trigger"
+do = ["record(ENTRY_NOT_TRIGGERED)"]
+code = "ENTRY_NOT_TRIGGERED"
+
+[[row]]
+id = "a_family"
+state = ["Armed"]
+event = "scan"
+when = "entry_can_trigger AND entry_family_mismatch"
+do = ["record(FAMILY_MISMATCH)"]
+code = "FAMILY_MISMATCH"
+
+[[row]]
+id = "a_family_unresolved"
+state = ["Armed"]
+event = "scan"
+when = "entry_can_trigger AND entry_family_unresolved"
+do = ["record(DATA_NOT_READY)"]
+code = "DATA_NOT_READY"
+
+[[row]]
+id = "a_trigger"
+state = ["Armed"]
+event = "scan"
+when = "entry_can_trigger"
+next = "Triggered"
+
+[[row]]
+id = "default"
+when = "TRUE"

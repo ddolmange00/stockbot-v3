@@ -1,0 +1,25 @@
+[package]
+name = "stock-judge"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "stock_judge"
+path = "src/lib.rs"
+
+# The judgment layer (docs/research/2026-10-14-judgment-layer-design.md). One-way dependencies
+# only (STAGE-BOUNDARIES §1): domain, the strategy crate's guard language, the position reducer
+# (from the compose/effector step on) — never stock-host or stock-stream.
+[dependencies]
+stock-domain = { path = "../stock-domain" }
+stock-strategy = { path = "../stock-strategy" }
+# The reason registry (84, wk/84-desk baa4788ad): the loader's code catalogue (src/reasons.rs).
+stock-reasons = { path = "../stock-reasons" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+thiserror = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }

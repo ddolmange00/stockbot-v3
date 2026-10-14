@@ -1,0 +1,117 @@
+# The zone machine's resistance side (design appendix A, zone_decide / zone_step): a held
+# playbook lot watching the nearest resistance band (STRUCTURE.CONFLUENCE res1).
+# The zone machine is four independent sub-machines - zone.resist (this), zone.support (the band
+# last broken), zone.add (the add a zone event asks for) and zone.tp (a strong rejection's
+# take-profit waiting to go) - so a watch, a retest and a pending take-profit run side by side
+# (A6), as the sidecar fields do today.
+#
+# States: Idle - Watching (a band near) - Touched (the band touched since the watch began). Only a
+# touched band rejects (D1): band_touched counts this bar's touch, as zone_step sets the flag
+# before zone_decide. Event: bar (the trigger timeframe's closed bar - the zone machine
+# runs in bar_step); the M15 rows read m15_fresh. The breakout and the acted rejections revise the
+# scenario through compose (strengthen r1, weaken r3-r5; one writer).
+
+[table]
+machine = "zone.resist"
+version = "zone.resist.2026-10-14.1"
+params = ["rvol_min", "tp_min_strength"]
+events = ["bar"]
+
+[[row]]
+id = "r0"
+event = "bar"
+when = "NOT zone_init_ready"
+
+[[row]]
+id = "r1"
+state = ["Watching", "Touched"]
+event = "bar"
+when = "m15_fresh AND m15_close_gt_band_hi AND rvol_session_ge_min"
+next = "Idle"
+do = [
+  "raise_stop(h_prime)",
+  "set_x(x_prime)",
+  "withdraw_legs(LEGS_WITHDRAWN_ON_ZONE_BREAKOUT)",
+  "set(zone.support, Broken)",
+  "set(zone.add, PendingBreakout)",
+  "record(ZONE_BREAKOUT)",
+  "emit(zone_rev)",
+  "emit(zone_lo)",
+  "emit(zone_hi)",
+  "emit(zone_strength)",
+  "emit(zone_x)",
+  "emit(zone_h)",
+  "emit(zone_m5_close_over_hi)",
+]
+code = "PM_ZONE_BREAKOUT"
+
+[[row]]
+id = "r2"
+state = ["Watching", "Touched"]
+event = "bar"
+when = "band_touched AND m15_fresh AND m15_close_lt_band_lo_less_buffer AND NOT machine_started"
+next = "Idle"
+do = ["record(ZONE_REJECT_BEFORE_START)"]
+code = "ZONE_REJECT_BEFORE_START"
+
+[[row]]
+id = "r3"
+state = ["Watching", "Touched"]
+event = "bar"
+when = "band_touched AND m15_fresh AND m15_close_lt_band_lo_less_buffer AND machine_started AND band_strength_ge_tp_min AND close_gt_avg"
+next = "Idle"
+do = [
+  "sell.discretionary(TAKE_PROFIT)",
+  "set(zone.tp, Pending)",
+  "record(ZONE_REJECT)",
+  "emit(zone_strong)",
+  "emit(zone_take_profit)",
+]
+code = "PM_TP_ZONE_REJECT"
+
+[[row]]
+id = "r4"
+state = ["Watching", "Touched"]
+event = "bar"
+when = "band_touched AND m15_fresh AND m15_close_lt_band_lo_less_buffer AND machine_started AND band_strength_ge_tp_min AND NOT close_gt_avg"
+next = "Idle"
+do = ["record(ZONE_REJECT)", "emit(zone_strong)"]
+code = "ZONE_REJECT"
+
+[[row]]
+id = "r5"
+state = ["Watching", "Touched"]
+event = "bar"
+when = "band_touched AND m15_fresh AND m15_close_lt_band_lo_less_buffer AND machine_started AND NOT band_strength_ge_tp_min"
+next = "Idle"
+do = ["raise_stop(m15_swing_low_since_fill)", "record(ZONE_REJECT)", "emit(zone_trail)"]
+code = "PM_ZONE_REJECT"
+
+[[row]]
+id = "r6"
+state = ["Watching"]
+event = "bar"
+when = "band_touched"
+next = "Touched"
+
+[[row]]
+id = "r7"
+state = ["Idle"]
+event = "bar"
+when = "band_present AND NOT band_is_support AND approach AND touched_now"
+next = "Touched"
+do = ["record(ZONE_WATCH)", "emit(zone_rev)", "emit(zone_lo)", "emit(zone_hi)", "emit(zone_strength)", "emit(zone_x)", "emit(zone_h)"]
+code = "ZONE_WATCH"
+
+[[row]]
+id = "r8"
+state = ["Idle"]
+event = "bar"
+when = "band_present AND NOT band_is_support AND approach"
+next = "Watching"
+do = ["record(ZONE_WATCH)", "emit(zone_rev)", "emit(zone_lo)", "emit(zone_hi)", "emit(zone_strength)", "emit(zone_x)", "emit(zone_h)"]
+code = "ZONE_WATCH"
+
+[[row]]
+id = "default"
+when = "TRUE"

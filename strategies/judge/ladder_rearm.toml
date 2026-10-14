@@ -1,0 +1,27 @@
+# The ladder's re-arm latch (map C7.3, C10.1; RearmOff): one per lot. An X-model lot never
+# re-arms a leg again once a kill engaged on it (a resumption is a new decision, not the
+# release) or once its candidate's scenario closed - the first of the two is kept. The ladder's
+# rearm_allowed reads it (On). States: On - OffKill - OffScenarioClosed.
+
+[table]
+machine = "ladder.rearm"
+version = "ladder.rearm.2026-10-14.1"
+events = ["kill", "candidate_closed"]
+
+[[row]]
+id = "k1"
+state = ["On"]
+event = "kill"
+when = "x_model AND kill_engaged"
+next = "OffKill"
+
+[[row]]
+id = "c1"
+state = ["On"]
+event = "candidate_closed"
+when = "x_model"
+next = "OffScenarioClosed"
+
+[[row]]
+id = "default"
+when = "TRUE"

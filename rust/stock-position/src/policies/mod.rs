@@ -101,6 +101,7 @@ use crate::state::{PositionPhase, PositionState, PyramidBook, Sleeve};
 pub mod breakeven;
 pub mod focus;
 pub mod forecast;
+pub mod geometry;
 pub mod giveback;
 pub mod ladder;
 pub mod protective;
@@ -109,6 +110,7 @@ pub mod take_profit;
 pub mod time_stop;
 pub mod trail;
 
+pub use geometry::LotGeometry;
 use ladder::{LadderFacts, LadderParams};
 use pyramid::{PyramidInputs, PyramidParams, PyramidVerdict};
 
@@ -710,50 +712,29 @@ impl StrategyPolicy {
         {
             return Err(PositionError::ScaleMismatch("manage_facts.scale"));
         }
-        if last.scale() != scale {
-            return Err(PositionError::ScaleMismatch("market_data.last"));
-        }
-
         // A §7-1 stop rule needs a stop and a positive 1R distance. `ACCUMULATE`
         // has neither by design (§7-2 "종목별 하드 스탑 없음"), so this policy —
-        // which is the §7-1 SWING lattice — proposes nothing for it.
-        let (Some(stop), Some(initial_stop)) = (state.stop(), state.initial_stop()) else {
+        // which is the §7-1 SWING lattice — proposes nothing for it. After an add,
+        // R is measured from the stop the add re-anchored ([`LotGeometry::of`]).
+        let Some(geometry) = LotGeometry::of(
+            state,
+            *last,
+            self.facts.get().high_water,
+            self.facts.get().risk_anchor_stop,
+        )?
+        else {
             return Ok(None);
-        };
-        // After an add, R is measured from the stop the add re-anchored —
-        // when that anchor is a real stop of this lot (at or above the initial
-        // one) still below its cost; anything else keeps the entry's R.
-        let anchor = match self.facts.get().risk_anchor_stop {
-            Some(anchor)
-                if anchor.raw() >= initial_stop.raw() && anchor.raw() < state.avg_price().raw() =>
-            {
-                anchor
-            }
-            _ => initial_stop,
-        };
-        let risk = state
-            .avg_price()
-            .raw()
-            .checked_sub(anchor.raw())
-            .ok_or(PositionError::Overflow("policy.per_share_risk"))?;
-        if risk <= 0 {
-            return Ok(None);
-        }
-
-        let high_water = match self.facts.get().high_water {
-            Some(high) if high.raw() > last.raw() => high,
-            _ => *last,
         };
 
         Ok(Some(ManageInputs {
             facts: &self.facts,
             params: &self.params,
             scale,
-            entry: state.avg_price(),
-            mark: *last,
-            stop,
-            high_water,
-            per_share_risk: Price::new(risk, scale)?,
+            entry: geometry.entry,
+            mark: geometry.mark,
+            stop: geometry.stop,
+            high_water: geometry.high_water,
+            per_share_risk: geometry.per_share_risk,
             swing_low: trail::structure_trail_lo(*structure_low, Some(*last)),
             qty_open: state.qty(),
             sleeve: state.sleeve(),

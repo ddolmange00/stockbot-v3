@@ -1,0 +1,237 @@
+//! The machines the shipped tables are for (design §3, `strategies/judge`): each a state enum
+//! and a [`Machine`] whose id is its table document's `machine` and whose states are the
+//! table's spellings. The host decides with these, and [`crate::tableset::TableSet`] loads one
+//! table for each.
+
+use crate::table::Machine;
+
+macro_rules! machine {
+    (
+        $(#[$doc:meta])*
+        $name:ident, $state:ident, $id:literal,
+        [$($(#[$variant_doc:meta])* $variant:ident),+ $(,)?]
+    ) => {
+        $(#[$doc])*
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub struct $name;
+
+        #[doc = concat!("The states of the `", $id, "` machine.")]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum $state {
+            $($(#[$variant_doc])* $variant),+
+        }
+
+        impl Machine for $name {
+            const ID: &'static str = $id;
+            type State = $state;
+
+            fn states() -> &'static [(&'static str, $state)] {
+                &[$((stringify!($variant), $state::$variant)),+]
+            }
+        }
+    };
+}
+
+machine!(
+    /// A held lot's exits (design appendix C): the protective triggers, the discretionary
+    /// exits, the closing judgement of `X`.
+    Exit, ExitState, "exit",
+    [
+        /// Held, no exit decided.
+        Holding,
+        /// `X` broke on the close under the average: EXIT_BY_AVG_STOP_LOSS kept until it goes.
+        XBrokenLoss,
+        /// `X` broke on the close at or over the average: EXIT_BY_AVG_TAKE_PROFIT kept.
+        XBrokenProfit,
+        /// A starter lot whose scenario closed invalidated: its exit wanted until a sell goes.
+        StarterExitWanted,
+    ]
+);
+
+machine!(
+    /// A held lot's extended-session breach (design appendix C, ext_step).
+    Extended, ExtendedState, "extended",
+    [
+        /// No breach.
+        Quiet,
+        /// A breach the account can sell in.
+        Breached,
+        /// A breach the account cannot order in: judged again at the regular open.
+        BreachedUnorderable,
+    ]
+);
+
+machine!(
+    /// A held lot's management (design appendix B): the V4 ladder and the playbook variants.
+    Pm, PmState, "pm",
+    [
+        /// The one state: everything it keeps is memory.
+        Live,
+    ]
+);
+
+machine!(
+    /// The zone's resistance side (design appendix A).
+    ZoneResist, ZoneResistState, "zone.resist",
+    [
+        /// No band watched.
+        Idle,
+        /// A band near, watched.
+        Watching,
+        /// The watched band touched.
+        Touched,
+    ]
+);
+
+machine!(
+    /// The band the zone broke (design appendix A).
+    ZoneSupport, ZoneSupportState, "zone.support",
+    [
+        /// No band broken.
+        None,
+        /// A band broken.
+        Broken,
+        /// The broken band retested.
+        Retested,
+    ]
+);
+
+machine!(
+    /// The add a zone event asks for (design appendix A).
+    ZoneAdd, ZoneAddState, "zone.add",
+    [
+        /// No add pending.
+        None,
+        /// The breakout's add pending.
+        PendingBreakout,
+        /// The retest's add pending.
+        PendingRetest,
+    ]
+);
+
+machine!(
+    /// A strong rejection's take-profit waiting to go (design appendix A, A3).
+    ZoneTp, ZoneTpState, "zone.tp",
+    [
+        /// None waiting.
+        None,
+        /// The take-profit sells again on each bar until it goes or the close falls to the
+        /// average.
+        Pending,
+    ]
+);
+
+machine!(
+    /// A held playbook lot's core invalidation (map B.3).
+    Invalid, InvalidState, "invalid",
+    [
+        /// The one state: the conditions taken are its recorded codes.
+        Watching,
+    ]
+);
+
+machine!(
+    /// One rung of a lot - a leg, the main entry, a pyramid add - or the lot's own entry
+    /// (design appendix D); its state is the reducer's rung status.
+    Ladder, RungState, "ladder",
+    [
+        /// Planned, no order.
+        Planned,
+        /// Its order works.
+        Working,
+        /// A cancel asked.
+        CancelPending,
+        /// Filled.
+        Filled,
+        /// Ended by the venue (expired, cancelled).
+        Reaped,
+        /// Written off.
+        Discarded,
+    ]
+);
+
+machine!(
+    /// A lot's re-arm latch (map C7.3, C10.1).
+    LadderRearm, LadderRearmState, "ladder.rearm",
+    [
+        /// Legs may be re-armed.
+        On,
+        /// Off for good: a kill engaged on the lot.
+        OffKill,
+        /// Off for good: the candidate's scenario closed.
+        OffScenarioClosed,
+    ]
+);
+
+machine!(
+    /// One request through the gates (map I).
+    Gate, GateState, "gate",
+    [
+        /// Judged fresh.
+        Requested,
+        /// A trigger held for its broker truth.
+        HeldTruth,
+        /// A trigger held for its quote.
+        HeldQuote,
+        /// The venue refused the lot's own entry this session.
+        RefusedToday,
+    ]
+);
+
+machine!(
+    /// A candidate's entry (design appendix G; lifecycle/entry.rs).
+    Entry, EntryState, "entry",
+    [
+        /// Watched.
+        Watch,
+        /// Armed.
+        Armed,
+        /// Triggered: capital, execution and management take over.
+        Triggered,
+        /// Its order pending.
+        OrderPending,
+        /// Its lot active.
+        Active,
+    ]
+);
+
+machine!(
+    /// A candidate's or a held lot's scenario: its one writer (design appendix E).
+    Scenario, ScenarioState, "scenario",
+    [
+        /// The scenario as composed.
+        Own,
+        /// Revised to its breakout's pullback.
+        BrkPb,
+        /// Revised to a support band.
+        Support,
+        /// Closed.
+        Closed,
+    ]
+);
+
+machine!(
+    /// A candidate identity (design appendix E).
+    Candidate, CandidateState, "candidate",
+    [
+        /// No open candidate for the identity.
+        Absent,
+        /// Discovered.
+        Discovered,
+        /// Observed, no scenario yet.
+        Observing,
+        /// A scenario attached.
+        ScenarioReady,
+        /// Closed.
+        Closed,
+    ]
+);
+
+machine!(
+    /// One sized request in an account's arbitration (design appendix F).
+    Arbitration, ArbitrationState, "arbitration",
+    [
+        /// The one state.
+        Requested,
+    ]
+);

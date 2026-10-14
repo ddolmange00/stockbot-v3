@@ -1,0 +1,105 @@
+# The candidate machine (design appendix E; map E1-E6, E18, F2-F8, H9, H11, H14). One subject
+# per candidate identity (package, instrument, scope, horizon). The rows are the kernels'
+# results -> the next state: discovery's signal and composition, the scan's observe and expiry,
+# the restart's release. A move other machines ask for is their action on the registry
+# (candidate.close, candidate.release_trigger, candidate.invalidate - entry, scenario, gate,
+# ladder, exit); the order moves (mark_ordered, mark_active, release_order) are the effector's.
+# The scan decides the candidate before its entry: an expired one closes before it is stepped.
+# States: Absent (no open candidate for the identity yet) - Discovered - Observing -
+# ScenarioReady - Closed (the reason is the close's).
+#
+# Events: discovery (the discovery pass on the instrument's view: intraday ends first, then
+# the composition of an OBSERVING candidate), scan (the scan's view), clock (the timer),
+# restart (the runner's boot).
+
+[table]
+machine = "candidate"
+version = "candidate.2026-10-14.1"
+events = ["discovery", "scan", "clock", "restart"]
+
+[[row]]
+id = "d1"
+state = ["Absent", "Closed"]
+event = "discovery"
+when = "signal_live AND signal_recordable AND in_discovery_universe"
+next = "Discovered"
+
+[[row]]
+id = "o1"
+state = ["Discovered"]
+event = "scan"
+when = "package_stepping"
+next = "Observing"
+
+[[row]]
+id = "i1"
+state = ["Observing", "ScenarioReady"]
+event = "discovery"
+when = "intraday_scope AND intraday_superseded_by_d1"
+next = "Closed"
+do = ["candidate.close(SUPERSEDED)"]
+code = "SUPERSEDED_BY_D1"
+
+[[row]]
+id = "i2"
+state = ["Observing", "ScenarioReady"]
+event = "discovery"
+when = "intraday_scope AND intraday_session_ended"
+next = "Closed"
+do = ["candidate.close(HORIZON_EXPIRED)"]
+code = "INTRADAY_SETUP_EXPIRED"
+
+[[row]]
+id = "c1"
+state = ["Observing"]
+event = "discovery"
+when = "compose_attach"
+next = "ScenarioReady"
+
+[[row]]
+id = "c2"
+state = ["Observing"]
+event = "discovery"
+when = "compose_structure_lost"
+next = "Closed"
+do = ["candidate.close(STRUCTURE_LOST)"]
+code = "STRUCTURE_LOST"
+
+[[row]]
+id = "c3"
+state = ["Observing"]
+event = "discovery"
+when = "compose_superseded"
+next = "Closed"
+do = ["candidate.close(SUPERSEDED)"]
+code = "DETECTION_SUPERSEDED"
+
+[[row]]
+id = "c4"
+state = ["Observing"]
+event = "discovery"
+when = "compose_expired"
+next = "Closed"
+do = ["candidate.close(HORIZON_EXPIRED)"]
+code = "HORIZON_EXPIRED"
+
+[[row]]
+id = "e1"
+state = ["ScenarioReady"]
+event = ["scan", "clock"]
+when = "entry_open_for_expiry AND scenario_expired"
+next = "Closed"
+do = ["record(EXPIRED)", "candidate.close(HORIZON_EXPIRED)"]
+code = "EXPIRED"
+
+[[row]]
+id = "r1"
+state = ["ScenarioReady"]
+event = "restart"
+when = "entry_triggered AND trigger_unregistered"
+do = ["candidate.release_trigger(TRIGGER_UNPLANNED_AT_RESTART)"]
+code = "TRIGGER_UNPLANNED_AT_RESTART"
+
+[[row]]
+id = "default"
+when = "TRUE"
