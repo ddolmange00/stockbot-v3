@@ -2293,6 +2293,88 @@ fn stage1_layer(root: &Path, inst: &Instrument) -> (Option<Stage1>, Option<Sourc
     }
 }
 
+/// The analysis the page serves ([`layered`]).
+pub struct Layered {
+    /// The deep analysis over stage 1, stage 1 alone, or the deep analysis alone.
+    pub stored: Stored,
+    /// The stage-1 layer, when the market has one holding the instrument.
+    pub stage1: Option<Stage1>,
+    /// Why `analysis.stage1` is blank ([`stage1_reason`]).
+    pub stage1_why: Value,
+    /// The stage-1 partition read (`None` when the market has no stage-1 snapshot yet).
+    pub file: Option<SourceFile>,
+}
+
+/// Lays the stored deep analysis ([`load`]) over the stage-1 layer — price/financial groups from
+/// the newer layer, the valuation stage 1's whenever it states one (`read::merge_deep`), deep
+/// sections from the deep document — or serves stage 1 alone, or the deep document alone. A
+/// stage-1 lake that cannot be read now turns a missing deep analysis into an unreadable one.
+/// Every reader of the stored analysis goes through here, so the page and the P-01 drawer
+/// ([`super::quick`]) show the same document (lead 6e 2026-10-14).
+pub fn layered(root: &Path, inst: &Instrument, stored: Stored) -> Layered {
+    let (stage1, file) = stage1_layer(root, inst);
+    let stage1_error = file
+        .as_ref()
+        .filter(|f| matches!(f.status, SourceStatus::Unreadable))
+        .and_then(|f| f.blank_reason.clone());
+    let stage1_why = stage1_reason(stage1.is_some(), file.as_ref());
+    let stored = match (stored, stage1_error) {
+        (Stored::Missing, Some(error)) => Stored::Unreadable(error),
+        (stored, _) => stored,
+    };
+    let stored = match (stored, &stage1) {
+        (Stored::Loaded(map), Some(layer)) => {
+            Stored::Loaded(stock_analysis::read::merge_deep(&map, &layer.doc).0)
+        }
+        (Stored::Missing | Stored::Unreadable(_), Some(layer)) => {
+            Stored::Loaded(layer.doc.clone())
+        }
+        (stored, None) => stored,
+    };
+    Layered {
+        stored,
+        stage1,
+        stage1_why,
+        file,
+    }
+}
+
+/// The side files with the scores ([`refdata::instrument_extras`]) on the served document's
+/// analysis. The stage-1 layer renames the analysis `<deep>+universe:…`; the scores producer
+/// computes from the deep analysis alone and never writes that id, so the analysis gate hides
+/// the scores of nearly every layered instrument. The scores are the deep analysis' own: read
+/// them on its id and say so (`analysis_basis`), with their own as-of (`pit_cutoff`).
+pub fn extras_with_scores(
+    root: &Path,
+    inst: &Instrument,
+    map: &Map<String, Value>,
+) -> InstrumentExtras {
+    // `revision` names the producer version; the analysis itself is `analysis_id`.
+    let analysis_id = map.get("analysis_id").and_then(Value::as_str);
+    let mut extras = refdata::instrument_extras(root, inst, analysis_id, true);
+    if extras.horizon.is_null()
+        && let Some(deep) = map
+            .get("stage1")
+            .and_then(|s| s.get("deep_analysis_id"))
+            .and_then(Value::as_str)
+        && Some(deep) != analysis_id
+    {
+        let own = refdata::instrument_extras(root, inst, Some(deep), true);
+        if let Value::Object(mut horizon) = own.horizon {
+            horizon.insert("analysis_basis".into(), json!("DEEP_ANALYSIS"));
+            horizon.insert("analysis_id".into(), json!(deep));
+            extras.horizon = Value::Object(horizon);
+            extras.sleeves = own.sleeves;
+            extras.scores_reason = None;
+            if extras.metric_evaluations.is_null() {
+                extras.metric_evaluations = own.metric_evaluations;
+                extras.metric_reason = own.metric_reason;
+            }
+        }
+    }
+    extras
+}
+
 fn read_with(
     root: &Path,
     names: &NameIndex,
@@ -2311,72 +2393,29 @@ fn read_with(
     } else {
         None
     };
-    let (stage1, stage1_file) = stage1_layer(root, inst);
-    let stage1_error = stage1_file
-        .as_ref()
-        .filter(|f| matches!(f.status, SourceStatus::Unreadable))
-        .and_then(|f| f.blank_reason.clone());
-    let stage1_why = stage1_reason(stage1.is_some(), stage1_file.as_ref());
+    let Layered {
+        stored,
+        stage1,
+        stage1_why,
+        file: stage1_file,
+    } = layered(root, inst, stored);
     files.extend(stage1_file);
-    let stored = match (stored, stage1_error) {
-        (Stored::Missing, Some(error)) => Stored::Unreadable(error),
-        (stored, _) => stored,
-    };
-    // The deep analysis over stage 1 (price/financial groups from the newer layer, deep sections
-    // from the deep document), stage 1 alone, or the deep document alone.
-    let layered: Option<Map<String, Value>> = match (&stored, &stage1) {
-        (Stored::Loaded(map), Some(layer)) => {
-            Some(stock_analysis::read::merge_deep(map, &layer.doc).0)
-        }
-        (Stored::Missing | Stored::Unreadable(_), Some(layer)) => Some(layer.doc.clone()),
-        _ => None,
-    };
-    let stored = match layered {
-        Some(doc) => Stored::Loaded(doc),
-        None => stored,
-    };
     let (analysis, mut identity, mut body_value, missing_why) = match &stored {
         Stored::Loaded(map) => {
             let doc = Doc::new(map);
             let extras = match section {
                 Section::Overview | Section::News | Section::Flow | Section::Financials => {
-                    // `revision` names the producer version; the analysis itself is `analysis_id`.
-                    let analysis_id = map.get("analysis_id").and_then(Value::as_str);
-                    let mut extras = refdata::instrument_extras(
-                        root,
-                        inst,
-                        analysis_id,
-                        matches!(
-                            section,
-                            Section::Overview | Section::News | Section::Financials
-                        ),
-                    );
-                    // The stage-1 layer renames the analysis `<deep>+universe:…`; the scores
-                    // producer computes from the deep analysis alone and never writes that id,
-                    // so the gate above hides the scores of nearly every layered instrument.
-                    // The scores are the deep analysis' own: read them on its id and say so
-                    // (`analysis_basis`), with their own as-of (`pit_cutoff`).
-                    if matches!(section, Section::Overview | Section::News)
-                        && extras.horizon.is_null()
-                        && let Some(deep) = map
-                            .get("stage1")
-                            .and_then(|s| s.get("deep_analysis_id"))
-                            .and_then(Value::as_str)
-                        && Some(deep) != analysis_id
-                    {
-                        let own = refdata::instrument_extras(root, inst, Some(deep), true);
-                        if let Value::Object(mut horizon) = own.horizon {
-                            horizon.insert("analysis_basis".into(), json!("DEEP_ANALYSIS"));
-                            horizon.insert("analysis_id".into(), json!(deep));
-                            extras.horizon = Value::Object(horizon);
-                            extras.sleeves = own.sleeves;
-                            extras.scores_reason = None;
-                            if extras.metric_evaluations.is_null() {
-                                extras.metric_evaluations = own.metric_evaluations;
-                                extras.metric_reason = own.metric_reason;
-                            }
-                        }
-                    }
+                    let mut extras = if matches!(section, Section::Overview | Section::News) {
+                        extras_with_scores(root, inst, map)
+                    } else {
+                        // The analysis is `analysis_id` (`revision` names the producer version).
+                        refdata::instrument_extras(
+                            root,
+                            inst,
+                            map.get("analysis_id").and_then(Value::as_str),
+                            section == Section::Financials,
+                        )
+                    };
                     // Stage 1 judges every instrument against its whole market's sector: its
                     // verdicts replace the stored per-analysis ones (a deep analysis' scores
                     // compared it with the few hundred other deep analyses only).

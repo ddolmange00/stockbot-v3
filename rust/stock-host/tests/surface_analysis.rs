@@ -2871,6 +2871,43 @@ fn stage1_layer_serves_instruments_without_a_deep_analysis() {
     // The stored deep analysis stays authoritative for its own sections; its newer price stands.
     let (data, _) = overview::read(root, &fx.names, &kr_samsung(), Section::Overview).unwrap();
     assert_eq!(data["analysis"]["stage1"]["price_from_stage1"], false);
+    // P-01 reads the page's layered document (lead 6e 10-14): the drawer's valuation is the
+    // stage-1 one the page shows, never the deep document's own, and the layer is a source.
+    {
+        let mut materializer = Materializer::new(
+            root,
+            Arc::new(Hub::default()),
+            ProcessFacts {
+                bind: "127.0.0.1:0".into(),
+                started_at_us: 0,
+                poll: Duration::from_millis(1000),
+                assets: root.join("dist"),
+                runtime: fx.config.clone(),
+            },
+        );
+        materializer.prime();
+        let store = materializer.store();
+        warm(store.instrument(), root);
+        let (drawer, drawer_files) = quick::read(&store, &kr_samsung(), ANALYSIS_NOW_US).unwrap();
+        let page = &data["body"]["valuation"]["value"];
+        let header = &drawer["header"]["valuation"]["value"];
+        // The page's valuation is stage 1's (`merge_deep`), so agreeing is not the deep one twice.
+        assert!(
+            page["fundamentals_revision"]
+                .as_str()
+                .is_some_and(|r| r.starts_with("valuation_inputs:")),
+            "{page}"
+        );
+        let keys = ["per", "pbr", "eps", "bps", "per_basis", "pbr_basis", "fundamentals_revision"];
+        for key in keys {
+            assert_eq!(header[key], page[key], "{key}: drawer {header} page {page}");
+        }
+        assert!(
+            drawer_files
+                .iter()
+                .any(|f| f.name == "analysis_universe" && f.status.code() == "OK")
+        );
+    }
     // Its own id: the stored scores are this analysis' scores.
     assert!(data["body"]["horizon_scores"].is_object());
     assert_eq!(

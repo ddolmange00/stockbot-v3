@@ -5,8 +5,10 @@
 //! instruments (the §21 atlas memberships, three per group). Built from the
 //! same readers as the page ([`super::overview`], [`super::chart`],
 //! [`super::bot`]) and the atlas relations ([`atlas::relations`]), so the
-//! drawer, the page and the map never disagree; `source.kind` is `COMPOSITE`
-//! and `source.files` lists every file read.
+//! drawer, the page and the map never disagree — the analysis is the page's
+//! layered document ([`overview::layered`]: the deep analysis over stage 1, the
+//! valuation stage 1's); `source.kind` is `COMPOSITE` and `source.files` lists
+//! every file read.
 
 use serde_json::{Map, Value, json};
 
@@ -172,6 +174,9 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
     // The same semantic join as the page (plan/UI.md §24) — drawer and page agree.
     let semantic = store.semantic();
     let (stored, analysis_file) = overview::load(store.instrument().root(), inst)?;
+    // The page's document (lead 6e 10-14): the header's valuation is the page's stage-1 one.
+    let layered = overview::layered(store.instrument().root(), inst, stored);
+    let stored = layered.stored;
     let (chart_data, chart_files) = chart::read(store.instrument(), inst, MINI_BARS)?;
     let (bot_data, bot_files) = bot::read(store.runtime_config(), &names, inst, now_us)?;
     let (name, name_reason) = overview::dictionary_name(&names, inst);
@@ -189,12 +194,8 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
                     .unwrap_or(Value::Null)
             };
             let snapshot = doc.block("market_snapshot", "price_bars");
-            let extras = crate::surface_http::refdata::instrument_extras(
-                store.instrument().root(),
-                inst,
-                map.get("analysis_id").and_then(Value::as_str),
-                true,
-            );
+            // The scores on the deep analysis' id when stage 1 renamed it — the page's own reading.
+            let extras = overview::extras_with_scores(store.instrument().root(), inst, map);
             if extras.horizon["filing_surface"].is_object() {
                 assessment_files.extend(extras.files.iter().cloned());
             }
@@ -260,7 +261,7 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
             });
             (header, lead, recent, Value::Null)
         }
-        Stored::Missing | Stored::Unreadable(_) => (
+        Stored::Missing => (
             Value::Null,
             None,
             Vec::new(),
@@ -271,6 +272,8 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
                     .unwrap_or_else(|| "종목분석 정본 없음".to_string())
             ),
         ),
+        // The deep document's own reason, or the stage-1 lake's when that read failed.
+        Stored::Unreadable(reason) => (Value::Null, None, Vec::new(), json!(reason)),
     };
 
     let first_card = bot_data["scenario_cards"]
@@ -323,6 +326,7 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
     blank::reason_nulls(&mut mini, |key| mini_reason(&chart_data, key));
 
     let mut files = vec![analysis_file];
+    files.extend(layered.file);
     files.extend(chart_files);
     files.extend(bot_files);
     files.extend(atlas_files);
