@@ -30,9 +30,9 @@
 //! settled}`: `from` and the requested `to` are its `ENTRY_PM_INTENT` link's `risk_budget_from` /
 //! `risk_budget_to` (de f29b8c378, owner-decision 9 — the add raises the lot's 1R), each at its own
 //! scale; the add raises it only for what it bought (de 8d380f734), so `to` is the lot's latest
-//! `RISK_BUDGET_SETTLED` record after the add resolved (`manage_hold_record`, cause `HUMAN_ADD`,
-//! detail `text` = `<from>-><to>` raw at that scale, `settled: true`) when there is one, else the
-//! requested one. Absent when the link states none.
+//! `RISK_BUDGET_SETTLED` record of that add (`manage_hold_record`, cause `HUMAN_ADD`, detail
+//! `intent_id` = the add's intent — de 8ae0e5da4 — and `text` = `<from>-><to>` raw at that scale,
+//! `settled: true`) when there is one, else the requested one. Absent when the link states none.
 //!
 //! A file before generation 26 has no `code` column: its rows read with `code` null (only
 //! protective handoffs then — no `ISSUED` or `REFUSED` row exists before it).
@@ -274,9 +274,9 @@ fn read_handoff(
 }
 
 /// The 1R move of a person's add `intent_id` on lot `position_id` (module doc): its
-/// `ENTRY_PM_INTENT` link's numbers, the requested `to` replaced by the lot's latest
-/// `RISK_BUDGET_SETTLED` since the add resolved (`resolved_at_ns`); `None` without the link or its
-/// two numbers.
+/// `ENTRY_PM_INTENT` link's numbers, the requested `to` replaced by that add's
+/// `RISK_BUDGET_SETTLED` record on the lot (matched by its `intent_id`; `resolved_at_ns` bounds it
+/// to after the add resolved); `None` without the link or its two numbers.
 fn risk_budget(
     conn: &Connection,
     intent_id: &str,
@@ -313,8 +313,9 @@ fn risk_budget(
         .query_row(
             "SELECT detail_json FROM manage_hold_record WHERE position_id = ?1 \
              AND reason = 'RISK_BUDGET_SETTLED' AND cause = 'HUMAN_ADD' AND decided_at_ns >= ?2 \
+             AND json_extract(detail_json, '$.intent_id') = ?3 \
              ORDER BY decided_at_ns DESC, ordinal DESC LIMIT 1",
-            params![position_id, resolved_at_ns],
+            params![position_id, resolved_at_ns, intent_id],
             |r| r.get(0),
         )
         .optional()?;
@@ -711,12 +712,16 @@ mod tests {
             json!({"from": "10000", "to": "18000", "requested": "18000", "settled": false}),
             "{added}"
         );
-        // de 8d380f734: its order ended with shares unbought — the 1R settles lower.
+        // de 8d380f734: its order ended with shares unbought — the 1R settles lower; a later add's
+        // settle on the same lot is not this add's (de 8ae0e5da4: matched by intent_id).
         Connection::open(dir.join(read::RUNTIME_DB))
             .unwrap()
             .execute(
                 "INSERT INTO manage_hold_record VALUES ('#KR-LIVE-1', 1800000000000000001, 0, \
-                 'HUMAN_ADD', 'RISK_BUDGET_SETTLED', '{\"text\":\"18000->13200\"}')",
+                 'HUMAN_ADD', 'RISK_BUDGET_SETTLED', \
+                 '{\"intent_id\":\"pm:KR-LIVE-1:L-1:HUMAN_ADD:1\",\"text\":\"18000->13200\"}'), \
+                 ('#KR-LIVE-1', 1800000000000000009, 0, 'HUMAN_ADD', 'RISK_BUDGET_SETTLED', \
+                 '{\"intent_id\":\"pm:KR-LIVE-1:L-1:HUMAN_ADD:2\",\"text\":\"30000->25000\"}')",
                 [],
             )
             .unwrap();
