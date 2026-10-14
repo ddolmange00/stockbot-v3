@@ -11,20 +11,38 @@
 //! | `extended` | `Quiet` / `BreachedUnorderable` (D6, the lot's `ext_unorderable`) | — | — |
 //! | `gate.freeze` (`g13w` holds its adds, `ladder` `w1` withdraws its working rungs) | `Frozen` / `Clear` | the filing: `filing`, `receipt_date`, `title`, `category`, `severity`, `source` | — |
 //!
-//! Every row names the hash of the table it is judged by (`gate.freeze`: the gate's). The last
-//! chosen row and what each other row waits for are the effector's to state; until it does,
-//! `last` is absent and `waiting` empty — never a guess.
+//! Every row names the hash of the table it is judged by (`gate.freeze`: the gate's).
+//!
+//! # Last decision and waits (lead 6e 10-15)
+//!
+//! The effector keeps a trace of each machine it decides for a lot — and of each rung the
+//! ladder decides — at every decision ([`Traces`], `judge::decide_lot`, `rung::ladder_on`):
+//!
+//! * `last` — the row chosen other than the default row that states a code: the chain's, else
+//!   the first independent one's. Its atoms are the truth (`{atom: {truth: T|F|U, causes?}}`), its
+//!   owner the registry's (`stock_judge::table::owner_of`). A decision that chose none keeps the
+//!   last there was.
+//! * `waiting` — what each other row of the state waits for on the event decided
+//!   (`stock_judge::waiting`): `[{row, owner, code, blocking: [{atom, truth, causes?}]}]`, one
+//!   entry a branch of its condition; replaced at every decision.
+//!
+//! A rung's trace goes in its entry of the `ladder` row's `rungs` (`last`, `waiting`). A machine
+//! with no row of its own (the scenario's) states nothing; one not yet decided since the
+//! runtime started states what the runner last committed ([`ManageRuntime::seed_traces`]), else
+//! no last and no waits — never a guess.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
 use serde_json::{Map, Value, json};
-use stock_judge::Machine;
 use stock_judge::machines::{Extended, ExtendedState, Ladder, RungState};
+use stock_judge::table::owner_of;
+use stock_judge::{AtomMatrix, AtomTruth, Decisions, Machine, Outcome, Subject, Table};
 use stock_position::RungStatus;
 
 use super::{ManageError, ManageRuntime, ManagedLot};
-use crate::execution::{JudgeEntityKind, JudgeViewRow};
+use crate::execution::{JudgeEntityKind, JudgeLastDecision, JudgeViewRow};
 
 /// The machine id of a lot's warn-freeze row.
 pub const FREEZE_MACHINE: &str = "gate.freeze";
@@ -79,6 +97,207 @@ impl ManageRuntime {
     pub fn table_hashes(&self) -> BTreeMap<&'static str, String> {
         self.judgment.fingerprint()
     }
+
+    /// What the effector kept of `position_id`'s decisions (module doc, "Last decision and
+    /// waits"); `None` for a lot it has kept nothing of.
+    pub fn traces(&self, position_id: &str) -> Option<&LotTraces> {
+        self.traces.get(position_id)
+    }
+
+    /// Seeds the traces from the rows the runner last committed (`judge_view`, read at boot and
+    /// at a resync): a restarted runtime states what was stated until its machines decide
+    /// again. A lot's rows replace what was kept of it; rows of a lot the runtime does not hold
+    /// are passed over.
+    pub fn seed_traces(&mut self, rows: &[JudgeViewRow]) {
+        for row in rows {
+            if row.entity_kind != JudgeEntityKind::Lot
+                || !self.book.lots.contains_key(&row.entity_id)
+            {
+                continue;
+            }
+            let lot = self.traces.entry(row.entity_id.clone()).or_default();
+            if row.machine == Ladder::ID
+                && let Some(Value::Array(rungs)) = row.state_args.get("rungs")
+            {
+                for rung in rungs {
+                    // A rung stated with no trace keeps none: the same bytes after a restart.
+                    let Some(id) = rung.get("id").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    if rung.get("waiting").is_none() && rung.get("last").is_none() {
+                        continue;
+                    }
+                    let last = rung
+                        .get("last")
+                        .and_then(|last| serde_json::from_value(last.clone()).ok());
+                    let waiting = rung
+                        .get("waiting")
+                        .filter(|waiting| waiting.is_array())
+                        .cloned()
+                        .unwrap_or_else(|| Value::Array(Vec::new()));
+                    lot.rungs.insert(id.to_owned(), Trace { last, waiting });
+                }
+            }
+            lot.machines.insert(
+                row.machine.clone(),
+                Trace {
+                    last: row.last.clone(),
+                    waiting: row.waiting.clone(),
+                },
+            );
+        }
+    }
+
+    /// Keeps what one successful call's decisions traced (module doc), and nothing of a lot the
+    /// runtime no longer holds.
+    pub(super) fn keep_traces(&mut self, traces: Traces) {
+        for (position_id, key, last, waiting) in traces.0.into_inner() {
+            let lot = self.traces.entry(position_id).or_default();
+            let kept = match key {
+                TraceKey::Machine(machine) => lot.machines.entry(machine.to_owned()).or_default(),
+                TraceKey::Rung(rung) => lot.rungs.entry(rung).or_default(),
+            };
+            if last.is_some() {
+                kept.last = last;
+            }
+            kept.waiting = waiting;
+        }
+        let book = &self.book;
+        self.traces.retain(|id, _| book.lots.contains_key(id));
+    }
+}
+
+/// What a machine of a lot — or one rung of its ladder — last decided and what its rows wait
+/// for, as its `judge_view` row states them (module doc, "Last decision and waits").
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trace {
+    /// The last row chosen other than the default row that states a code; `None` until one.
+    pub last: Option<JudgeLastDecision>,
+    /// What each other row of the state waits for, on the event last decided (an array).
+    pub waiting: Value,
+}
+
+impl Default for Trace {
+    fn default() -> Trace {
+        Trace {
+            last: None,
+            waiting: Value::Array(Vec::new()),
+        }
+    }
+}
+
+/// What the effector kept of one lot: its machines' traces by machine id, its rungs' by rung id.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LotTraces {
+    /// By machine id (`pm`, `exit`, `zone.resist` …).
+    pub machines: BTreeMap<String, Trace>,
+    /// By rung id (the `ladder` row's `rungs`).
+    pub rungs: BTreeMap<String, Trace>,
+}
+
+/// Whose trace a decision keeps: a machine of the lot, or one rung of its ladder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum TraceKey {
+    /// A machine, by its id.
+    Machine(&'static str),
+    /// A rung, by its id.
+    Rung(String),
+}
+
+/// The traces one management call's decisions keep — a lot's position id, whose, the last
+/// decision chosen (none = keep the one there was) and the waits — kept by the runtime once the
+/// call succeeds ([`ManageRuntime::keep_traces`]). Written through a shared reference: the
+/// decision sites hold the call's other parts.
+#[derive(Debug, Default)]
+pub(super) struct Traces(RefCell<Vec<(String, TraceKey, Option<JudgeLastDecision>, Value)>>);
+
+impl Traces {
+    /// Keeps `key`'s trace on `position_id` from `decided`, subject `index` of `subject`'s
+    /// matrix `atoms` on `table`, at `at_ns` (module doc).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn record<M: Machine>(
+        &self,
+        position_id: &str,
+        key: TraceKey,
+        table: &Table<M>,
+        subject: &Subject<M>,
+        index: usize,
+        decided: &Decisions<M>,
+        atoms: &AtomMatrix,
+        at_ns: i64,
+    ) {
+        let owner = owner_of(M::ID);
+        let chain = match &decided.chain {
+            Outcome::Decided(decision) if decision.code.is_some() => Some(decision),
+            _ => None,
+        };
+        let last = chain
+            .or_else(|| {
+                decided
+                    .independent
+                    .iter()
+                    .find(|decision| decision.code.is_some())
+            })
+            .and_then(|decision| {
+                Some(JudgeLastDecision {
+                    row: decision.row.clone(),
+                    owner: owner.to_owned(),
+                    code: decision.code.clone()?,
+                    truth: Value::Object(
+                        decision
+                            .explanation
+                            .atoms
+                            .iter()
+                            .map(|atom| (atom.atom.clone(), atom_truth(atom)))
+                            .collect(),
+                    ),
+                    at_ns,
+                })
+            });
+        let waiting = stock_judge::waiting(table, subject, index, atoms)
+            .into_iter()
+            .map(|waits| {
+                let blocking: Vec<Value> = waits
+                    .blocking
+                    .iter()
+                    .map(|atom| {
+                        let mut blocking = Map::new();
+                        blocking.insert("atom".to_owned(), Value::from(atom.atom.clone()));
+                        if let Value::Object(truth) = atom_truth(atom) {
+                            blocking.extend(truth);
+                        }
+                        Value::Object(blocking)
+                    })
+                    .collect();
+                json!({
+                    "row": waits.row,
+                    "owner": owner,
+                    "code": waits.code,
+                    "blocking": blocking,
+                })
+            })
+            .collect();
+        self.0
+            .borrow_mut()
+            .push((position_id.to_owned(), key, last, Value::Array(waiting)));
+    }
+}
+
+/// One atom's truth as the display states it: `{truth: T|F|U, causes?}`.
+fn atom_truth(atom: &AtomTruth) -> Value {
+    let mut truth = Map::new();
+    truth.insert(
+        "truth".to_owned(),
+        Value::from(match atom.truth {
+            Some(true) => "T",
+            Some(false) => "F",
+            None => "U",
+        }),
+    );
+    if !atom.causes.is_empty() {
+        truth.insert("causes".to_owned(), json!(atom.causes));
+    }
+    Value::Object(truth)
 }
 
 /// One machine's row before it is a [`JudgeViewRow`]: state, arguments, memory, table.
@@ -119,7 +338,8 @@ impl ManagedLot {
     /// The lot's `judge_view` rows (module doc), by machine id, each stated at `decided_at_ns`.
     /// `tables` = [`ManageRuntime::table_hashes`]; `freeze` = the warn freeze the runner read for
     /// the lot, `None` = none (no filing since the entry, a market without the rule, or input
-    /// that cannot decide — what the runner acts on: no freeze).
+    /// that cannot decide — what the runner acts on: no freeze); `traces` = what the effector
+    /// kept of its decisions ([`ManageRuntime::traces`]).
     ///
     /// # Errors
     ///
@@ -129,6 +349,7 @@ impl ManagedLot {
         &self,
         tables: &BTreeMap<&'static str, String>,
         freeze: Option<&LotFreeze>,
+        traces: Option<&LotTraces>,
         decided_at_ns: i64,
     ) -> Result<Vec<JudgeViewRow>, ManageError> {
         let (judge, _) = super::sidecar::split(&self.memory)
@@ -166,6 +387,19 @@ impl ManagedLot {
                         "state".to_owned(),
                         Value::from(spelt::<Ladder>(rung_state(rung.status()))?),
                     );
+                    // The rung's own last decision and waits (design appendix D).
+                    if let Some(trace) =
+                        traces.and_then(|traces| traces.rungs.get(&rung.id().to_string()))
+                    {
+                        if let Some(last) = &trace.last {
+                            fields.insert(
+                                "last".to_owned(),
+                                serde_json::to_value(last)
+                                    .map_err(|error| ManageError::Snapshot(error.to_string()))?,
+                            );
+                        }
+                        fields.insert("waiting".to_owned(), trace.waiting.clone());
+                    }
                 }
                 stated.push(value);
             }
@@ -219,17 +453,19 @@ impl ManagedLot {
                     ))
                 })?
                 .clone();
+            let trace = traces.and_then(|traces| traces.machines.get(&machine));
             rows.push(JudgeViewRow {
                 entity_kind: JudgeEntityKind::Lot,
                 entity_id: self.position_id.clone(),
                 account_id: self.account.account_id().to_owned(),
                 instrument_id: self.state.instrument_id().as_str().to_owned(),
-                machine,
                 state: statement.state,
                 state_args: Value::Object(statement.args),
                 memory: statement.memory,
-                last: None,
-                waiting: Value::Array(Vec::new()),
+                last: trace.and_then(|trace| trace.last.clone()),
+                waiting: trace
+                    .map_or_else(|| Value::Array(Vec::new()), |trace| trace.waiting.clone()),
+                machine,
                 table_hash,
                 decided_at_ns,
             });

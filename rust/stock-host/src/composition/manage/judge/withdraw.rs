@@ -45,7 +45,7 @@ pub(in crate::composition::manage) fn withdraw_tick(
         now,
     };
     let mut cancels = Vec::new();
-    for acted in ladder_on(judgment, lot, scope, EVENT, sources)? {
+    for acted in ladder_on(judgment, &work.traces, lot, scope, EVENT, sources)? {
         for action in &acted.actions {
             match action.verb {
                 Verb::Cancel => {

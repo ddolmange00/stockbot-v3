@@ -1107,7 +1107,7 @@ fn a_starter_lots_judge_view_has_one_ladder_row_with_every_rung() {
     let lot = Lot::open();
     let managed = lot.manage.lot(&lot.position_id).expect("lot");
     let rows = managed
-        .judge_view(&lot.manage.table_hashes(), None, kst(10, 0, 1))
+        .judge_view(&lot.manage.table_hashes(), None, None, kst(10, 0, 1))
         .expect("rows");
     let ladders: Vec<_> = rows.iter().filter(|row| row.machine == "ladder").collect();
     let [ladder] = ladders.as_slice() else {

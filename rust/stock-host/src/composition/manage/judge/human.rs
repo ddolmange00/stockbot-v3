@@ -14,9 +14,7 @@ use stock_data::calendar::{MarketCalendar, SessionState};
 use stock_domain::numeric::Price;
 use stock_domain::time::Pit4;
 use stock_judge::machines::Exit;
-use stock_judge::{
-    Machine, MachineDecisions, Outcome, RaiseContext, Subject, Verb, decide_batch, settle,
-};
+use stock_judge::{Machine, MachineDecisions, Outcome, RaiseContext, Subject, Verb, settle};
 use stock_position::ExitReason;
 
 use super::super::{
@@ -27,7 +25,7 @@ use super::effect::{self, Feed, Issuer, Sell, Under};
 use super::lot::LotCtx;
 use super::memory::{exit_state, set_exit_state};
 use super::request::{SellClass, SellOrigin, SellRequest};
-use super::{LotLanes, hold_unjudged, lot_sources, matrix};
+use super::{LotLanes, decide_lot, hold_unjudged, lot_sources, matrix};
 
 /// The command `request` for `lot` (module doc).
 pub(in crate::composition::manage) fn human_tick(
@@ -93,17 +91,17 @@ pub(in crate::composition::manage) fn human_tick(
             sources,
             now,
         )?;
-        decide_batch(
+        decide_lot(
+            &work.traces,
+            lot,
             &judgment.set().exit,
-            &[Subject {
+            Subject {
                 state: before,
                 event: Some("human".to_owned()),
-            }],
+            },
             &judged.atoms,
+            now,
         )?
-        .into_iter()
-        .next()
-        .ok_or(ManageError::Internal("an exit decision for no lot"))?
     };
     hold_unjudged(work, lot, protect_cause(request, lot), &decided);
     if let Outcome::Decided(decision) = &decided.chain

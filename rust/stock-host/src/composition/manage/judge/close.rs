@@ -27,9 +27,7 @@ use stock_domain::numeric::Price;
 use stock_domain::time::Pit4;
 use stock_features::DecisionPrice;
 use stock_judge::machines::Exit;
-use stock_judge::{
-    Machine, MachineDecisions, Outcome, RaiseContext, Subject, Verb, decide_batch, settle,
-};
+use stock_judge::{Machine, MachineDecisions, Outcome, RaiseContext, Subject, Verb, settle};
 use stock_position::{ExitReason, PositionPhase, RungKind};
 use stock_runtime::queue::PriorityClass;
 use stock_runtime::tape::NumericObservation;
@@ -46,7 +44,7 @@ use super::effect::{self, Feed, Issuer, Sell, Under};
 use super::lot::LotCtx;
 use super::memory::{exit_state, set_exit_state};
 use super::request::{SellClass, SellOrigin, SellRequest};
-use super::{LotLanes, lot_sources, matrix};
+use super::{LotLanes, decide_lot, lot_sources, matrix};
 
 /// What a closing judgement's arms read beyond the lot (module doc).
 pub(in crate::composition::manage) struct CloseFacts {
@@ -240,17 +238,17 @@ pub(in crate::composition::manage) fn close_tick(
             sources,
             now,
         )?;
-        decide_batch(
+        decide_lot(
+            &work.traces,
+            lot,
             &judgment.set().exit,
-            &[Subject {
+            Subject {
                 state: before,
                 event: Some("close_window".to_owned()),
-            }],
+            },
             &judged.atoms,
+            now,
         )?
-        .into_iter()
-        .next()
-        .ok_or(ManageError::Internal("an exit decision for no lot"))?
     };
     if let Outcome::Decided(decision) = &decided.chain
         && decision.next != before
