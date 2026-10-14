@@ -511,19 +511,20 @@ legacy = true
 [[reason]]
 code = "CONSENSUS_HISTORY_NOT_PRODUCED"
 ko = "전망치 수정 이력 생산 전"
+detail = "국장 = KIS 컨센서스 수집 전 · 미장 = 목표가 이력 원천 없음(저장된 분석의 현재 목표가만) — 세부에 어느 쪽인지"
 kind = "data_gap"
 severity = "info"
 measure = ["data_health"]
 family = "input_state"
 input_state = "NOT_PRODUCED"
-input = "kr_consensus"
+input = "consensus"
 args = { detail = "text?" }
 legacy = true
 
 [[reason]]
 code = "CONSENSUS_ESTIMATES_NOT_PRODUCED"
 ko = "이 종목의 컨센서스 생산 전"
-detail = "미장은 추정치 수집 순환(보유 · 후보 · 관심 순 7일)에 아직 없거나 생산 전, 국장은 연도별 전망 생산 전 — 세부에 어느 쪽인지"
+detail = "미장은 추정치 수집 순환(보유 · 후보 · 관심 순 7일)에 아직 없거나 생산 전, 국장은 KIS 추정실적이 덮는 약 200종목 밖이거나 추정 연도 표기를 남기는 수집 전 — 세부에 어느 쪽인지"
 kind = "data_gap"
 severity = "info"
 measure = ["data_health"]
@@ -575,7 +576,7 @@ name_exempt = "리포트 칸 원인 어휘 — 형제 코드(CONSENSUS_MISSING �
 [[reason]]
 code = "CONSENSUS_NOT_OBSERVED"
 ko = "그 시점의 컨센서스 관찰 없음"
-detail = "1주 · 1개월 · 3개월 전 날짜 앞 10일 안에 관찰이 없다 — 전망 수정 이력이 아직 짧다"
+detail = "1주 · 1개월 · 3개월 전 날짜 앞 10일 안에 관찰이 없다(전망치 · 목표가 · 증권사 수 · 의견 수 이력과 1개월 변화) — 이력이 아직 짧다"
 kind = "data_gap"
 severity = "info"
 measure = ["data_health"]
@@ -1015,7 +1016,98 @@ measure = ["data_health"]
 args = { detail = "text?" }
 markets = ["KR"]
 market_note = "외국인 한도는 국장 제도"
+retired = { since = "2026-10-14", why = "외국인 칸을 종목 상태 수집에서 읽게 되어(8f 316f65ca5) 빈 칸은 관측 없음 · 칸 비어 있음 · 판독 실패로 나뉜다, 옛 리포트 읽기용", by = "report:FOREIGN_NOT_OBSERVED" }
 legacy = true
+
+[[reason]]
+code = "FOREIGN_NOT_OBSERVED"
+ko = "외국인 보유 · 한도 관측 없음"
+detail = "이번 달 · 지난달 종목 상태 수집에 이 종목의 외국인 칸 관측이 없다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "kr_foreign"
+args = { detail = "text?" }
+markets = ["KR"]
+market_note = "외국인 한도와 이 종목 상태 수집은 국장 것"
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(CONSENSUS_MISSING · STATEMENT_LINE_NOT_FILED)와 같은 철자(8f 316f65ca5)"
+
+[[reason]]
+code = "FOREIGN_FIELD_MISSING"
+ko = "외국인 칸이 비어 있음"
+detail = "가장 최근 종목 상태 관측에 그 칸(보유율 또는 한도 소진율)이 비어 있다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "kr_foreign"
+args = { detail = "text?" }
+markets = ["KR"]
+market_note = "외국인 한도와 이 종목 상태 수집은 국장 것"
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(CONSENSUS_MISSING · STATEMENT_LINE_NOT_FILED)와 같은 철자(8f 316f65ca5)"
+
+[[reason]]
+code = "FOREIGN_UNREADABLE"
+ko = "종목 상태 특징 파티션을 읽지 못함"
+detail = "외국인 칸을 담은 달의 파티션 판독 실패 — 세부에 오류"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "kr_foreign"
+args = { detail = "text?" }
+markets = ["KR"]
+market_note = "외국인 한도와 이 종목 상태 수집은 국장 것"
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(CONSENSUS_MISSING · STATEMENT_LINE_NOT_FILED)와 같은 철자(8f 316f65ca5)"
+
+[[reason]]
+code = "FOREIGN_QUARANTINED"
+ko = "종목 상태 특징 파티션에 격리된 파일이 있어 쓰지 않음"
+detail = "그 판본의 파일 일부가 검증을 통과하지 못했다 — 일부만 읽은 값은 쓰지 않는다"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "kr_foreign"
+args = { detail = "text?" }
+markets = ["KR"]
+market_note = "외국인 한도와 이 종목 상태 수집은 국장 것"
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(CONSENSUS_MISSING · STATEMENT_LINE_NOT_FILED)와 같은 철자(8f 316f65ca5)"
+
+[[reason]]
+code = "SYMBOL_MASTER_UNREADABLE"
+ko = "종목 마스터를 읽지 못함"
+detail = "종목 기호를 영구 종목 번호로 바꿀 마스터 판독 실패 — 세부에 오류"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "instrument_master"
+args = { detail = "text?" }
+markets = ["KR"]
+market_note = "국장 종목 마스터(영구 종목 번호)로 특징 행을 찾는다"
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(CONSENSUS_MISSING · STATEMENT_LINE_NOT_FILED)와 같은 철자(8f 316f65ca5)"
+
+[[reason]]
+code = "SYMBOL_UNRESOLVED"
+ko = "그 시점 종목 마스터에 없는 종목"
+detail = "이 기호를 그때의 영구 종목 번호로 바꾸지 못해 종목 특징 행을 찾을 수 없다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "instrument_master"
+args = { detail = "text?" }
+markets = ["KR"]
+market_note = "국장 종목 마스터(영구 종목 번호)로 특징 행을 찾는다"
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(CONSENSUS_MISSING · STATEMENT_LINE_NOT_FILED)와 같은 철자(8f 316f65ca5)"
 
 [[reason]]
 code = "NO_SCENARIO"
