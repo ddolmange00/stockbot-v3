@@ -10,6 +10,7 @@
 //! | `ui.runtime_observations.v1` | `/api/v1/runtime/observations?market=[&days=]` | request time ([`observations`] — the runner's tick-only observations, `runner_observations.v1`) |
 //! | `ui.runtime_gates.v1` | `/api/v1/runtime/gates?market=` | request time ([`gates`] — the runner's gate preview now, `GATE_PREVIEW` rows of `runner_observations.v1`) |
 //! | `ui.runtime_paper.v1` · `ui.runtime_venue_compare.v1` · `ui.runtime_paper_accounts.v1` | `/api/v1/runtime/paper?market=&account=` · `/api/v1/runtime/venue-compare?market=&account=` · `/api/v1/runtime/paper-accounts` | request time ([`paper`]) |
+//! | `ui.runtime_live_accounts.v1` | `/api/v1/runtime/live-accounts` | request time ([`live`] — the declared live accounts and the live execd's status: ON, the six ON prerequisites, the venue) |
 //! | `ui.runtime_lane.v1` · `ui.runtime_candidate.v1` · `ui.runtime_position.v1` · `ui.runtime_no_trade.v1` | request time | [`lane`], [`candidate`], [`position`], [`no_trade`] |
 //!
 //! Nothing here computes a price, a P&L, a score or a verdict: the current
@@ -28,6 +29,7 @@ pub mod evidence;
 pub mod gate;
 pub mod gates;
 pub mod holding_events;
+pub mod live;
 pub mod measure;
 pub mod observations;
 pub mod paper;
