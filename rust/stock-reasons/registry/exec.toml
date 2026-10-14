@@ -1511,3 +1511,25 @@ severity = "notice"
 measure = []
 args = { detail = "text?" }
 name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · runner.rs · de 45f8c56a5) — 원인은 `코드: 설명`"
+
+# 사람 주문 처리 U5e(de a1b82dac7) — 플레이북 진입(눌림 · 돌파)의 무효선 X 가 HUMAN_ORDER_UNPLACEABLE 인 원인.
+
+[[reason]]
+code = "PLAYBOOK_X_NOT_BELOW_ENTRY"
+ko = "플레이북의 무효선이 진입가 이상 — 주문하지 않음"
+detail = "러너 존에서 정한 무효선 X 가 지정가(시장가 매수면 최대 체결가)보다 아래여야 한다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · de a1b82dac7 U5e) — 원인은 `코드: 플레이북: 설명`"
+
+[[reason]]
+code = "PLAYBOOK_X_REFUSED"
+ko = "플레이북 무효선을 정하지 못함 (결함)"
+detail = "존 하단을 호가 단위에 맞추거나 손절선과 자릿수를 맞추지 못했다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · de a1b82dac7 U5e) — 원인은 `코드: 플레이북: 설명`"

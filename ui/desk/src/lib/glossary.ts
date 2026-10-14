@@ -1272,6 +1272,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     forecast_score: '예측 점수',
     projected_stop_full_fill: '전량 체결 때 손절가',
     x_line: '무효화선 X',
+    // §9-3 X3(de U5e): 사람 주문 플레이북 진입의 무효선 — 러너 존 하단을 호가 단위에 맞춘 값(계좌 금액 자릿수).
+    playbook_x: '플레이북 무효선 X',
     planned_qty: '계획 수량(3차까지)',
     planned_notional: '계획 금액(3차까지)',
     planned_risk: '계획 위험 금액(3차까지)',
