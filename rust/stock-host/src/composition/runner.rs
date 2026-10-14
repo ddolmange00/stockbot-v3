@@ -8313,7 +8313,7 @@ impl Runner {
         };
         let now_ns = at.decision_at_ns();
         let account = read.key.account_id().to_owned();
-        // A person's correction of their take-profit moves its line (§9-3 U9).
+        // A person's correction of their take-profit's touch order moves its line (§9-3).
         if self.manage.is_human_tp(&order.intent_id) {
             return Ok(Some(self.move_take_profit(
                 handoff, &account, at, waited, gathered, report,
@@ -8450,11 +8450,12 @@ impl Runner {
         }
     }
 
-    /// A person's `ORDER_MODIFY` of their take-profit (§9-3 U9; lead 6e 10-15): its line moved to
-    /// the correction's limit price ([`super::manage::ManageRuntime::on_human_tp_move`]) on any
-    /// tick, its TTL permitting — `APPLIED` `HUMAN_TP_MOVED`, cause `<from>-><to>`; the old
-    /// order's cancel and the new one's placing follow as management's own steps — or left as it
-    /// was, `REFUSED` `HUMAN_ORDER_UNPLACEABLE` with management's code and what exactly.
+    /// A person's `ORDER_MODIFY` of their take-profit's touch order (§9-3; audit #5 HIGH-2): its
+    /// line moved to the correction's limit price
+    /// ([`super::manage::ManageRuntime::on_human_tp_line`]) on any tick, its TTL permitting —
+    /// `APPLIED` `HUMAN_TP_MOVED`, cause `<from>-><to>`; the touch order's cancel follows as
+    /// management's own step and the new line is watched — or left as it was, `REFUSED`
+    /// `HUMAN_ORDER_UNPLACEABLE` with management's code and what exactly.
     fn move_take_profit(
         &mut self,
         handoff: &stock_runtime::human::HumanHandoff,
@@ -8465,7 +8466,7 @@ impl Runner {
         report: &mut TickReport,
     ) -> Result<Placing> {
         use super::human::{HUMAN_ORDER_UNPLACEABLE, HUMAN_TP_MOVED};
-        use super::manage::TpMoveOutcome;
+        use super::manage::TpLineOutcome;
         let stock_runtime::human::HumanHandoff::Modify {
             command_id,
             order,
@@ -8506,18 +8507,28 @@ impl Runner {
         Ok(
             match self
                 .manage
-                .on_human_tp_move(&order.intent_id, line, &mut seq, at)
+                .on_human_tp_line(&order.position_id, Some(line), &mut seq, at)
             {
                 Ok((batch, outcome)) => {
                     self.seq = seq;
                     self.absorb(batch, account, at, gathered, report);
                     match outcome {
-                        TpMoveOutcome::Moved { from } => resolved(
+                        TpLineOutcome::Moved { from, to } => resolved(
                             HumanResolutionKind::Applied,
-                            format!("{}->{}", from.raw(), line.raw()),
+                            format!("{}->{}", from.raw(), to.raw()),
                             HUMAN_TP_MOVED,
                         ),
-                        TpMoveOutcome::Refused { code, detail } => resolved(
+                        TpLineOutcome::Set { to } => resolved(
+                            HumanResolutionKind::Applied,
+                            format!("->{}", to.raw()),
+                            HUMAN_TP_MOVED,
+                        ),
+                        TpLineOutcome::Retired { from } => resolved(
+                            HumanResolutionKind::Applied,
+                            format!("{}->", from.raw()),
+                            HUMAN_TP_MOVED,
+                        ),
+                        TpLineOutcome::Refused { code, detail } => resolved(
                             HumanResolutionKind::Refused,
                             format!("{code}: {detail}"),
                             HUMAN_ORDER_UNPLACEABLE,
@@ -8934,38 +8945,16 @@ impl Runner {
             decided_at_ns: now_ns,
             delivery_seq: decided.map_or(0, |view| view.delivery_seq),
         };
-        // §9-3 U9's buy rule: the pair's resting take-profits stand down first, under the
-        // command's claim until its TTL; the entry waits for the acknowledgement.
-        let mut seq = self.seq;
-        match self.manage.on_new_buy(
-            &read.key,
-            instrument_id,
-            &format!("cmd:{command_id}"),
-            *expires_at_ns,
-            &mut seq,
-            at,
-        ) {
-            Ok((batch, yielded)) => {
-                self.seq = seq;
-                self.absorb(batch, &account, at, gathered, report);
-                let held = match yielded {
-                    super::manage::TpYield::Clear => None,
-                    super::manage::TpYield::Yielding => Some("HUMAN_TP_YIELDING"),
-                    super::manage::TpYield::Holds => Some("HUMAN_TP_HOLDS"),
-                };
-                if let Some(code) = held {
-                    return Ok(Placing::Waits(HumanRefusal::new(
-                        super::human::HUMAN_ORDER_BLOCKED,
-                        format!(
-                            "{code}: a person's take-profit of {instrument_id} stands down \
-                             first"
-                        ),
-                    )));
-                }
-            }
-            Err(error) => {
-                return Ok(refused(unplaceable(format!("{}: {error}", error.code()))));
-            }
+        // §9-3 (audit #5 HIGH-2): a person's sell resting on the pair — theirs, never cancelled
+        // for the buy — makes the entry wait, its TTL permitting (Toss refuses a buy beside it).
+        if let Some(resting) = self.manage.human_sell_resting(&read.key, instrument_id) {
+            return Ok(Placing::Waits(HumanRefusal::new(
+                super::human::HUMAN_ORDER_BLOCKED,
+                format!(
+                    "HUMAN_SELL_RESTING: a person's sell {resting} of {instrument_id} rests: the \
+                     entry goes once it ends"
+                ),
+            )));
         }
         let (entry, cursor) = match human::entry(&ask_of, &terms, self.seq) {
             Ok(entry) => entry,
@@ -9242,7 +9231,6 @@ impl Runner {
             quantity,
             order,
             confirm_high_value,
-            expires_at_ns,
             ..
         } = handoff
         else {
@@ -9379,7 +9367,6 @@ impl Runner {
             limit,
             tif,
             confirm_high_value: *confirm_high_value,
-            expires_at_ns: *expires_at_ns,
             mark: quote.bid(),
             evidence,
         };

@@ -52,6 +52,7 @@ mod memory;
 mod pyramid;
 mod request;
 mod rung;
+mod take_profit;
 mod withdraw;
 mod zone;
 
@@ -91,6 +92,7 @@ pub(super) use kill::kill_tick;
 pub(super) use ladder_mark::ladder_mark_tick;
 pub(super) use main::main_tick;
 pub(super) use mark::mark_tick;
+pub(super) use take_profit::tp_watch_tick;
 pub(super) use withdraw::withdraw_tick;
 
 /// The events of the exit table the host judges on so far (S6 slices: a print, a bar, the
