@@ -6685,19 +6685,6 @@ fn feed_price(
 
 // ── gates ────────────────────────────────────────────────────────────────────
 
-/// What a decision would send.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Action {
-    /// ③, the deadline fallback, a human protective command.
-    Protective,
-    /// A discretionary `MARKET` exit.
-    Discretionary,
-    /// A `LIMIT` take-profit.
-    Reduce,
-    /// A stop move: no order.
-    Raise,
-}
-
 /// The gates of one decision (module doc, "Gates") but the working sell,
 /// which needs the other lots.
 struct Judge {
@@ -6774,23 +6761,17 @@ impl Judge {
         }
     }
 
-    /// The first gate that refuses `action` on data that is (`data_ok`) or is
-    /// not actionable.
-    fn hold(&self, action: Action, data_ok: bool) -> Option<HoldReason> {
-        if !self.session_ok || (action != Action::Raise && !self.matching_ok) {
+    /// The first gate that holds a resting `LIMIT` take-profit (§9-3 U9's [`human_tp_tick`]; the
+    /// gate table judges every other request): outside the session's matching, shares the broker
+    /// has not delivered (LIVE-12), a drain, broker truth not fresh, a market event 30 minutes old
+    /// or more, an unusable quote — an absent one holds no limit.
+    fn reduce_hold(&self) -> Option<HoldReason> {
+        if !self.session_ok || !self.matching_ok {
             return Some(HoldReason::SessionClosed);
         }
-        if !data_ok {
-            return Some(HoldReason::DataNotActionable);
-        }
-        // A sell of shares the broker has not delivered yet (LIVE-12) — protective
-        // too: there is nothing to sell until they arrive.
-        if action != Action::Raise && self.sell_ceiling.is_some_and(|ceiling| ceiling <= 0) {
+        // A sell of shares the broker has not delivered yet: nothing to sell until they arrive.
+        if self.sell_ceiling.is_some_and(|ceiling| ceiling <= 0) {
             return Some(HoldReason::CorporateActionPending);
-        }
-        let order = matches!(action, Action::Discretionary | Action::Reduce);
-        if !order {
-            return None;
         }
         if self.draining {
             return Some(HoldReason::Draining);
@@ -6805,11 +6786,7 @@ impl Judge {
         if stale {
             return Some(HoldReason::StaleEscalation);
         }
-        match (action, self.instrument.quote) {
-            (Action::Discretionary, QuoteState::Absent | QuoteState::Unusable)
-            | (Action::Reduce, QuoteState::Unusable) => Some(HoldReason::QuoteUnusable),
-            _ => None,
-        }
+        (self.instrument.quote == QuoteState::Unusable).then_some(HoldReason::QuoteUnusable)
     }
 
     /// The conditions a sell issued now goes out under.
@@ -11250,7 +11227,7 @@ fn pyramided(state: &PositionState) -> i64 {
 /// ([`yield_take_profits`]), no
 /// buy of its account and instrument may still work (Toss refuses a sell beside a working buy and
 /// the venue then cancels the buy — CRIT-4: the rule is the pair's), the sell's own gates pass
-/// (`Action::Reduce`: the session, the truth, the quote, a drain), the line is inside the
+/// ([`Judge::reduce_hold`]: the session, the truth, the quote, a drain), the line is inside the
 /// session's daily limits, and the venue did not refuse it this session. A `DAY` order ends with
 /// its session, so it is placed again in the next. What a lot's books could not take is a
 /// contradiction of that lot alone (`contained`); what an order could not carry — no position
@@ -11306,7 +11283,7 @@ fn human_tp_tick(
             return Ok(());
         }
     }
-    if tp.refused_on == Some(context.date) || judge.hold(Action::Reduce, true).is_some() {
+    if tp.refused_on == Some(context.date) || judge.reduce_hold().is_some() {
         return Ok(());
     }
     if let Ok(band) = judge.instrument.price_band
@@ -12311,40 +12288,22 @@ mod tests {
         price_band: Err(crate::composition::plan::NO_REFERENCE_CLOSE),
     };
 
-    /// Every row of the gate table, protective first: nothing but the session
-    /// and the data hold a protective exit, the order gates hold the other two.
+    /// A resting take-profit's gate (§9-3 U9): outside the session or its matching (15:30–15:40) it
+    /// holds `SESSION_CLOSED`; a drain, broker truth not fresh, a market event never seen each hold
+    /// it; all clear, it goes.
     #[test]
-    fn the_gate_table_row_by_row() {
-        let all = [
-            Action::Protective,
-            Action::Discretionary,
-            Action::Reduce,
-            Action::Raise,
-        ];
-        for action in all {
-            assert_eq!(judge(FRESH, false).hold(action, true), None, "{action:?}");
-            assert_eq!(
-                judge(FRESH, false).hold(action, false),
-                Some(HoldReason::DataNotActionable),
-                "{action:?}"
-            );
-        }
+    fn a_resting_take_profit_is_held_by_the_session_and_the_order_gates() {
+        assert_eq!(judge(FRESH, false).reduce_hold(), None);
         let closed = Judge {
             session_ok: false,
             ..judge(FRESH, false)
         };
-        for action in all {
-            assert_eq!(closed.hold(action, false), Some(HoldReason::SessionClosed));
-        }
-        // 15:30–15:40: the lattice may still raise a stop; nothing may sell.
+        assert_eq!(closed.reduce_hold(), Some(HoldReason::SessionClosed));
         let unmatched = Judge {
             matching_ok: false,
             ..judge(FRESH, false)
         };
-        for action in all {
-            let expected = (action != Action::Raise).then_some(HoldReason::SessionClosed);
-            assert_eq!(unmatched.hold(action, true), expected, "{action:?}");
-        }
+        assert_eq!(unmatched.reduce_hold(), Some(HoldReason::SessionClosed));
         let rows: [(InstrumentGates, bool, HoldReason); 3] = [
             (FRESH, true, HoldReason::Draining),
             (
@@ -12365,16 +12324,12 @@ mod tests {
             ),
         ];
         for (instrument, draining, reason) in rows {
-            let judge = judge(instrument, draining);
-            assert_eq!(judge.hold(Action::Protective, true), None);
-            assert_eq!(judge.hold(Action::Raise, true), None);
-            assert_eq!(judge.hold(Action::Discretionary, true), Some(reason));
-            assert_eq!(judge.hold(Action::Reduce, true), Some(reason));
+            assert_eq!(judge(instrument, draining).reduce_hold(), Some(reason));
         }
     }
 
-    /// The 30-minute tier: one nanosecond under it passes, at it holds; a
-    /// market event from the future is not a fresh one.
+    /// The 30-minute tier: one nanosecond under it passes, at it holds; a market event from the
+    /// future is not a fresh one.
     #[test]
     fn stale_escalation_starts_at_thirty_minutes() {
         let now = 100 * ESCALATE_TIER_NS;
@@ -12387,41 +12342,23 @@ mod tests {
                 false,
             )
         };
+        assert_eq!(at(now - ESCALATE_TIER_NS + 1).reduce_hold(), None);
         assert_eq!(
-            at(now - ESCALATE_TIER_NS + 1).hold(Action::Reduce, true),
-            None
-        );
-        assert_eq!(
-            at(now - ESCALATE_TIER_NS).hold(Action::Reduce, true),
+            at(now - ESCALATE_TIER_NS).reduce_hold(),
             Some(HoldReason::StaleEscalation)
         );
-        assert_eq!(
-            at(now + 1).hold(Action::Discretionary, true),
-            Some(HoldReason::StaleEscalation)
-        );
-        assert_eq!(
-            at(now - ESCALATE_TIER_NS).hold(Action::Protective, true),
-            None
-        );
+        assert_eq!(at(now + 1).reduce_hold(), Some(HoldReason::StaleEscalation));
     }
 
-    /// Absent: a `LIMIT` passes and a discretionary `MARKET` does not.
-    /// Unusable: both hold. Protective passes either way.
+    /// Preflight check 13 for a `LIMIT`: an absent quote holds no limit; an unusable one holds it.
     #[test]
     fn the_quote_gate_follows_preflight_check_13() {
         let with = |quote| judge(InstrumentGates { quote, ..FRESH }, false);
-        assert_eq!(with(QuoteState::Absent).hold(Action::Reduce, true), None);
+        assert_eq!(with(QuoteState::Absent).reduce_hold(), None);
         assert_eq!(
-            with(QuoteState::Absent).hold(Action::Discretionary, true),
+            with(QuoteState::Unusable).reduce_hold(),
             Some(HoldReason::QuoteUnusable)
         );
-        assert_eq!(
-            with(QuoteState::Unusable).hold(Action::Reduce, true),
-            Some(HoldReason::QuoteUnusable)
-        );
-        for quote in [QuoteState::Absent, QuoteState::Unusable] {
-            assert_eq!(with(quote).hold(Action::Protective, true), None);
-        }
     }
 
     #[test]
