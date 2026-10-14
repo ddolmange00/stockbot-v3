@@ -10,6 +10,7 @@ mod breakout;
 mod disclosure;
 mod discovery;
 mod extended;
+mod held;
 pub(crate) mod invalid;
 mod price;
 mod score;
@@ -170,6 +171,7 @@ pub(crate) fn make(name: &str, ctx: &Ctx<'_>, subjects: &[Subject]) -> Option<Ve
         "adverse_disclosure" => disclosure::adverse_disclosure,
         "disclosure_freeze" => disclosure::disclosure_freeze,
         "breakout_detector" => discovery::breakout_detector,
+        "setup_pair_live" => discovery::setup_pair_live,
         "in_starter_band" => starter::in_starter_band,
         "setup_arm" => setup::setup_arm,
         "setup_fire" => setup::setup_fire,
@@ -182,6 +184,14 @@ pub(crate) fn make(name: &str, ctx: &Ctx<'_>, subjects: &[Subject]) -> Option<Ve
         "score_enters" => score::score_enters,
         "score_ppm" => score::score_ppm,
         "score_coverage_ppm" => score::score_coverage_ppm,
+        "trail_close" => held::trail_close,
+        "trail_high_before_last" => held::trail_high_before_last,
+        "trail_swing_low" => held::trail_swing_low,
+        "pullback_high" => held::pullback_high,
+        "pullback_high_broken" => held::pullback_high_broken,
+        "brk_pb_reclaim" => held::brk_pb_reclaim,
+        "breakout_failed" => held::breakout_failed,
+        "m15_close" => held::m15_close,
         "fill_bar_low" => invalid::fill_bar_low,
         "gap_midpoint" => invalid::gap_midpoint,
         "invalid_brk_b2_condition" => invalid::brk_b2,

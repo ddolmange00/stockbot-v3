@@ -9,14 +9,28 @@
 //!   definition's.
 //! * `breakout_detector` — the live detection's detector code (`MOMENTUM_52W`, `RECTANGLE`); no
 //!   live detection has none.
+//! * `setup_pair_live` — the setups fact of the candidate's scope (`STRUCTURE.SETUPS` for a D1
+//!   scope, the session's `STRUCTURE.SETUPS_M15` for an M15 one) is `HEALTHY`, judged and names
+//!   the candidate's own pair (`read_setups_of`). A judged fact names a pair only with all its keys
+//!   (`<fact_id>__entry`, `__invalidation`, `__detected_at_ns`, `__fired`, `__bucket_ready`,
+//!   `__proximity_ok`): positive lines with the invalidation under the entry, a detection at scale
+//!   0 in `(0, occurred]`, `bucket_ready` and `proximity_ok` set. One pair that breaks the shape
+//!   makes the whole fact unreadable; an unjudged window decides nothing.
 
+use stock_data::screen::setups::{SETUP_TIMINGS, Timing, fact_id};
 use stock_data::structure::breakout::Detector;
+use stock_domain::arrow_schema::Timeframe;
 
-use super::{Cell, Ctx, Value, input_state, missing, undefined, unreadable};
+use super::{Cell, Ctx, Value, input_state, less, missing, undefined, unreadable};
 use crate::anchors::Subject;
+use crate::sources::FactSnapshot;
 
 /// The discovery fact of a detection.
 pub const BREAKOUT: &str = "STRUCTURE.BREAKOUT";
+/// The daily setups fact.
+pub const SETUPS: &str = "STRUCTURE.SETUPS";
+/// The session's intraday setups fact.
+pub const SETUPS_M15: &str = "STRUCTURE.SETUPS_M15";
 
 /// `detection_live` (module doc).
 pub(super) fn detection_live(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
@@ -74,17 +88,86 @@ pub(super) fn breakout_detector(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> C
         .ok_or_else(|| unreadable("discovery"))
 }
 
+/// `setup_pair_live` (module doc).
+pub(super) fn setup_pair_live(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+    const F: &str = "setup_pair_live";
+    const INPUT: &str = "structure_setups";
+    let setup = subject
+        .setup
+        .ok_or_else(|| undefined(F, "no_setup_context"))?;
+    let pair = setup.pair.ok_or_else(|| undefined(F, "no_setup_pair"))?;
+    let capability = match setup.scope {
+        Timeframe::D1 => SETUPS,
+        Timeframe::M15 => SETUPS_M15,
+        _ => return Err(undefined(F, "scope")),
+    };
+    let fact = ctx
+        .sources
+        .fact(subject.market, &subject.instrument, capability)
+        .ok_or_else(|| missing(INPUT))?;
+    if let Some(cause) = input_state(
+        INPUT,
+        fact.capability_quality,
+        subject.market,
+        fact.occurred_ns,
+    ) {
+        return Err(cause);
+    }
+    if fact.available_ns > ctx.as_of {
+        return Err(undefined(F, "fact_after_as_of"));
+    }
+    match fact.flags.get("setups_judged") {
+        None => return Err(unreadable(INPUT)),
+        Some(false) => return Err(undefined(F, "setups_unjudged")),
+        Some(true) => {}
+    }
+    let named = named_pairs(fact).ok_or_else(|| unreadable(INPUT))?;
+    Ok(Value::Bool(named.contains(&pair)))
+}
+
+/// The pairs a judged setups fact names (module doc); `None` when one breaks the shape.
+fn named_pairs(fact: &FactSnapshot) -> Option<Vec<(&'static str, Timing)>> {
+    let mut named = Vec::new();
+    for (setup, timing) in SETUP_TIMINGS {
+        let id = fact_id(setup, timing);
+        let key = |field: &str| format!("{id}__{field}");
+        let values = ["entry", "invalidation", "detected_at_ns"]
+            .map(|field| fact.values.get(&key(field)).copied());
+        let flags = ["fired", "bucket_ready", "proximity_ok"]
+            .map(|field| fact.flags.get(&key(field)).copied());
+        if values.iter().all(Option::is_none) && flags.iter().all(Option::is_none) {
+            continue;
+        }
+        let ([Some(entry), Some(invalidation), Some(detected)], [Some(_), Some(true), Some(true)]) =
+            (values, flags)
+        else {
+            return None;
+        };
+        if entry.raw() <= 0 || invalidation.raw() <= 0 || less(invalidation, entry) != Some(true) {
+            return None;
+        }
+        if detected.scale() != 0 || detected.raw() <= 0 || detected.raw() > fact.occurred_ns {
+            return None;
+        }
+        named.push((setup, timing));
+    }
+    Some(named)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
+    use stock_data::screen::setups::Timing;
+    use stock_domain::arrow_schema::Timeframe;
     use stock_domain::market::MarketId;
     use stock_domain::numeric::Fixed;
     use stock_domain::quality::Quality;
     use stock_strategy::eval::{Column, Kleene};
 
     use super::super::fixtures::lot;
-    use super::BREAKOUT;
+    use super::{BREAKOUT, SETUPS};
+    use crate::anchors::{SetupContext, Subject};
     use crate::{AsOf, FactSnapshot, FeatureLayer, Sources};
 
     fn fixed(raw: i64) -> Fixed {
@@ -166,6 +249,98 @@ mod tests {
         assert_eq!(
             detector(breakout(Quality::Healthy, false, "RECTANGLE")),
             Err("FEATURE_UNDEFINED{feature=breakout_detector,why=no_live_detection}".to_owned())
+        );
+    }
+
+    /// A healthy setups fact, `judged` (none = no flag), naming `pairs` (fact id, E, X).
+    fn setups(judged: Option<bool>, pairs: &[(&str, i64, i64)]) -> FactSnapshot {
+        let mut values = BTreeMap::new();
+        let mut flags = BTreeMap::new();
+        if let Some(judged) = judged {
+            flags.insert("setups_judged".to_owned(), judged);
+        }
+        for (id, entry, invalidation) in pairs {
+            values.insert(format!("{id}__entry"), fixed(*entry));
+            values.insert(format!("{id}__invalidation"), fixed(*invalidation));
+            values.insert(format!("{id}__detected_at_ns"), fixed(900));
+            for flag in ["fired", "bucket_ready", "proximity_ok"] {
+                flags.insert(format!("{id}__{flag}"), true);
+            }
+        }
+        FactSnapshot {
+            capability_quality: Quality::Healthy,
+            occurred_ns: 1_000,
+            available_ns: 1_000,
+            values,
+            codes: BTreeMap::new(),
+            flags,
+        }
+    }
+
+    /// A candidate of instrument `instrument` and `pair`, judged on `scope`.
+    fn candidate(instrument: &str, pair: (&'static str, Timing), scope: Timeframe) -> Subject {
+        let mut subject = lot(0);
+        subject.instrument = instrument.to_owned();
+        subject.setup = Some(SetupContext {
+            pair: Some(pair),
+            scope,
+            support: None,
+            has_support: false,
+            setup_v2: true,
+            anchor_observed_ns: None,
+            price_tf: Timeframe::M1,
+        });
+        subject
+    }
+
+    /// The candidate's own pair named by its scope's judged fact is live; another pair is not; the
+    /// session's fact absent is missing; one pair out of shape makes the fact unreadable; an
+    /// unjudged window decides nothing.
+    #[test]
+    fn setup_pair_live_reads_the_scopes_setups_fact() {
+        let mut sources = Sources::default();
+        let mut set = |instrument: &str, fact: FactSnapshot| {
+            sources.set_fact(MarketId::Kr, instrument, SETUPS, fact);
+        };
+        set(
+            "000001",
+            setups(Some(true), &[("a2_box_breakout_t2", 10_000, 9_500)]),
+        );
+        set(
+            "000002",
+            setups(Some(true), &[("a2_box_breakout_t2", 10_000, 10_500)]),
+        );
+        set("000003", setups(Some(false), &[]));
+        let brk = ("A2_BOX_BREAKOUT", Timing::LineCross);
+        let pull = ("C4_SUPPORT_ZONE", Timing::LimitAtLine);
+        let subjects = [
+            candidate("000001", brk, Timeframe::D1),
+            candidate("000001", pull, Timeframe::D1),
+            candidate("000001", brk, Timeframe::M15),
+            candidate("000002", brk, Timeframe::D1),
+            candidate("000003", brk, Timeframe::D1),
+        ];
+        let (columns, causes) = FeatureLayer::new(sources)
+            .subject_columns(&["setup_pair_live"], &subjects, AsOf::at(2_000))
+            .expect("supply");
+        let Column::Bool(words) = &columns[0].1 else {
+            panic!("a truth column");
+        };
+        let cells: Vec<Result<bool, String>> = (0..subjects.len())
+            .map(|i| {
+                Kleene::<u64>::lane(words, i)
+                    .ok_or_else(|| causes[&("setup_pair_live".to_owned(), i)].clone())
+            })
+            .collect();
+        assert_eq!(
+            cells,
+            [
+                Ok(true),
+                Ok(false),
+                Err("INPUT_MISSING{input=structure_setups}".to_owned()),
+                Err("INPUT_UNREADABLE{input=structure_setups}".to_owned()),
+                Err("FEATURE_UNDEFINED{feature=setup_pair_live,why=setups_unjudged}".to_owned()),
+            ]
         );
     }
 }

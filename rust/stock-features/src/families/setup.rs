@@ -89,9 +89,9 @@ fn context(subject: &Subject) -> Result<SetupContext, Gap> {
     subject.setup.ok_or(Gap::Undefined("no_setup_context"))
 }
 
-/// The subject's setup pair and its (effective) timing.
-fn pair(setup: &SetupContext) -> Result<(&'static str, Timing), Gap> {
-    setup.pair.ok_or(Gap::Undefined("no_setup_pair"))
+/// The timing the candidate fires by (a support's own, else its pair's).
+fn timing(setup: &SetupContext) -> Result<Timing, Gap> {
+    setup.timing().ok_or(Gap::Undefined("no_setup_pair"))
 }
 
 /// The scenario's trigger timeframe: the lane the hold and the X break bind on.
@@ -247,12 +247,13 @@ fn lines(
 
 /// The table's rule for subject `i` (module doc).
 fn table_rule(ctx: &Ctx<'_>, i: usize, setup: &SetupContext, timing: Timing) -> Result<Rule, Gap> {
-    Ok(match setup.support.or(setup.pair_playbook) {
+    let support = setup.support.map(|(playbook, _)| playbook);
+    Ok(match support.or(setup.pair_playbook()) {
         Some(Playbook::Pull) if timing == Timing::LimitAtLine => Rule::PullLimit,
         Some(Playbook::Pull) => Rule::PullReclaim,
         Some(Playbook::Brk | Playbook::BrkPb)
-            if setup.support.is_none()
-                && setup.pair_playbook == Some(Playbook::Brk)
+            if support.is_none()
+                && setup.pair_playbook() == Some(Playbook::Brk)
                 && ctx.truth("after_breakout_now", i)? =>
         {
             Rule::BrkPb
@@ -285,7 +286,7 @@ pub(crate) fn setup_verdict(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Memoi
 
 fn setup_now(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Memoised {
     let setup = context(subject)?;
-    let (_, timing) = pair(&setup)?;
+    let timing = timing(&setup)?;
     let scenario = scenario(subject)?;
     let price = warm_lane(ctx, subject, setup.price_tf)?;
     let d1 = warm_lane(ctx, subject, Timeframe::D1)?;
@@ -432,7 +433,7 @@ pub(super) fn setup_hold_pressure(ctx: &Ctx<'_>, _: usize, subject: &Subject) ->
 
 fn hold_pressure(ctx: &Ctx<'_>, subject: &Subject) -> Result<Value, Gap> {
     let setup = context(subject)?;
-    let (_, timing) = pair(&setup)?;
+    let timing = timing(&setup)?;
     if timing != Timing::LimitAtLine || subject.params.get(params::ENTRY_HOLD) != Some(&1) {
         return Ok(Value::Bool(false));
     }
@@ -492,7 +493,6 @@ mod tests {
     use stock_domain::arrow_schema::Timeframe;
     use stock_domain::market::MarketId;
     use stock_strategy::eval::{Column, Kleene};
-    use stock_strategy::playbook::Playbook;
 
     use super::super::fixtures::{DAY, bar, flat_days, lot, p};
     use crate::anchors::{SetupContext, Subject, params};
@@ -509,7 +509,7 @@ mod tests {
     fn brk() -> SetupContext {
         SetupContext {
             pair: Some(("A2_BOX_BREAKOUT", Timing::LineCross)),
-            pair_playbook: Some(Playbook::Brk),
+            scope: Timeframe::D1,
             support: None,
             has_support: false,
             setup_v2: true,
@@ -522,7 +522,6 @@ mod tests {
     fn pull_limit() -> SetupContext {
         SetupContext {
             pair: Some(("C4_SUPPORT_ZONE", Timing::LimitAtLine)),
-            pair_playbook: Some(Playbook::Pull),
             setup_v2: false,
             price_tf: Timeframe::M15,
             ..brk()
@@ -783,7 +782,6 @@ mod tests {
         );
         let mom = SetupContext {
             pair: None,
-            pair_playbook: Some(Playbook::Mom),
             anchor_observed_ns: Some(10 * DAY + 2 * MIN),
             ..brk()
         };

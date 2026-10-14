@@ -60,7 +60,7 @@ mod tests {
     fn a_column_comes_after_what_it_reads_and_once() {
         let order = plan(
             CATALOGUE,
-            &["ext_low_present", "ext_low_session", "atr_14_at_entry"],
+            &["ext_low_present", "ext_low_session", "brk_pb_reclaim"],
         )
         .expect("plan");
         assert_eq!(
@@ -69,7 +69,7 @@ mod tests {
                 "ext_low_session",
                 "ext_low_present",
                 "atr_14",
-                "atr_14_at_entry"
+                "brk_pb_reclaim"
             ]
         );
     }
