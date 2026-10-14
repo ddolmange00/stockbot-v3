@@ -2655,6 +2655,10 @@ pub struct Runner {
     /// The held instruments' extended-session tape (`extended_tape.rs`, SB-67),
     /// refreshed on every tick (a bucket read again when its `CURRENT` moved).
     extended: super::extended_tape::ExtendedTapeBook,
+    /// What the collector's REST minute tape received of the held instruments
+    /// (`rest_coverage.rs`, lead 6e V7): the feature layer's M1 receipt, refreshed
+    /// at every gates read.
+    rest_coverage: super::rest_coverage::RestCoverageBook,
     /// The US regime bases' table and daily bars (`regime_basis.rs`): what a
     /// US instrument's §5-3 `regime_mult` and `vol_mult` read, refreshed at
     /// every daily probe.
@@ -4081,6 +4085,8 @@ impl Runner {
         }
         // Before the literal: `lake_root: config.lake_root` moves it there.
         let extended = super::extended_tape::ExtendedTapeBook::from_lake(config.lake_root.clone());
+        let rest_coverage =
+            super::rest_coverage::RestCoverageBook::from_lake(config.lake_root.clone());
         let kr_flow = super::kr_flow::KrFlowBook::from_lake(config.lake_root.clone());
         let mut runner = Runner {
             accounts,
@@ -4164,6 +4170,7 @@ impl Runner {
             lake_inputs,
             kr_flow,
             extended,
+            rest_coverage,
             regime_basis,
             setup_priority: config.derivations.setup_priority.clone(),
             universe_gate: UniverseGate::default(),
@@ -11797,6 +11804,21 @@ impl Runner {
     }
 
     /// The gates of this tick, from its one read of every account.
+    /// The instruments `read`'s account holds: its lots here and the ones its books list.
+    fn held_instruments(&self, read: &AccountRead) -> BTreeSet<String> {
+        let account = read.key.account_id();
+        self.manage
+            .lots()
+            .filter(|lot| lot.account().account_id() == account)
+            .map(|lot| lot.state().instrument_id().as_str().to_owned())
+            .chain(
+                read.lots
+                    .iter()
+                    .map(|lot| lot.instrument_id.as_str().to_owned()),
+            )
+            .collect()
+    }
+
     fn gates(
         &mut self,
         host: &HostService,
@@ -11805,23 +11827,34 @@ impl Runner {
     ) -> Result<ManageGates> {
         let mut accounts = BTreeMap::new();
         let mut draining = false;
+        // The M1 receipt of every account's held instruments (`rest_coverage.rs`): each market's
+        // date and its previous session. A bucket it could not read leaves its instruments'
+        // receipt to their bars and older statements — a quiet minute reads not received yet,
+        // never no trade.
+        let receipt_days: Vec<(MarketId, NaiveDate)> = [MarketId::Kr, MarketId::Us]
+            .into_iter()
+            .flat_map(|market| {
+                let today = local_datetime(now_ns, market_tz(market)).date_naive();
+                let previous =
+                    super::derive_acc::walk(self.composition.boot.calendar(market), today, false);
+                previous
+                    .into_iter()
+                    .chain([today])
+                    .map(move |day| (market, day))
+            })
+            .collect();
+        let receipt_held: BTreeSet<String> = reads
+            .iter()
+            .flat_map(|read| self.held_instruments(read))
+            .collect();
+        let _unread_left_to_bars = self.rest_coverage.refresh(&receipt_days, &receipt_held);
         for read in reads {
             draining |= read.view.draining;
             let market = read.key.market();
             let account = read.key.account_id();
             // The capital base's market values (lead 46 2026-10-13).
             let marked = self.marked_holdings(&read.view, now_ns);
-            let held: BTreeSet<String> = self
-                .manage
-                .lots()
-                .filter(|lot| lot.account().account_id() == account)
-                .map(|lot| lot.state().instrument_id().as_str().to_owned())
-                .chain(
-                    read.lots
-                        .iter()
-                        .map(|lot| lot.instrument_id.as_str().to_owned()),
-                )
-                .collect();
+            let held = self.held_instruments(read);
             let mut instruments = BTreeMap::new();
             let mut add_blocks = BTreeMap::new();
             let mut untradable = BTreeSet::new();
@@ -11846,6 +11879,17 @@ impl Runner {
                 }
                 if let Some(at_ns) = self.market_events.get(&instrument) {
                     sources.set_market_event(market, &instrument, *at_ns);
+                }
+                let newest_bar_end = self
+                    .bars
+                    .latest_completed(&instrument, Timeframe::M1)
+                    .map(|bar| bar.provenance.occurred_at_ns)
+                    .max(self.extended.newest_minute_end(market, &instrument, now_ns));
+                if let Some(through) =
+                    self.rest_coverage
+                        .received_through(market, &instrument, newest_bar_end, now_ns)
+                {
+                    sources.set_m1_received_through(market, &instrument, through);
                 }
                 if market == MarketId::Kr {
                     sources.set_vi(
