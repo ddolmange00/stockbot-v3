@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 
 use common::{COMPOSE, Spelled, catalogue, chain_row, num, pattern};
 use stock_judge::{
-    AtomMatrix, ComposeOrder, Machine, MatrixInput, Outcome, Subject, Table, Verb, decide_batch,
+    AtomMatrix, ComposeOrder, Machine, MatrixInput, Outcome, Subject, Table, Verb, check_sets,
+    decide_batch, machine_states,
 };
 use stock_strategy::eval::{Column, ColumnInput};
 
@@ -117,6 +118,24 @@ fn the_zone_tables_load_and_every_sell_raise_and_add_is_ranked() {
                 .map(|r| (r.id.as_str(), r.actions.as_slice())),
         )
         .expect("tp ranked");
+    // The resistance side sets the other three sub-machines: each target is loaded.
+    let machines: BTreeMap<String, Vec<String>> = [
+        machine_states::<Resist>(),
+        machine_states::<Support>(),
+        machine_states::<ZoneAdd>(),
+        machine_states::<TakeProfit>(),
+    ]
+    .into_iter()
+    .collect();
+    check_sets(
+        &machines,
+        Resist::ID,
+        resist
+            .rows()
+            .iter()
+            .map(|r| (r.id.as_str(), r.actions.as_slice())),
+    )
+    .expect("resist's set targets are loaded");
 }
 
 /// | # | state | init | fresh | m15 close | hi | lo | lo-buffer | lo-approach | trigger close | m15 high | touched before | started | strength | avg | rvol | res1 | support band |

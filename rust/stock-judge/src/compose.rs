@@ -154,7 +154,9 @@ impl ComposeOrder {
 
     /// Checks a loaded table's rows against the orders (property 2): every row that sells is
     /// in the sell order, every row that raises in the raise order, every row that asks for an
-    /// add in the add order — so no action is settled by the order code happens to run in.
+    /// add in the add order — so no action is settled by the order code happens to run in. The
+    /// host runs it on every table when the table set loads, with [`check_sets`]: a mismatch
+    /// refuses the set at load, never one lot's tick (`settle`'s rank refusal is the backstop).
     pub fn check_rows<'a>(
         &self,
         machine: &str,
@@ -186,6 +188,52 @@ impl ComposeOrder {
         }
         Ok(())
     }
+}
+
+/// A machine's id and its states' spellings, as the table set knows it (`Machine::states`).
+pub fn machine_states<M: Machine>() -> (String, Vec<String>) {
+    (
+        M::ID.to_owned(),
+        M::states()
+            .iter()
+            .map(|(spelling, _)| (*spelling).to_owned())
+            .collect(),
+    )
+}
+
+/// Checks every `set(machine, State)` of one loaded table against the table set loaded beside
+/// it (`machines`: id → state spellings, [`machine_states`]): the machine is loaded and the
+/// state is one of its states. A misspelt target refuses the set at load.
+pub fn check_sets<'a>(
+    machines: &BTreeMap<String, Vec<String>>,
+    machine: &str,
+    rows: impl IntoIterator<Item = (&'a str, &'a [Action])>,
+) -> Result<(), JudgeError> {
+    for (row, actions) in rows {
+        for action in actions {
+            if action.verb != Verb::Set {
+                continue;
+            }
+            let text = format!("set({})", action.args.join(", "));
+            let refuse = |why: &'static str| {
+                JudgeError::Action {
+                    text: text.clone(),
+                    why,
+                }
+                .in_row(&format!("{machine}.{row}"))
+            };
+            let [target, state] = action.args.as_slice() else {
+                return Err(refuse("takes a machine and a state"));
+            };
+            let Some(states) = machines.get(target) else {
+                return Err(refuse("names a machine the table set does not load"));
+            };
+            if !states.iter().any(|known| known == state) {
+                return Err(refuse("names a state its machine does not have"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// One machine's decisions for one lot, with the state names compose reads.

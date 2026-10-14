@@ -26,7 +26,8 @@ enum Args {
     OneOfOrCode(&'static [&'static str]),
     /// One observation name: lower-case identifier.
     Observation,
-    /// A machine and one of its states, `machine, State` (checked by compose).
+    /// A machine and one of its states, `machine, State` (checked against the loaded table set:
+    /// `compose::check_sets`).
     MachineState,
 }
 

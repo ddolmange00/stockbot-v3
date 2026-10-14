@@ -3,10 +3,12 @@
 //! row; at most one add, none after a stop-moving raise where the axis says so; revisions from
 //! the zone transitions; a sell, raise or add the order does not rank is property 2.
 
+use std::collections::BTreeMap;
+
 use stock_domain::numeric::Price;
 use stock_judge::{
     Action, ComposeOrder, Decided, MachineDecisions, RaiseContext, RevisionKind, RowRef, Verb,
-    compose_add, settle,
+    check_sets, compose_add, settle,
 };
 
 const ORDER: &str = r#"
@@ -381,4 +383,25 @@ fn an_action_the_order_does_not_rank_is_property_2() {
             .code(),
         "TABLE_DOCUMENT"
     );
+}
+
+/// A `set` names a machine the table set loads and one of its states; a misspelt machine or
+/// state refuses at load.
+#[test]
+fn a_set_names_a_loaded_machine_and_one_of_its_states() {
+    let mut machines = BTreeMap::new();
+    machines.insert(
+        "zone.support".to_owned(),
+        vec![
+            "None".to_owned(),
+            "Broken".to_owned(),
+            "Retested".to_owned(),
+        ],
+    );
+    let good = [act(Verb::Set, &["zone.support", "Broken"])];
+    assert!(check_sets(&machines, "zone.resist", [("r1", &good[..])]).is_ok());
+    let machine = [act(Verb::Set, &["zone.supprt", "Broken"])];
+    assert!(check_sets(&machines, "zone.resist", [("r1", &machine[..])]).is_err());
+    let state = [act(Verb::Set, &["zone.support", "Brokn"])];
+    assert!(check_sets(&machines, "zone.resist", [("r1", &state[..])]).is_err());
 }

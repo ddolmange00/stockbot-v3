@@ -48,7 +48,7 @@ pub use action::{Action, Verb};
 pub use catalogue::{Catalogue, CatalogueBuilder, CodeCatalogue, NameKind, UnknownMeaning};
 pub use compose::{
     ComposeOrder, Decided, LotPlan, MachineDecisions, PlannedAdd, PlannedRaise, PlannedSell,
-    RaiseContext, RevisionKind, RowRef, Settled, compose_add, settle,
+    RaiseContext, RevisionKind, RowRef, Settled, check_sets, compose_add, machine_states, settle,
 };
 pub use decide::{AtomTruth, Decision, Decisions, Explanation, Outcome, Subject, decide_batch};
 pub use error::JudgeError;
