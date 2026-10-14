@@ -32,7 +32,13 @@
   import { orderPreviewPath, parseOrderPreview, rateText, type OrderPreviewEnvelope } from './orderPreview';
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
-  import { LANE_NOTE, TIF_WORD, VENUE_WORD, fieldsOf, needsAmountConfirm, tifChoices, type Market } from './orderTicket';
+  import { LANE_NOTE, PLAYBOOK_CHOICES, TIF_WORD, VENUE_WORD, fieldsOf, needsAmountConfirm, tifChoices, type HumanPlaybook, type Market } from './orderTicket';
+  import { say } from '../../glossary';
+
+  /** 관리 방식의 이름 — 플레이북은 러너 플레이북 사전 그대로. */
+  function playbookName(value: HumanPlaybook): string {
+    return value === 'none' ? '플레이북 없음' : say('playbook', value, value);
+  }
 
   let {
     market,
@@ -308,6 +314,15 @@
             <label class="fld">손절선<em>필수</em><input class="num" inputmode="decimal" bind:value={orderDraft.stop} /></label>
             <label class="fld">익절선<input class="num" inputmode="decimal" bind:value={orderDraft.tp} placeholder="없음" /></label>
           </div>
+          <fieldset class="pb">
+            <legend>관리 방식</legend>
+            {#each PLAYBOOK_CHOICES as choice (choice.value)}
+              <label class="pbo">
+                <input type="radio" name="order-playbook" value={choice.value} bind:group={orderDraft.playbook} />
+                <span><b>{playbookName(choice.value)}</b><small>{choice.line}</small></span>
+              </label>
+            {/each}
+          </fieldset>
         {/if}
         <label class="fld">
           체결 조건
@@ -488,6 +503,51 @@
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 6px;
+  }
+
+  .pb {
+    display: grid;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+  }
+
+  .pb legend {
+    padding: 0 0 2px;
+    color: var(--ink3);
+    font-size: var(--fs-12);
+  }
+
+  .pbo {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 6px;
+    align-items: start;
+    cursor: pointer;
+  }
+
+  .pbo input {
+    margin: 3px 0 0;
+  }
+
+  .pbo span {
+    display: grid;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  .pbo b {
+    font-weight: 600;
+    color: var(--ink);
+    font-size: var(--fs-13);
+  }
+
+  .pbo small {
+    color: var(--ink3);
+    font-size: var(--fs-12);
+    line-height: 1.35;
   }
 
   .seg2 {

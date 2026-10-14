@@ -2,7 +2,7 @@
  * 주문 창의 칸(STAGE-BOUNDARIES §9-6) — 창(OrderTicket)과 차트(ChartPanel → CandleChart 의 선)가 같이 쓴다. 차트에서 선을 끌면 칸이
  * 바뀌고, 칸을 고치면 선이 따라 움직인다(D8 가). 창의 자리는 이 브라우저에 기억한다(D6 B — 화면 보조, 매매 상태가 아님).
  */
-import { linesOf, priceString, type Draft, type Market, type OrderType, type Side, type Tif } from './orderTicket';
+import { linesOf, priceString, type Draft, type HumanPlaybook, type Market, type OrderType, type Side, type Tif } from './orderTicket';
 
 const POS_KEY = 'desk.orderTicket.pos';
 
@@ -31,13 +31,26 @@ class OrderDraftStore {
   tp = $state('');
   tif = $state<Tif>('DAY');
   sellAll = $state(false);
+  /** 매수 lot 의 관리 방식(§9-3) — 기본 없음, 정민님이 고른다. */
+  playbook = $state<HumanPlaybook>('none');
   /** 매도 대상 로트(보유 로트 id). */
   sellLot = $state<string | null>(null);
   /** 창의 자리(화면 왼쪽 위 기준 px) — 없으면 기본 자리. */
   pos = $state<{ x: number; y: number } | null>(readPos());
 
   draft(): Draft {
-    return { market: this.market, side: this.side, type: this.type, qty: this.qty, limit: this.limit, stop: this.stop, tp: this.tp, tif: this.tif, sellAll: this.sellAll };
+    return {
+      market: this.market,
+      side: this.side,
+      type: this.type,
+      qty: this.qty,
+      limit: this.limit,
+      stop: this.stop,
+      tp: this.tp,
+      tif: this.tif,
+      sellAll: this.sellAll,
+      playbook: this.playbook,
+    };
   }
 
   /** 차트에 그릴 선 — 이 종목의 창이 열려 있을 때만. */
@@ -59,6 +72,7 @@ class OrderDraftStore {
       this.tp = '';
       this.tif = 'DAY';
       this.sellAll = false;
+      this.playbook = 'none';
       this.sellLot = null;
       this.stop = prefill.stop ?? '';
       this.limit = prefill.price ?? '';

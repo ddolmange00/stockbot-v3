@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { fieldsOf, linesOf, needsAmountConfirm, priceString, tifChoices, type Draft } from './orderTicket';
 
-const buy: Draft = { market: 'KR', side: 'BUY', type: 'LIMIT', qty: '10', limit: '71200', stop: '68000', tp: '80000', tif: 'DAY', sellAll: false };
+const buy: Draft = { market: 'KR', side: 'BUY', type: 'LIMIT', qty: '10', limit: '71200', stop: '68000', tp: '80000', tif: 'DAY', sellAll: false, playbook: 'none' };
 
 describe('주문 창 칸 규칙(§9-6)', () => {
   it('신규 매수는 종목 · 손절선 · 지정가를 서버 칸으로 옮긴다', () => {
@@ -11,6 +11,14 @@ describe('주문 창 칸 규칙(§9-6)', () => {
       kind: 'NEW_ENTRY',
       fields: { instrument_id: 'KR-005930', side: 'BUY', qty: '10', stop_line: '68000', tp_line: '80000', order_type: 'LIMIT', tif: 'DAY', limit_price: '71200' },
     });
+  });
+  it('관리 방식(§9-3): 없음은 칸을 보내지 않고, 고른 플레이북은 러너 철자로 신규 매수에만 싣는다', () => {
+    const plain = fieldsOf(buy, 'SHADOW', 'KR-005930', false);
+    expect(plain.ok && 'playbook' in plain.fields).toBe(false);
+    const pulled = fieldsOf({ ...buy, playbook: 'PB_PULL' }, 'SHADOW', 'KR-005930', false);
+    expect(pulled.ok && pulled.fields.playbook).toBe('PB_PULL');
+    const sold = fieldsOf({ ...buy, side: 'SELL', qty: '3', playbook: 'PB_BRK' }, 'SHADOW', null, false);
+    expect(sold.ok && 'playbook' in sold.fields).toBe(false);
   });
   it('손절선 없는 매수 · 러너 종목 표에 없는 종목 · 소수 수량은 보내기 전에 막는다', () => {
     expect(fieldsOf({ ...buy, stop: '' }, 'SHADOW', 'KR-005930', false).ok).toBe(false);

@@ -431,6 +431,8 @@ export interface OrderFields {
   tp_line?: string;
   /** 팝업의 두 번째 금액 확인에서만 true — 토스 거래처만 읽는다. */
   confirm_high_value?: true;
+  /** 신규 매수의 관리 플레이북(§9-3) — 없으면 칸 없음(존 기계 없는 관리). */
+  playbook?: 'PB_PULL' | 'PB_BRK';
 }
 
 export interface OrderBody {

@@ -10,6 +10,18 @@ export type Side = 'BUY' | 'SELL';
 export type OrderType = 'MARKET' | 'LIMIT';
 export type Tif = 'DAY' | 'OPG' | 'CLS';
 export type Market = 'KR' | 'US';
+/**
+ * 신규 매수 lot 의 관리 방식(STAGE-BOUNDARIES §9-3 · 정민님 2026-10-14) — 없음(기본) 또는 정민님이 고른 플레이북 하나. 철자는 러너의
+ * 플레이북 코드(`stock_strategy::playbook::Playbook::code()`). 화면은 고르지 않는다(추천 없음).
+ */
+export type HumanPlaybook = 'none' | 'PB_PULL' | 'PB_BRK';
+
+/** 관리 방식 고르기 — 각 선택이 관리에 무엇을 뜻하는지 한 줄(러너 동작을 옮긴 설명, 판정 아님). 순서는 선언 순. */
+export const PLAYBOOK_CHOICES: readonly { value: HumanPlaybook; line: string }[] = [
+  { value: 'none', line: '손절은 올리기만 · 본전 손절 · 추적 손절 · 보호 매도로 관리한다. 스캔의 존은 쓰지 않는다' },
+  { value: 'PB_PULL', line: '위 관리에 더해 스캔이 이 종목에 그린 존으로 눌림 플레이북 규칙을 따른다. 존을 읽지 못하면 러너가 주문을 받지 않는다' },
+  { value: 'PB_BRK', line: '위 관리에 더해 스캔이 이 종목에 그린 존으로 돌파 플레이북 규칙을 따른다. 존을 읽지 못하면 러너가 주문을 받지 않는다' },
+];
 
 export interface Draft {
   market: Market;
@@ -22,6 +34,8 @@ export interface Draft {
   tif: Tif;
   /** 매도: 고른 로트 전량(청산) — 아니면 수량만큼 줄이기. */
   sellAll: boolean;
+  /** 매수: 관리 방식(없음 = 칸을 보내지 않음). */
+  playbook: HumanPlaybook;
 }
 
 const DECIMAL = /^\d+(\.\d+)?$/;
@@ -98,7 +112,15 @@ export function fieldsOf(d: Draft, venue: OrderAccount['venue'], instrumentId: s
     return {
       ok: true,
       kind: 'NEW_ENTRY',
-      fields: { instrument_id: instrumentId, side: 'BUY', qty: d.qty.trim(), stop_line: d.stop.trim(), ...(tp !== '' ? { tp_line: tp } : {}), ...base },
+      fields: {
+        instrument_id: instrumentId,
+        side: 'BUY',
+        qty: d.qty.trim(),
+        stop_line: d.stop.trim(),
+        ...(tp !== '' ? { tp_line: tp } : {}),
+        ...(d.playbook !== 'none' ? { playbook: d.playbook } : {}),
+        ...base,
+      },
     };
   }
   if (d.sellAll) return { ok: true, kind: 'EXIT', fields: base };
