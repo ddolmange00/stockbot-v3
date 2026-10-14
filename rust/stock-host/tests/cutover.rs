@@ -12,7 +12,8 @@ use stock_host::cutover::{
     ReconcileObservationRecord, RollbackBinding, RollbackEvidence, directory_references,
     evidence_directory, legacy_open_positions,
 };
-use stock_host::safety::RUST_MARKER;
+use stock_host::safety::{ColdBootInventory, RUST_MARKER};
+use stock_host::supervisor::handoff;
 use stock_host::supervisor::health::{self, Phase, SupervisorHealth};
 use stock_host::supervisor::lock::{self, LockRecord};
 use stock_runtime::lifecycle::ServiceKind as K;
@@ -1400,5 +1401,230 @@ fn the_paper_identity_exemption_permits_paper_venues_and_nothing_else() {
     assert!(
         Deployment::load(&fixture.temp.0, &fixture.temp.0, &holding, K::Execd).is_err(),
         "another broker credential is not exempted: the manifest is refused at load"
+    );
+}
+
+/// `deployment.json` with `change` applied, beside it as `deployment-<tag>.json`.
+#[cfg(windows)]
+fn manifest_with(
+    fixture: &Fixture,
+    tag: &str,
+    change: impl FnOnce(&mut serde_json::Value),
+) -> PathBuf {
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&fs::read(&fixture.deployment).unwrap()).unwrap();
+    change(&mut document);
+    let path = fixture.temp.0.join(format!("deployment-{tag}.json"));
+    fs::write(&path, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
+    path
+}
+
+/// A complete inventory of nothing, taken at `observed_at_ns`.
+#[cfg(windows)]
+fn clean_inventory(observed_at_ns: i64) -> ColdBootInventory {
+    ColdBootInventory {
+        observed_at_ns,
+        complete: true,
+        processes: Vec::new(),
+        old_autostart_enabled: Some(false),
+    }
+}
+
+#[cfg(windows)]
+fn icacls(path: &Path, args: &[&str]) {
+    let status = Command::new("icacls")
+        .arg(path)
+        .args(args)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "icacls {} {args:?}", path.display());
+}
+
+/// The runtime's state directory an adopted execd reads its handed-down inventory from, held
+/// as step p holds `C:\stock\state` against the live execd's input rule: inheritance off, and
+/// only this process's principal - the runtime's, pinned - beside the trusted ones may write.
+#[cfg(windows)]
+fn runtime_state(fixture: &Fixture, own: &str) -> PathBuf {
+    let dir = fixture.temp.0.join("runtime-state");
+    fs::create_dir_all(&dir).unwrap();
+    icacls(&dir, &["/inheritance:r"]);
+    icacls(&dir, &["/grant:r", &format!("*{own}:(OI)(CI)F")]);
+    icacls(&dir, &["/setowner", &format!("*{own}")]);
+    dir
+}
+
+/// The handoff (lead 6e, 2026-10-15): an adopted execd's cold-boot inventory is the one stockctl
+/// took - the services' own function, the runtime's deployment - and handed down. It cuts over
+/// and samples on it, judged by the same `verify` and the manifest's `observation_max_age_ns`, and
+/// refuses with its own code when the document is absent, out of that window, incomplete, from
+/// another host, not this schema, or writable by another principal (or that cannot be judged).
+/// It never falls back to its own scan - nothing handed down is refused though its own scan would
+/// pass - and never takes one: a scheduled-task store it could not list changes nothing.
+#[cfg(windows)]
+#[test]
+fn an_adopted_execd_cuts_over_on_the_inventory_stockctl_handed_down() {
+    let _serial = serial();
+    let fixture = Fixture::new(None);
+    let own = stock_ipc::windows::process_user_sid(None).unwrap();
+    let state = runtime_state(&fixture, &own);
+    let adopted_on = |manifest: &Path, sid: Option<String>| {
+        Deployment::load(&fixture.temp.0, &fixture.temp.0, manifest, K::Execd)
+            .unwrap()
+            .with_inventory_handoff(&state, sid)
+            .unwrap()
+    };
+    let adopted = || adopted_on(&fixture.deployment, Some(own.clone()));
+    assert!(adopted().inventory_handed_down());
+
+    // Nothing handed down: refused, though its own scan (an empty, listable store) would pass.
+    let error = adopted().cutover(NOW_NS).unwrap_err().to_string();
+    assert!(
+        error.contains(handoff::EXECD_INVENTORY_HANDOFF_ABSENT),
+        "{error}"
+    );
+    assert!(!fixture.marker().exists(), "a refusal writes no marker");
+
+    // stockctl's side: the runtime deployment's own inventory, handed down.
+    let taken = fixture.load().cold_boot_inventory(NOW_NS).unwrap();
+    assert!(taken.complete);
+    handoff::write(&state, taken).unwrap();
+    let deployment = adopted();
+    deployment.cutover(NOW_NS).unwrap();
+    deployment
+        .observe(NOW_NS + 1, true, true)
+        .unwrap()
+        .verify(&deployment.compatibility(), NOW_NS + 1, 60_000_000_000)
+        .unwrap();
+
+    // The manifest's observation_max_age_ns (60 s) and nothing else: at the edge it stands, one
+    // nanosecond past it - or dated ahead of this clock - it is stale.
+    deployment
+        .observe(NOW_NS + 60_000_000_000, true, true)
+        .unwrap();
+    for now in [NOW_NS + 60_000_000_001, NOW_NS - 1] {
+        let error = deployment.observe(now, true, true).unwrap_err().to_string();
+        assert!(
+            error.contains(handoff::EXECD_INVENTORY_HANDOFF_STALE),
+            "{now}: {error}"
+        );
+    }
+
+    // The documents stockctl never writes, each refused with its own code.
+    let written: serde_json::Value =
+        serde_json::from_slice(&fs::read(handoff::path(&state)).unwrap()).unwrap();
+    let host = written["host_fingerprint"].as_str().unwrap().to_owned();
+    let raw = |host: &str, inventory: &ColdBootInventory| {
+        let document = serde_json::json!({
+            "schema": handoff::SCHEMA, "host_fingerprint": host, "inventory": inventory,
+        });
+        fs::write(
+            handoff::path(&state),
+            serde_json::to_vec_pretty(&document).unwrap(),
+        )
+        .unwrap();
+    };
+    let mut incomplete = clean_inventory(NOW_NS);
+    incomplete.complete = false;
+    raw(&host, &incomplete);
+    let error = adopted().cutover(NOW_NS).unwrap_err().to_string();
+    assert!(
+        error.contains(handoff::EXECD_INVENTORY_HANDOFF_INCOMPLETE),
+        "{error}"
+    );
+    raw("ELSEWHERE:windows-x86_64", &clean_inventory(NOW_NS));
+    let error = adopted().cutover(NOW_NS).unwrap_err().to_string();
+    assert!(
+        error.contains(handoff::EXECD_INVENTORY_HANDOFF_FOREIGN_HOST),
+        "{error}"
+    );
+    fs::write(handoff::path(&state), b"{ not json").unwrap();
+    let error = adopted().cutover(NOW_NS).unwrap_err().to_string();
+    assert!(
+        error.contains(handoff::EXECD_INVENTORY_HANDOFF_INVALID),
+        "{error}"
+    );
+
+    // What was observed and is wrong stays today's refusal, in verify's own words.
+    let mut autostart = clean_inventory(NOW_NS);
+    autostart.old_autostart_enabled = Some(true);
+    raw(&host, &autostart);
+    let error = adopted().cutover(NOW_NS).unwrap_err().to_string();
+    assert_eq!(
+        error,
+        "host contract: cold boot inventory missing, stale or autostart enabled"
+    );
+
+    // Another principal may write it: refused before it is believed. No pinned runtime
+    // principal: nothing can be judged.
+    raw(&host, &clean_inventory(NOW_NS));
+    adopted().cutover(NOW_NS).unwrap();
+    icacls(&handoff::path(&state), &["/grant", "*S-1-1-0:M"]);
+    let error = adopted().cutover(NOW_NS).unwrap_err().to_string();
+    assert!(
+        error.contains(handoff::EXECD_INVENTORY_HANDOFF_WRITABLE),
+        "{error}"
+    );
+    icacls(&handoff::path(&state), &["/remove:g", "*S-1-1-0"]);
+    adopted().cutover(NOW_NS).unwrap();
+    let error = adopted_on(&fixture.deployment, None)
+        .cutover(NOW_NS)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains(handoff::EXECD_INVENTORY_HANDOFF_WRITABLE),
+        "{error}"
+    );
+
+    // It never takes its own scan: a store its account could not list does not enter it.
+    let unlistable = manifest_with(&fixture, "unlistable-store", |document| {
+        document["legacy_task_store"] =
+            serde_json::json!(fixture.temp.0.join("no-such-task-store"));
+    });
+    adopted_on(&unlistable, Some(own.clone()))
+        .cutover(NOW_NS)
+        .unwrap();
+}
+
+/// Acceptance pin (lead 6e, 2026-10-15): a spawned execd - every execd not started by its task,
+/// step o's first boot included - keeps exactly today's path. It takes its own scan, reads no
+/// handed-down document (a corrupt one beside it changes nothing), and its own scan decides: a
+/// store it cannot list refuses it as incomplete, a valid handoff notwithstanding. A handoff is
+/// an execd's alone.
+#[cfg(windows)]
+#[test]
+fn a_spawned_execd_keeps_its_own_scan_and_reads_no_handoff() {
+    let _serial = serial();
+    let fixture = Fixture::new(None);
+    let spawned = |manifest: &Path| {
+        Deployment::load(&fixture.temp.0, &fixture.temp.0, manifest, K::Execd).unwrap()
+    };
+    assert!(!spawned(&fixture.deployment).inventory_handed_down());
+    fs::write(handoff::path(&fixture.temp.0), b"{ not json").unwrap();
+    spawned(&fixture.deployment).cutover(NOW_NS).unwrap();
+    spawned(&fixture.deployment)
+        .observe(NOW_NS, true, true)
+        .unwrap();
+
+    let unlistable = manifest_with(&fixture, "unlistable-store", |document| {
+        document["legacy_task_store"] =
+            serde_json::json!(fixture.temp.0.join("no-such-task-store"));
+    });
+    fs::remove_file(handoff::path(&fixture.temp.0)).unwrap();
+    handoff::write(&fixture.temp.0, clean_inventory(NOW_NS)).unwrap();
+    let error = spawned(&unlistable)
+        .cutover(NOW_NS)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("cold boot inventory is incomplete"),
+        "its own scan decides: {error}"
+    );
+    assert!(
+        fixture
+            .load()
+            .with_inventory_handoff(&fixture.temp.0, None)
+            .is_err(),
+        "the runtime is never handed an inventory"
     );
 }

@@ -105,6 +105,7 @@
 pub mod adopt;
 pub mod attestation;
 pub mod config;
+pub mod handoff;
 pub mod health;
 pub mod legacy;
 pub mod lock;

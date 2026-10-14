@@ -22,6 +22,15 @@
 //! `schtasks`/PowerShell, and a manual query is development evidence, never the completion
 //! authority stage 95 asks for.
 //!
+//! One process takes no inventory of its own: an execd its scheduled task starts (an adopted
+//! execd — the live execd, the isolated paper execd) runs as an account that cannot list the
+//! scheduled-task store, so its inventory is the one an elevated `stockctl` took with
+//! [`Deployment::cold_boot_inventory`] and handed down into the runtime's state directory
+//! (`crate::supervisor::handoff`, [`Deployment::with_inventory_handoff`]). It is judged by the
+//! same `ColdBootInventory::verify` and the same `observation_max_age_ns`, at the cutover and on
+//! every host sample; nothing is skipped and nothing falls back to a scan that could not
+//! complete. Every other process — a spawned execd included — takes its own, as before.
+//!
 //! Every enumeration here refuses rather than reads short: a Startup folder that cannot be
 //! listed, a registry hive that cannot be opened, a value that does not fit the inspection
 //! bound and an enumeration that ends with anything other than "no more items" are all
@@ -49,7 +58,7 @@ use crate::safety::{
     HostObservation,
 };
 use crate::service::{HostError, Result};
-use crate::supervisor::{config, health, legacy, lock, os};
+use crate::supervisor::{config, handoff, health, legacy, lock, os};
 
 /// This release's service images. A process running one of them is a Rust authority, never a
 /// legacy candidate, even when the binary lives inside the legacy deployment tree.
@@ -212,6 +221,30 @@ pub struct Deployment {
     /// This execd opened live venues ([`Deployment::with_live_venues`]): it holds real-money
     /// broker credentials, which only the isolated identity covers.
     live_venues: bool,
+    /// Where this process's cold-boot inventory comes from
+    /// ([`Deployment::with_inventory_handoff`]).
+    inventory_source: InventorySource,
+    /// The last handed-down inventory refusal said on stderr: a sample every resample
+    /// interval says one refusal once, not once per sample.
+    handoff_said: std::sync::Mutex<Option<String>>,
+}
+
+/// Where a process's cold-boot inventory comes from.
+enum InventorySource {
+    /// Its own scan of the machine ([`Deployment::cold_boot_inventory`]): every process but an
+    /// adopted execd, exactly as before.
+    OwnScan,
+    /// The inventory an elevated `stockctl` took and handed down (`supervisor::handoff`): an
+    /// adopted execd's, read from the runtime's state directory and written by the allowed
+    /// principals alone (the runtime's pinned one beside `SYSTEM`, `Administrators` and
+    /// `TrustedInstaller`).
+    Handoff {
+        /// The runtime's state directory (`--shared-state`).
+        runtime_state: PathBuf,
+        /// The runtime principal `host_deployment.json` pins; `None` judges nothing and
+        /// refuses.
+        runtime_sid: Option<String>,
+    },
 }
 
 impl Deployment {
@@ -263,7 +296,46 @@ impl Deployment {
             rollback_fault,
             paper_venues: false,
             live_venues: false,
+            inventory_source: InventorySource::OwnScan,
+            handoff_said: std::sync::Mutex::new(None),
         })
+    }
+
+    /// An adopted execd's deployment (`local.rs`, `--stockctl-config`): its cold-boot
+    /// inventory, at the cutover and on every host sample, is the one `stockctl` handed down
+    /// into `runtime_state` (`supervisor::handoff`) — never its own scan, which cannot list the
+    /// scheduled-task store as its account, and never a fallback to it. The document must be
+    /// written by `SYSTEM`, `Administrators`, `TrustedInstaller` and `runtime_sid` (the runtime
+    /// principal `host_deployment.json` pins) alone, be `execd_inventory_handoff.v1` and come
+    /// from this host; then [`ColdBootInventory::verify`] judges it with
+    /// `observation_max_age_ns`, as it judges an own scan. A refusal is
+    /// `EXECD_INVENTORY_HANDOFF_<reason>` and refuses the cutover, so the boot, exactly where
+    /// an own scan's refusal does.
+    ///
+    /// # Errors
+    ///
+    /// Any process but execd: only an adopted execd is handed an inventory.
+    pub fn with_inventory_handoff(
+        mut self,
+        runtime_state: &Path,
+        runtime_sid: Option<String>,
+    ) -> Result<Self> {
+        if self.kind != ServiceKind::Execd {
+            return Err(HostError::Contract(
+                "a handed-down cold-boot inventory is an adopted execd's alone",
+            ));
+        }
+        self.inventory_source = InventorySource::Handoff {
+            runtime_state: runtime_state.to_path_buf(),
+            runtime_sid,
+        };
+        Ok(self)
+    }
+
+    /// Whether this deployment's inventory is the one `stockctl` handed down
+    /// ([`Deployment::with_inventory_handoff`]) rather than its own scan.
+    pub fn inventory_handed_down(&self) -> bool {
+        matches!(self.inventory_source, InventorySource::Handoff { .. })
     }
 
     /// Execd with the live venues it **opened** (`CredentialOwnership::with_live_venues`):
@@ -474,7 +546,90 @@ impl Deployment {
         Ok(credentials)
     }
 
+    /// This process's cold-boot inventory: its own scan, or for an adopted execd the one
+    /// `stockctl` handed down ([`Deployment::with_inventory_handoff`]).
     fn inventory(&self, now_unix_ns: i64) -> Result<ColdBootInventory> {
+        match &self.inventory_source {
+            InventorySource::OwnScan => self.cold_boot_inventory(now_unix_ns),
+            InventorySource::Handoff {
+                runtime_state,
+                runtime_sid,
+            } => self.handed_down(runtime_state, runtime_sid.as_deref(), now_unix_ns),
+        }
+    }
+
+    /// The handed-down inventory (`supervisor::handoff::read`), refused with its own code
+    /// when it is absent, unreadable, not this schema, from another host or writable by a
+    /// principal outside the allowlist — and when [`ColdBootInventory::verify`], with this
+    /// deployment's `observation_max_age_ns`, refuses it as incomplete or out of its window.
+    /// What verify refuses as observed (a legacy daemon, an autostart, two authorities) is
+    /// returned as observed: the caller's verify refuses it in its own words, as it refuses an
+    /// own scan's. Each refusal is said once on stderr with what it met.
+    fn handed_down(
+        &self,
+        runtime_state: &Path,
+        runtime_sid: Option<&str>,
+        now_unix_ns: i64,
+    ) -> Result<ColdBootInventory> {
+        let max_age_ns = self.manifest.observation_max_age_ns;
+        let refused = match handoff::read(runtime_state, runtime_sid) {
+            Err(refused) => refused,
+            Ok(inventory) => {
+                let named = inventory
+                    .verify(now_unix_ns, max_age_ns)
+                    .err()
+                    .and_then(|error| {
+                        handoff::classify(&inventory, now_unix_ns, max_age_ns)
+                            .map(|refusal| (refusal, error))
+                    });
+                match named {
+                    None => {
+                        self.say_handoff(None);
+                        return Ok(inventory);
+                    }
+                    Some((refusal, error)) => handoff::Refused {
+                        refusal,
+                        detail: format!(
+                            "{error}; taken at {} ns, observation_max_age_ns {max_age_ns}",
+                            inventory.observed_at_ns
+                        ),
+                    },
+                }
+            }
+        };
+        self.say_handoff(Some(&refused));
+        Err(HostError::Contract(refused.refusal.message()))
+    }
+
+    /// Says a handed-down inventory refusal on stderr (`{"event": <code>, "detail": …}`) when
+    /// it is not the one said last; `None` (accepted) forgets it, so a recurrence is said again.
+    fn say_handoff(&self, refused: Option<&handoff::Refused>) {
+        let Ok(mut said) = self.handoff_said.lock() else {
+            return;
+        };
+        let line = refused.map(|refused| {
+            serde_json::json!({ "event": refused.refusal.code(), "detail": refused.detail })
+                .to_string()
+        });
+        if let Some(text) = line.as_deref()
+            && said.as_deref() != Some(text)
+        {
+            eprintln!("{text}");
+        }
+        *said = line;
+    }
+
+    /// This process's own cold-boot inventory of the machine at `now_unix_ns`: the processes
+    /// by image, the legacy runner's record, the Startup folders, the Run keys and the
+    /// scheduled-task store. Every process judges its own — except an adopted execd, whose
+    /// account cannot list the store and which is handed this one, taken by an elevated
+    /// `stockctl` (`supervisor::handoff::take`).
+    ///
+    /// # Errors
+    ///
+    /// A legacy root that no longer resolves, a process snapshot refused, a Startup folder or
+    /// Run key that would not read: a store that would not be read is never read as empty.
+    pub fn cold_boot_inventory(&self, now_unix_ns: i64) -> Result<ColdBootInventory> {
         let legacy_root = canonical(&self.manifest.legacy_root).ok_or(HostError::Contract(
             "deployment legacy_root no longer resolves; refusing to inventory blind",
         ))?;
