@@ -332,6 +332,23 @@ impl Judgment {
             )?;
             reads.insert((Candidate::ID, event), read);
         }
+        // ... and on discovery's pass (`discovery::candidate`).
+        let predicates = set
+            .candidate
+            .predicates_for(Some(crate::composition::discovery::candidate::DISCOVERY));
+        let read = resolve::<crate::composition::discovery::candidate::DiscoveryCtx>(
+            catalogue,
+            Candidate::ID,
+            crate::composition::discovery::candidate::DISCOVERY,
+            predicates,
+        )?;
+        reads.insert(
+            (
+                Candidate::ID,
+                crate::composition::discovery::candidate::DISCOVERY,
+            ),
+            read,
+        );
         Ok(Judgment { set, reads })
     }
 
@@ -454,7 +471,7 @@ impl Judged {
 
 /// Builds the matrix of `machine` on `event` over `subjects` (module doc): the feature layer's
 /// columns first — the host's arms read some of them — then the host's own.
-pub(super) fn matrix<F: Family + FeatureSubject>(
+pub(in crate::composition) fn matrix<F: Family + FeatureSubject>(
     judgment: &Judgment,
     machine: &'static str,
     event: &'static str,

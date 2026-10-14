@@ -852,6 +852,12 @@ impl ScanRuntime {
         }
     }
 
+    /// The judgment layer's tables the scan decides on — discovery's candidate rows decide on
+    /// the same (`super::discovery`).
+    pub(in crate::composition) fn judgment(&self) -> &Judgment {
+        &self.judgment
+    }
+
     /// The candidate registry.
     pub fn candidates(&self) -> &CandidateRegistry {
         &self.candidates

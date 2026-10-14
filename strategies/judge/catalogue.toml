@@ -234,6 +234,48 @@ owner = "8f"
 note = "the kr_status verdict of the decision date (A16; stock_data kr_status::classify_features over the admitted kr_status fields): BLOCKED (a HARD designation), CLEAR (no blocking designation; a market without designations included), UNKNOWN (an admitted answer with a field missing or a code outside the table), NO_SOURCE (no features lake or no master id), NO_OBSERVATION (no answer since the session began); the Replay exemption is the definition's (designation_unobserved := NO_SOURCE or NO_OBSERVATION)"
 
 [[value]]
+name = "rule_breakout"
+kind = "state"
+type = "bool"
+owner = "de"
+note = "the identity's package's discovery rule is a breakout rule (DiscoveryKind::Breakout)"
+
+[[value]]
+name = "rule_setups"
+kind = "state"
+type = "bool"
+owner = "de"
+note = "the identity's package's discovery rule is a setup rule (DiscoveryKind::Setups)"
+
+[[value]]
+name = "rule_momentum"
+kind = "state"
+type = "bool"
+owner = "de"
+note = "the identity's package's discovery rule is the intraday momentum rule (DiscoveryKind::IntradayMomentum)"
+
+[[value]]
+name = "detector_counted"
+kind = "state"
+type = "bool"
+owner = "de"
+note = "the feature layer's breakout_detector is one the rule counts (rule.detectors(); the tag's signals)"
+
+[[value]]
+name = "momentum_ready"
+kind = "state"
+type = "bool"
+owner = "de"
+note = "the instrument is a member of its market's ready rank book (RankBookState::Ready; discovery's momentum)"
+
+[[value]]
+name = "breakout_detector"
+kind = "feature"
+type = "code"
+owner = "8f"
+note = "the live detection's detector (MOMENTUM_52W / RECTANGLE); undefined without a live detection"
+
+[[value]]
 name = "compose_outcome"
 kind = "state"
 type = "code"
@@ -1955,22 +1997,16 @@ note = "the trigger lane's latest completed bar closes under the trigger's break
 
 [[predicate]]
 name = "signal_live"
-definition = "detection_live OR setup_pair_live"
+definition = "(rule_breakout AND detection_live AND detector_counted) OR (rule_setups AND setup_pair_live) OR (rule_momentum AND momentum_ready)"
 unknown = "skip"
 owner = "de"
-note = "a live detection the package's rule counts: the breakout fact, or the setups fact naming the rule's pair (discovery F.2)"
+note = "a live detection the package's rule counts, by the rule's kind (discovery F.2; lead 6e 10-14 - the kind and the detector set restored): a breakout rule's on the breakout fact with a detector the rule counts, a setup rule's on the setups fact naming the scope's pair, the momentum rule's a member of its market's ready rank book"
 
 [[predicate]]
 name = "signal_recordable"
 unknown = "skip"
 owner = "de"
 note = "the identity's newest candidate is not open, was not discovered from this detection or a later one and did not close at or after the decision instant; an M15 pair's daily candidate is not open (discovery F.2)"
-
-[[predicate]]
-name = "in_discovery_universe"
-unknown = "skip"
-owner = "de"
-note = "the instrument is in the market's discovery universe (gate_kr_discoveries / gate_us_discoveries)"
 
 [[predicate]]
 name = "package_stepping"
