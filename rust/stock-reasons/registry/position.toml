@@ -141,6 +141,16 @@ family = "ladder"
 legacy = true
 
 [[reason]]
+code = "LADDER_REVISED"
+same_as = "ladder:LADDER_REVISED"
+ko = "보유 시나리오 개정이 새 사다리 다리 세대를 깜"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+family = "ladder"
+name_exempt = "stock-position ReasonCode 닫힌 어휘 — 형제 코드(RUNG_REARMED 등)와 같은 철자"
+
+[[reason]]
 code = "KILL_REQUESTED"
 ko = "킬 스위치 작동 — 새 위험 차단, 일하는 매수마다 취소 요청"
 kind = "record"
