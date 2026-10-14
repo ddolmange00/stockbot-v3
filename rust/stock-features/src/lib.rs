@@ -52,6 +52,8 @@ mod families;
 pub mod lanes;
 pub mod plan;
 pub mod regular_sessions;
+pub mod score_geometry;
+pub mod score_inputs;
 pub mod sources;
 pub mod supply;
 
