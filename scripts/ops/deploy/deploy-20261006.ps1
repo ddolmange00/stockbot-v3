@@ -45,6 +45,14 @@
                   and the exported calendar against what exists - a conflict stops f with nothing changed
     g  warm       sequential read of runtime.sqlite and execution.sqlite; row counts of the tables the first start
                   rewrites
+    p  live-task  with [[live]] in deploy.toml: the live execd's scheduled task "\STOCK\STOCK Live execd" must be the
+                  one deploy init rendered (C:\stock\deploy\live_execd_task.xml): its principal's SID is
+                  identities.live_execd_sid, its one action stock-execd-live.exe --stockctl-config <stockctl.toml>,
+                  LogonType Password - else the step stops with the registration command. It is registered (or
+                  replaced) only with -RegisterLiveTask, in an interactive Administrator session: schtasks /Create
+                  /XML ... /RU <account> /RP * prompts for that account's password itself - this script never reads,
+                  stores or passes one. A Disabled task (a rollback disables it) is enabled again. stockctl adopts the
+                  process the task starts; it is started and stopped only through the task
     o  package    [Shadow] the -PackageSet packages ACTIVE (absent: the release 2026-10-13 set - S04 1.6.0, S04R 1.1.0,
                   S03S 1.2.0, S06 1.1.0, S09 1.1.0, S10 1.1.0, S11 1.0.0, S07/S08 1.0.0 - lead 46 2026-10-13;
                   -PackageStrategy@-PackageVersion: a set of one) and
@@ -81,7 +89,7 @@
     l  summary
 
   [Shadow] steps start the runner or make it start on its own: the owner's Shadow approval. They run only with
-  -ShadowStart. Without -Step the run is the install phase - a b c d e f g j k l; with -ShadowStart every step.
+  -ShadowStart. Without -Step the run is the install phase - a b c d e f g p j k l; with -ShadowStart every step.
   The Shadow phase over an installed release: -Step b,c,g,o,h,i,j,k,m,n,l -StopDesk -ShadowStart - the desk is
   down while the runner boots (h refuses a desk serve process; on 09-29 execd's lease health failed under the
   desk's load) and comes back in j.
@@ -136,8 +144,8 @@
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
-    # Steps to run: a..o, or 1..15 in run order (a b c d e f g o h i j k m n l); several allowed. Absent = the install
-    # phase (a b c d e f g j k l), every step with -ShadowStart.
+    # Steps to run: a..p, or 1..16 in run order (a b c d e f g p o h i j k m n l); several allowed. Absent = the install
+    # phase (a b c d e f g p j k l), every step with -ShadowStart.
     [string[]]$Step = @(),
     # Release commit. Absent = HEAD of -Repo, which must be clean under rust/ and ui/desk/.
     [string]$Commit = '',
@@ -250,7 +258,10 @@ param(
     # keeps -UsUniverseFallback (the 135 legacy names) with a WARNING; a refused folder stops the step.
     [string]$UsUniverse = '',
     [string]$UsUniverseDir = 'C:/Users/ddolm/orca/stockbot-v3/data/state/us_universe',
-    [string]$UsUniverseFallback = 'C:/Users/ddolm/orca/stockbot-v3/python/stockbot_io/universe/us_legacy_chart_series.v1.json'
+    [string]$UsUniverseFallback = 'C:/Users/ddolm/orca/stockbot-v3/python/stockbot_io/universe/us_legacy_chart_series.v1.json',
+    # Step p: register (or replace) the live execd's task from the rendered XML when it is missing or differs. Interactive
+    # Administrator session only: schtasks prompts for the live account's password; nothing here handles it.
+    [switch]$RegisterLiveTask
 )
 
 $ErrorActionPreference = 'Stop'
@@ -306,6 +317,12 @@ if ($LiveDeclared) { $Exes += 'stock-execd-live' }
 $LiveExecdState = Join-Path $State 'live-execd'
 $DeployFiles = @('boot.json', 'shadow_config.json', 'host_deployment.json', 'stockctl.toml',
                  'stockctl.first-boot.toml', 'us_venues.json')
+# The live execd runs as its own Windows principal (safety audit HIGH-1): its scheduled task starts it, registered once
+# from deploy init's live_execd_task.xml (step p), and stockctl adopts it (run/end through the task, control pipe). It is
+# started and stopped only through this task - never Start-Process / Stop-Process.
+$TaskLiveExecd = @{ Path = '\STOCK\'; Name = 'STOCK Live execd' }
+$LiveTaskXml = Join-Path $DeployDir 'live_execd_task.xml'
+if ($LiveDeclared) { $DeployFiles += 'live_execd_task.xml' }
 $ServiceImages = @('stockctl.exe', 'stock-runtime.exe', 'stock-execd.exe', 'stock-stream.exe',
                    'stock-broker-view.exe', 'stock-surface.exe', 'stock-human.exe', 'stock-execd-live.exe')
 # The state databases this deploy migrates, and the release constant each one's generation is
@@ -567,6 +584,40 @@ function Get-TaskOrNull([string]$Path, [string]$Name) {
     return (Get-ScheduledTask -TaskPath $Path -TaskName $Name -ErrorAction SilentlyContinue)
 }
 
+# The live execd's task as deploy init rendered it (step p): principal SID, its one action, password logon.
+function Test-LiveTask($Task, [string]$Sid, [string]$Execute, [string]$Arguments) {
+    if (-not $Task) { return $false }
+    $user = [string]$Task.Principal.UserId
+    $taskSid = ''
+    try {
+        $taskSid = if ($user -match '^S-1-') { $user } else {
+            ([System.Security.Principal.NTAccount]$user).Translate([System.Security.Principal.SecurityIdentifier]).Value
+        }
+    } catch { $taskSid = '' }
+    $actions = @($Task.Actions)
+    return ($taskSid -eq $Sid) -and ($actions.Count -eq 1) -and ([string]$actions[0].Execute -eq $Execute) -and
+           ([string]$actions[0].Arguments -eq $Arguments) -and ([string]$Task.Principal.LogonType -eq 'Password')
+}
+
+# Stops the live execd through its task (Stop-ScheduledTask; never Stop-Process) and waits up to $Seconds for its
+# process to leave. $true when no live execd process is left (or there is no task and none runs).
+function Stop-LiveTask([int]$Seconds) {
+    $task = Get-TaskOrNull $TaskLiveExecd.Path $TaskLiveExecd.Name
+    $live = { @(Get-CimInstance Win32_Process -Filter "Name='stock-execd-live.exe'") }
+    if (@(& $live).Count -eq 0) { return $true }
+    if (-not $task) { Log 'a stock-execd-live.exe process runs but no live execd task exists to stop it'; return $false }
+    Invoke-Change "Stop-ScheduledTask $($TaskLiveExecd.Path)$($TaskLiveExecd.Name)" {
+        Stop-ScheduledTask -TaskPath $TaskLiveExecd.Path -TaskName $TaskLiveExecd.Name
+    }
+    if ($WhatIfPreference) { return $true }
+    for ($i = 0; $i -lt $Seconds; $i += 2) {
+        if (@(& $live).Count -eq 0) { Log 'live execd stopped through its task'; return $true }
+        Start-Sleep -Seconds 2
+    }
+    Log "the live execd is still up $Seconds s after Stop-ScheduledTask"
+    return $false
+}
+
 function Wait-TaskIdle([string]$Path, [string]$Name, [int]$Seconds) {
     for ($i = 0; $i -lt $Seconds; $i += 5) {
         $task = Get-TaskOrNull $Path $Name
@@ -732,6 +783,11 @@ function Stop-Stack([int]$TimeoutSeconds, [int]$RetrySeconds = 15, [string]$Conf
         }
         $alive = @(Get-RunnerProcesses)
         if ($alive.Count -eq 0) { Log "stack stopped (attempt $attempt)"; return $true }
+        # stockctl is gone and only the live execd is left (not adopted, or its STOP not followed): it is stopped
+        # through its own task - never Stop-Process (it runs as another account, and the task is its one handle).
+        if (@($alive | Where-Object { $_.Name -ne 'stock-execd-live.exe' }).Count -eq 0) {
+            if (Stop-LiveTask 60) { Log "stack stopped (attempt $attempt; the live execd through its task)"; return $true }
+        }
         if (((Get-Date) - $started).TotalSeconds -ge $TimeoutSeconds) {
             Log ("stack still alive after {0} s and {1} stop attempts: {2}" -f $TimeoutSeconds, $attempt,
                  (($alive | ForEach-Object { "$($_.Name)#$($_.Pid)" }) -join ', '))
@@ -1424,7 +1480,7 @@ function Step-C-NoProcesses {
     $jobs = @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
         Where-Object { $_.CommandLine -and $_.CommandLine -match 'desk_sections|session_brief' })
     $list = (@($left | ForEach-Object { "$($_.Name)#$($_.Pid) $($_.CommandLine)" }) + @($jobs | ForEach-Object { "python#$($_.ProcessId) $($_.CommandLine)" })) -join "`n  "
-    Assert ($left.Count -eq 0 -and $jobs.Count -eq 0) "processes present - stop them first (lead decision; -StopDesk stops only the desk serve):`n  $list"
+    Assert ($left.Count -eq 0 -and $jobs.Count -eq 0) "processes present - stop them first (lead decision; -StopDesk stops only the desk serve; a stock-execd-live.exe left alone stops only through its task: Stop-ScheduledTask -TaskPath '$($TaskLiveExecd.Path)' -TaskName '$($TaskLiveExecd.Name)'):`n  $list"
     $rows = Get-HealthRows
     $line = ($rows -split "`n" | Where-Object { $_ -match '^stockctl\.json' } | Select-Object -First 1)
     Log "health: $line"
@@ -1953,6 +2009,37 @@ function Set-ShadowLedgerLabel([string]$Text) {
 # lot: open candidates and no lot are closed SUPERSEDED by the new version (`stockctl packages supersede`), an open lot
 # stops this with the drain order (the old version NO_NEW, the runtime run until nothing is open - a runtime start the
 # owner approves - then step o again). Every other member keeps its version and state.
+function Step-P-LiveTask {
+    if (-not $LiveDeclared) { Log 'deploy.toml declares no [[live]]: no live execd task'; return }
+    Assert (Test-Path -LiteralPath $LiveTaskXml) "$LiveTaskXml is missing: deploy init (step f) writes it while [[live]] is declared"
+    $want = [xml](Get-Content -Raw -LiteralPath $LiveTaskXml -Encoding Unicode)
+    $sid = [string]$want.Task.Principals.Principal.UserId
+    $exe = [string]$want.Task.Actions.Exec.Command
+    $arguments = [string]$want.Task.Actions.Exec.Arguments
+    Assert ($sid -match '^S-1-[0-9-]+$') "$LiveTaskXml names no numeric principal SID"
+    $full = "$($TaskLiveExecd.Path)$($TaskLiveExecd.Name)"
+    $task = Get-TaskOrNull $TaskLiveExecd.Path $TaskLiveExecd.Name
+    if (-not (Test-LiveTask $task $sid $exe $arguments)) {
+        $found = if ($task) { "principal $([string]$task.Principal.UserId), action $(@($task.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -join '; ')" } else { 'absent' }
+        $command = "schtasks /Create /F /TN `"$full`" /XML `"$LiveTaskXml`" /RU <the account of $sid> /RP *"
+        if (-not $RegisterLiveTask) {
+            Fail "the live execd's task $full is not the rendered one ($found) - register it once, as Administrator, in an interactive session: $command (or run step p with -RegisterLiveTask); the account must not be an administrator"
+        }
+        Assert ([Environment]::UserInteractive) '-RegisterLiveTask needs an interactive session: schtasks prompts for the password'
+        $account = ([System.Security.Principal.SecurityIdentifier]$sid).Translate([System.Security.Principal.NTAccount]).Value
+        Invoke-Change "register $full from $LiveTaskXml as $account (schtasks prompts for its password; this script never sees it)" {
+            & $Schtasks /Create /F /TN $full /XML $LiveTaskXml /RU $account /RP '*'
+            Assert ($LASTEXITCODE -eq 0) "schtasks /Create exit $LASTEXITCODE"
+        }
+        $task = Get-TaskOrNull $TaskLiveExecd.Path $TaskLiveExecd.Name
+        Assert (Test-LiveTask $task $sid $exe $arguments) "the live execd's task $full is still not the rendered one after its registration"
+    }
+    if ($task -and [string]$task.State -eq 'Disabled') {
+        Invoke-Change "enable $full" { Enable-ScheduledTask -TaskPath $TaskLiveExecd.Path -TaskName $TaskLiveExecd.Name | Out-Null }
+    }
+    Log "live execd task $full - principal $sid, action $exe $arguments, state $(if ($task) { $task.State } else { 'n/a' })"
+}
+
 function Step-O-Packages {
     Assert (@(Get-StackProcesses).Count -eq 0) 'a runner/desk process is up (step c): the registry is written only while the platform is stopped'
     $wd = Get-TaskOrNull $TaskWatchdog.Path $TaskWatchdog.Name
@@ -2399,6 +2486,17 @@ function Invoke-Rollback {
     $stopped = Stop-Stack 300
     Assert $stopped 'the stack did not stop within 5 minutes - stop it by hand (lead decision), then run -Rollback again'
     Assert (@(Get-StackProcesses).Count -eq 0 -or $WhatIfPreference) 'stack processes remain'
+    # 2b. the live execd's task runs no binary of the release rolled back to: ended (its book is empty, 0b) and
+    #     disabled - step p enables it again with a release that declares [[live]]
+    $liveTask = Get-TaskOrNull $TaskLiveExecd.Path $TaskLiveExecd.Name
+    if ($liveTask) {
+        Assert (Stop-LiveTask 120) "the live execd did not stop through its task"
+        if ([string]$liveTask.State -ne 'Disabled') {
+            Invoke-Change "disable $($TaskLiveExecd.Path)$($TaskLiveExecd.Name)" {
+                Disable-ScheduledTask -TaskPath $TaskLiveExecd.Path -TaskName $TaskLiveExecd.Name | Out-Null
+            }
+        }
+    }
     # 3. databases: the post-deploy files (with their -wal/-shm) are moved aside as evidence, the
     #    pre-deploy backup is copied back byte for byte
     $keep = Join-Path $BackupDir ('post-deploy-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
@@ -2510,7 +2608,8 @@ function Step-H-StartPrevious([long]$Offset) {
 # ---------------------------------------------------------------- main
 $order = [ordered]@{
     'a' = { Step-A-Build }; 'b' = { Step-B-Quiet }; 'c' = { Step-C-NoProcesses }; 'd' = { Step-D-Backup }
-    'e' = { Step-E-Archive }; 'f' = { Step-F-Install }; 'g' = { Step-G-Warm }; 'o' = { Step-O-Packages }
+    'e' = { Step-E-Archive }; 'f' = { Step-F-Install }; 'g' = { Step-G-Warm }; 'p' = { Step-P-LiveTask }
+    'o' = { Step-O-Packages }
     'h' = { Step-H-Start }
     'i' = { Step-I-DeskData }; 'j' = { Step-J-Desk }; 'k' = { Step-K-WatchdogOn }; 'm' = { Step-M-ShadowInputs }
     'n' = { Step-N-LogonRunner }; 'l' = { Step-L-Summary }
@@ -2527,7 +2626,7 @@ if ($Step.Count -eq 0) {
     foreach ($s in ($Step | ForEach-Object { $_ -split ',' })) {
         $k = $s.Trim().ToLowerInvariant()
         if ($k -match '^\d+$') { $n = [int]$k; if ($n -ge 1 -and $n -le $letters.Count) { $k = $letters[$n - 1] } }
-        if (-not $order.Contains($k)) { throw "unknown step '$s' (a..o, or 1..$($letters.Count) in run order $($letters -join ' '))" }
+        if (-not $order.Contains($k)) { throw "unknown step '$s' (a..p, or 1..$($letters.Count) in run order $($letters -join ' '))" }
         $selected += $k
     }
 }
