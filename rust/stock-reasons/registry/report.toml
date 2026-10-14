@@ -522,7 +522,7 @@ legacy = true
 
 [[reason]]
 code = "SURPRISE_NOT_PRODUCED"
-ko = "실적 놀람 이력 생산 전"
+ko = "실적 서프라이즈 이력 생산 전"
 kind = "data_gap"
 severity = "info"
 measure = ["data_health"]
@@ -634,7 +634,7 @@ legacy = true
 
 [[reason]]
 code = "EBITDA_NOT_PRODUCED"
-ko = "상각 전 영업이익 생산 전"
+ko = "EBITDA(상각 전 영업이익) 생산 전"
 kind = "data_gap"
 severity = "info"
 measure = ["data_health"]
@@ -910,7 +910,7 @@ legacy = true
 
 [[reason]]
 code = "NO_SETUP"
-ko = "선 셋업이 없어 시나리오 없음"
+ko = "서 있는 셋업이 없어 시나리오 없음"
 kind = "data_gap"
 severity = "info"
 measure = ["data_health"]
@@ -958,6 +958,7 @@ legacy = true
 
 [[reason]]
 code = "LEVEL_FACT_NOT_PUBLISHED"
+same_as = "desk:LEVEL_FACT_NOT_PUBLISHED"
 ko = "레벨 사실이 게시되지 않음"
 kind = "data_gap"
 severity = "info"

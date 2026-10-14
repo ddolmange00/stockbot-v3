@@ -5,7 +5,8 @@ ko = "진입 기계"
 
 [[reason]]
 code = "ENTRY_HELD"
-ko = "셋업 발화와 유지가 함께 서서 진입 대기"
+ko = "진입 신호가 나왔지만 진입 보류 조건(하락 압력)이 서서 대기"
+detail = "셋업 발화와 진입 보류 조건이 함께 참 — 보류된 발화도 미진입 행(진입 조건 미충족)을 남긴다"
 kind = "record"
 severity = "info"
 measure = ["entry_funnel"]

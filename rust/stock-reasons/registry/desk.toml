@@ -811,7 +811,7 @@ legacy = true
 
 [[reason]]
 code = "CONTENT_TYPE_REFUSED"
-ko = "요청 형식이 제이슨이 아님"
+ko = "요청 본문 형식이 JSON 이 아님"
 kind = "refuse"
 severity = "info"
 legacy = true
@@ -1031,7 +1031,8 @@ legacy = true
 
 [[reason]]
 code = "PACKAGE_UNAVAILABLE"
-ko = "러너 패키지를 읽지 못해 전망 보류"
+ko = "러너 패키지를 읽지 못함"
+detail = "규칙 기반 전망이 패키지 없이 판정하지 않는다"
 kind = "data_gap"
 severity = "notice"
 measure = ["data_health"]
@@ -2928,7 +2929,7 @@ legacy = true
 
 [[reason]]
 code = "LEVEL_FACT_NOT_HEALTHY"
-ko = "패턴 — 러너 레벨 사실 품질이 정상이 아님"
+ko = "러너의 합류 레벨 품질이 정상이 아님 — 셋업의 무효화선으로 그림"
 kind = "data_gap"
 severity = "info"
 measure = ["data_health"]
@@ -2937,7 +2938,7 @@ legacy = true
 
 [[reason]]
 code = "LEVEL_FACT_UNREADABLE"
-ko = "패턴 — 러너 레벨 사실을 읽지 못함"
+ko = "러너의 합류 레벨을 읽지 못함 — 셋업의 무효화선으로 그림"
 kind = "data_gap"
 severity = "notice"
 measure = ["data_health"]
@@ -2946,7 +2947,7 @@ legacy = true
 
 [[reason]]
 code = "LOW_AT_H"
-ko = "패턴 — 저가가 하드 손절에 닿음"
+ko = "판정 봉 저가가 손절선에 닿음 — 그날 셋업이 무효"
 kind = "record"
 severity = "info"
 measure = ["data_health"]
@@ -2954,7 +2955,7 @@ legacy = true
 
 [[reason]]
 code = "BEYOND_CHASE_CAP"
-ko = "패턴 — 추격 상한 너머"
+ko = "돌파선을 추격 상한 넘게 지나감 — 진입선이 이미 뒤에 있음"
 kind = "record"
 severity = "info"
 measure = ["data_health"]
@@ -3094,4 +3095,23 @@ kind = "unjudged"
 severity = "notice"
 measure = ["data_health"]
 args = { quality = "text?" }
+legacy = true
+
+[[reason]]
+code = "LEVEL_FACT_NOT_PUBLISHED"
+same_as = "report:LEVEL_FACT_NOT_PUBLISHED"
+ko = "러너가 이 종목의 합류 레벨을 게시하지 않음 — 셋업의 무효화선으로 그림"
+detail = "러너 종목이 아니거나 첫 표시 회차 전"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "EXPIRED"
+distinct = "사람 명령의 유효 시간이 지남 — 미진입 기록의 만료(후보 유효기간)와 다른 뜻"
+ko = "명령 유효 시간이 지남"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
 legacy = true

@@ -500,11 +500,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     LOSS_NARROWING: '적자 축소',
     UNAVAILABLE: '산출 불가',
   },
-  epsReason: {
-    EPS_ESTIMATE_MISSING: 'EPS 예상치 없음',
-    DISPLAY_ENRICHMENT_LIMIT: '표시 보강 한도',
-    PRIOR_YEAR_ACTUAL_NOT_RETURNED: '전년 실적 미수신',
-  },
+  epsReason: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)
   category: {
     MARKET: '시장',
     MONETARY_POLICY: '통화정책',
@@ -746,20 +742,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     ORDER_PENDING: '주문 대기',
     ACTIVE: '보유 중',
   },
-  terminal: {
-    HORIZON_EXPIRED: '기간 만료',
-    STRUCTURE_LOST: '구조 이탈',
-    EVIDENCE_STALE: '근거 낡음',
-    THESIS_INVALIDATED: '논지 무효',
-    GRADE_DEMOTED: '등급 강등',
-    SUPERSEDED: '다른 후보로 대체',
-    LOT_CLOSED: '포지션 종료',
-  },
-  // 미진입 사유 9개의 정본 = 사유 레지스트리 `no_trade`(REGISTRY_OWNER) — 여기는 레지스트리에 아직 없는 철자만.
-  noTrade: {
-    /** 후보 why_not 표지만(C3 사다리 0027a1d5) — 미진입 사유 코드는 ENTRY_NOT_TRIGGERED 그대로. */
-    ENTRY_HELD: '진입 신호가 나왔지만 하락 압력이 강해 보류 중',
-  },
+  terminal: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)
+  noTrade: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)
   counterfactual: {
     POLICY_COUNTERFACTUAL: '정책 판단',
     CAPITAL_COUNTERFACTUAL: '자본 판단',
@@ -807,23 +791,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     ABOVE: '목표 위',
   },
   /** §16 목표 측정 — 값이 없는 원인 코드(서버 `measure.rs` Gap, 사유의 `cause`)와 호가 깊이 원인(`BOOK.DEPTH`). */
-  measureCause: {
-    NO_NAV_POINT: '세션 마감 NAV 점 없음',
-    NO_PRIOR_WEEK_POINT: '앞 주 마감 점 없음',
-    NAV_NOT_POSITIVE: '시작 NAV 0 이하',
-    VALUATION_NAV_MISSING: '평가액 NAV 없음',
-    NO_CLOSED_LOT: '닫힌 lot 없음',
-    TOTAL_NOT_POSITIVE: '순실현 합 0 이하',
-    FILL_TIMES_UNREADABLE: '체결 시각 못 읽음',
-    NO_R: '1R 없음',
-    NO_WIN: '이긴 lot 없음',
-    NO_LOSS: '진 lot 없음',
-    AXIS_NOT_STAMPED: '표지 전 lot',
-    ADV_ABSENT: 'ADV 없음',
-    BOOK_DEPTH_LAKE_UNREADABLE: '호가 lake 못 읽음',
-    BOOK_DEPTH_MISSING: '결정 시각 호가 없음',
-    CAPTURE_NOT_PRODUCED: '놓친 급등주 생산자 미가동',
-  },
+  measureCause: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)
   /** §16 재보정 단계 상한의 확신도(가중 문헌 §4-0-5). */
   measureConfidence: {
     STRONG: '강',
@@ -972,13 +940,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   },
   /** 러너 적격 표지(서버 우선순위 순, 첫째를 크게) — 차트 범례·툴팁의 문장. */
   setupEligibility: {
-    RUNNER_GATE_EXCLUDED: '러너 관문 제외 — 러너가 이 세션에 이 종목을 유니버스 관문에서 뺌(사유는 러너 원문)',
-    OUTSIDE_RUNNER_UNIVERSE: '러너 유니버스 밖 — 배포 설정에 없는 종목이라 러너가 보지 않음',
     PRICE_BREAK_OR_GAP_IN_WINDOW: '판정 창에 가격 단절 또는 20일 넘는 공백 — 레이크·러너 규칙상 판정하지 않는 창(옛 서버)',
-    PRICE_BREAK_UNADJUSTED: '보정되지 않은 가격 단절 뒤 봉이 60 미만 — 레이크·러너 규칙상 판정하지 않음',
-    SESSION_GAP_OVER_20D: '20일 넘는 거래 공백(정지) 뒤 봉이 60 미만 — 레이크·러너 규칙상 판정하지 않음',
-    BARS_SHORT_FOR_SETUP: '상장·이력 봉이 판정 최소(60)에 못 미침 — 레이크·러너 규칙상 판정하지 않음',
-    NOT_CANDIDATE_SHAPED: '후보 모양 아님(러너가 다루지 않음) — 준비 ∧ 진입선 근접인 쌍만 러너가 발굴함',
     ELIGIBLE: '러너 관문 통과 — 러너가 이 세션에 이 종목을 관문에서 받아들임',
   },
   /** 같은 표지의 짧은 말 — 표 칸·칩에(문장은 툴팁). */
@@ -999,11 +961,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     NOT_JUDGED: '러너 관문 판정 없음',
   },
   /** 판정 없음의 까닭(`runner_gate.not_judged`). */
-  runnerGateNotJudged: {
-    RUNNER_BEHIND_SESSION: '러너가 이 세션을 아직 판정하지 않음',
-    NO_SIGNAL: '러너가 이 세션을 판정했지만 이 종목 신호가 관문에 오지 않음',
-    SETUPS_NOT_HEALTHY: '셋업 판정 불가(사실 품질 미달) — 러너가 이 종목을 발굴에서 건너뜀',
-  },
+  runnerGateNotJudged: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)
   /** 러너 시나리오 가격이 없는 까닭(`runner.levels_blank_reason`). 모르는 코드는 원문 그대로. */
   /** STR-32 §2 플레이북(`stock_strategy::playbook` Playbook.code(), c2-wp3 19f8245d). */
   playbook: {
@@ -1023,9 +981,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     spread_bp: '호가 스프레드(bp)',
     setup_cap_reached: '셋업 상한 도달',
   },
-  runnerLevelsBlank: {
-    SCENARIO_NOT_BUILT: '러너 시나리오 전 — 러너 가격 아직 없음',
-  },
+  runnerLevelsBlank: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)
   /** 레이크 셋업 스캔 게시(블록 `lake_listing` — 러너 관문 아님): 범례 꼬리 한 줄. */
   lakeListing: {
     LISTED: '레이크 셋업 스캔에 실림',
@@ -1084,22 +1040,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   },
   /** 러너 관측 행의 사유 코드(러너가 쓰는 원 코드 — 모르는 코드는 원문 그대로). */
   runnerObsCode: {
-    DISCLOSURE_BLOCK: '공시 차단(A11)',
-    DISCLOSURE_UNKNOWN: '공시 판정 불가(A11)',
-    DESIGNATION_BLOCK: '지정 종목 차단',
-    DESIGNATION_UNKNOWN: '지정 여부 판정 불가',
-    CORPORATE_ACTION_UNRESOLVED: '기업행동 미해결(LIVE-12)',
-    CORPORATE_ACTION_REFUSED: '기업행동 거부',
-    CORPORATE_ACTION_PENDING: '기업행동 대기',
-    CORPORATE_ACTION_SUSPECTED: '기업행동 의심',
-    PAPER_UNIVERSE_NOT_READY: '모의 유니버스 준비 전',
-    PAPER_NOT_TRADABLE: '모의 거래 불가 종목',
-    BELOW_LIQUIDITY: '20세션 평균 거래대금 하한 미달',
-    BELOW_MARKET_CAP: '시총 하한 미달',
-    DESIGNATED: '지정 종목',
     NOT_READY: '판정 준비 전',
-    FOCUS_ENTER: '구간 진입',
-    FOCUS_EXIT: '구간 이탈',
     HARD_STOP: '하드 손절선',
     INVALIDATION: '무효선',
     LADDER: '사다리 다리',
@@ -1124,50 +1065,10 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     '6': '주문 출구 여유',
   },
   /** 미리보기를 하지 못한 까닭(`gate_preview.rs` NOT_PREVIEWED_CODES). */
-  gateNotPreviewed: {
-    NO_WAITING_DECISION: '이 러너 프로세스의 대기 판단 아직 없음(재기동 뒤 다음 판단까지)',
-    QUEUED: '다음 미리보기 차례(한 번에 판정하는 수 상한)',
-    PACKAGE_NOT_ACTIVE: '패키지가 활성 집합에 없음 · 다른 판본',
-    PACKAGE_NOT_STEPPING: '스캔이 이 패키지를 돌리지 않음(활성 아님 · 준비 안 됨)',
-    SCAN_DATA_NOT_READY: '스캔 보류 — 필수 데이터 준비 안 됨',
-    NO_MARKET_FACT: '대기 판단이 시장 사실을 읽지 않음',
-    NO_VIEW: '종목 뷰 없음',
-    FACTS_UNREADABLE: '종목 사실 판독 불가',
-    ACCOUNT_UNREADABLE: '계좌 뷰 판독 불가',
-    DRAFT_REFUSED: '진입 초안 거부',
-    PLAN_REFUSED: '계획기 묶음 거부(게이트 0)',
-  },
+  gateNotPreviewed: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)
   /** 계획기 조건의 앞 코드(`plan.rs` 의 `CODE: …` — 코드 없는 문장은 원문만). */
   gateCondition: {
-    TRUTH_MISSING: '브로커 진실 없음(대조 기록 없음)',
-    TRUTH_LAPSED: '브로커 진실 유효 시간 지남',
-    TRUTH_DIVERGED: '브로커 진실 불일치',
-    TRUTH_RECOVERING: '브로커 진실 복구 중',
-    TRUTH_UNREADABLE: '브로커 진실 판독 불가',
-    INSTRUMENT_HELD: '이미 보유한 종목',
-    INSTRUMENT_WORKING: '이 종목 매수 주문 진행 중',
-    INSTRUMENT_TAKEN: '같은 묶음에서 먼저 배정된 종목',
-    STOP_TOO_WIDE: '손절 폭 상한 초과',
-    DISCLOSURE_BLOCK: '공시 차단(A11)',
-    DISCLOSURE_UNKNOWN: '공시 판정 불가(A11)',
-    DESIGNATION_BLOCK: '지정 종목 차단(A16)',
-    DESIGNATION_UNKNOWN: '지정 여부 판정 불가(A16)',
     SETUP_CAP_REACHED: '셋업 동시 보유 상한',
-    NO_INVALIDATION_LINE: '무효선 없음',
-    ALREADY_CROSSED_ANCHOR: '기준선을 이미 넘음',
-    INSIDE_INVALIDATION: '무효선 안쪽',
-    OUTBOX_BACKPRESSURE: '주문 출구 여유 없음',
-    VI_ACTIVE: 'VI 발동 중',
-    VI_RESUME_HOLD: 'VI 해제 직후 대기',
-    VI_UNKNOWN: 'VI 상태 판정 불가 — 러너가 VI 신호를 관측하지 못함',
-    SAFETY_DENY: '안전 거부',
-    CAPITAL_DENY: '자본 거부',
-    MARKET_MISMATCH: '시장 불일치',
-    SCALE_MISMATCH: '가격 단위 불일치',
-    UNSUPPORTED_RISK_BUDGET: '지원하지 않는 위험 예산',
-    UNSUPPORTED_CAPITAL_POLICY: '지원하지 않는 자본 정책',
-    UNSUPPORTED_ACCUMULATION_PLAN: '지원하지 않는 축적 계획',
-    ACCUMULATE_UNMANAGED: '축적 관리 밖',
   },
   rebaseStatus: {
     PROVISIONAL: '잠정(브로커 보유 수량 대기)',
@@ -1345,14 +1246,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     no_news_window_through: '무공시 구간 끝(직전 닫힌 세션, 당일 제외)',
   },
   /** §15 존 기계가 요청한 불타기(러너 pm.rs ZONE_ADD_*_CODE) — 불타기를 하거나 가격이 돌파한 띠 하단 아래로 오면 거둔다. */
-  zoneAdd: {
-    PM_ADD_ZONE_BREAKOUT: '저항 존 돌파 뒤 불타기 요청',
-    PM_ADD_ZONE_RETEST: '돌파한 존의 되돌림 확인 뒤 불타기 요청',
-  },
+  zoneAdd: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)
   /** §15 존 기계가 행동 없이 기록만 한 사건(러너 manage.rs `noted`, de A5). */
-  zoneNoted: {
-    ZONE_REJECT_BEFORE_START: '존 기계 시작 전(다리 남음·돌파 전)의 띠 거부 — 기록만 하고 행동 안 함',
-  },
+  zoneNoted: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)
   /** 결정 링크의 표지(값이 아닌 상태 — label 접미사 _not_ready·_unobserved·_absent). */
   tapeState: {
     NOT_READY: '입력 준비 안 됨',
@@ -1361,29 +1257,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   },
   /** 값 없음 표지의 사유(label `<대상>_absent_<사유>` — 러너 plan.rs SUPPORTS_*). */
   tapeReason: {
-    // 5a 섹터 맥락의 부재 원인(`<표지>_missing__<코드>` — 수치는 그 원인의 수: 보유 봉 · 섹터 수 …).
-    SECTOR_UNMAPPED: '종목에 섹터(KR 은 업종 코드)가 없어 섹터 지수를 고르지 못함',
-    SECTOR_BASIS_NOT_DECLARED: '시장의 섹터 지수 표가 지수를 선언하지 않음',
-    SECTOR_BASIS_NOT_APPROVED: '섹터 지수 표가 승인 전',
-    SECTOR_BASIS_UNNAMED: '이 섹터에 대응하는 지수가 표에 없음(미장 Miscellaneous 등)',
-    SECTOR_BASIS_REFUSED: '섹터 지수 창을 읽지 못함(창 거부)',
-    SECTOR_BASIS_SHORT: '섹터 지수 봉 부족(수치 = 보유 봉, 0 = 레인·백필 없음)',
-    SECTOR_BASIS_STALE: '섹터 지수가 낡음',
-    SECTOR_BASIS_D1_MISSING: '섹터 지수 일봉 없음',
-    SECTOR_BASIS_NOT_POSITIVE: '섹터 지수 값이 양수가 아님',
-    SECTOR_TREND_UNDECIDED: '섹터 추세를 정하지 못함(수치 = 창의 봉)',
-    MARKET_BASIS_SHORT: '시장 기준 지수 봉 부족',
-    MARKET_BASIS_STALE: '시장 기준 지수가 낡음',
-    MARKET_BASIS_REFUSED: '시장 기준 지수 창을 읽지 못함(창 거부)',
-    MARKET_BASIS_D1_MISSING: '시장 기준 지수 일봉 없음',
-    SECTOR_RS_TOO_FEW_SECTORS: '섹터 상대강도를 셀 섹터 수 부족(수치 = 섹터 수)',
-    NON_FINITE: '값이 유한하지 않음(계산 불가)',
-    INDEX_D1_MISSING: '지수 일봉 없음',
-    D1_HISTORY_SHORT: '일봉 이력 부족',
-    NO_KEY_LEVELS: '일봉 핵심 레벨이 아직 없음',
     UNREADABLE: '현재가 아래 레벨을 읽지 못함',
-    NONE_BELOW: '현재가 아래 구조 레벨 없음',
-    UNSTATED: '사유 미기재',
   },
   /** 원핫 label 의 범주(러너 plan.rs 사이징 regime_<상태> · manage.rs 플레이북 손절 상향 pm_reason_<코드>). */
   tapeCategory: {
@@ -1483,27 +1357,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   },
   /** U5 갈래의 끝 — 청산 사유(§7-1 규칙) · 미진입 사유 · 중단(censored) 사유. 후보 종결 사유는 원 코드로 온다. */
   entryArmReason: {
-    PROTECTIVE_STOP: '손절',
-    PROTECTIVE_STOP_GAP: '갭 손절(시가가 손절 아래)',
-    GIVEBACK: '수익 반납 청산',
-    REVERSE_SIGNAL: '역신호 청산',
-    TAKE_PROFIT_1: '1차 익절',
-    TAKE_PROFIT_2: '2차 익절',
-    RUNNER_TRAIL: '추적 손절',
-    HOLDING_LIMIT: '보유 상한',
-    TIME_STOP: '시간 손절',
-    OPEN_AT_OR_BELOW_STOP: '시가가 손절 이하 — 진입 안 함',
     STOP_TOO_WIDE: '손절 폭 8% 초과 — 진입 안 함',
-    BELOW_ONE_SHARE: '1주 미만 — 진입 안 함',
-    SERIES_GAP: '일봉 끊김(20일 초과) — 중단',
-    DATA_ENDED: '일봉 끝남 — 중단',
-    HORIZON_CAP: '120 세션 보유 — 중단',
     HORIZON_EXPIRED: '기간 만료 — 러너 미진입',
-    STRUCTURE_LOST: '구조 이탈 — 러너 미진입',
-    EVIDENCE_STALE: '근거 낡음 — 러너 미진입',
     THESIS_INVALIDATED: '논지 무효 — 러너 미진입',
-    GRADE_DEMOTED: '등급 강등 — 러너 미진입',
-    SUPERSEDED: '다른 후보로 대체 — 러너 미진입',
   },
   /** U5 갈래의 진입 출처. */
   entryBasis: {
@@ -1968,31 +1824,14 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     FAILED: '전달 실패',
     UNKNOWN: '결과 미확정 — 서버 영수증을 받지 못함',
   },
-  commandBlock: {
-    NOT_RUNNING: '플랫폼 멈춤',
-    NOT_ALLOWED: '지금 보낼 수 없음',
-  },
+  commandBlock: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)
   commandIntake: {
     ACCEPTED: '접수(화면의 revision 그대로)',
     ACCEPTED_STALE: '접수(revision 이 바뀌었지만 보호 명령이라 통과 · 기록됨)',
     REJECTED: '접수 거부',
   },
   /** stock-surface `RejectReason` — 원장의 거부 코드. */
-  rejectReason: {
-    EXPIRED: '유효 시간 지남',
-    STALE_COMMAND: '대상이 바뀜(낡은 화면)',
-    MISSING_STATE_REFRESH: '최신 상태 확인 없음',
-    STATE_REFRESH_REVISION_MISMATCH: '확인한 revision 불일치',
-    MISSING_EXPECTED_REVISION: '승인 revision 없음',
-    EXPECTED_REVISION_MISMATCH: '승인 revision 불일치',
-    MISSING_CONFIRM: '명시 확인 없음',
-    MISSING_ACTOR_AUTH: '인증된 사용자 없음',
-    ACTOR_MISMATCH: '사용자 불일치',
-    MISSING_APPROVAL: '승인 기록 없음',
-    FUTURE_EVIDENCE: '미래 시각 증거',
-    EVIDENCE_PRECEDES_COMMAND: '명령 이전 증거',
-    RUNTIME_REFUSED: '러너가 거부',
-  },
+  rejectReason: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)
   briefPhase: {
     PRE: '장전',
     INTRADAY: '장중',
@@ -2618,35 +2457,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     declared_deeper_than_zone: '선언 레벨이 구간보다 깊음',
     declared_too_deep: '선언 레벨이 너무 깊음',
   },
-  scenarioVerdict: {
-    SCENARIO_BUILT: '시나리오 성립',
-    // G-01(eeb14c02) — 러너가 만든 시나리오를 그대로 투영, 셋업 패키지는 화면이 다시 계산하지 않음. 사유는 서버 reason 을 뒤에 붙인다.
-    RUNNER_SCENARIO: '러너가 만든 시나리오',
-    SCENARIO_NOT_RECOMPUTED: '셋업 패키지는 화면에서 다시 계산하지 않음 — 러너 기록을 봄',
-    RUNNER_NOT_READY: '러너 기록을 읽지 못함',
-    NOT_TRACKED: '이 종목은 러너가 추적하지 않음',
-    RUNNER_OBSERVING: '발굴됨 · 시나리오 대기',
-    RUNNER_CLOSED: '닫힘',
-    NO_RUNNER_CANDIDATE: '러너 후보 없음',
-    NO_LIVE_DETECTION: '최근 돌파 검출 없음',
-    STALE_BREAKOUT: '돌파가 이미 진행됨',
-    ENTRY_UNREACHABLE: '트리거가 도달 범위 밖',
-    HORIZON_EXPIRED: '유효기간 지남',
-    INSUFFICIENT_HISTORY: '일봉 이력 부족',
-    ATR_UNAVAILABLE: 'ATR 없음',
-    NO_BARS: '일봉 없음',
-    PACKAGE_UNAVAILABLE: '러너 패키지를 읽지 못함',
-    NO_SCENARIO_PACKAGE: '시나리오 규칙 패키지 없음',
-    HISTORY_UNREADABLE: '일봉 이력을 읽지 못함',
-    KERNEL_REFUSED: '계산 커널 거부',
-    CALENDAR_UNKNOWN: '거래일 달력 판정 불가 — 달력이 그 날을 싣지 않음',
-    DEGENERATE_STOP: '손절가 성립 안 함',
-    DEGENERATE_ENTRY: '진입가 성립 안 함',
-    NOT_POSITIVE: '가격이 양수가 아님',
-    SUPPORT_ZONE_INCONSISTENT: '지지 구간 판정 불일치',
-    NO_INVALIDATION_STRUCTURE: '무효화선으로 쓸 베이스 존 없음',
-    NO_HARD_STOP_CUSHION: '패키지에 하드 손절 쿠션 없음',
-  },
+  scenarioVerdict: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)
   scenarioState: {
     BELOW_TRIGGER: '트리거 아래 — 돌파 대기',
     AT_OR_ABOVE_TRIGGER: '트리거 위 — 되돌림·확인 대기',
@@ -2738,10 +2549,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     NEUTRAL: '중립 접근',
   },
   /** S04 시나리오 생산자의 두 관문(factory.rs 거부 순서) — 이름은 관문, 통과·미달은 서버 `passed`. */
-  scenarioGate: {
-    STALE_BREAKOUT: '돌파 신선도',
-    ENTRY_UNREACHABLE: '트리거 도달 가능성',
-  },
+  scenarioGate: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)
   /** §18.1 청산 분류 — 러너 매도 사유 + 그때의 손절(최초·올림·TP1 뒤 본전·TP2 뒤 추적)으로 서버가 정한 코드. */
   altExitRule: {
     CLIMAX_EMA20_3ATR: '과열 전량 익절(종가가 20일 평균 + 3 ATR 위)',
@@ -2750,28 +2558,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     RUN_7OF8_15PCT: '8일 중 7일 상승 ∧ +15% 전량 익절',
   },
   exitClass: {
-    INITIAL_STOP: '최초 손절',
-    RAISED_STOP: '올린 손절',
-    BREAKEVEN_STOP: 'TP1 뒤 본전 손절',
-    TRAIL_STOP: '추적 손절',
-    PROFIT_STOP: '평단 위로 올린 손절선 익절',
-    STOP_UNCLASSIFIED: '손절(손절값 기록 없음)',
-    PROTECTION_FALLBACK: '보호 기한 청산',
-    ADVERSE_DISCLOSURE: '악재 공시 청산',
-    GIVEBACK: '수익 반납 청산',
-    REVERSE_SIGNAL: '역신호 청산',
-    ANTICIPATORY_STOP: '선제 손절(구조 이탈 지속)',
-    FAILED_BREAKOUT: '실패 돌파 청산(15분봉 종가가 피벗 − 버퍼 아래, 돌파 봉 저가 이탈 뒤)',
-    PM_TP_ZONE_REJECT: '강한 저항 존 거부 — 평단 위 익절(15분봉 종가가 존 하단 − 버퍼 아래)',
-    CLOSE_CONFIRM_BREAK: '종가 확정 구조 이탈 청산',
-    THESIS_INVALIDATED: '시나리오 무효 청산',
-    TAKE_PROFIT_1: '1차 익절',
-    TAKE_PROFIT_2: '2차 익절',
-    TARGET_REACHED: '계획 목표가 도달 청산',
-    EXIT_BY_AVG_STOP_LOSS: '무효화 확정 — 평단 아래 손절 청산',
-    EXIT_BY_AVG_TAKE_PROFIT: '무효화 확정 — 평단 이상 익절·본절 청산',
-    TIME_STOP: '시간 손절',
-    HOLDING_LIMIT: '보유 한도 청산',
     HUMAN: '수동 청산',
     UNKNOWN: '청산 사유 기록 없음',
   },
@@ -2784,22 +2570,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     UNKNOWN: '청산 계열 기록 없음',
   },
   /** 판정표 review_verdict.v1 의 행 이름(배지) — 문장은 서버 `text`. */
-  verdict: {
-    NEGATIVE_EXPECTANCY: '기대값 음수',
-    POSITIVE_EXPECTANCY: '기대값 양수',
-    LOW_EXIT_CAPTURE: '청산 효율 낮음',
-    STOP_TOO_TIGHT: '손절 촘촘',
-    EARLY_TAKE_PROFIT: '익절 이름',
-    TIME_STOP_PREMATURE: '시간 손절 뒤 상승',
-    TIME_STOP_PROTECTIVE: '시간 손절이 하락 피함',
-    ENTRY_FILTER_COSTLY: '놓친 기회 큼',
-    ENTRY_FILTER_PROTECTIVE: '미진입이 손실 피함',
-    WAITING_COSTLY: '대기가 놓친 R 큼',
-    WAITING_PROTECTIVE: '대기가 피한 R 큼',
-    STARTER_ONLY_FAVORED: '스타터만이 앞섬',
-    ACTIVE_RULE_FAVORED: '현행 규칙이 앞섬',
-    BALANCED: '같음',
-  },
+  verdict: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)
   verdictStatus: {
     FIRED: '해당',
     NOT_FIRED: '해당 없음',
@@ -2812,13 +2583,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   },
   funnelDrop: {
     OPEN: '진행 중',
-    HORIZON_EXPIRED: '기간 만료',
-    STRUCTURE_LOST: '구조 이탈',
-    EVIDENCE_STALE: '근거 낡음',
-    THESIS_INVALIDATED: '논지 무효',
-    GRADE_DEMOTED: '등급 강등',
-    SUPERSEDED: '다른 후보로 대체',
-    LOT_CLOSED: '포지션 종료',
   },
   pathKind: {
     DETECTOR: '검출기',
@@ -3004,143 +2768,13 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     DESK_PATTERN: '종목 패턴 시나리오',
   },
   /** 구조가 서지 않은 셋업의 첫 실패 조건(02 SB-69 — `stock_data::screen::setups::ABSENT_CAUSES` 고정 104개, 수치는 서버 원문). */
-  setupAbsentCause: {
-    BARS_SHORT: '일봉 수 부족 — 검출기가 읽을 봉이 모자람',
-    DAYS_MISMATCH: '봉과 거래일 목록의 길이가 다름 — 입력 불일치',
-    NO_ATR: 'ATR 없음 — 변동폭을 셀 봉이 모자람',
-    LEVELS_INVALID: '구조는 섰으나 가격선이 H < X < E 순서가 아님',
-    STRUCTURE_NOT_FORMED: '판정 봉까지 구조가 서지 않음',
-    DETECTOR_ERROR: '검출기 오류(원문은 수치 칸)',
-    INVALID_BARS: '봉 값이 유효하지 않음(유한한 양수가 아님)',
-    VOLUME_ZERO: '거래량 0 — 거래량 기준선을 셀 수 없음',
-    NO_52W_HIGH_NEAR: '52주 고가 근처가 아님',
-    BASE_TOO_WIDE: '52주 고가 근처지만 베이스 폭이 넓음',
-    BOX_NOT_FOUND: '박스(가로 횡보)를 찾지 못함',
-    CLOSE_UNDER_TREND_MA: '종가가 추세 이동평균 아래',
-    BOX_TOUCHES_SHORT: '박스 상단·하단 접촉 횟수 부족',
-    BOX_TOO_NARROW: '박스 폭이 너무 좁음',
-    BOX_TOO_WIDE: '박스 폭이 너무 넓음',
-    BOX_NOT_ALTERNATING: '박스 상단·하단 접촉이 번갈아 나오지 않음',
-    NOT_NEAR_BOX_TOP: '박스 안이지만 상단 근처가 아님',
-    NOT_IN_BOX: '가격이 박스 안에 있지 않음',
-    BOX_BOTTOM_FAR: '박스 하단에서 준비 거리(ATR) 밖',
-    NO_CONTRACTION: '변동 수축이 없음(수축 횟수 부족)',
-    TREND_TEMPLATE_FAIL: '추세 템플릿 조건 불충족',
-    NO_TEMPLATE_READING: '추세 템플릿을 읽지 못함',
-    NO_BASE: '베이스 없음 — 닿는 거리 안에 스윙 고점이 없음',
-    ABOVE_BASE_START: '이미 베이스 시작점 위',
-    TOO_MANY_CONTRACTIONS: '수축 횟수가 너무 많음',
-    CONTRACTIONS_NOT_TIGHTENING: '수축이 갈수록 좁아지지 않음',
-    FINAL_CONTRACTION_WIDE: '마지막 수축이 좁지 않음(첫 수축보다 얕지 않음)',
-    NO_VOLUME_DRYUP: '거래량 마름 없음(두 번째 저점 거래량이 가볍지 않음)',
-    BASE_LOW_UNDERCUT: '마지막 수축 저점(또는 두 번째 저점)을 깸',
-    NO_CUP: '컵이 없음',
-    NO_RIGHT_RIM: '컵의 오른쪽 테두리가 없음',
-    RIGHT_RIM_LOW: '컵의 오른쪽 테두리가 너무 낮음',
-    CUP_TOO_SHORT: '컵 기간이 너무 짧음',
-    CUP_DEPTH_OUT_OF_RANGE: '컵 깊이가 범위 밖',
-    HANDLE_TOO_SHORT: '손잡이 기간이 너무 짧음',
-    HANDLE_TOO_DEEP: '손잡이가 너무 깊음',
-    HANDLE_LOW_IN_CUP: '손잡이가 컵 아래쪽 절반에 있음',
-    BASE_TOO_SHORT: '베이스 기간이 너무 짧음',
-    BASE_TOO_DEEP: '베이스가 너무 깊음',
-    NO_PRIOR_ADVANCE: '앞선 상승(선행 추세)이 없음',
-    NO_W_SHAPE: '왼쪽 고점 뒤 W 모양이 아님',
-    MIDDLE_PEAK_HIGH: 'W 가운데 고점이 왼쪽 고점 아래가 아님',
-    SECOND_LOW_BROKE: '두 번째 저점이 첫 저점을 깸',
-    CLOSE_UNDER_SMA200: '종가가 200일 이동평균 위가 아님',
-    MA_NOT_RISING: '이동평균이 오르지 않음(200일선 하락 · 30주선 상승 아님)',
-    NO_HIGHER_LOWS: '저점이 높아지지 않음',
-    CLOSE_UNDER_EMA20: '종가가 EMA20 아래(0.25 ATR 넘게)',
-    FLAG_TOO_SHORT: '깃발 기간이 너무 짧음(고점 뒤 4봉 미만)',
-    NO_POLE: '깃대 없음(깃대 저점의 1.9배까지 오르지 않음)',
-    FLAG_TOO_DEEP: '깃발이 너무 깊음',
-    S1_SKIP_AFTER_WIN: '직전 같은 신호가 이겨 이번 신호는 건너뜀(S1 규칙)',
-    BREAKOUT_NOT_FRESH: '돌파가 새롭지 않음 — 이미 진입선 위',
-    CHANNEL_HIGH_FAR: '채널 고가에서 멀리 있음',
-    WEEKS_SHORT: '완성 주봉 수 부족',
-    CLOSE_UNDER_MA30W: '주봉 종가가 30주 평균 아래',
-    VOLUME_LOW: '거래량이 기준 배수에 못 미침',
-    BASE_HIGH_FAR: '베이스 고가에서 일봉 ATR 3배 넘게 아래',
-    NO_PIVOT: '수렴선을 그을 피벗이 모자람',
-    NOT_CONVERGING: '선이 수렴하지 않음(띠 폭이 첫 피벗 때의 0.8배 이하가 아님)',
-    PIVOT_OFF_LINE: '피벗이 선에서 벗어남',
-    CLOSES_OUTSIDE: '첫 피벗 뒤 띠 밖 종가(0.25 ATR 넘게)가 2번 이상',
-    RISING_WEDGE: '상승 쐐기(아래로 이탈이 잦은 모양) — 이 셋업 아님',
-    NO_RECENT_BREAKOUT: '최근 돌파가 없음',
-    LEVEL_FAR: '레벨에서 멀리 있음',
-    VOLUME_NOT_LIGHTER: '되돌림 거래량이 가볍지 않음',
-    NO_ZONES: '존을 만들지 못함',
-    NO_SUPPORT_ZONE: '지지 존이 없음',
-    NO_ZONE_IN_REACH: '닿는 거리 안에 지지 존이 없음',
-    ZONE_FLIPPED: '존이 역할 전환된 상태 — 지지 존 셋업 대상 아님',
-    ZONE_NOT_FLIPPED: '존이 역할 전환되지 않음 — 전환 재시험 셋업 대상 아님',
-    NOT_UPTREND: '상승 추세가 아님',
-    NO_CONFLUENCE: '겹치는 근거(합류)가 없음',
-    NO_ADX_READING: 'ADX 를 읽지 못함',
-    ADX_LOW: 'ADX 30 이하',
-    ADX_NOT_RISING: 'ADX 가 오르지 않음',
-    NO_EMA20_TOUCH: '저가가 EMA20 에 닿지 않음',
-    MA_TOUCHED: '저가가 이동평균에 닿음 — 이 셋업의 이동평균 조건과 맞지 않음',
-    MA_FAR: '이동평균에서 멀리 있음',
-    NO_SWING_LOW: '스윙 저점이 없음',
-    EMA10_MET_FIRST: 'EMA10 에 먼저 닿음 — EMA21 되돌림 아님',
-    NOT_FIRST_TOUCH: '돌파 뒤 첫 접촉이 아님',
-    NO_PULLBACK: '되돌림이 없음',
-    NOT_H2: '두 번째 반등 시도(H2)가 아님',
-    SIGNAL_BAR_HIGHER: '신호 봉이 직전보다 높음',
-    MONEY_FLOOR_UNSTATED: '거래대금 하한이 주어지지 않아 판정하지 못함',
-    MONEY_FLOOR: '거래대금 하한 미달',
-    NO_SURGE: '급등이 없음',
-    NOT_PULLBACK: '급등 뒤 되돌림이 아님',
-    NO_TESTED_SUPPORT: '시험된 지지가 없음',
-    NO_SPRING: '지지 아래 찌르기(스프링)가 없음',
-    NOT_RECLAIMED: '지지(기준선)를 되찾지 못함',
-    NO_BREAKDOWN: '지지 이탈이 없음',
-    SUPPORT_TOO_RECENT: '지지가 너무 최근에 생김',
-    NO_TREND_READING: '추세를 읽지 못함',
-    NOT_DOWNTREND: '하락 추세가 아님',
-    PRIOR_CLOSE_OVER_REF: '전일 종가가 되찾을 기준선 위',
-    CRR_SOFT_SHORT: '하락 추세·기준선 되찾기·거래량은 충족했으나 CRR 검출기의 나머지 조건 미충족',
-    RSI2_NOT_OVERSOLD: 'RSI(2) 10 이상 — 과매도 아님',
-    NO_GAP: '갭이 없음(조건 크기 미달)',
-    EXTENDED_BEFORE_GAP: '갭 전 63일 동안 이미 30% 넘게 오름',
-    NO_RECENT_EPISODIC_PIVOT: '최근 에피소딕 피벗(갭 급등)이 없음',
-    NOT_GREEN_CLOSE: '양봉 마감이 아님',
-    WEAK_RECOVERY: '회복이 약함(60% 미만)',
-    NOT_UNDER_PRIOR_LOW: '시가가 전일 저가 아래가 아님',
-  },
+  setupAbsentCause: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)
   /** 종목 패턴 시나리오가 없는 이유(서버 `desk_pattern.causes` · 쌍의 `cause` 코드). */
   deskPatternCause: {
-    NO_SETUP_MATCH: '맞는 셋업 쌍 없음',
     D1_HISTORY_SHORT: '일봉 이력 부족',
-    NO_LAKE_D1: '레이크 일봉 없음',
-    KERNEL_INPUT: '판정 입력을 읽을 수 없음',
-    CALENDAR_UNKNOWN: '거래일 달력이 판정 봉 날짜나 만료(5거래일)까지의 날을 개장일로 싣지 않음',
-    UNSUPPORTED_PLAYBOOK: '플레이북 공장이 그리지 않는 쌍(이벤트)',
-    NO_V2_PACKAGE_FOR_PAIR: '이 쌍을 덮는 활성 패키지 없음',
     LEVEL_FACT_MISSING: '레벨 사실 없음 — 러너의 합류 레벨이 데스크가 읽는 러너 사실에 없어 셋업의 무효화선으로 그림',
-    LEVEL_FACT_NOT_PUBLISHED: '러너가 이 종목의 합류 레벨(CONFLUENCE)을 게시하지 않음 — 러너 종목이 아니거나 첫 표시 회차 전, 셋업의 무효화선으로 그림',
-    LEVEL_FACT_NOT_HEALTHY: '러너의 합류 레벨 품질이 정상이 아님(품질은 뒤 꼬리) — 셋업의 무효화선으로 그림',
-    LEVEL_FACT_UNREADABLE: '러너의 합류 레벨을 읽지 못함(까닭은 뒤 꼬리) — 셋업의 무효화선으로 그림',
-    NEAREST_MISS: '가장 가까운 셋업 — 구조는 섰으나 판정 가드에 걸림',
-    NO_STRUCTURE: '판정 봉까지 어느 쌍의 구조(베이스·박스·피벗·존)도 서지 않음',
     CLOSE_BELOW_X: '종가가 무효선 X 아래 — 구조가 깨짐',
-    LOW_AT_H: '판정 봉 저가가 손절선 H 에 닿음 — 그날 셋업이 무효',
-    BEYOND_CHASE_CAP: '돌파선을 추격 상한 넘게 지나감 — 진입선이 이미 뒤에 있음',
-    LIVE_ABSENT: '실시간 체결 없음',
-    LIVE_NOT_NEWER: '실시간 체결이 판정 일봉보다 새롭지 않음',
-    LIVE_FINER_THAN_LANE: '실시간 가격이 일봉 단위로 정확히 옮겨지지 않음',
-    LIVE_NO_STATE_DIR: '수집기 상태 폴더 미지정',
-    LIVE_CACHE_UNREADABLE: '수집기 실시간 캐시를 읽을 수 없음',
-    M1_CLOSE_ABSENT: '판정일 뒤 분봉 없음',
-    M1_CLOSE_NOT_NEWER: '분봉이 판정 일봉보다 새롭지 않음',
-    M1_CLOSE_FINER_THAN_LANE: '분봉 가격이 일봉 단위로 정확히 옮겨지지 않음',
     M1_UNREADABLE: '레이크 분봉을 읽을 수 없음',
-    STOP_TOO_WIDE: '손절 폭 상한 초과',
-    SETUP_NOT_LIVE: '셋업이 살아 있지 않음',
-    NO_INVALIDATION_STRUCTURE: '무효화 구조 없음',
-    DEGENERATE_STOP: '손절선이 진입과 너무 가까움',
   },
   planLeg: {
     STARTER: '스타터',
@@ -3161,26 +2795,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     FAMILY: '가격 행동 유형',
     ORDER: '주문',
   },
-  planAgainst: {
-    NOT_TRACKED: '러너 유니버스 밖',
-    BARS_STALE: '일봉 늦음',
-    GRADE_UNKNOWN: '등급 없음',
-    GRADE_AXES_MISSING: '등급 결손 축',
-    GRADE_NOT_A: '등급 A 아님',
-    GRADE_UNDECIDED: '등급 미확정',
-    FAMILY_NOT_ELIGIBLE: '가격 행동 유형 불일치',
-    EDGE_NO_ESTIMATE: '표본 부족',
-    EDGE_LOW_SAMPLE: '표본 적음',
-    EDGE_CI_LOW: '구간 하단 낮음',
-    TRIGGER_ZONE_REJECTS: '트리거 존 되밀림',
-    RESISTANCE_IN_CHASE: '추격 구간 저항',
-    RESISTANCE_BEFORE_TP1: '1차 익절 전 저항',
-    STOP_TOO_WIDE: '손절 폭 상한 초과',
-    STRUCTURE_BEAR: '하락 구조',
-    PIN_NOT_ACTIVE: '활성 판본 아님',
-    SCENARIO_WEAKENED: '약화 기록',
-    X_CONFIRM_NOT_READY: 'X 종가 확인 없음',
-  },
+  planAgainst: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)
   /** 계좌의 실행 장소(서버 `venue_kind` — 저장된 실행 모드에서 정함). */
   venue: {
     SHADOW: 'Shadow 가상 장부',
@@ -3197,16 +2812,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     DISABLED: '열리지 않음',
   },
   /** 모의 venue 를 열지 않은 사유 코드(execd `PAPER_*`). */
-  paperReason: {
-    PAPER_ORDER_FEATURE_ABSENT: '주문 기능 없는 빌드',
-    PAPER_ISOLATION_REQUIRED: '격리된 서비스 계정 필요',
-    PAPER_ENV_MISSING: '모의 환경 파일 없음',
-    PAPER_ENV_FORBIDDEN_KEY: '모의 환경 파일에 금지된 키',
-    PAPER_ENV_INVALID: '모의 환경 파일 형식 오류',
-    PAPER_DUPLICATE_ACCOUNT: '계좌 중복 선언',
-    PAPER_SERVICE_START_FAILED: '브로커 서비스 시작 실패',
-    PAPER_VENUE_REFUSED: '모의 venue 가 거부함',
-  },
+  paperReason: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)
   /** 상태 파일에 이 계좌가 어떻게 있는지(서버 `venue.status`). */
   venueReport: {
     REPORTED: 'execd 보고 있음',
@@ -3220,13 +2826,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     NOT_JUDGED: '낡음 판정 없음',
   },
   /** 확인 필요 주문의 출처(서버 `unknown_orders[].source`). */
-  unknownSource: {
-    ORDER_UNKNOWN_RECOVERY: '주문 상태 확인 필요(복구)',
-    SUBMIT_UNKNOWN: '전송했으나 응답 불명',
-    SUBMIT_PENDING: '전송 후 응답 대기',
-    VENUE_MANUAL_INTERVENTION: '모의 venue 가 운영자에게 넘김',
-    RECONCILE_MANUAL_INTERVENTION: '대사가 운영자 확인 요청',
-  },
+  unknownSource: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)
   /** execution_reconcile 상태. */
   reconcileState: {
     MATCHED: '일치',
@@ -3256,10 +2856,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     EXCLUDED: '러너 제외',
   },
   /** 러너가 모의 계좌를 뺀 사유 코드(`PAPER_ACCOUNT_*`). */
-  runnerPaperReason: {
-    PAPER_ACCOUNT_NOT_OPENED: '모의 장부 미개설',
-    PAPER_ACCOUNT_HOLDINGS_PRESENT: '브로커 잔고에 보유 종목 있음',
-  },
+  runnerPaperReason: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)
   /** 러너 상태 파일에 이 계좌가 어떻게 있는지(서버 `accounts[].status`). */
   runnerReport: {
     REPORTED: '러너 기록 있음',
@@ -3273,18 +2870,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     UNREADABLE: '선언 여부 확인 불가',
     NOT_CONFIGURED: '러너 상태 폴더 미지정',
   },
-  planStarter: {
-    STARTER_IMMEDIATE: '지금 조건 충족',
-    GRADE_UNKNOWN: '등급 없음',
-    GRADE_INELIGIBLE: '등급 A 아님',
-    SOURCE_UNKNOWN: '출처 미확인',
-    SOURCE_INELIGIBLE: '출처 불충족',
-    EXTENDED: '과열',
-    NON_POSITIVE_LEVELS: '가격 값 이상',
-    ALREADY_CROSSED_ANCHOR: '이미 트리거 이상',
-    THESIS_INVALIDATED_BELOW_ANCHOR: '기준선 아래',
-    OUTSIDE_PROXIMITY_BAND: '밴드 밖',
-  },
+  planStarter: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)
   /** 계획 모델 — 시나리오가 고정된 판본의 패키지가 정한다(서버 `package.plan_model`). */
   planModel: {
     X_MODEL: '무효화 모델(X·H)',
@@ -3403,7 +2989,34 @@ const TAIL: Partial<Record<Domain, Domain>> = {
  * 레지스트리에 아직 없는 철자만 남긴다.
  */
 const REGISTRY_OWNER: Partial<Record<Domain, readonly string[]>> = {
-  noTrade: ['no_trade'],
+  commandBlock: ['desk'],
+  epsReason: ['desk'],
+  gateNotPreviewed: ['desk', 'position'],
+  measureCause: ['desk'],
+  noTrade: ['no_trade', 'entry'],
+  paperReason: ['exec'],
+  planAgainst: ['desk', 'scenario', 'exit'],
+  planStarter: ['desk'],
+  rejectReason: ['desk', 'no_trade'],
+  runnerGateNotJudged: ['desk'],
+  runnerLevelsBlank: ['desk'],
+  runnerPaperReason: ['exec'],
+  scenarioGate: ['scenario'],
+  scenarioVerdict: ['desk', 'scenario'],
+  setupAbsentCause: ['feature'],
+  terminal: ['candidate', 'scenario', 'exit'],
+  unknownSource: ['desk'],
+  verdict: ['desk'],
+  zoneAdd: ['zone'],
+  zoneNoted: ['zone'],
+  gateCondition: ['gate', 'desk', 'arbitration'],
+  tapeReason: ['feature'],
+  exitClass: ['exit', 'desk', 'pm'],
+  funnelDrop: ['candidate', 'scenario', 'exit'],
+  deskPatternCause: ['desk', 'scenario', 'report'],
+  entryArmReason: ['pm', 'desk', 'candidate'],
+  runnerObsCode: ['gate', 'universe', 'pm'],
+  setupEligibility: ['desk', 'feature'],
 };
 
 export function term(domain: Domain, code: string | null | undefined): Term | null {

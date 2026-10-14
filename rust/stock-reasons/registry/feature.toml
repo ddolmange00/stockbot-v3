@@ -494,7 +494,7 @@ legacy = true
 
 [[reason]]
 code = "SUE_FALLBACK_ONLY"
-ko = "실적 놀람 — 과거 변화 분산 0, 놀람 비율 대체값만 있음"
+ko = "실적 서프라이즈 — 과거 변화 분산 0, 서프라이즈 비율 대체값만 있음"
 kind = "data_gap"
 severity = "info"
 measure = ["data_health"]

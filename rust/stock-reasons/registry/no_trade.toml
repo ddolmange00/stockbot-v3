@@ -65,6 +65,7 @@ legacy = true
 
 [[reason]]
 code = "EXPIRED"
+distinct = "후보의 유효기간 만료 — 데스크 명령의 유효 시간 만료(desk)와 다른 뜻"
 ko = "만료"
 detail = "진입 전에 후보의 유효기간이 끝났다"
 kind = "refuse"

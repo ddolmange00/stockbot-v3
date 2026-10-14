@@ -325,7 +325,8 @@ legacy = true
 
 [[reason]]
 code = "TRUTH_MISSING"
-ko = "브로커 대조 기록이 없어 신규 진입 보류"
+ko = "브로커 대조 기록 없음"
+detail = "브로커 진실(잔고 · 주문 대조)이 없어 신규 진입을 보류한다"
 kind = "refuse"
 severity = "notice"
 measure = ["entry_funnel"]

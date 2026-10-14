@@ -13,7 +13,7 @@ describe('게이트 미리보기 화면 말', () => {
   it('막힘 = 게이트 · §15 사유 · 조건 말, 통과 = 수량(중재 전), 미리보기 안 됨 = 까닭', () => {
     const [refused, pass, not] = data('KR').preview!.items;
     expect(conditionCode(refused)).toBe('TRUTH_MISSING');
-    expect(gateShort(refused)).toBe('종목 게이트 · 안전 거부 · 브로커 진실 없음(대조 기록 없음)');
+    expect(gateShort(refused)).toBe('종목 게이트 · 안전 거부 · 브로커 대조 기록 없음');
     expect(gateShort(pass)).toBe('통과 · 33주(중재 전)');
     expect(gateShort(not)).toBe('미리보기 안 됨 · 이 러너 프로세스의 대기 판단 아직 없음(재기동 뒤 다음 판단까지)');
     // 조건에 코드가 없으면(세션 문장 등) 게이트·사유만.
@@ -43,7 +43,7 @@ describe('게이트 미리보기 화면 말', () => {
     expect(gateCell(data('US'), null, id, stamp).tip).toContain('기준 기록 없음');
     expect(gateCell(kr, null, 'KR:999999:X@1:s:DAYS:1', stamp).tip).toContain('이 후보가 없음');
     const cell = gateCell(kr, null, id, stamp);
-    expect(cell).toMatchObject({ text: '종목 게이트 · 안전 거부 · 브로커 진실 없음(대조 기록 없음)', tone: 'warn' });
+    expect(cell).toMatchObject({ text: '종목 게이트 · 안전 거부 · 브로커 대조 기록 없음', tone: 'warn' });
     expect(cell.tip).toContain('계획기 원문 — TRUTH_MISSING');
     expect(previewMeta(kr, stamp)).toBe('마지막 기록 00:31 · 15초마다 판정 · 바뀐 것만 기록 · 통과 수치 10분마다 갱신');
   });

@@ -74,7 +74,7 @@ describe('행', () => {
 
   it('러너 관문 — 제외는 러너 사유(용어집)와 원문, 판정 없음은 까닭, 같은 말을 두 번 쓰지 않는다', () => {
     const rows = kr().rows.map(rowView);
-    expect(rows[4]).toMatchObject({ gate: '러너 관문 제외 · 지정 종목', excluded: null, runner: null });
+    expect(rows[4]).toMatchObject({ gate: '러너 관문 제외 · 거래소 지정 종목', excluded: null, runner: null });
     expect(rows[4].excludedTip).toContain('러너 원문: INVEST_WARNING observed at 1791758595721750100');
     expect(rows[4].excludedTip).not.toContain('러너 관문 제외 — 러너가 이 세션에');
     expect(rows[1]).toMatchObject({ gate: '러너 관문 판정 없음', excluded: null });
@@ -100,7 +100,7 @@ describe('행', () => {
     expect(rows[5]).toMatchObject({ gate: '러너 관문 통과', excluded: '후보 모양 아님', gateLine: '후보 모양 아님 · 러너 관문 통과(종목)' });
     // 막는 표지가 없으면 관문 결과만 · 관문 제외는 한 번만
     expect(rows[0].gateLine).toBe('러너 관문 통과');
-    expect(rows[4].gateLine).toBe('러너 관문 제외 · 지정 종목');
+    expect(rows[4].gateLine).toBe('러너 관문 제외 · 거래소 지정 종목');
     expect(rows[2].gateLine).toBe('러너 유니버스 밖');
   });
 

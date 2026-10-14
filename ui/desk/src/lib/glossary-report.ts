@@ -39,16 +39,9 @@ export type ReportVocab =
   | 'cause';
 
 const DICT: Record<ReportVocab, Readonly<Record<string, string>>> = {
-  /** 문장 검사 코드(§3-2, `CheckCode` 8개) — 문장으로(툴팁·실패 머리). */
+  /** 문장 검사 코드(§3-2) — 통과만 여기, 실패 코드 7개의 정본은 사유 레지스트리 `report`(CHECK_OWNERS). */
   check: {
     PASS: '통과',
-    EVIDENCE_MISSING: '근거 없이 쓴 문장',
-    EVIDENCE_UNREGISTERED: '자료 묶음에 없는 근거를 인용',
-    NUMBER_UNITLESS: '단위 없는 숫자',
-    NUMBER_UNSOURCED: '인용 근거에 없는 숫자',
-    NUMBER_MISMATCH: '근거 값과 다른 숫자',
-    ATTRIBUTION: '이해관계 출처를 인용 표시 없이 씀',
-    UNAVAILABLE_WITH_NUMBER: '확인 불가 문장에 숫자',
   },
   /** 같은 코드의 짧은 말 — 실패 머리 한 칸. */
   checkShort: {
@@ -249,127 +242,8 @@ const DICT: Record<ReportVocab, Readonly<Record<string, string>>> = {
     'claude-opus-5-5': 'Claude Opus 5.5',
     'claude-sonnet-5': 'Claude Sonnet 5',
   },
-  /**
-   * 원인 코드 — 요청 거절 · 화면 요청 계층 · 생산 전 · 묶음 표·칸·입력의 빈칸. 짧은 말(세부는 생산자 원문 툴팁).
-   * 리포트 공백 · 작성기 · 엔진 · 공시 요지 · 배치 칸 원인의 정본은 사유 레지스트리(`report` · `feature`, CAUSE_OWNERS) — 여기는 아직 등록 전 철자만.
-   */
-  cause: {
-    // 요청 거절(POST — company_report.rs · command::check_headers) · 화면 요청 계층(http.ts)
-    RATE_LIMITED: '요청이 너무 잦음',
-    QUEUE_FULL: '대기열이 가득 참',
-    QUEUE_UNAVAILABLE: '대기열을 열지 못함',
-    BODY_TOO_LARGE: '요청 본문이 너무 큼',
-    INVALID_BODY: '요청 형식이 맞지 않음',
-    INVALID_SYMBOL: '종목 표기가 맞지 않음',
-    INVALID_QUERY: '조회 형식이 맞지 않음',
-    INVALID_REPORT_ID: '리포트 판 id 형식이 맞지 않음',
-    COMPANY_REPORT_RETRY: '리포트 상태를 잠시 읽지 못함',
-    COMPANY_REPORT_TASK_FAILED: '리포트 상태 작업 실패',
-    TOKEN_REFUSED: '요청 토큰이 맞지 않음 — 새로 고친 뒤 다시',
-    ORIGIN_REFUSED: '요청 출처가 데스크가 아님',
-    HOST_NOT_LOOPBACK: '데스크 주소가 아님',
-    CONTENT_TYPE_REFUSED: '요청 형식이 JSON 이 아님',
-    TIMEOUT: '응답 시간 초과',
-    NETWORK: '데스크 서버에 연결되지 않음',
-    CONTRACT: '응답을 화면이 읽지 못함',
-    // 화면이 붙이는 원인(ReportTable — 칸이 열보다 적은 표 행; 배치 계약 위반을 숨기지 않는다)
-    CELL_ABSENT: '칸 없음',
-    // 생산 전(§4 새 생산자)
-    STATEMENTS_NOT_PRODUCED: '전 계정 재무제표 생산 전',
-    STATEMENT_LINE_NOT_PRODUCED: '재무제표 항목 생산 전',
-    SEGMENTS_NOT_PRODUCED: '부문별 실적 생산 전',
-    RELATIONS_NOT_PRODUCED: '고객·공급사 관계 생산 전',
-    OWNERSHIP_LEDGER_NOT_PRODUCED: '지분·내부자 원장 생산 전',
-    DILUTION_NOT_PRODUCED: '희석 원장 생산 전',
-    DILUTION_LEDGER_NOT_PRODUCED: '희석 원장 생산 전',
-    LOCKUP_NOT_PRODUCED: '보호예수 일정 생산 전',
-    RISK_FACTORS_NOT_PRODUCED: '위험 요인 원문 생산 전',
-    CONSENSUS_HISTORY_NOT_PRODUCED: '전망치 수정 이력 생산 전',
-    SURPRISE_NOT_PRODUCED: '서프라이즈 이력 생산 전',
-    FOREIGN_LIMIT_NOT_PRODUCED: '외국인 한도 소진율 생산 전',
-    EBITDA_NOT_PRODUCED: 'EBITDA 생산 전',
-    // 묶음 입력 · 칸(report::bundle)
-    AMOUNT_NOT_STATED: '주당 금액 미공시',
-    ASSUMPTION_MISSING: '가정 값 없음',
-    BAND_SHORT_HISTORY: '배수 밴드 이력 부족',
-    BARS_MISSING: '일봉 없음',
-    BARS_SHORT: '일봉 부족',
-    BARS_UNREADABLE: '일봉을 읽지 못함',
-    BETA_FLAT_MARKET: '지수 변동이 없어 베타 계산 불가',
-    BETA_INDEX_MISSING: '베타 기준 지수 없음',
-    BETA_SHORT_HISTORY: '베타 계산 이력 부족',
-    CONSENSUS_MISSING: '컨센서스 없음',
-    COST_OF_DEBT_MISSING: '타인자본비용 없음',
-    COST_OF_EQUITY_MISSING: '자기자본비용 없음',
-    CREDIT_MISSING: '신용 잔고 없음',
-    DATE_OUT_OF_RANGE: '날짜가 범위 밖',
-    DCF_FCFF_NOT_POSITIVE: '기준 잉여현금흐름이 0 이하',
-    DCF_INPUT_MISSING: 'DCF 입력 부족',
-    DCF_NO_SHARES: '주식 수 없음',
-    DCF_WACC_NOT_ABOVE_GROWTH: 'WACC 가 영구성장률 이하',
-    DEEP_ANALYSIS_MISSING: '저장 분석 없음 — 종목분석 요청이 먼저',
-    DEEP_ANALYSIS_UNREADABLE: '저장 분석을 읽지 못함',
-    DENOMINATOR_ZERO: '분모가 0',
-    DESK_PATTERN_CALENDAR_UNREADABLE: '차트 패턴 거래일 달력을 읽지 못함',
-    DESK_PATTERN_NOT_CONFIGURED: '차트 패턴 배포 경로 없음',
-    DESK_PATTERN_PACKAGES_UNREADABLE: '차트 패턴 패키지를 읽지 못함',
-    DILUTION_EMPTY: '희석 사건 없음',
-    DISCLOSURES_EMPTY: '공시 없음',
-    DIVIDEND_ROWS_NOT_USABLE: '쓸 수 있는 배당 기록 없음',
-    DIVIDENDS_UNREADABLE: '배당 기록을 읽지 못함',
-    EARNINGS_DATE_MISSING: '실적 발표일 없음',
-    FIELD_NOT_FILED: '공시에 없음',
-    FLOWS_EMPTY: '수급 기록 없음',
-    FLOWS_SHORT: '수급 기록 부족',
-    GOVERNANCE_EMPTY: '지배구조 기록 없음',
-    GROWTH_SHORT_HISTORY: '성장률 계산 이력 부족',
-    KEY_DATE_NOT_STATED: '기준 날짜 미기재',
-    KSD_EVENTS_NOT_READ: '예탁원 일정 미수집',
-    LEVEL_FACT_NOT_PUBLISHED: '레벨 사실 미게시',
-    LLM_PAUSED: '개발 중 로컬 모델 정지',
-    MULTIPLE_NOT_COMPUTABLE: '배수 계산 불가',
-    NEAREST_MISS: '가장 가까운 셋업이 서지 않음',
-    NEWS_EMPTY: '뉴스 없음',
-    NO_BASE: '베이스 없음',
-    NO_DIVIDEND_RECORDED: '배당 기록 없음',
-    NO_NEAREST_MISS: '가까운 셋업 없음',
-    NO_SCENARIO: '시나리오 없음',
-    NO_SETUP: '셋업 없음',
-    NO_SETUP_MATCH: '맞는 셋업 없음',
-    NO_STRUCTURE: '구조 없음',
-    NO_SUPPORT_BAND: '지지 띠 없음',
-    NO_V2_PACKAGE_FOR_PAIR: '셋업 쌍의 패키지 없음',
-    NOT_COMPUTABLE: '계산 불가',
-    NOT_STANDING: '셋업이 서지 않음',
-    PAYOUT_NOT_COMPUTABLE: '배당성향 계산 불가',
-    PEER_FIELD_MISSING: '피어 값 없음',
-    PEER_FINANCIALS_MISSING: '피어 재무 없음',
-    PEER_REFERENCE_UNREADABLE: '피어 기준 정보를 읽지 못함',
-    PEER_SECTOR_UNKNOWN: '업종 분류 없음',
-    PEER_UNIVERSE_MISSING: '피어 스냅샷 없음',
-    PERIOD_BASIS_NOT_3M: '분기 손익이 3개월 기준이 아님',
-    PERIODS_MISSING: '재무 기간 없음',
-    PROFILE_FIELD_MISSING: '개요 항목 없음',
-    QUOTE_MISSING: '종가 없음',
-    RIM_BOOK_NOT_POSITIVE: '자본총계가 0 이하',
-    RIM_INPUT_MISSING: 'S-RIM 입력 부족',
-    RIM_NO_SHARES: '주식 수 없음',
-    RIM_PERSISTENCE_OUT_OF_RANGE: '지속계수가 범위 밖',
-    RISK_FREE_MISSING: '무위험금리 없음',
-    SECTOR_BASIS_NOT_APPROVED: '섹터 기준 미승인',
-    SECTOR_BASIS_NOT_DECLARED: '섹터 기준 미선언',
-    SECTOR_BASIS_UNNAMED: '섹터 기준 이름 없음',
-    SECTOR_BASIS_UNREADABLE: '섹터 기준을 읽지 못함',
-    SECTOR_UNMAPPED: '섹터 미지정',
-    SHARES_HISTORY_MISSING: '상장주식수 이력 없음',
-    SHARES_HISTORY_QUARANTINED: '상장주식수 이력 격리됨',
-    SHARES_HISTORY_UNREADABLE: '상장주식수 이력을 읽지 못함',
-    SOURCES_CONFLICT: '출처 간 불일치',
-    VALUATION_CONFIG_UNREADABLE: '밸류에이션 설정을 읽지 못함',
-    VALUATION_NO_METHOD: '값을 낸 평가 방법 없음',
-    WACC_MISSING: 'WACC 없음',
-    WACC_NO_EQUITY_VALUE: '시가총액이 없어 WACC 계산 불가',
-  },
+  /** 원인 코드 — 정본은 사유 레지스트리(`report` · `feature` · `desk`, CAUSE_OWNERS). 레지스트리에 없는 철자는 원문 그대로(known: false). */
+  cause: {},
 };
 
 /** 사전 한 칸 — 화면 글자, 생산자 원 코드, 사전에 있었나. */
@@ -380,12 +254,14 @@ export interface ReportTerm {
 }
 
 /** 원인 코드의 정본 소유 — 사유 레지스트리(`reasons.ts`) 에서 이 순서로 찾고, 없으면 이 파일의 cause 사전. */
-const CAUSE_OWNERS = ['report', 'feature'] as const;
+const CAUSE_OWNERS = ['report', 'feature', 'desk'] as const;
+/** 문장 검사 코드의 정본 소유. */
+const CHECK_OWNERS = ['report'] as const;
 
 /** 코드 한 개 → 화면 말(없으면 원문 그대로 `known: false`). */
 export function reportSay(kind: ReportVocab, code: string): ReportTerm {
-  if (kind === 'cause') {
-    const e = reasonByCode(code, CAUSE_OWNERS);
+  if (kind === 'cause' || kind === 'check') {
+    const e = reasonByCode(code, kind === 'cause' ? CAUSE_OWNERS : CHECK_OWNERS);
     if (e !== null) return { text: reasonTerm({ owner: e.owner, code }).text, code, known: true };
   }
   const dict = DICT[kind];
