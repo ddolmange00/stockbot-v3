@@ -269,7 +269,7 @@ fn commit(
     revision: &str,
     edit: impl Fn(&mut EdgeRow),
 ) -> stock_filings::sec_nport::QuarterWrite {
-    commit_quarter(root, DATA_SET, revision, stamps(), false, |sink| {
+    commit_quarter(root, DATA_SET, revision, stamps(), false, false, |sink| {
         edges(
             &staged.db,
             DATA_SET,

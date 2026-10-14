@@ -1053,7 +1053,9 @@ fn content_digest(
 /// The edges of one filing quarter onto its partition of the canonical lake `root` (module
 /// doc): `produce` hands every edge of the quarter to the sink it is given; the partition's
 /// committed edges are kept as `(source_edge_id → revision, content digest)` only, and its
-/// batches are carried into the next generation unchanged.
+/// batches are carried into the next generation unchanged. `force_merge` reads a release the
+/// lineage already names (the symbol master resolves more funds or holdings than when it was
+/// first read).
 ///
 /// # Errors
 ///
@@ -1064,6 +1066,7 @@ pub fn commit_quarter(
     quarter: Quarter,
     revision: &str,
     stamps: Stamps,
+    force_merge: bool,
     dry_run: bool,
     produce: impl FnOnce(&mut dyn FnMut(Vec<EdgeRow>) -> Result<(), String>) -> Result<(), String>,
 ) -> Result<QuarterWrite, String> {
@@ -1080,7 +1083,7 @@ pub fn commit_quarter(
     if let Some(generation) = current {
         let manifest = read_manifest_at(root, RELATIONS_DATASET, &segment, generation)
             .map_err(|e| format!("{segment}: {e}"))?;
-        if manifest.source_revisions().iter().any(|r| r == revision) {
+        if !force_merge && manifest.source_revisions().iter().any(|r| r == revision) {
             write.known_release = true;
             produce(&mut |chunk: Vec<EdgeRow>| {
                 write.offered += chunk.len();

@@ -18,6 +18,10 @@
 //!   never a judgment of whether a report date is "complete". The aggregate states how many
 //!   filings went into it and the latest availability among them; a sum no part of which was a
 //!   number, or that leaves the exact range, is `None` with its count.
+//! * Coverage ([`Holdings::missing`]): a data set whose edges are in the lake but whose parts are
+//!   not yet (the history before the parts existed, until `stock-filings sec-nport --received`
+//!   backfills it) can hold filings for any report date up to its quarter's end; the report dates
+//!   it could touch are named with that cause instead of a sum that may lack them.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -600,19 +604,88 @@ pub fn read_parts(lake: &Path, instrument_id: &str) -> Result<Vec<Part>> {
     Ok(out)
 }
 
+/// The filing quarters (`YYYYqN`) whose `sec_nport` edges are in the lake and whose parts are
+/// not: the data sets a holdings sum cannot speak for yet (module doc, "Coverage").
+///
+/// # Errors
+///
+/// A source directory that cannot be listed.
+pub fn missing_quarters(lake: &Path) -> Result<Vec<String>> {
+    let label = |partition: &str| {
+        partition
+            .rsplit("period=")
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let parts: Vec<String> = quarter_partitions(lake, NPORT_CONTRIBUTIONS_DATASET)?
+        .iter()
+        .map(|p| label(p))
+        .collect();
+    Ok(
+        quarter_partitions(lake, stock_domain::canonical::RELATIONS_DATASET)?
+            .iter()
+            .map(|p| label(p))
+            .filter(|quarter| !parts.contains(quarter))
+            .collect(),
+    )
+}
+
+/// The last day (`YYYY-MM-DD`) of a `YYYYqN` quarter.
+fn quarter_end(quarter: &str) -> Option<String> {
+    let (year, q) = quarter.split_once('q')?;
+    Some(match q {
+        "1" => format!("{year}-03-31"),
+        "2" => format!("{year}-06-30"),
+        "3" => format!("{year}-09-30"),
+        "4" => format!("{year}-12-31"),
+        _ => return None,
+    })
+}
+
+/// A stock's holdings as of an instant ([`holdings_as_of`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Holdings {
+    /// One aggregate per report date, newest first.
+    pub aggregates: Vec<Aggregate>,
+    /// The data sets whose parts are not in the lake ([`missing_quarters`]) and the latest
+    /// report date each could hold filings for (its quarter's end): an aggregate of a report date
+    /// on or before one of those may lack that data set's filers.
+    pub missing: Vec<(String, String)>,
+}
+
+impl Holdings {
+    /// The data sets an aggregate of `report_date` may lack (none = it speaks for every data set
+    /// the lake holds).
+    pub fn missing_for(&self, report_date: &str) -> Vec<&str> {
+        self.missing
+            .iter()
+            .filter(|(_, end)| report_date <= end.as_str())
+            .map(|(quarter, _)| quarter.as_str())
+            .collect()
+    }
+}
+
 /// The holdings of `instrument_id` for each report date as of `as_of_ns`, newest report date
-/// first (module doc).
+/// first, with the data sets they cannot speak for yet (module doc).
 ///
 /// # Errors
 ///
 /// As [`read_filings`].
-pub fn holdings_as_of(lake: &Path, instrument_id: &str, as_of_ns: i64) -> Result<Vec<Aggregate>> {
+pub fn holdings_as_of(lake: &Path, instrument_id: &str, as_of_ns: i64) -> Result<Holdings> {
     let filings = read_filings(lake)?;
     let live = latest_filings(&filings, as_of_ns);
     let parts = read_parts(lake, instrument_id)?;
-    let mut out: Vec<Aggregate> = aggregate(&parts, &live).into_values().collect();
-    out.sort_by(|a, b| b.report_date.cmp(&a.report_date));
-    Ok(out)
+    let mut aggregates: Vec<Aggregate> = aggregate(&parts, &live).into_values().collect();
+    aggregates.sort_by(|a, b| b.report_date.cmp(&a.report_date));
+    let missing = missing_quarters(lake)?
+        .into_iter()
+        .filter_map(|quarter| quarter_end(&quarter).map(|end| (quarter, end)))
+        .collect();
+    Ok(Holdings {
+        aggregates,
+        missing,
+    })
 }
 
 #[cfg(test)]
@@ -708,6 +781,20 @@ mod tests {
         );
         // Nothing knowable yet: nothing.
         assert!(aggregate(&parts, &latest_filings(&filings, a - 1)).is_empty());
+    }
+
+    #[test]
+    fn a_report_date_names_the_data_sets_it_may_lack() {
+        let holdings = Holdings {
+            aggregates: Vec::new(),
+            missing: vec![
+                ("2025q3".to_string(), quarter_end("2025q3").expect("q3")),
+                ("2026q1".to_string(), quarter_end("2026q1").expect("q1")),
+            ],
+        };
+        assert_eq!(holdings.missing_for("2025-06-30"), ["2025q3", "2026q1"]);
+        assert_eq!(holdings.missing_for("2025-12-31"), ["2026q1"]);
+        assert!(holdings.missing_for("2026-06-30").is_empty());
     }
 
     /// An amendment that no longer holds the stock removes the fund's part.

@@ -58,6 +58,12 @@ pub struct RunOptions {
     pub data_root: PathBuf,
     /// One quarter instead of the plan.
     pub period: Option<Quarter>,
+    /// Every quarter the ledger lists as received, newest first, at most `max_per_run` (the
+    /// parts' backfill; the ledger is not marked again).
+    pub received: bool,
+    /// Read a release the partitions' lineage already names (with `received`: the edges of funds
+    /// the master resolves now).
+    pub force_merge: bool,
     /// A local copy of `period`'s zip (a measurement or a re-run of a held file): no download,
     /// availability = the receipt (no `Last-Modified`), the ledger not marked.
     pub zip: Option<PathBuf>,
@@ -277,6 +283,27 @@ pub async fn run(
     let mut ledger = None;
     let todo: Vec<Quarter> = match options.period {
         Some(quarter) => vec![quarter],
+        None if options.received => match QuarterLedger::for_state(&state, SOURCE_ID) {
+            Ok(book) => {
+                let mut done = book.done();
+                done.sort_unstable();
+                done.reverse();
+                done.truncate(options.max_per_run);
+                report.notes.push(format!(
+                    "sec_nport: 받은 분기 다시 읽기(기여 백필) {}",
+                    done.iter()
+                        .map(|q| quarter_name(*q))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+                done
+            }
+            Err(why) => {
+                report.exit = 3;
+                report.error = Some(why);
+                return report;
+            }
+        },
         None => {
             let page = match get(client, LISTING_URL, user_agent, throttle).await {
                 Ok(page) => page,
@@ -458,10 +485,18 @@ async fn run_quarter(
         stage_resolution(&db, &holdings).map_err(|why| (3, why))?;
         for (target, _) in edge_quarters(&db, quarter).map_err(|why| (3, why))? {
             let mut counted = EdgeReport::default();
-            let write = commit_quarter(lake, target, &revision, stamps, options.dry_run, |sink| {
-                counted = edges(&db, target, quarter, &holdings, sink)?;
-                Ok(())
-            })
+            let write = commit_quarter(
+                lake,
+                target,
+                &revision,
+                stamps,
+                options.force_merge,
+                options.dry_run,
+                |sink| {
+                    counted = edges(&db, target, quarter, &holdings, sink)?;
+                    Ok(())
+                },
+            )
             .map_err(|why| (3, why))?;
             one.edges.edges += counted.edges;
             one.edges.bad_period += counted.bad_period;
