@@ -272,6 +272,48 @@ mod tests {
         );
     }
 
+    /// One instrument's subset supplies its subjects as the whole does and holds no other
+    /// instrument's sources; a read broker truth stays read.
+    #[test]
+    fn a_subset_supplies_its_instrument_as_the_whole_does() {
+        use stock_domain::arrow_schema::Timeframe;
+        use stock_domain::quality::Quality;
+
+        use crate::families::fixtures::{flat_days, lot};
+        use crate::sources::QuoteObservation;
+
+        let mut whole = Sources::default();
+        for instrument in ["000001", "000002"] {
+            whole.set_bars(
+                MarketId::Kr,
+                instrument,
+                Timeframe::D1,
+                flat_days(20, 10_000),
+            );
+        }
+        whole.set_quote(
+            MarketId::Kr,
+            "000001",
+            QuoteObservation {
+                quality: Quality::Healthy,
+                as_of_ns: 1,
+            },
+        );
+        whole.set_quote_max_age_ns(30_000_000_000);
+        whole.set_broker_truth(std::iter::empty());
+        whole.set_sessions(MarketId::Kr, vec![(0, 1)]);
+        let part = whole.subset(MarketId::Kr, "000001");
+        assert!(part.bars(MarketId::Kr, "000002", Timeframe::D1).is_none());
+        assert_eq!(part.sessions(MarketId::Kr), Some(&[(0, 1)][..]));
+        let names = ["d1_close", "atr_14", "truth_state", "quote_state"];
+        let at = AsOf::at(21 * crate::families::fixtures::DAY);
+        let subject = [lot(0)];
+        assert_eq!(
+            FeatureLayer::new(part).supply(&names, &subject, at),
+            FeatureLayer::new(whole).supply(&names, &subject, at)
+        );
+    }
+
     #[test]
     fn an_unknown_name_refuses() {
         let layer = FeatureLayer::new(Sources::default());

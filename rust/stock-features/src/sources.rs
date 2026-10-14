@@ -29,6 +29,16 @@ use stock_strategy::disclosure::PolledFiling;
 /// A completed bar and its end, UTC ns.
 pub type HeldBar = (Bar, i64);
 
+/// `map`'s entry of `key` alone.
+fn one<V: Clone>(
+    map: &HashMap<(MarketId, String), V>,
+    key: &(MarketId, String),
+) -> HashMap<(MarketId, String), V> {
+    map.get(key)
+        .map(|value| HashMap::from([(key.clone(), value.clone())]))
+        .unwrap_or_default()
+}
+
 /// One instrument's activity in the session of the supply's instant (`SESSION.ACTIVITY`): its
 /// totals and its RVOL, at the worse of the fact's and its capability's quality.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -327,8 +337,15 @@ impl Sources {
 
     /// What the instrument's M1 lane was received through, UTC ns (lead 6e V7 2026-10-14): every
     /// minute ending at or before it was received, so a minute missing there traded nothing; a
-    /// later one may not be collected yet. The REST minute tape's newest seen minute (the
-    /// collector's placement row), the lake's whole seeded days their completion.
+    /// later one may not be collected yet. It is the receipt of the path that handed the runner
+    /// the instrument's M1 — the later one when two did:
+    ///
+    /// 1. the collector's REST minute tape: its newest seen minute (the placement row's
+    ///    `tape_seen_age_ms` at the supervisor's snapshot);
+    /// 2. a lake tail (`lake_tail`, rows emitted once `ingested_at_ns` ≤ the scripted or current
+    ///    instant — the replay's path, no collector): the cursor instant the tail finished
+    ///    emitting through;
+    /// 3. a lake-seeded day (whole days only, committed after the session): its completion.
     pub fn set_m1_received_through(&mut self, market: MarketId, instrument: &str, through_ns: i64) {
         self.m1_received
             .insert((market, instrument.to_owned()), through_ns);
@@ -343,6 +360,48 @@ impl Sources {
     ) {
         self.disclosures
             .insert((market, instrument.to_owned()), disclosures);
+    }
+
+    /// The sources of one instrument, with its market's sessions and the quote age limit — what
+    /// one subject's supply reads, without copying an account's every instrument (de's runner: one
+    /// `Sources` per account and tick, one supply per decision). The broker truth keeps whether it
+    /// was read: read, the instrument's row (none = an empty read); unread, unread.
+    pub fn subset(&self, market: MarketId, instrument: &str) -> Sources {
+        let key = (market, instrument.to_owned());
+        Sources {
+            bars: self
+                .bars
+                .iter()
+                .filter(|((m, i, _), _)| *m == market && i == instrument)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            session_activity: one(&self.session_activity, &key),
+            market_event_ns: one(&self.market_event_ns, &key),
+            broker_truth: self.broker_truth.as_ref().map(|rows| one(rows, &key)),
+            quotes: one(&self.quotes, &key),
+            quote_max_age_ns: self.quote_max_age_ns,
+            vi: one(&self.vi, &key),
+            designation: one(&self.designation, &key),
+            extended: self
+                .extended
+                .iter()
+                .filter(|((m, i, _), _)| *m == market && i == instrument)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            facts: self
+                .facts
+                .iter()
+                .filter(|((m, i, _), _)| *m == market && i == instrument)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            sessions: self
+                .sessions
+                .get(&market)
+                .map(|sessions| HashMap::from([(market, sessions.clone())]))
+                .unwrap_or_default(),
+            disclosures: one(&self.disclosures, &key),
+            m1_received: one(&self.m1_received, &key),
+        }
     }
 
     /// The instrument's `timeframe` lane, all of it.
