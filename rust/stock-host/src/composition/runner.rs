@@ -8601,7 +8601,8 @@ impl Runner {
     /// `MODIFY_FILLED_NO_REPLACE`), at the new limit or the one placed, for the time in force it
     /// was placed with, decided now and judged as a new order is, with the correction's own
     /// `confirm_high_value`, never the original's. An entry's remainder is a new lot under the
-    /// original command's candidate and terms — stop line, take-profit, playbook
+    /// original command's candidate and terms — stop line, take-profit, playbook — and the
+    /// correction's own expiry
     /// ([`Runner::place_entry`]); an add's, a rung of the same lot ([`Runner::place_add`]) — both
     /// on a deciding tick only; a sell's, a person's protective sell of the lot
     /// ([`super::manage::ManageRuntime::on_protect`]) on any: `ISSUED` with the sell that answers
@@ -8786,7 +8787,6 @@ impl Runner {
                 stop_line,
                 tp_line,
                 playbook,
-                expires_at_ns: original_expiry,
                 ..
             })) => {
                 // The remainder of an entry that partly filled is a new lot beside the original
@@ -8810,7 +8810,9 @@ impl Runner {
                     tp_line,
                     playbook,
                     confirm_high_value: *confirm_high_value,
-                    expires_at_ns: original_expiry,
+                    // The correction's own expiry (audit #5 LOW-1): the original NEW_ENTRY's may
+                    // have passed — its scenario would be born expired.
+                    expires_at_ns: *expires_at_ns,
                 };
                 self.place_entry(host, read, &entry, views, at, gathered, report)?
             }
@@ -11287,13 +11289,17 @@ impl Runner {
                     cause,
                     code,
                     detail,
+                    intent_id,
                 } => {
                     match self.hold_record(
                         &position_id,
                         cause,
                         &code,
                         detail.as_deref(),
-                        &HoldEvidence::default(),
+                        &HoldEvidence {
+                            intent_id,
+                            ..HoldEvidence::default()
+                        },
                         at.decision_at_ns(),
                         gathered,
                     ) {

@@ -2081,6 +2081,9 @@ pub enum ManageOutput {
         code: String,
         /// What it names: the gate's row and each unknown atom with its cause.
         detail: Option<String>,
+        /// The order it is of, where one is — a person's add a `RISK_BUDGET_SETTLED` settles —
+        /// written as the record's evidence `intent_id`.
+        intent_id: Option<String>,
     },
     /// A move of the entry's candidate for the scan.
     Candidate(CandidateMove),
@@ -2838,10 +2841,26 @@ struct ExitTicket {
     registered: Purpose,
     qty: Qty,
     limit: Option<Price>,
+    /// Its time in force: a person's timed market sell (KR `OPG`) rests as a limit does and is
+    /// cancelled first as one (audit #5 LOW-4). Absent for `DAY`, so every ticket written before
+    /// it reads and writes as it did.
+    #[serde(default = "day", skip_serializing_if = "is_day")]
+    tif: TimeInForce,
     /// What the gates said when it was issued: a refusal is retried at once
     /// when any of it has changed.
     issued: IssueContext,
     order: OrderTrack,
+}
+
+/// A ticket's time in force when its document names none.
+const fn day() -> TimeInForce {
+    TimeInForce::Day
+}
+
+/// Whether a ticket's time in force is the default, left out of its document.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_day(tif: &TimeInForce) -> bool {
+    *tif == TimeInForce::Day
 }
 
 /// The conditions a sell was issued under that a refusal may have been about.
@@ -6797,10 +6816,12 @@ fn cancel_first(
         each.memory
             .exits
             .iter()
+            // A reduce that rests: priced, or timed for an auction (a person's KR `OPG` market
+            // sell, audit #5 LOW-4) — never skipped, or the protective sell waits behind it.
             .filter(|(_, ticket)| {
                 ticket.order.working()
                     && ticket.registered == Purpose::Reduce
-                    && ticket.limit.is_some()
+                    && (ticket.limit.is_some() || ticket.tif != TimeInForce::Day)
             })
             .map(|(id, _)| id.clone())
             .collect()
@@ -7178,6 +7199,7 @@ fn emit_exit(
             registered: sell.registered,
             qty: sell.qty,
             limit: sell.limit,
+            tif: sell.tif,
             issued: decision.context,
             order: OrderTrack::issued(),
         },
@@ -7815,6 +7837,7 @@ fn apply_fact(work: &mut Work<'_>, fact: &ExecutionFact) -> Result<(), ManageErr
                 budget.raw(),
                 lot.state.initial_risk_1r().raw()
             )),
+            intent_id: Some(fact.intent_id.clone()),
         });
     }
     work.put(lot);
@@ -7822,7 +7845,8 @@ fn apply_fact(work: &mut Work<'_>, fact: &ExecutionFact) -> Result<(), ManageErr
 }
 
 /// The record of a person's add's settled 1R (owner-decision 9, lead 6e 10-15): detail
-/// `<from>-><to>` at the lot's money scale, once its order ended with shares unbought.
+/// `<from>-><to>` at the lot's money scale, evidence `intent_id` the add's, once its order ended
+/// with shares unbought.
 pub const RISK_BUDGET_SETTLED: &str = "RISK_BUDGET_SETTLED";
 
 fn fact_step(
@@ -8583,16 +8607,19 @@ fn exit_cancelled(
     )?;
     // Shares this sell was to sell are unsold: a human command it answered is
     // unanswered again, and is acted on when the runner presents it next —
-    // unless the person's own cancel or correction took the sell (§9-3 U8):
-    // what they withdrew is not sent again by the command that sold it.
-    let persons = lot.memory.exits.get(&fact.intent_id).is_some_and(|ticket| {
-        ticket
-            .order
-            .human
-            .as_ref()
-            .is_some_and(|mark| !mark.refused)
+    // unless a cancel this module asked took the sell: the person's own cancel or
+    // correction (§9-3 U8), or the system's — a protective sell's cancel-first, an
+    // exit's (audit #5 LOW-4). What was withdrawn on purpose is not sent again by the
+    // command that sold it.
+    let withdrawn = lot.memory.exits.get(&fact.intent_id).is_some_and(|ticket| {
+        ticket.order.cancel_wanted.is_some()
+            || ticket
+                .order
+                .human
+                .as_ref()
+                .is_some_and(|mark| !mark.refused)
     });
-    if !persons {
+    if !withdrawn {
         lot.memory
             .protect_commands
             .retain(|_, answered_by| *answered_by != fact.intent_id);
