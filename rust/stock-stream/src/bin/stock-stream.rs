@@ -105,6 +105,19 @@
 //! absent pin entry holds back, and the tombstones (data already deleted, a
 //! day old) that would be purged. `--apply` deletes exactly that selection
 //! (re-made under the locks at the time of the apply).
+//!
+//! ```text
+//! stock-stream --lake-gc --retired --lake-root <lake> --dataset <name>
+//!              --runtime-db <runtime.sqlite> [--dry-run | --apply]
+//! ```
+//!
+//! The retired partitions of one dataset (`stock_stream::retired_gc`): every
+//! generation of a partition carrying a `RETIRED` marker, `CURRENT` included,
+//! an hour after the retirement, minus what the runtime's authority pins; a
+//! partition the authority has no entry for counts as unpinned here and only
+//! here. One JSON line per partition and a total; refuses — collecting nothing,
+//! exit 1 — when any marker's generation is no longer its partition's
+//! `CURRENT`, and collects nothing without `--runtime-db`.
 
 #![forbid(unsafe_code)]
 
@@ -132,6 +145,7 @@ use stock_stream::pipeline::{LakeWriter, Pipeline, PipelineConfig};
 use stock_stream::quotes::QuoteWriter;
 use stock_stream::ranks::RankList;
 use stock_stream::rest::{KisRest, RestConfig};
+use stock_stream::retired_gc;
 use stock_stream::session::{
     ApprovalSource, KisApproval, KisWsSession, SessionConfig, SessionEvent, SubscribeAction,
     Subscription,
@@ -194,6 +208,10 @@ lake gc sweep (no KIS; dry run unless --apply):
   --older-than-days <n>  only sessions dated n or more days before today (market-local; default 0)
   --runtime-db <path>    the runtime's runtime.sqlite: trial pins of bars (S1) and bars_rest;
                          without it those two datasets are skipped
+  stock-stream --lake-gc --retired --lake-root <lake> --dataset <name> --runtime-db <runtime.sqlite>
+               [--dry-run | --apply]
+  --retired              the dataset's RETIRED partitions only (CURRENT included, an hour after
+                         the retirement); an unknown pin entry is no pin here and only here
 
 live probe (no websocket, no lake; the desk live view alone):
   stock-stream --live-probe --env-file <path> --state-dir <isolated dir>
@@ -484,10 +502,12 @@ fn lake_gc_sweep(argv: Vec<String>) -> Result<(), StreamError> {
     let mut older_than_days = 0_u32;
     let mut dry_run = false;
     let mut apply = false;
+    let mut retired = false;
     let mut iter = argv.into_iter().skip(1);
     while let Some(flag) = iter.next() {
         match flag.as_str() {
             "--lake-gc" => {}
+            "--retired" => retired = true,
             "--dry-run" => dry_run = true,
             "--apply" => apply = true,
             "--lake-root" => lake_root = Some(PathBuf::from(value(&mut iter, "--lake-root")?)),
@@ -525,6 +545,9 @@ fn lake_gc_sweep(argv: Vec<String>) -> Result<(), StreamError> {
             field: "--lake-root",
             reason: format!("{} is not a directory", root.display()),
         });
+    }
+    if retired {
+        return retired_sweep(&root, &dataset, runtime_db, apply);
     }
     let datasets: Vec<lake_gc::StreamDataset> = if dataset == "all" {
         lake_gc::STREAM_DATASETS.to_vec()
@@ -589,6 +612,75 @@ fn lake_gc_sweep(argv: Vec<String>) -> Result<(), StreamError> {
         grand.merge(&total);
     }
     print_totals(mode_code, "total", serde_json::json!({}), &grand);
+    Ok(())
+}
+
+/// `stock-stream --lake-gc --retired …` (module doc, "Lake gc sweep").
+fn retired_sweep(
+    root: &std::path::Path,
+    dataset: &str,
+    runtime_db: Option<PathBuf>,
+    apply: bool,
+) -> Result<(), StreamError> {
+    if dataset == "all" {
+        return Err(StreamError::Config {
+            field: "--dataset",
+            reason: "--retired takes one dataset by name".to_string(),
+        });
+    }
+    let authority = runtime_db.map_or(
+        lake_gc::PinAuthority::Absent,
+        lake_gc::PinAuthority::Runtime,
+    );
+    let mode = if apply {
+        lake_gc::GcMode::Apply
+    } else {
+        lake_gc::GcMode::Plan
+    };
+    let mode_code = if apply { "APPLY" } else { "DRY_RUN" };
+    let now_ns = wall_clock_ns()?;
+    let parts = retired_gc::retired_partitions(root, dataset)?;
+    tracing::info!(mode = ?mode, partitions = parts.len(), dataset, "retired gc");
+    let results = retired_gc::run_retired(root, &parts, now_ns, &authority, mode)?;
+    let (mut generations, mut bytes, mut skipped) = (0_usize, 0_u64, 0_usize);
+    for (part, out) in &results {
+        generations += out.collected.len();
+        bytes += out.bytes;
+        skipped += usize::from(out.skipped.is_some());
+        println!(
+            "{}",
+            serde_json::json!({
+                "mode": mode_code,
+                "scope": "retired_partition",
+                "dataset": part.dataset,
+                "partition": part.partition,
+                "retired_generation": part.marker.retired_generation,
+                "retired_at_ns": part.marker.retired_at_ns,
+                "successors": part.marker.successors,
+                "pins": out.pins.map(retired_gc::PinVerdict::code),
+                "collected": out.collected,
+                "bytes": out.bytes,
+                "retained_in_grace": out.retained_in_grace,
+                "retained_pinned": out.retained_pinned,
+                "retained_other": out.retained_other,
+                "current_removed": out.current_removed,
+                "skipped": out.skipped,
+            })
+        );
+    }
+    println!(
+        "{}",
+        serde_json::json!({
+            "mode": mode_code,
+            "scope": "retired_total",
+            "dataset": dataset,
+            "partitions": results.len(),
+            "generations": generations,
+            "bytes": bytes,
+            "skipped_partitions": skipped,
+            "grace_ns": retired_gc::RETIRED_GC_GRACE_NS,
+        })
+    );
     Ok(())
 }
 

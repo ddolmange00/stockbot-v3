@@ -1970,6 +1970,21 @@ pub fn relation_period_year(value: &str) -> Result<i32, DomainError> {
     Ok(year)
 }
 
+/// The last instant a `relations.v1` `period` covers, as `(year, month, day)`
+/// with day 31 standing for "the month's end" (`YYYY` = December's end,
+/// `YYYY-MM` = that month's end): ordered like the calendar, so a period ends
+/// on or before a quarter iff its key is `<=` the quarter's end
+/// `(year, 3 × quarter, 31)`.
+pub fn relation_period_end(value: &str) -> Result<(i32, u32, u32), DomainError> {
+    let year = relation_period_year(value)?;
+    let month = |text: &str| text.parse::<u32>().map_err(|_| DomainError::InvalidDate);
+    Ok(match value.len() {
+        4 => (year, 12, 31),
+        7 => (year, month(&value[5..7])?, 31),
+        _ => (year, month(&value[5..7])?, month(&value[8..10])?),
+    })
+}
+
 /// Validates one `relations.v1` row.
 ///
 /// The rules are the canonical ones (availability triple, append-only lineage,
@@ -2049,6 +2064,41 @@ pub fn validate_relation_row(row: &RelationRow<'_>) -> Result<(), DomainError> {
         market,
     })?;
     validate_revision(row.edge_id, row.revision, row.supersedes)
+}
+
+/// A quarterly source's row against its partition
+/// ([`crate::lake::QUARTERLY_RELATION_SOURCES`]): the partition is a filing
+/// quarter of the row's source, and the row's period ends no later than that
+/// quarter does — a report is never filed before its own date. Which quarter a
+/// row was filed in is not a column (it is the filing's, in `attrs_json`), so
+/// the writer is the one that places it; this is the bound a placement must
+/// respect.
+fn check_relation_quarter(partition: &str, row: &RelationRow<'_>) -> Result<(), DomainError> {
+    let quarter = partition
+        .strip_prefix(&format!("source={}/period=", row.source_id))
+        .and_then(crate::lake::RelationsPeriod::parse);
+    let Some(crate::lake::RelationsPeriod::Quarter { year, quarter }) = quarter else {
+        return Err(invalid(
+            "period",
+            format!(
+                "a {} row belongs in a filing-quarter partition source={}/period=YYYYqN, \
+                 not {partition:?}",
+                row.source_id, row.source_id
+            ),
+        ));
+    };
+    let end = relation_period_end(row.period)?;
+    if end > (year, u32::from(quarter) * 3, 31) {
+        return Err(invalid(
+            "period",
+            format!(
+                "{} is reported for {}, after the end of the filing quarter {year}q{quarter} \
+                 the commit addresses ({partition:?})",
+                row.source_id, row.period
+            ),
+        ));
+    }
+    Ok(())
 }
 
 // ── segments ───────────────────────────────────────────────────────────────
@@ -4517,6 +4567,12 @@ pub fn validate_partition(
                 let columns = RelationColumns::new(batch)?;
                 for position in 0..batch.num_rows() {
                     let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    if crate::lake::is_quarterly_relation_source(row.source_id) {
+                        check_relation_quarter(partition, &row)
+                            .map_err(|err| at_row(index, err))?;
+                        index += 1;
+                        continue;
+                    }
                     let year =
                         relation_period_year(row.period).map_err(|err| at_row(index, err))?;
                     let expected = crate::lake::relations_partition_segment(row.source_id, year)

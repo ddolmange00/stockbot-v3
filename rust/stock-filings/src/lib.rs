@@ -13,6 +13,7 @@
 //! | [`kis_consensus`] | KIS `FHKST663300C0` 종목투자의견 of every KR instrument once a day, a year back (`KIS_QUOTE_2_*` when set, else `KIS_QUOTE_*`; the shared token cache) | analysis `provider_cache.v1` `source=kis` (`opinions_<code>` — the union of the opinions seen) — read by `stock-analysis consensus --market KR` |
 //! | [`sec_form4`] | SEC Form 4 / 4/A of the US instruments in scope ([`scope`]) of the last two years (the submissions, then each filing's XML; `SEC_USER_AGENT`) | analysis `provider_cache.v1` `source=sec` (`form4_<cik>_<accession>`) — read by `stock-analysis ownership --market US` |
 //! | [`sec_tenk`] | SEC submissions and the latest 10-K's (or 10-K/A's) primary document of the US instruments in scope ([`scope`]), its Item 1A alone (`SEC_USER_AGENT`) | analysis `provider_cache.v1` `source=sec` (`tenk_<cik>_<accession>`) — read by `stock-analysis risk-factors --market US` |
+//! | [`sec_nport`] | SEC Form N-PORT data sets, one per calendar quarter of filings (`SEC_USER_AGENT`; the published list and the received-quarter ledger) | `relations.v1` `source=sec_nport/period=<filing quarter>` (fund/ETF → holding `STAKE` edges) |
 //! | [`sec_facts`] | SEC XBRL `companyfacts` of the US filers with a new periodic report, never read or stale (the daily form index; `SEC_USER_AGENT`) | analysis `sec_facts.v1` (+ `provider_cache.v1` `source=sec` `asked_*`) — read by `stock-analysis statements --market US` |
 //!
 //! Every value keeps its receipt as `available_at` (point in time); a value a source restates is
@@ -28,8 +29,12 @@ pub mod dart_statements;
 pub mod finnhub_earnings;
 pub mod ir_notices;
 pub mod kis_consensus;
+pub mod nport_quarters;
+pub mod nport_run;
 pub mod scope;
 pub mod sec_facts;
 pub mod sec_form4;
+pub mod sec_nport;
+pub mod sec_quarters;
 pub mod sec_tenk;
 pub mod treasury;

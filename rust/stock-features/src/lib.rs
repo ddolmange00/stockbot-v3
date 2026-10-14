@@ -81,5 +81,6 @@ pub use sources::{
 };
 pub use supply::{
     AsOf, DesignationExplanation, DisclosureExplanation, FeatureError, FeatureLayer,
-    SubjectExplanation, Supplied, Supply,
+    MarketEventExplanation, QuoteExplanation, SubjectExplanation, Supplied, Supply,
+    TruthExplanation, ViExplanation,
 };

@@ -1,0 +1,20 @@
+{
+  "dataset": "relations",
+  "partition": "source=sec_nport/period=2023",
+  "generation": 1,
+  "schema_version": "relations.v1",
+  "files": [
+    {
+      "path": "part-0000.parquet",
+      "sha256": "8309c1b4e3692023b100e17a05ae2c07cf7a9fea64d2af8e1820e37518988be5",
+      "rows": 220,
+      "bytes": 32877
+    }
+  ],
+  "committed_at_ns": 1791042844392918000,
+  "source_revisions": [
+    "sec_nport:2026q2:077cc836a978a593"
+  ],
+  "writer_id": "stockbot_io.ingest_open_data",
+  "manifest_sha256": "73a217b43b342ac9e0920d7677606e7809b9372c0b250eece75476552d31569f"
+}

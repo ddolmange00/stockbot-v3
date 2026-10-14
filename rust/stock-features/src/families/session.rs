@@ -67,18 +67,21 @@ pub(super) fn tick_rvol(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
         .ok_or_else(|| missing("session_activity"))
 }
 
-/// `market_event_age_ns` (module doc).
-pub(super) fn market_event_age_ns(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+/// `market_event_age_ns` (module doc); an event after the instant keeps its instant
+/// ([`crate::MarketEventExplanation`]).
+pub(super) fn market_event_age_ns(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
     const F: &str = "market_event_age_ns";
     let at = ctx
         .sources
         .market_event_ns(subject.market, &subject.instrument)
         .ok_or_else(|| missing("market_event"))?;
-    let age = ctx
-        .as_of
-        .checked_sub(at)
-        .filter(|age| *age >= 0)
-        .ok_or_else(|| undefined(F, "event_after_as_of"))?;
+    let Some(age) = ctx.as_of.checked_sub(at).filter(|age| *age >= 0) else {
+        ctx.memo
+            .market_event
+            .borrow_mut()
+            .insert(i, crate::MarketEventExplanation { at_ns: at });
+        return Err(undefined(F, "event_after_as_of"));
+    };
     Fixed::new(age, 0)
         .map(Value::Number)
         .map_err(|_| undefined(F, "out_of_range"))

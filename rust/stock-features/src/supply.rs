@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use stock_data::structure::playbook_entry::Record;
+use stock_domain::quality::Quality;
 use stock_strategy::disclosure::Hit;
 use stock_strategy::eval::{Column, Kleene};
 use stock_strategy::playbook::score::ScoreCard;
@@ -55,6 +56,56 @@ pub struct SubjectExplanation {
     /// the host's `InvalidMark.detail` text, the same words and numbers); empty = none held or
     /// none asked.
     pub invalid: BTreeMap<&'static str, String>,
+    /// The broker truth row behind `truth_state` `LAPSED` / `DIVERGED` / `RECOVERING` /
+    /// `UNREADABLE`; `None` = `MATCHED`, `MISSING`, no state or not asked.
+    pub truth: Option<TruthExplanation>,
+    /// The quote behind `quote_state` `AHEAD` / `STALE` / `UNHEALTHY`; `None` = `USABLE`,
+    /// `ABSENT`, no state or not asked.
+    pub quote: Option<QuoteExplanation>,
+    /// The clear run behind `vi_state` `RESUMING`; `None` = any other state or not asked.
+    pub vi: Option<ViExplanation>,
+    /// The market event behind `market_event_age_ns` undefined `event_after_as_of`; `None` =
+    /// an age, another cause or not asked.
+    pub market_event: Option<MarketEventExplanation>,
+}
+
+/// The reconciliation row a `truth_state` other than `MATCHED` and `MISSING` read (de B4: the
+/// gate's `TRUTH_LAPSED` text and the no-trade row's audit against `execution_truth`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TruthExplanation {
+    /// The row's own state (`MATCHED` for a lapsed one, `DIVERGED_UNKNOWN`, …).
+    pub state: String,
+    /// When the reconciliation observed it, UTC ns.
+    pub observed_ns: i64,
+    /// Until when it held, UTC ns.
+    pub valid_until_ns: i64,
+}
+
+/// The quote a `quote_state` `AHEAD`, `STALE` or `UNHEALTHY` read, and the age the venue's
+/// preflight accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuoteExplanation {
+    /// The instant the quote is as of, UTC ns.
+    pub as_of_ns: i64,
+    /// The runner's `quote_max_age_ns`.
+    pub max_age_ns: i64,
+    /// The quote's own quality (the record's for `UNHEALTHY`).
+    pub quality: Quality,
+}
+
+/// The clear run a `vi_state` `RESUMING` read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViExplanation {
+    /// The answer instant the run of `CLEAR` answers started at (the host's `last_active_ns`), UTC
+    /// ns — a VI may have been in force until then.
+    pub clear_since_ns: i64,
+}
+
+/// The market event an undefined `market_event_age_ns` (`event_after_as_of`) read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MarketEventExplanation {
+    /// The event's instant, after the supply's, UTC ns.
+    pub at_ns: i64,
 }
 
 /// What a subject's KR designation verdict rests on (A16): the gate's hold details
