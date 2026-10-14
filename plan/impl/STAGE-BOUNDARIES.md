@@ -134,6 +134,7 @@ stock-host     → 위 전부 (스케줄러·입출력·영속만)
 | F-17 | S7-7 지지 개정의 상한 = min(ready 이후 마지막 D1 종가, X), ready 뒤 D1 봉이 없으면 X(빈 집합의 min). 태그엔 S7-7 자체가 없음 | 리드 10-14 — 개정 1회 기회를 소리 없이 없애지 않음, X 아래만 찾으니 보수적 · [결정] |
 | F-18 | 셋업 범위에 짝이 없음(pair_of_scope None) = 설정 오류 → 패키지 거부 + 원인. 태그 = 영원히 대기 | 결정 5(설정 오류는 패키지 단위) · 매매 안 함은 같음 · [기록] |
 | F-19 | 점수 입력 레인(FEAT-SCORE-READINGS) = 특징 층 `readable_bars` — 다른 가격 척도의 봉은 빼고 읽음, 호스트 `held()` 는 포함해 읽음 → 척도가 섞인 종목만 점수 읽기 값이 다를 수 있음(그 외엔 같은 봉·같은 거부). 비교기 라벨 = 점수 입력 행별(id 마다 값 또는 원인) | 8f FEAT-SCORE-READINGS · [기록] |
+| F-20 | 점수 입력이 특징 층 `score_supply` 로(8f cd9865a83..043461e64, 전환 = de 단위): ① 섹터 선도 순위가 퍼센트로 비교(태그 = 분수) → 1 ulp 안 동률이 다르게 갈릴 수 있음, SectorId 확인 생략·회원 행 밖 종목은 SECTOR_UNKNOWN ② usable_fact 원인 MISSING(태그 NOT_USABLE — truth 뷰는 그 경우를 만들지 않음) ③ 문구 2: regular_days 거부의 `composition: ` 접두 없음·ToD 거부의 공백 줄어듦 ④ regime_index_vs_sma200_pct 생산 안 함(점수표·기록 행·데스크 소비자 없음, 뜰채) ⑤ 공급이 완전하면 0행인 층 자체 원인(CALENDAR_NOT_SUPPLIED·RVOL_TOD_BASELINE_*·RS_*·FEATURES_NOT_READ·NO_ENTRY·호가/흐름 미공급). 비교 라벨 = 점수 입력 행별(id 마다 값 또는 원인) | 8f 설계 §11 · [기록] |
 | V9 | vwap_turnover_session = 가격 척도 + 소수 6자리 Fixed(태그 f64 몫) | [결정 이론상] 종가가 VWAP 의 1e-6 틱 안쪽일 때만 M2 가 갈림 |
 | V11 | ema20_d1 늘 계산(태그 = 불타기 분기 안에서만), 값은 같음 | [기록] OverheatUnknown 등 기록 시점만 |
 | V10 | 연장 세션 판정은 아직 host 벽시계 판정 그대로 — 달력이 특징 층으로 올 때 적용 | 지금은 차이 없음 |
