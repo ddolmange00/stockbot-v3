@@ -130,7 +130,7 @@ pub const EDGE_STATS_DATASET: &str = "edge_stats";
 pub const EDGE_STATS_V1: &str = "edge_stats.v1";
 
 /// The cross-sectional core screen of one market and session (`core_screen.v1` documents of
-/// `scripts/run_core_screen.py` / `run_us_core_screen.py`): one head row per screen.
+/// `scripts/run_core_screen.py` / `stock-analysis core-screen --market US`): one head row per screen.
 pub const CORE_SCREEN_DATASET: &str = "core_screen";
 /// First contract of [`CORE_SCREEN_DATASET`].
 pub const CORE_SCREEN_V1: &str = "core_screen.v1";

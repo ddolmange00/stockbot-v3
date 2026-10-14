@@ -1,6 +1,6 @@
 //! Core screens in the analysis lake (`core_screen.v1` + `core_screen_rows.v1`) — the
 //! cross-sectional screen of one market and session (`stockbot/shared/contracts/core_screen.py`,
-//! written by `scripts/run_core_screen.py` and `scripts/run_us_core_screen.py`), which until
+//! written by `scripts/run_core_screen.py` and, for US, [`crate::us_core_screen`]), which until
 //! 2026-10-04 was one JSON file per session (`data/observe/core_screen/<M>_<date>.json`,
 //! `data/us/observe/core_screen/US_<date>.json` — 2.5 MB KR, 4.7 MB US each).
 //!

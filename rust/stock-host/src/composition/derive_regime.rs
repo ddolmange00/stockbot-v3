@@ -112,8 +112,9 @@ pub const DERIVED_CAPABILITIES: [&str; 2] = [REGIME, BREADTH];
 pub const COVERAGE_STEPS: [f64; 4] = [0.5, 0.9, 0.99, 1.0];
 /// Members the breadth needs (the kernel's default).
 pub const BREADTH_MIN_MEMBERS: usize = 20;
-/// The US corporate-action jump limit (`stockbot/strategies/us_core_screen.py`
-/// `CORPORATE_ACTION_LOG_RETURN_LIMIT`).
+/// The US corporate-action jump limit (`CORPORATE_ACTION_LOG_RETURN_LIMIT` of
+/// `stockbot/markets/us/sources/us_market_daily.py` and of
+/// `stock_analysis::us_core_screen`).
 pub const US_JUMP_LOG_LIMIT: f64 = 0.4;
 
 /// `REGIME.COMPOSITE`: the benchmark instrument.

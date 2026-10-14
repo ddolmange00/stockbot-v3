@@ -218,19 +218,6 @@ def test_comparative_refiling_never_pushes_the_public_date_forward():
     assert refiled.total_equity_asof == "20251231"
 
 
-def test_comparative_refiling_keeps_the_row_inside_the_screen_pit_gate():
-    """소비자 경로까지 관통 확인 — 스크린 PIT 게이트가 그 행을 더 이상 버리지 않는다."""
-    from stockbot.strategies.us_core_screen import us_axis_values_from_facts
-
-    refiled = _build(_annual_anchor_payload(comparative_filed="2026-04-30"))
-    values, reasons = us_axis_values_from_facts(
-        refiled, market_cap_usd=1_000.0, trading_date="2026-03-16",
-    )
-
-    assert values["earnings_yield_ttm"] == pytest.approx(0.046)
-    assert not any(r.startswith("financials_filed_after_session") for r in reasons)
-
-
 def test_filed_date_absent_on_every_anchor_fact_stays_unknown():
     """접수일이 전혀 없으면 최소값을 지어내지 않는다 — 빈 문자열 + 사유(모르면 안 쓴다)."""
     payload = _annual_anchor_payload()

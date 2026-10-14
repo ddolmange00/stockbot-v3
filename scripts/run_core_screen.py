@@ -281,7 +281,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if args.market != _MARKET:
-        print(f"이 스크린은 KR 전용이다(--market {args.market!r}) — 미장은 scripts/run_us_core_screen.py")
+        print(f"이 스크린은 KR 전용이다(--market {args.market!r}) — 미장은 stock-analysis core-screen --market US")
         return 1
     cache = KrLakeDailyBars(args.lake_root, analysis_root=args.analysis_root)
     calendar = cache.load_cached_trading_days(

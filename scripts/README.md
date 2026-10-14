@@ -20,7 +20,7 @@ Rust 서비스(stockctl 자식) 밖에서 돌리는 Python one-shot·배치·진
 |---|---|---|
 | `run_retention.py` | 날짜파티션 retention(기본 dry-run) + reject parquet 롤업 | 워커 슬롯 · launchd 03:30 |
 | `run_eod_sector_flow.py` | 전 유니버스 투자자 순매수 업종 합산 | 워커 슬롯(`desk-sector-flow`) |
-| `run_us_core_screen.py` | US 횡단면 스크린 + forward 등록·정산 | 워커 슬롯(`desk-us-core-screen`) |
+| `ops/data_jobs/core_screen.py --market US` | US 횡단면 스크린 + forward 등록·정산 — SEC 재무 수집 뒤 Rust `stock-analysis core-screen`(2026-10-14 Python 판에서 이관) | 데이터 작업 |
 | `run_core_screen.py` | KR core 스크린 1층 + forward 측정 | 수동 |
 | `run_core_screen_deep.py` | KR core 스크린 2층(DART 정본) + 분석 트리거 | 수동 |
 | `run_core_screen_daily.sh` | 위 단계(마스터 → 1층 → 2층, 일봉 = lake KR D1 — 2026-10-04 백필 단계 퇴역) 순차 파이프 | launchd 평일 16:25 |

@@ -16,7 +16,7 @@
 
 ## 2. 통계 프리미티브 (순수)
 
-라벨링 `backtest.py`·`triple_barrier.py`·`multi_horizon.py` · 검정 `multiple_testing.py`(BH/BHY FDR)·`overfitting.py`(DSR·PBO)·`information_coefficient.py`(rank-IC·ICIR)·`stratified_test.py` · 운영 `us_core_screen_forward.py`.
+라벨링 `backtest.py`·`triple_barrier.py`·`multi_horizon.py` · 검정 `multiple_testing.py`(BH/BHY FDR)·`overfitting.py`(DSR·PBO)·`information_coefficient.py`(rank-IC·ICIR)·`stratified_test.py` · (미장 스크린 forward 원장은 2026-10-14 Rust `stock_analysis::us_core_screen_forward` 로 이관).
 가동 진입점에서 닿지 않지만 남는다: Python 연구 몫(ARCHITECTURE §3 `learning`)이고 DSR/PBO 는 Rust 가 "주어진 값"으로만 받는다(`stock-runtime` uncertainty). BHY·이항 꼬리·정확 층화 검정은 Rust `stock_data::quant::{multiple_testing,stratified}` 에도 bit 단위로 있다(태그 edge 측정이 쓴다).
 
 구 러너 원장·구 데스크(9101) 전용이던 등급 정산(`direction_grade`·`us_stock_direction_grade`)·개선 거버넌스·LAB 실험·신호 스코어카드·교차검증·deny 원장·US 저널은 STR-25 에서 삭제됐다.
@@ -45,7 +45,7 @@
 ## 5. 상태 파일·원장 (`stockbot/shared/paths.py`)
 
 원장·리포트 = `entry_deny_log_path()` · `verdict_reports_dir()` · `improvement_dir()` · `weekly_review_dir()`(STR-8 주 1파일).
-forward 정산 = `candidate_grade_forward_path()` · `core_screen_forward_path()` · `us_core_screen_forward_path()` · `stock_direction_grade_ledger_path()`/`_report_path()` · `us_stock_direction_grade_ledger_path()`/`_report_path()`.
+forward 정산 = `candidate_grade_forward_path()` · `core_screen_forward_path()` · (미장 스크린 forward 원장 `us/learning/us_core_screen_forward.json` 은 Rust `stock_analysis::us_core_screen_forward::FILENAME`) · `stock_direction_grade_ledger_path()`/`_report_path()` · `us_stock_direction_grade_ledger_path()`/`_report_path()`.
 입력 캐시 = `candidates_dir()` · lake KR D1(`stockbot.markets.kr.sources.kr_lake_daily`) · lake US D1(`stockbot.markets.us.sources.us_lake_daily`) · `index_history_cache_path()` · lake features `MKT:KR` `kr_breadth_*`(시장 내부지표 세션 이력 — 2026-10-04 까지 `market_internals_history.json`) · core 스크린 = 분석 lake `core_screen`(`stockbot.shared.contracts.core_screen`). 계층 = `../../ARCHITECTURE.md` §6.
 
 ## 6. 테스트

@@ -20,7 +20,7 @@ import pytest
 from stockbot.market_data.breadth_internals import BreadthInternalsAccumulator
 from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
 from stockbot.markets.us.sources.us_lake_daily import UsLakeDailyBars
-from stockbot.strategies.us_core_screen import (
+from stockbot.markets.us.sources.us_market_daily import (
     CORPORATE_ACTION_LOG_RETURN_LIMIT,
     has_corporate_action_jump,
 )
