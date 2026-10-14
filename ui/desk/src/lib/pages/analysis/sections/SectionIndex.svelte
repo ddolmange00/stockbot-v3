@@ -40,6 +40,8 @@
   });
 
   $effect(() => {
+    // 종목이 바뀌면 절이 새로 그려진다(AnalysisPage 의 {#key}) — 새 절 요소를 다시 관측한다.
+    void `${market}:${symbol}`;
     if (typeof IntersectionObserver === 'undefined') return;
     const masthead = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--masthead-h')) || 0;
     const seen = new Map<SectionId, boolean>();

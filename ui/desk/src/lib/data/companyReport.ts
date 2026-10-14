@@ -739,7 +739,8 @@ export function parseReportValuesData(value: unknown, path: string): ReportValue
     inputs: list(has(o, 'inputs', path), `${path}.inputs`, (v, p) => input(ctx, v, p)),
     tables,
     evidence: lenientIndex(ctx, has(o, 'evidence', path), `${path}.evidence`, (v, p) => evidence(ctx, v, p)),
-    disclosure_digest: digest(ctx, has(o, 'disclosure_digest', path), `${path}.disclosure_digest`),
+    // 리스크 절을 묻지 않았으면 null(빠져도 같은 뜻 — 이 칸 하나로 다른 절의 표까지 거부하지 않는다).
+    disclosure_digest: digest(ctx, opt(o, 'disclosure_digest'), `${path}.disclosure_digest`),
     unknown_codes: ctx.unknown,
     defects: ctx.defects,
   };
