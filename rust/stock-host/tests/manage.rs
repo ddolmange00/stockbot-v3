@@ -9553,8 +9553,10 @@ fn quote_at(h: &mut Harness, bid: i64, ask: i64) {
 /// touches it, one `LIMIT` `DAY` `REDUCE` of the lot's whole quantity at the line goes through the
 /// gate, actor `HUMAN`, under `HUMAN_TP` — not while the lot's entry still works, and once while
 /// it works. The bid back under the line withdraws it (`HUMAN_TP_UNTOUCHED`); acknowledged, the
-/// line is watched again and the next touch sends it again. Refused by the venue, it is not sent
-/// again that session, and the lot's protection is never backed off for it.
+/// line is watched again and the next touch sends it again. Refused for what clears by itself (the
+/// venue's throttle) it goes on the next touch; refused for what would refuse it again (the day's
+/// band at preflight) it is not sent again that session — and the lot's protection is never
+/// backed off for it.
 #[test]
 fn a_persons_take_profit_line_is_watched_and_its_order_rests_only_while_the_bid_touches_it() {
     let mut h = Harness::new(&CANONICAL);
@@ -9612,22 +9614,37 @@ fn a_persons_take_profit_line_is_watched_and_its_order_rests_only_while_the_bid_
     assert_eq!(again.len(), 1, "touched again: {again:?}");
     assert_eq!(sell(&again[0]), (Purpose::Reduce, 100, Some(1_700)));
 
-    // Refused by the venue: not again this session, and no backoff for the lot's protection.
-    let refused = intent_of(&again[0]);
-    h.submit(&refused, at + 11 * NS);
+    // Throttled by the venue: it clears by itself, so the next touch sends it again.
+    let throttled = intent_of(&again[0]);
+    h.submit(&throttled, at + 11 * NS);
     let facts = [h.fact(
-        &refused,
+        &throttled,
         OrderEvent::Rejected {
-            reason: "PRICE_BAND".to_owned(),
+            reason: r#"{"venue":"TOSS","class":"RATE_LIMIT","refusal":"RATE_LIMIT","code":"HTTP429","msg":"too many"}"#
+                .to_owned(),
         },
         at + 12 * NS,
     )];
     h.exec(&facts);
+    let retried = take_profits(&h.clock(at + 13 * NS));
+    assert_eq!(retried.len(), 1, "a throttle locks nothing: {retried:?}");
+
+    // Denied at preflight outside the day's band: not again this session, and no backoff for the
+    // lot's protection.
+    let refused = intent_of(&retried[0]);
+    let facts = [h.fact(
+        &refused,
+        OrderEvent::PreflightDenied {
+            reason: r#"{"reason":"PRICE_OUTSIDE_DAILY_LIMIT"}"#.to_owned(),
+        },
+        at + 14 * NS,
+    )];
+    h.exec(&facts);
     assert!(
-        take_profits(&h.clock(at + 13 * NS)).is_empty(),
-        "refused: not again this session"
+        take_profits(&h.clock(at + 15 * NS)).is_empty(),
+        "refused for its band: not again this session"
     );
-    let breach = h.mark(INSTRUMENT, at + 14 * NS, 1_390);
+    let breach = h.mark(INSTRUMENT, at + 16 * NS, 1_390);
     assert_eq!(
         sell(&only_plan(&breach).1),
         (Purpose::ProtectiveExit, 100, None),
