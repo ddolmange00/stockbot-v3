@@ -116,6 +116,8 @@ export function fieldsOf(d: Draft, venue: OrderAccount['venue'], instrumentId: s
     if (positive(d.stop) === null) return { ok: false, why: '손절선 — 신규 매수에는 손절선이 반드시 있어야 한다' };
     const tp = d.tp.trim();
     if (tp !== '' && positive(tp) === null) return { ok: false, why: '익절선 — 0보다 큰 수(비우면 없음)' };
+    // U9: 익절선은 진입 지정가보다 위(러너 TP_NOT_ABOVE_ENTRY) — 시장가는 러너가 최대 체결가로 판단한다.
+    if (tp !== '' && limit !== null && Number(tp) <= limit) return { ok: false, why: `익절선이 지정가(${d.limit.trim()}) 이하 — 러너가 거부(익절선은 진입가보다 위)` };
     return {
       ok: true,
       kind: 'NEW_ENTRY',

@@ -23,7 +23,7 @@
 //! | `ISSUED` | issued, its order not read (the reason beside it) |
 //! | `PROTECT_FILLED` · `PROTECT_RECONCILED` · `PROTECT_EXPIRED` | a protective handoff's resolutions (`REDUCE` · `EXIT`) |
 //! | `EXPIRED` | any other command's `EXPIRY` (`cause` = the command id): past its TTL, the runner never acted — an entry or an add never issued, a cancel or a correction never asked, a stop never raised |
-//! | `APPLIED` | a lot command the runtime applied without an order (§9-3 `STOP_RAISE` → `HUMAN_STOP_RAISED`, cause = `<from>-><to>` in raw prices, de 38b23f63c) |
+//! | `APPLIED` | a lot command the runtime applied without an order (§9-3 `STOP_RAISE` → `HUMAN_STOP_RAISED`; a take-profit's correction → `HUMAN_TP_MOVED`, U9 — cause = `<from>-><to>` in raw prices, de 38b23f63c · 383c359f0), with `moved {from, to}` as decimals at the order account's market price scale |
 //! | `WAITING` | not resolved: the runner holds the order back for a brake that clears by itself (`human_handoff_waits`, de 930777669 — a statement of now, gone in the transaction that resolves the handoff) — `cause` the brake, `code` what it resolves under if its time runs out still waiting, `since` / `updated_at` |
 //!
 //! A file before generation 26 has no `code` column: its rows read with `code` null (only
@@ -70,7 +70,16 @@ impl HandoffReader {
     /// command asked a market buy, so its order's limit is the ceiling; `protective` = the command
     /// is a `REDUCE` / `EXIT` (the runtime's protective handoff), whose `EXPIRY` is the
     /// protection's.
-    pub fn handoff(&self, command_id: &str, ceiling: bool, protective: bool) -> (Value, Value) {
+    ///
+    /// `price_scale` = the command's order account's market price scale: an `APPLIED` cause's raw
+    /// `<from>-><to>` reads at it (`moved`).
+    pub fn handoff(
+        &self,
+        command_id: &str,
+        ceiling: bool,
+        protective: bool,
+        price_scale: Option<u8>,
+    ) -> (Value, Value) {
         let Some(conn) = &self.conn else {
             return (
                 Value::Null,
@@ -82,7 +91,7 @@ impl HandoffReader {
                 ),
             );
         };
-        match read_handoff(conn, command_id, ceiling, protective) {
+        match read_handoff(conn, command_id, ceiling, protective, price_scale) {
             Ok(Found::Resolved(block)) => (block, Value::Null),
             Ok(Found::Pending) => (
                 Value::Null,
@@ -127,6 +136,7 @@ fn read_handoff(
     command_id: &str,
     ceiling: bool,
     protective: bool,
+    price_scale: Option<u8>,
 ) -> rusqlite::Result<Found> {
     let has_code: i64 = conn.query_row(
         "SELECT count(*) FROM pragma_table_info('human_handoff_resolutions') WHERE name = 'code'",
@@ -195,6 +205,31 @@ fn read_handoff(
         "order": order.as_ref().map(|o| order_value(o, &cause, ceiling, refusal.as_deref())),
         "order_blank_reason": order_blank,
     });
+    // A lot command applied without an order: its raw `<from>-><to>` as decimals.
+    if resolution == "APPLIED"
+        && let Some((from, to)) = cause.split_once("->")
+    {
+        match (
+            price_scale,
+            from.trim().parse::<i64>(),
+            to.trim().parse::<i64>(),
+        ) {
+            (Some(scale), Ok(from), Ok(to)) => {
+                block["moved"] = json!({
+                    "from": read::decimal(from, i64::from(scale)),
+                    "to": read::decimal(to, i64::from(scale)),
+                });
+            }
+            _ => {
+                block["moved"] = Value::Null;
+                block["moved_blank_reason"] = blank::unjudgeable(
+                    "옮긴 가격을 읽지 못함 — 원인 칸의 원 가격만 있음",
+                    "명령 계좌의 시장 가격 자릿수",
+                    "자릿수 또는 가격 없음",
+                );
+            }
+        }
+    }
     if block["code"].is_null() {
         block["code_blank_reason"] = blank::not_applicable(
             "코드 없는 해소 — 보호 위임의 체결 · 대사 · 만료(코드는 나감 · 거부에만)",
@@ -513,6 +548,13 @@ mod tests {
             Some("HUMAN_ORDER_ENDED"),
         );
         resolve(&conn, "desk-x", "EXPIRY", "desk-x", None);
+        resolve(
+            &conn,
+            "desk-t",
+            "APPLIED",
+            "1234500->1250000",
+            Some("HUMAN_TP_MOVED"),
+        );
         conn.execute(
             "INSERT INTO human_execution_handoffs (command_id) VALUES ('desk-g')",
             [],
@@ -529,16 +571,16 @@ mod tests {
         drop(conn);
 
         let reader = HandoffReader::open(&dir);
-        let (a, _) = reader.handoff("desk-a", true, false);
+        let (a, _) = reader.handoff("desk-a", true, false, None);
         assert_eq!(a["reading"], "WORKING", "{a}");
         assert_eq!(a["order"]["limit_price"], "72000");
         assert_eq!(a["order"]["ceiling"], true);
         assert_eq!(a["order"]["remaining"], "10");
-        let (b, _) = reader.handoff("desk-b", false, false);
+        let (b, _) = reader.handoff("desk-b", false, false, None);
         assert_eq!(b["reading"], "ORDER_GONE", "{b}");
         assert_eq!(b["order"]["state"], "REJECTED");
         assert_eq!(b["order"]["refusal"], "LIVE_OFF");
-        let reading = |id: &str| reader.handoff(id, false, false).0["reading"].clone();
+        let reading = |id: &str| reader.handoff(id, false, false, None).0["reading"].clone();
         assert_eq!(reading("desk-c"), "ORDER_GONE");
         assert_eq!(reading("desk-d"), "ORDER_STANDS");
         assert_eq!(reading("desk-e"), "FILLED_NO_REPLACE");
@@ -546,23 +588,35 @@ mod tests {
         assert_eq!(reading("desk-h"), "ORDER_ENDED");
         // A person's command past its TTL is EXPIRED; a REDUCE / EXIT's is the protection's.
         assert_eq!(reading("desk-x"), "EXPIRED");
+        // U9: a take-profit moved — its raw prices read at the account's market scale (US 4).
+        let (moved, _) = reader.handoff("desk-t", false, false, Some(4));
+        assert_eq!(moved["reading"], "APPLIED", "{moved}");
         assert_eq!(
-            reader.handoff("desk-x", false, true).0["reading"],
+            moved["moved"],
+            json!({"from": "123.4500", "to": "125.0000"})
+        );
+        let (unscaled, _) = reader.handoff("desk-t", false, false, None);
+        assert!(
+            unscaled["moved"].is_null() && unscaled["moved_blank_reason"].is_object(),
+            "{unscaled}"
+        );
+        assert_eq!(
+            reader.handoff("desk-x", false, true, None).0["reading"],
             "PROTECT_EXPIRED"
         );
-        let (f, _) = reader.handoff("desk-f", false, false);
+        let (f, _) = reader.handoff("desk-f", false, false, None);
         assert!(
             f["order"].is_null() && f["order_blank_reason"].is_object(),
             "{f}"
         );
-        let (pending, why) = reader.handoff("desk-g", false, false);
+        let (pending, why) = reader.handoff("desk-g", false, false, None);
         assert!(pending.is_null() && why.is_object());
-        let (wait, why) = reader.handoff("desk-w", false, false);
+        let (wait, why) = reader.handoff("desk-w", false, false, None);
         assert_eq!(wait["reading"], "WAITING", "{wait}");
         assert_eq!(wait["cause"], "CLOCK_BLOCKS_NEW_RISK");
         assert_eq!(wait["code"], "HUMAN_ORDER_BLOCKED");
         assert!(wait["resolution"].is_null() && wait["since"].is_string() && why.is_null());
-        let (none, why) = reader.handoff("desk-zz", false, false);
+        let (none, why) = reader.handoff("desk-zz", false, false, None);
         assert!(none.is_null() && why.is_object());
         drop(reader);
         let _ = std::fs::remove_dir_all(dir);
@@ -587,7 +641,7 @@ mod tests {
         )
         .unwrap();
         drop(conn);
-        let (block, _) = HandoffReader::open(&dir).handoff("desk-p", false, true);
+        let (block, _) = HandoffReader::open(&dir).handoff("desk-p", false, true, None);
         assert_eq!(block["reading"], "PROTECT_EXPIRED", "{block}");
         assert!(block["code"].is_null() && block["code_blank_reason"].is_object());
         let _ = std::fs::remove_dir_all(dir);

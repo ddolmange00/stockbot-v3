@@ -805,6 +805,9 @@ pub struct OrderReading {
     pub position_id: String,
     /// Filled so far, a decimal at the quantity's scale.
     pub filled: String,
+    /// A person's take-profit (`HUMAN_TP`, §9-3 U9): the lot's resting `LIMIT` sell of its whole
+    /// quantity — a correction moves its price alone, a cancel retires the line.
+    pub take_profit: bool,
 }
 
 /// What one poll read from `runtime.sqlite`.
@@ -1684,6 +1687,7 @@ pub fn runtime_facts(conn: &Connection, now_ns: i64) -> Sql<RuntimeFacts> {
                             cancelling: row.cancelling,
                             position_id: row.order.position_id.clone(),
                             filled: fixed(row.order.filled),
+                            take_profit: row.order.take_profit,
                         }),
                     );
                 }

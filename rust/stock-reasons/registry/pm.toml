@@ -377,3 +377,13 @@ severity = "notice"
 measure = ["pm_events"]
 args = { detail = "text?" }
 name_exempt = "사람 주문 관리 원인 철자(composition::manage Cause::HumanStopRaise · de 1522a87af) — 형제 HUMAN_ADD · HUMAN_PROTECT 와 같은 이름 규칙"
+
+[[reason]]
+code = "HUMAN_TP"
+ko = "사람의 익절선 — 로트 전량을 그 가격에 지정가 매도로 걸어 둠"
+detail = "체결되면 그 로트는 끝난다 — 정정은 가격만, 취소는 익절선 해제(다시 걸지 않음)"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+args = { detail = "text?" }
+name_exempt = "사람 주문 관리 원인 철자(composition::manage Cause::HumanTp · de U9 6ed0d7416 · 383c359f0 · 리드 10-15) — 형제 HUMAN_ADD · HUMAN_STOP_RAISE 와 같은 이름 규칙"

@@ -26,10 +26,12 @@ export interface WorkingOrder {
   filled: string | null;
   /** 이 주문을 낸 로트(`<계좌>:<로트>`). */
   position_id: string | null;
+  /** 사람의 익절 주문(U9) — 정정은 가격만(크기는 로트 전체), 취소는 익절선 해제. */
+  take_profit: boolean | null;
   reading_why: string | null;
 }
 
-const READING_KEYS = ['human', 'working', 'cancelling', 'position_id', 'filled'] as const;
+const READING_KEYS = ['human', 'working', 'cancelling', 'position_id', 'filled', 'take_profit'] as const;
 
 const text = (row: BookRow, key: string): string | null => {
   const v = row[key];
@@ -62,6 +64,7 @@ export function workingOrderOf(row: BookRow): WorkingOrder | null {
     cancelling: flag(row, 'cancelling'),
     filled: text(row, 'filled'),
     position_id: text(row, 'position_id'),
+    take_profit: flag(row, 'take_profit'),
     reading_why: human === null ? (why ?? '서버가 이 주문의 취소 · 정정 판독을 싣지 않음(이전 판 서버)') : null,
   };
 }
@@ -101,6 +104,8 @@ export function modifyFieldsOf(
   const limit = limitText.trim();
   const fields: OrderFields = {};
   if (qty !== '' && !(o.qty !== null && /^\d+$/.test(qty) && same(qty, o.qty))) {
+    // 익절 주문의 크기는 로트 전체(U9) — 러너가 수량 정정을 거부한다.
+    if (o.take_profit) return { ok: false, why: '익절 주문의 크기는 로트 전체 — 가격만 옮기고, 수량은 줄이기로 바꾼다' };
     if (!/^\d+$/.test(qty) || Number(qty) <= 0) return { ok: false, why: '새 전체 수량 — 0보다 큰 정수(주)' };
     if (o.filled !== null && Number(qty) <= Number(o.filled)) {
       return { ok: false, why: `새 전체 수량은 이미 체결된 ${o.filled}주보다 많아야 한다` };

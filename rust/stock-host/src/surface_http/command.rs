@@ -1767,8 +1767,12 @@ impl Gate {
                     .map(|r| {
                         let id = r.command().command_id().as_str();
                         let (asked, blank) = asked_of(&journal, id);
-                        let handoff =
-                            handoffs.handoff(id, market_buy(asked), protective(asked, Some(r)));
+                        let handoff = handoffs.handoff(
+                            id,
+                            market_buy(asked),
+                            protective(asked, Some(r)),
+                            price_scale_of(config, asked),
+                        );
                         receipt_value(id, asked, blank, Some(r), None, false, None, handoff)
                     })
                     .collect();
@@ -2428,6 +2432,14 @@ fn protective(asked: Option<&Asked>, record: Option<&CommandRecord>) -> bool {
     matches!(kind, Some("REDUCE" | "EXIT"))
 }
 
+/// The price scale of the market of the order account the asked command names: a lot command's
+/// `APPLIED` cause is `<from>-><to>` in raw prices at it. `None` without the asked line or for an
+/// account that is no order account.
+fn price_scale_of(config: &CommandConfig, asked: Option<&Asked>) -> Option<u8> {
+    let market = &config.order_account(asked?.account())?.market;
+    MarketId::from_code(market).ok().map(MarketId::price_scale)
+}
+
 fn market_buy(asked: Option<&Asked>) -> bool {
     asked.is_some_and(|a| {
         matches!(a.kind.as_str(), "NEW_ENTRY" | "ADD")
@@ -2594,6 +2606,7 @@ impl Gate {
             id,
             market_buy(asked),
             protective(asked, record.as_ref()),
+            price_scale_of(&setup.config, asked),
         );
         Some(receipt_value(
             id,

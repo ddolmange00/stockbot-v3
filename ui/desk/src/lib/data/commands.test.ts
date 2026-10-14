@@ -15,7 +15,7 @@ import autoKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden
 import autoKrUnreadable from '../../../../../rust/stock-host/tests/fixtures/commands/golden/runtime_auto_kr_unreadable.json';
 import { controlLine } from '../pages/auto/view';
 import { parseRuntimeAuto } from './runtime';
-import { COMMAND_SCHEMA, innerCause, newCommandId, orderEndedOf, parseCommands, parseReceipt, scopeOf } from './commands';
+import { COMMAND_SCHEMA, innerCause, isTakeProfitIntent, newCommandId, orderEndedOf, parseCommands, parseReceipt, scopeOf } from './commands';
 
 function envelope(schema: string, golden: { data: unknown; files: unknown }): unknown {
   return {
@@ -197,5 +197,15 @@ describe('order ended causes', () => {
   it('takes the inner cause of a nested one', () => {
     expect(innerCause('HUMAN_ORDER_BLOCKED: NEW_RISK_NOT_READY: TRUTH_MISSING: broker truth')).toBe('NEW_RISK_NOT_READY: TRUTH_MISSING: broker truth');
     expect(innerCause('QUOTE_ABSENT')).toBeNull();
+  });
+});
+
+// de U9: 사람의 익절 주문 id 는 `pm:<로트>:HUMAN_TP:<ns>`.
+describe('take-profit intent', () => {
+  it('reads the cause segment before the last numeric one', () => {
+    expect(isTakeProfitIntent('pm:KR-SHADOW-1:lot:CMD-1:HUMAN_TP:1800000000000000000')).toBe(true);
+    expect(isTakeProfitIntent('pm:KR-SHADOW-1:lot:CMD-1:HUMAN_PROTECT:1800000000000000000')).toBe(false);
+    expect(isTakeProfitIntent('buy:CMD-1')).toBe(false);
+    expect(isTakeProfitIntent('pm:lot:HUMAN_TP:')).toBe(false);
   });
 });
