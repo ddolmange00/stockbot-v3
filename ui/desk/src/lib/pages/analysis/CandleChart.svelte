@@ -954,7 +954,8 @@
         if (p !== null && p !== undefined && Number.isFinite(p)) onorderline?.(dragKey, p);
         return;
       }
-      if (orderLines.length) box.style.cursor = nearLine(y) ? 'ns-resize' : '';
+      const cursor = orderLines.length && nearLine(y) ? 'ns-resize' : '';
+      if (box.style.cursor !== cursor) box.style.cursor = cursor;
     };
     const up = (e: PointerEvent) => {
       if (!dragKey) return;

@@ -438,6 +438,8 @@ export interface OrderBody {
   target: CommandTarget;
   expected_revision: number;
   reason: string;
+  /** 보유 로트 · 주문 대상의 계좌(로트 · 주문 id 는 계좌를 담지 않는다) — 계좌 대상(SYSTEM)이면 싣지 않는다. */
+  account?: string;
   payload?: OrderFields;
 }
 

@@ -95,6 +95,7 @@
 
   // ── 칸 → 서버 칸 ──
   const instrumentId = $derived(instrumentIds.length === 1 ? instrumentIds[0] : null);
+  const idWhy = $derived(instrumentIds.length > 1 ? `러너 종목 id 가 둘 이상(${instrumentIds.join(' · ')}) — 어느 것으로 살지 정할 수 없어 신규 매수 대상이 아님` : null);
   const draft = $derived(orderDraft.draft());
   const tifs = $derived(acct ? tifChoices(acct.venue, market, orderDraft.type) : ['DAY' as const]);
   $effect(() => {
@@ -107,7 +108,10 @@
     void [orderDraft.qty, orderDraft.limit, orderDraft.type, orderDraft.side, orderDraft.sellAll, acct?.account_id];
     amountOk = false;
     untrack(() => {
-      if (pending && (pending.refused || pending.receipt?.settled)) pending = null;
+      if (pending && (pending.refused || pending.receipt?.settled)) {
+        pending = null;
+        slideGen += 1;
+      }
     });
   });
   const built = $derived(acct ? fieldsOf(draft, acct.venue, instrumentId, amountConfirmNeeded && amountOk) : null);
@@ -115,6 +119,8 @@
   onDestroy(() => sends.forEach((s) => s.send.dispose()));
   /** 실거래 밀어서 확정 — 보낸 그 명령의 영수증 phase 를 따른다(끝나면 칸을 고칠 때 새 손잡이). */
   let pending = $state.raw<CommandSend | null>(null);
+  /** 밀기 손잡이의 세대 — 보낸 손잡이는 그대로 영수증을 따르고, 끝난 뒤 칸을 고치면 새 손잡이(보낸 순간 다시 만들지 않는다). */
+  let slideGen = $state(0);
   let reason = $state('');
 
   /** 보낼 수 있나 — 서버 계좌 줄의 그 명령 칸 · 대상 · revision · 칸 · 사유 · 실거래 켜짐 · 금액 확인. 아니면 그 한 줄. */
@@ -127,7 +133,7 @@
     if (!cmd) return { ok: false, why: '명령 표면을 아직 읽지 못함' };
     if (!acct) return { ok: false, why: cmd.order_accounts_blank_reason ?? `${market === 'KR' ? '국장' : '미장'} 주문 계좌가 없음` };
     if (!built) return { ok: false, why: null };
-    if (!built.ok) return { ok: false, why: built.why };
+    if (!built.ok) return { ok: false, why: orderDraft.side === 'BUY' && idWhy ? idWhy : built.why };
     const row = acct.commands.find((c) => c.kind === built.kind);
     if (!row) return { ok: false, why: acct.commands_blank_reason ?? '이 주문 명령을 지금 내놓지 않음' };
     if (!row.allowed) return { ok: false, why: reasonText(row.blank_reason) };
@@ -152,7 +158,15 @@
     const verb = sell ? (built.kind === 'EXIT' ? '청산' : '줄이기') : '매수';
     sends = [{ send, label: `${verb} · ${acct.account_id}` }, ...sends].slice(0, RECEIPTS);
     pending = send;
-    void send.send(token, { command_id: send.commandId, kind: built.kind, target, expected_revision: revision, reason: reason.trim(), payload: built.fields });
+    void send.send(token, {
+      command_id: send.commandId,
+      kind: built.kind,
+      target,
+      expected_revision: revision,
+      reason: reason.trim(),
+      ...(sell ? { account: acct.account_id } : {}),
+      payload: built.fields,
+    });
   }
 
   function liveWord(a: OrderAccount): string {
@@ -268,7 +282,7 @@
         {/if}
 
         {#if acct?.lane === 'LIVE' && liveOn}
-          {#key pending?.commandId ?? 'new'}
+          {#key slideGen}
             <SlideConfirm label={`실거래 ${verb} · ${acct.account_id}`} enabled={gate.ok || !!pending?.fired} server={pending?.server ?? null} onfire={fire} />
           {/key}
         {:else}
