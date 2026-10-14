@@ -202,7 +202,9 @@ code_enum! {
     /// live trading add risk by removing a brake, which is why they sit beside
     /// `ADD` rather than beside their activating counterparts in
     /// [`RiskReducing`]: all five `IMP-60` §4 axes, and a revision that moved
-    /// under the operator is `STALE_COMMAND`, never waived.
+    /// under the operator is `STALE_COMMAND`, never waived. Cancelling or
+    /// correcting a human order sits here too (`STAGE-BOUNDARIES.md` §9-3): it
+    /// can take a protective sell away.
     pub enum RiskIncreasing {
         /// Take a planned rung on an open position.
         Add => "ADD",
@@ -220,6 +222,13 @@ code_enum! {
         /// (payload `scope_kind`, `scope_id`; lead 46 2026-10-13). Manual, as
         /// [`RiskIncreasing::KillRelease`].
         KillScopeRelease => "KILL_SCOPE_RELEASE",
+        /// Cancel a working human-origin order (target `ORDER` = its intent id;
+        /// `STAGE-BOUNDARIES.md` §9-3). A risk increase: it may withdraw a sell.
+        OrderCancel => "ORDER_CANCEL",
+        /// Correct a working human-origin order's quantity or limit price (target
+        /// `ORDER`, payload `qty` and/or `limit_price`): cancel, then a replacement
+        /// for the new total less what filled meanwhile (§9-3, cancel-and-replace).
+        OrderModify => "ORDER_MODIFY",
     }
 }
 
@@ -284,13 +293,15 @@ pub enum HumanCommandKind {
 
 impl HumanCommandKind {
     /// Every command, in declaration order.
-    pub const ALL: [HumanCommandKind; 17] = [
+    pub const ALL: [HumanCommandKind; 19] = [
         HumanCommandKind::RiskIncreasing(RiskIncreasing::Add),
         HumanCommandKind::RiskIncreasing(RiskIncreasing::NewEntry),
         HumanCommandKind::RiskIncreasing(RiskIncreasing::KillRelease),
         HumanCommandKind::RiskIncreasing(RiskIncreasing::ResumeNewRisk),
         HumanCommandKind::RiskIncreasing(RiskIncreasing::LiveEnable),
         HumanCommandKind::RiskIncreasing(RiskIncreasing::KillScopeRelease),
+        HumanCommandKind::RiskIncreasing(RiskIncreasing::OrderCancel),
+        HumanCommandKind::RiskIncreasing(RiskIncreasing::OrderModify),
         HumanCommandKind::RiskReducing(RiskReducing::Reduce),
         HumanCommandKind::RiskReducing(RiskReducing::Exit),
         HumanCommandKind::RiskReducing(RiskReducing::KillActivate),
