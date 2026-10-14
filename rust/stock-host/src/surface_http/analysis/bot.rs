@@ -156,13 +156,11 @@ fn read_held(
     let floors = runner_floors(&tx, market, ids, &mut held.defects)?;
     held.floors.extend(floors);
     // The judgment layer's display (G13): every row is one machine of one entity; the
-    // instrument's are kept. A table that does not read is that deployment's reason, never the
-    // model's failure.
-    match crate::service::durable::judge_view::read(&tx, None) {
-        Ok(rows) => held.judge.extend(
-            rows.into_iter()
-                .filter(|row| ids.contains(&row.instrument_id)),
-        ),
+    // instrument's are read on the instrument index (de fa030787d), not the whole table. A table
+    // that does not read is that deployment's reason, never the model's failure.
+    let wanted: Vec<&str> = ids.iter().map(String::as_str).collect();
+    match crate::service::durable::judge_view::read_instruments(&tx, None, &wanted) {
+        Ok(rows) => held.judge.extend(rows),
         Err(error) => held.judge_errors.push(error.to_string()),
     }
     tx.finish()
