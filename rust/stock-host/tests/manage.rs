@@ -1629,21 +1629,13 @@ fn each_rung_of_the_lattice_fires_through_the_manage_tick() {
     assert_eq!(moved_stop(&batch), Some(1_500));
     assert_eq!(h.state(&lot).stop(), Some(price(1_500)));
 
-    // ④ TP1: 40 at the 1R level, the stop to break-even.
+    // ④ ⑤ retired (K3: no judgment table emits TAKE_PROFIT_1 / _2): +1R takes no profit, the
+    // stop stays, and the stage stays INITIAL_RISK.
     let (batch, h, lot) = fire(base, BarSpec::at(0, 1, TP1_BAR));
-    assert_eq!(rung(&batch), Some(Rule::TakeProfit1));
-    assert_eq!(
-        sell(&only_plan(&batch).1),
-        (Purpose::Reduce, 40, Some(1_600))
-    );
-    assert_eq!(h.state(&lot).stop(), Some(price(1_500)));
-
-    // ⑤ after TP1's fill; ⑥ in the_runner_trail_…; ⑧ in the_time_stop_….
-    let (mut h, lot) = parity();
-    take_tp1(&mut h);
-    assert_eq!(h.lot(&lot).memory().stage(), LadderStage::Tp1Locked);
-    let tp2 = h.bar(0, 2, [1_680, 1_710, 1_670, 1_700]);
-    assert_eq!(rung(&tp2), Some(Rule::TakeProfit2));
+    assert!(plans(&batch).is_empty(), "{:?}", batch.outputs);
+    assert_eq!(h.state(&lot).qty(), shares(100));
+    assert_eq!(h.state(&lot).stop(), Some(price(1_400)));
+    assert_eq!(h.lot(&lot).memory().stage(), LadderStage::InitialRisk);
 
     // ⑦ sixty trading days after the entry.
     let (mut h, lot) = parity();
@@ -1655,13 +1647,7 @@ fn each_rung_of_the_lattice_fires_through_the_manage_tick() {
 
 #[test]
 fn the_package_values_drive_the_lattice_not_the_canonical_table() {
-    // Declared: tp1_fraction = 0.25 — 25 of 100, not 40.
-    let (mut h, _) = filled(&FIXTURE, Open::parity("PKG"));
-    let batch = h.bar(0, 1, TP1_BAR);
-    assert_eq!(
-        sell(&only_plan(&batch).1),
-        (Purpose::Reduce, 25, Some(1_600))
-    );
+    // The declared tp1_fraction's half (25 of 100, not 40) went with TP1 (K3).
 
     // Declared: giveback_frac = 0.6 (the pinned definition's is 0.4). Half of
     // 1R handed back is not enough; the break-even arm fires instead.
@@ -1672,29 +1658,45 @@ fn the_package_values_drive_the_lattice_not_the_canonical_table() {
     assert_eq!(h.state(&lot).stop(), Some(price(1_500)));
 }
 
-/// D-5-BAND-MANAGE: a take-profit carries the daily limits the runner states
-/// for its instrument to preflight check 10; without them the plan carries
-/// none and its decision states why (`price_band_unknown:<cause>`).
+/// D-5-BAND-MANAGE: a priced sell carries the daily limits the runner states for its
+/// instrument to preflight check 10; without them the plan carries none and its decision states
+/// why (`price_band_unknown:<cause>`). The sell is a person's priced `REDUCE` (K3: no table
+/// emits `TAKE_PROFIT_1`), its plan as `emit_exit` builds every sell's: `DAY`, reserved at its
+/// limit, no fee budget, the revisions it was decided on. The band is the parity reference's
+/// ±30 %: 1,500 × 0.7 = 1,050 and 1,500 × 1.3 = 1,950, the 1,600 limit inside.
 #[test]
-fn a_take_profit_carries_its_instruments_daily_limits_or_why_not() {
+fn a_persons_priced_sell_carries_its_instruments_daily_limits_or_why_not() {
     let band = stock_execution::PriceBand {
-        lower: price(1_405),
-        upper: price(2_605),
+        lower: price(1_050),
+        upper: price(1_950),
     };
     let run = |known: bool| {
-        let open = Open {
-            entry: 2_005,
-            stop: 1_903,
-            ..Open::parity("TICK")
-        };
-        let (mut h, lot) = filled(&CANONICAL, open);
+        let (mut h, lot) = parity();
         if known {
-            let id = h.state(&lot).instrument_id().as_str().to_owned();
-            h.instrument(&id).price_band = Ok(band);
+            h.instrument(INSTRUMENT).price_band = Ok(band);
         }
-        let batch = h.bar(0, 1, [2_100, 2_115, 2_095, 2_110]);
-        let (_, plan) = only_plan(&batch);
-        assert_eq!(sell(&plan), (Purpose::Reduce, 40, Some(2_110)));
+        let at = h.at(0, "10:00:00");
+        let request = ProtectRequest {
+            command_id: "cmd-limit".to_owned(),
+            position_id: lot.position_id.clone(),
+            quantity: shares(30),
+            expires_at_ns: at + MINUTE,
+            sell: Some(HumanSell {
+                limit: Some(price(1_600)),
+                tif: TimeInForce::Day,
+            }),
+        };
+        let batch = h.protect(&request, at);
+        let (cause, plan) = only_plan(&batch);
+        assert_eq!(cause, Cause::HumanReduce);
+        assert_eq!(sell(&plan), (Purpose::Reduce, 30, Some(1_600)));
+        assert_eq!(plan.tif, TimeInForce::Day);
+        assert_eq!(plan.reservation_price, price(1_600));
+        assert_eq!(plan.fee_budget, Money::new(0, 0).expect("money"));
+        assert_eq!(plan.intent_revision, 1);
+        assert_eq!(plan.expected_account_revision, ACCOUNT_REVISION);
+        assert_eq!(plan.expected_position_revision, POSITION_REVISION);
+        assert_eq!(h.state(&lot).phase(), PositionPhase::Reducing);
         let stated: Vec<String> = pm_link(&batch)
             .expect("a PM link")
             .item
@@ -1713,107 +1715,6 @@ fn a_take_profit_carries_its_instruments_daily_limits_or_why_not() {
             vec!["price_band_unknown:NO_REFERENCE_CLOSE".to_owned()]
         )
     );
-}
-
-// ── 2. TP1 ──────────────────────────────────────────────────────────────────
-
-#[test]
-fn take_profit_1_sells_the_floor_quantity_at_a_tick_up_limit_and_fires_once() {
-    // 2,005 − 1,903: R = 102, the TP1 level 2,107 lies in the 5-won band.
-    let open = Open {
-        entry: 2_005,
-        stop: 1_903,
-        ..Open::parity("TICK")
-    };
-    let (mut h, lot) = filled(&CANONICAL, open);
-    let batch = h.bar(0, 1, [2_100, 2_115, 2_095, 2_110]);
-    let (cause, plan) = only_plan(&batch);
-    assert_eq!(cause, Cause::Rule(Rule::TakeProfit1));
-    assert_eq!(sell(&plan), (Purpose::Reduce, 40, Some(2_110)));
-    assert_eq!(plan.tif, TimeInForce::Day);
-    assert_eq!(plan.reservation_price, price(2_110));
-    assert_eq!(plan.fee_budget, Money::new(0, 0).expect("money"));
-    assert_eq!(plan.intent_revision, 1);
-    assert_eq!(plan.expected_account_revision, ACCOUNT_REVISION);
-    assert_eq!(plan.expected_position_revision, POSITION_REVISION);
-    assert_eq!(
-        h.state(&lot).stop(),
-        Some(price(2_005)),
-        "break-even, on the tick grid"
-    );
-    assert_eq!(h.state(&lot).phase(), PositionPhase::Reducing);
-
-    // The same rung on the next bar while the take-profit works: held, once.
-    let again = h.bar(0, 2, [2_110, 2_120, 2_105, 2_115]);
-    assert!(plans(&again).is_empty(), "TP1 does not fire twice");
-    assert_eq!(
-        held(&again),
-        vec![(
-            lot.position_id.clone(),
-            Cause::Rule(Rule::TakeProfit1),
-            HoldReason::ExitWorking
-        )]
-    );
-    let third = h.bar(0, 3, [2_115, 2_120, 2_110, 2_115]);
-    assert!(third.outputs.is_empty(), "the same hold is recorded once");
-}
-
-// ── 3 · 4. TP2, the runner trail, raise-only ────────────────────────────────
-
-/// Through TP1 and TP2 fills: the runner stage, 30 shares, the stop at 1,620.
-fn to_runner(h: &mut Harness, lot: &Lot) {
-    take_tp1(h);
-    let tp2 = h.bar(0, 2, [1_680, 1_710, 1_670, 1_700]);
-    let (cause, plan) = only_plan(&tp2);
-    assert_eq!(cause, Cause::Rule(Rule::TakeProfit2));
-    assert_eq!(
-        sell(&plan),
-        (Purpose::Reduce, 30, Some(1_700)),
-        "half of the 60 left"
-    );
-    assert_eq!(
-        h.state(lot).stop(),
-        Some(price(1_620)),
-        "max(1710 − 1R, 1710 − 3 × ATR 30)"
-    );
-    let intent = intent_of(&plan);
-    let at = h.at(0, "09:45:05");
-    h.submit(&intent, at);
-    h.fill(&intent, "fill-tp2", 30, 1_700, at);
-}
-
-#[test]
-fn take_profit_2_then_the_runner_trail() {
-    let (mut h, lot) = parity();
-    to_runner(&mut h, &lot);
-    assert_eq!(h.lot(&lot).memory().stage(), LadderStage::Runner);
-    assert_eq!(h.state(&lot).qty(), shares(30));
-    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
-
-    let trail = h.bar(0, 3, [1_740, 1_760, 1_735, 1_750]);
-    assert_eq!(rung(&trail), Some(Rule::RunnerTrail));
-    assert!(plans(&trail).is_empty());
-    assert_eq!(
-        moved_stop(&trail),
-        Some(1_670),
-        "max(1760 − 100, 1760 − 90)"
-    );
-    assert_eq!(h.state(&lot).stop(), Some(price(1_670)));
-    h.assert_tape();
-}
-
-#[test]
-fn the_runner_trail_only_rises() {
-    let (mut h, lot) = parity();
-    to_runner(&mut h, &lot);
-    h.bar(0, 3, [1_740, 1_760, 1_735, 1_750]);
-    // A lower high: the trail's candidate is the stop itself.
-    let lower = h.bar(0, 4, [1_720, 1_730, 1_700, 1_710]);
-    assert!(lower.outputs.is_empty() && lower.links.is_empty());
-    assert_eq!(h.state(&lot).stop(), Some(price(1_670)));
-    // A new high lifts it again.
-    let higher = h.bar(0, 5, [1_760, 1_790, 1_755, 1_780]);
-    assert_eq!(moved_stop(&higher), Some(1_700));
 }
 
 // ── 5 · 6. the time stop and the holding limit ──────────────────────────────
@@ -2325,29 +2226,31 @@ fn a_lot_whose_broker_truth_is_unknown_is_frozen() {
     );
 }
 
+/// A sell filled by reconciliation moves the books with no mutation link: a person's priced
+/// `REDUCE` of 30 whose answer was lost, all 30 sold — 100 − 30 = 70 left, the lot open again.
+/// (K3: the TP lattice's half — the stage locked, TP2 next — is gone; the stage stays
+/// INITIAL_RISK.)
 #[test]
-fn a_take_profit_filled_by_reconciliation_moves_the_ladder_once() {
+fn a_persons_sell_filled_by_reconciliation_moves_the_books_with_no_mutation_link() {
     let (mut h, lot) = parity();
-    let tp1 = h.bar(0, 1, TP1_BAR);
-    let take_profit = intent_of(&only_plan(&tp1).1);
-    let at = h.at(0, "09:30:05");
-    h.submit(&take_profit, at);
+    let at = h.at(0, "09:30:00");
+    let (_, resting) = resting_reduce(&mut h, &lot, at);
     let lost = h.fact(
-        &take_profit,
+        &resting,
         OrderEvent::Unknown {
             reason: "TIMEOUT".to_owned(),
         },
-        at,
+        at + 2 * NS,
     );
     h.exec(&[lost]);
 
-    // The broker's order detail: all 40 sold, no fill this book knows.
+    // The broker's order detail: all 30 sold, no fill this book knows.
     let answer = h.fact(
-        &take_profit,
+        &resting,
         OrderEvent::ReconcileResolved {
             observed: OrderState::Filled,
             order_id: None,
-            cumulative_filled: shares(40),
+            cumulative_filled: shares(30),
             avg_fill_price: Some(price(1_600)),
             observed_cancelled: Some(shares(0)),
             counted_fill_ids: Some(Vec::new()),
@@ -2360,16 +2263,8 @@ fn a_take_profit_filled_by_reconciliation_moves_the_ladder_once() {
         "shares that arrive by reconciliation carry no mutation link"
     );
     assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
-    assert_eq!(h.state(&lot).qty(), shares(60));
-    assert_eq!(h.lot(&lot).memory().stage(), LadderStage::Tp1Locked);
-
-    // TP1 does not fire again on the 60 left; TP2 is next.
-    let above = h.bar(0, 2, [1_600, 1_650, 1_595, 1_640]);
-    assert!(plans(&above).is_empty());
-    let tp2 = h.bar(0, 3, [1_680, 1_710, 1_670, 1_700]);
-    let (cause, plan) = only_plan(&tp2);
-    assert_eq!(cause, Cause::Rule(Rule::TakeProfit2));
-    assert_eq!(sell(&plan), (Purpose::Reduce, 30, Some(1_700)));
+    assert_eq!(h.state(&lot).qty(), shares(70));
+    assert_eq!(h.lot(&lot).memory().stage(), LadderStage::InitialRisk);
 }
 
 #[test]
@@ -6546,7 +6441,7 @@ fn the_participation_denominator_reads_a_reported_value_off_its_price_grid() {
 const US_INSTRUMENT: &str = "NASDAQ:AAPL";
 
 /// A US lot in cents: 100 at $150.00, stop $140.00 (R = $10.00), the
-/// scenario's target $180.00 (3R) frozen at the entry, TP1 at $160.00.
+/// scenario's target $180.00 (3R) frozen at the entry.
 fn us_lot(tag: &'static str) -> (Harness, Lot) {
     let mut h = Harness::us(&CANONICAL);
     let lot = h.open(
@@ -6574,10 +6469,9 @@ fn us_bar(index: i64, ohlc: [i64; 4]) -> BarSpec {
 }
 
 /// `UsShadowBook._manage_one` (13dc15eb) step 2: a US close at or above the
-/// scenario's planned target sells the whole lot, ahead of the take-profit
-/// ladder the same close would climb (TP1 at $160.00 is below it) — a
-/// discretionary `MARKET` exit, `TARGET_REACHED`. Under the target the grid
-/// decides as before (TP1's partial).
+/// scenario's planned target sells the whole lot — a discretionary `MARKET`
+/// exit, `TARGET_REACHED`. Under the target nothing is taken: K3 retired the
+/// grid's take-profits (TP1's partial at $160.00 is gone).
 #[test]
 fn a_us_close_at_the_planned_target_sells_the_whole_lot_before_the_grid() {
     let (mut h, lot) = us_lot("US_TARGET");
@@ -6598,9 +6492,7 @@ fn a_us_close_at_the_planned_target_sells_the_whole_lot_before_the_grid() {
 
     let (mut h, _lot) = us_lot("US_UNDER_TARGET");
     let batch = h.bar_with(us_bar(1, [17_500, 18_050, 17_450, 17_990]));
-    let (cause, plan) = only_plan(&batch);
-    assert_eq!(cause, Cause::Rule(Rule::TakeProfit1));
-    assert_eq!(sell(&plan).1, 40);
+    assert!(plans(&batch).is_empty(), "{:?}", batch.outputs);
 }
 
 /// The target exit is discretionary: the gates of new risk never hold it,
@@ -6632,15 +6524,13 @@ fn the_us_target_exit_waits_for_fresh_truth_and_never_preempts_the_stop() {
     assert_eq!(sell(&plan).0, Purpose::ProtectiveExit);
 }
 
-/// The KR book has no such rung: a KR close over the same 3R target climbs
-/// the take-profit ladder (TP1's partial).
+/// The KR book has no such rung: a KR close over the same 3R target (1,810 over 1,800) sells
+/// nothing — not the US rung, and since K3 no take-profit ladder either.
 #[test]
-fn a_kr_close_over_the_target_takes_the_ladder_not_the_us_rung() {
+fn a_kr_close_over_the_target_takes_neither_the_us_rung_nor_a_take_profit() {
     let (mut h, _lot) = parity();
     let batch = h.bar(0, 1, [1_780, 1_820, 1_770, 1_810]);
-    let (cause, plan) = only_plan(&batch);
-    assert_eq!(cause, Cause::Rule(Rule::TakeProfit1));
-    assert_eq!(sell(&plan).1, 40);
+    assert!(plans(&batch).is_empty(), "{:?}", batch.outputs);
 }
 
 /// ③ survives a restart: the restored runtime takes the same exit, under the
