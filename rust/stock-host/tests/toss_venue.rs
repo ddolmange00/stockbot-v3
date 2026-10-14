@@ -70,6 +70,8 @@ struct Script {
     conditional_lists_asked: usize,
     /// What a conditional modify answers (default: accepted).
     modify_answer: Option<TossSend<String>>,
+    /// The `key_window` of every create, in order.
+    key_windows: Vec<Option<Duration>>,
 }
 
 #[derive(Clone, Default)]
@@ -104,8 +106,14 @@ impl TossBrokerIo for ScriptIo {
         }
     }
 
-    fn create(&mut self, order: &TossNewOrder, _wait: Duration) -> TossSend<String> {
+    fn create(
+        &mut self,
+        order: &TossNewOrder,
+        _wait: Duration,
+        key_window: Option<Duration>,
+    ) -> TossSend<String> {
         self.with(|s| {
+            s.key_windows.push(key_window);
             s.creates.push(order.clone());
             let index = (s.creates.len() - 1).min(s.create_answers.len().saturating_sub(1));
             s.create_answers
@@ -124,7 +132,12 @@ impl TossBrokerIo for ScriptIo {
         })
     }
 
-    fn create_conditional(&mut self, stop: &TossBackupStop, _wait: Duration) -> TossSend<String> {
+    fn create_conditional(
+        &mut self,
+        stop: &TossBackupStop,
+        _wait: Duration,
+        _key_window: Option<Duration>,
+    ) -> TossSend<String> {
         self.with(|s| {
             s.conditional_creates.push(stop.clone());
             s.next_conditional += 1;
@@ -190,6 +203,10 @@ impl TossBrokerIo for ScriptIo {
 
     fn resend_is_idempotent(&self, _first_sent_ns: i64, _now_ns: i64) -> bool {
         self.with(|s| s.idempotent)
+    }
+
+    fn resend_remaining(&self, _first_sent_ns: i64, _now_ns: i64) -> Option<Duration> {
+        self.with(|s| s.idempotent.then_some(Duration::from_secs(60)))
     }
 
     fn match_order(
@@ -570,6 +587,12 @@ fn an_unknown_create_is_named_by_its_own_key_inside_the_window() {
     let creates = io.with(|s| s.creates.clone());
     assert_eq!(creates.len(), 2, "asked again under the key once");
     assert_eq!(creates[0], creates[1], "the same body under the same key");
+    // HIGH-2: the first send has no window; the re-ask carries what is left of
+    // its key's, to be judged when it leaves.
+    assert_eq!(
+        io.with(|s| s.key_windows.clone()),
+        [None, Some(Duration::from_secs(60))]
+    );
 
     // The named order's GET row says what it became.
     let at = world.tick().unix_ns;

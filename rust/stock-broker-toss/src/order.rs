@@ -64,12 +64,29 @@ fn accepted<R: DeserializeOwned>(op: Operation, response: &HttpResponse) -> Resu
 #[derive(Debug)]
 pub struct TossOrderSender<'a, T: WriteTransport> {
     client: &'a mut TossClient<T>,
+    /// The instant a same-key re-request must leave by
+    /// ([`TossOrderSender::with_deadline`]).
+    deadline: Option<std::time::Instant>,
 }
 
 impl<'a, T: WriteTransport> TossOrderSender<'a, T> {
     /// Wraps the client.
     pub fn new(client: &'a mut TossClient<T>) -> TossOrderSender<'a, T> {
-        TossOrderSender { client }
+        TossOrderSender {
+            client,
+            deadline: None,
+        }
+    }
+
+    /// The sender with the instant (monotonic, this process) a same-key
+    /// re-request must leave by — [`crate::reconcile::resend_remaining`] from
+    /// the moment it was decided. Checked right before the transport, after
+    /// the token and the pacing: one that would leave later is not sent
+    /// ([`TossError::ResendWindowClosed`], `NotSent`). `None`: a first send.
+    #[must_use]
+    pub fn with_deadline(mut self, deadline: Option<std::time::Instant>) -> TossOrderSender<'a, T> {
+        self.deadline = deadline;
+        self
     }
 
     /// One write, sent once (module doc). `body` `None` is a `DELETE`.
@@ -86,12 +103,18 @@ impl<'a, T: WriteTransport> TossOrderSender<'a, T> {
                 reason: format!("{op} is not a write"),
             });
         }
+        let deadline = self.deadline;
         let client = &mut *self.client;
         let url = TossClient::<T>::url(path);
         host::check_rest_url(&url)?;
         let token = client.access_token().await?;
         let headers = request_headers(&token, Some(account_seq));
         client.pace(op.group()).await;
+        // A re-request decided inside the key's window leaves inside it, or
+        // not at all (HIGH-2): the token and the pacing may have taken the rest.
+        if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+            return Err(TossError::ResendWindowClosed { op });
+        }
         client.record(op, path);
         client.stats.writes_sent += 1;
         let sent = match op.method() {

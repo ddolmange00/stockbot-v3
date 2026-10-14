@@ -69,6 +69,20 @@ pub fn resend_is_idempotent(first_sent_ns: i64, now_ns: i64) -> bool {
     elapsed >= 0 && elapsed < ns(IDEMPOTENCY_WINDOW) - ns(IDEMPOTENCY_SAFETY_MARGIN)
 }
 
+/// How long after `now_ns` a re-request with the same key still falls inside
+/// the window [`resend_is_idempotent`] grants — what a re-request must still
+/// leave within (safety audit HIGH-2: the window is judged when the request
+/// leaves, not when it was decided); `None` once it has closed.
+pub fn resend_remaining(first_sent_ns: i64, now_ns: i64) -> Option<Duration> {
+    let elapsed = now_ns.checked_sub(first_sent_ns)?;
+    if elapsed < 0 {
+        return None;
+    }
+    let open = ns(IDEMPOTENCY_WINDOW) - ns(IDEMPOTENCY_SAFETY_MARGIN);
+    let left = open.checked_sub(elapsed)?;
+    (left > 0).then(|| Duration::from_nanos(u64::try_from(left).unwrap_or(0)))
+}
+
 /// The window around the send(s) in which a broker order's `orderedAt` may
 /// fall and still be this attempt's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -288,6 +302,26 @@ mod tests {
             "a clock behind the first send"
         );
         assert!(!resend_is_idempotent(i64::MIN, i64::MAX), "overflow");
+        // HIGH-2: what is left of the window, the same boundary.
+        assert_eq!(resend_remaining(T, T), Some(Duration::from_secs(9 * 60)));
+        assert_eq!(
+            resend_remaining(T, T + limit - 1),
+            Some(Duration::from_nanos(1))
+        );
+        assert_eq!(resend_remaining(T, T + limit), None, "the margin is kept");
+        assert_eq!(
+            resend_remaining(T, T - 1),
+            None,
+            "a clock behind the first send"
+        );
+        assert_eq!(resend_remaining(i64::MIN, i64::MAX), None, "overflow");
+        for now in [T, T + SEC, T + limit - 1, T + limit, T + limit + 1, T - 1] {
+            assert_eq!(
+                resend_remaining(T, now).is_some(),
+                resend_is_idempotent(T, now),
+                "the two rules agree at {now}"
+            );
+        }
         assert_eq!(ordered_at_ns("2026-03-29T09:30:00+09:00"), Some(T));
         assert_eq!(ordered_at_ns("2026-03-29T09:30:00.000+09:00"), Some(T));
     }

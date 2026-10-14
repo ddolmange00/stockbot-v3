@@ -614,12 +614,26 @@ pub trait TossBrokerIo {
     /// Whether this build can send an order at all (`Err` with why — a build
     /// without `toss-live-order`, credentials that did not load).
     fn order_capable(&self) -> Result<(), String>;
-    /// `createOrder` (never resent by the I/O).
-    fn create(&mut self, order: &TossNewOrder, wait: Duration) -> TossSend<String>;
+    /// `createOrder` (never resent by the I/O). `key_window` is how long from
+    /// now a same-key re-request still falls inside its key's window
+    /// ([`TossBrokerIo::resend_remaining`]); the I/O sends it only if it leaves
+    /// within that (HIGH-2), else answers it `NotSent`. `None`: a first send.
+    fn create(
+        &mut self,
+        order: &TossNewOrder,
+        wait: Duration,
+        key_window: Option<Duration>,
+    ) -> TossSend<String>;
     /// `cancelOrder`: answered with the **new** order id the cancel was issued.
     fn cancel(&mut self, order_id: &str, wait: Duration) -> TossSend<String>;
     /// `createConditionalOrder` (`SINGLE`, `MARKET` `SELL`): the conditional id.
-    fn create_conditional(&mut self, stop: &TossBackupStop, wait: Duration) -> TossSend<String>;
+    /// `key_window` as [`TossBrokerIo::create`]'s.
+    fn create_conditional(
+        &mut self,
+        stop: &TossBackupStop,
+        wait: Duration,
+        key_window: Option<Duration>,
+    ) -> TossSend<String>;
     /// `modifyConditionalOrder`: the **new** conditional id (the modify replaces it).
     fn modify_conditional(
         &mut self,
@@ -651,6 +665,10 @@ pub trait TossBrokerIo {
     fn channel(&self) -> TossChannel;
     /// The client's idempotency rule (`stock_broker_toss::resend_is_idempotent`).
     fn resend_is_idempotent(&self, first_sent_ns: i64, now_ns: i64) -> bool;
+    /// How long after `now_ns` a same-key re-request of an attempt first sent
+    /// at `first_sent_ns` may still leave (`reconcile::resend_remaining`);
+    /// `None` once the window has closed.
+    fn resend_remaining(&self, first_sent_ns: i64, now_ns: i64) -> Option<Duration>;
     /// The client's matching rule (`stock_broker_toss::match_order`) of
     /// `order`, sent first at `first_sent_ns` and last at `last_sent_ns`,
     /// against `rows`.
@@ -2048,7 +2066,12 @@ impl TossLiveVenue {
                 );
             }
             self.resent.insert(intent.clone(), now_ns);
-            return match self.io.create(&request, self.config.submit_wait) {
+            // The window judged when the re-ask leaves, not here (HIGH-2).
+            let key_window = self.io.resend_remaining(attempt.attempt_at_ns, now_ns);
+            return match self
+                .io
+                .create(&request, self.config.submit_wait, key_window)
+            {
                 TossSend::Accepted(order_id) => {
                     // The key's first result: the order. Its row says what it
                     // became.
@@ -2832,7 +2855,7 @@ impl BrokerAdapter for TossLiveVenue {
                 .or_insert(now_ns);
             return BrokerSubmitOutcome::Withdrawn { reason };
         }
-        let answer = self.io.create(&request, self.config.submit_wait);
+        let answer = self.io.create(&request, self.config.submit_wait, None);
         if let TossSend::Withdrawn { reason } = &answer {
             self.unsent
                 .entry(order.intent_id().to_string())

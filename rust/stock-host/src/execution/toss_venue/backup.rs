@@ -548,7 +548,7 @@ impl TossLiveVenue {
         }
         let answer = self
             .io
-            .create_conditional(&request, self.config.submit_wait);
+            .create_conditional(&request, self.config.submit_wait, None);
         self.settle_create(row, answer, ledger, now_ns, outcomes);
     }
 
@@ -761,9 +761,11 @@ impl TossLiveVenue {
             }
             self.backup_tried.insert(symbol.clone(), now_ns);
             let request = self.request_of(&row);
+            // The window judged when the re-ask leaves (HIGH-2).
+            let key_window = self.io.resend_remaining(row.sent_at_ns, now_ns);
             let answer = self
                 .io
-                .create_conditional(&request, self.config.submit_wait);
+                .create_conditional(&request, self.config.submit_wait, key_window);
             match answer {
                 TossSend::Accepted(_) => self.settle_create(row, answer, ledger, now_ns, outcomes),
                 TossSend::Refused { status, .. } if first_result_refusal(status) => {
