@@ -14,7 +14,7 @@
 //! The supply reads a lane only up to its instant ([`crate::AsOf`]): a bar ending after it is not
 //! read.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use stock_data::bar::Bar;
 use stock_domain::arrow_schema::Timeframe;
@@ -109,6 +109,24 @@ pub enum DesignationSource {
     NoObservation,
 }
 
+/// A runtime fact as the runner's truth view holds it (`NormalizedFact`'s named fields) with its
+/// capability's quality, the gate its readers apply (`STRUCTURE.BREAKOUT`, `STRUCTURE.SETUPS` …).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FactSnapshot {
+    /// The view's quality of the fact's capability.
+    pub capability_quality: Quality,
+    /// The fact's event instant, UTC ns.
+    pub occurred_ns: i64,
+    /// When it became available, UTC ns.
+    pub available_ns: i64,
+    /// Its named fixed-point fields.
+    pub values: BTreeMap<String, Fixed>,
+    /// Its named categorical fields.
+    pub codes: BTreeMap<String, String>,
+    /// Its named boolean fields.
+    pub flags: BTreeMap<String, bool>,
+}
+
 /// One extended-session minute (the host's `bars_rest_ext` / `bars_nxt` rows, the fields the low
 /// reads).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -153,6 +171,7 @@ pub struct Sources {
     vi: HashMap<(MarketId, String), ViSource>,
     designation: HashMap<(MarketId, String), DesignationSource>,
     extended: HashMap<(MarketId, String, String), ExtendedTape>,
+    facts: HashMap<(MarketId, String, String), FactSnapshot>,
 }
 
 impl Sources {
@@ -237,6 +256,18 @@ impl Sources {
             .insert((market, instrument.to_owned(), session.to_owned()), tape);
     }
 
+    /// The instrument's fact of `capability` (`STRUCTURE.BREAKOUT` …) as the view holds it.
+    pub fn set_fact(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        capability: &str,
+        fact: FactSnapshot,
+    ) {
+        self.facts
+            .insert((market, instrument.to_owned(), capability.to_owned()), fact);
+    }
+
     /// The instrument's `timeframe` lane, all of it.
     pub(crate) fn bars(
         &self,
@@ -296,6 +327,17 @@ impl Sources {
     ) -> Option<&ExtendedTape> {
         self.extended
             .get(&(market, instrument.to_owned(), session.to_owned()))
+    }
+
+    /// The instrument's fact of `capability`.
+    pub(crate) fn fact(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        capability: &str,
+    ) -> Option<&FactSnapshot> {
+        self.facts
+            .get(&(market, instrument.to_owned(), capability.to_owned()))
     }
 
     /// The instrument's last material market event, UTC ns.

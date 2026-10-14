@@ -217,6 +217,21 @@ pub fn fiscal_months_for(
     as_of_ns: i64,
     instruments: Option<&[&str]>,
 ) -> Result<HashMap<String, u32>> {
+    let periods = periods_for(root, market, instruments)?
+        .map(|(_, periods)| periods)
+        .unwrap_or_default();
+    fiscal_months_from(root, market, as_of_ns, &periods, instruments)
+}
+
+/// [`fiscal_months_for`] over `periods` the caller already read ([`periods_for`]) — only the
+/// reference rows are read here.
+pub fn fiscal_months_from(
+    root: &Path,
+    market: &str,
+    as_of_ns: i64,
+    periods: &HashMap<String, Vec<PeriodRow>>,
+    instruments: Option<&[&str]>,
+) -> Result<HashMap<String, u32>> {
     let tz = crate::time::market_tz(market)?;
     let Some(day) = crate::time::session_date(tz, as_of_ns).map(crate::time::date32) else {
         return Ok(HashMap::new());
@@ -241,11 +256,8 @@ pub fn fiscal_months_for(
             );
         }
     }
-    let periods = periods_for(root, market, instruments)?
-        .map(|(_, periods)| periods)
-        .unwrap_or_default();
     let mut ids: HashSet<&String> = stated.keys().collect();
-    ids.extend(periods.keys());
+    ids.extend(periods.keys().filter(|id| wanted(id.as_str())));
     let mut out = HashMap::new();
     for id in ids {
         let rows: Vec<&PeriodRow> = periods
