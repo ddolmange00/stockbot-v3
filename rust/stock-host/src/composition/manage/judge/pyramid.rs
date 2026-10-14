@@ -1,0 +1,302 @@
+//! A pyramid add the pm machine asked on a bar (preservation map C.8 `pyramid_step`,
+//! `pyramid_gate`, `withdraw_plan`; `STRATEGY.md` §7-1 ⑥.5 and §7-1b, STR-32 WP6): the add goes
+//! out only through the gates an entry passes, after the plan's unfilled rungs are withdrawn, as
+//! a `LIMIT` `BUY` the reducer records as a `PYRAMID` rung.
+//!
+//! The bar's price reaches the reducer first, in the manage window and of actionable quality (the
+//! clock, and the mark the add's in-profit check reads). The add is sized before the gate — the
+//! entry caps (`pyramid_size`: 1 % of ADV when known, the instrument's notional cap — the
+//! account's, or a ladder profile lot's own, 정민님 X6) and the account's free cash after the
+//! call's buys (`cash_short`) — unless its limit is off the account's money scale, which holds it
+//! first. The gate's A chain with the pyramid's rows: no add beside a working sell (g17), a book
+//! needed unless the account takes unquoted adds (g15p), one add at a time (g19l), the scale
+//! (g19s), the sizing (g19q, g19n), the cash (g19c), the plan still live (g19w). A pyramid that
+//! reaches g19w or passes fires the ladder's `pyramid_armed` (p1 the planned main and legs
+//! written off, p2 / p3 the working ones and a live entry asked to cancel
+//! `PYRAMID_WITHDRAWS_PLAN`); held at g19w it waits `PLAN_WITHDRAWING` for the venue's answer.
+//! Passed, the add's link records the forecast, the stop a full fill brings, the ADV clip, the
+//! playbook's add trigger and the spread (정민님 결정 h: recorded, never a hold).
+
+use stock_domain::human::ActionActor;
+use stock_domain::numeric::Fixed;
+use stock_features::DecisionPrice;
+use stock_judge::machines::Ladder;
+use stock_judge::{Machine, Verb};
+use stock_position::{HoldPolicy, Rule, RungId, RungKind};
+use stock_runtime::queue::PriorityClass;
+use stock_runtime::tape::NumericObservation;
+
+use super::super::{
+    AddPrefix, Added, BP, Cause, Decision, HoldEvidence, HoldReason, Judge, ManageError,
+    ManagedLot, PyramidBar, SizedAdd, Work, actionable, cash_short, discard_rungs, emit_add,
+    feed_price, fixed_statistic, hold_evidenced, observation, pyramid_size, recaused, tape_error,
+    want_cancel,
+};
+use super::effect::{self, AddGated, Under, add_details};
+use super::lanes_unread;
+use super::request::{AddKind, AddRequest, PyramidFacts};
+use super::rung::{RungRef, RungScope, cancel_reason, ladder_on};
+use crate::composition::plan::spread_refusal;
+
+const EVENT: &str = "pyramid_armed";
+
+/// The pm machine's pyramid `add` for `lot` on its bar (`price`), under `under` (module doc).
+#[allow(clippy::too_many_lines)]
+pub(in crate::composition::manage) fn pyramid_add(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    judge: &Judge,
+    under: &Under<'_>,
+    price: DecisionPrice,
+    add: &PyramidBar<'_>,
+) -> Result<(), ManageError> {
+    let judgment = work.judgment;
+    let account = under.account;
+    let cause = Cause::Rule(Rule::Pyramid);
+    if judge.session_ok && actionable(add.quality) {
+        feed_price(
+            work,
+            lot,
+            add.now,
+            add.source_seq,
+            add.close,
+            add.swing_low,
+            add.quality,
+            add.read,
+            &HoldPolicy,
+        )?;
+    }
+
+    // ── sized before the gate ──
+    let off_scale = add.limit.scale() != account.money_scale;
+    let profile_lot = lot
+        .memory
+        .ladder
+        .as_ref()
+        .is_some_and(|ladder| ladder.profile_leg_ttl_sessions.is_some());
+    let cap_ppm = if profile_lot {
+        work.package(lot)?
+            .ladder
+            .and_then(|spec| spec.profile_notional_cap_ppm)
+            .or(account.per_instrument_cap_ppm)
+    } else {
+        account.per_instrument_cap_ppm
+    };
+    let sizing = if off_scale {
+        None
+    } else {
+        Some(pyramid_size(lot, judge, account, add, cap_ppm)?)
+    };
+    let cash = match &sizing {
+        Some(Ok(sized)) => cash_short(work, lot, account, sized.qty, add.limit)?,
+        Some(Err(_)) | None => None,
+    };
+    let refused = |reason: HoldReason| matches!(&sizing, Some(Err((held, _))) if *held == reason);
+    let facts = PyramidFacts {
+        off_scale,
+        liquidity: refused(HoldReason::Liquidity),
+        notional_cap: refused(HoldReason::NotionalCap),
+        cash_short: cash.is_some(),
+    };
+    let mut details = add_details(lot, account, under.instrument, under);
+    details.push((
+        "g15p",
+        "no top of book to judge the add's quote by".to_owned(),
+    ));
+    details.push((
+        "g19s",
+        format!(
+            "the add's limit is at scale {}, the account's money at {}",
+            add.limit.scale(),
+            account.money_scale
+        ),
+    ));
+    if let Some(Err((held, detail))) = &sizing {
+        let row = if *held == HoldReason::Liquidity {
+            "g19q"
+        } else {
+            "g19n"
+        };
+        details.push((row, detail.clone()));
+    }
+    if let Some((detail, _)) = &cash {
+        details.push(("g19c", detail.clone()));
+    }
+
+    // ── the gate ──
+    let request = AddRequest {
+        cause,
+        kind: AddKind::Pyramid(facts),
+    };
+    let withdrawing =
+        match effect::gate_add(work, lot, judgment, request, Some(price), &details, under)? {
+            AddGated::Held {
+                row,
+                reason,
+                detail,
+            } if row != "g19w" => {
+                let evidence = match cash {
+                    Some((_, evidence)) if row == "g19c" => evidence,
+                    _ => HoldEvidence::default(),
+                };
+                hold_evidenced(work, lot, cause, reason, detail, evidence);
+                return Ok(());
+            }
+            AddGated::Held { reason, detail, .. } => Some((reason, detail)),
+            AddGated::Pass => None,
+        };
+
+    // ── the plan leaves first (ladder pyramid_armed) ──
+    let decision = Decision {
+        cause,
+        actor: ActionActor::Auto,
+        facts: add.read.to_vec(),
+        class: PriorityClass::Position,
+        source_seq: add.source_seq,
+        at_ns: add.now,
+        account,
+        context: judge.context(),
+    };
+    let scope = RungScope {
+        package: Some(work.package(lot)?),
+        instrument: None,
+        add_window: None,
+        price: None,
+        calendar: None,
+        now: add.now,
+    };
+    let sources = lanes_unread(judgment, Ladder::ID, EVENT)?;
+    let mut discards = Vec::new();
+    let mut cancels = Vec::new();
+    for acted in ladder_on(judgment, lot, scope, EVENT, sources)? {
+        for action in &acted.actions {
+            match (action.verb, acted.rung) {
+                (Verb::DiscardRung, RungRef::Plan(index)) => discards.push(index),
+                (Verb::Cancel, _) => {
+                    let code = action.args.first().map_or("", String::as_str);
+                    let intent = acted
+                        .intent
+                        .clone()
+                        .ok_or(ManageError::Internal("a working rung without its order"))?;
+                    cancels.push((intent, cancel_reason(code)?));
+                }
+                (other, _) => {
+                    return Err(ManageError::Judgment(format!(
+                        "{}.{}: `{}` is not acted on an armed pyramid",
+                        Ladder::ID,
+                        acted.row,
+                        other.spelling()
+                    )));
+                }
+            }
+        }
+    }
+    discard_rungs(
+        work,
+        lot,
+        &recaused(&decision, Cause::LadderDiscard),
+        &discards,
+    )?;
+    for (intent, reason) in &cancels {
+        want_cancel(work, lot, intent, *reason)?;
+    }
+    if let Some((reason, detail)) = withdrawing {
+        hold_evidenced(work, lot, cause, reason, detail, HoldEvidence::default());
+        return Ok(());
+    }
+
+    // ── the add ──
+    let Some(Ok(SizedAdd {
+        qty,
+        projected_stop,
+        adv_cap_qty,
+    })) = sizing
+    else {
+        return Err(ManageError::Internal(
+            "a pyramid add passed the gate unsized",
+        ));
+    };
+    let rung = RungId::new(format!(
+        "pyramid{}",
+        lot.state
+            .ladder()
+            .rungs()
+            .iter()
+            .filter(|rung| rung.kind() == RungKind::Pyramid)
+            .count()
+            + 1
+    ))?;
+    let mut evidence = vec![
+        observation("forecast_score", fixed_statistic(add.forecast.score)?)?,
+        observation(
+            "forecast_axes",
+            Fixed::new(i64::from(add.forecast.axes), 0)?,
+        )?,
+        // What the stop becomes if the whole add fills at its limit; a part fill or a cancel
+        // leaves it where its fills put it — the `stop_after` of each fill's `POSITION_MUTATION`
+        // link is the stop it did leave.
+        observation("projected_stop_full_fill", projected_stop)?,
+        // The participation clip as an entry states it (`plan.rs` `CAPITAL_DECISION`): its share
+        // cap, or that ADV is unknown and the add was not clipped (NOT_READY: the runner has no
+        // ADV source).
+        match adv_cap_qty {
+            Some(cap) => observation("adv_cap_qty", Fixed::new(cap, 0)?)?,
+            None => observation("adv_absent", Fixed::new(1, 0)?)?,
+        },
+    ];
+    if let Some(code) = add.trigger {
+        evidence.push(
+            NumericObservation::new(
+                format!(
+                    "pm_add_{}",
+                    code.strip_prefix("PM_ADD_")
+                        .unwrap_or(code)
+                        .to_ascii_lowercase()
+                ),
+                1,
+                0,
+            )
+            .map_err(tape_error)?,
+        );
+    }
+    match judge.instrument.book {
+        // A replay plans without a book: the spread passed unobserved.
+        None => evidence.push(observation("spread_unobserved", Fixed::new(1, 0)?)?),
+        // 정민님 결정 h (2026-10-13): the entry spread (50 bp of the mid) is recorded on the add —
+        // its width in bp of the mid, floored, and whether it is over the cap — never a hold.
+        Some(book) => {
+            let (bid, ask) = (i128::from(book.bid().raw()), i128::from(book.ask().raw()));
+            let spread_bp = (2 * i128::from(BP) * (ask - bid)).div_euclid(ask + bid);
+            evidence.push(NumericObservation::new("spread_bp", spread_bp, 0).map_err(tape_error)?);
+            evidence.push(observation(
+                "spread_above_cap",
+                Fixed::new(i64::from(spread_refusal(Some(book)).is_some()), 0)?,
+            )?);
+        }
+    }
+    let intent_id = decision.id(lot);
+    match emit_add(
+        work,
+        lot,
+        &decision,
+        super::super::AddRequest::Pyramid {
+            rung,
+            limit: add.limit,
+            qty,
+        },
+        AddPrefix::Lot,
+        intent_id,
+        evidence,
+    )? {
+        Added::Sent(_) => lot.memory.last_hold = None,
+        Added::Held(reason, detail, evidence) => {
+            hold_evidenced(work, lot, cause, reason, detail, evidence);
+        }
+        Added::NoBudget => {
+            return Err(ManageError::Internal(
+                "a pyramid add is not sized against the 1R headroom",
+            ));
+        }
+    }
+    Ok(())
+}

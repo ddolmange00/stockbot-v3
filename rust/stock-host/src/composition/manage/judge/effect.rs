@@ -178,11 +178,24 @@ enum Gated {
     Pass,
     /// Waits for the ledger, or for R (rows g20p, g20d, g20r, g20i): nothing recorded.
     Wait,
-    /// Held, recorded.
+    /// Held at `row`, recorded.
     Held {
+        row: String,
         reason: HoldReason,
         detail: Option<String>,
         cancel_first: bool,
+    },
+}
+
+/// What the gate answered an add.
+pub(super) enum AddGated {
+    /// Passed (the unknowns it went through recorded).
+    Pass,
+    /// Held at `row`: the caller records it.
+    Held {
+        row: String,
+        reason: HoldReason,
+        detail: Option<String>,
     },
 }
 
@@ -266,6 +279,7 @@ pub(super) fn sell(
             reason,
             detail,
             cancel_first: first,
+            ..
         } => {
             if first {
                 cancel_first(work, lot)?;
@@ -364,10 +378,53 @@ pub(super) fn raise(
     Ok(true)
 }
 
-/// Judges `add` through the gate table and, passed, sends it (`emit_add`: the reducer's dry run
-/// against what the frozen 1R has left, the account's free cash) — what became of it. A hold is
-/// the caller's to record (the main entry releases its trigger under it); no row an add reaches
-/// asks a working sell to cancel first (that is a protective request's, g17p).
+/// Judges an add `request` (decided on `price`, when it read one) through the gate table: held
+/// at its row, the hold the caller's to record, or passed — the unknowns it went through
+/// recorded. No row an add reaches asks a working sell to cancel first (that is a protective
+/// request's, g17p).
+pub(super) fn gate_add(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    judgment: &Judgment,
+    request: AddRequest,
+    price: Option<DecisionPrice>,
+    details: &[(&'static str, String)],
+    under: &Under<'_>,
+) -> Result<AddGated, ManageError> {
+    let (gated, unknowns) = gate(
+        work,
+        lot,
+        judgment,
+        Request::Add(request),
+        price,
+        (None, details),
+        under,
+    )?;
+    match gated {
+        Gated::Held {
+            row,
+            reason,
+            detail,
+            ..
+        } => Ok(AddGated::Held {
+            row,
+            reason,
+            detail,
+        }),
+        Gated::Wait => Err(ManageError::Judgment(
+            "the gate waits an add on a sell's row".to_owned(),
+        )),
+        Gated::Pass => {
+            record_unknowns(work, lot, request.cause, &unknowns);
+            Ok(AddGated::Pass)
+        }
+    }
+}
+
+/// Judges a planned rung's `add` through the gate table ([`gate_add`]) and, passed, sends it
+/// (`emit_add`: the reducer's dry run against what the frozen 1R has left, the account's free
+/// cash) — what became of it. A hold is the caller's to record (the main entry releases its
+/// trigger under it).
 pub(super) fn add(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
@@ -375,27 +432,11 @@ pub(super) fn add(
     add: Add<'_>,
     under: &Under<'_>,
 ) -> Result<Added, ManageError> {
-    let (gated, unknowns) = gate(
-        work,
-        lot,
-        judgment,
-        Request::Add(add.request),
-        None,
-        (None, &add.details),
-        under,
-    )?;
-    match gated {
-        Gated::Held { reason, detail, .. } => {
-            return Ok(Added::Held(reason, detail, HoldEvidence::default()));
-        }
-        Gated::Wait => {
-            return Err(ManageError::Judgment(
-                "the gate waits an add on a sell's row".to_owned(),
-            ));
-        }
-        Gated::Pass => {}
+    if let AddGated::Held { reason, detail, .. } =
+        gate_add(work, lot, judgment, add.request, None, &add.details, under)?
+    {
+        return Ok(Added::Held(reason, detail, HoldEvidence::default()));
     }
-    record_unknowns(work, lot, add.request.cause, &unknowns);
     let decision = Decision {
         cause: add.request.cause,
         actor: ActionActor::Auto,
@@ -689,6 +730,7 @@ fn gate(
                 .collect::<Vec<_>>()
                 .join(",");
             let held = Gated::Held {
+                row: row.clone(),
                 reason: HoldReason::Unjudged,
                 detail: Some(format!("gate.{row}: {detail}")),
                 cancel_first: false,
@@ -719,6 +761,7 @@ fn gate(
     }
     let gated = match held {
         Some(reason) => Gated::Held {
+            row: decision.row.clone(),
             reason,
             detail: if reason == HoldReason::ReissueBackoff {
                 backoff

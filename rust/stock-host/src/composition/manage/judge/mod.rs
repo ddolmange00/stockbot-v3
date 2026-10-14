@@ -44,6 +44,7 @@ mod lot;
 mod main;
 mod mark;
 mod memory;
+mod pyramid;
 mod request;
 mod rung;
 mod withdraw;
@@ -100,14 +101,15 @@ const EXIT_EVENTS: [&str; 9] = [
 /// after a breach the account could not order in - D6).
 const EXTENDED_EVENTS: [&str; 2] = ["ext", "first_regular_mark"];
 
-/// The events of the ladder table the host judges on so far, each rung a subject (S6 slices: a
-/// print's re-arm then its legs, the main trigger and its sent main entry, the candidate's close,
-/// the drain, the clock's withdrawals).
-const LADDER_EVENTS: [&str; 7] = [
+/// The events of the ladder table, each rung a subject: a print's re-arm then its legs, the main
+/// trigger and its sent main entry, an armed pyramid's plan withdrawal, the candidate's close,
+/// the drain, the clock's withdrawals.
+const LADDER_EVENTS: [&str; 8] = [
     "mark_rearm",
     "mark",
     "main_trigger",
     "main_sent",
+    "pyramid_armed",
     "candidate_closed",
     "drain",
     "clock",

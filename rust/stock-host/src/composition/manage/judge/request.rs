@@ -12,7 +12,7 @@ use stock_execution::{ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS};
 use stock_features::{DecisionPrice, Subject, SubjectAnchors};
 use stock_judge::columns::{input_missing, input_unsupported};
 use stock_position::policies::LotGeometry;
-use stock_position::{KillState, PositionPhase, Rule};
+use stock_position::{KillState, PositionPhase, Rule, RungKind};
 
 use super::super::{AccountGates, Cause, InstrumentGates, ManagedLot, actionable, add_window_open};
 use super::{Family, Number, StateArm, Truth, number, truth};
@@ -65,13 +65,30 @@ pub(super) struct RaiseRequest {
     pub(super) cause: Cause,
 }
 
-/// Which planned rung an add asks for.
+/// Which rung an add asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum AddKind {
     /// A starter lot's main entry, at the scenario's trigger (`main_step`).
     Main,
     /// A ladder leg (ladder l9, l11).
     Leg,
+    /// A pyramid add the pm machine asked on a bar, and what the effector found of it before
+    /// the gate.
+    Pyramid(PyramidFacts),
+}
+
+/// What the effector found of a pyramid add before the gate (`pyramid_size`, `cash_short`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PyramidFacts {
+    /// Its limit is off the account's money scale (g19s): it was not sized.
+    pub(super) off_scale: bool,
+    /// The ADV clip leaves less than one share (g19q).
+    pub(super) liquidity: bool,
+    /// The notional cap leaves less than one share or is unknown, or the capped add leaves no
+    /// stop below the new average (g19n).
+    pub(super) notional_cap: bool,
+    /// The account's free cash after the call's buys does not hold it and its fee (g19c).
+    pub(super) cash_short: bool,
 }
 
 /// An add a lot's machines asked for (the gate's A): new risk.
@@ -139,6 +156,17 @@ impl RequestCtx<'_> {
         }
     }
 
+    /// A pyramid add's facts; `None` for any other request.
+    fn pyramid(&self) -> Option<PyramidFacts> {
+        match &self.request {
+            Request::Sell(_) | Request::Raise(_) => None,
+            Request::Add(add) => match add.kind {
+                AddKind::Pyramid(facts) => Some(facts),
+                AddKind::Main | AddKind::Leg => None,
+            },
+        }
+    }
+
     /// The durable lot ledger's quantity (`AccountGates::ledger_qty`); a lot not listed has
     /// nothing the host lets it sell.
     fn ledger(&self) -> i64 {
@@ -191,10 +219,11 @@ impl Family for RequestCtx<'_> {
             "class_reduce" => truth(|c, _| Ok(c.sell_class() == Some(SellClass::Reduce))),
             "class_raise" => truth(|c, _| Ok(matches!(c.request, Request::Raise(_)))),
             "class_add" => truth(|c, _| Ok(matches!(c.request, Request::Add(_)))),
-            "class_pyramid" | "class_entry" | "class_starter" => truth(|c, _| match &c.request {
+            "class_pyramid" => truth(|c, _| Ok(c.pyramid().is_some())),
+            "class_entry" | "class_starter" => truth(|c, _| match &c.request {
                 Request::Sell(_) | Request::Raise(_) => Ok(false),
                 Request::Add(add) => match add.kind {
-                    AddKind::Main | AddKind::Leg => Ok(false),
+                    AddKind::Main | AddKind::Leg | AddKind::Pyramid(_) => Ok(false),
                 },
             }),
             "request_binds_exit" => truth(|c, _| match &c.request {
@@ -256,8 +285,12 @@ impl Family for RequestCtx<'_> {
                 let reads = match &c.request {
                     Request::Sell(sell) => reads_print(sell),
                     Request::Raise(_) => true,
-                    // A planned rung's add is priced by its plan, not a print.
-                    Request::Add(_) => false,
+                    Request::Add(add) => match add.kind {
+                        // A pyramid add is decided on the bar it read.
+                        AddKind::Pyramid(_) => true,
+                        // A planned rung's add is priced by its plan, not a print.
+                        AddKind::Main | AddKind::Leg => false,
+                    },
                 };
                 Ok(!reads || c.price.is_some_and(|price| actionable(price.quality)))
             }),
@@ -284,10 +317,29 @@ impl Family for RequestCtx<'_> {
             "ca_unresolved" => {
                 truth(|c, _| Ok(c.account.capital_actions.contains_key(c.lot.instrument())))
             }
-            // ── another class's questions: an add's, an entry's ──
+            // ── a pyramid add's (pyramid_gate, pyramid_size, cash_short, withdraw_plan) ──
+            "add_live" => truth(|c, _| {
+                Ok(c.pyramid().is_some()
+                    && c.lot.state.pyramid_book().is_some_and(|book| book.add_live))
+            }),
+            "add_limit_off_scale" => truth(|c, _| Ok(c.pyramid().is_some_and(|f| f.off_scale))),
+            "pyramid_size_liquidity" => truth(|c, _| Ok(c.pyramid().is_some_and(|f| f.liquidity))),
+            "pyramid_size_notional_cap" => {
+                truth(|c, _| Ok(c.pyramid().is_some_and(|f| f.notional_cap)))
+            }
+            "pyramid_cash_short" => truth(|c, _| Ok(c.pyramid().is_some_and(|f| f.cash_short))),
+            // What withdraw_plan's discards leave live (PyramidBook::plan_live after them).
+            "plan_rungs_open" => truth(|c, _| {
+                let state = &c.lot.state;
+                Ok(c.pyramid().is_some()
+                    && (state.entry_is_live()
+                        || state.ladder().rungs().iter().any(|rung| {
+                            matches!(rung.kind(), RungKind::Main | RungKind::Ladder)
+                                && rung.status().is_open()
+                        })))
+            }),
+            // ── another class's questions: an entry's ──
             "accumulation_plan_unsupported"
-            | "add_limit_off_scale"
-            | "add_live"
             | "capital_policy_unsupported"
             | "draft_already_ordered"
             | "draft_expired"
@@ -307,10 +359,6 @@ impl Family for RequestCtx<'_> {
             | "instrument_working"
             | "intent_registered"
             | "kill_scope_engaged"
-            | "plan_rungs_open"
-            | "pyramid_cash_short"
-            | "pyramid_size_liquidity"
-            | "pyramid_size_notional_cap"
             | "refused_today"
             | "risk_budget_unsupported"
             | "risk_sizing"
@@ -318,7 +366,7 @@ impl Family for RequestCtx<'_> {
             | "starter_stale" => truth(|c, _| match &c.request {
                 Request::Sell(_) | Request::Raise(_) => Ok(false),
                 Request::Add(add) => match add.kind {
-                    AddKind::Main | AddKind::Leg => Ok(false),
+                    AddKind::Main | AddKind::Leg | AddKind::Pyramid(_) => Ok(false),
                 },
             }),
             _ => None,

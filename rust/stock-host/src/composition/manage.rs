@@ -597,8 +597,8 @@ use stock_domain::numeric::{Fixed, Money, Price, Qty, RoundMode};
 use stock_domain::quality::Quality;
 use stock_domain::time::{Deadline, DeadlineClass, MissPolicy, OrderingKey, Pit4};
 use stock_execution::{
-    AccountKey, DenyReason, ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, IntentId, LotId, OrderEvent,
-    OrderSession, PreflightQuote, PriceBand, StrategyId, StrategyIntent, TimeInForce,
+    AccountKey, DenyReason, ESCALATE_TIER_NS, IntentId, LotId, OrderEvent, OrderSession,
+    PreflightQuote, PriceBand, StrategyId, StrategyIntent, TimeInForce,
 };
 
 use crate::execution::extended_hours::ExtendedWindow;
@@ -638,9 +638,7 @@ use super::derive::{
 };
 pub use super::forecast_inputs::ForecastContext;
 use super::forecast_inputs::indicator_rsi;
-use super::plan::{
-    ADV_PARTICIPATION_BP, entry_intent_id, is_suffixed_lot, lot_suffix, spread_refusal,
-};
+use super::plan::{ADV_PARTICIPATION_BP, entry_intent_id, is_suffixed_lot, lot_suffix};
 use super::scan::{EntryIntentDraft, fact_event_id};
 pub use super::vi::{VI_RESUME_HOLD_NS, ViState, ViUnknown};
 use super::vi::{ViHold, vi_hold};
@@ -6594,10 +6592,6 @@ struct Judge {
     matching_ok: bool,
     /// The session said `HALTED`.
     halted: bool,
-    /// The session is `REGULAR` — the only one an entry is planned in
-    /// (`plan.rs` gate 3) — and stays so for [`ADD_CLOSE_LEAD_NS`]: the only
-    /// window a pyramid add goes out in.
-    add_window_open: bool,
     draining: bool,
     instrument: InstrumentGates,
     /// KR: the lot's mark is at or under the session's 하한가 (IN-0064).
@@ -6651,8 +6645,6 @@ impl Judge {
             session_ok: manage_window(lot.market(), session),
             matching_ok: matching_window(lot.market(), session, now_ns, calendar),
             halted: session == Some(SessionState::Halted),
-            add_window_open: session == Some(SessionState::Regular)
-                && add_window_open(calendar, now_ns),
             draining: gates.draining,
             instrument,
             lower_limit_locked,
@@ -9933,80 +9925,6 @@ enum Added {
     NoBudget,
 }
 
-/// The first gate a planned add — new risk: a ladder leg, a starter lot's
-/// main entry, a ⑥.5 add — stops at: no matching, a drain, the account's or
-/// the instrument's new-risk refusal (kill, pause, clock, A11), the lot's kill
-/// latch, stale truth or a stale market (15 min, `STRATEGY.md` §8), an
-/// unusable quote, the §5-1 X-3 VI hold (`vi.rs`: in a call, within 60 s of
-/// one, or unknown), the regular session's last [`ADD_CLOSE_LEAD_NS`] and
-/// after it ([`LAST_MINUTE`]) — and, first of all, a decided §4-1
-/// EXIT_BY_AVG: an invalidated scenario takes no new risk until the lot is
-/// closed. A protective exit is never judged here.
-fn add_gate(
-    lot: &ManagedLot,
-    account: &AccountGates,
-    judge: &Judge,
-) -> Option<(HoldReason, Option<String>)> {
-    if lot.memory.x_exit.is_some() {
-        return Some((HoldReason::ScenarioInvalidated, None));
-    }
-    // SB-50: no new risk while one of the lot's buys is unknown — the reducer
-    // would refuse it (`UNKNOWN_BUY_PENDING`); held here, it is a hold, not a
-    // refusal.
-    if lot.state.has_unknown_buy() {
-        let ids: Vec<&str> = lot
-            .state
-            .unknown_buys()
-            .iter()
-            .map(|id| id.as_str())
-            .collect();
-        return Some((
-            HoldReason::UnknownBuy,
-            Some(format!("unknown buy order(s): {}", ids.join(", "))),
-        ));
-    }
-    if !judge.session_ok || !judge.matching_ok {
-        return Some((HoldReason::SessionClosed, None));
-    }
-    if judge.draining {
-        return Some((HoldReason::Draining, None));
-    }
-    if let Some(why) = &account.new_risk_block {
-        return Some((HoldReason::NewRiskBlocked, Some(why.clone())));
-    }
-    if lot.state.kill() == KillState::Engaged {
-        return Some((
-            HoldReason::NewRiskBlocked,
-            Some("the lot's kill latch is engaged".to_owned()),
-        ));
-    }
-    if let Some(why) = account.add_blocks.get(lot.instrument()) {
-        return Some((HoldReason::NewRiskBlocked, Some(why.clone())));
-    }
-    if !judge.instrument.truth_fresh {
-        return Some((HoldReason::TruthNotFresh, None));
-    }
-    let stale = match judge.instrument.market_event_ns {
-        Some(event) if event <= judge.now_ns => judge.now_ns - event >= ENTRY_BLOCK_TIER_NS,
-        _ => true,
-    };
-    if stale {
-        return Some((HoldReason::StaleEscalation, None));
-    }
-    if judge.instrument.quote == QuoteState::Unusable {
-        return Some((HoldReason::QuoteUnusable, None));
-    }
-    // `STRATEGY.md` §5-1 X-3: no new risk in a VI single-price call or the
-    // 60 s after it, nor while the state is unknown (`vi.rs`).
-    if let Some(held) = vi_add_hold(judge.instrument.vi, judge.now_ns) {
-        return Some(held);
-    }
-    if !judge.add_window_open {
-        return Some((HoldReason::SessionClosed, Some(LAST_MINUTE.to_owned())));
-    }
-    None
-}
-
 /// `ceil(notional × rate) + (qty − 1)`: the venue's `BUY` fee of the whole
 /// order at its limit plus the rounding each fill may add — the planner's own
 /// fee budget (`plan.rs` "Sizing").
@@ -10496,247 +10414,6 @@ struct PyramidBar<'a> {
     trigger: Option<&'static str>,
 }
 
-/// ⑥.5 on one closed bar (module doc, "Pyramiding"): the lattice proposed an
-/// add; it goes out only through the gates an entry passes, after the plan's
-/// unfilled rungs are withdrawn, and as a `LIMIT` `BUY` the reducer records
-/// as a `PYRAMID` rung.
-fn pyramid_step(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    judge: &Judge,
-    account: &AccountGates,
-    add: &PyramidBar<'_>,
-) -> Result<(), ManageError> {
-    let cause = Cause::Rule(Rule::Pyramid);
-    if !judge.session_ok {
-        hold(work, lot, cause, HoldReason::SessionClosed);
-        return Ok(());
-    }
-    if !actionable(add.quality) {
-        hold(work, lot, cause, HoldReason::DataNotActionable);
-        return Ok(());
-    }
-    // The bar's price reaches the reducer first: the clock, and the mark the
-    // add's in-profit check reads.
-    feed_price(
-        work,
-        lot,
-        add.now,
-        add.source_seq,
-        add.close,
-        add.swing_low,
-        add.quality,
-        add.read,
-        &HoldPolicy,
-    )?;
-    if !matches!(
-        lot.state.phase(),
-        PositionPhase::Open | PositionPhase::Reducing
-    ) {
-        return Ok(());
-    }
-    if let Some((reason, detail)) = pyramid_gate(work, lot, judge, account, add)? {
-        hold_with(work, lot, cause, reason, detail);
-        return Ok(());
-    }
-    // 정민님 X6: a ladder profile lot's adds are held to the profile's
-    // instrument cap (C3 30 %), every other lot's to the account's (§6 30 %).
-    let profile_lot = lot
-        .memory
-        .ladder
-        .as_ref()
-        .is_some_and(|ladder| ladder.profile_leg_ttl_sessions.is_some());
-    let cap_ppm = if profile_lot {
-        work.package(lot)?
-            .ladder
-            .and_then(|spec| spec.profile_notional_cap_ppm)
-            .or(account.per_instrument_cap_ppm)
-    } else {
-        account.per_instrument_cap_ppm
-    };
-    let SizedAdd {
-        qty,
-        projected_stop,
-        adv_cap_qty,
-    } = match pyramid_size(lot, judge, account, add, cap_ppm)? {
-        Ok(sized) => sized,
-        Err((reason, detail)) => {
-            hold_with(work, lot, cause, reason, Some(detail));
-            return Ok(());
-        }
-    };
-    if let Some((detail, evidence)) = cash_short(work, lot, account, qty, add.limit)? {
-        hold_evidenced(
-            work,
-            lot,
-            cause,
-            HoldReason::CashShort,
-            Some(detail),
-            evidence,
-        );
-        return Ok(());
-    }
-    let decision = Decision {
-        cause,
-        actor: ActionActor::Auto,
-        facts: add.read.to_vec(),
-        class: PriorityClass::Position,
-        source_seq: add.source_seq,
-        at_ns: add.now,
-        account,
-        context: judge.context(),
-    };
-    // §7-1 "피라미딩 arm 시 미체결 사다리 leg 를 먼저 전량 회수": the plan's
-    // unfilled rungs leave before the add — a planned one written off, a
-    // resting one (and an entry still working) asked to cancel.
-    if withdraw_plan(work, lot, &decision)? {
-        hold(work, lot, cause, HoldReason::PlanWithdrawing);
-        return Ok(());
-    }
-    let rung = RungId::new(format!(
-        "pyramid{}",
-        lot.state
-            .ladder()
-            .rungs()
-            .iter()
-            .filter(|rung| rung.kind() == RungKind::Pyramid)
-            .count()
-            + 1
-    ))?;
-    let mut evidence = vec![
-        observation("forecast_score", fixed_statistic(add.forecast.score)?)?,
-        observation(
-            "forecast_axes",
-            Fixed::new(i64::from(add.forecast.axes), 0)?,
-        )?,
-        // What the stop becomes if the whole add fills at its limit; a part
-        // fill or a cancel leaves it where its fills put it — the `stop_after`
-        // of each fill's `POSITION_MUTATION` link is the stop it did leave.
-        observation("projected_stop_full_fill", projected_stop)?,
-        // The participation clip as an entry states it (`plan.rs`
-        // `CAPITAL_DECISION`): its share cap, or that ADV is unknown and the
-        // add was not clipped (NOT_READY: the runner has no ADV source).
-        match adv_cap_qty {
-            Some(cap) => observation("adv_cap_qty", Fixed::new(cap, 0)?)?,
-            None => observation("adv_absent", Fixed::new(1, 0)?)?,
-        },
-    ];
-    if let Some(code) = add.trigger {
-        evidence.push(
-            NumericObservation::new(
-                format!(
-                    "pm_add_{}",
-                    code.strip_prefix("PM_ADD_")
-                        .unwrap_or(code)
-                        .to_ascii_lowercase()
-                ),
-                1,
-                0,
-            )
-            .map_err(tape_error)?,
-        );
-    }
-    match judge.instrument.book {
-        // A replay plans without a book: the spread passed unobserved.
-        None => evidence.push(observation("spread_unobserved", Fixed::new(1, 0)?)?),
-        // 정민님 결정 h (2026-10-13): the entry spread (50 bp of the mid) is
-        // recorded on the add — its width in bp of the mid, floored, and
-        // whether it is over the cap — never a hold.
-        Some(book) => {
-            let (bid, ask) = (i128::from(book.bid().raw()), i128::from(book.ask().raw()));
-            let spread_bp = (2 * i128::from(BP) * (ask - bid)).div_euclid(ask + bid);
-            evidence.push(NumericObservation::new("spread_bp", spread_bp, 0).map_err(tape_error)?);
-            evidence.push(observation(
-                "spread_above_cap",
-                Fixed::new(i64::from(spread_refusal(Some(book)).is_some()), 0)?,
-            )?);
-        }
-    }
-    let intent_id = decision.id(lot);
-    match emit_add(
-        work,
-        lot,
-        &decision,
-        AddRequest::Pyramid {
-            rung,
-            limit: add.limit,
-            qty,
-        },
-        AddPrefix::Lot,
-        intent_id,
-        evidence,
-    )? {
-        Added::Sent(_) => lot.memory.last_hold = None,
-        Added::Held(reason, detail, evidence) => {
-            hold_evidenced(work, lot, cause, reason, detail, evidence);
-        }
-        Added::NoBudget => {
-            return Err(ManageError::Internal(
-                "a pyramid add is not sized against the 1R headroom",
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// The gates a pyramid add stops at before it is sized: a sell working on the
-/// instrument (no buy beside a sell, as the Python's working-order gate), the
-/// new-risk gates every add passes ([`add_gate`]: kill, pause, clock, drain,
-/// A11, stale truth, a market ≥ 15 min old, an unusable quote, the VI hold),
-/// the entry's
-/// session (`REGULAR`) and quote gates (`plan.rs` gate 3), and one add at a
-/// time. The spread is recorded on the add's link, never a hold (정민님 결정 h,
-/// 2026-10-13: `spread_bp`, `spread_above_cap`).
-fn pyramid_gate(
-    work: &Work<'_>,
-    lot: &ManagedLot,
-    judge: &Judge,
-    account: &AccountGates,
-    add: &PyramidBar<'_>,
-) -> Result<Option<(HoldReason, Option<String>)>, ManageError> {
-    if work.sell_working(lot) {
-        return Ok(Some((HoldReason::ExitWorking, None)));
-    }
-    // The regular session's last minute holds it in `add_gate` ([`LAST_MINUTE`]).
-    if let Some(held) = add_gate(lot, account, judge) {
-        return Ok(Some(held));
-    }
-    match judge.instrument.book {
-        None if !account.unquoted_adds => {
-            return Ok(Some((
-                HoldReason::QuoteUnusable,
-                Some("no top of book to judge the add's quote by".to_owned()),
-            )));
-        }
-        None => {}
-        // 정민님 결정 h (2026-10-13): the spread is recorded, not a hold.
-        Some(_) if judge.instrument.quote != QuoteState::Usable => {
-            return Ok(Some((HoldReason::QuoteUnusable, None)));
-        }
-        Some(_) => {}
-    }
-    let book = lot
-        .state
-        .pyramid_book()
-        .ok_or_else(|| lot.contract("a pyramid proposed for a lot without an entry order"))?;
-    if book.add_live {
-        return Ok(Some((HoldReason::AddLive, None)));
-    }
-    // An add is new risk: its limit off the account's money scale holds it,
-    // and freezes nothing (module doc, "Pyramiding").
-    if add.limit.scale() != account.money_scale {
-        return Ok(Some((
-            HoldReason::AddRefused,
-            Some(format!(
-                "the add's limit is at scale {}, the account's money at {}",
-                add.limit.scale(),
-                account.money_scale
-            )),
-        )));
-    }
-    Ok(None)
-}
-
 /// A pyramid add's shares and the stop they bring, or the hold that keeps it.
 type Sized = Result<SizedAdd, (HoldReason, String)>;
 
@@ -10897,43 +10574,6 @@ fn money_of(raw: i128, scale: u8) -> Result<Money, ManageError> {
         i64::try_from(raw).map_err(|_| DomainError::NumericOverflow)?,
         scale,
     )?)
-}
-
-/// Withdraws the plan's unfilled rungs before an add: every `PLANNED` main
-/// entry and ladder leg written off, every resting one and a still-working
-/// entry asked to cancel. `true` = something is still live and the add waits
-/// for the venue's answer.
-fn withdraw_plan(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    decision: &Decision<'_>,
-) -> Result<bool, ManageError> {
-    let planned = planned(lot, &[RungKind::Main, RungKind::Ladder]);
-    discard_rungs(
-        work,
-        lot,
-        &recaused(decision, Cause::LadderDiscard),
-        &planned,
-    )?;
-    let mut live: Vec<String> = lot
-        .state
-        .ladder()
-        .rungs()
-        .iter()
-        .filter(|rung| matches!(rung.kind(), RungKind::Main | RungKind::Ladder))
-        .filter(|rung| rung.status().is_open())
-        .filter_map(|rung| {
-            rung.order()
-                .map(|order| order.order_id().as_str().to_owned())
-        })
-        .collect();
-    if lot.state.entry_is_live() {
-        live.push(lot.memory.entry.intent_id.clone());
-    }
-    for intent in &live {
-        want_cancel(work, lot, intent, CancelReason::PyramidWithdrawsPlan)?;
-    }
-    Ok(lot.state.pyramid_book().is_some_and(|book| book.plan_live))
 }
 
 /// Whether a ⑥.5 add may go out at `now`: the calendar's session is
@@ -11450,7 +11090,6 @@ mod tests {
             session_ok: true,
             matching_ok: true,
             halted: false,
-            add_window_open: true,
             draining,
             instrument,
             lower_limit_locked: false,

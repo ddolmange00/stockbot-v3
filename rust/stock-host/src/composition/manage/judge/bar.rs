@@ -58,8 +58,8 @@ use super::super::{
     ZoneInputs, ZoneOutcome, actionable, arms, bar_timeframe, before_rebase, deadline_passed,
     early_exit, exit_forecast, fact_event_id, feed_price, freeze_breakout, gates_of, hold,
     in_invalidation_zone, invalid_step, ladder_facts, lot_playbook, mom_day_low, note_session,
-    note_unjudged, observation, observe_focus, pyramid_step, readable_bars, session_activity,
-    suspect_unrebased, tape_error, to_f64, worse_of, zone_fact, zone_step,
+    note_unjudged, observation, observe_focus, readable_bars, session_activity, suspect_unrebased,
+    tape_error, to_f64, worse_of, zone_fact, zone_step,
 };
 use super::close::{CloseFacts, judged_close, record_judged_close};
 use super::effect::{self, Feed, Issuer, Raise, Sell, Under};
@@ -987,11 +987,12 @@ pub(in crate::composition::manage) fn bar_tick(
         return Ok(());
     };
     let adds_before = lot.state.pyramid_book().map(|book| book.adds_taken);
-    pyramid_step(
+    super::pyramid::pyramid_add(
         work,
         lot,
         &judge,
-        account,
+        &under,
+        price,
         &PyramidBar {
             close,
             swing_low,
