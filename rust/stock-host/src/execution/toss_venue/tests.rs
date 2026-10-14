@@ -105,8 +105,10 @@ fn the_create_body_states_every_field_and_no_account() {
         tif: TossTif::Day,
         quantity: Qty::new(10, 0).unwrap(),
         price: Some(Price::new(7_150_000, 2).unwrap()),
+        confirm_high_value: None,
     };
     let body = order.body();
+    assert!(body.get("confirmHighValueOrder").is_none(), "sent only when stated");
     assert_eq!(body["symbol"], "005930");
     assert_eq!(body["side"], "BUY");
     assert_eq!(body["orderType"], "LIMIT");

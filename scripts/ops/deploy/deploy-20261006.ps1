@@ -45,11 +45,20 @@
                   and the exported calendar against what exists - a conflict stops f with nothing changed
     g  warm       sequential read of runtime.sqlite and execution.sqlite; row counts of the tables the first start
                   rewrites
-    p  live-task  with [[live]] in deploy.toml: C:\stock\state\live-execd created and its account granted modify on it;
-                  the live execd's scheduled task "\STOCK\STOCK Live execd" must be the
+    p  live-task  with [[live]] in deploy.toml: C:\stock under explicit ACEs (re-audit 1a: inheritance from C:\ off -
+                  Authenticated Users had modify on the whole tree): SYSTEM and Administrators full, the runtime's
+                  principal (every \STOCK\ task's) modify, Users read+execute; the live execd's account read+execute
+                  on bin and deploy, read on the files of state (runtime.sqlite, human.sqlite, their -wal/-shm,
+                  hot_demand), modify on state\live-execd and on each [[live]] token cache directory (hardened the
+                  same way when it lies outside C:\stock); then the whole tree read back - an explicit write grant to
+                  Everyone, Authenticated Users, Users, Interactive or the live account outside its own directories,
+                  or a writer of bin / deploy / state other than SYSTEM, Administrators, TrustedInstaller and the
+                  runtime, stops the step. The live execd's scheduled task "\STOCK\STOCK Live execd" must be the
                   one deploy init rendered (C:\stock\deploy\live_execd_task.xml): its principal's SID is
-                  identities.live_execd_sid, its one action stock-execd-live.exe --stockctl-config <stockctl.toml>,
-                  LogonType Password - else the step stops with the registration command. It is registered (or
+                  identities.live_execd_sid (and host_deployment.json's live_identity pin), its one action
+                  stock-execd-live.exe --stockctl-config <stockctl.toml>, LogonType Password, and its own security
+                  descriptor owned by Administrators or SYSTEM, writable by them alone, the runtime read+run only
+                  (re-audit 1d) - else the step stops with the registration command. It is registered (or
                   replaced) only with -RegisterLiveTask, in an interactive Administrator session: schtasks /Create
                   /XML ... /RU <account> /RP * prompts for that account's password itself - this script never reads,
                   stores or passes one. A Disabled task (a rollback disables it) is enabled again. stockctl adopts the
@@ -316,6 +325,9 @@ $LiveDeclared = (Test-Path -LiteralPath $OperatorToml) -and
                 [regex]::IsMatch((Get-Content -Raw -LiteralPath $OperatorToml), '(?m)^\s*\[\[live\]\]\s*$')
 if ($LiveDeclared) { $Exes += 'stock-execd-live' }
 $LiveExecdState = Join-Path $State 'live-execd'
+# Re-audit 4: how long Stop-LiveTask waits for a live BUY whose cancel is in flight before it ends the task (stockctl's
+# own wait is live_config::LIVE_BUY_CANCEL_GRACE, the same minute).
+$LiveBuyCancelGraceSeconds = 60
 $DeployFiles = @('boot.json', 'shadow_config.json', 'host_deployment.json', 'stockctl.toml',
                  'stockctl.first-boot.toml', 'us_venues.json')
 # The live execd runs as its own Windows principal (safety audit HIGH-1): its scheduled task starts it, registered once
@@ -585,9 +597,52 @@ function Get-TaskOrNull([string]$Path, [string]$Name) {
     return (Get-ScheduledTask -TaskPath $Path -TaskName $Name -ErrorAction SilentlyContinue)
 }
 
-# The live execd's task as deploy init rendered it (step p): principal SID, its one action, password logon.
-function Test-LiveTask($Task, [string]$Sid, [string]$Execute, [string]$Arguments) {
+# Re-audit 1d: why the live execd's task's own security descriptor is not the rendered one, or $null when it is - its
+# owner Administrators or SYSTEM (an owner may rewrite the DACL), write or delete for them alone (a task anybody else may
+# change would run any command as the live account), the runtime's principal read and run at most. Read through the
+# Task Scheduler service (the registered task's SDDL, owner and DACL).
+function Get-LiveTaskSddlFault([string]$RuntimeSid) {
+    try {
+        $service = New-Object -ComObject 'Schedule.Service'
+        $service.Connect()
+        $folder = $service.GetFolder($TaskLiveExecd.Path.TrimEnd('\'))
+        $registered = $folder.GetTask($TaskLiveExecd.Name)
+        $sddl = [string]$registered.GetSecurityDescriptor(5)
+        $sd = New-Object System.Security.AccessControl.RawSecurityDescriptor($sddl)
+    } catch { return "its security descriptor does not read: $($_.Exception.Message)" }
+    $owner = if ($sd.Owner) { $sd.Owner.Value } else { '<none>' }
+    if (@('S-1-5-32-544', 'S-1-5-18') -notcontains $owner) { return "its owner is $owner, not Administrators or SYSTEM ($sddl)" }
+    if ($null -eq $sd.DiscretionaryAcl) { return "it has a NULL DACL: everybody may change it ($sddl)" }
+    # Write data, append, write EA, delete child, write attributes, DELETE, WRITE_DAC, WRITE_OWNER, generic all/write.
+    $writeOrDelete = [long](0x2 -bor 0x4 -bor 0x10 -bor 0x40 -bor 0x100 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000)
+    # FRFX (file read + file execute) and generic read / execute: what the runtime may hold.
+    $readRun = [long]0x1200A9 + [long]0x20000000 + [long]2147483648
+    foreach ($ace in @($sd.DiscretionaryAcl)) {
+        if ($ace.AceQualifier -eq [System.Security.AccessControl.AceQualifier]::AccessDenied) { continue }
+        if ($ace -isnot [System.Security.AccessControl.CommonAce] -or
+            $ace.AceQualifier -ne [System.Security.AccessControl.AceQualifier]::AccessAllowed) {
+            return "its DACL holds an entry this check does not read ($sddl)"
+        }
+        $who = $ace.SecurityIdentifier.Value
+        $mask = [long][BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$ace.AccessMask), 0)
+        if (@('S-1-5-32-544', 'S-1-5-18') -contains $who) { continue }
+        if ($who -eq $RuntimeSid) {
+            if (($mask -band (-bnot $readRun)) -ne 0) { return "the runtime's principal holds more than read and run on it ($sddl)" }
+            continue
+        }
+        if (($mask -band $writeOrDelete) -ne 0) { return "$who may write or delete it ($sddl)" }
+    }
+    return $null
+}
+
+# The live execd's task as deploy init rendered it (step p): principal SID, its one action, password logon, and (re-audit
+# 1d, with $RuntimeSid) its own security descriptor (Get-LiveTaskSddlFault).
+function Test-LiveTask($Task, [string]$Sid, [string]$Execute, [string]$Arguments, [string]$RuntimeSid = '') {
     if (-not $Task) { return $false }
+    if ($RuntimeSid) {
+        $fault = Get-LiveTaskSddlFault $RuntimeSid
+        if ($fault) { Log "live execd task security: $fault"; return $false }
+    }
     $user = [string]$Task.Principal.UserId
     $taskSid = ''
     try {
@@ -600,13 +655,73 @@ function Test-LiveTask($Task, [string]$Sid, [string]$Execute, [string]$Arguments
            ([string]$actions[0].Arguments -eq $Arguments) -and ([string]$Task.Principal.LogonType -eq 'Password')
 }
 
+# Re-audit 4: the BUYs the live execd's status file states may still work at the broker (venues[].working_buys, each
+# with its account). $null when the file does not read, is another schema, states no working_buys (an older execd) or
+# is older than $MaxAgeSeconds (a live execd that no longer writes it): what works is then unknown.
+function Get-LiveWorkingBuys([int]$MaxAgeSeconds = 90) {
+    $path = Join-Path $LiveExecdState 'live_venue_status.json'
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    try { $doc = [System.IO.File]::ReadAllText($path) | ConvertFrom-Json } catch { return $null }
+    if ([string]$doc.schema -ne 'live_venue_status.v1') { return $null }
+    $nowNs = [long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) * 1000000
+    if (($nowNs - [long]$doc.produced_at_ns) -gt ([long]$MaxAgeSeconds * 1000000000)) { return $null }
+    $buys = New-Object System.Collections.ArrayList
+    foreach ($venue in @($doc.venues)) {
+        if ($null -eq $venue.PSObject.Properties['working_buys']) { return $null }
+        foreach ($buy in @($venue.working_buys | Where-Object { $null -ne $_ })) {
+            [void]$buys.Add([pscustomobject]@{ Account = [string]$venue.account_id; Intent = [string]$buy.intent_id
+                                                Order = [string]$buy.order_id; State = [string]$buy.state
+                                                CancelSent = [bool]$buy.cancel_sent })
+        }
+    }
+    return ,$buys.ToArray()
+}
+
+# Re-audit 4: what a forced end of the live execd's task may leave working - stated loudly here and recorded beside its
+# state (live_forced_stop.json, schema live_forced_stop.v1, the record stockctl writes too). The next boot states it and
+# restates every order that worked from its own row before a fill is stepped. $Buys = Get-LiveWorkingBuys's answer.
+function Write-LiveForcedStop($Buys) {
+    $nowNs = [long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) * 1000000
+    $unknown = $null
+    $list = $null
+    if ($null -eq $Buys) {
+        $unknown = 'the live status file does not read, is stale or states no working_buys'
+        Log 'LIVE_EXECD_FORCED_STOP: the BUYs the live execd may leave working are UNKNOWN - check the broker screen now'
+    } else {
+        $list = @($Buys | ForEach-Object { [ordered]@{ account_id = $_.Account; intent_id = $_.Intent; order_id = $_.Order
+                                                       state = $_.State; cancel_sent = $_.CancelSent } })
+        foreach ($b in @($Buys)) {
+            Log ("LIVE_EXECD_FORCED_STOP: BUY {0} of {1} (order {2}, {3}, cancel sent {4}) may still work at the broker and fill while the stack is down - check the broker screen now" -f
+                 $b.Intent, $b.Account, $b.Order, $b.State, $b.CancelSent)
+        }
+    }
+    $record = [ordered]@{ schema = 'live_forced_stop.v1'; forced_by = 'deploy-20261006.ps1 Stop-LiveTask'
+                          forced_at_ns = $nowNs; working_buys = $list; unknown_reason = $unknown }
+    $file = Join-Path $LiveExecdState 'live_forced_stop.json'
+    Invoke-Change "record $file" { Write-Utf8 $file ($record | ConvertTo-Json -Depth 5) }
+}
+
 # Stops the live execd through its task (Stop-ScheduledTask; never Stop-Process) and waits up to $Seconds for its
-# process to leave. $true when no live execd process is left (or there is no task and none runs).
+# process to leave. $true when no live execd process is left (or there is no task and none runs). Re-audit 4: the task is
+# not ended while the live execd's status file states a BUY whose cancel is in flight (a draining live execd cancels its
+# BUYs first), for at most $LiveBuyCancelGraceSeconds; a BUY still working then - or none known - is stated loudly and
+# recorded for the next boot before the task ends.
 function Stop-LiveTask([int]$Seconds) {
     $task = Get-TaskOrNull $TaskLiveExecd.Path $TaskLiveExecd.Name
     $live = { @(Get-CimInstance Win32_Process -Filter "Name='stock-execd-live.exe'") }
     if (@(& $live).Count -eq 0) { return $true }
     if (-not $task) { Log 'a stock-execd-live.exe process runs but no live execd task exists to stop it'; return $false }
+    $graceUntil = (Get-Date).AddSeconds($LiveBuyCancelGraceSeconds)
+    while (-not $WhatIfPreference -and (Get-Date) -lt $graceUntil) {
+        if (@(& $live).Count -eq 0) { Log 'live execd left while its BUY cancels settled'; return $true }
+        $buys = Get-LiveWorkingBuys
+        $inFlight = if ($null -eq $buys) { 0 } else { @($buys | Where-Object { $_.CancelSent }).Count }
+        if ($inFlight -eq 0) { break }
+        Log "live execd: $inFlight BUY cancel(s) in flight - its task is not ended yet"
+        Start-Sleep -Seconds 2
+    }
+    $buys = Get-LiveWorkingBuys
+    if ($null -eq $buys -or @($buys).Count -gt 0) { Write-LiveForcedStop $buys }
     Invoke-Change "Stop-ScheduledTask $($TaskLiveExecd.Path)$($TaskLiveExecd.Name)" {
         Stop-ScheduledTask -TaskPath $TaskLiveExecd.Path -TaskName $TaskLiveExecd.Name
     }
@@ -2010,6 +2125,161 @@ function Set-ShadowLedgerLabel([string]$Text) {
 # lot: open candidates and no lot are closed SUPERSEDED by the new version (`stockctl packages supersede`), an open lot
 # stops this with the drain order (the old version NO_NEW, the runtime run until nothing is open - a runtime start the
 # owner approves - then step o again). Every other member keeps its version and state.
+# Re-audit 1a: the rights that write an object or let it be replaced (write data / add file, append / add subdirectory,
+# delete child, DELETE, WRITE_DAC, WRITE_OWNER, generic all, generic write) - the live execd's own mask
+# (live_config::acl, LIVE_INPUT_WRITABLE).
+$AclWriteMask = [long](0x2 -bor 0x4 -bor 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000)
+# Broad principals that may never write under C:\stock: Everyone, Authenticated Users, Users, Interactive.
+$AclBroadSids = @('S-1-1-0', 'S-1-5-11', 'S-1-5-32-545', 'S-1-5-4')
+# The writers the live execd admits for its inputs (LIVE_INPUT_TRUSTED_SIDS) beside the runtime's principal.
+$AclTrustedSids = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+
+# The allow entries of $Path that write it (Get-AclWriteGrants: explicit only, or every one with -All), by SID.
+function Get-AclWriteGrants([string]$Path, [bool]$IsDirectory, [switch]$All) {
+    $section = [System.Security.AccessControl.AccessControlSections]::Access
+    $acl = if ($IsDirectory) { [System.IO.Directory]::GetAccessControl($Path, $section) } else { [System.IO.File]::GetAccessControl($Path, $section) }
+    foreach ($rule in $acl.GetAccessRules($true, [bool]$All, [System.Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
+        if (([long]([int]$rule.FileSystemRights) -band $AclWriteMask) -eq 0) { continue }
+        [pscustomobject]@{ Path = $Path; Sid = $rule.IdentityReference.Value; Rights = [string]$rule.FileSystemRights
+                           Inherited = $rule.IsInherited; IsDirectory = $IsDirectory }
+    }
+}
+
+# Every explicit write grant under $Root (the root's own included; an inherited grant is checked where it is explicit),
+# and the entries whose security did not read. Reparse points are judged, not entered.
+function Get-TreeWriteGrants([string]$Root) {
+    $grants = New-Object System.Collections.ArrayList
+    $failed = New-Object System.Collections.ArrayList
+    foreach ($g in @(Get-AclWriteGrants $Root $true)) { [void]$grants.Add($g) }
+    $stack = New-Object System.Collections.Stack
+    $stack.Push($Root)
+    while ($stack.Count -gt 0) {
+        $dir = [string]$stack.Pop()
+        try { $entries = [System.IO.Directory]::GetFileSystemEntries($dir) } catch { [void]$failed.Add("${dir}: $($_.Exception.Message)"); continue }
+        foreach ($entry in $entries) {
+            try {
+                $attributes = [System.IO.File]::GetAttributes($entry)
+                $isDir = ($attributes -band [System.IO.FileAttributes]::Directory) -ne 0
+                foreach ($g in @(Get-AclWriteGrants $entry $isDir)) { [void]$grants.Add($g) }
+                if ($isDir -and ($attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) { $stack.Push($entry) }
+            } catch { [void]$failed.Add("${entry}: $($_.Exception.Message)") }
+        }
+    }
+    return [pscustomobject]@{ Grants = $grants.ToArray(); Failed = $failed.ToArray() }
+}
+
+function Test-PathUnder([string]$Path, [string[]]$Roots) {
+    $full = [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
+    foreach ($root in $Roots) {
+        $r = [System.IO.Path]::GetFullPath($root).TrimEnd('\')
+        if ($full.Equals($r, [StringComparison]::OrdinalIgnoreCase) -or $full.StartsWith("$r\", [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
+}
+
+function Invoke-Icacls([string]$Path, [string[]]$Arguments) {
+    Invoke-Change "icacls $Path $($Arguments -join ' ')" {
+        $r = Invoke-Native 'icacls.exe' (@($Path) + $Arguments)
+        Assert ($r.ExitCode -eq 0) "icacls $Path exit $($r.ExitCode): $($r.Text.Trim())"
+    }
+}
+
+# Re-audit 1a: C:\stock under explicit ACEs, idempotent (every grant /grant:r, inheritance removed), then read back.
+# Inventory (2026-10-14, read-only): every \STOCK\ scheduled task and "\STOCK Rust runner" runs as the runtime's principal
+# (identities.runtime_sid; Interactive, Limited or Highest), the tasks this script registers too (US universe monthly,
+# desk_sections, desk_collect; the standalone collector / Toss reader by register-collector-standalone.ps1); stockctl
+# spawns runtime, execd, surface, collector and broker view as that principal; no Windows service is registered. So the
+# runtime's principal keeps modify on the whole tree and nothing that runs today loses access; Users keep read+execute.
+# The live execd's account: read+execute on bin and deploy, read on the files of state - runtime.sqlite, human.sqlite and
+# their -wal / -shm (SQLite opens a WAL file read-only through a read-only -shm while the runtime holds it; write on -shm
+# is not granted: a writer could corrupt the runtime's WAL index, and with the runtime down the read fails closed), and
+# hot_demand - modify on state\live-execd and on each [[live]] token cache directory. With
+# isolated_service_identity = true and identities.execd_sid an account (S-1-5-21-...), that account gets read+execute on
+# bin and deploy and modify on each [[paper]] token cache directory; its execution.sqlite stays in state, which stockctl
+# writes as the runtime's principal (the account is never granted write there: the live execd refuses a writer of state
+# other than SYSTEM, Administrators, TrustedInstaller and the runtime).
+function Set-StockAcl([string]$LiveSid, [string]$Runtime, [string[]]$TokenCaches, [string]$PaperSid, [string[]]$PaperCaches) {
+    $owners = @("*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*${Runtime}:(OI)(CI)M")
+    # The root: explicit grants first, then inheritance from C:\ removed (its Authenticated Users modify with it).
+    Invoke-Icacls $StockRoot (@('/grant:r') + $owners + @('*S-1-5-32-545:(OI)(CI)RX'))
+    Invoke-Icacls $StockRoot @('/inheritance:r')
+    Invoke-Icacls $Bin @('/grant:r', "*${LiveSid}:(OI)(CI)RX")
+    Invoke-Icacls $DeployDir @('/grant:r', "*${LiveSid}:(OI)(CI)RX")
+    # Files directly in state, stated for the live account itself (it reads the rest of the tree only as a member of
+    # Users, whose read+execute is kept for the accounts that read C:\stock today).
+    Invoke-Icacls $State @('/grant:r', "*${LiveSid}:(OI)(NP)R")
+    Invoke-Icacls $LiveExecdState @('/grant:r', "*${LiveSid}:(OI)(CI)M")
+    foreach ($dir in $TokenCaches) {
+        if (-not (Test-Path -LiteralPath $dir)) {
+            Invoke-Change "create $dir" { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+        }
+        if (Test-PathUnder $dir @($StockRoot)) {
+            Invoke-Icacls $dir @('/grant:r', "*${LiveSid}:(OI)(CI)M")
+        } else {
+            # Outside C:\stock (the broker view's default lies in the repository, whose state inherits write for
+            # other accounts): the same explicit owners, the live account, inheritance removed - the live execd refuses
+            # a token cache another principal may write (LIVE_TOKEN_CACHE_EXPOSED).
+            Invoke-Icacls $dir (@('/grant:r') + $owners + @("*${LiveSid}:(OI)(CI)M"))
+            Invoke-Icacls $dir @('/inheritance:r')
+        }
+    }
+    if ($PaperSid) {
+        Invoke-Icacls $Bin @('/grant:r', "*${PaperSid}:(OI)(CI)RX")
+        Invoke-Icacls $DeployDir @('/grant:r', "*${PaperSid}:(OI)(CI)RX")
+        foreach ($dir in $PaperCaches) {
+            if (Test-Path -LiteralPath $dir) { Invoke-Icacls $dir @('/grant:r', "*${PaperSid}:(OI)(CI)M") }
+        }
+    }
+}
+
+# Re-audit 1a: the read-back. Stops the step (a WhatIf run logs) when any explicit grant under C:\stock lets Everyone,
+# Authenticated Users, Users or Interactive write, or the live account write outside its own directories; when bin,
+# deploy, state, their files or a [[live]] token cache directory may be written by another principal than the live
+# execd admits; or when an entry of those does not read.
+function Assert-StockAcl([string]$LiveSid, [string]$Runtime, [string[]]$TokenCaches) {
+    $problems = New-Object System.Collections.ArrayList
+    $rootAcl = [System.IO.Directory]::GetAccessControl($StockRoot)
+    if (-not $rootAcl.AreAccessRulesProtected) { [void]$problems.Add("$StockRoot still inherits from its parent") }
+    Log "reading back every ACL under $StockRoot ..."
+    $scan = Get-TreeWriteGrants $StockRoot
+    $liveOwn = @($LiveExecdState) + @($TokenCaches | Where-Object { Test-PathUnder $_ @($StockRoot) })
+    $inputs = @($Bin, $DeployDir, $State)
+    foreach ($g in $scan.Grants) {
+        if ($AclBroadSids -contains $g.Sid) {
+            [void]$problems.Add("$($g.Path): $($g.Sid) may write ($($g.Rights))")
+        } elseif ($g.Sid -eq $LiveSid -and -not (Test-PathUnder $g.Path $liveOwn)) {
+            [void]$problems.Add("$($g.Path): the live account may write outside its own directories ($($g.Rights))")
+        } elseif (($AclTrustedSids + @($Runtime, $LiveSid)) -notcontains $g.Sid -and
+                  ($inputs -contains $g.Path -or
+                   (-not $g.IsDirectory -and $inputs -contains [System.IO.Path]::GetDirectoryName($g.Path)))) {
+            [void]$problems.Add("$($g.Path): $($g.Sid) may write an input of the live execd ($($g.Rights))")
+        }
+    }
+    foreach ($f in $scan.Failed) {
+        if (Test-PathUnder ($f -replace ': .*$', '') @($Bin, $DeployDir, $State)) { [void]$problems.Add("security does not read: $f") }
+        else { Log "  WARNING: security does not read: $f" }
+    }
+    foreach ($dir in $TokenCaches) {
+        if (-not (Test-Path -LiteralPath $dir)) { [void]$problems.Add("${dir}: the token cache directory does not exist"); continue }
+        foreach ($g in @(Get-AclWriteGrants $dir $true -All)) {
+            if (@('S-1-5-18', 'S-1-5-32-544', $Runtime, $LiveSid) -notcontains $g.Sid) {
+                [void]$problems.Add("${dir}: $($g.Sid) may write the token cache ($($g.Rights))")
+            }
+        }
+    }
+    foreach ($p in @($StockRoot, $Bin, $DeployDir, $State, $LiveExecdState) + @($TokenCaches)) {
+        if (Test-Path -LiteralPath $p) { Log ("  icacls {0}: {1}" -f $p, ((Invoke-Native 'icacls.exe' @($p)).Text -replace '\s+', ' ').Trim()) }
+    }
+    Log ("ACL read-back: {0} explicit write grant(s) under {1}, {2} entr(ies) unread, {3} problem(s)" -f
+         @($scan.Grants).Count, $StockRoot, @($scan.Failed).Count, $problems.Count)
+    if ($problems.Count -gt 0) {
+        foreach ($p in $problems) { Log "  ACL: $p" }
+        if ($WhatIfPreference) { Log "WHATIF: step p would stop on $($problems.Count) ACL problem(s)" }
+        else { Fail "C:\stock ACL read-back: $($problems.Count) problem(s), listed above (re-audit 1a)" }
+    }
+}
+
 function Step-P-LiveTask {
     if (-not $LiveDeclared) { Log 'deploy.toml declares no [[live]]: no live execd task'; return }
     Assert (Test-Path -LiteralPath $LiveTaskXml) "$LiveTaskXml is missing: deploy init (step f) writes it while [[live]] is declared"
@@ -2018,19 +2288,36 @@ function Step-P-LiveTask {
     $exe = [string]$want.Task.Actions.Exec.Command
     $arguments = [string]$want.Task.Actions.Exec.Arguments
     Assert ($sid -match '^S-1-[0-9-]+$') "$LiveTaskXml names no numeric principal SID"
+    # The principals host_deployment.json pins (re-audit 1c): the live execd holds itself to them.
+    $hd = Read-Json (Join-Path $DeployDir 'host_deployment.json')
+    $pin = $hd.live_identity
+    Assert ($null -ne $pin) 'host_deployment.json pins no live_identity - deploy init (step f) writes it while [[live]] is declared'
+    Assert ([string]$pin.live_execd_sid -eq $sid) "host_deployment.json pins live_execd_sid $($pin.live_execd_sid), the task XML names $sid"
+    $runtime = [string]$pin.runtime_sid
+    Assert ($runtime -eq $RuntimeSid) "host_deployment.json pins runtime_sid $runtime, this run's -RuntimeSid is $RuntimeSid"
+    $shadow = Read-Json (Join-Path $DeployDir 'shadow_config.json')
+    $caches = @(@($shadow.live) | ForEach-Object { $_.token_cache_dir } | Where-Object { $_ } | ForEach-Object { ([string]$_).Replace('/', '\') } | Select-Object -Unique)
+    $paperSid = ''
+    $paperCaches = @()
+    $toml = [System.IO.File]::ReadAllText($OperatorToml)
+    $execdSid = [regex]::Match($toml, '(?m)^execd_sid\s*=\s*"(?<s>S-1-[0-9-]+)"')
+    if ([bool]$hd.credentials.isolated_service_identity -and $execdSid.Success -and $execdSid.Groups['s'].Value -like 'S-1-5-21-*' -and
+        $execdSid.Groups['s'].Value -ne $runtime) {
+        $paperSid = $execdSid.Groups['s'].Value
+        $paperCaches = @(@($shadow.paper) | ForEach-Object { $_.token_cache_dir } | Where-Object { $_ } | ForEach-Object { ([string]$_).Replace('/', '\') })
+    }
     # Its own state directory - the task's working directory (Task Scheduler refuses a task whose directory does not
-    # exist) and where it writes execution.sqlite, its status file and logs\ - modifiable by its account, which
-    # does not inherit write to C:\stock\state.
+    # exist) and where it writes execution.sqlite, its status file and logs\. Before re-audit 1a every account could
+    # write all of C:\stock (Authenticated Users modify, inherited from C:\); Set-StockAcl gives the live account modify
+    # here and on its token cache, read where it reads, and nothing else.
     if (-not (Test-Path -LiteralPath $LiveExecdState)) {
         Invoke-Change "create $LiveExecdState" { New-Item -ItemType Directory -Force -Path $LiveExecdState | Out-Null }
     }
-    Invoke-Change "grant $sid modify on $LiveExecdState" {
-        $r = Invoke-Native 'icacls.exe' @($LiveExecdState, '/grant', "*${sid}:(OI)(CI)M")
-        Assert ($r.ExitCode -eq 0) "icacls $LiveExecdState exit $($r.ExitCode): $($r.Text.Trim())"
-    }
+    Set-StockAcl $sid $runtime $caches $paperSid $paperCaches
+    Assert-StockAcl $sid $runtime $caches
     $full = "$($TaskLiveExecd.Path)$($TaskLiveExecd.Name)"
     $task = Get-TaskOrNull $TaskLiveExecd.Path $TaskLiveExecd.Name
-    if (-not (Test-LiveTask $task $sid $exe $arguments)) {
+    if (-not (Test-LiveTask $task $sid $exe $arguments $runtime)) {
         $found = if ($task) { "principal $([string]$task.Principal.UserId), action $(@($task.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -join '; ')" } else { 'absent' }
         $command = "schtasks /Create /F /TN `"$full`" /XML `"$LiveTaskXml`" /RU <the account of $sid> /RP *"
         if (-not $RegisterLiveTask) {
@@ -2043,7 +2330,7 @@ function Step-P-LiveTask {
             Assert ($LASTEXITCODE -eq 0) "schtasks /Create exit $LASTEXITCODE"
         }
         $task = Get-TaskOrNull $TaskLiveExecd.Path $TaskLiveExecd.Name
-        Assert (Test-LiveTask $task $sid $exe $arguments) "the live execd's task $full is still not the rendered one after its registration"
+        Assert (Test-LiveTask $task $sid $exe $arguments $runtime) "the live execd's task $full is still not the rendered one after its registration"
     }
     if ($task -and [string]$task.State -eq 'Disabled') {
         Invoke-Change "enable $full" { Enable-ScheduledTask -TaskPath $TaskLiveExecd.Path -TaskName $TaskLiveExecd.Name | Out-Null }

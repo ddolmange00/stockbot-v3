@@ -139,9 +139,20 @@ pub const MAX_UNKNOWN_REASKS: u32 = 6;
 /// always acts first while the stack is up, close enough to cap a gap-down while
 /// it is not.
 pub const BACKUP_STOP_BUFFER_BP: u32 = 300;
-/// How long a backup stop's conditional order is set to live (spec: at most one
-/// year); renewed by a modify before it lapses. `[U]` prior: 30 days.
-pub const BACKUP_STOP_LIFETIME_DAYS: i64 = 30;
+/// How long a backup stop's conditional order is set to live, from the KST date
+/// it is written on. Spec (`openapi.json` `ConditionalOrderCreateRequest.expireDate`,
+/// `ConditionalOrderModifyRequest.expireDate`): "조건주문 만료일 (YYYY-MM-DD, 필수).
+/// 오늘로부터 최대 1년까지 지정할 수 있습니다. 만료일까지 조건이 충족되지 않으면 자동
+/// 만료됩니다." — a date, inclusive, at most one year from today. 360 days stays
+/// inside that whatever the year's length and the KST/UTC edge (re-audit 2: there
+/// is no holding-time limit, so a stop unchanged for a month is normal and must
+/// not lapse). Renewed by a modify within [`BACKUP_STOP_RENEW_WITHIN_DAYS`].
+pub const BACKUP_STOP_LIFETIME_DAYS: i64 = 360;
+/// A standing backup conditional whose expiry is this many days away or fewer
+/// (by KST date) is renewed by a modify that restates it with a fresh expiry
+/// (re-audit 2); a renewal that does not take is tried again every
+/// [`BACKUP_RETRY_NS`] for the month left.
+pub const BACKUP_STOP_RENEW_WITHIN_DAYS: i64 = 30;
 /// Most backup-stop writes one sync makes (each may wait on the broker).
 pub const MAX_BACKUP_WRITES_PER_SYNC: usize = 1;
 /// How long after a backup-stop write that did not take the same lot is tried
@@ -151,6 +162,11 @@ pub const BACKUP_RETRY_NS: i64 = 60 * 1_000_000_000;
 /// was lost past its key's window: whether a conditional order stands, and
 /// which, is an operator's to establish (`GET /api/v1/conditional-orders`).
 pub const BACKUP_STOP_UNKNOWN: &str = "BACKUP_STOP_UNKNOWN";
+/// The prefix of an escalation for a `WATCHING` backup stop a later `OPEN`
+/// conditional list no longer shows (re-audit 2): it fired, expired or was
+/// cancelled outside this venue — the list settles it, and a new one is placed
+/// while its lot is open.
+pub const BACKUP_STOP_VANISHED: &str = "BACKUP_STOP_VANISHED";
 /// Consecutive cancels of one order that did not leave before an operator is
 /// told; past it the cancel is tried again only every
 /// [`CANCEL_RETRY_BACKOFF_NS`]. `[U]` prior: ten (as the paper venue).
@@ -173,6 +189,29 @@ pub const OPPOSITE_PENDING_ORDER_EXISTS: &str = "opposite-pending-order-exists";
 /// The prefix of an escalation for a `SELL` Toss refused while a `BUY` of the
 /// account worked on the symbol (safety audit CRIT-4).
 pub const OPPOSITE_ORDER_PENDING: &str = "OPPOSITE_ORDER_PENDING";
+/// Toss's `error.code` of an order over its per-order maximum (`422`; spec,
+/// `OrderModifyRequest.confirmHighValueOrder`: "30억원 이상의 주문은 본 플래그와
+/// 무관하게 `422 max-order-amount-exceeded`").
+pub const TOSS_MAX_ORDER_AMOUNT_CODE: &str = "max-order-amount-exceeded";
+/// Toss's per-order maximum, KRW (the same spec line): refused whatever the
+/// `confirmHighValueOrder` flag. A KR `[[live]]` per-order cap stays below it
+/// (`live_config::validated_live`), so only a risk-reducing order (an exit, a
+/// backup stop) can reach it.
+pub const TOSS_MAX_ORDER_AMOUNT_KRW: i64 = 3_000_000_000;
+/// The refusal code — and operator escalation prefix — of an order Toss
+/// refused over its per-order maximum (finding 7): non-retryable
+/// (`BrokerRefusal::PermanentReject`), and never a silent one. An exit that
+/// large is not cut into several orders here: one broker order per intent is
+/// an invariant (the chain's one attempt per intent, the idempotency key, fill
+/// attribution and UNKNOWN recovery all key on it), so an operator decides.
+pub const MAX_ORDER_AMOUNT_EXCEEDED: &str = "MAX_ORDER_AMOUNT_EXCEEDED";
+
+/// The prefix of an operator notice for a `SELL` this venue withheld behind
+/// the account's `BUY` cancels past the chain's resend window
+/// (`service::durable::BROKER_RESEND_WINDOW_NS`, re-audit 6b): the chain then
+/// settles the attempt `NOT_SENT` and the runtime plans the exit again — the
+/// venue holds no time limit of its own, so it says so.
+pub const PROTECTIVE_SELL_WITHHELD: &str = "PROTECTIVE_SELL_WITHHELD";
 
 /// The fault a cash observation execd refused raises.
 pub const FAULT_CASH: &str = "cash";
@@ -362,12 +401,16 @@ pub struct TossNewOrder {
     pub quantity: Qty,
     /// 지정가 (`LIMIT` only).
     pub price: Option<Price>,
+    /// `confirmHighValueOrder`, sent only when `Some` ([`confirm_high_value`],
+    /// finding 7).
+    pub confirm_high_value: Option<bool>,
 }
 
 impl TossNewOrder {
     /// The JSON body as the client crate sends it (`clientOrderId`, `symbol`,
-    /// `side`, `orderType`, `timeInForce`, `quantity`, `price`). No account
-    /// field: the account travels in a header the payload masks.
+    /// `side`, `orderType`, `timeInForce`, `quantity`, `price`,
+    /// `confirmHighValueOrder`). No account field: the account travels in a
+    /// header the payload masks.
     pub fn body(&self) -> Value {
         let mut body = serde_json::Map::new();
         body.insert(
@@ -388,8 +431,85 @@ impl TossNewOrder {
                 Value::from(TossDec::of_fixed(price).to_text()),
             );
         }
+        if let Some(confirm) = self.confirm_high_value {
+            body.insert("confirmHighValueOrder".into(), Value::from(confirm));
+        }
         Value::Object(body)
     }
+}
+
+/// Who a live order's plan stands for, as far as `confirmHighValueOrder`
+/// goes (finding 7): every intent of the plan `AUTO`, any `HUMAN`, or a plan
+/// whose provenance is not stated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrderOrigin {
+    /// The runner's own decision.
+    Auto,
+    /// A human command.
+    Human,
+    /// The plan states no provenance.
+    Unstated,
+}
+
+/// The origin of `order`'s plan ([`OrderOrigin`]).
+pub fn order_origin(order: &BookedOrder) -> OrderOrigin {
+    let actors: Vec<Option<stock_domain::human::ActionActor>> = order
+        .handoff
+        .plan
+        .intents
+        .iter()
+        .map(|intent| intent.provenance().map(|provenance| provenance.actor))
+        .collect();
+    if actors.contains(&Some(stock_domain::human::ActionActor::Human)) {
+        OrderOrigin::Human
+    } else if !actors.is_empty()
+        && actors
+            .iter()
+            .all(|actor| *actor == Some(stock_domain::human::ActionActor::Auto))
+    {
+        OrderOrigin::Auto
+    } else {
+        OrderOrigin::Unstated
+    }
+}
+
+/// `confirmHighValueOrder` of `order` (finding 7; `STAGE-BOUNDARIES.md` §9-4).
+/// Spec (`OrderCreateQuantityBased`, `OrderModifyRequest`,
+/// `ConditionalOrderCreateRequest`): "1억원 이상의 주문 시 `true`가 아니면
+/// `400 confirm-high-value-required`" — no side qualifier, so an exit of ₩1억
+/// or more without it is refused.
+///
+/// * A `SELL` of the cash account — protective, reducing, an exit — always
+///   `true`: the flag states awareness of the amount, and an exit is never
+///   refused for it. The backup conditional likewise (`backup`). The
+///   threshold is KRW, so on a US order too: always set, no FX needed.
+/// * An automatic `BUY` — `true`: it is bounded by the owner's declared
+///   `[[live]]` `order_notional_cap`, which is the owner's acknowledgment of
+///   automatic order size.
+/// * A human `BUY` — the human command's own flag
+///   ([`human_confirm_high_value`]).
+/// * A `BUY` whose plan states no provenance — none (refused at ₩1억 rather
+///   than confirmed on a guess).
+pub fn confirm_high_value(order: &OrderIntent, origin: OrderOrigin) -> Option<bool> {
+    if order.side() == Side::Sell {
+        return Some(true);
+    }
+    match origin {
+        OrderOrigin::Auto => Some(true),
+        OrderOrigin::Human => human_confirm_high_value(order),
+        OrderOrigin::Unstated => None,
+    }
+}
+
+/// The human command's `confirm_high_value` flag of a human-origin new-risk
+/// order — **the one place the venue reads it** (finding 7). The
+/// `OrderIntent` does not carry it yet (de's H2 adds it, and this function
+/// reads it then); until then `None`, so a human `BUY` of ₩1억 or more is
+/// refused `400 confirm-high-value-required` rather than sent confirmed
+/// without the owner having said so.
+pub fn human_confirm_high_value(order: &OrderIntent) -> Option<bool> {
+    let _ = order;
+    None
 }
 
 /// The broker-side backup stop of one lot: a conditional `SINGLE` order, a
@@ -409,6 +529,9 @@ pub struct TossBackupStop {
     pub trigger: Price,
     /// 만료일 `YYYY-MM-DD`.
     pub expire_date: String,
+    /// `confirmHighValueOrder`: always `Some(true)` on a backup stop (a
+    /// risk-reducing `SELL`, [`confirm_high_value`]; finding 7).
+    pub confirm_high_value: Option<bool>,
 }
 
 /// What one write became at the I/O — the client's `TossError::submit_fate`
@@ -1102,6 +1225,9 @@ pub struct TossConditional {
     /// Of our kind — `SINGLE`, `MARKET`, its one leg a `SELL` — or of a shape
     /// this build does not know (counted as ours).
     pub ours_shape: bool,
+    /// Of our kind for certain: every code known and `SINGLE`, `MARKET`, one
+    /// `SELL` leg — the one shape a lost answer may adopt (re-audit 5).
+    pub shape_certain: bool,
     /// Its shares.
     pub quantity: TossDec,
     /// Its trigger.
@@ -1175,8 +1301,9 @@ pub enum BackupOutcome {
         /// The symbol.
         symbol: String,
     },
-    /// A lost answer settled from Toss's list: the one conditional of our kind
-    /// standing on the symbol is the ledger's.
+    /// A lost answer settled from Toss's list: the one conditional standing on
+    /// the symbol that is exactly the ledger row's — our shape for certain, its
+    /// shares and trigger — is the ledger's (re-audit 5).
     Adopted {
         /// The symbol.
         symbol: String,
@@ -1188,6 +1315,32 @@ pub enum BackupOutcome {
     Cleared {
         /// The symbol.
         symbol: String,
+    },
+    /// The conditional's expiry was near: it was restated by a modify with a
+    /// fresh one, its shares and trigger as they were (re-audit 2).
+    Renewed {
+        /// The symbol.
+        symbol: String,
+        /// The new expiry date as sent (`YYYY-MM-DD`).
+        expire_date: String,
+    },
+    /// A `WATCHING` conditional a later `OPEN` list no longer shows: the row
+    /// is `UNKNOWN`, an operator is told, and the list settles it (re-audit 2).
+    Vanished {
+        /// The symbol.
+        symbol: String,
+        /// The conditional the ledger held.
+        conditional_id: String,
+    },
+    /// A conditional of our kind on Toss's list that this venue did not place
+    /// — no ledger row and no live lot on its symbol, or not the exact one a
+    /// lost answer was waiting for: an operator is told, and it is never
+    /// modified or cancelled (re-audit 5).
+    Foreign {
+        /// The symbol.
+        symbol: String,
+        /// The conditional.
+        conditional_id: String,
     },
     /// A conditional fired after our own sale and its order was refused by
     /// sellable quantity — the duplicate the contract expects to be refused.
@@ -1213,6 +1366,24 @@ pub enum BackupOutcome {
     },
 }
 
+/// A `BUY` of the account that may still work at the broker, as execd's
+/// book holds it (re-audit 4): what a stop of the live execd must not leave
+/// behind unknowingly — filled while the stack is down, its lot would have no
+/// runtime lot and so no backup stop until the next boot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LiveWorkingBuy {
+    /// The intent.
+    pub intent_id: String,
+    /// Execd's broker order id (`toss:<orderId>`), once one is named.
+    pub order_id: Option<String>,
+    /// Its state in execd's book (`SUBMITTED`, `ACK`, `PARTIAL`,
+    /// `PENDING_CANCEL`, `UNKNOWN_RECOVERY`).
+    pub state: &'static str,
+    /// A cancel of it is in flight: execd's own (`PENDING_CANCEL`), or one
+    /// this venue sent (a drain, an OFF, a `SELL` on its symbol).
+    pub cancel_sent: bool,
+}
+
 /// The live venue's own readiness, apart from every other venue's.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LiveVenueStatus {
@@ -1228,8 +1399,9 @@ pub struct LiveVenueStatus {
     pub approval: &'static str,
     /// Why it does not read ON, when a code says so
     /// (`LiveApprovalRead::reason_code`: `LIVE_APPROVAL_DECLARATION_CHANGED`,
-    /// `LIVE_APPROVAL_UNREADABLE`); `None` when ON and for a plain OFF. The
-    /// desk reads it as `approval_reason_code`.
+    /// `LIVE_CREDENTIAL_CHANGED` (re-audit 6c), `LIVE_APPROVAL_UNREADABLE`);
+    /// `None` when ON and for a plain OFF. The desk reads it as
+    /// `approval_reason_code`.
     pub approval_code: Option<&'static str>,
     /// The `LIVE_ENABLE` / `LIVE_DISABLE` command the ON as read rests on;
     /// `None` when no command ever set it (OFF by default) or it is unreadable.
@@ -1257,6 +1429,15 @@ pub struct LiveVenueStatus {
     pub degraded: Vec<String>,
     /// Orders handed to an operator.
     pub manual_intervention: Vec<String>,
+    /// Lines an operator should read that hold nothing (re-audit 5, 6b): a
+    /// conditional of our kind this venue never placed and will never touch, a
+    /// protective sell withheld past the chain's resend window. Newest last,
+    /// bounded.
+    pub operator_notices: Vec<String>,
+    /// The account's `BUY`s that may still work at the broker (re-audit 4):
+    /// what a stop of the live execd waits on before it ends the task, and
+    /// states and records when it cannot.
+    pub working_buys: Vec<LiveWorkingBuy>,
     /// The cash observation last published to the runner.
     pub broker_cash: Option<BrokerCashObservation>,
     /// Whether the `realtime-order` channel is connected.
@@ -1292,6 +1473,8 @@ impl LiveVenueStatus {
             new_risk_ready: false,
             degraded: vec![format!("{code}: {detail}")],
             manual_intervention: Vec::new(),
+            operator_notices: Vec::new(),
+            working_buys: Vec::new(),
             broker_cash: None,
             channel_connected: None,
             account_truth: None,
@@ -1328,6 +1511,8 @@ impl LiveVenueStatus {
 
 /// Most backup outcomes a status keeps.
 const MAX_BACKUP_OUTCOMES: usize = 32;
+/// Most operator notices a status keeps.
+const MAX_OPERATOR_NOTICES: usize = 32;
 
 /// The Toss live venue (module doc).
 pub struct TossLiveVenue {
@@ -1358,6 +1543,9 @@ pub struct TossLiveVenue {
     buy_cancel_tried: BTreeMap<String, i64>,
     /// Intents whose last send this venue withdrew before it left, since when.
     unsent: BTreeMap<String, i64>,
+    /// `SELL`s withheld behind the account's `BUY` cancels (CRIT-4), by
+    /// intent: the instrument and since when (re-audit 6b).
+    sell_withheld: BTreeMap<String, (String, i64)>,
     /// Cancels that did not leave, by intent: how many in a row, and the
     /// earliest instant the next may be tried.
     cancel_unsent: BTreeMap<String, (u32, i64)>,
@@ -1367,11 +1555,18 @@ pub struct TossLiveVenue {
     order_asked: BTreeMap<String, i64>,
     /// When the order lists were last asked for.
     lists_asked_ns: Option<i64>,
+    /// The live execd drains: every working `BUY` is cancelled first
+    /// (re-audit 4), whatever the account's ON.
+    draining: bool,
     /// When each UNKNOWN create was last asked again under its key, by intent.
     resent: BTreeMap<String, i64>,
     /// How many times each UNKNOWN create was asked again, by intent (at
     /// most [`MAX_UNKNOWN_REASKS`]).
     reasks: BTreeMap<String, u32>,
+    /// Each intent's plan origin ([`OrderOrigin`]) as the driver noted it
+    /// before its drive, or as its booked plan states it: what its
+    /// `confirmHighValueOrder` follows (finding 7).
+    origins: BTreeMap<String, OrderOrigin>,
     /// Last instant an order of the instrument was sent or filled.
     activity: BTreeMap<String, i64>,
     /// The order channel's continuity as last seen.
@@ -1380,6 +1575,8 @@ pub struct TossLiveVenue {
     gap: BTreeSet<String>,
     /// Orders handed to an operator.
     manual: BTreeMap<String, String>,
+    /// Operator lines that hold nothing ([`LiveVenueStatus::operator_notices`]).
+    notices: Vec<String>,
     /// Faults of the venue's own bookkeeping by kind.
     faults: BTreeMap<String, String>,
     /// The last cash observation the driver published.
@@ -1413,6 +1610,9 @@ pub struct TossLiveVenue {
     backup_seated_ns: Option<i64>,
     /// The seated ledger was reconciled against Toss's list read after it.
     backup_reconciled: bool,
+    /// The receive instant of the last `OPEN` conditional list every
+    /// `WATCHING` row was judged against (re-audit 2).
+    backup_list_judged_ns: Option<i64>,
     /// When the conditional list was last asked for.
     conditional_asked_ns: Option<i64>,
     /// Our own `SELL`s waiting for their symbol's conditional, by intent.
@@ -1480,16 +1680,20 @@ impl TossLiveVenue {
             preempted: BTreeMap::new(),
             buy_cancel_tried: BTreeMap::new(),
             unsent: BTreeMap::new(),
+            sell_withheld: BTreeMap::new(),
             cancel_unsent: BTreeMap::new(),
             row_needs: BTreeMap::new(),
             order_asked: BTreeMap::new(),
             lists_asked_ns: None,
+            draining: false,
             resent: BTreeMap::new(),
             reasks: BTreeMap::new(),
+            origins: BTreeMap::new(),
             activity: BTreeMap::new(),
             continuity_seen: None,
             gap: BTreeSet::new(),
             manual: BTreeMap::new(),
+            notices: Vec::new(),
             faults: BTreeMap::new(),
             published: None,
             new_risk_sent: BTreeMap::new(),
@@ -1503,6 +1707,7 @@ impl TossLiveVenue {
             backup_reasks: BTreeMap::new(),
             backup_seated_ns: None,
             backup_reconciled: false,
+            backup_list_judged_ns: None,
             conditional_asked_ns: None,
             sell_holds: BTreeMap::new(),
             last_lots: Vec::new(),
@@ -1623,6 +1828,11 @@ impl TossLiveVenue {
                 return Err("a MARKET order carries no price".to_string());
             }
         };
+        let origin = self
+            .origins
+            .get(order.intent_id())
+            .copied()
+            .unwrap_or(OrderOrigin::Unstated);
         Ok(TossNewOrder {
             client_order_id: client_order_id(order.idempotency_key().as_str()),
             market: self.config.market,
@@ -1632,6 +1842,7 @@ impl TossLiveVenue {
             tif,
             quantity: order.qty(),
             price,
+            confirm_high_value: confirm_high_value(order, origin),
         })
     }
 
@@ -1767,6 +1978,17 @@ impl TossLiveVenue {
                 live.side = Some(order.side());
                 live.qty = Some(order.qty());
             }
+            self.origins
+                .entry(order.intent_id().to_string())
+                .or_insert_with(|| order_origin(booked));
+            // Re-audit 4: an order that worked while this venue was down — a
+            // stop that ended the live execd's task, a crash — may have filled
+            // unseen (a filled order is on no OPEN list, and the channel
+            // replays nothing): its own GET row restates it before a step is
+            // taken from a row (`check_working`).
+            if working_at_broker(booked.record.state()) {
+                self.gap.insert(order.intent_id().to_string());
+            }
         }
     }
 
@@ -1777,6 +1999,13 @@ impl TossLiveVenue {
             .or_insert_with(|| reason.to_string());
     }
 
+    /// Notes `intent_id`'s plan origin before it is driven (finding 7): its
+    /// `confirmHighValueOrder` follows it ([`confirm_high_value`]). The driver
+    /// notes it from the booked plan ([`order_origin`]).
+    pub fn note_origin(&mut self, intent_id: &str, origin: OrderOrigin) {
+        self.origins.insert(intent_id.to_string(), origin);
+    }
+
     /// Notes a fault of `kind`.
     pub fn note_fault(&mut self, kind: &str, reason: &str) {
         self.faults.insert(kind.to_string(), reason.to_string());
@@ -1785,6 +2014,18 @@ impl TossLiveVenue {
     /// Clears the fault of `kind`.
     pub fn clear_fault(&mut self, kind: &str) {
         self.faults.remove(kind);
+    }
+
+    /// States `line` for an operator once ([`LiveVenueStatus::operator_notices`]):
+    /// it holds nothing, unlike [`TossLiveVenue::escalate`].
+    pub fn notice(&mut self, line: String) {
+        if self.notices.contains(&line) {
+            return;
+        }
+        self.notices.push(line);
+        if self.notices.len() > MAX_OPERATOR_NOTICES {
+            self.notices.remove(0);
+        }
     }
 
     /// Marks `intent` as needing its broker row (execd refused a restatement).
@@ -1949,11 +2190,21 @@ impl TossLiveVenue {
                 ));
             }
         }
-        let withdrawn = self.withdraw_new_risk_when_off(now_ns);
-        if withdrawn > 0 {
-            poll.anomalies.push(format!(
-                "the account reads OFF: {withdrawn} working BUY order(s) are being cancelled"
-            ));
+        self.note_withheld_sells(now_ns);
+        if self.draining {
+            let withdrawn = self.withdraw_new_risk(now_ns);
+            if withdrawn > 0 {
+                poll.anomalies.push(format!(
+                    "the live execd drains: {withdrawn} working BUY order(s) are being cancelled"
+                ));
+            }
+        } else {
+            let withdrawn = self.withdraw_new_risk_when_off(now_ns);
+            if withdrawn > 0 {
+                poll.anomalies.push(format!(
+                    "the account reads OFF: {withdrawn} working BUY order(s) are being cancelled"
+                ));
+            }
         }
         if working
             && self
@@ -2124,6 +2375,12 @@ impl TossLiveVenue {
     ) -> UnknownVerdict {
         self.clock_ns = self.clock_ns.max(now_ns);
         let intent = order.handoff.order.intent_id().to_string();
+        // An in-window re-ask is the same body: the origin noted for the first
+        // send in this process, else (a restart) the booked plan's — the one the
+        // driver noted it from (finding 7).
+        self.origins
+            .entry(intent.clone())
+            .or_insert_with(|| order_origin(order));
         let need = self.need(&intent, order.record.revision(), now_ns);
         let overdue = now_ns.saturating_sub(need.first_ns.max(attempt.attempt_at_ns))
             > self.config.unknown_escalate_after_ns;
@@ -2646,11 +2903,19 @@ impl TossLiveVenue {
             ..
         } = &read
         {
-            degraded.push(format!(
-                "{code}: the ON of command {} was given for another [[live]] declaration - \
-                 OFF until a LIVE_ENABLE names this one",
-                command_id.as_deref().unwrap_or("-")
-            ));
+            let command = command_id.as_deref().unwrap_or("-");
+            degraded.push(if *code == crate::live_config::LIVE_CREDENTIAL_CHANGED {
+                format!(
+                    "{code}: the ON of command {command} was first used under another Toss \
+                     credential than the one this execd opened - OFF until the owner turns the \
+                     account OFF and ON again (re-audit 6c)"
+                )
+            } else {
+                format!(
+                    "{code}: the ON of command {command} was given for another [[live]] \
+                     declaration - OFF until a LIVE_ENABLE names this one"
+                )
+            });
         }
         let (approval_command_id, approval_since_ns) = match &read {
             LiveApprovalRead::On {
@@ -2702,6 +2967,8 @@ impl TossLiveVenue {
             account_truth: Some(truth),
             backup_stops: self.backups.values().cloned().collect(),
             backup_outcomes: self.backup_outcomes.clone(),
+            operator_notices: self.notices.clone(),
+            working_buys: self.working_buys_of(book),
         }
     }
 
@@ -3003,8 +3270,12 @@ impl BrokerAdapter for TossLiveVenue {
             self.unsent
                 .entry(order.intent_id().to_string())
                 .or_insert(now_ns);
+            self.sell_withheld
+                .entry(order.intent_id().to_string())
+                .or_insert_with(|| (order.instrument_id().as_str().to_string(), now_ns));
             return BrokerSubmitOutcome::Withdrawn { reason };
         }
+        self.sell_withheld.remove(order.intent_id());
         // CRIT-1 / CRIT-4: the symbol's backup conditional is reduced to what
         // the SELL leaves before the SELL goes (a WATCHING conditional is taken
         // to reserve sellable quantity) — never longer than
@@ -3104,6 +3375,31 @@ impl BrokerAdapter for TossLiveVenue {
                 BrokerSubmitOutcome::Refused {
                     refusal: BrokerRefusal::OppositeOrderPending,
                     code,
+                    msg: message,
+                }
+            }
+            // Finding 7: over Toss's per-order maximum (₩30억) — refused whatever
+            // the flag. Its own code, never retried, and an operator told: an
+            // exit is not cut into several orders (one broker order per intent).
+            TossSend::Refused {
+                status: 422,
+                code,
+                message,
+            } if code == TOSS_MAX_ORDER_AMOUNT_CODE => {
+                self.escalate(
+                    order.intent_id(),
+                    &format!(
+                        "{MAX_ORDER_AMOUNT_EXCEEDED}: Toss refused the {} of {} {} as over its \
+                         per-order maximum (₩30억, whatever confirmHighValueOrder) - an exit is \
+                         not split across orders here; an operator decides",
+                        order.side().code(),
+                        order.qty().raw(),
+                        order.instrument_id().as_str()
+                    ),
+                );
+                BrokerSubmitOutcome::Refused {
+                    refusal: BrokerRefusal::PermanentReject,
+                    code: MAX_ORDER_AMOUNT_EXCEEDED.to_string(),
                     msg: message,
                 }
             }
@@ -3250,6 +3546,33 @@ impl TossLiveVenue {
         }
     }
 
+    /// Re-audit 6b: a `SELL` withheld behind the account's `BUY` cancels has
+    /// no time limit here; past the chain's resend window
+    /// (`service::durable::BROKER_RESEND_WINDOW_NS`) the chain settles its
+    /// attempt `NOT_SENT` and never sends it again, so an operator is told —
+    /// once, in the status file ([`PROTECTIVE_SELL_WITHHELD`]). The exit's new
+    /// plan is the runtime's.
+    fn note_withheld_sells(&mut self, now_ns: i64) {
+        let window = crate::service::durable::BROKER_RESEND_WINDOW_NS;
+        let past: Vec<(String, String, i64)> = self
+            .sell_withheld
+            .iter()
+            .filter(|(_, (_, since))| now_ns.saturating_sub(*since) > window)
+            .map(|(intent, (instrument, since))| (intent.clone(), instrument.clone(), *since))
+            .collect();
+        for (intent, instrument, since) in past {
+            self.sell_withheld.remove(&intent);
+            self.notice(format!(
+                "{PROTECTIVE_SELL_WITHHELD}: SELL {intent} on {instrument} was withheld {} s \
+                 behind the account's BUY cancels - past the chain's {} s resend window it \
+                 settles NOT_SENT and the runtime plans the exit again; check the broker's \
+                 BUYs on the symbol",
+                now_ns.saturating_sub(since) / 1_000_000_000,
+                window / 1_000_000_000
+            ));
+        }
+    }
+
     /// Safety audit MED: an account read OFF (`LIVE_DISABLE`, or an ON given
     /// for another declaration) keeps no working new risk — its working
     /// `BUY`s are cancelled, once each. Its `SELL`s (protection) are never
@@ -3262,9 +3585,54 @@ impl TossLiveVenue {
         if !matches!(read, LiveApprovalRead::Off { .. }) {
             return 0;
         }
+        self.withdraw_new_risk(now_ns)
+    }
+
+    /// Cancels every working `BUY` of the account once each (paced): an OFF
+    /// account's, or every one while the live execd drains (re-audit 4).
+    /// Returns how many are being cancelled.
+    fn withdraw_new_risk(&mut self, now_ns: i64) -> usize {
         let working = self.working_buys();
         self.cancel_buys_once(&working, now_ns);
         working.len()
+    }
+
+    /// The live execd drains (re-audit 4): from the next poll every working
+    /// `BUY` of the account is cancelled first — a stop that ends the task
+    /// before they end would leave them working while nothing watches them.
+    /// Its `SELL`s (protection) are never touched.
+    pub fn begin_drain(&mut self) {
+        self.draining = true;
+    }
+
+    /// Whether [`TossLiveVenue::begin_drain`] was called.
+    pub const fn draining(&self) -> bool {
+        self.draining
+    }
+
+    /// The account's `BUY`s in `book` that may still work at the broker
+    /// ([`LiveWorkingBuy`]).
+    fn working_buys_of(&self, book: &[BookedOrder]) -> Vec<LiveWorkingBuy> {
+        book.iter()
+            .filter(|booked| {
+                let order = &booked.handoff.order;
+                order.account_id() == self.config.account_id
+                    && order.side() == Side::Buy
+                    && (working_at_broker(booked.record.state())
+                        || booked.record.state() == OrderState::UnknownRecovery)
+            })
+            .map(|booked| {
+                let intent = booked.handoff.order.intent_id();
+                LiveWorkingBuy {
+                    intent_id: intent.to_string(),
+                    order_id: booked.record.order_id().map(|id| id.as_str().to_string()),
+                    state: booked.record.state().code(),
+                    cancel_sent: booked.record.state() == OrderState::PendingCancel
+                        || self.preempted.contains_key(intent)
+                        || self.cancels.contains_key(intent),
+                }
+            })
+            .collect()
     }
 
     /// One cancel try: the first sends `cancelOrder` (the answer is the new

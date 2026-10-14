@@ -3503,6 +3503,12 @@ impl ShadowExecd {
         self.driver.set_live_protection(account_id, lots)
     }
 
+    /// The live execd drains (re-audit 4): its live venues cancel their
+    /// working `BUY`s first (`ExecdDriver::begin_live_drain`).
+    pub fn begin_live_drain(&mut self) {
+        self.driver.begin_live_drain();
+    }
+
     /// The composition re-checking each account's kill switch before a send
     /// (check 1) against `kills` — in execd, the runtime's own rows read
     /// through ([`crate::execution::RuntimeKillReader`] over `runtime.sqlite` of the directory

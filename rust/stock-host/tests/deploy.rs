@@ -2560,31 +2560,25 @@ fn the_live_tables_need_the_isolated_identity_and_turn_nothing_on() {
         );
     }
 
-    // Safety audit MED: a live account on the broker view's env file shares its
-    // client id, so its token, only through the broker view's cache.
-    let broker_env = world.root.0.join("toss-credentials").join("toss.env");
-    let shared_env = live.replace(
-        &format!(
-            "env_file = '{}'",
-            world
-                .root
-                .0
-                .join("live-credentials")
-                .join("toss.env")
-                .display()
-        ),
-        &format!("env_file = '{}'", broker_env.display()),
-    );
-    assert_ne!(
-        shared_env, live,
-        "the live entry names the broker view's env file"
-    );
-    let error = init(
-        "operator-live-shared-client.toml",
-        text.clone() + &shared_env,
-    )
-    .expect_err("another token cache for one client id");
+    // Re-audit 3: whenever a broker view is declared, a live account names the
+    // token cache directory the broker view is started with, whatever its env
+    // file (a live env file is a private copy deploy never reads) — one client
+    // id keeps one token, through one directory.
+    let error = init("operator-live-own-cache.toml", text.clone() + &live)
+        .expect_err("another token cache than the broker view's");
     assert!(error.to_string().contains("token_cache_dir"), "{error}");
+    let broker_cache = world.legacy.join("data").join("state").join("toss_token");
+    let live = live.replace(
+        &format!(
+            "token_cache_dir = '{}'",
+            world.root.0.join("toss-token").display()
+        ),
+        &format!("token_cache_dir = '{}'", broker_cache.display()),
+    );
+    assert!(
+        live.contains(&broker_cache.display().to_string()),
+        "the live entry names the broker view's directory"
+    );
 
     let generated =
         init("operator-live.toml", text + &live).unwrap_or_else(|error| panic!("{error}"));
@@ -2634,6 +2628,19 @@ fn the_live_tables_need_the_isolated_identity_and_turn_nothing_on() {
         &std::fs::read_to_string(world.out().join(deploy::STOCKCTL_FILE)).expect("stockctl toml"),
     )
     .expect("stockctl");
+    // Re-audit 3: the broker view is started with the directory the live
+    // accounts name, stated on its command line.
+    let reader = shadow_ctl.broker_view.as_ref().expect("[broker_view]");
+    let reader_args = args(&reader.args);
+    let cache_arg = reader_args
+        .windows(2)
+        .find(|pair| pair[0] == "--token-cache-dir")
+        .map(|pair| PathBuf::from(pair[1]));
+    assert_eq!(
+        cache_arg.as_deref(),
+        Some(broker_cache.as_path()),
+        "{reader_args:?}"
+    );
     let live_execd = shadow_ctl.live_execd.as_ref().expect("[live_execd]");
     assert!(
         live_execd
@@ -2660,6 +2667,10 @@ fn the_live_tables_need_the_isolated_identity_and_turn_nothing_on() {
     assert!(task.contains("<LogonType>Password</LogonType>"), "{task}");
     assert!(task.contains("<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>"));
     assert!(task.contains("(A;;FRFX;;;S-1-"), "{task}");
+    assert!(
+        task.contains("<SecurityDescriptor>O:BAD:"),
+        "owned by Administrators (re-audit 1d): {task}"
+    );
     assert!(
         !task.contains("FW"),
         "nobody but Administrators/SYSTEM may change it"
@@ -2715,6 +2726,20 @@ fn the_live_tables_need_the_isolated_identity_and_turn_nothing_on() {
     .expect("first boot");
     assert!(first.live_execd.is_none());
     assert!(!args(&first.runtime_args).contains(&"--live-pipe"));
+    // Re-audit 1c: the manifest pins both principals beside the command line
+    // that names them; the live execd holds its --execd-sid, its token and its
+    // --runtime-sid to the pin.
+    let manifest = read_json(&world.out().join(deploy::DEPLOYMENT_FILE));
+    assert_eq!(manifest["live_identity"]["live_execd_sid"], sid, "{manifest}");
+    assert_eq!(
+        manifest["live_identity"]["runtime_sid"],
+        "S-1-5-21-1-2-3-1001",
+        "{manifest}"
+    );
+    assert_eq!(
+        pair(&live_args, "--runtime-sid").as_deref(),
+        manifest["live_identity"]["runtime_sid"].as_str()
+    );
 }
 
 /// The US universe from a folder of versions (the §2 producer's,

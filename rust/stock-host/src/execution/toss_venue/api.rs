@@ -8,6 +8,7 @@
 //! | item | where |
 //! |---|---|
 //! | `config::TossCredentials::load(&Path)` | the account's explicit env file, nothing else |
+//! | `auth::fingerprint(client_id, client_secret)` | the non-secret client-id fingerprint ([`client_fingerprint_of`], re-audit 3 / 6c) |
 //! | `transport::ReqwestTransport::new(Duration)`, `client::TossClient::new(transport, credentials, Option<&Path>)` | the shared token cache dir (the broker view's) |
 //! | `TossClient::{access_token, accounts, holdings, buying_power, open_orders, closed_orders, order, conditional_orders_page}` | reads, `&mut self`, async |
 //! | `model::single_brokerage_account(&[Account])` | `accountSeq` at boot |
@@ -156,7 +157,7 @@ fn create_request(
         time_in_force: Some(tif(order.tif)),
         size: stock_broker_toss::request::OrderSize::Quantity(quantity),
         price,
-        confirm_high_value_order: None,
+        confirm_high_value_order: order.confirm_high_value,
     })
 }
 
@@ -179,7 +180,7 @@ fn conditional_spec(
             order_price: None,
         },
         second: None,
-        confirm_high_value_order: None,
+        confirm_high_value_order: stop.confirm_high_value,
     })
 }
 
@@ -251,11 +252,17 @@ fn conditional(item: &model::ConditionalOrderDetailResponse) -> TossConditional 
     ) && !matches!(item.order_type, model::OrderType::Limit)
         && !matches!(item.first.order_side, model::Side::Buy)
         && item.second.is_none();
+    // The one shape a lost answer may adopt (re-audit 5): every code known.
+    let shape_certain = matches!(item.order_kind, model::ConditionalOrderType::Single)
+        && matches!(item.order_type, model::OrderType::Market)
+        && matches!(item.first.order_side, model::Side::Sell)
+        && item.second.is_none();
     TossConditional {
         conditional_id: item.conditional_order_id.clone(),
         symbol: item.symbol.clone(),
         active,
         ours_shape,
+        shape_certain,
         quantity: dec(&item.quantity),
         trigger: item.first.trigger_price.as_ref().map(dec),
     }
@@ -430,6 +437,20 @@ fn push_rows(shared: &Shared, rows: impl IntoIterator<Item = TossOrderRow>) {
     while state.rows.len() > MAX_QUEUED_ROWS {
         state.rows.pop_front();
     }
+}
+
+/// The client-id fingerprint of the credentials in `env_file`: the first 16 hex
+/// of `sha256("<client_id>:<client_secret>")` — the name its token cache file
+/// carries (`toss_token.<fp16>.json`), never a secret (re-audit 3, 6c). The file
+/// is read by that path and nothing else; nothing of it is printed.
+///
+/// # Errors
+///
+/// The credential file refused (file and key named, never a value).
+pub fn client_fingerprint_of(env_file: &Path) -> Result<String, String> {
+    let credentials = stock_broker_toss::config::TossCredentials::load(env_file)
+        .map_err(|error| error.to_string())?;
+    Ok(stock_broker_toss::auth::fingerprint(credentials.client_id(), credentials.client_secret()))
 }
 
 /// The production I/O (module doc).
@@ -1049,9 +1070,42 @@ mod tests {
             tif: TossTif::Day,
             quantity: stock_domain::numeric::Qty::new(10, 0).unwrap(),
             price: Some(stock_domain::numeric::Price::new(71_500, 0).unwrap()),
+            confirm_high_value: None,
         };
         let request = create_request(&order).expect("a valid request");
         assert_eq!(request.body_json(), order.body());
+        // Finding 7: the flag, when the venue states it, is the client's too.
+        let confirmed = TossNewOrder {
+            confirm_high_value: Some(true),
+            ..order
+        };
+        let request = create_request(&confirmed).expect("a valid request");
+        assert_eq!(request.body_json(), confirmed.body());
+        assert_eq!(request.body_json()["confirmHighValueOrder"], true);
+    }
+
+    /// Finding 7: a backup stop's conditional body carries
+    /// `confirmHighValueOrder: true`, created or modified.
+    #[test]
+    fn a_backup_stop_is_confirmed_whatever_its_amount() {
+        let stop = TossBackupStop {
+            client_order_id: super::super::client_order_id("backup"),
+            market: MarketId::Kr,
+            symbol: "005930".to_string(),
+            quantity: stock_domain::numeric::Qty::new(2_000, 0).unwrap(),
+            trigger: stock_domain::numeric::Price::new(68_000, 0).unwrap(),
+            expire_date: "2027-09-15".to_string(),
+            confirm_high_value: Some(true),
+        };
+        let spec = conditional_spec(&stop).expect("a valid spec");
+        let key = stock_broker_toss::request::ClientOrderId::new(&stop.client_order_id).unwrap();
+        let create =
+            stock_broker_toss::request::ConditionalOrderCreateRequest::new(&stop.symbol, &key, &spec)
+                .expect("a valid create");
+        assert_eq!(create.body_json()["confirmHighValueOrder"], true);
+        let modify =
+            stock_broker_toss::request::ConditionalOrderModifyRequest::new(&spec).expect("modify");
+        assert_eq!(modify.body_json()["confirmHighValueOrder"], true);
     }
 
     /// The client's fate rule decides UNKNOWN: a 409 in progress and a 5xx are

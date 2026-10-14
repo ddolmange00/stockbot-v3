@@ -1267,6 +1267,15 @@ impl ExecdDriver {
         !self.lives.is_empty()
     }
 
+    /// The live execd drains (re-audit 4): every live venue cancels its
+    /// account's working `BUY`s first, from its next poll
+    /// (`TossLiveVenue::begin_drain`); protective `SELL`s keep working.
+    pub fn begin_live_drain(&mut self) {
+        for slot in &mut self.lives {
+            slot.venue.begin_drain();
+        }
+    }
+
     /// Hands `account_id`'s live venue the open lots its backup stops protect
     /// (the seam the runtime's lot state feeds — `toss_venue::live_protection_from_rows`
     /// over its `position_state` rows, or the composition's own producer).
@@ -2882,9 +2891,14 @@ impl ExecdDriver {
     /// (CRIT-3): a protective order always may; one that adds risk only on a
     /// clear kill (the account's and the order's scoped ones, read now) and an
     /// account that is ON now — the re-ask may be the first send that reaches
-    /// the broker.
+    /// the broker. What adds risk is judged as the venue's caps judge it
+    /// (`TossLiveVenue::admit_planned`, safety audit LOW (d)): every `BUY` of a
+    /// cash account, whatever its purpose label, and any new-risk purpose
+    /// (re-audit 6a).
     fn reask_gate(&self, live: usize, current: &BookedOrder) -> ReaskGate {
-        if !current.handoff.plan.purpose.is_new_risk() {
+        let adds_risk = current.handoff.order.side() == stock_position::Side::Buy
+            || current.handoff.plan.purpose.is_new_risk();
+        if !adds_risk {
             return ReaskGate::Open;
         }
         let order = &current.handoff.order;
@@ -3067,6 +3081,11 @@ impl ExecdDriver {
             report.intents_driven += 1;
         }
         let (approval, _) = self.lives[live].venue.approval_evidence();
+        // Finding 7: the order's confirmHighValueOrder follows its plan's
+        // origin (`toss_venue::confirm_high_value`), noted before the send.
+        self.lives[live]
+            .venue
+            .note_origin(intent_id, super::toss_venue::order_origin(&order));
         let mut view = LivePreflight::new(
             &self.venues.venues[tape].adapter,
             observed,

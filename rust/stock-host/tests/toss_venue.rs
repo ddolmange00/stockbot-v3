@@ -372,6 +372,12 @@ fn on() -> ApprovalEvidence {
 }
 
 fn drive(world: &mut World, intent: &str, venue: &mut TossLiveVenue) {
+    // As the driver does before a drive (finding 7): the plan's origin.
+    let booked = current(world, intent);
+    venue.note_origin(
+        intent,
+        stock_host::execution::toss_venue::order_origin(&booked),
+    );
     let mut preflight = ScriptAdapter::new(vec![Err("never simulated".into())]);
     let now = world.tick();
     world
@@ -1082,6 +1088,84 @@ fn an_account_turned_off_cancels_its_working_buys_once() {
     assert_eq!(io.with(|s| s.cancels.len()), 1, "once");
 }
 
+/// Re-audit 4: a draining live execd cancels its account's working BUYs at
+/// the next poll, whatever the ON; the status states every BUY that may still
+/// work and whether its cancel is in flight — what a stop waits on.
+#[test]
+fn a_draining_venue_cancels_its_working_buys_first_and_states_them() {
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let id = accepted_buy(&mut world, &io, &mut venue, "t-drain");
+    let at = world.tick().unix_ns;
+    let status = venue.status(&book(&mut world), at);
+    assert!(
+        matches!(&status.working_buys[..], [buy] if buy.intent_id == id && !buy.cancel_sent),
+        "{:?}",
+        status.working_buys
+    );
+    let _ = venue.poll(&book(&mut world), at);
+    assert!(
+        io.with(|s| s.cancels.is_empty()),
+        "ON and not draining: nothing cancelled"
+    );
+    venue.begin_drain();
+    let at = world.tick().unix_ns;
+    let polled = venue.poll(&book(&mut world), at);
+    assert_eq!(io.with(|s| s.cancels.clone()), ["ord-1"]);
+    assert!(
+        polled.anomalies.iter().any(|line| line.contains("drains")),
+        "{:?}",
+        polled.anomalies
+    );
+    let status = venue.status(&book(&mut world), at);
+    assert!(
+        matches!(&status.working_buys[..], [buy] if buy.cancel_sent),
+        "{:?}",
+        status.working_buys
+    );
+    let at = world.tick().unix_ns;
+    let _ = venue.poll(&book(&mut world), at);
+    assert_eq!(io.with(|s| s.cancels.len()), 1, "once");
+}
+
+/// Re-audit 4: an order that worked while the live execd was down (a stop
+/// that ended its task, a crash) may have filled unseen — a filled order is on
+/// no OPEN list — so a restarted venue restates it from its own GET row
+/// before a fill is stepped.
+#[test]
+fn a_restarted_venue_restates_working_orders_from_their_rows() {
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let id = accepted_buy(&mut world, &io, &mut venue, "t-down");
+    let at = world.tick().unix_ns;
+    let seated = book(&mut world);
+    let mut restarted = venue_caps(&io, 10_000_000, 50_000_000);
+    restarted.seat(&seated, &[], at);
+    let order = current(&mut world, &id);
+    assert!(matches!(
+        restarted.check_working(&order, at),
+        WorkingVerdict::Waiting(_)
+    ));
+    assert!(
+        io.with(|s| s.orders_asked.contains(&"ord-1".to_string())),
+        "its row is asked for"
+    );
+    // Its GET row: it filled while nothing watched.
+    let at = world.tick().unix_ns;
+    io.with(|s| {
+        s.rows
+            .push(row("ord-1", TossOrderStatus::Filled, 10, at, false))
+    });
+    let polled = restarted.poll(&seated, at);
+    assert!(polled.fills.is_empty(), "no step from a row across the gap");
+    let WorkingVerdict::Resolve(resolution) = restarted.check_working(&order, at) else {
+        panic!("the row restates the order");
+    };
+    assert_eq!(resolution.cumulative_filled, qty(10));
+}
+
 // ── a SELL while a BUY works on the symbol (safety audit CRIT-4) ─────────────
 
 /// Toss refuses a SELL while a BUY of the account works on the symbol. The
@@ -1165,6 +1249,152 @@ fn a_sell_cancels_the_accounts_working_buy_on_its_symbol_first() {
     );
 }
 
+/// Re-audit 6b: a SELL withheld behind the account's BUY cancels has no time
+/// limit in the venue; past the chain's resend window an operator is told —
+/// once, in the status file — while the chain settles the attempt and the
+/// runtime plans the exit again.
+#[test]
+fn a_sell_withheld_past_the_resend_window_is_told_once() {
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let _buy = accepted_buy(&mut world, &io, &mut venue, "t-buy-held");
+    let sell = limit_plan(
+        "t-sell-held",
+        "lot-1",
+        Side::Sell,
+        5,
+        Purpose::ProtectiveExit,
+        0,
+        20,
+    );
+    let order = order_of(&sell, TimeInForce::Day);
+    let at = world.tick().unix_ns;
+    assert!(matches!(
+        venue.submit(&order, at),
+        BrokerSubmitOutcome::Withdrawn { .. }
+    ));
+    // Within the window: nothing said.
+    venue.poll(&book(&mut world), at + 1);
+    assert!(venue.status(&[], at + 1).operator_notices.is_empty());
+    // Past it: said, once.
+    let past = at + 31_000_000_000;
+    venue.poll(&book(&mut world), past);
+    let notices = venue.status(&[], past).operator_notices;
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|line| line.contains("PROTECTIVE_SELL_WITHHELD") && line.contains("t-sell-held"))
+            .count(),
+        1,
+        "{notices:?}"
+    );
+    venue.poll(&book(&mut world), past + 1);
+    assert_eq!(
+        venue.status(&[], past + 1).operator_notices.len(),
+        notices.len()
+    );
+}
+
+/// Finding 7: Toss refuses an order of ₩1억 or more without
+/// `confirmHighValueOrder`, whatever its side. An automatic BUY within the
+/// owner's per-order cap carries it, a protective SELL always does (by its side,
+/// whatever origin was noted), a BUY whose plan states no origin does not; an
+/// order over Toss's ₩30억 maximum is refused under its own non-retryable code
+/// and told to an operator, never split.
+#[test]
+fn exits_and_automatic_buys_confirm_their_amount_and_the_broker_maximum_is_told() {
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let _buy = accepted_buy(&mut world, &io, &mut venue, "t-confirm-buy");
+    let sent = io.with(|s| s.creates[0].clone());
+    assert_eq!(sent.confirm_high_value, Some(true), "an automatic BUY");
+    assert_eq!(sent.body()["confirmHighValueOrder"], true);
+
+    // A protective SELL on a venue that noted no origin: confirmed by its side.
+    let io = ScriptIo::new();
+    let mut fresh = self::venue(&io, 10_000_000);
+    let sell = limit_plan(
+        "t-confirm-sell",
+        "lot-1",
+        Side::Sell,
+        5,
+        Purpose::ProtectiveExit,
+        0,
+        20,
+    );
+    let order = order_of(&sell, TimeInForce::Day);
+    io.with(|s| s.create_answers = vec![TossSend::Accepted("ord-s".to_string())]);
+    let at = world.tick().unix_ns;
+    assert!(matches!(
+        fresh.submit(&order, at),
+        BrokerSubmitOutcome::Accepted { .. }
+    ));
+    let sent = io.with(|s| s.creates[0].clone());
+    assert_eq!(sent.confirm_high_value, Some(true), "a protective SELL");
+    assert_eq!(sent.body()["confirmHighValueOrder"], true);
+    // A BUY whose plan states no origin: not confirmed on a guess.
+    let unnoted = limit_plan("t-unnoted", "lot-2", Side::Buy, 1, Purpose::Add, 0, 21);
+    let unnoted = order_of(&unnoted, TimeInForce::Day);
+    assert_eq!(fresh.new_order(&unnoted).unwrap().confirm_high_value, None);
+
+    // Over Toss's per-order maximum: its own refusal, never retried, told.
+    io.with(|s| {
+        s.create_answers = vec![TossSend::Refused {
+            status: 422,
+            code: "max-order-amount-exceeded".to_string(),
+            message: String::new(),
+        }]
+    });
+    let big = limit_plan(
+        "t-confirm-big",
+        "lot-1",
+        Side::Sell,
+        5,
+        Purpose::ProtectiveExit,
+        0,
+        22,
+    );
+    let at = world.tick().unix_ns;
+    match fresh.submit(&order_of(&big, TimeInForce::Day), at) {
+        BrokerSubmitOutcome::Refused { refusal, code, .. } => {
+            assert_eq!(refusal, BrokerRefusal::PermanentReject);
+            assert_eq!(code, "MAX_ORDER_AMOUNT_EXCEEDED");
+        }
+        other => panic!("expected its own refusal, got {other:?}"),
+    }
+    assert!(
+        fresh
+            .status(&[], at)
+            .manual_intervention
+            .iter()
+            .any(|line| line.contains("MAX_ORDER_AMOUNT_EXCEEDED")),
+        "an operator is told"
+    );
+}
+
+/// Finding 7: a backup stop is a risk-reducing SELL — its conditional carries
+/// `confirmHighValueOrder: true`, created and modified.
+#[test]
+fn a_backup_stop_confirms_its_amount_created_and_modified() {
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    venue.seat_backups(Vec::new(), WALL_NS);
+    broker_state(&io, 10, Vec::new(), WALL_NS + 1);
+    venue.sync_backup_stops(&[lot("pos-1", 10, 1_000)], &mut ledger, WALL_NS + 2);
+    assert_eq!(
+        io.with(|s| s.conditional_creates[0].confirm_high_value),
+        Some(true)
+    );
+    venue.sync_backup_stops(&[lot("pos-1", 10, 1_100)], &mut ledger, WALL_NS + 3);
+    assert_eq!(
+        io.with(|s| s.conditional_modifies[0].1.confirm_high_value),
+        Some(true)
+    );
+}
+
 // ── the broker-side backup stop ─────────────────────────────────────────────
 
 /// The ledger as the goldens keep it: every write in order.
@@ -1209,6 +1439,7 @@ fn conditional_of_ours(id: &str, shares: i64, trigger: i64) -> TossConditional {
         symbol: SYMBOL.to_string(),
         active: true,
         ours_shape: true,
+        shape_certain: true,
         quantity: TossDec::new(shares.into(), 0),
         trigger: Some(TossDec::new(trigger.into(), 0)),
     }
@@ -1383,15 +1614,16 @@ fn a_restart_adopts_from_the_list_and_never_creates_beside_an_orphan() {
     );
 
     // A fresh venue, an empty ledger, and one of our kind standing at Toss.
+    // (Its own name: a local `venue` shadows the `venue` helper.)
     let io = ScriptIo::new();
-    let mut venue = venue(&io, 10_000_000);
+    let mut fresh = self::venue(&io, 10_000_000);
     let mut ledger = MemLedger::default();
-    venue.seat_backups(Vec::new(), 100);
+    fresh.seat_backups(Vec::new(), 100);
     broker_state(&io, 10, vec![conditional_of_ours("cond-x", 10, 970)], 200);
-    venue.sync_backup_stops(&[lot("pos-1", 10, 1_000)], &mut ledger, 300);
+    fresh.sync_backup_stops(&[lot("pos-1", 10, 1_000)], &mut ledger, 300);
     assert!(io.with(|s| s.conditional_creates.is_empty()));
     assert!(
-        venue
+        fresh
             .status(&[], 300)
             .manual_intervention
             .iter()
@@ -1495,6 +1727,273 @@ fn a_sell_waits_for_its_symbols_conditional_to_be_reduced() {
         venue.submit(&order, at + 2),
         BrokerSubmitOutcome::Accepted { .. }
     ));
+}
+
+/// One day, ns.
+const DAY_NS: i64 = 86_400 * 1_000_000_000;
+/// 2026-09-20 00:00 UTC, a wall instant the expiry dates are judged from.
+const WALL_NS: i64 = 1_789_862_400 * 1_000_000_000;
+
+/// Re-audit 2: a backup stop unchanged for months does not lapse — its
+/// expiry is set well inside the spec's year, and once it is within the
+/// renewal window a modify restates it with a fresh one, its shares and
+/// trigger as they were.
+#[test]
+fn a_backup_stop_near_its_expiry_is_renewed_by_a_modify() {
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    let lots = [lot("pos-1", 10, 1_000)];
+    venue.seat_backups(Vec::new(), WALL_NS);
+    broker_state(&io, 10, Vec::new(), WALL_NS + 1);
+    let outcomes = venue.sync_backup_stops(&lots, &mut ledger, WALL_NS + 2);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Placed { .. }]),
+        "{outcomes:?}"
+    );
+    let placed = io.with(|s| s.conditional_creates[0].clone());
+    assert!(
+        placed.expire_date.as_str() > "2027-09-01",
+        "set far inside the spec's year: {}",
+        placed.expire_date
+    );
+    // Months later, still outside the window: nothing written.
+    let later = WALL_NS
+        + (stock_host::execution::toss_venue::BACKUP_STOP_LIFETIME_DAYS
+            - stock_host::execution::toss_venue::BACKUP_STOP_RENEW_WITHIN_DAYS
+            - 2)
+            * DAY_NS;
+    assert!(
+        venue
+            .sync_backup_stops(&lots, &mut ledger, later)
+            .is_empty()
+    );
+    assert!(io.with(|s| s.conditional_modifies.is_empty()));
+    // Inside the window: renewed — the same shares and trigger, a later expiry.
+    let due = later + 3 * DAY_NS;
+    let outcomes = venue.sync_backup_stops(&lots, &mut ledger, due);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Renewed { expire_date, .. }]
+            if expire_date.as_str() > placed.expire_date.as_str()),
+        "{outcomes:?}"
+    );
+    let (modified, renewed) = io.with(|s| s.conditional_modifies[0].clone());
+    assert_eq!(modified, "cond-1");
+    assert_eq!(
+        (renewed.quantity, renewed.trigger),
+        (placed.quantity, placed.trigger)
+    );
+    assert_eq!(
+        ledger.writes.last(),
+        Some(&(SYMBOL.to_string(), Some(BackupState::Watching)))
+    );
+    // Renewed: nothing more to write.
+    assert!(
+        venue
+            .sync_backup_stops(&lots, &mut ledger, due + 1)
+            .is_empty()
+    );
+}
+
+/// Re-audit 2: a `WATCHING` backup stop a later conditional list no longer
+/// shows (it fired, expired, or was cancelled in the app) is `UNKNOWN`, an
+/// operator is told, the list settles it, and while its lot is open a new one
+/// is placed — never two at once.
+#[test]
+fn a_vanished_backup_stop_is_settled_from_the_list_and_placed_again() {
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    let lots = [lot("pos-1", 10, 1_000)];
+    venue.seat_backups(Vec::new(), WALL_NS);
+    broker_state(&io, 10, Vec::new(), WALL_NS + 1);
+    venue.sync_backup_stops(&lots, &mut ledger, WALL_NS + 2);
+    assert_eq!(io.with(|s| s.conditional_creates.len()), 1);
+    // A list read before the create settled says nothing of it.
+    broker_state(&io, 10, Vec::new(), WALL_NS + 3);
+    assert!(
+        venue
+            .sync_backup_stops(&lots, &mut ledger, WALL_NS + 4)
+            .is_empty()
+    );
+    // The next whole list, well after: it shows the conditional — fine.
+    let shown = WALL_NS + 61_000_000_000;
+    broker_state(&io, 10, vec![conditional_of_ours("cond-1", 10, 970)], shown);
+    assert!(
+        venue
+            .sync_backup_stops(&lots, &mut ledger, shown + 1)
+            .is_empty()
+    );
+    // A later one does not: it vanished.
+    let gone = shown + 61_000_000_000;
+    broker_state(&io, 10, Vec::new(), gone);
+    let outcomes = venue.sync_backup_stops(&lots, &mut ledger, gone + 1);
+    assert!(
+        matches!(&outcomes[..], [
+            BackupOutcome::Vanished { conditional_id, .. },
+            BackupOutcome::Cleared { .. },
+        ] if conditional_id == "cond-1"),
+        "{outcomes:?}"
+    );
+    assert!(
+        ledger
+            .writes
+            .contains(&(SYMBOL.to_string(), Some(BackupState::Unknown))),
+        "UNKNOWN in the ledger first"
+    );
+    assert!(
+        venue
+            .status(&[], gone + 1)
+            .manual_intervention
+            .iter()
+            .any(|line| line.contains("BACKUP_STOP_VANISHED")),
+        "an operator is told"
+    );
+    assert_eq!(
+        io.with(|s| s.conditional_creates.len()),
+        1,
+        "nothing placed beside it while it was unsettled"
+    );
+    // The lot is still open: the next sync places a new one.
+    let outcomes = venue.sync_backup_stops(&lots, &mut ledger, gone + 2);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Placed { .. }]),
+        "{outcomes:?}"
+    );
+    assert_eq!(io.with(|s| s.conditional_creates.len()), 2);
+}
+
+/// Re-audit 5: a lost answer adopts only the conditional that is exactly the
+/// ledger row — our shape, its shares, its trigger. The owner's own manual
+/// conditional on the symbol is stated for an operator and never adopted,
+/// modified or cancelled, and nothing is created beside it.
+#[test]
+fn a_lost_answer_adopts_only_the_exact_conditional_never_the_owners() {
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    venue.seat_backups(Vec::new(), WALL_NS);
+    broker_state(&io, 10, Vec::new(), WALL_NS + 1);
+    venue.sync_backup_stops(&[lot("pos-1", 10, 1_000)], &mut ledger, WALL_NS + 2);
+    // The stop rises and the modify's answer is lost: the row (10 at 1067)
+    // waits for the list.
+    io.with(|s| {
+        s.modify_answer = Some(TossSend::Unknown {
+            stage: "timeout".to_string(),
+        })
+    });
+    let raised = [lot("pos-1", 10, 1_100)];
+    venue.sync_backup_stops(&raised, &mut ledger, WALL_NS + 3);
+    assert_eq!(
+        ledger.writes.last(),
+        Some(&(SYMBOL.to_string(), Some(BackupState::Unknown)))
+    );
+    // The list after the write settled shows the owner's own conditional on
+    // the symbol (5 shares at 900) and nothing like the row: not adopted.
+    let owners = conditional_of_ours("cond-owner", 5, 900);
+    let settled = WALL_NS + 31_000_000_000;
+    broker_state(&io, 10, vec![owners.clone()], settled);
+    let outcomes = venue.sync_backup_stops(&raised, &mut ledger, settled + 1);
+    assert!(
+        outcomes
+            .iter()
+            .any(|outcome| matches!(outcome, BackupOutcome::Cleared { .. })),
+        "{outcomes:?}"
+    );
+    assert!(
+        !outcomes
+            .iter()
+            .any(|outcome| matches!(outcome, BackupOutcome::Adopted { .. })),
+        "{outcomes:?}"
+    );
+    let status = venue.status(&[], settled + 1);
+    assert!(
+        status
+            .operator_notices
+            .iter()
+            .any(|line| line.contains("BACKUP_STOP_FOREIGN") && line.contains("cond-owner")),
+        "{:?}",
+        status.operator_notices
+    );
+    // Nothing created beside it, and once the lot is gone it is not cancelled.
+    venue.sync_backup_stops(&raised, &mut ledger, settled + 2);
+    venue.sync_backup_stops(&[], &mut ledger, settled + 3);
+    assert_eq!(io.with(|s| s.conditional_creates.len()), 1);
+    assert!(
+        io.with(|s| !s.conditional_cancels.contains(&"cond-owner".to_string())
+            && !s.conditional_modifies.iter().any(|(id, _)| id == "cond-owner")),
+        "an order this venue did not place is never touched"
+    );
+
+    // The exact one beside the owner's: adopted; the owner's is stated.
+    let io = ScriptIo::new();
+    let mut second = self::venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    second.seat_backups(Vec::new(), WALL_NS);
+    broker_state(&io, 10, Vec::new(), WALL_NS + 1);
+    second.sync_backup_stops(&[lot("pos-1", 10, 1_000)], &mut ledger, WALL_NS + 2);
+    io.with(|s| {
+        s.modify_answer = Some(TossSend::Unknown {
+            stage: "timeout".to_string(),
+        })
+    });
+    second.sync_backup_stops(&raised, &mut ledger, WALL_NS + 3);
+    broker_state(
+        &io,
+        10,
+        vec![owners, conditional_of_ours("cond-new", 10, 1_067)],
+        settled,
+    );
+    let outcomes = second.sync_backup_stops(&raised, &mut ledger, settled + 1);
+    assert!(
+        outcomes.iter().any(|outcome| matches!(
+            outcome,
+            BackupOutcome::Adopted { conditional_id, .. } if conditional_id == "cond-new"
+        )),
+        "{outcomes:?}"
+    );
+    assert!(
+        second
+            .status(&[], settled + 1)
+            .operator_notices
+            .iter()
+            .any(|line| line.contains("cond-owner"))
+    );
+}
+
+/// Re-audit 5: at the boot's reconcile the whole conditional list is read; one
+/// of our kind on a symbol with no ledger row and no live lot is stated for an
+/// operator — a notice that holds nothing — and never touched.
+#[test]
+fn a_foreign_conditional_found_at_boot_is_stated_and_never_touched() {
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    venue.seat_backups(Vec::new(), WALL_NS);
+    let mut foreign = conditional_of_ours("cond-z", 3, 50_000);
+    foreign.symbol = "000660".to_string();
+    broker_state(&io, 10, vec![foreign], WALL_NS + 1);
+    assert!(
+        venue
+            .sync_backup_stops(&[], &mut ledger, WALL_NS + 2)
+            .is_empty()
+    );
+    let status = venue.status(&[], WALL_NS + 2);
+    assert!(
+        status
+            .operator_notices
+            .iter()
+            .any(|line| line.contains("BACKUP_STOP_FOREIGN") && line.contains("cond-z")),
+        "{:?}",
+        status.operator_notices
+    );
+    assert!(status.backup_outcomes.iter().any(|outcome| matches!(
+        outcome,
+        BackupOutcome::Foreign { conditional_id, .. } if conditional_id == "cond-z"
+    )));
+    assert!(status.manual_intervention.is_empty(), "it holds nothing");
+    assert!(ledger.writes.is_empty());
+    assert!(io.with(|s| s.conditional_cancels.is_empty() && s.conditional_modifies.is_empty()));
 }
 
 /// Without the order sender (a build without `toss-live-order`) nothing is
