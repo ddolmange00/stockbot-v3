@@ -970,6 +970,9 @@ pub fn position_row(position: &Position, read: &InstrumentMap, names: &NameIndex
     let market = read.market(&position.instrument_id);
     let symbol = read.symbol(&position.instrument_id);
     let (name, name_reason) = named(names, market, symbol);
+    // The runner's record beside the reducer, read as the runner reads it.
+    let memory = serde_json::from_value::<ManageMemory>(position.sidecar.clone())
+        .map_err(|error| error.to_string());
     let mut row = json!({
         "position_id": position.position_id,
         "account_id": position.account_id,
@@ -989,14 +992,13 @@ pub fn position_row(position: &Position, read: &InstrumentMap, names: &NameIndex
         "avg_price": fixed(state.avg_price()),
         "cost_basis": fixed(state.cost_basis()),
         "stop": state.stop().map(fixed),
-        // The lot's entry-frozen invalidation line `X` (`manage.rs`
-        // `entry_structure_lo`, in the sidecar): the desk shows E / X / H.
-        "x": position
-            .sidecar
-            .get("entry_structure_lo")
-            .and_then(|value| {
-                serde_json::from_value::<stock_domain::numeric::Fixed>(value.clone()).ok()
-            })
+        // The lot's entry-frozen invalidation line `X`, read through the runner's own
+        // accessor (`ManageMemory::entry_structure_lo` — never a raw sidecar path, whose
+        // shape is the runner's): the desk shows E / X / H.
+        "x": memory
+            .as_ref()
+            .ok()
+            .and_then(ManageMemory::entry_structure_lo)
             .map(fixed),
         "initial_stop": state.initial_stop().map(fixed),
         "initial_risk_1r": fixed(state.initial_risk_1r()),
@@ -1017,7 +1019,7 @@ pub fn position_row(position: &Position, read: &InstrumentMap, names: &NameIndex
     if let Value::Object(map) = &mut row {
         scenario_now(map, position, held);
     }
-    reason_position(&mut row, position);
+    reason_position(&mut row, position, memory.as_ref().err());
     row
 }
 
@@ -1320,14 +1322,10 @@ fn reason_candidate(row: &mut Value, candidate: &Candidate, families_given: bool
 }
 
 /// Why each blank cell of a position row ([`position_row`]) is blank.
-fn reason_position(row: &mut Value, position: &Position) {
+/// `memory_error` = why the runner's record beside the reducer did not read as `ManageMemory`.
+fn reason_position(row: &mut Value, position: &Position, memory_error: Option<&String>) {
     let state = &position.state;
     let name_why = row["blank_reason"].as_str().map(str::to_string);
-    // `x` is blank when the sidecar froze no line, or froze one that is no price.
-    let frozen_x = position
-        .sidecar
-        .get("entry_structure_lo")
-        .filter(|value| !value.is_null());
     blank::reason_nulls(row, |key| match key {
         "symbol" | "name" => name_blank(name_why.as_deref()),
         "mark" => blank::not_ready(
@@ -1337,11 +1335,14 @@ fn reason_position(row: &mut Value, position: &Position) {
             "",
         ),
         "protection_due_at" => blank::not_applicable("무장된 보호 행동 없음 — 보호 기한 없음"),
-        "x" => match frozen_x {
+        // `x` is blank when the record froze no line, or when the record does not read.
+        "x" => match memory_error {
             None => blank::not_applicable("이 로트는 진입 때 구조 무효선 X 를 얼리지 않음"),
-            Some(value) => blank::unjudgeable(
-                format!("사이드카의 entry_structure_lo 를 가격으로 읽지 못함: {value}"),
-                "runtime.sqlite position_state sidecar_json entry_structure_lo",
+            Some(error) => blank::unjudgeable(
+                format!(
+                    "러너 관리 기록(sidecar)을 ManageMemory 로 읽지 못함 — 구조 무효선 X 를 읽지 못함: {error}"
+                ),
+                "runtime.sqlite position_state sidecar_json",
                 "형식 오류",
             ),
         },
