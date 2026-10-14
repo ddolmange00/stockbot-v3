@@ -114,32 +114,33 @@ const overlap = {
   common: [{ key: 'US-000000015', instrument_id: 'US-000000015', ticker: 'AAPL', issuer_name: 'Apple Inc', weight_a: { raw: 692, scale: 2, n: 1 }, weight_b: { raw: 881, scale: 2, n: 1 } }],
 };
 
-// 섹터 모델(§3) — 계획서에 예시 JSON 이 없어 스키마대로 최소 한 벌(첫 분기 = 직전 없음, 둘째 분기 = 흐름).
+// 섹터 모델(§3, 8f 6fbf07a96 · 계획 049e9b37f) — 스키마대로 최소 한 벌(첫 분기 = 직전 없음, 둘째 분기 = 흐름).
 const sector = {
   schema: 'ui.nport_sector_flow.v1',
   market: 'US',
   as_of_ns: 1791900000000000000,
-  computed: { data_set: '2026q3', available_at_ns: 1791389601000000000 },
+  computed: { computed_on: '2026-10-08', available_at_ns: 1791389601000000000, source_revision: 'source=sec_nport/period=2026q3@4' },
   lag: '가장 늦은 보고일 2026-07-31, 데이터셋 공개 2026-10-07. 보고일부터 공개까지 약 68일 늦은 자료입니다.',
   coverage_gaps: [{ data_set: '2025q4', affects_report_dates_through: '2025-12-31' }],
   taxonomy: { file: 'config/atlas_taxonomy.v1.json', version: '1.1.0' },
   price_basis: 'IMPLIED_NPORT_VALUE_PER_SHARE',
   price_basis_text: '각 펀드가 그 보고에 적은 종목 가치 ÷ 주식 수',
   quarters: [
-    { quarter: '2026q1', funds: 9800, in_progress: false },
-    { quarter: '2026q2', funds: 7100, in_progress: true },
+    { quarter: '2026q1', funds: 9800, panel_funds: 0, in_progress: false },
+    { quarter: '2026q2', funds: 7100, panel_funds: 6600, in_progress: true },
   ],
   sectors: [
     {
       sector: 'TECH',
       name: '정보기술',
       points: [
-        { quarter: '2026q1', value_usd: { raw: 9000000000000, scale: 0, n: 90000 }, share: { value: 0.31 }, share_change: { missing: 'NO_PREVIOUS_QUARTER', detail: 'first quarter' }, holders: 9100, instruments: 640, value_change: { missing: 'NO_PREVIOUS_QUARTER', detail: 'first quarter' }, flow_usd: { missing: 'NO_PREVIOUS_QUARTER', detail: 'first quarter' }, flow_pct: { missing: 'NO_PREVIOUS_QUARTER', detail: 'first quarter' }, panel_funds: 0, drivers: [] },
-        { quarter: '2026q2', value_usd: { raw: 9400000000000, scale: 0, n: 71000 }, share: { value: 0.322 }, share_change: { value: 0.012 }, holders: 6900, instruments: 630, value_change: { value: { raw: 400000000000, scale: 0, n: 0 } }, flow_usd: { value: 52000000000 }, flow_pct: { value: 0.0061 }, panel_funds: 6500, drivers: [{ instrument_id: 'US-000000015', ticker: 'AAPL', flow_usd: 9100000000, shares_change: 41000000 }] },
+        { quarter: '2026q1', value_usd: { raw: 9000000000000, scale: 0, n: 90000 }, share: { value: 0.31 }, share_change: { missing: 'NO_PREVIOUS_QUARTER', detail: 'first quarter' }, holders: 9100, instruments: 640, value_change: { missing: 'NO_PREVIOUS_QUARTER', detail: 'first quarter' }, flow_usd: { missing: 'NO_PREVIOUS_QUARTER', detail: 'first quarter' }, flow_pct: { missing: 'NO_PREVIOUS_QUARTER', detail: 'first quarter' }, panel_funds: 0, unpriced: 0, drivers: [] },
+        { quarter: '2026q2', value_usd: { raw: 9400000000000, scale: 0, n: 71000 }, share: { value: 0.322 }, share_change: { value: 0.012 }, holders: 6900, instruments: 630, value_change: { value: { raw: 400000000000, scale: 0, n: 0 } }, flow_usd: { value: 52000000000 }, flow_pct: { value: 0.0061 }, panel_funds: 6500, unpriced: 12, drivers: [{ instrument_id: 'US-000000015', ticker: 'AAPL', flow_usd: 9100000000, shares_change: 41000000 }] },
       ],
     },
   ],
   unmapped: [{ quarter: '2026q2', value_usd: { raw: 120000000000, scale: 0, n: 900 }, instruments: 310 }],
+  missing: null,
 };
 
 describe('N-PORT 가드(plan/UI.md §26)', () => {
@@ -177,7 +178,30 @@ describe('N-PORT 가드(plan/UI.md §26)', () => {
     expect(q1.share_change.missing).toBe('NO_PREVIOUS_QUARTER');
     expect(q2.flow_pct.value).toBe(0.0061);
     expect(q2.drivers[0].ticker).toBe('AAPL');
-    expect(s.taxonomy.version).toBe('1.1.0');
+    expect(s.taxonomy?.version).toBe('1.1.0');
+    expect(q2.unpriced).toBe(12);
+    expect(s.quarters[1].panel_funds).toBe(6600);
+
+    // 계산이 아직 없으면 까닭과 빈 목록.
+    const none = { ...sector, computed: null, taxonomy: null, quarters: [], sectors: [], unmapped: [], missing: { missing: 'NO_SECTOR_COMPUTATION', detail: 'none knowable' } };
+    const n = parseSectorFlow(wrap('ui.nport_sector_flow.v1', none)).data;
+    expect(n.missing?.missing).toBe('NO_SECTOR_COMPUTATION');
+    expect(n.computed).toBeNull();
+
+    // 계열의 점이 분기와 어긋나면(한 분기 빠짐) 멈춘다 — 화면이 맞춰 끼우지 않는다.
+    const short = structuredClone(sector);
+    short.sectors[0].points = short.sectors[0].points.slice(1);
+    expect(() => parseSectorFlow(wrap('ui.nport_sector_flow.v1', short))).toThrow();
+  });
+
+  it('2^53 을 넘는 정확한 수는 정수 문자열로도 읽는다(소수 9–12 자리 원문 — 8f 10-15)', () => {
+    const big = structuredClone(spy);
+    big.top[0].value_usd = { raw: '3668441000123456789', scale: 9, n: 1 } as never;
+    const f = parseFundView(wrap('ui.nport_fund.v1', big)).data;
+    expect(usdText(f.top[0].value_usd)).toBe('$3.67B');
+    const bad = structuredClone(spy);
+    bad.top[0].value_usd = { raw: '3.5e9', scale: 0, n: 1 } as never;
+    expect(() => parseFundView(wrap('ui.nport_fund.v1', bad))).toThrow();
   });
 
   it('계약이 어긋나면 멈춘다 — 값과 없음이 함께 · 모르는 상태 · 다른 스키마', () => {

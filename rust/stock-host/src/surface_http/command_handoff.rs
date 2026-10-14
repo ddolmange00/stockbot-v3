@@ -35,11 +35,17 @@
 //! `settled: true`) when there is one, else the requested one. Absent when the link states none.
 //!
 //! An order's `refusal` is its head as the runner reads it; `refusal_detail` is the venue's own
-//! code under that head when the desk words one ([`DETAIL_CODES`] — safety audit #6 LOW-2:
+//! code under that head when the desk words one (`composition::manage::REFUSAL_DETAIL_CODES` — the
+//! runtime's list, safety audit #6 LOW-2:
 //! `OPPOSITE_BUY_KEPT` under `OPPOSITE_ORDER_PENDING`, a SELL not sent for a BUY a person placed or
 //! one of unstated origin, which only the system's protective exit cancels). Then the block carries
 //! `kept_buys`: the account's BUYs on the pair the runtime holds not ended now (`human` = a
 //! person's, `working`, `cancelling`, price and shares) — the one to cancel for the SELL to go.
+//!
+//! A person's `REDUCE` / `EXIT` whose sell was refused waits (de e100ea4c4, `human_handoff_waits`:
+//! `code` the refusal's head, `cause` = `"<detail>: <intent id>"`): its `WAITING` block carries that
+//! sell as `order` (its head and detail as above) and, for `OPPOSITE_BUY_KEPT`, `kept_buys` the
+//! same way — the receipt says which BUY holds the protective sell.
 //!
 //! A file before generation 26 has no `code` column: its rows read with `code` null (only
 //! protective handoffs then — no `ISSUED` or `REFUSED` row exists before it).
@@ -50,6 +56,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use stock_execution::{OrderEvent, OrderRecord};
 use stock_runtime::human::HumanSide;
+
+use crate::composition::manage::refusal_detail;
 
 use super::blank;
 use super::runtime::read::{self, fixed};
@@ -265,30 +273,7 @@ fn read_handoff(
     if let (Some(o), Some((_, Some(detail)))) = (&order, &refusal)
         && detail == crate::execution::toss_venue::OPPOSITE_BUY_KEPT
     {
-        let intent = o.intent();
-        match crate::service::durable::control::human_orders(
-            conn,
-            intent.account_id(),
-            intent.instrument_id().as_str(),
-        ) {
-            Ok(rows) => {
-                block["kept_buys"] = Value::Array(
-                    rows.iter()
-                        .filter(|row| row.order.side == HumanSide::Buy)
-                        .map(kept_buy)
-                        .collect(),
-                );
-            }
-            Err(error) => {
-                block["kept_buys"] = Value::Null;
-                block["kept_buys_blank_reason"] = blank::error(
-                    "같은 종목에 걸린 매수를 읽지 못함",
-                    "runtime.sqlite execution_intents",
-                    &error.to_string(),
-                    None,
-                );
-            }
-        }
+        put_kept_buys(conn, o, &mut block);
     }
     // A person's add raises the lot's 1R: "위험 예산 X → Y" from its PM link.
     if resolution == "ISSUED" && cause.starts_with("pm:") {
@@ -398,7 +383,10 @@ fn waiting(conn: &Connection, command_id: &str) -> rusqlite::Result<Option<Value
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    Ok(row.map(|(code, cause, since_ns, updated_at_ns)| {
+    let Some((code, cause, since_ns, updated_at_ns)) = row else {
+        return Ok(None);
+    };
+    let mut block = {
         json!({
             "resolution": null,
             "resolution_blank_reason": blank::not_ready(
@@ -417,18 +405,82 @@ fn waiting(conn: &Connection, command_id: &str) -> rusqlite::Result<Option<Value
             "order": null,
             "order_blank_reason": blank::not_applicable("기다리는 중 — 아직 주문이 나가지 않음"),
         })
-    }))
+    };
+    // A person's protective command whose sell was refused (de e100ea4c4): `cause` names that sell
+    // — `"<detail>: <intent id>"`, the intent all after the first `": "`. A brake's cause names no
+    // order the runtime holds, and stays as it is.
+    if let Some((detail, intent_id)) = cause.split_once(": ") {
+        let record: Option<String> = conn
+            .query_row(
+                "SELECT record_json FROM execution_intents WHERE intent_id = ?1",
+                params![intent_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(text) = record {
+            match serde_json::from_str::<OrderRecord>(&text) {
+                Ok(order) => {
+                    let refusal = refusal_of(conn, intent_id)?;
+                    block["order"] = order_value(
+                        &order,
+                        intent_id,
+                        false,
+                        refusal.as_ref().map(|(head, _)| head.as_str()),
+                        refusal.as_ref().and_then(|(_, detail)| detail.as_deref()),
+                    );
+                    block["order_blank_reason"] = Value::Null;
+                    if detail == crate::execution::toss_venue::OPPOSITE_BUY_KEPT {
+                        put_kept_buys(conn, &order, &mut block);
+                    }
+                }
+                Err(error) => {
+                    block["order_blank_reason"] = blank::error(
+                        "거부된 매도의 주문 기록을 읽지 못함",
+                        "runtime.sqlite execution_intents.record_json",
+                        &error.to_string(),
+                        None,
+                    );
+                }
+            }
+        }
+    }
+    Ok(Some(block))
 }
 
-/// The venue's own codes under a refusal's head the desk words (module doc): a SELL not sent for a
-/// BUY it must not cancel (safety audit #6 LOW-2).
-const DETAIL_CODES: [&str; 1] = [crate::execution::toss_venue::OPPOSITE_BUY_KEPT];
+/// `kept_buys` of a SELL the venue did not send for a BUY it must not cancel (module doc): the
+/// account's BUYs on the pair the runtime holds not ended now, or why they do not read.
+fn put_kept_buys(conn: &Connection, order: &OrderRecord, block: &mut Value) {
+    let intent = order.intent();
+    match crate::service::durable::control::human_orders(
+        conn,
+        intent.account_id(),
+        intent.instrument_id().as_str(),
+    ) {
+        Ok(rows) => {
+            block["kept_buys"] = Value::Array(
+                rows.iter()
+                    .filter(|row| row.order.side == HumanSide::Buy)
+                    .map(kept_buy)
+                    .collect(),
+            );
+        }
+        Err(error) => {
+            block["kept_buys"] = Value::Null;
+            block["kept_buys_blank_reason"] = blank::error(
+                "같은 종목에 걸린 매수를 읽지 못함",
+                "runtime.sqlite execution_intents",
+                &error.to_string(),
+                None,
+            );
+        }
+    }
+}
 
 /// The last preflight denial or broker refusal recorded for `intent_id`, read as the runner reads
 /// it (`composition::manage::refusal_code`, de 1be10cb80): a deny's `reason`, a broker refusal of
 /// its own, a venue's own code under its class (`PERMANENT_REJECT: APBK0919`) — never the raw
 /// record, so the desk words it from the registry — with the venue's detail code under it when
-/// the desk words one ([`refusal_detail`]).
+/// the desk words one (`composition::manage::refusal_detail`, the runtime's rule).
 fn refusal_of(
     conn: &Connection,
     intent_id: &str,
@@ -452,15 +504,7 @@ fn refusal_of(
     Ok(last)
 }
 
-/// The broker rejection record's `code` (`service::durable::chain::broker_rejection`) when it is
-/// one of [`DETAIL_CODES`]; a deny, a raw venue code and an unreadable record state none.
-fn refusal_detail(reason: &str) -> Option<String> {
-    let record: Value = serde_json::from_str(reason).ok()?;
-    let code = record.get("code")?.as_str()?;
-    DETAIL_CODES.contains(&code).then(|| code.to_owned())
-}
-
-/// One BUY of the pair a refused SELL names ([`DETAIL_CODES`]): as an `ORDER` command evaluates it.
+/// One BUY of the pair a refused SELL names (`OPPOSITE_BUY_KEPT`): as an `ORDER` command evaluates it.
 fn kept_buy(row: &crate::service::durable::control::HumanOrderRow) -> Value {
     let order = &row.order;
     let mut value = json!({
@@ -921,6 +965,27 @@ mod tests {
         );
         assert!(block["kept_buys"].is_null(), "{block}");
         assert!(block["kept_buys_blank_reason"].is_object(), "{block}");
+
+        // de e100ea4c4: a person's EXIT waits on that refused sell — the cause names it, the
+        // WAITING block carries it with its detail and the pair's BUYs (their reason here).
+        conn.execute_batch(
+            "CREATE TABLE human_handoff_waits (command_id TEXT PRIMARY KEY, account_id TEXT, code TEXT, \
+             cause TEXT, since_ns INTEGER, updated_at_ns INTEGER);
+             INSERT INTO human_execution_handoffs (command_id) VALUES ('desk-p');
+             INSERT INTO human_handoff_waits VALUES ('desk-p', 'KR-LIVE-1', 'OPPOSITE_ORDER_PENDING', \
+             'OPPOSITE_BUY_KEPT: i-sell', 1800000000000000000, 1800000000000000000);",
+        )
+        .unwrap();
+        let (wait, _) = HandoffReader::open(&dir).handoff("desk-p", false, true, None);
+        assert_eq!(wait["reading"], "WAITING", "{wait}");
+        assert_eq!(wait["code"], "OPPOSITE_ORDER_PENDING");
+        assert_eq!(wait["order"]["intent_id"], "i-sell", "{wait}");
+        assert_eq!(
+            wait["order"]["refusal_detail"], "OPPOSITE_BUY_KEPT",
+            "{wait}"
+        );
+        assert!(wait["order_blank_reason"].is_null(), "{wait}");
+        assert!(wait["kept_buys_blank_reason"].is_object(), "{wait}");
 
         assert_eq!(
             refusal_detail(r#"{"reason":"LIVE_OFF","detail":"KR-LIVE-1 was never turned ON"}"#),

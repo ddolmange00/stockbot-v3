@@ -3,6 +3,8 @@
  * docs/research/2026-10-15-nport-analysis-models.md). 화면은 계산하지 않는다: 합 · 비율 · 상태 · 집중도 · 흐름은 전부 서버 값이고, 여기는
  * 모양만 확인해 옮긴다.
  * - `Exact {raw, scale, n}` = raw ÷ 10^scale(정규화된 정확한 수), raw 가 null 이면 숫자가 하나도 없었음(n = 숫자였던 보유 행 수).
+ *   raw 는 2^53 을 넘을 수 있다(N-PORT 가 소수 9–12 자리로 적은 값 하나 — 8f 10-15). 화면은 자리만 옮겨 네 자리 안팎으로 보이므로 수 ·
+ *   숫자 문자열 둘 다 읽고 그 이상의 정밀도를 쓰지 않는다(계산 없음 — 합 · 비율은 서버 값).
  * - `Measured` = `{value}` 또는 `{missing, detail}` — 0–1 비율과 `*_pct`(이미 퍼센트)를 섞지 않는다(§26.0).
  * - 국장은 같은 스키마 이름에 `market: "KR"` 로 온다(원천 = KIS ETF 구성종목, 들어오기 전에는 화면이 요청하지 않는다).
  */
@@ -62,11 +64,20 @@ function int(value: unknown, path: string): number {
   return n;
 }
 
+/** 정확한 수의 정수부(raw) — JSON 수 또는 정수 문자열(2^53 을 넘는 값). 표시용 double 로만 옮긴다. */
+function rawInt(value: unknown, path: string): number {
+  if (typeof value === 'string') {
+    if (!/^-?\d+$/.test(value)) fail(path, '정수 문자열', value);
+    return Number(value);
+  }
+  return int(value, path);
+}
+
 export function parseExact(value: unknown, path: string): Exact {
   const o = obj(value, path);
   const raw = has(o, 'raw', path);
   return {
-    raw: raw === null ? null : int(raw, `${path}.raw`),
+    raw: raw === null ? null : rawInt(raw, `${path}.raw`),
     scale: int(has(o, 'scale', path), `${path}.scale`),
     n: int(has(o, 'n', path), `${path}.n`),
   };
@@ -74,7 +85,7 @@ export function parseExact(value: unknown, path: string): Exact {
 
 function parseScaled(value: unknown, path: string): Scaled {
   const o = obj(value, path);
-  return { raw: int(has(o, 'raw', path), `${path}.raw`), scale: int(has(o, 'scale', path), `${path}.scale`) };
+  return { raw: rawInt(has(o, 'raw', path), `${path}.raw`), scale: int(has(o, 'scale', path), `${path}.scale`) };
 }
 
 /** `{value}` · `{missing, detail}` — 둘 다 아니거나 둘 다면 계약 위반. */
@@ -435,9 +446,13 @@ export function parseOverlap(raw: unknown): OverlapEnvelope {
 }
 
 // ─────────────────────────────── ui.nport_sector_flow.v1 ───────────────────────────────
+// 8f stock_analysis::nport_sector(6fbf07a96 · 계획 §3 049e9b37f) — N-PORT 실행 뒤 한 번 계산해 분석 레이크에 둔 섹터 × 보고분기 표.
+// 계열마다 `quarters[]` 와 같은 순서 · 같은 수의 점(그 분기에 없는 섹터는 value_usd raw null · holders 0) — 어긋나면 계약 위반.
+// 섹터 순서 = 가장 늦은 분기의 가치 큰 순(서버). 계산이 없으면 `missing`(NO_SECTOR_COMPUTATION) 과 빈 목록.
 
 export interface SectorPoint {
   quarter: string;
+  /** 그 분기 섹터 가치 합 — 그 분기에 섹터가 없으면 raw null. */
   value_usd: Exact;
   /** 섹터가 정해진 전체 가치 대비 0–1. */
   share: Measured<number>;
@@ -450,79 +465,118 @@ export interface SectorPoint {
   flow_usd: Measured<number>;
   /** 흐름 ÷ 패널의 직전 분기 섹터 가치(0–1 단위). */
   flow_pct: Measured<number>;
+  /** 두 분기 중 한쪽에서라도 이 섹터를 든 패널 펀드 수. */
   panel_funds: number;
+  /** 값을 매기지 못한 패널 위치(펀드 × 종목) 수. */
+  unpriced: number;
   drivers: { instrument_id: string; ticker: string | null; flow_usd: number; shares_change: number }[];
+}
+
+export interface QuarterInfo {
+  quarter: string;
+  /** 그 분기에 산 보고가 있는 펀드 수. */
+  funds: number;
+  /** 그중 직전 분기에도 보고한 펀드(패널) 수 — 첫 분기는 0. */
+  panel_funds: number;
+  /** 보고 창이 아직 공개 자료로 다 덮이지 않음(펀드가 더 늘어난다). */
+  in_progress: boolean;
 }
 
 export interface SectorFlowData {
   market: (typeof MARKETS)[number];
   as_of_ns: number;
-  computed: { data_set: string; available_at_ns: number };
+  /** 읽은 계산(그 지식 순간의 UTC 날 · 공개 순간 · 읽은 기여 파티션 — 출처 문장) — 계산이 없으면 null. */
+  computed: { computed_on: string; available_at_ns: number; source_revision: string } | null;
   lag: string;
   coverage_gaps: CoverageGap[];
-  taxonomy: { file: string; version: string | null };
+  /** 섹터 분류표(손으로 올리는 판, PIT 아님) — 계산이 없으면 null. */
+  taxonomy: { file: string; version: string } | null;
   price_basis: string;
   price_basis_text: string;
-  quarters: { quarter: string; funds: number; in_progress: boolean }[];
+  quarters: QuarterInfo[];
   sectors: { sector: string; name: string; points: SectorPoint[] }[];
   unmapped: { quarter: string; value_usd: Exact; instruments: number }[];
+  /** 보일 것이 없는 까닭(NO_SECTOR_COMPUTATION). */
+  missing: Missing | null;
 }
 
 function parseSectorFlowData(value: unknown, path: string): SectorFlowData {
   const o = obj(value, path);
   sameSchema(o, path, NPORT_SCHEMA.sector);
-  const computed = obj(has(o, 'computed', path), `${path}.computed`);
-  const taxonomy = obj(has(o, 'taxonomy', path), `${path}.taxonomy`);
+  const computed = has(o, 'computed', path);
+  const taxonomy = has(o, 'taxonomy', path);
+  const quarters = list(has(o, 'quarters', path), `${path}.quarters`, (q, p) => {
+    const qo = obj(q, p);
+    const progress = has(qo, 'in_progress', p);
+    if (typeof progress !== 'boolean') fail(`${p}.in_progress`, '불리언', progress);
+    return {
+      quarter: str(has(qo, 'quarter', p), `${p}.quarter`),
+      funds: int(has(qo, 'funds', p), `${p}.funds`),
+      panel_funds: int(has(qo, 'panel_funds', p), `${p}.panel_funds`),
+      in_progress: progress,
+    };
+  });
+  const order = quarters.map((q) => q.quarter);
   return {
     market: oneOf(has(o, 'market', path), `${path}.market`, MARKETS),
     as_of_ns: num(has(o, 'as_of_ns', path), `${path}.as_of_ns`),
-    computed: { data_set: str(has(computed, 'data_set', `${path}.computed`), `${path}.computed.data_set`), available_at_ns: num(has(computed, 'available_at_ns', `${path}.computed`), `${path}.computed.available_at_ns`) },
+    computed:
+      computed === null
+        ? null
+        : (() => {
+            const c = obj(computed, `${path}.computed`);
+            const cp = `${path}.computed`;
+            return { computed_on: str(has(c, 'computed_on', cp), `${cp}.computed_on`), available_at_ns: num(has(c, 'available_at_ns', cp), `${cp}.available_at_ns`), source_revision: str(has(c, 'source_revision', cp), `${cp}.source_revision`) };
+          })(),
     lag: str(has(o, 'lag', path), `${path}.lag`),
     coverage_gaps: parseGaps(has(o, 'coverage_gaps', path), `${path}.coverage_gaps`),
-    taxonomy: { file: str(has(taxonomy, 'file', `${path}.taxonomy`), `${path}.taxonomy.file`), version: strOrNull(has(taxonomy, 'version', `${path}.taxonomy`), `${path}.taxonomy.version`) },
+    taxonomy:
+      taxonomy === null
+        ? null
+        : (() => {
+            const t = obj(taxonomy, `${path}.taxonomy`);
+            return { file: str(has(t, 'file', `${path}.taxonomy`), `${path}.taxonomy.file`), version: str(has(t, 'version', `${path}.taxonomy`), `${path}.taxonomy.version`) };
+          })(),
     price_basis: str(has(o, 'price_basis', path), `${path}.price_basis`),
     price_basis_text: str(has(o, 'price_basis_text', path), `${path}.price_basis_text`),
-    quarters: list(has(o, 'quarters', path), `${path}.quarters`, (q, p) => {
-      const qo = obj(q, p);
-      const progress = has(qo, 'in_progress', p);
-      if (typeof progress !== 'boolean') fail(`${p}.in_progress`, '불리언', progress);
-      return { quarter: str(has(qo, 'quarter', p), `${p}.quarter`), funds: int(has(qo, 'funds', p), `${p}.funds`), in_progress: progress };
-    }),
+    quarters,
     sectors: list(has(o, 'sectors', path), `${path}.sectors`, (s, p) => {
       const so = obj(s, p);
-      return {
-        sector: str(has(so, 'sector', p), `${p}.sector`),
-        name: str(has(so, 'name', p), `${p}.name`),
-        points: list(has(so, 'points', p), `${p}.points`, (pt, pp) => {
-          const po = obj(pt, pp);
-          return {
-            quarter: str(has(po, 'quarter', pp), `${pp}.quarter`),
-            value_usd: parseExact(has(po, 'value_usd', pp), `${pp}.value_usd`),
-            share: parseMeasured(has(po, 'share', pp), `${pp}.share`, ratio),
-            share_change: parseMeasured(has(po, 'share_change', pp), `${pp}.share_change`, ratio),
-            holders: int(has(po, 'holders', pp), `${pp}.holders`),
-            instruments: int(has(po, 'instruments', pp), `${pp}.instruments`),
-            value_change: parseMeasured(has(po, 'value_change', pp), `${pp}.value_change`, parseExact),
-            flow_usd: parseMeasured(has(po, 'flow_usd', pp), `${pp}.flow_usd`, ratio),
-            flow_pct: parseMeasured(has(po, 'flow_pct', pp), `${pp}.flow_pct`, ratio),
-            panel_funds: int(has(po, 'panel_funds', pp), `${pp}.panel_funds`),
-            drivers: list(has(po, 'drivers', pp), `${pp}.drivers`, (d, dp) => {
-              const dobj = obj(d, dp);
-              return {
-                instrument_id: str(has(dobj, 'instrument_id', dp), `${dp}.instrument_id`),
-                ticker: strOrNull(has(dobj, 'ticker', dp), `${dp}.ticker`),
-                flow_usd: num(has(dobj, 'flow_usd', dp), `${dp}.flow_usd`),
-                shares_change: num(has(dobj, 'shares_change', dp), `${dp}.shares_change`),
-              };
-            }),
-          };
-        }),
-      };
+      const points = list(has(so, 'points', p), `${p}.points`, (pt, pp) => {
+        const po = obj(pt, pp);
+        return {
+          quarter: str(has(po, 'quarter', pp), `${pp}.quarter`),
+          value_usd: parseExact(has(po, 'value_usd', pp), `${pp}.value_usd`),
+          share: parseMeasured(has(po, 'share', pp), `${pp}.share`, ratio),
+          share_change: parseMeasured(has(po, 'share_change', pp), `${pp}.share_change`, ratio),
+          holders: int(has(po, 'holders', pp), `${pp}.holders`),
+          instruments: int(has(po, 'instruments', pp), `${pp}.instruments`),
+          value_change: parseMeasured(has(po, 'value_change', pp), `${pp}.value_change`, parseExact),
+          flow_usd: parseMeasured(has(po, 'flow_usd', pp), `${pp}.flow_usd`, ratio),
+          flow_pct: parseMeasured(has(po, 'flow_pct', pp), `${pp}.flow_pct`, ratio),
+          panel_funds: int(has(po, 'panel_funds', pp), `${pp}.panel_funds`),
+          unpriced: int(has(po, 'unpriced', pp), `${pp}.unpriced`),
+          drivers: list(has(po, 'drivers', pp), `${pp}.drivers`, (d, dp) => {
+            const dobj = obj(d, dp);
+            return {
+              instrument_id: str(has(dobj, 'instrument_id', dp), `${dp}.instrument_id`),
+              ticker: strOrNull(has(dobj, 'ticker', dp), `${dp}.ticker`),
+              flow_usd: num(has(dobj, 'flow_usd', dp), `${dp}.flow_usd`),
+              shares_change: num(has(dobj, 'shares_change', dp), `${dp}.shares_change`),
+            };
+          }),
+        };
+      });
+      // 8f: 계열마다 분기마다 점 하나, quarters 와 같은 순서 — 화면이 맞춰 끼우지 않는다.
+      const got = points.map((x) => x.quarter);
+      if (got.length !== order.length || got.some((q, i) => q !== order[i])) fail(`${p}.points`, `분기 ${order.join(',')} 순서의 점`, got.join(','));
+      return { sector: str(has(so, 'sector', p), `${p}.sector`), name: str(has(so, 'name', p), `${p}.name`), points };
     }),
     unmapped: list(has(o, 'unmapped', path), `${path}.unmapped`, (u, p) => {
       const uo = obj(u, p);
       return { quarter: str(has(uo, 'quarter', p), `${p}.quarter`), value_usd: parseExact(has(uo, 'value_usd', p), `${p}.value_usd`), instruments: int(has(uo, 'instruments', p), `${p}.instruments`) };
     }),
+    missing: parseMissing(has(o, 'missing', path), `${path}.missing`),
   };
 }
 
@@ -530,6 +584,11 @@ export type SectorFlowEnvelope = Envelope<typeof NPORT_SCHEMA.sector, SectorFlow
 
 export function parseSectorFlow(raw: unknown): SectorFlowEnvelope {
   return parseEnvelope(raw, NPORT_SCHEMA.sector, parseSectorFlowData);
+}
+
+/** `ui.nport_sector_flow.v1` 주소(8f — 시장 하나, 계산해 둔 표를 읽는다). */
+export function sectorFlowPath(market: 'KR' | 'US'): string {
+  return `/api/v1/atlas/fund-positioning?market=${market}`;
 }
 
 // ─────────────────────────────── 값 읽기(표시만) ───────────────────────────────

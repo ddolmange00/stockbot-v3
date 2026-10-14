@@ -20,6 +20,7 @@
   import { atlasSelection } from '../selection.svelte';
   import { botLine, connected, groupLabel, mcapText } from '../view';
   import { axisWords, coordBlank, coords, coordText, decomposition, pathOfRow, quadrantAt, quadrantWords, shareText, streakAt, type Axes, type FlowItem, type FlowPath, type LevelView } from './model';
+  import SectorFundPanel from './SectorFundPanel.svelte';
 
   let {
     doc,
@@ -184,8 +185,9 @@
         {@const words = axisWords(axes)}
         <dl class="facts">
           {#if axes.rot}<dt>시점</dt><dd class="tnum">{axes.rot.dates[Math.round(axes.rot.t)] ?? ''}</dd>{/if}
-          <dt>{words.x}{axes.rot ? '(100 기준)' : ' 부모 대비'}</dt><dd class="tnum tone-{tone(c.x)}" use:tip={coordBlank(item, axes, 'x')}>{coordText(c.x, axes) ?? (coordBlank(item, axes, 'x') ?? NO_REASON)}</dd>
-          <dt>{words.y}{axes.rot ? '(100 기준)' : ' 부모 대비'}</dt><dd class="tnum tone-{tone(c.y)}" use:tip={coordBlank(item, axes, 'y')}>{coordText(c.y, axes) ?? (coordBlank(item, axes, 'y') ?? NO_REASON)}</dd>
+          {#if axes.fund}<dt>분기</dt><dd class="tnum">{axes.fund.quarters[Math.round(axes.fund.t)] ?? ''}</dd>{/if}
+          <dt>{words.x}{axes.rot ? '(100 기준)' : axes.fund ? '' : ' 부모 대비'}</dt><dd class="tnum tone-{tone(c.x)}" use:tip={coordBlank(item, axes, 'x')}>{coordText(c.x, axes, 'x') ?? (coordBlank(item, axes, 'x') ?? NO_REASON)}</dd>
+          <dt>{words.y}{axes.rot ? '(100 기준)' : axes.fund ? '' : ' 부모 대비'}</dt><dd class="tnum tone-{tone(c.y)}" use:tip={coordBlank(item, axes, 'y')}>{coordText(c.y, axes, 'y') ?? (coordBlank(item, axes, 'y') ?? NO_REASON)}</dd>
           {#each item.windows as w (w.window)}
             {#if w.rank}<dt>{w.window}세션 부모 안 순위</dt><dd class="tnum">{w.rank.rank} / {w.rank.of}</dd>{/if}
           {/each}
@@ -211,8 +213,12 @@
             <p class="dim">서버 rel(자식 ÷ 부모, 첫날 100). 오르면 부모보다 강했다는 뜻이다 · 범위 {line.lo.toFixed(1)}~{line.hi.toFixed(1)}</p>
           </figure>
         {/if}
-      {:else}
+      {:else if !axes.fund}
         <ContractGap field="부모 대비 상대선(120세션)·사분면 체류 일수" reason={axes.rot ? (item ? (coordBlank(item, axes, 'x') ?? '회전 값 없음') : '고른 대상 없음') : '창 차이 보기 — 상대선·체류 일수는 상대 추세 회전 보기에서'} compact />
+      {/if}
+      {#if item && item.kind === 'SECTOR'}
+        <!-- 섹터를 고르면 그 섹터의 펀드 · ETF 분기 포지셔닝(§26.5 — 축과 관계없이, 같은 응답). -->
+        <SectorFundPanel market={doc.market} sectorId={item.id} />
       {/if}
     </div>
 

@@ -145,7 +145,7 @@
               <tr>
                 <td class="who">
                   {#if f.ticker}
-                    <a href={router.href(analysisPath('US', f.ticker))}>{f.holder_name ?? f.ticker}</a> <span class="mono dim">{f.ticker}</span>
+                    <a href={router.href(analysisPath(market, f.ticker))}>{f.holder_name ?? f.ticker}</a> <span class="mono dim">{f.ticker}</span>
                   {:else}
                     <span use:tip={f.holder_key}>{f.holder_name ?? '이름 없는 시리즈'}</span>
                   {/if}

@@ -143,6 +143,13 @@
             tip,
           };
         }
+        // 사람의 축소 · 청산(보호 위임)이 낸 매도가 거부되어 기다림(de e100ea4c4) — 원인 = `<세부>: <매도 주문 id>`, 그 매도가 order.
+        if ((receipt.kind === 'REDUCE' || receipt.kind === 'EXIT') && o && o.side === 'SELL') {
+          if (o.refusal_detail === 'OPPOSITE_BUY_KEPT') {
+            return { text: '매도 대기 — 같은 종목에 사람이 낸(또는 출처를 적지 않은) 매수가 걸려 있어 거래처가 매도를 보내지 않음 · 그 매수를 취소하면 매도가 나감', warn: true, tip };
+          }
+          return { text: `매도 대기 — 매도가 거부됨(${codeWord(h.cause) ?? codeWord(h.code) ?? '거부'}) · 위임 시한 안에 풀리지 않으면 보호 위임이 끝남`, warn: true, tip };
+        }
         // 러너가 이 주문을 붙잡고 스스로 풀리는 브레이크를 기다린다(de 930777669) — 시한 안에 풀리지 않으면 그 코드로 거부된다.
         return {
           text: `대기 — ${codeWord(h.cause) ?? '브레이크가 풀리기를 기다림'}${h.code ? ` · 시한 안에 풀리지 않으면 ${codeWord(h.code) ?? '거부'}` : ''}`,

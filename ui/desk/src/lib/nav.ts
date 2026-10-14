@@ -69,6 +69,8 @@ export const PAGES: readonly PageDef[] = [
     tabs: [
       { id: 'overview', label: '요약' },
       { id: 'cover', label: '투자 요약' },
+      // 펀드(ETF · ETP)에만 있는 절(plan/UI.md §26.3) — 그 밖의 종목은 목차에 없고, 이 주소로 오면 옮길 절이 없어 머리에 머문다.
+      { id: 'fund', label: 'ETF 구성' },
       { id: 'bot', label: '봇 판단' },
       { id: 'earnings', label: '실적' },
       { id: 'statements', label: '재무제표' },

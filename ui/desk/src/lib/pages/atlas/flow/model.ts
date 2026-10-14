@@ -63,6 +63,21 @@ export interface FlowItem {
   spans: string[];
   /** 부모 대비 상대 추세 회전(§21.3, 서버 `ui.rs_rotation.v1` 의 그 자식) — 회전 보기에서만. */
   rot?: RotSeries | null;
+  /** 분기 펀드 포지셔닝(plan/UI.md §26.4, 서버 `ui.nport_sector_flow.v1` 의 그 섹터) — 그 축의 시장 단계에서만. */
+  fund?: FundSeries | null;
+}
+
+/**
+ * 한 섹터의 분기 펀드 포지셔닝 — 서버 점 그대로를 축 단위로만 옮긴 것(분기 = 서버 `quarters` 순서, 오래된 순):
+ * x = 직전 분기 대비 비중 변화(`share_change` 0–1 → %p), y = 가격 효과 뺀 순매수 ÷ 직전 분기 섹터 가치(`flow_pct` 0–1 → %),
+ * 원 넓이 = 그 분기 섹터 보유 가치(달러). 값이 없는 분기는 null 과 그 까닭(사유 사전의 말).
+ */
+export interface FundSeries {
+  x: (number | null)[];
+  y: (number | null)[];
+  value: (number | null)[];
+  xWhy: (string | null)[];
+  yWhy: (string | null)[];
 }
 
 /** 한 자식의 회전 시계열 — 서버 배열 그대로(축 = 공개 구간 세션, 오래된 순). */
@@ -84,6 +99,8 @@ export interface Axes {
   long: number;
   short: number;
   rot?: { t: number; dates: string[] } | null;
+  /** 분기 펀드 포지셔닝 보기(§26.4) — `t` = 분기 위 자리(소수 = 재생 중 두 분기 사이), `quarters` = 서버 분기. */
+  fund?: { t: number; quarters: string[] } | null;
 }
 
 /** 시점 t 의 값 — 정수면 그 세션 값, 소수면 앞뒤 두 세션이 다 있을 때만 그 사이(재생 그림용). */
@@ -111,6 +128,11 @@ export function attachRotation(view: LevelView, doc: SectorGraphData, rot: Rotat
     } else byKey.set(`I:${c.code ?? c.id}`, series);
   }
   return { ...view, items: view.items.map((it) => ({ ...it, rot: byKey.get(it.key) ?? null })) };
+}
+
+/** 서버 섹터 흐름을 시장 단계(섹터) 항목에 붙인다 — 섹터 id(TECH …)가 같은 것만, 없는 섹터는 fund = null. */
+export function attachFund(view: LevelView, series: ReadonlyMap<string, FundSeries>): LevelView {
+  return { ...view, items: view.items.map((it) => ({ ...it, fund: it.kind === 'SECTOR' ? (series.get(it.id) ?? null) : null })) };
 }
 
 export interface LevelView {
@@ -281,6 +303,10 @@ export function valueAt(item: FlowItem, window: number): WindowValue | null {
 
 /** 그림 좌표 — 창 보기 = (긴 창, 짧은 창) 부모 대비 %p · 회전 보기 = (상대 추세 − 100, 추세 변화 − 100) 시점 t. 없으면 null. */
 export function coords(item: FlowItem, axes: Axes): { x: number | null; y: number | null } {
+  if (axes.fund) {
+    if (!item.fund) return { x: null, y: null };
+    return { x: seriesAt(item.fund.x, axes.fund.t), y: seriesAt(item.fund.y, axes.fund.t) };
+  }
   if (axes.rot) {
     if (!item.rot || item.rot.blank !== null) return { x: null, y: null };
     const r = seriesAt(item.rot.ratio, axes.rot.t);
@@ -299,7 +325,7 @@ export function quadrantAt(item: FlowItem, axes: Axes): Quadrant | null {
 
 /** 그 세션까지 같은 사분면에 머문 세션 수(서버 코드의 연속 길이를 셀 뿐) — 회전 보기만. */
 export function streakAt(item: FlowItem, axes: Axes): number | null {
-  if (!axes.rot || !item.rot || item.rot.blank !== null) return null;
+  if (axes.fund || !axes.rot || !item.rot || item.rot.blank !== null) return null;
   const q = item.rot.quadrant;
   const t = Math.round(axes.rot.t);
   const at = q[t] ?? null;
@@ -311,17 +337,25 @@ export function streakAt(item: FlowItem, axes: Axes): number | null {
 
 /** 축 이름. */
 export function axisWords(axes: Axes): { x: string; y: string } {
+  if (axes.fund) return { x: '비중 변화', y: '가격 뺀 순매수' };
   return axes.rot ? { x: '상대 추세', y: '추세 변화' } : { x: `${axes.long}세션`, y: `${axes.short}세션` };
 }
 
 /** 좌표 값 글자 — 창 보기 %p · 회전 보기 100 기준 지수(둘째 자리). */
-export function coordText(v: number | null, axes: Axes): string | null {
+export function coordText(v: number | null, axes: Axes, which: 'x' | 'y' = 'x'): string | null {
   if (v === null) return null;
+  if (axes.fund) return pctText(v, which === 'x' ? '%p' : '%');
   return axes.rot ? (100 + v).toFixed(2) : pctText(v, '%p');
 }
 
 /** 좌표 값이 없는 사유. */
 export function coordBlank(item: FlowItem, axes: Axes, which: 'x' | 'y'): string | null {
+  if (axes.fund) {
+    if (!item.fund) return '분기 펀드 포지셔닝 표에 없는 섹터';
+    const i = Math.round(axes.fund.t);
+    const why = (which === 'x' ? item.fund.xWhy : item.fund.yWhy)[i] ?? null;
+    return coords(item, axes)[which] === null ? (why ?? '그 분기 값 없음') : null;
+  }
   if (axes.rot) {
     if (!item.rot) return '이 단계 회전 응답에 없는 항목(분야 → 종목은 시총 큰 순만 받음)';
     if (item.rot.blank !== null) return item.rot.blank;
@@ -340,6 +374,19 @@ export function quadrantOf(x: number | null, y: number | null): Quadrant | null 
 }
 
 export function quadrantWords(q: Quadrant, axes: Axes): { name: string; sub: string } {
+  // 펀드 포지셔닝 — 두 서버 값의 부호를 말로 옮길 뿐(판정 이름 없음, §26.4).
+  if (axes.fund) {
+    switch (q) {
+      case 'LEAD':
+        return { name: '비중↑ 순매수', sub: '비중이 늘고 가격 뺀 순매수' };
+      case 'WEAK':
+        return { name: '비중↑ 순매도', sub: '비중은 늘었으나 가격 뺀 순매도' };
+      case 'LAG':
+        return { name: '비중↓ 순매도', sub: '비중이 줄고 가격 뺀 순매도' };
+      case 'IMPR':
+        return { name: '비중↓ 순매수', sub: '비중은 줄었으나 가격 뺀 순매수' };
+    }
+  }
   if (axes.rot) {
     switch (q) {
       case 'LEAD':

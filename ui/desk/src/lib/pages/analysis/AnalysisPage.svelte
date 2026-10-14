@@ -39,6 +39,7 @@
   import EarningsDateBlock from './blocks/EarningsDateBlock.svelte';
   import EarningsTrend from './blocks/EarningsTrend.svelte';
   import EvidenceBlock from './blocks/EvidenceBlock.svelte';
+  import FundComposition from './blocks/FundComposition.svelte';
   import FundHoldersBlock from './blocks/FundHoldersBlock.svelte';
   import MarketFlowBlock from './blocks/MarketFlowBlock.svelte';
   import NewsBlock from './blocks/NewsBlock.svelte';
@@ -100,6 +101,8 @@
   const evid = new InstrumentQuery<SectionReq>();
   // 펀드 · ETF 보유(N-PORT, §26.1 · 26.2) — 주주 · 수급 두 절이 이 한 요청을 나눠 쓴다. 국장은 원천 수집 전이라 묻지 않는다(공백).
   const funds = new InstrumentQuery<Extract<InstrumentRequest, { kind: 'fundHolders' }>>();
+  // ETF 구성(§26.3) — 심볼 마스터가 펀드로 적은 종목에서 그 절이 화면 가까이 올 때 한 번. 국장 ETF 는 원천 수집 전이라 묻지 않는다.
+  const fundView = new InstrumentQuery<Extract<InstrumentRequest, { kind: 'fund' }>>();
   const plan = new PlanTracker();
   // 기업 리포트(`ui.company_report.v1`, D1 가) — 리포트 줄이 있는 절이 화면 가까이 올 때 받는다. 요청(POST)은 [리포트 받기]로만.
   const report = new ReportTracker();
@@ -107,7 +110,7 @@
   const values = new ReportDataTracker();
 
   // ── 어떤 본문을 받을지 — 종목이 바뀌면 처음부터. 국장은 첫 화면 핵심 수치 띠가 투자자 금액을 읽어 수급 본문을 바로 받는다.
-  const NONE: Record<SectionNeed, boolean> = { financials: false, news: false, flow: false, consensus: false, relations: false, evidence: false, report: false, nport: false };
+  const NONE: Record<SectionNeed, boolean> = { financials: false, news: false, flow: false, consensus: false, relations: false, evidence: false, report: false, nport: false, fund: false };
   let need = $state<Record<SectionNeed, boolean>>({ ...NONE });
   let needFor = '';
   /** 이 종목의 필요 목록으로 — 종목이 바뀐 첫 부름만 비운다(효과 · 절의 `onneed` 어느 쪽이 먼저 돌아도 같은 결과). */
@@ -275,6 +278,8 @@
   );
   /** 심볼 마스터가 펀드(ETF · ETP)로 적은 종목의 그 종류 코드(plan/UI.md §26.3) — 미상은 null(보통 종목 화면, 접지 않음). */
   const fundClass = $derived(fundClassOf(headData?.instrument_class ?? null));
+  const fundViewReq = $derived(mkt === 'US' && symbol && fundClass && need.fund ? { kind: 'fund' as const, market: mkt, symbol, top: 25 } : null);
+  $effect(() => fundView.set(fundViewReq));
   /** 펀드의 회사 전용 절 한 줄 — 회사가 아니면 null(절을 그대로 그린다). */
   function foldOf(id: SectionId): string | null {
     if (!fundClass || !sectionDef(id).company) return null;
@@ -560,7 +565,7 @@
           {/if}
         </div>
 
-        <SectionIndex market={mkt} {symbol} onjump={jump} head={foldedHead} watch={symEl} />
+        <SectionIndex market={mkt} {symbol} onjump={jump} head={foldedHead} watch={symEl} fund={fundClass !== null} />
 
         <div class="sections">
           <!-- 절은 종목마다 새로(절이 한 번만 묻는다 — 같은 페이지에서 종목을 바꾸면 화면에 있던 절도 새 종목 본문을 다시 묻게). -->
@@ -573,6 +578,13 @@
               <p class="dim">리포트를 받으면 이 절에 의견 · 핵심 포인트 · 적정가가, 아래 절마다 그 절의 리포트 줄이 붙는다. 지금 값은 각 절에.</p>
             {/if}
           </LazySection>
+
+          {#if fundClass}
+            <!-- 펀드(ETF · ETP)에만 — 구성 · 직전 보고 대비 · 다른 ETF 와 겹침(§26.3). -->
+            <LazySection id="fund" {onneed}>
+              <FundComposition market={mkt} {symbol} env={fundView.state.env} error={fundView.state.error} pending={fundView.state.pending} since={fundView.state.since} onretry={() => fundViewReq && fundView.reload(fundViewReq)} />
+            </LazySection>
+          {/if}
 
           <LazySection id="bot" {onneed}>
             <BotSection

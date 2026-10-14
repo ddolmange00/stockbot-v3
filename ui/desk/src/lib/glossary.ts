@@ -176,6 +176,8 @@ export type Domain =
   | 'judgeState'
   | 'instrumentClass'
   | 'fundStatus'
+  | 'nportUnit'
+  | 'nportAssetCat'
   | 'judgeAtom'
   | 'judgeTruth'
   | 'judgeRungKind'
@@ -2218,6 +2220,38 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     arb_instrument_concentration: '배분 — 종목 집중 한도',
     arb_sector_concentration: '배분 — 섹터 집중 한도',
     arb_denied: '배분 거부',
+  },
+  /** N-PORT 보유 잔고의 단위(Form N-PORT C.2 units). */
+  nportUnit: {
+    NS: '주',
+    PA: '원금',
+    NC: '계약',
+    OU: '그 밖 단위',
+  },
+  /** N-PORT 보유의 자산 종류(Form N-PORT C.4 assetCat). */
+  nportAssetCat: {
+    EC: '보통주',
+    EP: '우선주',
+    DBT: '채권',
+    UST: '미국 국채',
+    STIV: '단기 투자',
+    LON: '대출',
+    RA: '환매조건부',
+    RE: '부동산',
+    COMM: '상품',
+    SN: '구조화 채권',
+    AMBS: '기관 주택저당증권',
+    'ABS-MBS': '비기관 주택저당증권',
+    'ABS-APCP': '자산담보 기업어음',
+    'ABS-CBDO': '담보부 채권',
+    'ABS-O': '그 밖 자산담보증권',
+    DE: '주식 파생',
+    DIR: '금리 파생',
+    DFE: '환 파생',
+    DCR: '신용 파생',
+    DCO: '상품 파생',
+    DO: '그 밖 파생',
+    OTHER: '그 밖',
   },
   /** 원자의 참 · 거짓 · 모름(판단 층 Kleene 값). */
   judgeTruth: {

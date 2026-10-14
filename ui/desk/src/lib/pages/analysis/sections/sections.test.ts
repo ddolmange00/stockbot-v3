@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { fixtureInstrument } from '../../../fixtures/instrument';
 import { parseOverview } from '../../../data/instrument';
-import { SECTION_DEFS, fundClassOf } from './sections';
+import { SECTION_DEFS, fundClassOf, sectionsFor } from './sections';
 
 describe('펀드 종목의 절', () => {
   it('ETF · ETP 만 펀드 — ETN · 주식 · 리츠 · 미상은 아니다', () => {
@@ -16,6 +16,11 @@ describe('펀드 종목의 절', () => {
 
   it('접는 절 = 실적 · 재무제표 · 사업 · 밸류에이션 · 희석·오버행', () => {
     expect(SECTION_DEFS.filter((d) => d.company).map((d) => d.id)).toEqual(['earnings', 'statements', 'business', 'valuation', 'dilution']);
+  });
+
+  it('ETF 구성 절은 펀드에만, 투자 요약 바로 다음', () => {
+    expect(sectionsFor(true).map((d) => d.id).slice(0, 3)).toEqual(['cover', 'fund', 'bot']);
+    expect(sectionsFor(false).some((d) => d.id === 'fund')).toBe(false);
   });
 
   it('머리 응답의 종류와 그 사유를 그대로 읽는다(사유 객체는 문장으로)', () => {
