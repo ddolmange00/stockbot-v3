@@ -2435,3 +2435,30 @@ fn an_after_market_point_fills_only_an_extended_session_order() {
     assert!(fill_rows(&outcome).is_empty());
     assert!(outcome.notes().contains(&Reason::OtherSessionIgnored));
 }
+
+/// `OPG` (KR opening auction) and `CLS` (US limit on close) are auction-only
+/// orders (`plan/impl/STAGE-BOUNDARIES.md` §9-3): no arm simulates one, so the
+/// intent is refused — never priced as a `DAY` order would be. Their contract
+/// strings round-trip.
+#[test]
+fn auction_only_time_in_force_is_refused_by_the_fill_model() {
+    for tif in [TimeInForce::Opg, TimeInForce::Cls] {
+        assert!(tif.is_auction_only());
+        let refused = FillIntent::new(Side::Buy, FillKind::Market, shares(1), tif, NOW_NS)
+            .expect_err("auction-only");
+        assert!(
+            matches!(&refused, FillModelError::InvalidField { field, .. } if field == "fill_intent.tif"),
+            "{refused:?}"
+        );
+        let text = serde_json::to_string(&tif).expect("serializes");
+        assert_eq!(text, format!("\"{}\"", tif.code()));
+        assert_eq!(
+            serde_json::from_str::<TimeInForce>(&text).expect("parses"),
+            tif
+        );
+    }
+    for tif in [TimeInForce::Day, TimeInForce::Ioc, TimeInForce::Fok] {
+        assert!(!tif.is_auction_only());
+    }
+    assert_eq!(TimeInForce::ALL.len(), 5);
+}

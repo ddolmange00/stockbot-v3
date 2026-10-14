@@ -68,6 +68,8 @@ fn the_spec_time_in_force_rules() {
     assert_eq!(toss_tif(TimeInForce::Day), Ok(TossTif::Day));
     assert!(toss_tif(TimeInForce::Ioc).is_err());
     assert!(toss_tif(TimeInForce::Fok).is_err());
+    assert_eq!(toss_tif(TimeInForce::Opg), Ok(TossTif::Opg));
+    assert_eq!(toss_tif(TimeInForce::Cls), Ok(TossTif::Cls));
 }
 
 #[test]

@@ -311,8 +311,9 @@ pub fn tif_rule(market: MarketId, order_type: TossOrderType, tif: TossTif) -> Re
     }
 }
 
-/// The Toss `timeInForce` of an execd order: `DAY` for `DAY`; `IOC`/`FOK` have
-/// no Toss counterpart and are refused, never approximated.
+/// The Toss `timeInForce` of an execd order: `DAY`, `OPG` and `CLS` as
+/// themselves (whether the market and order type take them is [`tif_rule`]'s);
+/// `IOC`/`FOK` have no Toss counterpart and are refused, never approximated.
 ///
 /// # Errors
 ///
@@ -320,6 +321,8 @@ pub fn tif_rule(market: MarketId, order_type: TossOrderType, tif: TossTif) -> Re
 pub fn toss_tif(tif: TimeInForce) -> Result<TossTif, String> {
     match tif {
         TimeInForce::Day => Ok(TossTif::Day),
+        TimeInForce::Opg => Ok(TossTif::Opg),
+        TimeInForce::Cls => Ok(TossTif::Cls),
         other => Err(format!("{} has no Toss timeInForce", other.code())),
     }
 }
@@ -2772,6 +2775,20 @@ impl BrokerAdapter for TossLiveVenue {
         // Reducing risk is refused only when it cannot be expressed at all
         // (AGENTS.md §2: an entry block must not stop a protective exit), and
         // then an operator is asked rather than the reservation held forever.
+        // A time in force first, under its own code.
+        let order_type = match order.kind() {
+            OrderKind::Limit => TossOrderType::Limit,
+            OrderKind::Market => TossOrderType::Market,
+        };
+        if let Err(reason) =
+            toss_tif(order.tif()).and_then(|tif| tif_rule(self.config.market, order_type, tif))
+        {
+            return Err(VenueDeny::new(
+                crate::execution::VENUE_TIF_UNSUPPORTED,
+                reason,
+                !purpose.is_new_risk(),
+            ));
+        }
         if let Err(reason) = self.new_order(order) {
             let code = if self.symbol_declared(order.instrument_id()) {
                 "VENUE_ORDER_UNSUPPORTED"

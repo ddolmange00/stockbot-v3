@@ -294,11 +294,26 @@ pub enum TimeInForce {
     /// Fills in full immediately or not at all.
     #[serde(rename = "FOK")]
     Fok,
+    /// KR: the opening single-price auction only (시가단일가, Toss `OPG`);
+    /// what the auction does not fill ends there. Only a venue that states it
+    /// takes it — Toss, KR (`plan/impl/STAGE-BOUNDARIES.md` §9-3).
+    #[serde(rename = "OPG")]
+    Opg,
+    /// US: a `LIMIT` on the close (LOC, Toss `CLS`); what the closing auction
+    /// does not fill ends there. Toss, US `LIMIT` only.
+    #[serde(rename = "CLS")]
+    Cls,
 }
 
 impl TimeInForce {
     /// Every variant, in declaration order.
-    pub const ALL: [TimeInForce; 3] = [TimeInForce::Day, TimeInForce::Ioc, TimeInForce::Fok];
+    pub const ALL: [TimeInForce; 5] = [
+        TimeInForce::Day,
+        TimeInForce::Ioc,
+        TimeInForce::Fok,
+        TimeInForce::Opg,
+        TimeInForce::Cls,
+    ];
 
     /// Stable contract string.
     pub const fn code(self) -> &'static str {
@@ -306,7 +321,15 @@ impl TimeInForce {
             TimeInForce::Day => "DAY",
             TimeInForce::Ioc => "IOC",
             TimeInForce::Fok => "FOK",
+            TimeInForce::Opg => "OPG",
+            TimeInForce::Cls => "CLS",
         }
+    }
+
+    /// Whether the order lives only in one auction (`OPG`, `CLS`) — what no
+    /// fill model here simulates and only a venue that states it takes.
+    pub const fn is_auction_only(self) -> bool {
+        matches!(self, TimeInForce::Opg | TimeInForce::Cls)
     }
 }
 

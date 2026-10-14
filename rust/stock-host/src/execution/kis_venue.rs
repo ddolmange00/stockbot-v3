@@ -2826,6 +2826,18 @@ impl BrokerAdapter for KisPaperVenue {
                 true,
             ));
         }
+        // A time in force the order-cash body cannot state (`DAY` only):
+        // refused by name, never sent as something else.
+        if order.tif() != TimeInForce::Day {
+            return Err(VenueDeny::new(
+                crate::execution::VENUE_TIF_UNSUPPORTED,
+                format!(
+                    "{} has no KIS order-cash code: the paper venue sends DAY only",
+                    order.tif().code()
+                ),
+                !purpose.is_new_risk(),
+            ));
+        }
         // Reducing risk is never blocked here (AGENTS.md §2: an entry block
         // must not stop a protective exit) — except by the one thing that
         // makes any send impossible: no KRX code to send it under. That is
