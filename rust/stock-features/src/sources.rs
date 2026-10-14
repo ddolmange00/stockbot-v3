@@ -996,6 +996,74 @@ impl Sources {
         self.sessions.get(&market).map(Vec::as_slice)
     }
 
+    /// The market's ranking lists.
+    pub(crate) fn ranks(&self, market: MarketId) -> Option<&RankView> {
+        self.ranks.get(&market).map(Arc::as_ref)
+    }
+
+    /// The instrument's book and flow.
+    pub(crate) fn book_flow(&self, market: MarketId, instrument: &str) -> Option<&BookFlow> {
+        self.book_flow.get(&(market, instrument.to_owned()))
+    }
+
+    /// The instrument's best ask.
+    pub(crate) fn quote_ask(&self, market: MarketId, instrument: &str) -> Option<Price> {
+        self.asks.get(&(market, instrument.to_owned())).copied()
+    }
+
+    /// The market's universe rows.
+    pub(crate) fn sector_members(&self, market: MarketId) -> Option<&[SectorMember]> {
+        self.sector_members
+            .get(&market)
+            .map(|members| members.as_slice())
+    }
+
+    /// The instrument's KR flow answers.
+    pub(crate) fn kr_flows(&self, market: MarketId, instrument: &str) -> Option<&KrFlows> {
+        self.kr_flows.get(&(market, instrument.to_owned()))
+    }
+
+    /// The instrument's time-of-day baseline answer.
+    pub(crate) fn tod_baseline(&self, market: MarketId, instrument: &str) -> Option<&TodBaseline> {
+        self.tod_baselines.get(&(market, instrument.to_owned()))
+    }
+
+    /// The instrument's 3-month RS inputs.
+    pub(crate) fn rs(&self, market: MarketId, instrument: &str) -> Option<&RsInputs> {
+        self.rs.get(&(market, instrument.to_owned()))
+    }
+
+    /// The market's sector context inputs (only where the deployment has a basis table).
+    pub(crate) fn sector_indexes(&self, market: MarketId) -> Option<&SectorIndexes> {
+        self.sector_indexes.get(&market).map(Arc::as_ref)
+    }
+
+    /// The instrument's sector pick: `None` = not handed, `Some(None)` = the instrument has no key.
+    pub(crate) fn sector_pick(
+        &self,
+        market: MarketId,
+        instrument: &str,
+    ) -> Option<Option<&SectorPick>> {
+        self.sector_picks
+            .get(&(market, instrument.to_owned()))
+            .map(Option::as_ref)
+    }
+
+    /// The market's calendar.
+    pub(crate) fn calendar(&self, market: MarketId) -> Option<&dyn MarketCalendar> {
+        self.calendars
+            .get(&market)
+            .map(|calendar| calendar.0.as_ref() as &dyn MarketCalendar)
+    }
+
+    /// The KR DART day-list receipts (empty when not handed).
+    pub(crate) fn kr_list_receipts(&self) -> &[ListReceipt] {
+        self.kr_list_receipts
+            .as_deref()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
     /// The instrument's last material market event, UTC ns.
     pub(crate) fn market_event_ns(&self, market: MarketId, instrument: &str) -> Option<i64> {
         self.market_event_ns

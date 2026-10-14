@@ -93,7 +93,7 @@
 | `in_starter_band` | 열 직접 = `SL::decide_starter_band`(다가오는 쪽 = 축 매개변수 `approach`: 아래에서면 price < 앵커, 위에서면 price ≥ 앵커 · \|p−앵커\|·10⁴ ≤ band·앵커 — D9), 거짓 이유(`NON_POSITIVE_LEVELS`·`ALREADY_CROSSED_ANCHOR`·`THESIS_INVALIDATED_BELOW_ANCHOR`·`OUTSIDE_PROXIMITY_BAND`)는 기록 | Bool | PRINTS 종가 | — | 받은 시각 | skip(종가 없음 → 스타터 아님, D9) | F·커널 + P(`starter_band_bp`) | SL:430–456 · R:10924 · P:4935 (de M17) |
 | `score_ge_threshold` | `score_ppm >= score_min_ppm`(350000, P) | Fixed(ppm) | 점수 = 알려진 행만의 가중 평균(`stock_strategy::playbook::score`) | 행별 | 입력 열들의 최소 as_of | 점수 없음(PB-EVT 표 없음)은 원자 아님 — 행이 `score_known` 으로 가른다 | F | SC:92·101·1442 · P:3104 |
 | `score_known` (새 이름) | 열 직접 = `ScoreCard::scored()`(알려진 행 있음 ⇔ `score_coverage_ppm > 0`) | Bool | 위와 같음 | — | 위와 같음 | 표 없음 = U `no_score_table` · 점수 입력 없음 = `INPUT_MISSING{score}` | F | P:3126 (`CAPITAL_DENY SCORE_COVERAGE_LOW`) |
-| `score_table` · `score_enters` | `score_table` = 후보 플레이북(support, 없으면 쌍 — PB-BRK + `after_breakout_now` → BrkPb, F-8 전체 D1)에 점수 표가 있음(PB-EVT 없음 = 거짓) · `score_enters` = `ScoreCard::enters()`(등급 D 위) | Bool | 점수 입력 = `Subject.score`(국면 버킷·읽기·상태 행, host 가 모음 — FEAT-SCORE-READINGS 에서 층으로) | — | — | 위와 같음 | F | P:3801–4010 · SC:1498 |
+| `score_table` · `score_enters` | `score_table` = 후보 플레이북(support, 없으면 쌍 — PB-BRK + `after_breakout_now` → BrkPb, F-8 전체 D1)에 점수 표가 있음(PB-EVT 없음 = 거짓) · `score_enters` = `ScoreCard::enters()`(등급 D 위) | Bool | 점수 입력 = `Subject.score`(국면 버킷·읽기·상태 행 — 층의 `stock_features::score_supply` 가 Sources 로 모음(FEAT-SCORE-READINGS ①–③, 10-15), 전환 때 host `card_of` 가 그것으로 채움) | — | — | 위와 같음 | F | P:3801–4010 · SC:1498 |
 | `coverage_low` | `score_coverage_ppm < coverage_min_ppm`(500000, P) — **기록만**(결정 h) | Fixed | 위와 같음 | — | — | U 없음 | F + P | SC:1544 |
 
 점수 입력 특징(score_inputs·score_geometry 의 열들)은 특징 층 레지스트리의 일반 열이 된다 — 술어가 아니라 `score_ppm` 의 입력이라 이 표에는 넣지 않는다(특징 층 설계 §레지스트리).
@@ -144,7 +144,7 @@
 - zone(de zone 단위 답, 리드 승인): `res1_ready`·`res1_occurred_ns`·띠 가장자리 열 `res1_lo`·`res1_hi`(lot 가격 척도)·`res1_strength`(척도 3)·`res1_id`(Code — de 가 parse 를 버리고 이 열을 읽음, parse 하나)·`m15_high_since_judged`·`m5_reclaim_band`(M1 레인 비어 있음 = `INPUT_MISSING{bars_m1}`) — `families/zone.rs`. 태그는 척도가 다른 띠를 조용히 버렸고 여기서는 `FEATURE_UNDEFINED{why=price_scale}`. `session_structure_low_m3`(A10) — `held.rs`.
 - 3순위(`halted`·`lower_limit`·`upper_limit_known`·`print_outside_daily_limit`·`print_split_shape`·`day_range_pos`·`rsi14_d1`·`regime_score`·`sector_score`·`designation_detail`)는 특징 열이 아님(de 2026-10-14 — effector·observe·예측 입력으로 host 에 남음) → 카탈로그에서 삭제.
 - 카탈로그의 모든 열에 커널이 있음(`every_catalogued_column_is_built`) — `FEATURE_NOT_BUILT` 는 열을 커널보다 먼저 카탈로그에 넣는 동안만.
-- 남은 것: BarStore 이관(de S6 뒤), 점수 읽기 이관(FEAT-SCORE-READINGS).
+- 남은 것: host 읽기 전환(de B 뒤 따로 된 단위) — BarStore·정규 거래량 레인(1-b, 층 쪽 끝 10-15)과 점수 읽기(FEAT-SCORE-READINGS, 층 쪽 끝 10-15: `score_inputs`·`score_geometry`·`kr_flow`·`sector_context`·`regime_window`·`disclosure_readings`·`score_supply`, 원천 = Sources 새 setter — de 합의). 전환 때 host 의 같은 계산(score_inputs.rs·score_geometry.rs·kr_flow 읽음·derive_sector.rs·sector_index 읽음·disclosure catalyst/news_window·runner `score_readings`/`view_readings`/`rvol_tod`/`rs_readings`/`sector_heat`·plan `score_supply`)은 지운다.
 
 ## 8. 특징 층 crate 위치 (STAGE-BOUNDARIES §1)
 

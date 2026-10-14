@@ -57,6 +57,7 @@ pub mod regime_window;
 pub mod regular_sessions;
 pub mod score_geometry;
 pub mod score_inputs;
+pub mod score_supply;
 pub mod sector_context;
 pub mod sources;
 pub mod supply;
@@ -69,6 +70,7 @@ pub use catalogue::{CATALOGUE, ColumnKind, ColumnSpec, NumberScale, Provision, s
 pub use families::invalid::PULLBACK_WINDOW;
 pub use families::volume;
 pub use plan::plan;
+pub use score_supply::{ScoreSupply, score_supply};
 pub use sources::{
     BookDepth, BookFlow, DesignationSource, DisclosureFeed, DisclosureSource, ExtendedMinute,
     ExtendedTape, FactSnapshot, FeatureAnswer, HeldBar, IndexLane, InvestorCell, InvestorFlow,
