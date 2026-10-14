@@ -5,30 +5,27 @@
    * (a) 문장 순서대로: VIEW 는 머리 'LLM 의견 — 봇 판단과 무관' 한 번 + 기간(단기·중기·장기)·관점, POINT 는 번호 목록, 그 밖은 문단.
    *     확인 불가 문장은 '확인 불가 — …'(필요한 자료는 툴팁). 문장마다 근거 칩. 검사 실패(PASS 아님) 문장은 숨기지 않고 앞에
    *     '검증 실패 — {코드 말}'(세부는 툴팁).
-   * (b) 이 절의 표 중 라이브 구획이 이미 그리는 것(`liveTables`)을 뺀 나머지 — 표 종류별 그리기는 ReportTable. 밸류에이션은
-   *     배수의 기준(`valuation_basis` — PER·PBR·PSR 의 분모 하나)을 맨 앞에.
-   * (c) 빈 것의 원인 한 줄씩: 빌더가 만들지 못한 표(같은 원인은 한 줄로 묶음), 없는 입력('○ {입력} 없음 · {원인}' — 표 줄이 이미
-   *     말한 원인은 다시 쓰지 않음).
+   * (b) 이 절의 표 중 라이브 구획이 이미 그리는 것(`liveTables`)을 뺀 나머지와 빈 것의 원인 줄 — `tableParts`·SectionTables(절 값과
+   *     같은 규칙). 절 값(G15 '지금 값', SectionValues)이 표를 그리는 절은 `tables={false}` — 리포트 줄은 문장만(같은 표를 두 번 그리지
+   *     않는다: 표는 요청 시각의 값, 문장은 리포트 작성 시각의 값).
    * 절이 리포트에 없으면 아무것도 그리지 않는다. 오늘(KST) 작성이 아니면 맨 앞에 'MM.DD HH:mm 작성'.
    * `part` = 'lead'(의견·핵심 포인트만) · 'rest'(그 밖 문장·표·원인) · 'all' — 표지(ReportCover)가 사이에 적정가 표를 끼운다.
    */
   import {
     checkFailed,
-    orderTables,
     sectionOf,
     sentenceGroups,
     stanceSplit,
     type CompanyReport,
     type ReportSentence,
-    type ReportTableData,
   } from '../../../data/companyReport';
-  import { layoutTable } from '../../../data/companyReportLayout';
   import { kstDay, kstHm } from '../../../format';
-  import { causeView, reportSay, reportTip, type CauseView } from '../../../glossary-report';
+  import { reportSay, reportTip } from '../../../glossary-report';
   import { now } from '../../../now.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
   import EvidenceChip from './EvidenceChip.svelte';
-  import ReportTable from './ReportTable.svelte';
+  import SectionTables from './SectionTables.svelte';
+  import { NO_PARTS, partsEmpty, tableParts } from './sectionTables';
 
   let {
     report,
@@ -37,6 +34,7 @@
     liveTables = [],
     part = 'all',
     stamp = true,
+    tables = true,
   }: {
     report: CompanyReport;
     sectionId: string;
@@ -46,6 +44,8 @@
     part?: 'all' | 'lead' | 'rest';
     /** 오늘이 아닌 작성 시각 머리를 이 줄에서 보일지(표지는 상태 줄이 이미 말한다). */
     stamp?: boolean;
+    /** 표 · 원인 줄을 그릴지 — 절 값(G15)이 표를 그리는 절은 false(문장만). */
+    tables?: boolean;
   } = $props();
 
   const sec = $derived(sectionOf(report, sectionId));
@@ -58,37 +58,8 @@
     stamp && part !== 'rest' && kstDay(Date.parse(report.created_at)) !== kstDay(now.minute) ? `${kstHm(report.created_at, now.minute)} 작성` : null,
   );
 
-  /** 그릴 표(라이브가 그리는 것 제외) — 빌더가 만든 표, 만들지 못한 표(원인 줄로), 응답에서 빠진 표(형식 결함 · 원인 줄로). */
-  const tableParts = $derived.by(() => {
-    const drawn: ReportTableData[] = [];
-    const gaps = new Map<string, { titles: string[]; cause: CauseView; code: string }>();
-    const lost: string[] = [];
-    if (!sec || !rest) return { drawn, gaps: [...gaps.values()], lost };
-    for (const id of orderTables(sec.id, sec.tables)) {
-      if (liveTables.includes(id)) continue;
-      const t = report.tables.get(id);
-      if (!t) {
-        lost.push(layoutTable(id)?.title ?? id);
-        continue;
-      }
-      if (t.blank) {
-        const key = `${t.blank.code}\u0000${t.blank.detail}`;
-        const g = gaps.get(key) ?? { titles: [], cause: causeView(t.blank), code: t.blank.code };
-        g.titles.push(t.title);
-        gaps.set(key, g);
-        continue;
-      }
-      drawn.push(t);
-    }
-    return { drawn, gaps: [...gaps.values()], lost };
-  });
-
-  /** 없는 입력 줄 — 표 원인 줄이 이미 말한 원인 코드는 뺀다. */
-  const missingInputs = $derived.by(() => {
-    if (!sec || !rest) return [];
-    const said = new Set(tableParts.gaps.map((g) => g.code));
-    return sec.inputs.filter((i) => i.status !== 'OK' && !(i.cause && said.has(i.cause.code)));
-  });
+  /** 그릴 표와 원인 줄(라이브가 그리는 것 제외) — 절 값과 같은 규칙(`tableParts`). */
+  const parts = $derived(sec && rest && tables ? tableParts(sec.id, sec.tables, report.tables, sec.inputs, liveTables) : NO_PARTS);
 
   /** 이 부분에 그릴 것이 하나도 없으면 줄 자체를 그리지 않는다(빈 선만 남지 않게). */
   const empty = $derived(
@@ -96,10 +67,7 @@
       (stampText === null &&
         !(lead && (groups.views.length > 0 || groups.points.length > 0)) &&
         !(rest && groups.body.length > 0) &&
-        tableParts.drawn.length === 0 &&
-        tableParts.gaps.length === 0 &&
-        tableParts.lost.length === 0 &&
-        missingInputs.length === 0),
+        partsEmpty(parts)),
   );
 
   function failTip(s: ReportSentence): string {
@@ -157,29 +125,7 @@
       </div>
     {/if}
 
-    {#each tableParts.drawn as t (t.id)}
-      <ReportTable table={t} evidence={report.evidence} {market} />
-    {/each}
-
-    {#if tableParts.gaps.length > 0 || tableParts.lost.length > 0 || missingInputs.length > 0}
-      <ul class="gaps">
-        {#each tableParts.gaps as g, i (i)}
-          <li><span aria-hidden="true">○</span> {g.titles.join(', ')} — <span class:unknown={!g.cause.known} use:tip={g.cause.tip}>{g.cause.text}</span></li>
-        {/each}
-        {#each tableParts.lost as title, i (i)}
-          <li><span aria-hidden="true">○</span> {title} — <span use:tip={'서버 응답의 이 표가 계약과 달라 화면이 뺌(형식 결함)'}>표를 읽지 못함</span></li>
-        {/each}
-        {#each missingInputs as inp (inp.id)}
-          {@const name = reportSay('input', inp.id)}
-          {@const why = inp.cause ? causeView(inp.cause) : null}
-          <li>
-            <span aria-hidden="true">○</span>
-            <span class:unknown={!name.known} use:tip={name.known ? null : reportTip(name)}>{name.text}</span> 없음
-            {#if why}· <span class:unknown={!why.known} use:tip={why.tip}>{why.text}</span>{:else}· 원인 없음(서버가 원인을 싣지 않음){/if}
-          </li>
-        {/each}
-      </ul>
-    {/if}
+    <SectionTables {parts} evidence={report.evidence} {market} />
   </div>
 {/if}
 
@@ -275,16 +221,5 @@
     font-family: var(--f-mono);
     font-size: 0.92em;
     color: var(--ink2);
-  }
-
-  .gaps {
-    display: grid;
-    gap: 2px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    font-size: var(--fs-13);
-    color: var(--ink3);
-    overflow-wrap: anywhere;
   }
 </style>

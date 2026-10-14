@@ -66,19 +66,20 @@ export function sectionDomId(id: SectionId): string {
 }
 
 /**
- * 리포트 표 중 그 절의 "지금 값"이 이미 그리는 것(D1 가 — 같은 숫자 표는 한 번만, 조회 모델 쪽). 리포트 줄은 여기 없는 표만 그린다.
- * 표 id = `rust/stock-analysis/src/report/layout.rs` TABLES(8f 53213aa96). 문장과 근거 칩은 이 표와 관계없이 늘 보인다.
+ * 리포트 배치 표 중 그 절의 라이브 구획(조회 모델 본문 블록)이 이미 그리는 것(D1 가 — 같은 숫자 표는 한 번만). 절 값(G15 '지금 값',
+ * SectionValues)은 여기 없는 표만 그리고, 리포트 줄은 문장만(표지는 리포트 표 그대로). 표 id = `rust/stock-analysis/src/report/layout.rs`
+ * TABLES(8f). 문장과 근거 칩은 이 표와 관계없이 늘 보인다.
  */
 export const LIVE_TABLES: Readonly<Partial<Record<SectionId, readonly string[]>>> = {
-  // 연간·분기 손익 = 실적 추이(미니 차트 + 표). 컨센서스 수정 추이 · 서프라이즈 이력은 리포트에만.
+  // 연간·분기 손익 = 실적 추이(미니 차트 + 표). 컨센서스 수정 추이 · 서프라이즈 이력은 절 값.
   earnings: ['earnings_annual', 'earnings_quarterly'],
-  // 손익·현금흐름 = 최근 네 분기 · TTM 과 실적 표. 재무상태표 · 이익의 질은 리포트에만.
+  // 손익·현금흐름 = 최근 네 분기 · TTM 과 실적 표. 재무상태표 · 이익의 질은 절 값.
   statements: ['income_statement', 'cash_flow'],
   // 회사 개요 = 사업 개요 · 사업 사실 원문.
   business: ['profile'],
-  // 주요 주주 · 임원 거래 = 지분 공시 블록. 배당 · 기관 보유(미장)는 리포트에만.
+  // 주요 주주 · 임원 거래 = 지분 공시 블록. 배당 · 기관 보유(미장)는 절 값.
   shareholder: ['major_holders', 'insider_trades'],
-  // 증자·메자닌 발행 = 희석 공시 블록. 미전환 잔액 · 보호예수는 리포트에만(백엔드 공백 G15 전까지).
+  // 증자·메자닌 발행 = 희석 공시 블록. 오버행 · 미전환 잔액 · 보호예수는 절 값.
   dilution: ['equity_issues'],
   // 기간 성과 · 수급 · 공매도·신용 · 차트 · 레벨 = 첫 화면 차트 · 핵심 수치 · 이 절의 수급 블록. 문장만 붙는다.
   market: ['price_performance', 'flows', 'positioning', 'chart', 'chart_levels'],
