@@ -463,6 +463,8 @@ fn a_treasury_report_is_the_common_total_and_a_dash_table_is_not_stated() {
         (samsung.common, samsung.settled, samsung.received),
         (91_828_987.0, Some(day(2025, 12, 31)), day(2026, 3, 10))
     );
+    // 29,700,000 + 118,314,495 acquired − 6,040,880 disposed − 50,144,628 retired = 91,828,987.
+    assert_eq!(samsung.retired_common, Some(50_144_628.0));
     assert_eq!(
         read("treasury_00102858_2025_11014"),
         Ok(TreasuryRead::NotStated)
@@ -491,6 +493,22 @@ fn a_treasury_report_is_the_common_total_and_a_dash_table_is_not_stated() {
     assert_eq!(
         (held.value, held.scope, held.currency.as_str()),
         (91_828_987.0, Scope::Issuer, "SHARES")
+    );
+    let retired = one(
+        &rows,
+        Line::TreasuryRetiredCommon,
+        Basis::FiledAnnual,
+        day(2025, 12, 31),
+        None,
+    );
+    assert_eq!(
+        (
+            retired.value,
+            retired.scope,
+            retired.currency.as_str(),
+            retired.period_start
+        ),
+        (50_144_628.0, Scope::Issuer, "SHARES", Some(day(2025, 1, 1)))
     );
     let key = "treasury_00000001_2025_11011";
     let row = |m1: &str, kind: &str, end: &str| {

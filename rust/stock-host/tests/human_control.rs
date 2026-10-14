@@ -550,6 +550,78 @@ fn live_enable_and_disable_write_the_approval_rows_execd_reads() {
     );
 }
 
+/// §9-2 (lead 6e 10-14): an ON for an account already ON for its current declaration is refused
+/// `LIVE_ALREADY_ON` and writes no row — the ON's "since" (the desk's ON time, the first hour's
+/// check) stands. Once the declaration changes — execd then reads the ON as not approved — an ON
+/// is a re-approval, accepted with its own row for the new declaration.
+#[test]
+fn a_second_on_for_the_same_declaration_is_refused_and_a_changed_one_re_approves() {
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    let declare = |runtime: &mut HostService, digest: &str| {
+        runtime.declare_live_on([(
+            "KR".to_owned(),
+            LiveDeclared {
+                venue: "TOSS".to_owned(),
+                declaration_sha256: digest.to_owned(),
+                cash_validity_ns: 60_000_000_000,
+            },
+        )]);
+    };
+    let status_dir = temp.0.join("live-execd");
+    std::fs::create_dir_all(&status_dir).unwrap();
+    let document = serde_json::json!({
+        "schema": "live_venue_status.v1", "produced_at_ns": now(3).unix_ns,
+        "producer": "stock-execd-live:1",
+        "venues": [{
+            "account_id": "KR", "venue": "TOSS", "state": "ENABLED", "reason_code": null,
+            "on_blockers": [],
+        }],
+    });
+    std::fs::write(
+        status_dir.join("live_venue_status.json"),
+        serde_json::to_vec(&document).unwrap(),
+    )
+    .unwrap();
+    let apply = |surface: &mut HumanStore, runtime: &mut HostService, id: &str, t| {
+        let req = increasing(id, RiskIncreasing::LiveEnable);
+        persist(surface, &req);
+        dispatch(surface, &req, t);
+        let receipt = runtime.apply_human(&req, &auth(), now(t + 1)).unwrap();
+        surface.finish(&receipt).unwrap();
+        receipt
+    };
+    let rows = || count(&temp.db("human.sqlite"), "live_account_approvals");
+
+    declare(&mut runtime, &"a".repeat(64));
+    let on = apply(&mut surface, &mut runtime, "on", 3);
+    assert!(on.result.is_ok(), "{on:?}");
+    assert_eq!(rows(), 1);
+
+    let again = apply(&mut surface, &mut runtime, "on-again", 5);
+    let rejection = again.result.as_ref().unwrap_err();
+    assert_eq!(rejection.reason(), RejectReason::RuntimeRefused);
+    assert!(
+        rejection.detail().starts_with("LIVE_ALREADY_ON"),
+        "{}",
+        rejection.detail()
+    );
+    assert_eq!(rows(), 1, "the ON's since stands");
+
+    // The declaration changes: the ON is not approved for it any more — a re-approval.
+    declare(&mut runtime, &"c".repeat(64));
+    let re_on = apply(&mut surface, &mut runtime, "re-on", 7);
+    assert_eq!(
+        re_on.result,
+        Ok(HumanEffect::LiveEnable {
+            venue: "TOSS".to_owned(),
+            declaration_sha256: "c".repeat(64),
+        })
+    );
+    assert_eq!(rows(), 2);
+}
+
 /// IN-0093: a controlled shutdown is an authenticated operator command on the
 /// same ledger as every other one. The lifecycle moves, and nothing about the
 /// account's control state does.

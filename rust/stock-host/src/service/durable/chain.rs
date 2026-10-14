@@ -3145,6 +3145,41 @@ impl DurableExecution {
         })?)
     }
 
+    /// Runtime: the new risk of `account`'s live `BUY`s this runtime handed off on the KST
+    /// trade date of `now`, at `money_scale` (`execution::live_caps`, the Toss venue's measure)
+    /// — every one handed off in a live mode that day, sent or not, `UNKNOWN` and working ones
+    /// included: what the planner holds the account's daily cap to (`plan::LiveCaps`).
+    pub fn live_new_risk_today(&self, account: &str, money_scale: u8, now: Time) -> Result<i128> {
+        let day = crate::execution::live_caps::trade_date(now.unix_ns);
+        let handoffs: Vec<(IntentHandoff, i64)> = self.writer.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT intent_id, created_at_ns FROM open_orders \
+                 WHERE account_id=?1 AND side='BUY'",
+            )?;
+            let rows: Vec<(String, i64)> = stmt
+                .query_map([account], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<std::result::Result<_, _>>()?;
+            let mut handoffs = Vec::new();
+            for (id, at_ns) in rows {
+                if crate::execution::live_caps::trade_date(at_ns) != day {
+                    continue;
+                }
+                let (handoff, _) = chain::load(conn, &id)?;
+                if handoff.mode.is_real_money() {
+                    handoffs.push((handoff, at_ns));
+                }
+            }
+            Ok(handoffs)
+        })?;
+        Ok(crate::execution::live_caps::day_new_risk(
+            handoffs.iter().map(|(handoff, at_ns)| {
+                (&handoff.order, Some(handoff.plan.reservation_price), *at_ns)
+            }),
+            &day,
+            money_scale,
+        ))
+    }
+
     /// Execd (SB-48 3(b), lead 46 2026-10-13): what execd's book says
     /// `account` holds of `instrument` — each order's signed cumulative fills,
     /// across the share actions on file (LIVE-12, the reconcile's own rule) —

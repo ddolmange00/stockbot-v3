@@ -51,6 +51,7 @@
 //! | `statements` | `statements.v1` | [`crate::analysis_schema`] — the full financial statements (RPT-N1) |
 //! | `sec_facts` | `sec_facts.v1` | [`crate::analysis_schema`] — the SEC XBRL facts the statements read (RPT-N1) |
 //! | `consensus` | `consensus.v1` | [`crate::analysis_schema`] — the analysts' consensus (RPT-N3) |
+//! | `ownership` | `ownership.v1` | [`crate::analysis_schema`] — who holds and trades the shares (RPT-N5) |
 //! | `filing_documents` | `filing_documents.v1` | [`crate::analysis_schema`] |
 //! | `filing_digests` | `filing_digests.v1` | [`crate::analysis_schema`] |
 //! | `provider_cache` | `provider_cache.v1` | [`crate::analysis_schema`] |
@@ -99,10 +100,10 @@ use crate::analysis_schema::{
     FILING_DOCUMENTS_V1, FUNDAMENTAL_PERIODS_DATASET, FUNDAMENTAL_PERIODS_V1,
     FUNDAMENTAL_PERIODS_V2, INSTRUMENT_REFERENCE_DATASET, INSTRUMENT_REFERENCE_V1,
     INSTRUMENT_REFERENCE_V2, INSTRUMENT_REFERENCE_V3, KNOWLEDGE_EVENTS_DATASET,
-    KNOWLEDGE_EVENTS_V1, MOVER_CAPTURE_DATASET, MOVER_CAPTURE_V1, PROVIDER_CACHE_DATASET,
-    PROVIDER_CACHE_V1, SEC_FACTS_DATASET, SEC_FACTS_V1, SETUP_EVENTS_DATASET, SETUP_EVENTS_V1,
-    STATEMENTS_DATASET, STATEMENTS_V1, TAG_EDGE_OBS_DATASET, TAG_EDGE_OBS_V1,
-    TAG_EDGE_STATS_DATASET, TAG_EDGE_STATS_V1, acc_inputs_rows_schema_v1,
+    KNOWLEDGE_EVENTS_V1, MOVER_CAPTURE_DATASET, MOVER_CAPTURE_V1, OWNERSHIP_DATASET, OWNERSHIP_V1,
+    PROVIDER_CACHE_DATASET, PROVIDER_CACHE_V1, SEC_FACTS_DATASET, SEC_FACTS_V1,
+    SETUP_EVENTS_DATASET, SETUP_EVENTS_V1, STATEMENTS_DATASET, STATEMENTS_V1, TAG_EDGE_OBS_DATASET,
+    TAG_EDGE_OBS_V1, TAG_EDGE_STATS_DATASET, TAG_EDGE_STATS_V1, acc_inputs_rows_schema_v1,
     analysis_artifacts_schema_v1, analysis_deep_schema_v1, analysis_evaluations_schema_v1,
     analysis_scores_schema_v1, analysis_universe_schema_v1, analysis_universe_schema_v2,
     analysis_universe_schema_v3, analysis_universe_schema_v4, chart_latest_schema_v1,
@@ -111,8 +112,8 @@ use crate::analysis_schema::{
     filing_digests_schema_v1, filing_documents_schema_v1, fundamental_periods_schema_v1,
     fundamental_periods_schema_v2, instrument_reference_schema_v1, instrument_reference_schema_v2,
     instrument_reference_schema_v3, knowledge_events_schema_v1, mover_capture_schema_v1,
-    provider_cache_schema_v1, sec_facts_schema_v1, setup_events_schema_v1, statements_schema_v1,
-    tag_edge_obs_schema_v1, tag_edge_stats_schema_v1,
+    ownership_schema_v1, provider_cache_schema_v1, sec_facts_schema_v1, setup_events_schema_v1,
+    statements_schema_v1, tag_edge_obs_schema_v1, tag_edge_stats_schema_v1,
 };
 use crate::error::LakeError;
 
@@ -335,6 +336,8 @@ pub const KNOWN: [(&str, &[&str]); 54] = [
     (SEC_FACTS_DATASET, &[SEC_FACTS_V1]),
     // RPT-N3: the analysts' consensus (estimates, targets, opinions, surprises).
     (CONSENSUS_DATASET, &[CONSENSUS_V1]),
+    // RPT-N5: who holds and trades the shares (insiders, 5 % holders, the largest shareholder).
+    (OWNERSHIP_DATASET, &[OWNERSHIP_V1]),
 ];
 
 /// Dataset of the collector's REST minute tape (`stock_stream::tape`).
@@ -835,6 +838,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         (STATEMENTS_DATASET, STATEMENTS_V1) => Ok(statements_schema_v1()),
         (SEC_FACTS_DATASET, SEC_FACTS_V1) => Ok(sec_facts_schema_v1()),
         (CONSENSUS_DATASET, CONSENSUS_V1) => Ok(consensus_schema_v1()),
+        (OWNERSHIP_DATASET, OWNERSHIP_V1) => Ok(ownership_schema_v1()),
         _ => Err(LakeError::UnknownSchemaVersion {
             dataset: dataset.to_string(),
             schema_version: schema_version.to_string(),
@@ -895,6 +899,7 @@ pub const NO_ROW_RULES: [&str; 42] = [
     STATEMENTS_DATASET,
     SEC_FACTS_DATASET,
     CONSENSUS_DATASET,
+    OWNERSHIP_DATASET,
 ];
 
 /// The row rules of a `dataset` that declares some — `None` when it declares

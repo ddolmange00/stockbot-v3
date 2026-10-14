@@ -16,6 +16,10 @@ one request per instrument the owner opens without an analysis (or with one olde
    words);
 3. records its last check in the ``worker`` row (every run, also with nothing to do) — the desk tells
    "waiting for the job" from "the job is not running" with it.
+4. after a request is answered (``DONE`` already written, so the desk does not wait for it), fetches
+   that instrument's ownership filings (RPT-N5) — ``ownership.py --symbol`` in its own process,
+   :data:`OWNERSHIP_MAX_CALLS` requests at most; a failure is logged, never the request's. The
+   scheduled ownership run covers it too (the requests are in its scope), a day later at most.
 
 An empty queue ends at once with no log line (the ``worker`` row only). A run that finds another
 holding the lock ends silently (that run drains the queue). ``--watch-seconds N`` keeps polling every
@@ -41,6 +45,7 @@ from __future__ import annotations
 import argparse
 import os
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -63,6 +68,12 @@ from _common import (
 )
 
 JOB = "analysis_requests"
+#: The ownership job one answered request runs (module doc, step 4).
+OWNERSHIP_JOB = Path(__file__).resolve().parent / "ownership.py"
+#: Its request budget per instrument (KR: the histories and two years of reports; US: two years
+#: of Form 4 filings).
+OWNERSHIP_MAX_CALLS = {"KR": 50, "US": 300}
+OWNERSHIP_TIMEOUT_SECONDS = 900
 DB_NAME = "analysis_requests.sqlite"
 SCHEMA = "analysis_requests.v1"
 #: The queue's schema — the same text as ``analysis_request.rs`` ``DDL`` (whichever side opens the
@@ -273,6 +284,30 @@ def write_deep_sections(
     return analysis_id
 
 
+def fetch_ownership(market: str, symbol: str, env_file: str | None, data_root: Path, log: JobLog) -> None:
+    """Module doc, step 4: one instrument's ownership filings, its own process; never raises."""
+    if not env_file:
+        log(f"[{JOB}] {market}:{symbol} ownership skipped — no env file")
+        return
+    command = [sys.executable, str(OWNERSHIP_JOB), "--market", market, "--symbol", symbol,
+               "--env-file", str(env_file), "--data-root", str(data_root),
+               "--max-calls", str(OWNERSHIP_MAX_CALLS[market])]  # fmt: skip
+    try:
+        proc = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=OWNERSHIP_TIMEOUT_SECONDS,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        log(f"[{JOB}] {market}:{symbol} ownership not fetched — {type(exc).__name__}")
+        return
+    log(f"[{JOB}] {market}:{symbol} ownership exit={proc.returncode}")
+
+
 def stage_times(analyzed: float, sections: dict[str, float], scored: float) -> str:
     """Where one request's time went, for the log: the analysis (its section loaders run at once —
     each one's own wall time, slowest first; their sum exceeds the total) and the scores."""
@@ -340,7 +375,10 @@ def main(
     analyzer_for: Callable[[str], Callable[[str, str, datetime], str]] | None = None,
     sleep: Callable[[float], None] = time.sleep,
     monotonic: Callable[[], float] = time.monotonic,
+    ownership_for: Callable[[str, str], None] | None = None,
 ) -> int:
+    """``ownership_for`` = the step-4 fetch (market, symbol); by default the live one with the live
+    analyzer and none with an injected one (tests' fakes)."""
     args = build_parser().parse_args(argv)
     enter_cwd(args.cwd)
     from stockbot.shared.paths import resolve_observe_dir, resolve_state_dir
@@ -356,14 +394,17 @@ def main(
         conn = open_queue(state_dir)
         try:
             return _run(args, conn, settings, missing, state_dir, data_root, clock,
-                        analyzer_for, sleep, monotonic)
+                        analyzer_for, sleep, monotonic, ownership_for)
         finally:
             conn.close()
 
 
 def _run(args, conn, settings, missing, state_dir, data_root, clock, analyzer_for, sleep,
-         monotonic) -> int:
+         monotonic, ownership_for=None) -> int:
     log = JobLog(state_dir, JOB)
+    if ownership_for is None and analyzer_for is None:
+        def ownership_for(market: str, symbol: str) -> None:
+            fetch_ownership(market, symbol, args.env_file, data_root, log)
     start = monotonic()
     watch_until_us = (
         to_us(clock()) + int(args.watch_seconds * 1_000_000) if args.watch_seconds > 0 else None
@@ -416,6 +457,8 @@ def _run(args, conn, settings, missing, state_dir, data_root, clock, analyzer_fo
             finish(conn, request.request_id, ok=True, now_us=to_us(clock()),
                    analysis_id=analysis_id)
             log(f"[{JOB}] {request.request_id} {request.market}:{request.symbol} done")
+            if ownership_for is not None:
+                ownership_for(request.market, request.symbol)
             return True
         finish(conn, request.request_id, ok=False, now_us=to_us(clock()), detail=detail)
         log(f"[{JOB}] {request.request_id} {request.market}:{request.symbol} failed — {detail}")

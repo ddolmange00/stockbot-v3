@@ -40,11 +40,11 @@ use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::manage::LadderOrigin;
 use stock_host::composition::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CAPITAL_BASE_AT_COST, CandidateDirective,
-    DesignationGate, GateInput, InstrumentFacts, MAX_STOP_WIDTH_BP, MacroDial, MarkedHolding,
-    PlanAccount, PlanBatch, PlanError, PlanInput, PlanMarket, PlanPolicy, ScoreReading,
-    SetupCapital, SizingContext, SkippedDraft, StarterBatch, StarterDraft, StarterInput, Statistic,
-    UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id, plan, plan_together, rank_of,
-    starter_draft, starter_intent_id, takes_starter,
+    DesignationGate, GateInput, InstrumentFacts, LiveCaps, MAX_STOP_WIDTH_BP, MacroDial,
+    MarkedHolding, PlanAccount, PlanBatch, PlanError, PlanInput, PlanMarket, PlanPolicy,
+    ScoreReading, SetupCapital, SizingContext, SkippedDraft, StarterBatch, StarterDraft,
+    StarterInput, Statistic, UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id, plan,
+    plan_together, rank_of, starter_draft, starter_intent_id, takes_starter,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::composition::setup_priority::{PriorityRow, PriorityStatus, SetupPriorityTable};
@@ -2904,6 +2904,70 @@ fn one_ticks_triggers_and_starters_share_one_capital_order() {
     );
     assert!(starts.allocation.is_none());
     assert!(plans.defects.is_empty() && starts.defects.is_empty());
+}
+
+/// Lead 6e 10-14 (§9-1): a live account's request is held to the account's declared caps — the
+/// owner's own limits, so a clip is recorded, never a multiplier. The trigger (E 10 000, stop
+/// 9 500) at its chase limit 10 300 is 62 shares unclipped. The per-order cap floors the shares
+/// at the limit (`live_cap_clipped_from_qty`, `live_cap_order`); what the daily cap leaves holds
+/// a batch's later request to what the earlier ones left (`live_cap_daily`); less than one share
+/// refuses it `CAPITAL_DENY` with the cap's code, no intent the venue's admit would refuse.
+#[test]
+fn a_live_request_is_held_to_the_accounts_declared_caps() {
+    let at = at_default();
+    let live = |per_order: i64, daily_left: i64| {
+        let mut case = Case::new(at);
+        case.mode = ExecutionMode::LimitedLive;
+        case.policy.live_caps = Some(LiveCaps {
+            per_order: money(per_order),
+            daily_left: money(daily_left),
+        });
+        case
+    };
+    let qty_of = |batch: &PlanBatch, id: &CandidateId| {
+        let intent = format!("{}#{ACCOUNT}", entry_intent_id(id, at));
+        batch
+            .plans
+            .iter()
+            .find(|plan| plan.intents[0].intent_id().as_str() == intent)
+            .map(|plan| plan.intents[0].qty().raw())
+    };
+
+    // The per-order cap: 300 000 / 10 300 = 29 shares.
+    let mut case = live(300_000, 10_000_000);
+    let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    let batch = case.ok();
+    assert_eq!(qty_of(&batch, &id), Some(29));
+    let capital = numbers(capital_of(&batch, &id, at));
+    assert_eq!(capital["qty"], (29, 0));
+    assert_eq!(capital["live_cap_clipped_from_qty"], (62, 0));
+    assert_eq!(capital["live_cap_order"], (1, 0));
+
+    // The day's room, 700 000: the first request whole (62 x 10 300 = 638 600), the second what
+    // the first left, 61 400 / 10 300 = 5 shares.
+    let mut case = live(1_000_000, 700_000);
+    let first = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    let second = case.add("KRX:000660", "BASE", BASE_GEOMETRY);
+    let batch = case.ok();
+    assert_eq!(qty_of(&batch, &first), Some(62));
+    assert_eq!(qty_of(&batch, &second), Some(5));
+    let capital = numbers(capital_of(&batch, &second, at));
+    assert_eq!(capital["live_cap_clipped_from_qty"], (62, 0));
+    assert_eq!(capital["live_cap_daily"], (1, 0));
+    assert!(!numbers(capital_of(&batch, &first, at)).contains_key("live_cap_clipped_from_qty"));
+
+    // Less than one share: refused, no plan.
+    let mut case = live(1_000_000, 5_000);
+    let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    let batch = case.ok();
+    assert!(batch.plans.is_empty());
+    let row = row_of(&batch, &id);
+    assert_eq!(row.reasons(), [NoTradeReason::CapitalDeny]);
+    let condition = row.missing_condition().unwrap_or_default();
+    assert!(
+        condition.starts_with("LIVE_DAILY_NEW_RISK_CAP"),
+        "{condition}"
+    );
 }
 
 // ── the outbox budget ───────────────────────────────────────────────────────

@@ -2549,7 +2549,12 @@ impl ShadowConfig {
             }
             Err(error) => return Err(error),
         }
-        Ok(RunnerLiveAccount { key, fees })
+        Ok(RunnerLiveAccount {
+            key,
+            fees,
+            order_notional_cap: live.order_notional_cap,
+            daily_new_risk_cap: live.daily_new_risk_cap,
+        })
     }
 
     /// Runtime, after [`ShadowConfig::initialize_accounts`] and before the

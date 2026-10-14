@@ -8,6 +8,7 @@ pub mod kis_venue;
 // The per-account live approval (ON) a live venue's preflight reads
 // (STAGE-BOUNDARIES 9-2): `human.sqlite` `live_account_approvals`, read only.
 pub mod live_approval;
+pub mod live_caps;
 pub mod market_feed;
 // The one-name paper test (`src/bin/kis-paper-one-name.rs`): only the build
 // with the order sender has it.

@@ -441,11 +441,12 @@ use super::manage::{
 use super::plan::gate::{PLAN_GATE_DEFECT, entry_rejected, refused_this_session};
 use super::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CandidateDirective, DesignationGate, GateInput,
-    HeldTrigger, InstrumentFacts, MacroDial, MarkedHolding, PlanAccount, PlanBatch, PlanInput,
-    PlanMarket, PlanPolicy, SUPPORTS_NO_KEY_LEVELS, SUPPORTS_NONE_BELOW, SUPPORTS_UNREADABLE,
-    SetupCapital, SizingContext, SkippedDraft, StarterBatch, StarterDraft, StarterInput, Statistic,
-    UNCLASSIFIED_SECTOR, account_suffix, draft_decided_at, entry_intent_id, is_suffixed_lot,
-    judge_one, plan_together, plans_starter, starter_draft, takes_starter,
+    HeldTrigger, InstrumentFacts, LiveCaps, MacroDial, MarkedHolding, PlanAccount, PlanBatch,
+    PlanInput, PlanMarket, PlanPolicy, SUPPORTS_NO_KEY_LEVELS, SUPPORTS_NONE_BELOW,
+    SUPPORTS_UNREADABLE, SetupCapital, SizingContext, SkippedDraft, StarterBatch, StarterDraft,
+    StarterInput, Statistic, UNCLASSIFIED_SECTOR, account_suffix, draft_decided_at,
+    entry_intent_id, is_suffixed_lot, judge_one, plan_together, plans_starter, starter_draft,
+    takes_starter,
 };
 use super::regime_basis::{BasisRead, RegimeBasisBook, RegimeBasisTable};
 use super::regular_sessions::{
@@ -616,6 +617,10 @@ pub struct RunnerLiveAccount {
     pub key: AccountKey,
     /// The fee schedule its venue books fills with (`ShadowConfig::order_fees`).
     pub fees: FeeSchedule,
+    /// Its declared largest new-risk order (`order_notional_cap`), at its money scale.
+    pub order_notional_cap: Money,
+    /// Its declared most new risk per KST trade date (`daily_new_risk_cap`).
+    pub daily_new_risk_cap: Money,
 }
 
 /// [`RunnerPaperAccount::tradable`] from a contest's list as read
@@ -2374,6 +2379,9 @@ struct Account {
     /// `None` for a Shadow or a live account, which trades its market's
     /// universe.
     tradable: Option<std::result::Result<BTreeSet<String>, String>>,
+    /// A live account's declared caps, `(order_notional_cap, daily_new_risk_cap)`: its plans
+    /// are held to them (`plan::LiveCaps`); `None` for every other account.
+    live_caps: Option<(Money, Money)>,
 }
 
 impl Account {
@@ -3328,6 +3336,7 @@ fn paper_account(
         key: account.key,
         mode: ExecutionMode::Paper,
         tradable: Some(account.tradable),
+        live_caps: None,
     })
 }
 
@@ -3365,6 +3374,7 @@ fn live_account(
         key: account.key,
         mode: ExecutionMode::LimitedLive,
         tradable: None,
+        live_caps: Some((account.order_notional_cap, account.daily_new_risk_cap)),
     })
 }
 
@@ -3590,6 +3600,7 @@ impl Runner {
                 key: account.key,
                 mode: ExecutionMode::Shadow,
                 tradable: None,
+                live_caps: None,
             });
         }
         // The paper accounts after every Shadow account: each tick plans the
@@ -7807,9 +7818,26 @@ impl Runner {
             } else {
                 paper_cash(account, &mut view, host, now.unix_ns)
             };
+            // A live account's caps (lead 6e 10-14): the per-order cap, and what the day's
+            // cap leaves of its live BUYs handed off today — the venue's measure.
+            let mut policy = account.policy.clone();
+            if let Some((per_order, daily_cap)) = account.live_caps {
+                let today = host.live_new_risk_today(account.key.account_id(), view.scale, now)?;
+                let left = i128::from(daily_cap.raw()).saturating_sub(today).max(0);
+                policy.live_caps = Some(LiveCaps {
+                    per_order,
+                    daily_left: Money::new(
+                        i64::try_from(left).unwrap_or(i64::MAX),
+                        daily_cap.scale(),
+                    )
+                    .map_err(|_| {
+                        HostError::Contract("a live account's daily cap leaves no money value")
+                    })?,
+                });
+            }
             reads.push(AccountRead {
                 key: account.key.clone(),
-                policy: account.policy.clone(),
+                policy,
                 view,
                 lots: host.open_lots(&account.key)?,
                 mode: account.mode,
