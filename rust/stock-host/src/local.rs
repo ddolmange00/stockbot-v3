@@ -17,7 +17,13 @@
 //! stockctl adopts it: its requests and health travel the control pipe — the
 //! telemetry endpoint of its pipe namespace, served to the runtime's principal
 //! alone ([`control_pipe`]) — instead of stdin/stdout, and its stderr goes to
-//! rotated files in its own state directory (`logs/live-execd.log`).
+//! rotated files in its own state directory (`logs/live-execd.log`). A
+//! deployment declaring the isolated service identity starts the Shadow /
+//! paper execd the same way (owner decision 7: `stock-execd.exe
+//! --stockctl-config`, `[execd_task]`, `logs/paper-execd.log`), and that execd
+//! opens no paper venue unless its token and command line are the principals
+//! `host_deployment.json` pins (`PAPER_IDENTITY_MISMATCH`) and its inputs are
+//! written by the trusted principals alone (`PAPER_INPUT_WRITABLE`).
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -143,10 +149,11 @@ struct Options {
     /// The runtime's second pipe, to the live execd (`--live-pipe`,
     /// `--live-execd-sid`, with the runtime's own `--runtime-sid`).
     live_pipe: Option<PipeOptions>,
-    /// Started by its scheduled task (`--stockctl-config`): the live execd
-    /// stockctl adopts — control pipe, stderr to its own files.
+    /// Started by its scheduled task (`--stockctl-config`): an execd stockctl
+    /// adopts — the live execd, or the isolated paper execd (owner decision 7)
+    /// — control pipe, stderr to its own files.
     adopted: bool,
-    /// The `stockctl.toml` an adopted live execd's task names: an input whose
+    /// The `stockctl.toml` an adopted execd's task names: an input whose
     /// writers it judges before any venue opens (re-audit 1b).
     stockctl_config: Option<PathBuf>,
 }
@@ -157,18 +164,29 @@ struct PipeOptions {
 }
 
 fn options() -> Result<Options> {
-    // The live execd task's one argument names stockctl.toml (re-audit 1b).
+    // An execd task's one argument names stockctl.toml (re-audit 1b).
     let named_config = match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
         [flag, path] if flag == "--stockctl-config" => Some(PathBuf::from(path)),
         _ => None,
     };
-    let (argv, adopted) = crate::live_config::adopted_argv(std::env::args().skip(1).collect())
-        .inspect_err(|error| {
-            eprintln!(
-                "{}",
-                serde_json::json!({"event": "LIVE_EXECD_TASK_REFUSED", "detail": error.to_string()})
-            );
-        })?;
+    // Which table that file is read for: the image's role (`[live_execd]` for
+    // stock-execd-live.exe, `[execd_task]` for stock-execd.exe).
+    let live_image = named_config.is_some() && crate::live_config::running_live_image()?;
+    let (argv, adopted) =
+        crate::live_config::adopted_argv(std::env::args().skip(1).collect(), live_image)
+            .inspect_err(|error| {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({
+                        "event": if live_image {
+                            "LIVE_EXECD_TASK_REFUSED"
+                        } else {
+                            "PAPER_EXECD_TASK_REFUSED"
+                        },
+                        "detail": error.to_string(),
+                    })
+                );
+            })?;
     let mut args = argv.into_iter();
     let directory = PathBuf::from(args.next().ok_or(HostError::Contract(USAGE))?);
     let mut session = DEFAULT_SESSION_ID.to_string();
@@ -349,9 +367,14 @@ fn options() -> Result<Options> {
              --pipe, --runtime-sid and --execd-sid are required",
         ));
     }
-    if adopted && execd_role != ExecdRole::Live {
+    // An adopted execd runs its image's role: the live execd's task its
+    // `[live_execd]` arguments, the isolated paper execd's task (owner decision
+    // 7) its `[execd_task]` ones — a file without that table was refused above
+    // (`live_config::adopted_argv`): a deployment that does not declare the
+    // isolation spawns execd, and its task starts nothing.
+    if adopted && (execd_role == ExecdRole::Live) != live_image {
         return Err(HostError::Contract(
-            "--stockctl-config starts the live execd role only",
+            "--stockctl-config starts the role of the image it is given to",
         ));
     }
     Ok(Options {
@@ -714,20 +737,31 @@ fn commands() -> mpsc::Receiver<Command> {
 }
 
 async fn run(kind: ServiceKind, options: Options) -> Result<()> {
+    // A task starts an execd and nothing else (`--stockctl-config`).
+    if options.adopted && kind != ServiceKind::Execd {
+        return Err(HostError::Contract(
+            "--stockctl-config starts an execd only",
+        ));
+    }
     // The read model owns no database, no lease and no transport, so it shares
     // none of the machinery below: `HostService::open` refuses this service
     // outright (`crate::service`) because `DurableExecution` has no file for it.
     if kind == ServiceKind::Surface {
         return surface(options).await;
     }
-    // A live execd its task started has no console: its stderr goes to
-    // rotated files in its own state directory before anything is said.
+    // An execd its task started has no console: its stderr goes to rotated
+    // files in its own state directory before anything is said
+    // (`logs/live-execd.log`, `logs/paper-execd.log`).
     #[cfg(windows)]
     let _stderr = if options.adopted {
+        let role = match options.execd_role {
+            ExecdRole::Live => crate::supervisor::adopt::AdoptedRole::Live,
+            ExecdRole::Shadow => crate::supervisor::adopt::AdoptedRole::Primary,
+        };
         Some(crate::supervisor::log_capture::install(
             &crate::supervisor::config::LogConfig {
                 dir: options.directory.join("logs"),
-                stem: "live-execd".to_owned(),
+                stem: role.log_stem().to_owned(),
                 max_bytes: 64 * 1024 * 1024,
                 keep: 14,
             },
@@ -847,12 +881,13 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         .as_ref()
         .filter(|_| kind == ServiceKind::Execd && !live_role)
         .map(|pipe| (pipe.execd_sid.clone(), pipe.runtime_sid.clone()));
-    // An adopted live execd's control channel: its own pipe's principals on
-    // the telemetry endpoint of its namespace.
+    // An adopted execd's control channel (the live execd's, the isolated paper
+    // execd's): its own pipe's principals on the telemetry endpoint of its
+    // namespace.
     let control = options
         .pipe
         .as_ref()
-        .filter(|_| live_role && options.adopted)
+        .filter(|_| kind == ServiceKind::Execd && options.adopted)
         .map(|pipe| PipeOptions {
             namespace: pipe.namespace.clone(),
             runtime_sid: pipe.runtime_sid.clone(),
@@ -860,7 +895,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         });
     if options.adopted && control.is_none() {
         return Err(HostError::Contract(
-            "an adopted live execd needs its pipe for its control channel",
+            "an adopted execd needs its pipe for its control channel",
         ));
     }
     // Validate ACL/endpoints before creating state or claiming ownership. The
@@ -1364,6 +1399,50 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                     })
                 );
             }
+            // The runtime's directory: `--shared-state` when execd runs in its own
+            // (item A), else execd's, the same one.
+            let runtime_state = options
+                .shared_state
+                .clone()
+                .unwrap_or_else(|| options.directory.clone());
+            // And its inputs (owner decision 7, the live execd's re-audit 1b rule and
+            // check): its image and directory, the stockctl.toml its task names, the
+            // shadow config, the manifest, runtime.sqlite and the runtime's directory
+            // writable by SYSTEM, Administrators, TrustedInstaller and the pinned
+            // runtime principal alone, or no paper venue opens (PAPER_INPUT_WRITABLE,
+            // the path and principal named). Held where the isolation is declared.
+            let paper_inputs =
+                (paper_permitted && deployment.paper_identity_required()).then(|| {
+                    match (deployment.paper_identity_pin(), shadow_path.as_deref()) {
+                        (Some(pin), Some(shadow_file)) => std::env::current_exe()
+                            .map_err(|error| {
+                                format!("this process's image cannot be named: {error}")
+                            })
+                            .and_then(|image| {
+                                crate::live_config::live_inputs_unwritable(
+                                    &crate::live_config::paper_inputs(
+                                        &image,
+                                        options.stockctl_config.as_deref(),
+                                        shadow_file,
+                                        &options.deployment,
+                                        &runtime_state,
+                                    ),
+                                    &pin.runtime_sid,
+                                )
+                            }),
+                        _ => Err("no paper_identity pin or no shadow config: the inputs \
+                                  cannot be judged"
+                            .to_string()),
+                    }
+                });
+            if let Some(Err(why)) = &paper_inputs {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({
+                        "event": crate::shadow_config::PAPER_INPUT_WRITABLE, "detail": why,
+                    })
+                );
+            }
             let opener: &mut dyn PaperBrokerOpener = if !PAPER_ORDER_LINKED {
                 refusing = RefusingPaperOpener(PaperOpenRefused::new(
                     PAPER_ORDER_FEATURE_ABSENT,
@@ -1380,6 +1459,12 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             } else if let Some(Err(why)) = &paper_identity {
                 refusing = RefusingPaperOpener(PaperOpenRefused::new(
                     crate::shadow_config::PAPER_IDENTITY_MISMATCH,
+                    why.clone(),
+                ));
+                &mut refusing
+            } else if let Some(Err(why)) = &paper_inputs {
+                refusing = RefusingPaperOpener(PaperOpenRefused::new(
+                    crate::shadow_config::PAPER_INPUT_WRITABLE,
                     why.clone(),
                 ));
                 &mut refusing
@@ -1411,12 +1496,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             // Check 1 re-reads each account's kill switch from the runtime's own
             // rows right before a send (ARCHITECTURE §5-2: one row per account,
             // written by the runtime alone) — the paper accounts' as the Shadow
-            // ones' (plan/LIVE.md LIVE-13). The runtime's directory: `--shared-state`
-            // when execd runs in its own (item A), else execd's, the same one.
-            let runtime_state = options
-                .shared_state
-                .clone()
-                .unwrap_or_else(|| options.directory.clone());
+            // ones' (plan/LIVE.md LIVE-13), in the runtime's directory above.
             let kills: std::sync::Arc<dyn crate::execution::KillSource> =
                 std::sync::Arc::new(crate::execution::RuntimeKillReader::new(
                     runtime_state.join(crate::packages::RUNTIME_DATABASE),
