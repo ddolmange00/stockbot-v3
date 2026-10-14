@@ -215,9 +215,7 @@ pub fn tiers_alignment_rank(code: Option<Option<&str>>) -> Reading {
     match code {
         None => missing("NO_TIERS_FACT", "no healthy STRUCTURE.TIERS fact"),
         Some(None) => missing("TIERS_CODE_UNKNOWN", "the fact has no tiers_alignment"),
-        Some(Some(super::derive_tiers::TIERS_NOT_READY)) => {
-            missing("TIERS_LONG_UNDECIDED", super::derive_tiers::TIERS_NOT_READY)
-        }
+        Some(Some(TIERS_NOT_READY)) => missing("TIERS_LONG_UNDECIDED", TIERS_NOT_READY),
         Some(Some(code)) => TIERS_CODES
             .iter()
             .position(|known| *known == code)
@@ -227,6 +225,11 @@ pub fn tiers_alignment_rank(code: Option<Option<&str>>) -> Reading {
             ),
     }
 }
+
+/// `STRUCTURE.TIERS`: the one value of `tiers_alignment` that is not an alignment code — neither
+/// D1 nor W1 has a state (too few pivots); the producer's spelling (the host's
+/// `derive_tiers::TIERS_NOT_READY`, which writes the fact).
+pub const TIERS_NOT_READY: &str = "장기 구조 미판정: D1·W1 모두 피벗 부족";
 
 /// `tiers_alignment` codes by rank ([`tiers_alignment_rank`]).
 pub const TIERS_CODES: [&str; 4] = [
@@ -647,10 +650,7 @@ mod tests {
         let cause = |code| tiers_alignment_rank(code).expect_err("no rank").code;
         assert_eq!(cause(None), "NO_TIERS_FACT");
         assert_eq!(cause(Some(None)), "TIERS_CODE_UNKNOWN");
-        assert_eq!(
-            cause(Some(Some(super::super::derive_tiers::TIERS_NOT_READY))),
-            "TIERS_LONG_UNDECIDED"
-        );
+        assert_eq!(cause(Some(Some(TIERS_NOT_READY))), "TIERS_LONG_UNDECIDED");
         assert_eq!(tiers_alignment_code(1.5), None);
     }
 }
