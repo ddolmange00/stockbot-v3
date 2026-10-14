@@ -101,8 +101,8 @@ use super::live_caps;
 use super::shadow_adapter::{AccountObservation, ShadowExecutionAdapter};
 use super::{
     BrokerAdapter, BrokerBalanceFacts, BrokerCancelOutcome, BrokerCashObservation, BrokerRefusal,
-    BrokerResolution, BrokerSubmitOutcome, ExecutionAdapter, IntentHandoff, ObservationScope,
-    PreflightInput, ReconcileObservation, VenueDeny, fee_at_scale,
+    BrokerResolution, BrokerSubmitOutcome, ExecutionAdapter, IntentHandoff, KillRead, KillSource,
+    NoKillSource, ObservationScope, PreflightInput, ReconcileObservation, VenueDeny, fee_at_scale,
 };
 use crate::execution::BrokerAttempt;
 
@@ -1578,6 +1578,10 @@ pub struct TossLiveVenue {
     config: TossLiveVenueConfig,
     io: Box<dyn TossBrokerIo + Send>,
     approval: Arc<dyn LiveApprovalSource>,
+    /// The account's kill switch as execd reads it (the driver's source,
+    /// [`TossLiveVenue::set_kill_source`]; none until handed one): what the
+    /// venue's kill sweep reads (safety audit 3 MED-3).
+    kills: Arc<dyn KillSource>,
     symbols: BTreeMap<String, VenueSymbol>,
     /// Intent → what the venue knows of its order.
     orders: BTreeMap<String, LiveOrder>,
@@ -1742,6 +1746,7 @@ impl TossLiveVenue {
             config,
             io,
             approval,
+            kills: Arc::new(NoKillSource),
             symbols: BTreeMap::new(),
             orders: BTreeMap::new(),
             by_order_id: BTreeMap::new(),
@@ -1788,6 +1793,13 @@ impl TossLiveVenue {
             backup_superseded: BTreeMap::new(),
             backup_duplicate_tried: BTreeMap::new(),
         })
+    }
+
+    /// Hands the venue the source it reads the account's kill switch from —
+    /// execd's (`ExecdDriver::set_kill_source`, `RuntimeKillReader` over the
+    /// runtime's own rows): what its kill sweep reads (safety audit 3 MED-3).
+    pub fn set_kill_source(&mut self, kills: Arc<dyn KillSource>) {
+        self.kills = kills;
     }
 
     /// The venue with the deployment's measured credential-ownership verdict
@@ -2269,6 +2281,14 @@ impl TossLiveVenue {
                 poll.anomalies.push(format!(
                     "the account reads OFF: {withdrawn} working BUY order(s) are being cancelled"
                 ));
+            } else {
+                let killed = self.withdraw_new_risk_when_killed(book, now_ns);
+                if killed > 0 {
+                    poll.anomalies.push(format!(
+                        "a kill covers the account: {killed} working BUY order(s) are being \
+                         cancelled"
+                    ));
+                }
             }
         }
         if working
@@ -3650,6 +3670,47 @@ impl TossLiveVenue {
             return 0;
         }
         self.withdraw_new_risk(now_ns)
+    }
+
+    /// Safety audit 3 MED-3: a kill that covers the account keeps no working
+    /// new risk at the broker, as an OFF does ([`Self::withdraw_new_risk_when_off`]).
+    /// Each working `BUY` is read against the kill as the kill reader scopes
+    /// it — the account's own switch, or one scoped to the `BUY`'s strategy
+    /// (its booked plan's, when `book` holds it) or instrument
+    /// ([`KillSource::kill_scoped`], what the re-ask gate and preflight read)
+    /// — and each one engaged is cancelled, once each and paced as the OFF
+    /// sweep. Its `SELL`s and the backup conditionals are never touched, and
+    /// a switch that does not read cancels nothing (`kill_source.rs`: an
+    /// unreadable switch is not a kill; new risk is held at preflight
+    /// meanwhile). Returns how many are being cancelled.
+    fn withdraw_new_risk_when_killed(&mut self, book: &[BookedOrder], now_ns: i64) -> usize {
+        let working = self.working_buys();
+        if working.is_empty() {
+            return 0;
+        }
+        let strategies: BTreeMap<&str, &str> = book
+            .iter()
+            .filter(|booked| booked.handoff.order.account_id() == self.config.account_id)
+            .filter_map(|booked| {
+                let strategy = booked.handoff.plan.intents.first()?.strategy_id().as_str();
+                Some((booked.handoff.order.intent_id(), strategy))
+            })
+            .collect();
+        let killed: Vec<(String, String)> = working
+            .into_iter()
+            .filter(|(intent, _)| {
+                let Some(live) = self.orders.get(intent) else {
+                    return false;
+                };
+                self.kills.kill_scoped(
+                    &self.config.account_id,
+                    strategies.get(intent.as_str()).copied(),
+                    live.instrument.as_str(),
+                ) == KillRead::Engaged
+            })
+            .collect();
+        self.cancel_buys_once(&killed, now_ns);
+        killed.len()
     }
 
     /// Cancels every working `BUY` of the account once each (paced): an OFF

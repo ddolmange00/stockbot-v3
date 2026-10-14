@@ -40,7 +40,8 @@ use stock_host::execution::toss_venue::{
     TossNewOrder, TossOrderRow, TossOrderStatus, TossOrderType, TossSend, TossTif,
 };
 use stock_host::execution::{
-    BrokerAdapter, BrokerRefusal, BrokerSubmitOutcome, CrashPoint, ExecutionPlan,
+    BrokerAdapter, BrokerRefusal, BrokerSubmitOutcome, CrashPoint, ExecutionPlan, KillRead,
+    KillSource,
 };
 use stock_position::{Purpose, Side};
 use stock_runtime::lifecycle::ServiceKind as K;
@@ -1140,6 +1141,97 @@ fn a_draining_venue_cancels_its_working_buys_first_and_states_them() {
     let at = world.tick().unix_ns;
     let _ = venue.poll(&book(&mut world), at);
     assert_eq!(io.with(|s| s.cancels.len()), 1, "once");
+}
+
+/// The live account's kill as a test sets it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kill {
+    /// Nobody engaged it.
+    Clear,
+    /// The account's own switch is engaged.
+    Account,
+    /// A kill scoped to the world's instrument is engaged.
+    Instrument,
+    /// The switch does not read.
+    Unreadable,
+}
+
+/// A kill source the test turns ([`Kill`]).
+struct KillSwitch(Arc<Mutex<Kill>>);
+
+impl KillSource for KillSwitch {
+    fn kill(&self, _account_id: &str) -> KillRead {
+        match *self.0.lock().unwrap() {
+            Kill::Account => KillRead::Engaged,
+            Kill::Unreadable => KillRead::Unreadable("a lock past the busy wait".to_string()),
+            Kill::Clear | Kill::Instrument => KillRead::Clear,
+        }
+    }
+
+    fn kill_scoped(&self, account_id: &str, _strategy: Option<&str>, instrument: &str) -> KillRead {
+        if *self.0.lock().unwrap() == Kill::Instrument && instrument == world::instrument().as_str()
+        {
+            return KillRead::Engaged;
+        }
+        self.kill(account_id)
+    }
+}
+
+/// Safety audit 3 MED-3: a kill that covers the live account — its own
+/// switch, or one scoped to the working BUY's instrument — cancels the
+/// account's working BUYs at the broker at the next poll, once each, as an
+/// OFF does. While it is clear, and while it does not read, nothing is
+/// cancelled; the symbol's backup conditional is never touched.
+#[test]
+fn a_kill_cancels_the_accounts_working_buys_and_never_its_backup() {
+    for scope in [Kill::Account, Kill::Instrument] {
+        let mut world = World::new();
+        let io = ScriptIo::new();
+        let mut venue = venue(&io, 10_000_000);
+        let switch = Arc::new(Mutex::new(Kill::Clear));
+        venue.set_kill_source(Arc::new(KillSwitch(Arc::clone(&switch))));
+        let _id = accepted_buy(&mut world, &io, &mut venue, "t-kill");
+        // A backup conditional stands on the symbol.
+        let mut ledger = MemLedger::default();
+        let at = world.tick().unix_ns;
+        venue.seat_backups(Vec::new(), at);
+        broker_state(&io, 10, Vec::new(), at);
+        let outcomes = venue.sync_backup_stops(&[lot("pos-1", 10, 1_000)], &mut ledger, at + 1);
+        assert!(
+            matches!(&outcomes[..], [BackupOutcome::Placed { .. }]),
+            "{outcomes:?}"
+        );
+        // Clear, then a switch that does not read: nothing cancelled.
+        for state in [Kill::Clear, Kill::Unreadable] {
+            *switch.lock().unwrap() = state;
+            let at = world.tick().unix_ns;
+            let _ = venue.poll(&book(&mut world), at);
+            assert!(
+                io.with(|s| s.cancels.is_empty()),
+                "{state:?}: nothing cancelled"
+            );
+        }
+        // Engaged: the working BUY is cancelled, once.
+        *switch.lock().unwrap() = scope;
+        let at = world.tick().unix_ns;
+        let polled = venue.poll(&book(&mut world), at);
+        assert_eq!(io.with(|s| s.cancels.clone()), ["ord-1"], "{scope:?}");
+        assert!(
+            polled
+                .anomalies
+                .iter()
+                .any(|line| line.contains("a kill covers the account")),
+            "{:?}",
+            polled.anomalies
+        );
+        let at = world.tick().unix_ns;
+        let _ = venue.poll(&book(&mut world), at);
+        assert_eq!(io.with(|s| s.cancels.len()), 1, "{scope:?}: once");
+        assert!(
+            io.with(|s| s.conditional_cancels.is_empty() && s.conditional_modifies.is_empty()),
+            "{scope:?}: the backup conditional is never touched"
+        );
+    }
 }
 
 /// Re-audit 4: an order that worked while the live execd was down (a stop
