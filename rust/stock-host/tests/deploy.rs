@@ -2668,6 +2668,10 @@ fn the_live_tables_need_the_isolated_identity_and_turn_nothing_on() {
     assert!(task.contains("<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>"));
     assert!(task.contains("(A;;FRFX;;;S-1-"), "{task}");
     assert!(
+        task.contains("<SecurityDescriptor>O:BAD:"),
+        "owned by Administrators (re-audit 1d): {task}"
+    );
+    assert!(
         !task.contains("FW"),
         "nobody but Administrators/SYSTEM may change it"
     );
