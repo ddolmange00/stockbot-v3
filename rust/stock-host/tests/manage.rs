@@ -9402,6 +9402,7 @@ fn a_persons_cancel_of_their_resting_sell_is_asked_once_and_never_sold_again_by_
             command_id: "cmd-cancel".to_owned(),
             modify: false,
             refused: false,
+            system: None,
         })
     );
     assert_eq!(view.wanted, Some(CancelReason::HumanCancel));
@@ -9529,6 +9530,48 @@ fn a_persons_correction_refused_by_the_venue_is_not_asked_again_nor_taken_over_a
         h.manage.order_cancel(&resting).and_then(|view| view.mark),
         None,
         "no mark"
+    );
+}
+
+/// Audit #5 MED-1 (lead 6e 10-15): the system's reason to withdraw an order that comes after a
+/// person's correction asked its cancel — a breach cancelling the resting sell first here — is
+/// kept on the person's mark beside the first reason, so the runner's correction does not replace
+/// what the system withdraws (`correct_order`: `<REASON>: the system withdraws the order`); the
+/// attempt in flight is not doubled. The lot then leaving, an entry's remainder is not bought
+/// beside it (`lot_leaving`).
+#[test]
+fn a_systems_withdrawal_after_a_persons_correction_is_kept_on_their_mark() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let (_, resting) = resting_reduce(&mut h, &lot, at);
+    assert_eq!(h.manage.lot_leaving(&lot.position_id), None);
+    let (batch, asked) = h.human_cancel("cmd-modify", &resting, true, at + 2 * NS);
+    assert_eq!(asked, HumanCancelOutcome::Asked);
+    assert_eq!(
+        cancels(&batch),
+        vec![(resting.clone(), CancelReason::HumanModify)]
+    );
+
+    let breach = h.mark(INSTRUMENT, at + MINUTE, 1_385);
+    assert!(
+        cancels(&breach).is_empty(),
+        "the attempt in flight is not doubled"
+    );
+    let view = h.manage.order_cancel(&resting).expect("the order's record");
+    assert_eq!(
+        view.wanted,
+        Some(CancelReason::HumanModify),
+        "the first reason"
+    );
+    assert_eq!(
+        view.mark.and_then(|mark| mark.system),
+        Some(CancelReason::ProtectCancelFirst),
+        "the system's reason, kept on the person's mark"
+    );
+    assert_eq!(
+        h.manage.lot_leaving(&lot.position_id),
+        Some("PROTECTION_DUE"),
+        "the breach armed the protection"
     );
 }
 
