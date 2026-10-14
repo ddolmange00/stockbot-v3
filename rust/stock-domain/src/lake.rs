@@ -498,6 +498,47 @@ pub fn relations_partition(source_id: &str, period: &str) -> Result<String, Doma
     ))
 }
 
+/// `source=<source_id>/period=<YYYY>` — the two segments of a `segments.v1`
+/// partition, shared by the writer ([`segments_partition`]) and the row
+/// validator ([`crate::canonical::validate_partition`]).
+///
+/// Source before period, as for `relations.v1`: DART business-report tables and
+/// SEC XBRL facts are collected by different jobs on unrelated clocks, and a
+/// commit is a full snapshot of its partition, so one shared year directory
+/// would make each producer rewrite the other's rows and race it on the CAS.
+pub fn segments_partition_segment(source_id: &str, year: i32) -> Result<String, DomainError> {
+    if !is_feature_set(source_id) {
+        return Err(DomainError::InvalidField {
+            field: "source_id".to_string(),
+            reason: format!("{source_id:?} is not [a-z0-9]+(_[a-z0-9]+)*"),
+        });
+    }
+    if !(0..=9999).contains(&year) {
+        return Err(DomainError::InvalidField {
+            field: "fiscal_end".to_string(),
+            reason: format!("year {year} has no four-digit label"),
+        });
+    }
+    Ok(format!("source={source_id}/period={year:04}"))
+}
+
+/// Partition directory of one source's segment rows for the calendar year of
+/// the row's `fiscal_end` (`YYYY-MM-DD`) — the axis a reader asks for ("the
+/// FY2025 breakdown"), and the one a restatement of the same period shares.
+///
+/// ```text
+/// lake/canonical/segments/source=dart_business_tables/period=2025
+/// ```
+pub fn segments_partition(source_id: &str, fiscal_end_iso: &str) -> Result<String, DomainError> {
+    let days = crate::canonical::date32_from_iso(fiscal_end_iso)?;
+    let year = crate::canonical::date32_year(days)?;
+    Ok(format!(
+        "{LAKE_CANONICAL}/{}/{}",
+        crate::canonical::SEGMENTS_DATASET,
+        segments_partition_segment(source_id, year)?
+    ))
+}
+
 /// Partition directory of one market's `daily_values.v1` rows for the year of
 /// their session (`crate::canonical::DAILY_VALUES_DATASET`).
 ///

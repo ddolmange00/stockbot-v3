@@ -1204,6 +1204,39 @@
       ]
     },
     {
+      "id": "arrow.segments",
+      "source": "ARCH",
+      "section": "§2-c",
+      "quote": "테마별 `business_exposure`(매출 기안)",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/arrow_schema.rs",
+          "pattern": "pub fn segments_schema"
+        },
+        {
+          "file": "src/canonical.rs",
+          "pattern": "pub fn validate_segment_row"
+        },
+        {
+          "file": "src/canonical.rs",
+          "pattern": "pub fn validate_segments_batch"
+        },
+        {
+          "file": "src/canonical.rs",
+          "pattern": "pub enum SegmentBasis"
+        },
+        {
+          "file": "src/lake.rs",
+          "pattern": "pub fn segments_partition"
+        }
+      ],
+      "tests": [
+        "golden_segments",
+        "golden_arrow_lake"
+      ]
+    },
+    {
       "id": "candidate.tags",
       "source": "ARCH",
       "section": "§8",

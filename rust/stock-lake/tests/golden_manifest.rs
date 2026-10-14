@@ -602,6 +602,8 @@ fn the_symbol_master_dataset_is_registered() {
             "corporate_actions",
             // DAT-24: company relationship edges (canonical source dataset).
             "relations",
+            // One filing's segment/product breakdown of a metric (canonical source dataset).
+            "segments",
             // A session's official traded value beside its bar, keyed by ticker.
             "daily_values",
             "investor_flows",
