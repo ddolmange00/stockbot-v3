@@ -6565,3 +6565,136 @@ fn a_persons_entry_waits_on_new_risk_not_ready_and_its_ttl_refuses_it_with_that_
     );
     assert_eq!(persons_orders(&rig), 0, "the refusal issues nothing");
 }
+
+/// Audit #4 HIGH-1 (lead 6e 10-15): a person's `NEW_ENTRY` on an instrument whose broker truth is
+/// not `MATCHED` and valid — the popup's usual name, with no lot and no candidate, that no
+/// reconcile has answered — waits for it instead of having the commit refuse the tick. The
+/// deciding tick commits, issues nothing and states the wait (`HUMAN_ORDER_BLOCKED`,
+/// `NEW_RISK_NOT_READY: TRUTH_…` naming the instrument); the HOT demand claims the instrument
+/// `PENDING_ENTRY` for `HUMAN_MANUAL`, which has execd reconcile it. Once the truth is fresh, the
+/// next deciding tick issues the order (`HUMAN_ORDER_ISSUED`), the wait is gone, and the claim is
+/// the lot's working entry's (`PENDING_ORDER`), not the person's handoff's. No tick is refused.
+#[test]
+fn a_persons_entry_waits_for_fresh_broker_truth_and_is_issued_once_it_arrives() {
+    use stock_host::composition::hot_set::HotSetPublisher;
+    use stock_host::composition::human::{
+        HUMAN_MANUAL, HUMAN_ORDER_BLOCKED, HUMAN_ORDER_ISSUED, NEW_RISK_NOT_READY,
+    };
+    use stock_stream::hot_demand::{DemandReason, HotDemandDocument};
+
+    const WAITING: &str = "cmd_person_truth";
+    let persons_orders = |rig: &Rig| {
+        rig.count(
+            "SELECT count(*) FROM execution_intents \
+             WHERE instr(intent_id, ':HUMAN_MANUAL@') > 0",
+        )
+    };
+    let lake = lake();
+    let mut rig = Rig::with_human(&lake.0);
+    rig.boot(day(8, 55, 0));
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        rig.tick(at);
+    }
+
+    // 09:05, a deciding tick: no broker truth of the instrument answers.
+    let waits_at = day(9, 5, 0);
+    person_entry(&rig, WAITING, day(9, 10, 0));
+    let report = rig.tick(waits_at);
+    assert!(
+        report.refused.is_none(),
+        "the tick is not refused: {:?}\n{}",
+        report.refused,
+        explain(&rig)
+    );
+    assert!(
+        !report.exits_first && !report.catching_up,
+        "a deciding tick: {report:?}"
+    );
+    assert_eq!(
+        rig.count(&format!(
+            "SELECT count(*) FROM human_handoff_resolutions WHERE command_id = '{WAITING}'"
+        )),
+        0,
+        "not resolved: {report:?}"
+    );
+    let waits = rig
+        .runtime()
+        .human_handoff_waits()
+        .expect("the waits are read");
+    let wait = waits
+        .get(WAITING)
+        .expect("the tick states what it waits on");
+    assert_eq!(wait.code, HUMAN_ORDER_BLOCKED, "{wait:?}");
+    assert!(
+        wait.cause
+            .starts_with(&format!("{NEW_RISK_NOT_READY}: TRUTH_"))
+            && wait
+                .cause
+                .contains(&format!("broker truth of {INSTRUMENT} is not MATCHED")),
+        "the instrument's broker truth, in the planner's words: {wait:?}"
+    );
+    assert_eq!(persons_orders(&rig), 0, "nothing is issued while it waits");
+
+    // The HOT demand claims the instrument for the person's order.
+    let dir = Temp::new();
+    let mut publisher = HotSetPublisher::new(&dir.0, "runner-golden");
+    let mut claims = |rig: &mut Rig, at: i64| -> Vec<(DemandReason, Option<String>)> {
+        assert_eq!(publisher.publish(rig.runner(), at), None);
+        HotDemandDocument::read(&dir.0)
+            .expect("readable")
+            .expect("written")
+            .entries
+            .into_iter()
+            .filter(|entry| entry.instrument_id == INSTRUMENT)
+            .map(|entry| (entry.reason, entry.strategy_id))
+            .collect()
+    };
+    assert!(
+        claims(&mut rig, waits_at + MS)
+            .contains(&(DemandReason::PendingEntry, Some(HUMAN_MANUAL.to_owned()))),
+        "the person's order is claimed PENDING_ENTRY"
+    );
+
+    // 09:06: execd's answer is on record; the next deciding tick issues the order.
+    let issued_at = day(9, 6, 0);
+    rig.reconcile(0, Vec::new(), issued_at - NS / 2);
+    let report = rig.tick(issued_at);
+    assert!(
+        report.refused.is_none(),
+        "{:?}\n{}",
+        report.refused,
+        explain(&rig)
+    );
+    let issued = resolved(&rig, WAITING);
+    assert_eq!(
+        (
+            issued.resolution.as_str(),
+            issued.code.as_deref(),
+            issued.resolved_at_ns
+        ),
+        ("ISSUED", Some(HUMAN_ORDER_ISSUED), issued_at),
+        "{issued:?}"
+    );
+    assert_eq!(
+        report
+            .receipt
+            .as_ref()
+            .expect("the tick committed")
+            .admitted,
+        [issued.cause.clone()],
+        "the person's buy: {report:?}"
+    );
+    assert!(
+        rig.runtime()
+            .human_handoff_waits()
+            .expect("the waits are read")
+            .is_empty(),
+        "the wait is gone with its resolution"
+    );
+    let after = claims(&mut rig, issued_at + MS);
+    assert!(
+        !after.contains(&(DemandReason::PendingEntry, Some(HUMAN_MANUAL.to_owned())))
+            && after.contains(&(DemandReason::PendingOrder, Some(HUMAN_MANUAL.to_owned()))),
+        "the lot's working entry claims it now: {after:?}"
+    );
+}

@@ -28,13 +28,16 @@ use crate::table::{Cell, Table, column, opt_i64};
 ///
 /// A write rewrites each bucket it touches whole ([`docstore::upsert`]), so a kind of many large
 /// entries gets many buckets: `bizdoc` (every KR company's latest 사업보고서 cut, ~200 KB each, about
-/// 2,660 a year — RPT-N8) and `riskdoc` (its 위험관리 section, tens of KB) keep a bucket near half
-/// a megabyte, where 16 would make every 20-document flush rewrite hundreds of megabytes.
+/// 2,660 a year — RPT-N8), `tenk` (every US filer's latest 10-K cut — Item 1A and the segment and
+/// customer facts, ~4–5 thousand filers) and `riskdoc` (the 위험관리 section, tens of KB) keep a
+/// bucket near half a megabyte, where 16 would make every 20-document flush rewrite hundreds of
+/// megabytes.
 pub fn buckets_of(kind: &str) -> u32 {
     match kind {
-        "financial" | "bizdoc" => 1024,
+        "financial" | "bizdoc" | "tenk" => 1024,
         "governance" | "disclosures" | "treasury" | "riskdoc" => 256,
-        "structured" => 64,
+        // `tenkcik`: one small ask record per US filer (~6 thousand), rewritten as asked.
+        "structured" | "tenkcik" => 64,
         "corp_codes" => 1,
         _ => 16,
     }

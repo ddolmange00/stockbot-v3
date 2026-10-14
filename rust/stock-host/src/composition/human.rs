@@ -18,7 +18,9 @@
 //! # A market buy's ceiling (lead 6e X2)
 //!
 //! A person's `MARKET` buy goes out as a marketable `LIMIT` at `reservation × (1 + cap)`, floored
-//! onto the market's tick grid so it never passes the cap ([`market_ceiling`]): the cap is
+//! onto the market's tick grid so it never passes the cap ([`market_ceiling`]), and at most the
+//! session's upper limit where the market has one (KR 상한가, [`market_ceiling_under`], audit #4
+//! L7 — the automatic entries' clamp, so preflight never refuses an issued order for it): the cap is
 //! `HUMAN_MANUAL`'s `execution_requirements.chase_cap_pct` ([`chase_cap_ppm`]), the reservation the
 //! best ask the runner's gates read at the tick that issues it. The lot's 1R is frozen on the
 //! ceiling, so committed risk never passes it whatever the fill (`RiskBudgetFixed`); the per-share R
@@ -130,7 +132,10 @@ pub const DRAINING: &str = "DRAINING";
 /// instrument (`KILL_SCOPE_ENGAGED: <scope>`).
 pub const KILL_SCOPE_ENGAGED: &str = "KILL_SCOPE_ENGAGED";
 /// A cause of [`HUMAN_ORDER_BLOCKED`]: the account's new risk is not ready this tick (a paper
-/// account without usable broker cash or tradable list), `NEW_RISK_NOT_READY: <why>`.
+/// account without usable broker cash or tradable list), or the instrument's broker truth is not
+/// `MATCHED` and valid at it (`NEW_RISK_NOT_READY: TRUTH_MISSING: …` — `TRUTH_LAPSED`,
+/// `TRUTH_DIVERGED`, `TRUTH_RECOVERING`, `TRUTH_UNREADABLE`, the planner's words; audit #4
+/// HIGH-1), `NEW_RISK_NOT_READY: <why>`. It clears by itself: the runner waits on it.
 pub const NEW_RISK_NOT_READY: &str = "NEW_RISK_NOT_READY";
 /// A cause of [`HUMAN_ORDER_UNPLACEABLE`]: the account's free cash does not cover the order's
 /// reservation and fee (`CASH_SHORT: …`).
@@ -345,6 +350,43 @@ pub fn market_ceiling(
         reservation
     } else {
         ceiling
+    })
+}
+
+/// [`market_ceiling`] at most `upper`, the session's upper limit (KR 상한가; audit #4 L7, lead 6e
+/// 10-15) — `stock_data::order_price::marketable_buy_limit`'s clamp, the automatic entries': a buy
+/// above it is refused by preflight (check 10), so the ceiling stops there, floored onto the tick
+/// grid. `None` (a US instrument, or KR limits not known) clamps nothing, as the planner does. An
+/// ask above the upper limit is no price a buy can take: `ASK_ABOVE_UPPER_LIMIT`.
+pub fn market_ceiling_under(
+    market: MarketId,
+    reservation: Price,
+    cap_ppm: u32,
+    upper: Option<Price>,
+) -> Result<Price, HumanRefusal> {
+    let ceiling = market_ceiling(market, reservation, cap_ppm)?;
+    let Some(upper) = upper else {
+        return Ok(ceiling);
+    };
+    let upper = upper
+        .normalize_to(reservation.scale())
+        .map_err(|error| unplaceable(format!("CEILING_REFUSED: {error}")))?;
+    if reservation.raw() > upper.raw() {
+        return Err(unplaceable(format!(
+            "ASK_ABOVE_UPPER_LIMIT: the ask {} is above the session's upper limit {}",
+            reservation.raw(),
+            upper.raw()
+        )));
+    }
+    if ceiling.raw() <= upper.raw() {
+        return Ok(ceiling);
+    }
+    let clamped = round_to_market_tick(market, upper, RoundMode::Down)
+        .map_err(|error| unplaceable(format!("CEILING_REFUSED: {error}")))?;
+    Ok(if clamped.raw() < reservation.raw() {
+        reservation
+    } else {
+        clamped
     })
 }
 
@@ -657,7 +699,12 @@ pub fn entry(
             let best_ask = terms
                 .ask
                 .map_err(|cause| HumanRefusal::new(HUMAN_QUOTE_UNUSABLE, cause))?;
-            let ceiling = market_ceiling(market, best_ask, chase_cap_ppm(ir)?)?;
+            let ceiling = market_ceiling_under(
+                market,
+                best_ask,
+                chase_cap_ppm(ir)?,
+                terms.price_band.map(|band| band.upper),
+            )?;
             (ceiling, best_ask, Some(ceiling))
         }
     };

@@ -138,6 +138,32 @@ fn a_market_buys_ceiling_is_the_packages_cap_floored_on_the_tick_grid() {
     );
 }
 
+/// Audit #4 L7 (lead 6e 10-15): a KR market buy's ceiling stops at the session's upper limit
+/// (상한가), as the automatic entries' does: 70,000 raised by 3 % is 72,100, over a 71,500 limit
+/// → 71,500; under a 75,000 limit it stays 72,100; no limit known clamps nothing. An ask above
+/// the limit is refused `ASK_ABOVE_UPPER_LIMIT`.
+#[test]
+fn a_market_buys_ceiling_stops_at_the_sessions_upper_limit() {
+    let cap = human::chase_cap_ppm(&human_manual().frozen.ir).expect("the cap");
+    let under = |ask: i64, upper: Option<i64>| {
+        human::market_ceiling_under(MarketId::Kr, won(ask), cap, upper.map(won))
+    };
+    assert_eq!(under(70_000, Some(71_500)), Ok(won(71_500)));
+    assert_eq!(under(70_000, Some(75_000)), Ok(won(72_100)));
+    assert_eq!(under(70_000, None), Ok(won(72_100)));
+    assert_eq!(
+        under(71_500, Some(71_500)),
+        Ok(won(71_500)),
+        "an ask at the limit"
+    );
+    let refused = under(72_000, Some(71_500)).expect_err("an ask above the limit");
+    assert_eq!(refused.code, human::HUMAN_ORDER_UNPLACEABLE);
+    assert!(
+        refused.cause.starts_with("ASK_ABOVE_UPPER_LIMIT: "),
+        "{refused:?}"
+    );
+}
+
 /// §9-3: a person's candidate scope is the command id with what a scope does not take replaced; the
 /// candidate is `<instrument>:HUMAN_MANUAL@1.0.0:CMD-…:DAYS:1`.
 #[test]

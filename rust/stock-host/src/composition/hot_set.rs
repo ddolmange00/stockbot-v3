@@ -15,6 +15,7 @@
 //! | a lot holding nothing while its entry works | `PENDING_ORDER` | an order waiting for a fill |
 //! | a candidate whose entry is `ORDER_PENDING` | `PENDING_ORDER` | the same, before its lot is seen (an `ACTIVE` entry is its lot's claim) |
 //! | a `SCENARIO_READY` candidate whose entry is being decided (below) | `PENDING_ENTRY` | the planner sizes its entry only on a book at most `quote_max_age_ns` (30 s) old |
+//! | a person's `NEW_ENTRY` or `ADD` the runner has not placed yet (§9-3; audit #4 HIGH-1, 10-15) | `PENDING_ENTRY` (`HUMAN_MANUAL`'s, tier `SCENARIO_READY` at proximity 0) | the commit admits a buy only on the instrument's fresh `MATCHED` broker truth, which execd reconciles for a HOT pair: the order waits for it within its TTL ([`person_entries`]) |
 //! | any other `SCENARIO_READY` candidate whose package takes a starter on its pair (`plan.rs` `plans_starter` and `takes_starter`: a setup package's line-cross pair), KR and US, while its freshest close is in that starter's band below `E` (`plan::starter_band_bp`, `swing_ladder::decide_starter_band` — lead 6e D9 2026-10-14 [U]) | `STARTER_ENTRY` | the runner may place its starter at any tick before a trigger, on the price of the socket's prints — a name off the socket has none (SB-47; KR too, lead 46 2026-10-13 decision h); one out of its band (or with no close) is a near candidate like any other, so far breakouts no longer outrank the pullbacks near their line |
 //! | any other candidate `SCENARIO_READY` or `OBSERVING` | `ENTRY_NEAR_CANDIDATE` | its trigger, and before that its scenario, are read off completed intraday bars (`discovery.rs`: the latest `entry.trigger_tf` close) |
 //!
@@ -207,6 +208,37 @@ pub fn watch_entries(
         });
     }
     out
+}
+
+/// The `PENDING_ENTRY` claims of a person's orders the runner has not placed yet (module doc;
+/// `plan/impl/STAGE-BOUNDARIES.md` §9-3, audit #4 HIGH-1 10-15): one per instrument of `claims`
+/// ([`Runner::human_claims`]), `HUMAN_MANUAL`'s, tier `SCENARIO_READY` at proximity 0 — the
+/// order is decided at its own price now, so no candidate of the tier is nearer — raised when
+/// the publisher first saw it (`first_seen`, updated here: an instrument no longer claimed is
+/// forgotten).
+pub fn person_entries(
+    claims: &BTreeMap<String, MarketId>,
+    at_ns: i64,
+    first_seen: &mut BTreeMap<String, i64>,
+) -> Vec<HotDemandEntry> {
+    first_seen.retain(|instrument, _| claims.contains_key(instrument));
+    claims
+        .iter()
+        .map(|(instrument, market)| HotDemandEntry {
+            market: *market,
+            instrument_id: instrument.clone(),
+            reason: DemandReason::PendingEntry,
+            strategy_id: Some(super::human::HUMAN_MANUAL.to_owned()),
+            requested_at_ns: *first_seen.entry(instrument.clone()).or_insert(at_ns),
+            priority: Some(PRIORITY_SCENARIO_READY),
+            distance_bp: None,
+            band: None,
+            setup_rank: None,
+            distance_atr_milli: Some(0),
+            proximity_cause: None,
+            watch_source: None,
+        })
+        .collect()
 }
 
 /// The runner's clock between two builds of the document.
@@ -570,6 +602,8 @@ pub struct HotSetPublisher {
     state_dir: PathBuf,
     producer: String,
     first_seen: BTreeMap<(String, &'static str), i64>,
+    /// When each instrument of a person's unplaced order was first claimed ([`person_entries`]).
+    person_seen: BTreeMap<String, i64>,
     pending: PendingMemory,
     built_at_ns: Option<i64>,
     written: Option<HotDemandDocument>,
@@ -584,6 +618,7 @@ impl HotSetPublisher {
             state_dir: state_dir.into(),
             producer: producer.into(),
             first_seen: BTreeMap::new(),
+            person_seen: BTreeMap::new(),
             pending: PendingMemory::default(),
             built_at_ns: None,
             written: None,
@@ -612,7 +647,7 @@ impl HotSetPublisher {
         };
         let hints = |record: &CandidateRecord| runner.demand_hints(record);
         let watch = runner.watch_claims();
-        let (entries, unplaced) = demand_with(
+        let (mut entries, unplaced) = demand_with(
             runner.scan(),
             runner.manage(),
             &market_of,
@@ -623,6 +658,11 @@ impl HotSetPublisher {
             &mut self.pending,
             &watch,
         );
+        entries.extend(person_entries(
+            runner.human_claims(),
+            now_ns,
+            &mut self.person_seen,
+        ));
         let document = HotDemandDocument::new(now_ns, self.producer.clone(), entries, unplaced);
         let due = self.written.as_ref().is_none_or(|written| {
             !written.same_set(&document)
