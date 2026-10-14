@@ -10582,3 +10582,59 @@ fn a_parked_persons_command_presented_again_neither_sells_nor_lifts_the_lots_par
         );
     }
 }
+
+/// Lead 6e 10-15 (the discretionary half): the system's discretionary exit the venue did not send
+/// beside a `BUY` a person placed (`OPPOSITE_BUY_KEPT`) waits on its own cause and is escalated once,
+/// at the refusal — a person acts. The §4-1 US break's `EXIT_BY_AVG` refused at 15:55, the rows that
+/// keep it wanted sell again on every print: the next print inside the first second sells nothing,
+/// the one after it the same exit, a new intent; refused again it waits twice as long and is not
+/// escalated again. The protective column is never held for it.
+#[test]
+fn a_systems_discretionary_exit_refused_beside_a_persons_buy_waits_on_its_cause() {
+    let (mut h, lot) = us_x_lot(&X_MODEL, "US_X_KEPT");
+    let at = h.at(0, "15:55:00");
+    let (cause, plan) = only_plan(&h.close_confirm_us(at, 14_400));
+    assert_eq!(cause, Cause::ExitByAvgStopLoss);
+    assert_eq!(sell(&plan), (Purpose::Exit, 100, None));
+    let first = intent_of(&plan);
+    let refused = reject_as(&mut h, &first, TOSS_BUY_KEPT, at + 1);
+    let escalated = details(&refused);
+    assert!(
+        escalated.len() == 1
+            && escalated[0].0 == HoldReason::ReissueBackoff
+            && escalated[0]
+                .1
+                .starts_with("OPPOSITE_ORDER_PENDING 1 times in a row")
+            && escalated[0].1.contains("a BUY a person placed"),
+        "{escalated:?}"
+    );
+    assert_eq!(
+        h.lot(&lot).memory().reissue_after_ns(),
+        None,
+        "the protective column is not held"
+    );
+
+    let inside = h.close_confirm_us(at + NS / 2, 14_390);
+    assert!(
+        plans(&inside).is_empty(),
+        "inside the first second: {:?}",
+        inside.outputs
+    );
+    let (cause, plan) = only_plan(&h.close_confirm_us(at + 1 + NS, 14_390));
+    assert_eq!(cause, Cause::ExitByAvgStopLoss);
+    let second = intent_of(&plan);
+    assert_ne!(second, first, "a new sell");
+
+    let again = reject_as(&mut h, &second, TOSS_BUY_KEPT, at + 2 * NS);
+    assert!(
+        details(&again).is_empty(),
+        "escalated once: {:?}",
+        again.outputs
+    );
+    assert!(
+        plans(&h.close_confirm_us(at + 3 * NS, 14_390)).is_empty(),
+        "the wait doubled (2 s)"
+    );
+    let (cause, _) = only_plan(&h.close_confirm_us(at + 4 * NS, 14_390));
+    assert_eq!(cause, Cause::ExitByAvgStopLoss);
+}
