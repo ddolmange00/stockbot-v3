@@ -1226,6 +1226,11 @@ pub struct LiveVenueStatus {
     pub reason_code: Option<&'static str>,
     /// The account's ON as read now (`ON`, `OFF`, `UNREADABLE`).
     pub approval: &'static str,
+    /// Why it does not read ON, when a code says so
+    /// (`LiveApprovalRead::reason_code`: `LIVE_APPROVAL_DECLARATION_CHANGED`,
+    /// `LIVE_APPROVAL_UNREADABLE`); `None` when ON and for a plain OFF. The
+    /// desk reads it as `approval_reason_code`.
+    pub approval_code: Option<&'static str>,
     /// The `LIVE_ENABLE` / `LIVE_DISABLE` command the ON as read rests on;
     /// `None` when no command ever set it (OFF by default) or it is unreadable.
     pub approval_command_id: Option<String>,
@@ -1276,6 +1281,7 @@ impl LiveVenueStatus {
             state: LIVE_VENUE_DISABLED,
             reason_code: Some(code),
             approval: "OFF",
+            approval_code: None,
             approval_command_id: None,
             approval_since_ns: None,
             token_rejected_at_ns: None,
@@ -1313,6 +1319,7 @@ impl LiveVenueStatus {
             LiveApprovalRead::Unreadable { .. } => (None, None),
         };
         self.approval = read.code();
+        self.approval_code = read.reason_code();
         self.approval_command_id = command_id;
         self.approval_since_ns = since;
         self
@@ -2668,6 +2675,7 @@ impl TossLiveVenue {
             state: LIVE_VENUE_ENABLED,
             reason_code: None,
             approval: read.code(),
+            approval_code: read.reason_code(),
             approval_command_id,
             approval_since_ns,
             token_rejected_at_ns: account.auth_failed_at_ns,

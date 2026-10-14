@@ -93,6 +93,18 @@ impl LiveApprovalRead {
         }
     }
 
+    /// Why the read is not ON when a code says so: an ON row given for
+    /// another declaration (`Off.code`,
+    /// `LIVE_APPROVAL_DECLARATION_CHANGED`), or [`LIVE_APPROVAL_UNREADABLE`];
+    /// `None` when ON, and for a plain OFF (a `LIVE_DISABLE`, or no row).
+    pub const fn reason_code(&self) -> Option<&'static str> {
+        match self {
+            LiveApprovalRead::On { .. } => None,
+            LiveApprovalRead::Off { code, .. } => *code,
+            LiveApprovalRead::Unreadable { .. } => Some(LIVE_APPROVAL_UNREADABLE),
+        }
+    }
+
     /// Whether the account is ON.
     pub const fn is_on(&self) -> bool {
         matches!(self, LiveApprovalRead::On { .. })
@@ -586,6 +598,10 @@ mod tests {
             }
         );
         assert!(!read.evidence(ACCOUNT, true).confirm_live());
+        assert_eq!(
+            read.reason_code(),
+            Some(crate::live_config::LIVE_APPROVAL_DECLARATION_CHANGED)
+        );
         // A reader that declares no digest for the account: never ON.
         let undeclared = HumanApprovalReader::in_state_dir(&scratch.0);
         assert!(!undeclared.approval(ACCOUNT, BrokerVenue::Toss).is_on());

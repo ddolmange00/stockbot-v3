@@ -1496,6 +1496,11 @@ mod tests {
         assert_eq!(written["produced_at_ns"], 10);
         assert_eq!(written["venues"][0]["approval_command_id"], "CMD-1");
         assert_eq!(written["venues"][0]["approval_since_ns"], 7);
+        // The field the desk reads (`approval_reason_code`): null when ON.
+        assert_eq!(
+            written["venues"][0]["approval_code"],
+            serde_json::Value::Null
+        );
         // Nothing changed and the heartbeat not due: not written.
         assert_eq!(file.step(&[on.clone()], false, at(11)), None);
         let again: serde_json::Value =
