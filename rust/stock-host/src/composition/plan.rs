@@ -81,7 +81,11 @@
 //! latch (`t0`, review C X2) is decided before any account plans (the
 //! runner, `gate::refused_this_session`); a Shadow batch's broker-truth and
 //! quote refusals within [`TRUTH_HOLD_NS`] of the first are held
-//! ([`PlanBatch::held`], [`GateInput::holds`]) instead of written.
+//! ([`PlanBatch::held`], [`GateInput::holds`]) instead of written. A defect
+//! of the gate on one draft — the planner's check and the table disagree, or
+//! the table decided what the planner cannot apply — refuses that draft
+//! alone (`PLAN_GATE_PARITY`, `PLAN_GATE_DEFECT`, [`PlanBatch::defects`]); the
+//! batch plans on (§7 F-7).
 //!
 //! `WAVE2_CONTRACT` §6's sizing chain names `CAPITAL_DENY` for every size below
 //! one share; a size the ADV clip leaves below one share is refused
@@ -1467,6 +1471,11 @@ pub struct PlanBatch {
     /// row releases them by (`TRUTH_HOLD_ENDED`): no row — the runner
     /// releases them, in draft order.
     pub released: Vec<(CandidateId, String)>,
+    /// The drafts a defect of the gate refused (module doc, "The table
+    /// decides"): the defect's code (`PLAN_GATE_PARITY`, `PLAN_GATE_DEFECT`)
+    /// and its row's condition, for the operator — each is also the draft's
+    /// row and release, in draft order.
+    pub defects: Vec<(CandidateId, &'static str, String)>,
 }
 
 /// Why a [`plan`] call refused as a whole: the runner's contract is broken
@@ -2116,6 +2125,8 @@ enum Outcome {
     /// Held for its broker truth or quote, waiting in this gate state.
     Held(GateState),
     Refused(Refusal),
+    /// Refused for a defect of the gate on this draft alone, the defect's code.
+    Defect(Refusal, &'static str),
     Request(Box<Sized>),
 }
 
@@ -2286,6 +2297,13 @@ pub fn plan(
                 intent_id: entry.intent_id.clone(),
             }),
             Outcome::Refused(refusal) => {
+                let row = policy_row(entry, at, &refusal, evidence(entry))?;
+                release(&mut batch, entry, row, refusal.reason);
+            }
+            Outcome::Defect(refusal, code) => {
+                batch
+                    .defects
+                    .push((candidate.clone(), code, refusal.condition.clone()));
                 let row = policy_row(entry, at, &refusal, evidence(entry))?;
                 release(&mut batch, entry, row, refusal.reason);
             }
@@ -2959,8 +2977,7 @@ fn batch_checks(input: &PlanInput<'_>) -> Result<i64, PlanError> {
 ///
 /// # Errors
 ///
-/// What would refuse [`plan`]'s whole batch: gate 0, or a defect of the gate
-/// (`gate`, "Parity").
+/// What would refuse [`plan`]'s whole batch: gate 0.
 pub(crate) fn judge_one(
     draft: &EntryIntentDraft,
     input: &PlanInput<'_>,
@@ -2972,7 +2989,7 @@ pub(crate) fn judge_one(
     let entry = prepare(draft, input, seq)?;
     match gate::decide(&entry, input, gates, base, claimed, false)? {
         Outcome::Request(sized) => Ok(Ok(*sized)),
-        Outcome::Refused(refusal) => Ok(Err(refusal)),
+        Outcome::Refused(refusal) | Outcome::Defect(refusal, _) => Ok(Err(refusal)),
         Outcome::Skip(..) | Outcome::Registered | Outcome::Held(_) => Err(internal(
             "a preview reads no standing and holds nothing, yet its draft was skipped or held",
         )),

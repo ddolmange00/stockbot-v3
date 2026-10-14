@@ -22,8 +22,13 @@
 //! The planner's checks of those columns are a second reading of the same inputs: where the table
 //! stops on such a row the planner's check must refuse — with the row's code, where its text
 //! carries one — and every such check the chain read before the decided row (the whole chain, for
-//! a request that passes) must not. A disagreement is a defect, [`PlanError::Internal`], never a
-//! fallback text. It reaches entry planning only: a held lot's protective path never reads it.
+//! a request that passes) must not. A disagreement is that draft's defect alone (§7 F-7, lead 6e
+//! 10-14): it is refused `SAFETY_DENY`, `CONFLICTED`, under `PLAN_GATE_PARITY{row=…,check=…}` —
+//! never a fallback text — and named to the operator (`PlanBatch::defects`); the rest of the batch
+//! plans on. A row the planner cannot apply (undecided where no check words it, an effect it does
+//! not know, a sizing refusal the table names otherwise, a matrix that cannot be built) is the
+//! draft's `PLAN_GATE_DEFECT{row=…}` the same way. It reaches entry planning only: a held lot's
+//! protective path never reads it.
 //!
 //! # Sizing, two passes
 //!
@@ -44,6 +49,7 @@ use stock_domain::candidate::CandidateId;
 use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
+use stock_domain::quality::Quality;
 use stock_execution::ENTRY_BLOCK_TIER_NS;
 use stock_features::{Sources, Subject, SubjectAnchors};
 use stock_judge::columns::{input_missing, input_unsupported};
@@ -55,8 +61,8 @@ use super::super::manage::judge::{
     self, Family, FeatureSubject, Judgment, Number, StateArm, Truth, number, truth,
 };
 use super::{
-    GateInput, Outcome, PlanError, PlanInput, Prepared, Refusal, ScoreRefusal, Sizing, Standing,
-    TRUTH_HOLD_NS, UnusableKind, account_refusal, below_threshold, designation_refusal,
+    Gate, GateInput, Outcome, PlanError, PlanInput, Prepared, Refusal, ScoreRefusal, Sizing,
+    Standing, TRUTH_HOLD_NS, UnusableKind, account_refusal, below_threshold, designation_refusal,
     disclosure_refusal, event_refusal, held_refusal, internal, playbook_card, quote_refusal,
     scope_refusal, session_refusal, size, size_tranche_one, standing, stop_refusal, taken_refusal,
     truth_refusal, vi_refusal, working_refusal,
@@ -67,6 +73,13 @@ const REQUEST: &str = "request";
 
 /// The gate table's event of the venue's refusal of a candidate's own entry (`t0r`).
 pub(in crate::composition) const ENTRY_REJECTED: &str = "entry_rejected";
+
+/// A draft's defect: the planner's check of a feature-layer column and the gate table disagree
+/// (module doc, "Parity").
+pub const PLAN_GATE_PARITY: &str = "PLAN_GATE_PARITY";
+
+/// A draft's defect: the gate table decided what the planner cannot apply (module doc, "Parity").
+pub const PLAN_GATE_DEFECT: &str = "PLAN_GATE_DEFECT";
 
 /// One trigger's request as the gate table's host arms read it.
 pub(in crate::composition) struct EntryCtx<'a> {
@@ -402,6 +415,63 @@ impl Column {
     }
 }
 
+/// A defect of the gate on one draft or candidate (module doc, "Parity"): that one alone is
+/// refused, and named to the operator.
+struct Defect {
+    /// [`PLAN_GATE_PARITY`] or [`PLAN_GATE_DEFECT`].
+    code: &'static str,
+    /// The row it was found at (`matrix` when no row was reached).
+    row: String,
+    /// The column whose check disagrees (a parity defect's).
+    check: Option<Column>,
+    /// What disagreed.
+    detail: String,
+}
+
+impl Defect {
+    /// The planner's check of `check` and the table disagree at `row`.
+    fn parity(row: &str, check: Column, detail: String) -> Defect {
+        Defect {
+            code: PLAN_GATE_PARITY,
+            row: row.to_owned(),
+            check: Some(check),
+            detail,
+        }
+    }
+
+    /// The table decided at `row` what the planner cannot apply.
+    fn unapplied(row: &str, detail: String) -> Defect {
+        Defect {
+            code: PLAN_GATE_DEFECT,
+            row: row.to_owned(),
+            check: None,
+            detail,
+        }
+    }
+
+    /// `CODE{row=…[,check=…]}: …`.
+    fn condition(&self) -> String {
+        let check = self
+            .check
+            .map_or_else(String::new, |check| format!(",check={check:?}"));
+        format!("{}{{row={}{check}}}: {}", self.code, self.row, self.detail)
+    }
+
+    /// The draft's outcome: refused `SAFETY_DENY`, `CONFLICTED` — two readings of its inputs
+    /// disagree, or the table's decision cannot be applied — under the defect.
+    fn outcome(&self) -> Outcome {
+        Outcome::Defect(
+            Refusal::new(
+                Gate::Instrument,
+                NoTradeReason::SafetyDeny,
+                Quality::Conflicted,
+                self.condition(),
+            ),
+            self.code,
+        )
+    }
+}
+
 /// Module doc, "Parity": every column whose first entry row precedes row `at` left the planner's
 /// check silent; `own`, the column of the row itself, is checked by the caller.
 fn parity(
@@ -409,7 +479,7 @@ fn parity(
     at: usize,
     own: Option<Column>,
     r: &Read<'_>,
-) -> Result<(), PlanError> {
+) -> Result<(), Defect> {
     for column in COLUMNS {
         if Some(column) == own {
             continue;
@@ -423,11 +493,14 @@ fn parity(
         if first < at
             && let Some(refusal) = column.check(r)
         {
-            return Err(internal(format!(
-                "gate: {} passed the feature layer's {column:?} column at gate.{} where the \
-                 planner refuses it: {}",
-                r.entry.draft.candidate_id, rows[first].id, refusal.condition
-            )));
+            return Err(Defect::parity(
+                &rows[first].id,
+                column,
+                format!(
+                    "the feature layer's column passed where the planner refuses: {}",
+                    refusal.condition
+                ),
+            ));
         }
     }
     Ok(())
@@ -495,15 +568,12 @@ fn effect(
     decided: &Decisions<GateMachine>,
     r: &Read<'_>,
     judgment: &Judgment,
-) -> Result<Pass, PlanError> {
+) -> Result<Pass, Defect> {
     let rows = judgment.set().gate.rows();
-    let candidate = &r.entry.draft.candidate_id;
     let position = |id: &str| {
-        rows.iter().position(|row| row.id == id).ok_or_else(|| {
-            internal(format!(
-                "gate: {candidate} decided by gate.{id}, no row of the table"
-            ))
-        })
+        rows.iter()
+            .position(|row| row.id == id)
+            .ok_or_else(|| Defect::unapplied(id, "no row of the table".to_owned()))
     };
     let decision = match &decided.chain {
         // A column left undecided (its hold atom's input unread): the tag's refusal of it.
@@ -515,25 +585,29 @@ fn effect(
                 .collect::<Vec<_>>()
                 .join(",");
             let Some(column) = Column::of_row(&rows[at]) else {
-                return Err(internal(format!(
-                    "gate: {candidate} left undecided at gate.{row} ({causes}), a row the planner \
-                     words no refusal of"
-                )));
+                return Err(Defect::unapplied(
+                    row,
+                    format!("left undecided ({causes}), a row the planner words no refusal of"),
+                ));
             };
             parity(rows, at, Some(column), r)?;
             return column
                 .check(r)
                 .map(|refusal| Pass::Decided(Outcome::Refused(refusal)))
                 .ok_or_else(|| {
-                    internal(format!(
-                        "gate: {candidate} left undecided at gate.{row} ({causes}) where the \
-                     planner's {column:?} check refuses nothing"
-                    ))
+                    Defect::parity(
+                        row,
+                        column,
+                        format!(
+                            "left undecided ({causes}) where the planner's check refuses nothing"
+                        ),
+                    )
                 });
         }
         Chain::Decided(decision) => decision,
     };
-    let at = position(&decision.row)?;
+    let row = decision.row.as_str();
+    let at = position(row)?;
     let own = Column::of_row(&rows[at]);
     parity(rows, at, own, r)?;
     // A record: the planner's check of what the row read.
@@ -545,36 +619,41 @@ fn effect(
         let code = decision
             .code
             .as_deref()
-            .ok_or_else(|| internal(format!("gate.{} records no code", decision.row)))?;
-        let refusal = payload(code, r).ok_or_else(|| {
-            internal(format!(
-                "gate: {candidate} refused {code} at gate.{} where the planner's check refuses \
-                 nothing",
-                decision.row
-            ))
-        })?;
+            .ok_or_else(|| Defect::unapplied(row, "a record without a code".to_owned()))?;
+        let Some(refusal) = payload(code, r) else {
+            let detail = format!("refused {code} where the planner's check refuses nothing");
+            return Err(match own {
+                Some(column) => Defect::parity(row, column, detail),
+                None => Defect::unapplied(row, detail),
+            });
+        };
         if let Some(column) = own
             && column.coded(r)
             && code != "TRUTH_NOT_FRESH"
             && !refusal.condition.starts_with(code)
         {
-            return Err(internal(format!(
-                "gate: {candidate} refused {code} at gate.{} where the planner refuses: {}",
-                decision.row, refusal.condition
-            )));
+            return Err(Defect::parity(
+                row,
+                column,
+                format!(
+                    "refused {code} where the planner refuses: {}",
+                    refusal.condition
+                ),
+            ));
         }
         return Ok(Pass::Decided(Outcome::Refused(refusal)));
     }
     // A hold: the planner's check refuses the column, held instead of written.
     if matches!(decision.next, GateState::HeldTruth | GateState::HeldQuote) {
-        let column =
-            own.ok_or_else(|| internal(format!("gate.{} holds no column", decision.row)))?;
+        let Some(column) = own else {
+            return Err(Defect::unapplied(row, "a hold of no column".to_owned()));
+        };
         if column.check(r).is_none() {
-            return Err(internal(format!(
-                "gate: {candidate} held at gate.{} where the planner's {column:?} check refuses \
-                 nothing",
-                decision.row
-            )));
+            return Err(Defect::parity(
+                row,
+                column,
+                "held where the planner's check refuses nothing".to_owned(),
+            ));
         }
         return Ok(Pass::Decided(Outcome::Held(decision.next)));
     }
@@ -590,42 +669,58 @@ fn effect(
         return Ok(Pass::Decided(Outcome::Registered));
     }
     if decision.code.is_some() || !decision.actions.is_empty() {
-        return Err(internal(format!(
-            "gate: {candidate} decided by gate.{}, whose effect the planner does not apply",
-            decision.row
-        )));
+        return Err(Defect::unapplied(
+            row,
+            "an effect the planner does not apply".to_owned(),
+        ));
     }
     Ok(Pass::Passed)
 }
 
-/// One pass of the table over one draft: its single-subject matrix, decided.
+/// The row a chain stopped at.
+fn chain_row(decided: &Decisions<GateMachine>) -> &str {
+    match &decided.chain {
+        Chain::Decided(decision) => &decision.row,
+        Chain::Unjudged { row, .. } => row,
+    }
+}
+
+/// One subject of the table: its single-subject matrix over `sources`, decided in `state` on
+/// `event` — a matrix that cannot be built is that subject's defect.
 fn one(
-    gates: &GateInput<'_>,
+    judgment: &Judgment,
     ctx: &EntryCtx<'_>,
-    state: GateState,
+    (state, event): (GateState, &'static str),
+    sources: Option<Sources>,
     now: i64,
-) -> Result<Decisions<GateMachine>, PlanError> {
-    let judgment = gates.judgment;
-    let sources = gates
-        .sources
-        .subset(ctx.subject.market, &ctx.subject.instrument);
-    let judged = judge::matrix(
-        judgment,
-        GateMachine::ID,
-        REQUEST,
-        std::slice::from_ref(ctx),
-        sources,
-        now,
-    )
-    .map_err(internal)?;
+) -> Result<Decisions<GateMachine>, Defect> {
+    let matrix = |error: String| Defect::unapplied("matrix", error);
+    let judged = match sources {
+        Some(sources) => judge::matrix(
+            judgment,
+            GateMachine::ID,
+            event,
+            std::slice::from_ref(ctx),
+            sources,
+            now,
+        ),
+        None => judge::matrix_hosted(
+            judgment,
+            GateMachine::ID,
+            event,
+            std::slice::from_ref(ctx),
+            now,
+        ),
+    }
+    .map_err(|error| matrix(error.to_string()))?;
     let subject = stock_judge::Subject {
         state,
-        event: Some(REQUEST.to_owned()),
+        event: Some(event.to_owned()),
     };
     decide_batch(&judgment.set().gate, &[subject], &judged.atoms)
-        .map_err(internal)?
+        .map_err(|error| matrix(error.to_string()))?
         .pop()
-        .ok_or_else(|| internal("the gate decided no subject"))
+        .ok_or_else(|| matrix("no subject decided".to_owned()))
 }
 
 /// One draft through the gate table and, when it passes, the sizing (module doc). `standing` —
@@ -640,13 +735,14 @@ pub(super) fn decide(
     standing_read: bool,
 ) -> Result<Outcome, PlanError> {
     let now = input.at.decision_at_ns();
-    let candidate = &entry.draft.candidate_id;
     let standing = if standing_read {
         standing(entry, input.candidates, input.account, now)
     } else {
         None
     };
-    let held = gates.holds.and_then(|holds| holds.get(candidate.as_str()));
+    let held = gates
+        .holds
+        .and_then(|holds| holds.get(entry.draft.candidate_id.as_str()));
     let state = held.map_or(GateState::Requested, |held| held.state);
     let hold_window = gates.holds.is_some()
         && now.saturating_sub(held.map_or(now, |held| held.since_ns)) < TRUTH_HOLD_NS;
@@ -658,35 +754,44 @@ pub(super) fn decide(
         _ => None,
     };
     let score = below_threshold(entry, card.as_ref());
-    let pass = |size: Option<&Refusal>| -> Result<(Decisions<GateMachine>, Pass), PlanError> {
-        let ctx = EntryCtx {
-            subject: subject(input.account.account.market(), entry.instrument.as_str()),
-            refused_today: false,
-            read: Some(Read {
-                entry,
-                input,
-                standing: standing.as_ref(),
-                claimed,
-                hold_window,
-                score: score.as_ref(),
-                size,
-            }),
+    let market = input.account.account.market();
+    let pass = |size: Option<&Refusal>| -> Result<(Decisions<GateMachine>, Pass), Defect> {
+        let read = Read {
+            entry,
+            input,
+            standing: standing.as_ref(),
+            claimed,
+            hold_window,
+            score: score.as_ref(),
+            size,
         };
-        let decided = one(gates, &ctx, state, now)?;
+        let ctx = EntryCtx {
+            subject: subject(market, entry.instrument.as_str()),
+            refused_today: false,
+            read: Some(read),
+        };
+        let sources = gates.sources.subset(market, entry.instrument.as_str());
+        let decided = one(gates.judgment, &ctx, (state, REQUEST), Some(sources), now)?;
         let Some(read) = &ctx.read else {
-            return Err(internal("an entry's request read nothing"));
+            return Err(Defect::unapplied(
+                "matrix",
+                "an entry read nothing".to_owned(),
+            ));
         };
         let pass = effect(&decided, read, gates.judgment)?;
         Ok((decided, pass))
     };
-    match pass(None)?.1 {
-        Pass::Decided(outcome) => return Ok(outcome),
-        Pass::Passed => {}
+    match pass(None) {
+        Ok((_, Pass::Decided(outcome))) => return Ok(outcome),
+        Ok((_, Pass::Passed)) => {}
+        Err(defect) => return Ok(defect.outcome()),
     }
     let Ok(usable) = &entry.usable else {
-        return Err(internal(format!(
-            "gate: {candidate} passed with facts the planner cannot size"
-        )));
+        return Ok(Defect::unapplied(
+            "pass",
+            "passed with facts the planner cannot size".to_owned(),
+        )
+        .outcome());
     };
     let sized =
         match usable.sizing {
@@ -706,125 +811,96 @@ pub(super) fn decide(
         Err(refusal) => refusal,
     };
     // The sizing's refusal, named by the table (`g19e*`).
-    match pass(Some(&refusal))? {
-        (_, Pass::Decided(Outcome::Refused(named))) if named.condition == refusal.condition => {
-            Ok(Outcome::Refused(refusal))
+    Ok(match pass(Some(&refusal)) {
+        Ok((_, Pass::Decided(Outcome::Refused(named)))) if named.condition == refusal.condition => {
+            Outcome::Refused(refusal)
         }
-        (decided, _) => Err(internal(format!(
-            "gate: {candidate}'s sizing refused {} ({}) and the table decided {}",
-            refusal.reason.code(),
-            refusal.condition,
-            chain_row(&decided)
-        ))),
-    }
+        Ok((decided, _)) => Defect::unapplied(
+            chain_row(&decided),
+            format!(
+                "the sizing refused {} ({}), the table named another row",
+                refusal.reason.code(),
+                refusal.condition
+            ),
+        )
+        .outcome(),
+        Err(defect) => defect.outcome(),
+    })
 }
 
-/// The row a chain stopped at.
-fn chain_row(decided: &Decisions<GateMachine>) -> String {
-    match &decided.chain {
-        Chain::Decided(decision) => format!("gate.{}", decision.row),
-        Chain::Unjudged { row, .. } => format!("gate.{row} (undecided)"),
-    }
-}
-
-/// The session's refusal latch (`t0`, review C X2): `candidates`, each in `RefusedToday` — the
+/// The session's refusal latch (`t0`, review C X2): each of `candidates` in `RefusedToday` — the
 /// venue refused its own entry this session — through the gate before any fact is read, and the
-/// marker each is released with. The runner runs it before any account plans, the tag's place: a
-/// refused trigger is released whether or not an account takes new risk this tick.
-///
-/// # Errors
-///
-/// [`PlanError::Internal`] when the table does not release one by `t0` (or a starter's `t0s`,
-/// E4b): the latch is the state's first row.
+/// marker it is released with, or the defect that keeps the table from releasing it (its
+/// `PLAN_GATE_DEFECT{…}` condition: that candidate's alone). The runner runs it before any
+/// account plans, the tag's place: a refused trigger is released whether or not an account takes
+/// new risk this tick.
 pub(in crate::composition) fn refused_this_session(
     judgment: &Judgment,
     candidates: &[(CandidateId, MarketId)],
     now: i64,
-) -> Result<Vec<(CandidateId, String)>, PlanError> {
-    if candidates.is_empty() {
-        return Ok(Vec::new());
-    }
-    let ctxs: Vec<EntryCtx<'_>> = candidates
-        .iter()
-        .map(|(candidate, market)| EntryCtx {
-            subject: subject(*market, candidate.instrument_id()),
-            refused_today: true,
-            read: None,
-        })
-        .collect();
-    let judged = judge::matrix(
-        judgment,
-        GateMachine::ID,
-        REQUEST,
-        &ctxs,
-        Sources::default(),
-        now,
-    )
-    .map_err(internal)?;
-    let subjects = vec![
-        stock_judge::Subject {
-            state: GateState::RefusedToday,
-            event: Some(REQUEST.to_owned()),
-        };
-        ctxs.len()
-    ];
-    let decided = decide_batch(&judgment.set().gate, &subjects, &judged.atoms).map_err(internal)?;
+) -> Vec<(CandidateId, Result<String, String>)> {
     candidates
         .iter()
-        .zip(&decided)
-        .map(|((candidate, _), decided)| {
-            let released = match &decided.chain {
-                Chain::Decided(decision) => release_of(decision),
-                Chain::Unjudged { .. } => None,
+        .map(|(candidate, market)| {
+            let ctx = EntryCtx {
+                subject: subject(*market, candidate.instrument_id()),
+                refused_today: true,
+                read: None,
             };
-            released
-                .map(|code| (candidate.clone(), code.to_owned()))
-                .ok_or_else(|| {
-                    internal(format!(
-                        "gate: {candidate}, refused this session, decided {} — not the latch's \
-                         release",
-                        chain_row(decided)
-                    ))
-                })
+            let latched = one(
+                judgment,
+                &ctx,
+                (GateState::RefusedToday, REQUEST),
+                Some(Sources::default()),
+                now,
+            )
+            .and_then(|decided| match &decided.chain {
+                Chain::Decided(decision) => {
+                    release_of(decision).map(str::to_owned).ok_or_else(|| {
+                        Defect::unapplied(
+                            &decision.row,
+                            "the latch's state decided no release".to_owned(),
+                        )
+                    })
+                }
+                Chain::Unjudged { row, .. } => Err(Defect::unapplied(
+                    row,
+                    "the latch's state left undecided".to_owned(),
+                )),
+            })
+            .map_err(|defect| defect.condition());
+            (candidate.clone(), latched)
         })
         .collect()
 }
 
 /// The venue's refusal of `candidate`'s own entry (`t0r`, review C X2): the gate state it leaves
-/// the candidate in for the session.
-///
-/// # Errors
-///
-/// [`PlanError::Internal`] when the table leaves the event undecided.
+/// the candidate in for the session, or the defect that keeps the table from saying (its
+/// `PLAN_GATE_DEFECT{…}` condition).
 pub(in crate::composition) fn entry_rejected(
     judgment: &Judgment,
     candidate: &CandidateId,
     market: MarketId,
     now: i64,
-) -> Result<GateState, PlanError> {
+) -> Result<GateState, String> {
     let ctx = EntryCtx {
         subject: subject(market, candidate.instrument_id()),
         refused_today: false,
         read: None,
     };
-    let judged = judge::matrix_hosted(
+    one(
         judgment,
-        GateMachine::ID,
-        ENTRY_REJECTED,
-        std::slice::from_ref(&ctx),
+        &ctx,
+        (GateState::Requested, ENTRY_REJECTED),
+        None,
         now,
     )
-    .map_err(internal)?;
-    let subject = stock_judge::Subject {
-        state: GateState::Requested,
-        event: Some(ENTRY_REJECTED.to_owned()),
-    };
-    let decided =
-        decide_batch(&judgment.set().gate, &[subject], &judged.atoms).map_err(internal)?;
-    match decided.first().map(|decided| &decided.chain) {
-        Some(Chain::Decided(decision)) => Ok(decision.next),
-        _ => Err(internal(format!(
-            "gate: the venue's refusal of {candidate}'s entry is undecided"
-        ))),
-    }
+    .and_then(|decided| match &decided.chain {
+        Chain::Decided(decision) => Ok(decision.next),
+        Chain::Unjudged { row, .. } => Err(Defect::unapplied(
+            row,
+            "the venue's refusal left undecided".to_owned(),
+        )),
+    })
+    .map_err(|defect| defect.condition())
 }

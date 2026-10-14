@@ -438,7 +438,7 @@ use super::manage::{
     ManageOutput, ManageRuntime, ManageSnapshot, Mark, ProtectRequest, QuoteState, ViState,
     ViUnknown, entry_atr, in_close_confirm_span,
 };
-use super::plan::gate::{entry_rejected, refused_this_session};
+use super::plan::gate::{PLAN_GATE_DEFECT, entry_rejected, refused_this_session};
 use super::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CandidateDirective, DesignationGate, GateInput,
     HeldTrigger, InstrumentFacts, MacroDial, MarkedHolding, PlanAccount, PlanBatch, PlanInput,
@@ -9389,7 +9389,12 @@ impl Runner {
                                     .insert(candidate.as_str().to_owned(), today);
                             }
                             Ok(_) => {}
-                            Err(error) => report.refuse("plan.gate", error.code(), &error),
+                            // That candidate's alone, said (§7 F-7): no latch.
+                            Err(defect) => report.refuse(
+                                "plan.gate",
+                                PLAN_GATE_DEFECT,
+                                format!("{candidate}: {defect}"),
+                            ),
                         }
                     }
                 }
@@ -9924,10 +9929,18 @@ impl Runner {
             }
         }
         let mut refused: BTreeSet<String> = BTreeSet::new();
-        let released = refused_this_session(self.scan.judgment(), &latched, now_ns)
-            .map_err(|error| composition(format!("{}: {error}", error.code())))?;
-        for (candidate, marker) in released {
+        for (candidate, decided) in refused_this_session(self.scan.judgment(), &latched, now_ns) {
             refused.insert(candidate.as_str().to_owned());
+            // A defect of the latch is that candidate's alone (§7 F-7): said, and its
+            // trigger released under the defect — it is not planned this tick either way.
+            let marker = decided.unwrap_or_else(|defect| {
+                report.refuse(
+                    "plan.gate",
+                    PLAN_GATE_DEFECT,
+                    format!("{candidate}: {defect}"),
+                );
+                PLAN_GATE_DEFECT.to_owned()
+            });
             if let Err(error) = self.scan.release_trigger(&candidate, &marker, at) {
                 report.refuse("scan.release_trigger", error.code(), &error);
             }
@@ -10128,6 +10141,15 @@ impl Runner {
             };
             room = room.saturating_sub(batch.plans.len());
             gathered.allocations.extend(batch.allocation.clone());
+            // A defect of the gate refused these drafts alone (`plan::gate`, "Parity"): said
+            // loudly — each is its draft's row and release too.
+            for (candidate, code, condition) in &batch.defects {
+                report.refuse(
+                    "plan.gate",
+                    code,
+                    format!("{account} {candidate}: {condition}"),
+                );
+            }
             if !shadow {
                 self.paper_entries(&account, market, &mine, batch, &last, at, gathered, report)?;
                 view = spent(&view, &gathered.entries)?;
