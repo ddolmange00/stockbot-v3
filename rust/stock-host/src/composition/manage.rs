@@ -3257,8 +3257,9 @@ impl LotOrigin {
 struct HumanTp {
     /// The line, at the lot's price scale.
     line: Price,
-    /// The market-local date of the session the venue or preflight refused its touch order in:
-    /// not placed again before the next (a refusal on the day's limits holds all day).
+    /// The market-local date of the session the venue or preflight refused its touch order in for
+    /// what would refuse it again ([`refusal_repeats`]): not placed again before the next (a
+    /// refusal on the day's limits holds all day); a refusal that clears by itself locks nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     refused_on: Option<NaiveDate>,
 }
@@ -7264,6 +7265,32 @@ fn is_stale(refusal: &str) -> bool {
 /// person decides how to split the exit). Parked, never backed off ([`back_off`]).
 const NON_RETRYABLE: [&str; 1] = [crate::execution::toss_venue::MAX_ORDER_AMOUNT_EXCEEDED];
 
+/// The preflight denials of an order's own shape — its quantity, its limit, its tick, the day's
+/// band, an overflow: the same order meets them again whatever the wait ([`refusal_repeats`]).
+const REPEATING_DENIALS: [DenyReason; 9] = [
+    DenyReason::MalformedIntent,
+    DenyReason::QtyNotPositive,
+    DenyReason::QtyNotLotAligned,
+    DenyReason::LimitPriceMissing,
+    DenyReason::LimitPriceUnexpected,
+    DenyReason::LimitPriceInvalid,
+    DenyReason::PriceNotTickAligned,
+    DenyReason::PriceOutsideDailyLimit,
+    DenyReason::NumericOverflow,
+];
+
+/// Whether the same order would meet `refusal` again whatever the wait (lead 6e 10-15, on audit
+/// #5 HIGH-2): the venue's `PERMANENT_REJECT` — its own codes and the ones an adapter mints under
+/// it ([`MINTED_VENUE_CODES`]) — or a preflight denial of the order's own shape
+/// ([`REPEATING_DENIALS`]). A throttle, a transport failure, the session, the truth, the quote,
+/// a halt, the live link's room clear by themselves.
+fn refusal_repeats(refusal: &str) -> bool {
+    let code = refusal_code(refusal);
+    code.starts_with(stock_execution::BrokerErrorClass::PermanentReject.code())
+        || MINTED_VENUE_CODES.contains(&code.as_str())
+        || REPEATING_DENIALS.iter().any(|deny| deny.code() == code)
+}
+
 /// The registered codes a venue adapter mints under `PERMANENT_REJECT`: a refusal under one reads
 /// as it ([`refusal_code`]); any other venue code — a KIS message code, a Toss error code,
 /// `HTTP<status>` — reads under its class, so a reader's head word is always a registered one.
@@ -8442,8 +8469,10 @@ fn exit_cancelled(
             .retain(|_, answered_by| *answered_by != fact.intent_id);
     }
     if let OrderEvent::PreflightDenied { reason } | OrderEvent::Rejected { reason } = &fact.event {
-        // A person's take-profit touch order refused (§9-3) is not placed again that session;
-        // it is no protective sell, so the lot's protection is never backed off for it.
+        // A person's take-profit touch order refused (§9-3) for what would refuse it again is
+        // not placed again that session; one refused for what clears by itself goes on the next
+        // touch ([`refusal_repeats`]). It is no protective sell, so the lot's protection is never
+        // backed off for it.
         let take_profit = lot
             .memory
             .exits
@@ -8451,7 +8480,9 @@ fn exit_cancelled(
             .is_some_and(|ticket| ticket.cause == Cause::HumanTp);
         if take_profit {
             let date = local_datetime(fact.occurred_at_ns, market_tz(lot.market())).date_naive();
-            if let Some(tp) = lot.memory.human_tp.as_mut() {
+            if refusal_repeats(reason)
+                && let Some(tp) = lot.memory.human_tp.as_mut()
+            {
                 tp.refused_on = Some(date);
             }
         } else {
