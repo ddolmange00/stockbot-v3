@@ -1411,7 +1411,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 백엔드 공백(lead 로):
 
 - 러너 발굴에는 유니버스 → 스카우트 깔때기 기록이 없다(러너 깔때기 = 역 건수). 구 스캔의 점수 3축 · 핵심 레벨 · 단계별 탈락은 원천이 아니다(③, 리드 6e 2026-10-14) — 후보 행의 등급은 러너의 `candidate_grade`, 섹터는 서랍의 화면 사실.
-- 서랍 화면 사실의 빈 칸 중 서버 원인이 없는 것(스캔 봉 없음 · 추세 없음 · 시가총액 스냅숏 없음)은 지금 생산자 문서의 규칙 문장으로만 — 원인 코드가 오면 레지스트리로 바꾼다.
+- (2026-10-14 해소) 서랍 화면 사실의 빈 칸(스캔 봉 · 추세 템플릿 · 추세 상태 · 시가총액)은 러너가 그 칸 옆에 적은 원인 코드(`<칸>_blank_reason`, de 4ea0fdc8d — 레지스트리 scan `SCAN_SCREEN_HISTORY_SHORT{have,need}` · `SCAN_SCREEN_WINDOW_UNREADABLE` · `SCAN_MARKET_CAP_SNAPSHOT_MISSING` · `SCAN_MARKET_CAP_NOT_LISTED{as_of}`)를 사전 말로 보인다.
 - (2026-09-27 해소) P-09·관심 상세의 60일 일봉·밸류에이션·최근 이벤트 = §19 `ui.symbol_quick.v1` 합류 완료. 60일 **정규화** 가격만 정규화 생산자가 없어 하지 않는다.
 
 컷오버 뒤 원천(2026-09-27 · 생산자 = `scripts/ops/data_jobs/*`, 일정 = `rust/stock-host/README.md` "Data jobs that replace the analysis worker"):

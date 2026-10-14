@@ -9,7 +9,7 @@ import type { CandidateTags, RunnerCandidateRow } from '../../data/runtime';
 import { kstDay } from '../../format';
 import { say } from '../../glossary';
 import { NO_REASON } from '../../blank';
-import { reasonTerm } from '../../reasons.svelte';
+import { parseReasonText, reasonTerm } from '../../reasons.svelte';
 import { moneyText } from '../analysis/view';
 
 // ─────────────────────────────── 가상 스크롤 ───────────────────────────────
@@ -145,22 +145,36 @@ export interface FactText {
 
 const PCT1 = new Intl.NumberFormat('ko-KR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 
-/** ATR(14) · RVOL — 스캔 봉(마지막 25세션)이 없으면 칸이 없다(생산자: 25봉 미만이면 `scan: null`). */
+/**
+ * 빈 사실의 원인 — 러너가 그 칸 옆에 적은 레지스트리 코드(글 형식)를 사전 말로. 코드 형식이 아닌 글은 그대로, 원인이 없는
+ * 옛 판 문서는 "서버가 사유를 보내지 않음" — 화면이 원인을 짓지 않는다.
+ */
+export function causeText(cause: string | null): string {
+  if (cause === null) return NO_REASON;
+  const ref = parseReasonText(cause);
+  if (ref === null) return cause;
+  const t = reasonTerm(ref, ['scan']);
+  return t.detail ? `${t.text} — ${t.detail}` : t.text;
+}
+
+/** ATR(14) · RVOL — 스캔 봉이 없으면 그 원인(러너 `scan_blank_reason`). */
 export function scanText(sc: ScreenFacts, market: DiscoverMarket): FactText {
   const s = sc.scan;
-  if (s === null) return { text: '—', why: '스캔 봉 없음 — 완료 일봉이 25세션에 못 미치면 러너 화면에 ATR(14)·RVOL 칸이 없다' };
+  if (s === null) return { text: '—', why: causeText(sc.causes.scan) };
   const rvol = s.rvol === null ? '—' : `${nf2.format(s.rvol)}배`;
   return { text: `ATR ${priceText(s.atr, market)} · RVOL ${rvol}`, why: null };
 }
 
-/** 추세 템플릿(7조건 중 성립 수) · 추세 상태 — 사전 `signal` 의 태그 이름을 그대로 쓴다. 없으면 200봉 미만(생산자 규칙). */
+/** 추세 템플릿(7조건 중 성립 수) · 추세 상태 — 사전 `signal` 의 태그 이름을 그대로 쓴다. 빈 쪽은 러너가 적은 원인. */
 export function trendText(sc: ScreenFacts): FactText {
   const tt = sc.trend_template;
   const parts: string[] = [];
+  const why: string[] = [];
   if (tt?.grade) parts.push(`${say('signal', `TREND_TEMPLATE_${tt.grade}`, tt.grade)}${tt.criteria_met !== null ? ` (${tt.criteria_met}/7)` : ''}`);
+  else why.push(`추세 템플릿 — ${causeText(sc.causes.trend_template)}`);
   if (sc.trend_state) parts.push(say('signal', `STOCK_TREND_${sc.trend_state}`, sc.trend_state));
-  if (parts.length) return { text: parts.join(' · '), why: null };
-  return { text: '—', why: '추세 템플릿·추세 상태 없음 — 완료 일봉 200봉 미만이면 러너가 계산하지 않는다' };
+  else why.push(`추세 상태 — ${causeText(sc.causes.trend_state)}`);
+  return { text: parts.length ? parts.join(' · ') : '—', why: why.length ? why.join(' · ') : null };
 }
 
 /** 상대강도 판독(서버 state 그대로 — 순위·주도 여부는 러너 값). */
@@ -197,14 +211,13 @@ export function sectorText(s: SectorFacts | null): FactText {
   return { text: `${say('screenReading', s.state, s.state)}${s.why ? ` — ${s.why}` : ''}`, why: null };
 }
 
-/** 시가총액 — 러너가 읽은 스냅샷 값(국장 원 · 미장 USD). 없으면 스냅샷이 없었는지, 스냅샷에 종목이 없었는지(생산자 구분 그대로). */
+/** 시가총액 — 러너가 읽은 스냅샷 값(국장 원 · 미장 USD). 없으면 러너가 적은 원인(`market_cap_blank_reason`). */
 export function capText(sc: ScreenFacts, market: DiscoverMarket): FactText {
   const ref = sc.reference;
   const value = ref?.market_cap ?? sc.context?.market_cap ?? null;
   const currency = market === 'KR' ? 'KRW' : 'USD';
   if (value !== null) return { text: `${moneyText(value, currency)}${ref?.market_cap_as_of ? ` · ${ref.market_cap_as_of}` : ''}`, why: null };
-  if (ref?.market_cap_as_of) return { text: '—', why: `시가총액 스냅샷(${ref.market_cap_as_of})에 이 종목 없음` };
-  return { text: '—', why: '러너가 그 시점에 알 수 있던 시가총액 스냅샷 없음' };
+  return { text: '—', why: causeText(sc.causes.market_cap) };
 }
 
 // ─────────────────────────────── 발견 태그 ───────────────────────────────

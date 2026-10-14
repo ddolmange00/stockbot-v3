@@ -176,6 +176,24 @@ export interface ReasonRefLike {
   args?: Readonly<Record<string, unknown>> | null;
 }
 
+/**
+ * 레지스트리 글 형식 한 개(`CODE` · `CODE{name=value,…}` — Rust `ReasonRef::parse_text` 의 짝) → 사유 참조. 정수 값은 수로, 나머지는
+ * 글자 그대로. 이 형식이 아니면(문장 · 중괄호가 어긋남 · 같은 이름 두 번) null — 호출자는 그 글을 사유 문장으로 쓴다.
+ */
+export function parseReasonText(text: string): ReasonRefLike | null {
+  const m = /^([A-Z][A-Z0-9_]*)(?:\{([^{}]*)\})?$/.exec(text.trim());
+  if (!m) return null;
+  const args: Record<string, unknown> = {};
+  for (const pair of (m[2] ?? '').split(',').filter((p) => p !== '')) {
+    const at = pair.indexOf('=');
+    const name = pair.slice(0, at);
+    const value = pair.slice(at + 1);
+    if (at <= 0 || value.includes('=') || Object.hasOwn(args, name)) return null;
+    args[name] = /^-?\d+$/.test(value) ? Number(value) : value;
+  }
+  return { code: m[1], args };
+}
+
 export interface ReasonTerm {
   /** 화면 글자 — 사전에 있으면 한국어(인자 채움), 없으면 원 코드. */
   text: string;

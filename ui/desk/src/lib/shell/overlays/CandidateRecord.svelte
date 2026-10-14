@@ -18,7 +18,7 @@
   import ContractGap from '../../widgets/state/ContractGap.svelte';
   import Mark from '../../widgets/state/Mark.svelte';
   import Term from '../../widgets/Term.svelte';
-  import { barDay, capText, priceText, rsText, scanText, scoreText, screenerText, sectorText, tagGroups, tagText, trendText } from '../../pages/discover/view';
+  import { barDay, capText, causeText, priceText, rsText, scanText, scoreText, screenerText, sectorText, tagGroups, tagText, trendText } from '../../pages/discover/view';
   import { tip } from '../tooltip.svelte';
 
   let {
@@ -124,7 +124,7 @@
       <div>
         <dt>후보 유형</dt>
         <dd>
-          {#if grade.candidate_types === null}<span class="dim">스캔 봉 없음 — 완료 일봉 25세션 미만</span>
+          {#if grade.candidate_types === null}<span class="dim">스캔 봉 없음 — {causeText(grade.screen?.causes.scan ?? null)}</span>
           {:else if grade.candidate_types.length === 0}<span class="dim">해당 유형 없음</span>
           {:else}{#each grade.candidate_types as t, i (t)}{i > 0 ? ' · ' : ''}<Term domain="strategy" code={t} />{/each}{/if}
         </dd>

@@ -3,7 +3,7 @@ import doc from './generated/reasons.v1.json';
 import { NO_TRADE_REASONS } from './data/runtime';
 import { term } from './glossary';
 import { reportSay } from './glossary-report';
-import { inputName, reasonByCode, reasonCount, reasonEntry, reasonTerm, registryStatus, sourceText } from './reasons.svelte';
+import { inputName, parseReasonText, reasonByCode, reasonCount, reasonEntry, reasonTerm, registryStatus, sourceText } from './reasons.svelte';
 
 describe('사유 사전(rust/stock-reasons 생성본)', () => {
   it('스키마와 행을 읽었다', () => {
@@ -62,6 +62,16 @@ describe('사유 사전(rust/stock-reasons 생성본)', () => {
     expect(sourceText('opendart_company+kis_sector_taxonomy')).toBe('전자공시 기업 개황 · KIS 업종 분류');
     expect(sourceText('opendart_company+no_such_source')).toBe('전자공시 기업 개황 · 이름 없는 원천 1');
     expect(sourceText(null)).toBe('—');
+  });
+
+  it('글 형식(Rust ReasonRef::parse_text 의 짝) — 코드 · 정수 인자 · 글 인자, 형식 밖은 null(문장으로 둠)', () => {
+    expect(parseReasonText('SCAN_SCREEN_HISTORY_SHORT{have=20,need=25}')).toEqual({ code: 'SCAN_SCREEN_HISTORY_SHORT', args: { have: 20, need: 25 } });
+    expect(parseReasonText('SCAN_MARKET_CAP_NOT_LISTED{as_of=2026-10-13}')).toEqual({ code: 'SCAN_MARKET_CAP_NOT_LISTED', args: { as_of: '2026-10-13' } });
+    expect(parseReasonText('SCAN_SCREEN_WINDOW_UNREADABLE')).toEqual({ code: 'SCAN_SCREEN_WINDOW_UNREADABLE', args: {} });
+    expect(parseReasonText('스캔 봉 없음')).toBeNull();
+    expect(parseReasonText('A{x=1,x=2}')).toBeNull();
+    expect(parseReasonText('A{x=1=2}')).toBeNull();
+    expect(parseReasonText('A{x}')).toBeNull();
   });
 
   it('소유 없는 철자는 한 소유만 가질 때만 옮긴다', () => {

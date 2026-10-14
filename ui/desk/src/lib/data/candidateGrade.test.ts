@@ -119,6 +119,16 @@ describe('candidate_grade — 등급 키의 있고 없음으로 세 모양을 �
     expect(parseCandidateGrade({ grade: null, blank_reason: '러너가 평가를 게시한 적 없음' }, '$')).toEqual({ kind: 'absent', cause: null, blank_reason: '러너가 평가를 게시한 적 없음' });
   });
 
+  it('빈 화면 사실의 원인 = 러너가 그 칸 옆에 적은 레지스트리 코드(없으면 null — 원인을 싣기 전 판)', () => {
+    const blank = { ...SCREEN, scan: null, trend_state: null, scan_blank_reason: 'SCAN_SCREEN_HISTORY_SHORT{have=20,need=25}', trend_state_blank_reason: 'SCAN_SCREEN_WINDOW_UNREADABLE' };
+    const g = parseCandidateGrade(structuredClone({ ...SCREEN_ONLY, screen: blank }), '$');
+    if (g.kind !== 'screen') throw new Error(g.kind);
+    expect(g.screen?.causes).toEqual({ scan: 'SCAN_SCREEN_HISTORY_SHORT{have=20,need=25}', trend_template: null, trend_state: 'SCAN_SCREEN_WINDOW_UNREADABLE', market_cap: null });
+    const full = parseCandidateGrade(structuredClone(S04), '$');
+    if (full.kind !== 'graded') throw new Error(full.kind);
+    expect(full.screen?.causes).toEqual({ scan: null, trend_template: null, trend_state: null, market_cap: null });
+  });
+
   it('계약 밖 등급·검색식 답은 거부(화면이 짐작하지 않는다)', () => {
     expect(contractPath(() => parseCandidateGrade({ ...structuredClone(S04), grade: 'D' }, '$'))).toBe('$.grade');
     const odd = structuredClone(SCREEN_ONLY);
