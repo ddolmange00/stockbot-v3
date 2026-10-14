@@ -440,79 +440,83 @@ fn instruments_get_their_filers_rows_by_bucket() {
     );
 }
 
-/// A treasury-stock report in OpenDART's documented shape (`tesstkAcqsDspsSttus`, synthetic until
-/// a real response is fetched): the common shares' total row's period-end count, at the stated
-/// settlement date, as one `ISSUER` count row; a preferred total and the methods' rows are not
-/// read; no common total, or two different ones, is unreadable; status 013 is no data.
+/// The real treasury-stock responses (`tests/statements_kr_treasury.json`, fetched 2026-10-14):
+/// 005930's annual — the common total's period-end count at its settlement date, one `ISSUER`
+/// count row (the preferred total and the methods' rows not read); 010130's third quarter and
+/// 289080's annual — every cell `-`, not stated (never a zero). Synthetic: numbers without a
+/// common total, or two different totals, are unreadable; status 013 is no data.
 #[test]
-fn a_treasury_report_is_the_common_total_at_its_settlement_date() {
-    let key = treasury_key(ZINC, 2025, super::ReportKind::Q3);
-    assert_eq!(key, "treasury_00102858_2025_11014");
-    let row = |m1: &str, m2: &str, kind: &str, end: &str| {
-        json!({"rcept_no": "20251114001234", "corp_code": ZINC, "acqs_mth1": m1, "acqs_mth2": m2,
-               "acqs_mth3": m2, "stock_knd": kind, "bsis_qy": "-", "change_qy_acqs": "-",
-               "change_qy_dsps": "-", "change_qy_incnr": "-", "trmend_qy": end,
-               "stlm_dt": "2025-09-30"})
+fn a_treasury_report_is_the_common_total_and_a_dash_table_is_not_stated() {
+    let path = format!(
+        "{}/tests/statements_kr_treasury.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let fixture: BTreeMap<String, serde_json::Value> =
+        serde_json::from_str(&text).expect("the fixture");
+    let read = |key: &str| parse_treasury(key, &fixture[key].to_string());
+    let samsung = match read("treasury_00126380_2025_11011") {
+        Ok(TreasuryRead::Held(report)) => report,
+        other => panic!("{other:?}"),
     };
-    let record = |rows: Vec<serde_json::Value>| {
-        json!({"request": {}, "payload": {"status": "000", "list": rows}}).to_string()
-    };
-    let report = parse_treasury(
-        &key,
-        &record(vec![
-            row(
-                "배당가능이익범위 이내 취득",
-                "직접취득",
-                "보통주",
-                "1,000,000",
-            ),
-            row("기타취득", "기타취득", "보통주", "200,000"),
-            row("총계", "총계", "보통주", "1,200,000"),
-            row("총계", "총계", "우선주", "50,000"),
-        ]),
-    )
-    .expect("readable")
-    .expect("data");
     assert_eq!(
-        (report.common, report.settled, report.received),
-        (1_200_000.0, Some(day(2025, 9, 30)), day(2025, 11, 14))
+        (samsung.common, samsung.settled, samsung.received),
+        (91_828_987.0, Some(day(2025, 12, 31)), day(2026, 3, 10))
+    );
+    assert_eq!(
+        read("treasury_00102858_2025_11014"),
+        Ok(TreasuryRead::NotStated)
+    );
+    assert_eq!(
+        read("treasury_00599151_2025_11011"),
+        Ok(TreasuryRead::NotStated)
+    );
+    assert_eq!(
+        treasury_key("00126380", 2025, super::ReportKind::Annual),
+        "treasury_00126380_2025_11011"
     );
     let filings = Filings {
         reports: Vec::new(),
-        treasury: vec![report],
+        treasury: vec![samsung],
     };
     let mut run = KrRun::default();
-    let rows = instrument_rows("010130", ZINC, &filings, 12, 1, &mut run);
+    let rows = instrument_rows("005930", "00126380", &filings, 12, 1, &mut run);
     let held = one(
         &rows,
         Line::TreasurySharesCommon,
         Basis::Balance,
-        day(2025, 9, 30),
-        Some(3),
+        day(2025, 12, 31),
+        None,
     );
     assert_eq!(
         (held.value, held.scope, held.currency.as_str()),
-        (1_200_000.0, Scope::Issuer, "SHARES")
+        (91_828_987.0, Scope::Issuer, "SHARES")
     );
+    let key = "treasury_00000001_2025_11011";
+    let row = |m1: &str, kind: &str, end: &str| {
+        json!({"rcept_no": "20260310000001", "acqs_mth1": m1, "stock_knd": kind,
+               "trmend_qy": end, "stlm_dt": "2025-12-31"})
+    };
+    let record = |rows: Vec<serde_json::Value>| {
+        json!({"request": {}, "payload": {"status": "000", "list": rows}}).to_string()
+    };
     assert_eq!(
-        parse_treasury(
-            &key,
-            &record(vec![row("기타취득", "기타취득", "보통주", "5")])
-        ),
+        parse_treasury(key, &record(vec![row("기타취득", "보통주", "5")])),
         Err("treasury_total")
     );
     assert_eq!(
         parse_treasury(
-            &key,
-            &record(vec![
-                row("총계", "총계", "보통주", "5"),
-                row("총계", "총계", "보통주", "6"),
-            ])
+            key,
+            &record(vec![row("총계", "보통주", "5"), row("총계", "보통주", "6")])
         ),
         Err("treasury_total")
     );
+    match parse_treasury(key, &record(vec![row("총계", "보통주", "0")])) {
+        Ok(TreasuryRead::Held(report)) => assert_eq!(report.common, 0.0, "a stated zero"),
+        other => panic!("{other:?}"),
+    }
     assert_eq!(
-        parse_treasury(&key, &json!({"payload": {"status": "013"}}).to_string()),
-        Ok(None)
+        parse_treasury(key, &json!({"payload": {"status": "013"}}).to_string()),
+        Ok(TreasuryRead::NoData)
     );
 }

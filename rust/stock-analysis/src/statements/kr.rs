@@ -36,7 +36,12 @@
 //!   dart-statements` writes it), the common shares held at the report's settlement date
 //!   (`stlm_dt`): the `보통주` row whose `acqs_mth1` is `총계`, its `trmend_qy` — one line
 //!   [`Line::TreasurySharesCommon`] (scope `ISSUER`, a count in `SHARES`), available from the
-//!   receipt. No total row, or two different ones, writes none (counted).
+//!   receipt. Measured (three real responses, 2026-10-14): 005930's annual has a `총계` row per
+//!   share kind (all three methods `총계`); 010130's third quarter and 289080's annual are one row
+//!   of `-` in every cell — the report states no table (010130 held treasury stock), so it is
+//!   **not stated**, never a zero (lead 6e): no row is written and a reader's latest count is the
+//!   latest report that stated one. A zero is a stated `0`. A response with numbers but no
+//!   common total, or two different totals, is unreadable (counted).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -801,16 +806,30 @@ struct TreasuryRow {
     stlm_dt: Option<String>,
 }
 
-/// One cached treasury-stock report (`Ok(None)` = DART answered no data), or why it cannot be read.
+/// What one cached treasury-stock report says (module doc).
+#[derive(Clone, Debug, PartialEq)]
+pub enum TreasuryRead {
+    /// DART answered no data (status `013`, or an empty list).
+    NoData,
+    /// The report states no table (every cell `-`).
+    NotStated,
+    /// The common shares held at its period end.
+    Held(Treasury),
+}
+
+/// A DART cell that states nothing.
+fn blank(cell: Option<&str>) -> bool {
+    cell.map(str::trim)
+        .is_none_or(|text| text.is_empty() || text == "-")
+}
+
+/// One cached treasury-stock report, or why it cannot be read.
 ///
 /// # Errors
 ///
-/// `key` · `json` · `status` · `receipt` · `treasury_total` (no `보통주` total row with a count, or
-/// two different ones).
-pub fn parse_treasury(
-    key: &str,
-    record: &str,
-) -> std::result::Result<Option<Treasury>, &'static str> {
+/// `key` · `json` · `status` · `receipt` · `treasury_total` (numbers but no `보통주` total with a
+/// count, or two different ones).
+pub fn parse_treasury(key: &str, record: &str) -> std::result::Result<TreasuryRead, &'static str> {
     let mut parts = key.split('_');
     if parts.next() != Some("treasury") {
         return Err("key");
@@ -823,13 +842,19 @@ pub fn parse_treasury(
     }
     let cached: CachedTreasury = serde_json::from_str(record).map_err(|_| "json")?;
     match cached.payload.status.as_deref() {
-        Some("013") => return Ok(None),
+        Some("013") => return Ok(TreasuryRead::NoData),
         Some("000") | None => {}
         Some(_) => return Err("status"),
     }
     let rows = cached.payload.list;
     if rows.is_empty() {
-        return Ok(None);
+        return Ok(TreasuryRead::NoData);
+    }
+    if rows
+        .iter()
+        .all(|row| blank(row.stock_knd.as_deref()) && blank(row.trmend_qy.as_deref()))
+    {
+        return Ok(TreasuryRead::NotStated);
     }
     let receipt = rows
         .iter()
@@ -849,6 +874,9 @@ pub fn parse_treasury(
         .collect();
     let common = match counts.as_slice() {
         [first, rest @ ..] if rest.iter().all(|count| count == first) => *first,
+        [] if !totals.is_empty() && totals.iter().all(|row| blank(row.trmend_qy.as_deref())) => {
+            return Ok(TreasuryRead::NotStated);
+        }
         _ => return Err("treasury_total"),
     };
     let settled = rows
@@ -856,7 +884,7 @@ pub fn parse_treasury(
         .find_map(|row| row.stlm_dt.as_deref())
         .and_then(|day| NaiveDate::parse_from_str(day.trim(), "%Y-%m-%d").ok())
         .map(date32);
-    Ok(Some(Treasury {
+    Ok(TreasuryRead::Held(Treasury {
         corp,
         year,
         kind,
@@ -1075,6 +1103,8 @@ pub struct KrRun {
     pub treasury_reports: usize,
     /// Treasury-stock reports DART answered no data for.
     pub treasury_no_data: usize,
+    /// Treasury-stock reports that state no table (every cell `-`).
+    pub treasury_not_stated: usize,
     /// Treasury-stock reports that could not be read, by why.
     pub treasury_unreadable: BTreeMap<&'static str, usize>,
     /// Filers with an instrument.
@@ -1357,12 +1387,13 @@ pub fn read_filings(
                 continue;
             }
             match parse_treasury(&row.cache_key, &row.record) {
-                Ok(Some(report)) => out
+                Ok(TreasuryRead::Held(report)) => out
                     .entry(report.corp.clone())
                     .or_default()
                     .treasury
                     .push(report),
-                Ok(None) => run.treasury_no_data += 1,
+                Ok(TreasuryRead::NoData) => run.treasury_no_data += 1,
+                Ok(TreasuryRead::NotStated) => run.treasury_not_stated += 1,
                 Err(why) => *run.treasury_unreadable.entry(why).or_default() += 1,
             }
         }
