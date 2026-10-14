@@ -8489,23 +8489,23 @@ impl Runner {
         })
     }
 
-    /// A person's market buy's reservation on `read`'s account: the best ask of `instrument` the
-    /// gates read (`quote_state`), or why there is none (`QUOTE_ABSENT`, `QUOTE_UNUSABLE`; a
-    /// quote that could not be read is reported and unusable).
-    fn human_ask(
+    /// The quote of `instrument` on `read`'s account a person's order is judged on: the gates'
+    /// usable one (`quote_state`), or why there is none (`QUOTE_ABSENT`, `QUOTE_UNUSABLE`; a quote
+    /// that could not be read is reported and unusable).
+    fn human_quote(
         &mut self,
         read: &AccountRead,
         instrument: &str,
         now_ns: i64,
         report: &mut TickReport,
-    ) -> std::result::Result<Price, &'static str> {
+    ) -> std::result::Result<PreflightQuote, &'static str> {
         use super::human::{QUOTE_ABSENT, QUOTE_UNUSABLE};
         match self.quotes.quote(read.key.market(), instrument, now_ns) {
             Ok(quote) => match (
                 quote_state(quote, now_ns, read.policy.quote_max_age_ns),
                 quote,
             ) {
-                (QuoteState::Usable, Some(quote)) => Ok(quote.ask()),
+                (QuoteState::Usable, Some(quote)) => Ok(quote),
                 (QuoteState::Unusable, _) => Err(QUOTE_UNUSABLE),
                 _ => Err(QUOTE_ABSENT),
             },
@@ -8516,11 +8516,26 @@ impl Runner {
         }
     }
 
+    /// A person's market buy's reservation on `read`'s account: the best ask of `instrument` the
+    /// gates read ([`Runner::human_quote`]), or why there is none.
+    fn human_ask(
+        &mut self,
+        read: &AccountRead,
+        instrument: &str,
+        now_ns: i64,
+        report: &mut TickReport,
+    ) -> std::result::Result<Price, &'static str> {
+        self.human_quote(read, instrument, now_ns, report)
+            .map(PreflightQuote::ask)
+    }
+
     /// A person's `ADD` to a held lot on `read`'s account (§9-3, U5d): the account's brakes as an
     /// entry's ([`human_brake`]: one a person must lift refuses, one that clears by itself holds
-    /// it back), the order's own fields (whole shares, the time in force for the market, a market
-    /// buy's ceiling on the gates' ask under `HUMAN_MANUAL`'s cap, recorded with its reservation),
-    /// the account's link taking a frame (else it waits), then management's judgement of the lot
+    /// it back), the order's own fields (whole shares, the time in force for the market), the
+    /// instrument's usable quote — without one it waits (audit #4 MED-1): its bid is the mark
+    /// management judges the add in profit on, its ask a market buy's reservation under
+    /// `HUMAN_MANUAL`'s cap (the ceiling recorded with it) — the account's link taking a frame
+    /// (else it waits), then management's judgement of the lot
     /// ([`super::manage::ManageRuntime::on_human_add`], on the tick's gates with the cash and the
     /// live daily room the tick's earlier buys left): `ISSUED` with the add's intent, or
     /// `REFUSED` `HUMAN_ORDER_UNPLACEABLE` with management's code and what exactly.
@@ -8591,16 +8606,24 @@ impl Runner {
         if let Err(refusal) = human::order_tif(tif, market, limit.is_some()) {
             return Ok(refused(refusal));
         }
+        // Audit #4 MED-1 (10-15): any add is judged in profit on the instrument's fresh bid
+        // (`HumanAddRequest::mark`, `AGENTS.md` §2), a market add priced on its ask: with no usable
+        // quote the add waits, its TTL permitting — a quote clears by itself, and the HOT demand
+        // claims the instrument meanwhile ([`Runner::human_claims`]).
+        let quote = match self.human_quote(read, instrument, now_ns, report) {
+            Ok(quote) => quote,
+            Err(cause) => {
+                return Ok(Placing::Waits(HumanRefusal::new(
+                    HUMAN_QUOTE_UNUSABLE,
+                    cause,
+                )));
+            }
+        };
         // A market buy goes as a `LIMIT` at its ceiling (lead 6e X2), as an entry does.
         let (limit, evidence) = match limit {
             Some(limit) => (limit, Vec::new()),
             None => {
-                let best = match self.human_ask(read, instrument, now_ns, report) {
-                    Ok(best) => best,
-                    Err(cause) => {
-                        return Ok(refused(HumanRefusal::new(HUMAN_QUOTE_UNUSABLE, cause)));
-                    }
-                };
+                let best = quote.ask();
                 let Some(cap) = self
                     .active
                     .members
@@ -8666,6 +8689,7 @@ impl Runner {
             limit,
             tif,
             confirm_high_value: *confirm_high_value,
+            mark: quote.bid(),
             evidence,
         };
         let session = self

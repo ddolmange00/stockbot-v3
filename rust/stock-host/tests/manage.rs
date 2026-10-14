@@ -8890,7 +8890,8 @@ fn a_human_limit_reduce_rests_at_its_price_and_a_breach_cancels_it_first() {
 
 // ── a person's ADD and STOP_RAISE (§9-3, U5d / U8) ──────────────────────────────
 
-/// A person's `ADD` of `qty` at `limit` to `lot`, for the day.
+/// A person's `ADD` of `qty` at `limit` to `lot`, for the day, the runner's fresh bid at the
+/// limit.
 fn person_add(lot: &Lot, qty: i64, limit: i64) -> HumanAddRequest {
     HumanAddRequest {
         command_id: "cmd-add".to_owned(),
@@ -8899,6 +8900,7 @@ fn person_add(lot: &Lot, qty: i64, limit: i64) -> HumanAddRequest {
         limit: price(limit),
         tif: TimeInForce::Day,
         confirm_high_value: false,
+        mark: price(limit),
         evidence: Vec::new(),
     }
 }
@@ -9129,6 +9131,40 @@ fn a_persons_add_is_refused_by_the_lots_own_lines_never_cut_or_cancelling() {
     let (batch, unfilled) = h.human_add(&person_add(&resting, 10, 1_500), at + NS);
     assert!(cancels(&batch).is_empty(), "the person's entry stands");
     assert_eq!(refused_add(unfilled).0, "PLAN_LIVE");
+}
+
+/// Audit #4 MED-1 (lead 6e 10-15): a person's `ADD` is judged in profit on the runner's fresh bid,
+/// never on a mark an earlier bar left (no 물타기, `AGENTS.md` §2). The lot's last mark is 1,560,
+/// above its 1,500 average, and the stop is where the add's 1R needs it; the bid now is 1,480:
+/// the add at 1,560 is refused `PYRAMID_WHILE_LOSING`, nothing sent, and the bid is the lot's
+/// mark. At a bid of 1,560 the same add goes.
+#[test]
+fn a_persons_add_is_judged_in_profit_on_the_fresh_bid_not_a_stale_mark() {
+    let (mut h, lot) = parity();
+    open_gates(&mut h, INSTRUMENT);
+    let at = h.at(0, "10:00:00");
+    h.mark(INSTRUMENT, at, 1_560);
+    h.stop_raise(&lot, 1_460, at + NS);
+    let mut request = person_add(&lot, 50, 1_560);
+    request.mark = price(1_480);
+    let (batch, losing) = h.human_add(&request, at + 2 * NS);
+    assert!(plans(&batch).is_empty(), "nothing sent");
+    let (code, detail) = refused_add(losing);
+    assert_eq!(code, "ADD_REFUSED");
+    assert!(detail.contains("PYRAMID_WHILE_LOSING"), "{detail}");
+    assert_eq!(
+        h.state(&lot).mark(),
+        Some(price(1_480)),
+        "the bid is the lot's mark"
+    );
+
+    request.mark = price(1_560);
+    let (batch, outcome) = h.human_add(&request, at + 3 * NS);
+    let intent = sent_add(outcome);
+    let (cause, plan) = only_plan(&batch);
+    assert_eq!(cause, Cause::HumanAdd);
+    assert_eq!(order_of(&plan), (Side::Buy, 50, Some(1_560), Purpose::Add));
+    assert_eq!(plan.intents[0].intent_id().as_str(), intent);
 }
 
 /// §9-3 U8 (lead 6e 10-15): a person's `STOP_RAISE` moves the lot's stop up to theirs, recorded
