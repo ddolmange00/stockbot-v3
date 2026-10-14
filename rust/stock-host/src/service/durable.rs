@@ -1016,6 +1016,16 @@ impl DurableExecution {
     /// left (kept, never released, just not waited on). A sell in
     /// `UNKNOWN_RECOVERY`, an unresolved reconcile, a buy still working, an
     /// order not yet sent and a pending buy still hold the drain.
+    ///
+    /// One working sell is not left (safety audit #6 MED-2, lead 2026-10-15):
+    /// a live account's take-profit touch order (`HUMAN_TP`, its intent
+    /// `pm:<lot>:HUMAN_TP:<ns>`, `composition::manage::is_take_profit_intent`)
+    /// rests only while management watches its line, and while it works the
+    /// lot's broker-side backup stop is reduced by it. The live venue cancels
+    /// it at the drain and restates its end in this book only once the lot's
+    /// backup stop stands again (`toss_venue`'s drain), so execd's drain holds
+    /// on it until both have settled — bounded, as a working buy is, by the
+    /// stop's wait. A Shadow or paper one is left working as any sell.
     pub fn drain_counts(&self, cancel_window_over: bool) -> Result<PendingWork> {
         let over = i64::from(cancel_window_over);
         Ok(self.writer.read(|conn| {
@@ -1041,16 +1051,33 @@ impl DurableExecution {
                         |r| r.get(0),
                     )?,
                 ),
-                ServiceKind::Execd => (
-                    conn.query_row(
+                ServiceKind::Execd => {
+                    let held: u32 = conn.query_row(
                         "SELECT (SELECT count(*) FROM orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED') \
                          AND NOT ((side='SELL' AND state IN ('SUBMITTED','ACK','PARTIAL')) OR (state='PENDING_CANCEL' AND ?1=1))) \
                          + (SELECT count(*) FROM execution_reconcile WHERE resolved_at_ns IS NULL)",
                         [over],
                         |r| r.get(0),
-                    )?,
-                    0,
-                ),
+                    )?;
+                    // A live take-profit touch order still working is not left
+                    // (above): its intent's spelling is management's own, read
+                    // by the one predicate that spells it.
+                    let mut stmt = conn.prepare(
+                        "SELECT intent_id FROM orders WHERE side='SELL' \
+                         AND state IN ('SUBMITTED','ACK','PARTIAL') \
+                         AND execution_mode IN ('LIMITED_LIVE','PRODUCTION_LIVE')",
+                    )?;
+                    let touch = stmt
+                        .query_map([], |r| r.get::<_, String>(0))?
+                        .collect::<std::result::Result<Vec<_>, _>>()?
+                        .iter()
+                        .filter(|intent| crate::composition::manage::is_take_profit_intent(intent))
+                        .count();
+                    (
+                        held.saturating_add(u32::try_from(touch).unwrap_or(u32::MAX)),
+                        0,
+                    )
+                }
                 ServiceKind::Surface => return Err(invalid("unsupported service")),
             };
             Ok(PendingWork::new(orders, reservations))

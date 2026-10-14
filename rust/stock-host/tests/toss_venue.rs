@@ -2357,6 +2357,570 @@ fn a_partly_filled_take_profit_commits_its_open_remainder() {
     assert!(io.with(|s| s.conditional_modifies.is_empty()));
 }
 
+/// A person's priced `REDUCE` / `EXIT` of `lot` as the runtime books it
+/// (`STAGE-BOUNDARIES.md` §9-3): a resting `LIMIT` `SELL` of `shares` at
+/// `PRICE`, purpose `REDUCE`, actor human, its intent `intent`.
+fn person_sell(intent: &str, lot: &str, shares: i64, seq: u64) -> stock_execution::OrderIntent {
+    order_of(&person_plan(intent, lot, shares, seq), TimeInForce::Day)
+}
+
+/// [`person_sell`]'s plan.
+fn person_plan(intent: &str, lot: &str, shares: i64, seq: u64) -> ExecutionPlan {
+    let mut plan = limit_plan(intent, lot, Side::Sell, shares, Purpose::Reduce, 0, seq);
+    plan.intents = plan
+        .intents
+        .into_iter()
+        .map(|each| {
+            each.with_provenance(ActionProvenance {
+                book: EconomicBook::ManualLive,
+                actor: ActionActor::Human,
+            })
+        })
+        .collect();
+    plan
+}
+
+/// A person's take-profit touch order as management sends it (`HUMAN_TP`,
+/// §9-3, audit #5 HIGH-2): the lot's whole `shares` as one `LIMIT` `DAY` reduce
+/// at the line, actor human, its intent the decision's own spelling
+/// `pm:<lot>:HUMAN_TP:<ns>` (`composition::manage::is_take_profit_intent`).
+fn touch_order(lot: &str, shares: i64, seq: u64) -> stock_execution::OrderIntent {
+    order_of(&touch_plan(lot, shares, seq), TimeInForce::Day)
+}
+
+/// [`touch_order`]'s plan.
+fn touch_plan(lot: &str, shares: i64, seq: u64) -> ExecutionPlan {
+    person_plan(&format!("pm:{lot}:HUMAN_TP:{seq}"), lot, shares, seq)
+}
+
+/// Safety audit #6 MED-2: a person's take-profit touch order is leased to the
+/// runtime's link. With the link down from the venue's first word (a restarted
+/// execd that found no runtime), the order works on through the lease; past it
+/// the venue cancels it itself — once — and tells an operator
+/// (`TP_LEASE_EXPIRED`), and once Toss's row says it ended the backup stop
+/// takes the whole lot back.
+#[test]
+fn a_take_profit_touch_order_past_its_lease_is_cancelled_once_and_its_backup_restored() {
+    use stock_host::execution::toss_venue::{OrderOrigin, TP_LEASE_EXPIRED, TP_LEASE_NS};
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    let lots = [lot("pos-1", 100, 1_000)];
+    venue.seat_backups(Vec::new(), WALL_NS);
+    broker_state(&io, 100, Vec::new(), WALL_NS + 1);
+    let down = WALL_NS + 2;
+    venue.note_runtime_link(false, down);
+    let touch = touch_order("lot-1", 100, 90);
+    venue.note_origin(touch.intent_id(), OrderOrigin::Human);
+    io.with(|s| s.create_answers = vec![TossSend::Accepted("ord-tp".to_string())]);
+    assert!(matches!(
+        venue.submit(&touch, down),
+        BrokerSubmitOutcome::Accepted { .. }
+    ));
+    io.with(|s| {
+        s.rows
+            .push(take_profit_row(TossOrderStatus::Pending, 100, 0, down + 1))
+    });
+    venue.poll(&[], down + 1);
+    // The touch order commits the whole lot: no backup stands meanwhile.
+    assert!(
+        venue
+            .sync_backup_stops(&lots, &mut ledger, down + 2)
+            .is_empty()
+    );
+    assert!(io.with(|s| s.conditional_creates.is_empty()));
+    // Through the lease: nothing cancelled, nobody told.
+    let lease_end = down + TP_LEASE_NS;
+    venue.note_runtime_link(false, lease_end);
+    venue.poll(&[], lease_end);
+    assert!(io.with(|s| s.cancels.is_empty()));
+    assert!(venue.status(&[], lease_end).operator_notices.is_empty());
+    // Past it: cancelled once, an operator told once.
+    let past = lease_end + 1;
+    venue.note_runtime_link(false, past);
+    venue.poll(&[], past);
+    let later = past + 10_000_000_000;
+    venue.note_runtime_link(false, later);
+    venue.poll(&[], later);
+    assert_eq!(
+        io.with(|s| s.cancels.clone()),
+        ["ord-tp".to_string()],
+        "sent once"
+    );
+    let notices = venue.status(&[], later).operator_notices;
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|line| line.starts_with(TP_LEASE_EXPIRED) && line.contains(touch.intent_id()))
+            .count(),
+        1,
+        "{notices:?}"
+    );
+    // Toss says it ended: the backup stop covers the whole lot again.
+    let ended = later + 1_000_000_000;
+    io.with(|s| {
+        s.rows
+            .push(take_profit_row(TossOrderStatus::Canceled, 100, 0, ended))
+    });
+    venue.poll(&[], ended);
+    let outcomes = venue.sync_backup_stops(&lots, &mut ledger, ended + 1);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Placed { .. }]),
+        "{outcomes:?}"
+    );
+    assert_eq!(
+        io.with(|s| s.conditional_creates[0].quantity.raw()),
+        100,
+        "the whole lot backed again"
+    );
+    assert_eq!(io.with(|s| s.cancels.len()), 1, "never a second");
+}
+
+/// Safety audit #6 MED-2: a link back inside the lease ends its episode — the
+/// touch order is left working, and the next episode's lease starts over — and
+/// the lease never touches another `SELL`: a person's priced `EXIT` and a
+/// protective exit beside the touch order work on when it is cancelled.
+#[test]
+fn a_link_back_inside_the_lease_leaves_the_touch_order_and_no_other_sell_is_leased() {
+    use stock_host::execution::toss_venue::{OrderOrigin, TP_LEASE_NS};
+    const SECOND: i64 = 1_000_000_000;
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let t0 = WALL_NS;
+    venue.note_runtime_link(true, t0);
+    io.with(|s| {
+        s.create_answers = vec![
+            TossSend::Accepted("ord-tp".to_string()),
+            TossSend::Accepted("ord-exit".to_string()),
+            TossSend::Accepted("ord-protect".to_string()),
+        ]
+    });
+    let touch = touch_order("lot-1", 40, 91);
+    let exit = person_sell("t-person-exit", "lot-1", 30, 92);
+    let protect = exit_order("t-protect", 30, 93);
+    venue.note_origin(touch.intent_id(), OrderOrigin::Human);
+    venue.note_origin(exit.intent_id(), OrderOrigin::Human);
+    venue.note_origin(protect.intent_id(), OrderOrigin::Auto);
+    for order in [&touch, &exit, &protect] {
+        assert!(matches!(
+            venue.submit(order, t0),
+            BrokerSubmitOutcome::Accepted { .. }
+        ));
+    }
+    // Down from 1 s, back at 25 s: never past the lease.
+    venue.note_runtime_link(false, t0 + SECOND);
+    venue.poll(&[], t0 + 20 * SECOND);
+    venue.note_runtime_link(true, t0 + 25 * SECOND);
+    venue.poll(&[], t0 + 40 * SECOND);
+    // Down again at 50 s: its own lease, from 50 s.
+    venue.note_runtime_link(false, t0 + 50 * SECOND);
+    venue.poll(&[], t0 + 50 * SECOND + TP_LEASE_NS);
+    assert!(
+        io.with(|s| s.cancels.is_empty()),
+        "a link back inside the lease cancels nothing"
+    );
+    assert!(
+        venue
+            .status(&[], t0 + 50 * SECOND + TP_LEASE_NS)
+            .operator_notices
+            .is_empty()
+    );
+    // Past the new lease: the touch order alone is cancelled.
+    venue.poll(&[], t0 + 50 * SECOND + TP_LEASE_NS + 1);
+    assert_eq!(io.with(|s| s.cancels.clone()), ["ord-tp".to_string()]);
+}
+
+/// A `LIMIT` `BUY` of 5 (`intent`) sent straight to the venue and accepted as
+/// `order_id`, its plan's origin noted `origin` as the driver notes it before
+/// a drive.
+fn working_buy(
+    venue: &mut TossLiveVenue,
+    io: &ScriptIo,
+    intent: &str,
+    order_id: &str,
+    origin: stock_host::execution::toss_venue::OrderOrigin,
+    seq: u64,
+) {
+    let buy = order_of(
+        &limit_plan(intent, "lot-2", Side::Buy, 5, Purpose::Add, 0, seq),
+        TimeInForce::Day,
+    );
+    venue.note_origin(intent, origin);
+    io.with(|s| s.create_answers = vec![TossSend::Accepted(order_id.to_string())]);
+    assert!(matches!(
+        venue.submit(&buy, WALL_NS),
+        BrokerSubmitOutcome::Accepted { .. }
+    ));
+}
+
+/// The refusal a `SELL` beside a `BUY` it must not cancel meets (safety audit
+/// #6 LOW-2): `OPPOSITE_ORDER_PENDING` under `OPPOSITE_BUY_KEPT`, its message
+/// the reason.
+fn refused_beside_a_kept_buy(outcome: BrokerSubmitOutcome) -> String {
+    match outcome {
+        BrokerSubmitOutcome::Refused { refusal, code, msg } => {
+            assert_eq!(refusal, BrokerRefusal::OppositeOrderPending);
+            assert_eq!(code, stock_host::execution::toss_venue::OPPOSITE_BUY_KEPT);
+            msg
+        }
+        other => panic!("expected OPPOSITE_BUY_KEPT, got {other:?}"),
+    }
+}
+
+/// Safety audit #6 LOW-2 (§9-3: a person's order never cancels another order):
+/// a person's priced `EXIT` — or their market one, admitted as a protective
+/// exit — beside a `BUY` a person placed, or one whose plan states no origin,
+/// is not sent and cancels nothing: refused `OPPOSITE_ORDER_PENDING` under
+/// `OPPOSITE_BUY_KEPT`, naming the `BUY`. The system's protective exit beside
+/// the same `BUY` still cancels it first.
+#[test]
+fn a_persons_sell_never_cancels_a_persons_buy_and_a_protective_exit_still_does() {
+    use stock_host::execution::toss_venue::OrderOrigin;
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    working_buy(
+        &mut venue,
+        &io,
+        "t-buy-person",
+        "ord-1",
+        OrderOrigin::Human,
+        40,
+    );
+    let sent = io.with(|s| s.creates.len());
+    for (tag, origin, purpose, seq) in [
+        ("t-exit-person", OrderOrigin::Human, Purpose::Reduce, 41),
+        (
+            "t-exit-person-market",
+            OrderOrigin::Human,
+            Purpose::ProtectiveExit,
+            42,
+        ),
+        (
+            "t-exit-unstated",
+            OrderOrigin::Unstated,
+            Purpose::Reduce,
+            43,
+        ),
+    ] {
+        venue.note_origin("t-buy-person", origin);
+        let exit = person_sell(tag, "lot-1", 5, seq);
+        venue.note_origin(exit.intent_id(), OrderOrigin::Human);
+        venue.admit_planned(&exit, purpose, None).unwrap();
+        let why = refused_beside_a_kept_buy(venue.submit(&exit, WALL_NS + 1));
+        assert!(
+            why.contains("t-buy-person") && why.contains("ord-1"),
+            "{tag}: {why}"
+        );
+    }
+    assert!(io.with(|s| s.cancels.is_empty()), "nothing cancelled");
+    assert_eq!(io.with(|s| s.creates.len()), sent, "nothing sent");
+    // The system's protective exit beside the person's BUY: cancelled first.
+    venue.note_origin("t-buy-person", OrderOrigin::Human);
+    let protect = exit_order("t-protect-beside", 5, 44);
+    venue.note_origin(protect.intent_id(), OrderOrigin::Auto);
+    venue
+        .admit_planned(&protect, Purpose::ProtectiveExit, None)
+        .unwrap();
+    assert!(matches!(
+        venue.submit(&protect, WALL_NS + 2),
+        BrokerSubmitOutcome::Withdrawn { .. }
+    ));
+    assert_eq!(io.with(|s| s.cancels.clone()), ["ord-1".to_string()]);
+}
+
+/// Safety audit #6 LOW-2 (lead 2026-10-15): only the system's protective exit
+/// cancels a `BUY` a person placed (AGENTS §2). The system's discretionary
+/// `EXIT` or `REDUCE` beside one is refused `OPPOSITE_BUY_KEPT` and cancels
+/// nothing — the runtime's back-off and escalation then put the conflict to
+/// the owner — while beside the system's own `BUY` it cancels that first and
+/// waits, as a person's sell does.
+#[test]
+fn an_automatic_discretionary_exit_never_cancels_a_persons_buy() {
+    use stock_host::execution::toss_venue::OrderOrigin;
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    working_buy(
+        &mut venue,
+        &io,
+        "t-buy-person-beside",
+        "ord-1",
+        OrderOrigin::Human,
+        70,
+    );
+    let sent = io.with(|s| s.creates.len());
+    for (tag, purpose, seq) in [
+        ("t-exit-auto", Purpose::Exit, 71),
+        ("t-trim-auto", Purpose::Reduce, 72),
+    ] {
+        let exit = order_of(
+            &limit_plan(tag, "lot-1", Side::Sell, 5, purpose, 0, seq),
+            TimeInForce::Day,
+        );
+        venue.note_origin(exit.intent_id(), OrderOrigin::Auto);
+        venue.admit_planned(&exit, purpose, None).unwrap();
+        let why = refused_beside_a_kept_buy(venue.submit(&exit, WALL_NS + 1));
+        assert!(
+            why.contains("t-buy-person-beside") && why.contains("discretionary"),
+            "{tag}: {why}"
+        );
+    }
+    assert!(io.with(|s| s.cancels.is_empty()), "nothing cancelled");
+    assert_eq!(io.with(|s| s.creates.len()), sent, "nothing sent");
+    // Beside the system's own BUY only: that BUY is cancelled first.
+    venue.note_origin("t-buy-person-beside", OrderOrigin::Auto);
+    let exit = order_of(
+        &limit_plan(
+            "t-exit-auto-2",
+            "lot-1",
+            Side::Sell,
+            5,
+            Purpose::Exit,
+            0,
+            73,
+        ),
+        TimeInForce::Day,
+    );
+    venue.note_origin(exit.intent_id(), OrderOrigin::Auto);
+    venue.admit_planned(&exit, Purpose::Exit, None).unwrap();
+    assert!(matches!(
+        venue.submit(&exit, WALL_NS + 2),
+        BrokerSubmitOutcome::Withdrawn { .. }
+    ));
+    assert_eq!(io.with(|s| s.cancels.clone()), ["ord-1".to_string()]);
+}
+
+/// Safety audit #6 LOW-2: a system `BUY` found beside a person's `SELL` (the
+/// runtime holds one there, `HUMAN_SELL_RESTING`) is cancelled for it — the
+/// person's `SELL` waits for its row, then goes. With a person's `BUY` there
+/// as well, the `SELL` is refused and neither `BUY` is cancelled.
+#[test]
+fn a_persons_sell_cancels_only_a_system_buy_found_beside_it() {
+    use stock_host::execution::toss_venue::OrderOrigin;
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    working_buy(
+        &mut venue,
+        &io,
+        "t-buy-system",
+        "ord-1",
+        OrderOrigin::Auto,
+        50,
+    );
+    let exit = person_sell("t-exit-beside-system", "lot-1", 5, 51);
+    venue.note_origin(exit.intent_id(), OrderOrigin::Human);
+    assert!(matches!(
+        venue.submit(&exit, WALL_NS + 1),
+        BrokerSubmitOutcome::Withdrawn { .. }
+    ));
+    assert_eq!(io.with(|s| s.cancels.clone()), ["ord-1".to_string()]);
+    io.with(|s| {
+        s.rows.push(row(
+            "ord-1",
+            TossOrderStatus::Canceled,
+            0,
+            WALL_NS + 2,
+            false,
+        ))
+    });
+    venue.poll(&[], WALL_NS + 2);
+    io.with(|s| s.create_answers = vec![TossSend::Accepted("ord-exit".to_string())]);
+    assert!(matches!(
+        venue.submit(&exit, WALL_NS + 3),
+        BrokerSubmitOutcome::Accepted { .. }
+    ));
+
+    // A system BUY and a person's BUY: refused, neither cancelled.
+    working_buy(
+        &mut venue,
+        &io,
+        "t-buy-system-2",
+        "ord-2",
+        OrderOrigin::Auto,
+        52,
+    );
+    working_buy(
+        &mut venue,
+        &io,
+        "t-buy-person-2",
+        "ord-3",
+        OrderOrigin::Human,
+        53,
+    );
+    let both = person_sell("t-exit-beside-both", "lot-1", 5, 54);
+    venue.note_origin(both.intent_id(), OrderOrigin::Human);
+    let why = refused_beside_a_kept_buy(venue.submit(&both, WALL_NS + 4));
+    assert!(
+        why.contains("t-buy-person-2") && !why.contains("t-buy-system-2"),
+        "{why}"
+    );
+    assert_eq!(io.with(|s| s.cancels.len()), 1, "nothing more cancelled");
+}
+
+/// Safety audit #6 LOW-2: a take-profit touch order never cancels a `BUY` —
+/// not even the system's. Management never sends one beside a working `BUY`;
+/// found so anyway, it is refused under `OPPOSITE_BUY_KEPT`, and nothing is
+/// cancelled or sent.
+#[test]
+fn a_take_profit_touch_order_never_cancels_a_buy() {
+    use stock_host::execution::toss_venue::OrderOrigin;
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    working_buy(
+        &mut venue,
+        &io,
+        "t-buy-beside-tp",
+        "ord-1",
+        OrderOrigin::Auto,
+        60,
+    );
+    let sent = io.with(|s| s.creates.len());
+    let touch = touch_order("lot-1", 5, 61);
+    venue.note_origin(touch.intent_id(), OrderOrigin::Human);
+    let why = refused_beside_a_kept_buy(venue.submit(&touch, WALL_NS + 1));
+    assert!(why.contains("t-buy-beside-tp"), "{why}");
+    assert!(io.with(|s| s.cancels.is_empty()), "nothing cancelled");
+    assert_eq!(io.with(|s| s.creates.len()), sent, "nothing sent");
+}
+
+/// Execd's record of `plan`'s order as the live venue sent it: `ACK` under
+/// `toss:<order_id>`, `LIMITED_LIVE`.
+fn booked_ack(plan: &ExecutionPlan, order_id: &str) -> stock_host::execution::driver::BookedOrder {
+    let order = order_of(plan, TimeInForce::Day);
+    let mut record = stock_execution::OrderRecord::new(order.clone()).unwrap();
+    for event in [
+        OrderEvent::PreflightPassed,
+        OrderEvent::Submitted {
+            order_id: stock_position::OrderId::new(format!("toss:{order_id}")).unwrap(),
+        },
+        OrderEvent::Ack,
+    ] {
+        record = stock_execution::reduce_order(&record, &event).unwrap().next;
+    }
+    stock_host::execution::driver::BookedOrder {
+        handoff: stock_host::execution::IntentHandoff {
+            plan: plan.clone(),
+            order,
+            mode: ExecutionMode::LimitedLive,
+        },
+        record,
+        allocator: None,
+        submitted_at_ns: Some(WALL_NS),
+    }
+}
+
+/// Safety audit #6 MED-2 (lead 2026-10-15): a draining venue cancels its
+/// take-profit touch orders with its BUYs — at once, whatever the runtime's
+/// link, once, with no lease notice — and restates one's end in execd's book
+/// only once its symbol's backup stop stands again: until then execd's drain
+/// holds on the order (`DurableExecution::drain_counts` counts a live touch
+/// order still working). Each wait is said on the drain's own lines.
+#[test]
+fn a_draining_venue_cancels_its_touch_orders_and_ends_them_once_the_backup_stands_again() {
+    use stock_host::execution::toss_venue::{
+        DRAIN_BACKUP_RESTORE_PENDING, DRAIN_TOUCH_ORDER_PENDING, OrderOrigin, TP_LEASE_EXPIRED,
+    };
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    let lots = [lot("pos-1", 100, 1_000)];
+    venue.seat_backups(Vec::new(), WALL_NS);
+    broker_state(&io, 100, Vec::new(), WALL_NS + 1);
+    venue.note_runtime_link(true, WALL_NS + 1);
+    let plan = touch_plan("lot-1", 100, 95);
+    let touch = order_of(&plan, TimeInForce::Day);
+    venue.note_origin(touch.intent_id(), OrderOrigin::Human);
+    io.with(|s| s.create_answers = vec![TossSend::Accepted("ord-tp".to_string())]);
+    assert!(matches!(
+        venue.submit(&touch, WALL_NS + 2),
+        BrokerSubmitOutcome::Accepted { .. }
+    ));
+    let book = [booked_ack(&plan, "ord-tp")];
+    venue.poll(&book, WALL_NS + 3);
+    assert!(
+        io.with(|s| s.cancels.is_empty()),
+        "the link is up: no lease"
+    );
+    // The drain: cancelled at once, once, said on the drain's own line.
+    venue.begin_drain();
+    let drained = venue.poll(&book, WALL_NS + 4);
+    assert!(
+        drained.anomalies.iter().any(|line| {
+            line.starts_with(DRAIN_TOUCH_ORDER_PENDING)
+                && line.contains("1 take-profit touch order(s) are being cancelled")
+        }),
+        "{:?}",
+        drained.anomalies
+    );
+    venue.poll(&book, WALL_NS + 5);
+    assert_eq!(io.with(|s| s.cancels.clone()), ["ord-tp".to_string()]);
+    let status = venue.status(&book, WALL_NS + 5);
+    assert!(
+        matches!(&status.working_touch_orders[..], [order]
+            if order.intent_id == touch.intent_id() && order.cancel_sent),
+        "{:?}",
+        status.working_touch_orders
+    );
+    assert!(
+        status
+            .operator_notices
+            .iter()
+            .all(|line| !line.starts_with(TP_LEASE_EXPIRED)),
+        "the drain is no lease"
+    );
+    // Toss's row ends it: its symbol's backup stop is to be placed again.
+    let canceled = |at: i64| {
+        let mut row = take_profit_row(TossOrderStatus::Canceled, 100, 0, at);
+        row.realtime = false;
+        row
+    };
+    io.with(|s| s.rows.push(canceled(WALL_NS + 6)));
+    let polled = venue.poll(&book, WALL_NS + 6);
+    assert!(
+        polled
+            .anomalies
+            .iter()
+            .any(|line| line.starts_with(DRAIN_BACKUP_RESTORE_PENDING) && line.contains(SYMBOL)),
+        "{:?}",
+        polled.anomalies
+    );
+    assert_eq!(
+        venue.status(&book, WALL_NS + 6).backup_restore_pending,
+        [SYMBOL.to_string()]
+    );
+    // Its end is asked of Toss again, and the answer is not restated while
+    // the backup is not placed again: the order stays working in execd's book.
+    assert!(matches!(
+        venue.check_working(&book[0], WALL_NS + 7),
+        WorkingVerdict::Waiting(_)
+    ));
+    io.with(|s| s.rows.push(canceled(WALL_NS + 8)));
+    venue.poll(&book, WALL_NS + 8);
+    match venue.check_working(&book[0], WALL_NS + 9) {
+        WorkingVerdict::Waiting(why) => {
+            assert!(why.starts_with(DRAIN_BACKUP_RESTORE_PENDING), "{why}");
+        }
+        other => panic!("expected the end to wait for the backup, got {other:?}"),
+    }
+    // A sync places the backup: the order's end is restated.
+    let outcomes = venue.sync_backup_stops(&lots, &mut ledger, WALL_NS + 10);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Placed { .. }]),
+        "{outcomes:?}"
+    );
+    assert_eq!(io.with(|s| s.conditional_creates[0].quantity.raw()), 100);
+    assert!(
+        venue
+            .status(&book, WALL_NS + 10)
+            .backup_restore_pending
+            .is_empty()
+    );
+    assert!(matches!(
+        venue.check_working(&book[0], WALL_NS + 11),
+        WorkingVerdict::Resolve(_)
+    ));
+    assert_eq!(io.with(|s| s.cancels.len()), 1, "never a second");
+}
+
 /// One day, ns.
 const DAY_NS: i64 = 86_400 * 1_000_000_000;
 /// 2026-09-20 00:00 UTC, a wall instant the expiry dates are judged from.

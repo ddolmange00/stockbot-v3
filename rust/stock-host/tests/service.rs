@@ -2014,3 +2014,98 @@ fn a_sell_in_unknown_recovery_still_holds_the_drain() {
     );
     assert_ne!(lease_pid(&db), 0);
 }
+
+/// One `orders` row of KR:005930 — a 10-share `LIMIT` `SELL` at 70,000 of
+/// intent `intent`, in `state`, under `mode`.
+fn drain_sell(db: &Connection, id: &str, intent: &str, mode: &str, state: &str) {
+    db.execute(
+        "INSERT INTO orders (order_id, broker_order_id, intent_id, idempotency_key, account_id, \
+         market, instrument_id, side, order_kind, qty_raw, qty_scale, limit_price_raw, price_scale, \
+         filled_qty_raw, state, execution_mode, scenario_id, scenario_revision, rung_id, \
+         submitted_at_ns, updated_at_ns) VALUES (?1, 'b-' || ?1, ?2, 'k-' || ?1, 'KR-LIVE-1', \
+         'KR', 'KR:005930', 'SELL', 'LIMIT', 10, 0, 70000, 0, 0, ?3, ?4, 's', 1, NULL, 1, 1)",
+        rusqlite::params![id, intent, state, mode],
+    )
+    .unwrap();
+}
+
+/// Safety audit #6 MED-2 (lead 2026-10-15): a live account's take-profit
+/// touch order still working holds the drain — the live venue cancels it at
+/// the drain, and restates its end only once the lot's backup stop stands
+/// again — and the drain goes on once it has ended. A live protective sell, a
+/// paper touch order and a working sell whose intent only looks like one are
+/// left working as before.
+#[test]
+fn a_live_take_profit_touch_order_holds_the_drain_until_it_has_ended() {
+    let dir = Temp::new();
+    let mut host = dir.open(K::Execd, 0);
+    let db = dir.db(K::Execd);
+    drain_sell(&db, "o-tp", "pm:lot-1:HUMAN_TP:7", "LIMITED_LIVE", "ACK");
+    drain_sell(
+        &db,
+        "o-protect",
+        "pm:lot-1:PROTECTION_DEADLINE:8",
+        "LIMITED_LIVE",
+        "ACK",
+    );
+    drain_sell(&db, "o-paper-tp", "pm:lot-2:HUMAN_TP:9", "PAPER", "ACK");
+    drain_sell(
+        &db,
+        "o-not-tp",
+        "pm:lot-3:HUMAN_TP:later",
+        "PRODUCTION_LIVE",
+        "PARTIAL",
+    );
+    let met = |time| evidence(&[C::CredentialHealth, C::BrokerRead, C::Reconcile], time);
+    for time in 1..8 {
+        host.tick(now(time), met(time), true).unwrap();
+    }
+    assert_ne!(host.snapshot().lifecycle_state, S::Stopped);
+    assert!(
+        host.snapshot()
+            .shutdown_hold
+            .is_some_and(|hold| hold.starts_with("PENDING_WORK: 1 orders")),
+        "the touch order alone holds: {:?}",
+        host.snapshot().shutdown_hold
+    );
+    assert_ne!(lease_pid(&db), 0);
+    // Its end restated (cancelled, its backup standing again): the drain goes on.
+    db.execute(
+        "UPDATE orders SET state='CANCELLED' WHERE order_id='o-tp'",
+        [],
+    )
+    .unwrap();
+    for time in 8..16 {
+        host.tick(now(time), met(time), true).unwrap();
+    }
+    assert_eq!(
+        host.snapshot().lifecycle_state,
+        S::Stopped,
+        "{:?}",
+        host.snapshot().shutdown_hold
+    );
+    let left = drain_left(&dir);
+    assert_eq!(left["result"], "ORDERS_LEFT_WORKING:3");
+}
+
+/// The same touch order in `PRODUCTION_LIVE`, partly filled, holds the drain
+/// as well; one the broker has already ended does not.
+#[test]
+fn a_partly_filled_live_touch_order_holds_the_drain_and_an_ended_one_does_not() {
+    for (state, holds) in [("PARTIAL", true), ("CANCELLED", false), ("FILLED", false)] {
+        let dir = Temp::new();
+        let mut host = dir.open(K::Execd, 0);
+        let db = dir.db(K::Execd);
+        drain_sell(&db, "o-tp", "pm:lot-1:HUMAN_TP:7", "PRODUCTION_LIVE", state);
+        let met = |time| evidence(&[C::CredentialHealth, C::BrokerRead, C::Reconcile], time);
+        for time in 1..10 {
+            host.tick(now(time), met(time), true).unwrap();
+        }
+        assert_eq!(
+            host.snapshot().lifecycle_state != S::Stopped,
+            holds,
+            "{state}: {:?}",
+            host.snapshot().shutdown_hold
+        );
+    }
+}

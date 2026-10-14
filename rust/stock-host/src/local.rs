@@ -2125,7 +2125,10 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         if let Some(execd) = shadow_execd.as_mut() {
             let venue_started = Instant::now();
             // Re-audit 4: a draining live execd cancels its working BUYs first
-            // (protective SELLs keep working), before any stop can end its task.
+            // (protective SELLs keep working), before any stop can end its task
+            // — and its take-profit touch orders with them (safety audit #6
+            // MED-2): nothing will watch their line, and while they work the
+            // lot's backup stop stays reduced.
             if live_role && host.snapshot().lifecycle_state == ServiceState::Draining {
                 execd.begin_live_drain();
             }
