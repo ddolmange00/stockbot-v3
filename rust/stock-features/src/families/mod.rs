@@ -7,6 +7,7 @@
 //! the other's cause where the other has none (the lowest input's cause rises, design §8).
 
 mod breakout;
+mod discovery;
 mod extended;
 pub(crate) mod invalid;
 mod price;
@@ -106,6 +107,7 @@ pub(crate) fn make(name: &str, ctx: &Ctx<'_>, subjects: &[Subject]) -> Option<Ve
         "after_breakout_at_ready" => breakout::after_breakout_at_ready,
         "x_close_broken_since_ready" => breakout::x_close_broken_since_ready,
         "trigger_break_first" => breakout::trigger_break_first,
+        "detection_live" => discovery::detection_live,
         "fill_bar_low" => invalid::fill_bar_low,
         "gap_midpoint" => invalid::gap_midpoint,
         "invalid_brk_b2_condition" => invalid::brk_b2,
