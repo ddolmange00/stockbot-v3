@@ -6,7 +6,8 @@
 //!
 //! * The periods = the analysis lake's `fundamental_periods`, every KR instrument
 //!   (`stock_analysis::read::periods_for`); the fiscal month = what stage 1 states
-//!   (`read::fiscal_months_for`: the KIS master's 결산월 by the run's market date).
+//!   (`read::fiscal_months_from` over the periods already read: the KIS master's 결산월 by the
+//!   run's market date).
 //! * Each instrument's next filing = `stock_analysis::fiscal_calendar::next_kr_filing` as of the
 //!   run (the Seoul date is the function's): `Ahead` → a row, `Overdue` → a row marked `overdue`
 //!   (its deadline passed with no receipt known), `NoFilings` → a cause; no fiscal month → a cause.
@@ -29,7 +30,7 @@ use std::path::Path;
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 use stock_analysis::fiscal_calendar::{Basis, KrFiling, NextFiling, next_kr_filing};
-use stock_analysis::read::{fiscal_months_for, periods_for};
+use stock_analysis::read::{fiscal_months_from, periods_for};
 
 use super::DeskContext;
 use super::clock::iso_utc;
@@ -70,15 +71,6 @@ fn stored(path: &Path) -> Option<Value> {
         .then_some(value)
 }
 
-/// The report the filing is (the company report's words, `report/bundle/sections/calendar.rs`).
-fn report_name(quarter: u32) -> String {
-    match quarter {
-        0 => "사업보고서".to_owned(),
-        2 => "반기보고서".to_owned(),
-        q => format!("분기보고서 ({q}분기)"),
-    }
-}
-
 /// One instrument's row.
 fn row(symbol: &str, next: &NextFiling, overdue: bool) -> Value {
     json!({
@@ -91,7 +83,7 @@ fn row(symbol: &str, next: &NextFiling, overdue: bool) -> Value {
         },
         "estimated": true,
         "n_samples": next.samples,
-        "report": report_name(next.quarter),
+        "report": next.report(),
         "period_end": next.period_end.to_string(),
         "overdue": overdue,
     })
@@ -176,7 +168,7 @@ pub fn kr_earnings<H, A>(
             "NotProduced: the analysis lake holds no committed KR fundamental_periods".into(),
         );
     };
-    let months = fiscal_months_for(root, "KR", as_of_ns, None)
+    let months = fiscal_months_from(root, "KR", as_of_ns, &periods, None)
         .map_err(|error| format!("LakeError: fiscal months: {error}"))?;
     let (by_symbol, unavailable) = calendar(&periods, &months, as_of_ns);
     let count = i64::try_from(by_symbol.len()).unwrap_or(i64::MAX);

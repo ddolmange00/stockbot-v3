@@ -24,16 +24,6 @@
       {
         "as_of": "2026-09-23T03:00:00.250000Z",
         "as_of_blank_reason": null,
-        "code": "FALLBACK_IN_USE:kr_earnings",
-        "detail": "실적일 2건이 법정 공시가 아니라 과거 패턴 추정",
-        "id": "655423fcf27313af",
-        "onset": "2026-09-23T03:00:00.250000Z",
-        "onset_basis": "FIRST_SEEN",
-        "severity": "info"
-      },
-      {
-        "as_of": "2026-09-23T03:00:00.250000Z",
-        "as_of_blank_reason": null,
         "code": "FALLBACK_IN_USE:benchmark_race",
         "detail": "환율 미확보 — 미장 축(S&P500)이 USD 미환산이라 원화 곡선과 직접 비교 불가",
         "id": "4f94ec0cbaf4f844",
