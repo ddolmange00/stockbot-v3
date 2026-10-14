@@ -1494,6 +1494,36 @@ pub struct LiveWorkingBuy {
     pub cancel_sent: bool,
 }
 
+/// A person's take-profit touch order of the account (`HUMAN_TP`,
+/// `pm:<lot>:HUMAN_TP:<ns>`) that may still work at the broker, as execd's
+/// book holds it (safety audit #6 MED-2, lead 2026-10-15): what a drain
+/// cancels with the account's `BUY`s, holds its lease for, and a stop waits
+/// on — left working while nothing watches its line, it keeps the lot's
+/// backup stop reduced until the next boot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LiveWorkingTouchOrder {
+    /// The intent.
+    pub intent_id: String,
+    /// Execd's broker order id (`toss:<orderId>`), once one is named.
+    pub order_id: Option<String>,
+    /// Its state in execd's book (`SUBMITTED`, `ACK`, `PARTIAL`,
+    /// `PENDING_CANCEL`, `UNKNOWN_RECOVERY`).
+    pub state: &'static str,
+    /// A cancel of it is in flight: execd's own (`PENDING_CANCEL`), or one
+    /// this venue sent (its lease ran out, or the drain).
+    pub cancel_sent: bool,
+}
+
+/// The prefix of a drain hold for a take-profit touch order still working at
+/// the broker (safety audit #6 MED-2, lead 2026-10-15,
+/// [`LiveVenueStatus::drain_holds`]): the live execd's drain keeps its lease
+/// until the drain's cancel has ended it.
+pub const DRAIN_TOUCH_ORDER_PENDING: &str = "DRAIN_TOUCH_ORDER_PENDING";
+/// The prefix of a drain hold for a symbol whose take-profit touch order a
+/// cancel of ours ended and whose backup stop is not yet placed again
+/// ([`LiveVenueStatus::drain_holds`]): the drain keeps its lease until it is.
+pub const DRAIN_BACKUP_RESTORE_PENDING: &str = "DRAIN_BACKUP_RESTORE_PENDING";
+
 /// The live venue's own readiness, apart from every other venue's.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LiveVenueStatus {
@@ -1556,6 +1586,14 @@ pub struct LiveVenueStatus {
     /// what a stop of the live execd waits on before it ends the task, and
     /// states and records when it cannot.
     pub working_buys: Vec<LiveWorkingBuy>,
+    /// The account's take-profit touch orders that may still work at the
+    /// broker (safety audit #6 MED-2): a drain cancels them with the `BUY`s
+    /// and a stop waits on them and records them the same way.
+    pub working_touch_orders: Vec<LiveWorkingTouchOrder>,
+    /// Symbols whose take-profit touch order a cancel of ours ended (its
+    /// lease, or the drain) and whose backup stop is not yet placed again at
+    /// what the lots want: a stop waits on them too.
+    pub backup_restore_pending: Vec<String>,
     /// The cash observation last published to the runner.
     pub broker_cash: Option<BrokerCashObservation>,
     /// Whether the `realtime-order` channel is connected.
@@ -1594,6 +1632,8 @@ impl LiveVenueStatus {
             manual_intervention: Vec::new(),
             operator_notices: Vec::new(),
             working_buys: Vec::new(),
+            working_touch_orders: Vec::new(),
+            backup_restore_pending: Vec::new(),
             broker_cash: None,
             channel_connected: None,
             account_truth: None,
@@ -1625,6 +1665,42 @@ impl LiveVenueStatus {
         self.approval_command_id = command_id;
         self.approval_since_ns = since;
         self
+    }
+
+    /// What the live execd's drain must still see settled before it gives up
+    /// its lease (safety audit #6 MED-2, lead 2026-10-15): each take-profit
+    /// touch order still working at the broker ([`DRAIN_TOUCH_ORDER_PENDING`])
+    /// and each symbol whose backup stop waits to be placed again after a
+    /// cancel of ours ended one ([`DRAIN_BACKUP_RESTORE_PENDING`]). Execd's own
+    /// drain holds on working `BUY`s and never on a working `SELL`; the
+    /// process loop states these as its whole-book reconcile's divergences
+    /// while it drains, so the drain holds at `RECONCILE_PENDING_BROKER` —
+    /// bounded, as for the `BUY`s, by the stop's wait.
+    pub fn drain_holds(&self) -> Vec<String> {
+        let touch = self.working_touch_orders.iter().map(|order| {
+            format!(
+                "{DRAIN_TOUCH_ORDER_PENDING}: {} take-profit touch order {} ({}, {}) still works \
+                 at Toss - the drain keeps its lease until its cancel has ended it{}",
+                self.account_id,
+                order.intent_id,
+                order.order_id.as_deref().unwrap_or("no order id"),
+                order.state,
+                if order.cancel_sent {
+                    ""
+                } else {
+                    " (its cancel has not been sent)"
+                }
+            )
+        });
+        let restore = self.backup_restore_pending.iter().map(|symbol| {
+            format!(
+                "{DRAIN_BACKUP_RESTORE_PENDING}: {} {symbol}: a cancel of ours ended its \
+                 take-profit touch order and the backup stop is not yet placed again - the \
+                 drain keeps its lease until it is",
+                self.account_id
+            )
+        });
+        touch.chain(restore).collect()
     }
 }
 
@@ -1774,6 +1850,15 @@ pub struct TossLiveVenue {
     /// When a lease cancel of each was last tried and not accepted — tried
     /// again no sooner than [`RESEND_PACE_NS`].
     tp_lease_tried: BTreeMap<String, i64>,
+    /// Symbols whose take-profit touch order a cancel of ours (its lease, or
+    /// the drain) ended, and since when, until a sync finds the backup stop
+    /// placed again at what the lots want
+    /// ([`LiveVenueStatus::backup_restore_pending`]).
+    tp_restore: BTreeMap<String, i64>,
+    /// While draining: every take-profit touch order seen working, by intent,
+    /// with its symbol — followed to its end whoever cancels it (execd's own
+    /// cancel too), when its symbol joins `tp_restore`.
+    drain_touch: BTreeMap<String, String>,
 }
 
 impl std::fmt::Debug for TossLiveVenue {
@@ -1875,6 +1960,8 @@ impl TossLiveVenue {
             runtime_link_down_since: None,
             tp_leased: BTreeMap::new(),
             tp_lease_tried: BTreeMap::new(),
+            tp_restore: BTreeMap::new(),
+            drain_touch: BTreeMap::new(),
         })
     }
 
@@ -2373,6 +2460,13 @@ impl TossLiveVenue {
             if withdrawn > 0 {
                 poll.anomalies.push(format!(
                     "the live execd drains: {withdrawn} working BUY order(s) are being cancelled"
+                ));
+            }
+            // Its take-profit touch orders went in `expire_tp_leases` above.
+            if !self.tp_leased.is_empty() {
+                poll.anomalies.push(format!(
+                    "the live execd drains: {} take-profit touch order(s) are being cancelled",
+                    self.tp_leased.len()
                 ));
             }
         } else {
@@ -3162,6 +3256,8 @@ impl TossLiveVenue {
             backup_outcomes: self.backup_outcomes.clone(),
             operator_notices: self.notices.clone(),
             working_buys: self.working_buys_of(book),
+            working_touch_orders: self.working_touch_orders_of(book),
+            backup_restore_pending: self.tp_restore.keys().cloned().collect(),
         }
     }
 
@@ -3915,6 +4011,12 @@ impl TossLiveVenue {
     /// (`check_working`, a row that ended the order unasked), the backup stop
     /// takes its shares back at the next sync, and once the link is back
     /// management watches the line again and sends it again on the next touch.
+    /// A draining venue (lead 2026-10-15) does the same at once, whatever the
+    /// link: the stack is leaving and nobody will watch the line — no notice
+    /// then, the drain's own line says it. Each symbol whose touch order a
+    /// cancel of ours ended — while draining, whoever cancelled it — waits, as
+    /// `tp_restore`, for a sync to place its backup stop again
+    /// ([`LiveVenueStatus::backup_restore_pending`]).
     ///
     /// A touch order is a `SELL` whose intent is the decision's own spelling
     /// `pm:<lot>:HUMAN_TP:<ns>` (`composition::manage::is_take_profit_intent`)
@@ -3925,9 +4027,10 @@ impl TossLiveVenue {
     /// holds: one in `PENDING_CANCEL` (the runtime's own cancel, execd's to
     /// send), one sealed, or one whose plan is not a reduce is left alone.
     fn expire_tp_leases(&mut self, book: &[BookedOrder], now_ns: i64) {
-        // A lease cancel whose order ended is done; one Toss refused (the
-        // order filled first, or works on) may be tried again, paced.
-        let (rows, orders) = (&self.rows, &self.orders);
+        // A lease cancel whose order ended is done — its symbol's backup stop
+        // is to be placed again; one Toss refused (the order filled first, or
+        // works on) may be tried again, paced.
+        let (rows, orders, symbols) = (&self.rows, &self.orders, &self.symbols);
         let ended = |intent: &str| {
             orders
                 .get(intent)
@@ -3935,19 +4038,58 @@ impl TossLiveVenue {
                 .and_then(|id| rows.get(id))
                 .is_some_and(|row| row.status.is_working() == Some(false))
         };
+        let symbol_of = |intent: &str| {
+            orders
+                .get(intent)
+                .and_then(|live| symbols.get(live.instrument.as_str()))
+                .map(|symbol| symbol.symbol().to_string())
+        };
+        let mut restore = Vec::new();
         self.tp_leased.retain(|intent, cancel_order_id| {
-            let refused = rows
+            if ended(intent.as_str()) {
+                restore.extend(symbol_of(intent.as_str()));
+                return false;
+            }
+            !rows
                 .get(cancel_order_id.as_str())
-                .is_some_and(|row| row.status == TossOrderStatus::CancelRejected);
-            !ended(intent.as_str()) && !refused
+                .is_some_and(|row| row.status == TossOrderStatus::CancelRejected)
         });
         self.tp_lease_tried
             .retain(|intent, _| !ended(intent.as_str()));
-        let Some(since) = self.runtime_link_down_since else {
-            return;
-        };
-        let down_ns = now_ns.saturating_sub(since);
-        if down_ns <= TP_LEASE_NS || self.io.order_capable().is_err() {
+        // While draining, every touch order that works is followed to its end,
+        // whoever cancels it (execd's own cancel the runtime asked for too):
+        // its symbol's backup stop is then to stand again before the lease
+        // goes.
+        let draining = self.draining;
+        if draining {
+            for (intent, live) in orders {
+                if live.side == Some(Side::Sell)
+                    && live.order_id.is_some()
+                    && crate::composition::manage::is_take_profit_intent(intent)
+                    && self.origins.get(intent) == Some(&OrderOrigin::Human)
+                    && !ended(intent.as_str())
+                    && let Some(symbol) = symbol_of(intent.as_str())
+                {
+                    self.drain_touch.insert(intent.clone(), symbol);
+                }
+            }
+        }
+        self.drain_touch.retain(|intent, symbol| {
+            if ended(intent.as_str()) {
+                restore.push(symbol.clone());
+                return false;
+            }
+            true
+        });
+        for symbol in restore {
+            self.tp_restore.entry(symbol).or_insert(now_ns);
+        }
+        let down_ns = self
+            .runtime_link_down_since
+            .map(|since| now_ns.saturating_sub(since));
+        if !(draining || down_ns.is_some_and(|down| down > TP_LEASE_NS))
+            || self.io.order_capable().is_err()
+        {
             return;
         }
         let booked: BTreeMap<&str, &BookedOrder> = book
@@ -4004,15 +4146,17 @@ impl TossLiveVenue {
                 self.by_order_id
                     .insert(cancel_order_id.clone(), intent.clone());
                 self.tp_leased.insert(intent.clone(), cancel_order_id);
-                self.notice(format!(
-                    "{TP_LEASE_EXPIRED}: the take-profit touch order {intent} (toss:{order_id}) \
-                     on {instrument} was cancelled - the runtime's link has been down {} s, \
-                     past its {} s lease, so nobody watches its line; the backup stop takes its \
-                     shares back at the next sync, and management sends it again on the next \
-                     touch once the link is back",
-                    down_ns / 1_000_000_000,
-                    TP_LEASE_NS / 1_000_000_000
-                ));
+                if !draining {
+                    self.notice(format!(
+                        "{TP_LEASE_EXPIRED}: the take-profit touch order {intent} \
+                         (toss:{order_id}) on {instrument} was cancelled - the runtime's link has \
+                         been down {} s, past its {} s lease, so nobody watches its line; the \
+                         backup stop takes its shares back at the next sync, and management \
+                         sends it again on the next touch once the link is back",
+                        down_ns.unwrap_or(0) / 1_000_000_000,
+                        TP_LEASE_NS / 1_000_000_000
+                    ));
+                }
             }
             self.ask_order(&order_id, now_ns);
         }
@@ -4085,8 +4229,11 @@ impl TossLiveVenue {
 
     /// The live execd drains (re-audit 4): from the next poll every working
     /// `BUY` of the account is cancelled first — a stop that ends the task
-    /// before they end would leave them working while nothing watches them.
-    /// Its `SELL`s (protection) are never touched.
+    /// before they end would leave them working while nothing watches them —
+    /// and so is every take-profit touch order (safety audit #6 MED-2, lead
+    /// 2026-10-15): left working, it would keep the lot's backup stop reduced
+    /// while nothing watches its line. Its other `SELL`s (protection, a
+    /// person's `REDUCE` / `EXIT`) are never touched.
     pub fn begin_drain(&mut self) {
         self.draining = true;
     }
@@ -4094,6 +4241,35 @@ impl TossLiveVenue {
     /// Whether [`TossLiveVenue::begin_drain`] was called.
     pub const fn draining(&self) -> bool {
         self.draining
+    }
+
+    /// The account's take-profit touch orders in `book` that may still work
+    /// at the broker ([`LiveWorkingTouchOrder`]): a `SELL` of a person's plan
+    /// whose intent is `pm:<lot>:HUMAN_TP:<ns>`, the orders the lease and the
+    /// drain cancel.
+    fn working_touch_orders_of(&self, book: &[BookedOrder]) -> Vec<LiveWorkingTouchOrder> {
+        book.iter()
+            .filter(|booked| {
+                let order = &booked.handoff.order;
+                order.account_id() == self.config.account_id
+                    && order.side() == Side::Sell
+                    && crate::composition::manage::is_take_profit_intent(order.intent_id())
+                    && self.origins.get(order.intent_id()) == Some(&OrderOrigin::Human)
+                    && (working_at_broker(booked.record.state())
+                        || booked.record.state() == OrderState::UnknownRecovery)
+            })
+            .map(|booked| {
+                let intent = booked.handoff.order.intent_id();
+                LiveWorkingTouchOrder {
+                    intent_id: intent.to_string(),
+                    order_id: booked.record.order_id().map(|id| id.as_str().to_string()),
+                    state: booked.record.state().code(),
+                    cancel_sent: booked.record.state() == OrderState::PendingCancel
+                        || self.tp_leased.contains_key(intent)
+                        || self.cancels.contains_key(intent),
+                }
+            })
+            .collect()
     }
 
     /// The account's `BUY`s in `book` that may still work at the broker

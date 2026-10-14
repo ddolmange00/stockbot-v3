@@ -714,6 +714,29 @@ impl TossLiveVenue {
                 }
             }
         }
+        // Safety audit #6 MED-2: a symbol whose take-profit touch order a
+        // cancel of ours ended is restored once its row stands at what the
+        // lots want — or when nothing is to stand there (no lot left, every
+        // share committed or not shown by the broker). Lots that cannot be
+        // sized keep it pending: a stop then waits on it, or records it.
+        let restored: Vec<String> = self
+            .tp_restore
+            .keys()
+            .filter(|symbol| match wanted.get(symbol.as_str()) {
+                None => true,
+                Some(None) => false,
+                Some(Some(want)) => {
+                    want.qty.raw() <= 0
+                        || self.backups.get(symbol.as_str()).is_some_and(|row| {
+                            row.state == BackupState::Watching && row.qty == want.qty
+                        })
+                }
+            })
+            .cloned()
+            .collect();
+        for symbol in restored {
+            self.tp_restore.remove(&symbol);
+        }
         outcomes
     }
 
