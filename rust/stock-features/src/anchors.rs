@@ -65,6 +65,8 @@ pub struct SubjectAnchors {
     pub h: Option<Price>,
     /// When the scenario became ready, UTC ns.
     pub ready_ns: Option<i64>,
+    /// When the candidate's setup was detected (the record's creation `occurred_at_ns`), UTC ns.
+    pub detected_ns: Option<i64>,
     /// PB-BRK's pivot.
     pub pivot: Option<Price>,
     /// PB-BRK's breakout bar.
