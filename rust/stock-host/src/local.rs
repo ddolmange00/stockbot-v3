@@ -317,6 +317,14 @@ fn options() -> Result<Options> {
             "the live execd role opens the shadow config's live accounts: --shadow-config is required",
         ));
     }
+    // Its own principal is the one its pipe declares (`--execd-sid`), checked
+    // against the process token before any venue opens (HIGH-1).
+    if execd_role == ExecdRole::Live && pipe.is_none() {
+        return Err(HostError::Contract(
+            "the live execd role serves the runtime's live pipe under its own principal: \
+             --pipe, --runtime-sid and --execd-sid are required",
+        ));
+    }
     Ok(Options {
         authority_root: authority_root.map_or_else(|| directory.clone(), PathBuf::from),
         directory,
@@ -728,15 +736,32 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     // its measurements, and the pipe worker its frames' arrivals, from the same
     // origin, so their age is comparable with the `Time` the service ticks on.
     let origin = Instant::now();
-    // Validate ACL/endpoints before creating state or claiming ownership.
+    // The live execd's declared own principal (`--execd-sid`), checked against
+    // the process token before any venue opens (HIGH-1).
+    let live_role = kind == ServiceKind::Execd && options.execd_role == ExecdRole::Live;
+    let live_sid = options
+        .pipe
+        .as_ref()
+        .filter(|_| live_role)
+        .map(|pipe| pipe.execd_sid.clone());
+    // Validate ACL/endpoints before creating state or claiming ownership. The
+    // live execd's pipe serves the runtime's principal alone, by the OS's
+    // word for the connected peer, not the ACL alone (HIGH-1).
     let transport = match options.pipe {
-        Some(pipe) => Some(pipe_worker(kind, pipe, origin)?),
+        Some(pipe) => {
+            let peer = live_role.then(|| pipe.runtime_sid.clone());
+            Some(pipe_worker(kind, pipe, origin, peer)?)
+        }
         None => None,
     };
     // The runtime's second pipe, to the live execd (§9-5): a client of the
-    // live execd's server, as the primary is of execd's.
+    // live execd's server, as the primary is of execd's — talking only to a
+    // server that runs as the live execd's principal.
     let live_transport = match options.live_pipe {
-        Some(pipe) if kind == ServiceKind::Runtime => Some(pipe_worker(kind, pipe, origin)?),
+        Some(pipe) if kind == ServiceKind::Runtime => {
+            let peer = Some(pipe.execd_sid.clone());
+            Some(pipe_worker(kind, pipe, origin, peer)?)
+        }
         Some(_) => return Err(HostError::Contract("the live pipe is the runtime's")),
         None => None,
     };
@@ -973,10 +998,32 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             // live keys — and only by a build with the client; otherwise every
             // live venue is DISABLED with that code and nothing is read.
             let ownership_ok = deployment.permits_live_credentials();
-            let mut opener = crate::live_config::live_opener(ownership_ok);
+            // Declared is not held (HIGH-1): no venue opens unless the process
+            // token is the live execd's own principal.
+            let identity = crate::live_config::live_identity(live_sid.as_deref());
+            if let Err(why) = &identity {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({
+                        "event": crate::live_config::LIVE_IDENTITY_MISMATCH, "detail": why,
+                    })
+                );
+            }
+            let mut opener = crate::live_config::live_opener(ownership_ok, identity);
+            // An ON is ON for the declaration it was given for (safety audit
+            // MED): the reader knows each live account's as this execd runs it.
+            let declarations: Vec<(String, String)> = config
+                .live_venues()
+                .iter()
+                .filter_map(|live| {
+                    live.declaration_sha256()
+                        .map(|digest| (live.account_id.clone(), digest))
+                })
+                .collect();
             let approval: std::sync::Arc<dyn crate::execution::live_approval::LiveApprovalSource> =
                 std::sync::Arc::new(
-                    crate::execution::live_approval::HumanApprovalReader::in_state_dir(&shared),
+                    crate::execution::live_approval::HumanApprovalReader::in_state_dir(&shared)
+                        .with_declarations(declarations),
                 );
             // Check 1 reads each live account's kill from the runtime's rows,
             // as the Shadow and paper accounts' are read.
@@ -2099,8 +2146,18 @@ impl PipeWorker {
     }
 }
 
+/// How long a pipe client waits before it opens a server again whose
+/// principal it refused (`EXECUTION_PEER_REFUSED`).
+#[cfg(windows)]
+const PEER_REFUSED_BACKOFF: Duration = Duration::from_secs(5);
+
 #[cfg(not(windows))]
-fn pipe_worker(_: ServiceKind, _: PipeOptions, _: Instant) -> Result<PipeWorker> {
+fn pipe_worker(
+    _: ServiceKind,
+    _: PipeOptions,
+    _: Instant,
+    _: Option<String>,
+) -> Result<PipeWorker> {
     Err(HostError::Contract("named pipes require Windows"))
 }
 
@@ -2119,8 +2176,22 @@ fn pipe_worker(_: ServiceKind, _: PipeOptions, _: Instant) -> Result<PipeWorker>
 /// reads, keeps the connection alive and stamps arrivals whatever the loop is
 /// doing; every protocol decision — handshake, ACK, replay, the timeout itself
 /// — stays the host's, on the loop.
+///
+/// `peer`: the only principal the other end may run as (the live pipe's,
+/// HIGH-1), by the OS's word rather than its process token, which a process of
+/// another account may not open: the server impersonates its client once it
+/// has read from it, before anything the client sent reaches the host
+/// (`PEER_REFUSED` closes the connection); the client reads the pipe object's
+/// owner — the server's principal — before it serves (another is dropped
+/// unserved and named once, `EXECUTION_PEER_REFUSED`). `None`: the pipe's ACL
+/// alone, as before.
 #[cfg(windows)]
-fn pipe_worker(kind: ServiceKind, options: PipeOptions, origin: Instant) -> Result<PipeWorker> {
+fn pipe_worker(
+    kind: ServiceKind,
+    options: PipeOptions,
+    origin: Instant,
+    peer: Option<String>,
+) -> Result<PipeWorker> {
     use stock_ipc::{
         Execution,
         windows::{Endpoint, PipeIdentities},
@@ -2150,6 +2221,30 @@ fn pipe_worker(kind: ServiceKind, options: PipeOptions, origin: Instant) -> Resu
             runtime.block_on(async move {
                 let mut commands = commands;
                 let mut epoch = 0_u64;
+                let mut refused_named = false;
+                // The connected peer is the expected principal, or nothing is
+                // served (named once until a peer is admitted again).
+                let mut admitted = |sid: std::io::Result<String>| -> bool {
+                    let Some(expected) = peer.as_deref() else {
+                        return true;
+                    };
+                    if sid.as_deref().is_ok_and(|sid| sid == expected) {
+                        refused_named = false;
+                        return true;
+                    }
+                    if !refused_named {
+                        refused_named = true;
+                        eprintln!(
+                            "{}",
+                            serde_json::json!({
+                                "event": "EXECUTION_PEER_REFUSED",
+                                "detail": "the pipe's other end does not run as the expected \
+                                           principal; not served",
+                            })
+                        );
+                    }
+                    false
+                };
                 while !events.is_closed() {
                     epoch += 1;
                     if kind == ServiceKind::Execd {
@@ -2164,6 +2259,7 @@ fn pipe_worker(kind: ServiceKind, options: PipeOptions, origin: Instant) -> Resu
                                         &mut commands,
                                         &stamp,
                                         origin,
+                                        peer.as_deref(),
                                     )
                                     .await;
                                 }
@@ -2173,7 +2269,28 @@ fn pipe_worker(kind: ServiceKind, options: PipeOptions, origin: Instant) -> Resu
                             }
                         }
                     } else if let Ok(mut pipe) = endpoint.open(IPC_TIMEOUT_NS) {
-                        serve_pipe(&mut pipe, epoch, &events, &mut commands, &stamp, origin).await;
+                        let owner = pipe
+                            .raw_handle()
+                            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotConnected))
+                            .and_then(stock_ipc::windows::pipe_owner_sid);
+                        if admitted(owner) {
+                            serve_pipe(
+                                &mut pipe,
+                                epoch,
+                                &events,
+                                &mut commands,
+                                &stamp,
+                                origin,
+                                None,
+                            )
+                            .await;
+                        } else {
+                            // A refused server is not reopened at the loop's
+                            // pace: each open is a connection the other end
+                            // logs (HIGH-1).
+                            drop(pipe);
+                            tokio::time::sleep(PEER_REFUSED_BACKOFF).await;
+                        }
                     }
                     tokio::time::sleep(TICK).await;
                 }
@@ -2201,15 +2318,21 @@ async fn write_within<P: tokio::io::AsyncWrite + Unpin>(
 }
 
 #[cfg(windows)]
-async fn serve_pipe<P: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+async fn serve_pipe<
+    P: tokio::io::AsyncRead + tokio::io::AsyncWrite + std::os::windows::io::AsRawHandle + Unpin,
+>(
     pipe: &mut stock_ipc::windows::Pipe<stock_ipc::Execution, P>,
     epoch: u64,
     events: &mpsc::Sender<PipeEvent>,
     commands: &mut mpsc::Receiver<PipeCommand>,
     arrival: &Arrival,
     origin: Instant,
+    client_peer: Option<&str>,
 ) {
     use stock_ipc::DecodeEvent;
+    // The principal the client must run as (a server's check, HIGH-1), read
+    // once it has written: nothing it sent reaches the host before.
+    let mut client_peer = client_peer;
     if events.send(PipeEvent::Connected(epoch)).await.is_err() {
         return;
     }
@@ -2266,6 +2389,15 @@ async fn serve_pipe<P: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
             },
             decoded = pipe.read() => {
                 let Ok(decoded) = decoded else { break "READ_FAILED"; };
+                if let Some(expected) = client_peer.take() {
+                    let principal = pipe
+                        .raw_handle()
+                        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotConnected))
+                        .and_then(stock_ipc::windows::pipe_client_user_sid);
+                    if !principal.is_ok_and(|sid| sid == expected) {
+                        break "PEER_REFUSED";
+                    }
+                }
                 let mut rejected = false;
                 for event in decoded {
                     match event {

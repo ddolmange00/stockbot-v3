@@ -1337,11 +1337,13 @@ impl PreflightClock {
 /// anywhere (an unscoped approval would turn every live account on at once).
 ///
 /// `live_holding` is what the producer read in execd's own book: the intent's
-/// account holds, in the intent's instrument, a lot a live order filled. It is
+/// account holds, in the intent's instrument, an **open** quantity live orders
+/// filled (buys less sells, safety audit MED — not a buy ever made). It is
 /// the one ground on which a live order that adds no risk passes check 5
 /// without `confirm_live` ([`Warn::LiveApprovalRiskReducingOnly`]) — OFF, or
 /// an approval that cannot be read, stops new risk and never the protection of
-/// what the account already holds (`AGENTS.md` §2).
+/// what the account already holds (`AGENTS.md` §2) — and then only up to that
+/// open quantity (`live_open_qty`): a sell beyond it would be new risk.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct ApprovalEvidence {
     enable_trading: bool,
@@ -1349,6 +1351,7 @@ pub struct ApprovalEvidence {
     approved_by: Option<String>,
     account_id: Option<String>,
     live_holding: bool,
+    live_open_qty: Option<Qty>,
 }
 
 impl ApprovalEvidence {
@@ -1367,6 +1370,7 @@ impl ApprovalEvidence {
             approved_by: approved_by.map(str::to_string),
             account_id: None,
             live_holding: false,
+            live_open_qty: None,
         }
     }
 
@@ -1389,6 +1393,21 @@ impl ApprovalEvidence {
     pub fn with_live_holding(mut self, held: bool) -> ApprovalEvidence {
         self.live_holding = held;
         self
+    }
+
+    /// The same evidence with the open quantity execd's book holds of the
+    /// intent's pair from live orders (buys less sells): the pair is held when
+    /// it is positive, and the carve-out passes an order of at most it.
+    #[must_use]
+    pub fn with_live_open_qty(mut self, open: Qty) -> ApprovalEvidence {
+        self.live_holding = open.raw() > 0;
+        self.live_open_qty = Some(open);
+        self
+    }
+
+    /// The open quantity execd's book holds of the pair, when stated.
+    pub const fn live_open_qty(&self) -> Option<Qty> {
+        self.live_open_qty
     }
 
     /// The account this evidence is for, when it names one.
@@ -1883,6 +1902,9 @@ fn check_mode_approval(
                 && approval.enable_trading()
                 && approval.live_holding()
                 && !intent.adds_risk()
+                && approval
+                    .live_open_qty()
+                    .is_none_or(|open| qty_within(intent.qty(), open))
             {
                 push_once(warnings, Warn::LiveApprovalRiskReducingOnly);
                 Ok(Route::Broker)
@@ -1891,18 +1913,31 @@ fn check_mode_approval(
                     DenyReason::ApprovalMissing,
                     format!(
                         "{} for account {} needs that account's enable_trading + confirm_live + \
-                         approver, got account {} / {} / {} / {} (live holding {})",
+                         approver, got account {} / {} / {} / {} (live holding {}, open {:?}, \
+                         order qty {:?})",
                         intent.execution_mode().code(),
                         intent.account_id(),
                         approval.account_id().unwrap_or("<none>"),
                         approval.enable_trading(),
                         approval.confirm_live(),
                         approval.approved_by().unwrap_or("<none>"),
-                        approval.live_holding()
+                        approval.live_holding(),
+                        approval.live_open_qty(),
+                        intent.qty()
                     ),
                 ))
             }
         }
+    }
+}
+
+/// Whether `qty` is at most `open`, compared at the finer of the two scales
+/// (a scale that cannot be reached compares as not within).
+fn qty_within(qty: Qty, open: Qty) -> bool {
+    let scale = qty.scale().max(open.scale());
+    match (qty.normalize_to(scale), open.normalize_to(scale)) {
+        (Ok(qty), Ok(open)) => qty.raw() <= open.raw(),
+        _ => false,
     }
 }
 

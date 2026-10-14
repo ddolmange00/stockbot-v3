@@ -497,6 +497,12 @@ pub enum BrokerRefusal {
     Auth,
     /// The paper account can no longer take orders (`40910000`).
     AccountExpired,
+    /// The broker refused a `SELL` while a `BUY` of the account worked on the
+    /// symbol (Toss `409 opposite-pending-order-exists`, safety audit CRIT-4):
+    /// nothing was placed; the venue is cancelling the `BUY`, an operator is
+    /// told, and the exit goes again as a new intent — the same key would be
+    /// answered with the same refusal for ten minutes.
+    OppositeOrderPending,
 }
 
 impl BrokerRefusal {
@@ -507,6 +513,7 @@ impl BrokerRefusal {
             BrokerRefusal::RateLimit => "RATE_LIMIT",
             BrokerRefusal::Auth => "AUTH",
             BrokerRefusal::AccountExpired => "ACCOUNT_EXPIRED",
+            BrokerRefusal::OppositeOrderPending => "OPPOSITE_ORDER_PENDING",
         }
     }
 
@@ -520,6 +527,9 @@ impl BrokerRefusal {
             BrokerRefusal::Auth | BrokerRefusal::AccountExpired => {
                 stock_execution::BrokerErrorClass::Auth
             }
+            // The venue is not taking this order now — a state that ends
+            // when the BUY does, not a refusal of the order itself.
+            BrokerRefusal::OppositeOrderPending => stock_execution::BrokerErrorClass::MarketState,
         }
     }
 }
@@ -881,19 +891,49 @@ pub(crate) fn load(conn: &Connection, id: &str) -> Result<(IntentHandoff, OrderR
     }
     Ok((handoff, record))
 }
-/// Whether execd's book holds, for `account` and `instrument`, a buy a live
-/// order filled (any part of it) — the ground on which preflight check 5 lets
-/// an order adding no risk go while the account's ON is off or does not read
-/// (`stock_execution::ApprovalEvidence::with_live_holding`, `AGENTS.md` §2).
-/// Read from execd's own `orders`, never from the approval ledger.
-pub(crate) fn live_holding(conn: &Connection, account: &str, instrument: &str) -> Result<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM orders WHERE account_id=?1 AND instrument_id=?2 \
-         AND side='BUY' AND filled_qty_raw > 0 \
-         AND execution_mode IN ('LIMITED_LIVE','PRODUCTION_LIVE'))",
-        rusqlite::params![account, instrument],
-        |r| r.get(0),
-    )?)
+/// The open quantity execd's book holds of `account` and `instrument` from
+/// live orders — every live order's fills, buys less sells (safety audit MED:
+/// what is held now, not a buy ever made), never below zero — the ground on
+/// which preflight check 5 lets an order adding no risk, of at most this, go
+/// while the account's ON is off or does not read
+/// (`stock_execution::ApprovalEvidence::with_live_open_qty`, `AGENTS.md` §2).
+/// `None` when no live order of the pair filled. Read from execd's own
+/// `orders`, never from the approval ledger. Share actions are not applied: a
+/// live pair is the rare split, and the broker's own sellable check stands.
+pub(crate) fn live_open_qty(
+    conn: &Connection,
+    account: &str,
+    instrument: &str,
+) -> Result<Option<stock_domain::numeric::Qty>> {
+    let mut stmt = conn.prepare(
+        "SELECT side, filled_qty_raw, qty_scale FROM orders WHERE account_id=?1 \
+         AND instrument_id=?2 AND filled_qty_raw > 0 \
+         AND execution_mode IN ('LIMITED_LIVE','PRODUCTION_LIVE')",
+    )?;
+    let rows = stmt
+        .query_map(rusqlite::params![account, instrument], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let Some(scale) = rows.iter().map(|(_, _, scale)| *scale).max() else {
+        return Ok(None);
+    };
+    let scale = u8::try_from(scale).map_err(|_| invalid("an order's qty scale is out of range"))?;
+    let mut open: i128 = 0;
+    for (side, filled, own) in rows {
+        let own = u8::try_from(own).map_err(|_| invalid("an order's qty scale is out of range"))?;
+        let factor = 10_i128
+            .checked_pow(u32::from(scale - own))
+            .ok_or_else(|| invalid("an order's qty scale is out of range"))?;
+        let filled = i128::from(filled) * factor;
+        open += if side == "BUY" { filled } else { -filled };
+    }
+    let open = i64::try_from(open.max(0)).map_err(|_| invalid("the open quantity overflows"))?;
+    Ok(Some(stock_domain::numeric::Qty::new(open, scale)?))
 }
 pub(crate) fn fresh(conn: &Connection, account: &str, instrument: &str, now: i64) -> Result<bool> {
     Ok(conn.query_row("SELECT state='MATCHED' AND observed_at_ns <= ?3 AND valid_until_ns >= ?3 FROM execution_truth WHERE account_id=?1 AND instrument_id=?2",

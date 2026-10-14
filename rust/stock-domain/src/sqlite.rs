@@ -459,7 +459,9 @@ pub const EXECUTION_DDL: &str = concat!(
 /// generation-8 copy of [`EXECD_EXECUTION_DDL`]. A generation-8 build refuses a
 /// generation-9 file, so a binary rollback across it needs the pre-migration copy
 /// of `execution.sqlite`. Nothing here sends anything: a live order still needs
-/// the account's ON evidence at preflight check 5.
+/// the account's ON evidence at preflight check 5. Generation 9 also holds
+/// `toss_backup_stops`, the live venue's backup-stop ledger (safety audit
+/// CRIT-1), created empty by the step's DDL.
 pub const EXECUTION_SCHEMA_VERSION: i64 = 9;
 
 /// DDL for `human.sqlite`.

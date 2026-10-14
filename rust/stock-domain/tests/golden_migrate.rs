@@ -2530,6 +2530,33 @@ fn execution_generation_8_to_9_admits_the_live_venue_and_carries_every_row() {
     drop(db);
     let migrated = Connection::open(scratch.path()).expect("reopen");
     assert_broker_contract(&migrated, "migrated 8 -> 9");
+    // The backup-stop ledger (CRIT-1) arrives empty, its rules whole.
+    assert_eq!(count(&migrated, "toss_backup_stops"), 0);
+    let row = |state: &str, id: &str| {
+        format!(
+            "INSERT INTO toss_backup_stops VALUES ('KR-LIVE-1', '005930', 'KR:005930', '{state}', \
+             {id}, 'sb0123456789abcdef0123456789abcdef', 10, 0, 970, 0, '2026-11-13', 1, 1)"
+        )
+    };
+    migrated
+        .execute_batch(&row("WATCHING", "'cond-1'"))
+        .expect("a standing conditional");
+    for (state, id, why) in [
+        ("WATCHING", "NULL", "a WATCHING row names its conditional"),
+        (
+            "PENDING_CREATE",
+            "'cond-2'",
+            "a create in flight has no id yet",
+        ),
+        ("ARMED", "NULL", "an unknown state"),
+    ] {
+        let sql = row(state, id).replace("'005930'", "'000660'");
+        assert!(migrated.execute_batch(&sql).is_err(), "{why}");
+    }
+    assert!(
+        migrated.execute_batch(&row("UNKNOWN", "NULL")).is_err(),
+        "one row per (account, symbol)"
+    );
 }
 
 /// `human.sqlite` generation 3 → 4 adds the live approval ledger
@@ -2573,13 +2600,23 @@ fn human_generation_3_to_4_adds_the_live_approval_ledger_empty() {
                 ('CMD-NOTE', 'NOTE', 'owner', '{}', 'APPLIED', 30);",
     )
     .expect("commands");
-    let approval = |id: &str, command: &str, event: &str, on: &str, off: &str| {
+    // An ON row names the declaration it was given for (safety audit MED).
+    let declared = format!("'{}'", "ab".repeat(32));
+    let approval_for = |id: &str, command: &str, event: &str, on: &str, off: &str, digest: &str| {
         format!(
             "INSERT INTO live_account_approvals
                (account_id, venue, event, command_id, actor, approved_at_ns, revoked_at_ns,
-                recorded_at_ns)
-             VALUES ('{id}', 'TOSS', '{event}', '{command}', 'owner', {on}, {off}, 40)"
+                recorded_at_ns, declaration_sha256)
+             VALUES ('{id}', 'TOSS', '{event}', '{command}', 'owner', {on}, {off}, 40, {digest})"
         )
+    };
+    let approval = |id: &str, command: &str, event: &str, on: &str, off: &str| {
+        let digest = if event == "LIVE_ENABLE" {
+            declared.as_str()
+        } else {
+            "NULL"
+        };
+        approval_for(id, command, event, on, off, digest)
     };
     for (sql, why) in [
         (
@@ -2601,6 +2638,25 @@ fn human_generation_3_to_4_adds_the_live_approval_ledger_empty() {
         (
             approval("KR-LIVE-1", "CMD-MISSING", "LIVE_ENABLE", "15", "NULL"),
             "a row for a command the ledger does not hold",
+        ),
+        (
+            approval_for("KR-LIVE-1", "CMD-ON", "LIVE_ENABLE", "15", "NULL", "NULL"),
+            "an ON row without the declaration it was given for",
+        ),
+        (
+            approval_for("KR-LIVE-1", "CMD-ON", "LIVE_ENABLE", "15", "NULL", "'ABC'"),
+            "a declaration digest that is not 64 lowercase hex",
+        ),
+        (
+            approval_for(
+                "KR-LIVE-1",
+                "CMD-OFF",
+                "LIVE_DISABLE",
+                "NULL",
+                "25",
+                &declared,
+            ),
+            "an OFF row naming a declaration",
         ),
     ] {
         assert!(conn.execute_batch(&sql).is_err(), "must be refused: {why}");

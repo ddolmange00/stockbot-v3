@@ -35,7 +35,11 @@
 //! named, the opening and the two caps at one money scale, the per-order cap
 //! within the daily, every period positive and the buffer inside (0, 100 %).
 //! Two accounts may name one env file: one Toss 종합매매 account trades KR and
-//! US, and its one client id shares one token through the cache file.
+//! US, and its one client id shares one token through the cache file — so
+//! accounts naming one env file must each name a `token_cache_dir`, the same
+//! one (safety audit MED: two caches, or none, would have each issue its own
+//! token and Toss keeps one per client id). One naming the broker view's env
+//! file must name the broker view's cache (`deploy`, which knows it).
 //!
 //! The declaration is the deployment's half of the live lock
 //! (`ApprovalEvidence::enable_trading`, with the order sender built); the
@@ -53,6 +57,15 @@
 //! execd holds broker credentials, so its deployment must declare the isolated
 //! service identity (`safety::CredentialOwnership`; the paper identity
 //! exemption covers paper keys alone and never these).
+//!
+//! Declared is not held (safety audit HIGH-1): the live execd opens no venue
+//! unless the OS says it runs as its own declared principal (`--execd-sid`,
+//! rendered from `identities.live_execd_sid` — [`live_identity`], else every
+//! venue `DISABLED` [`LIVE_IDENTITY_MISMATCH`]), and reads an env file only
+//! when no principal but that one, `SYSTEM` and `Administrators` may read it or
+//! re-grant itself access ([`LIVE_ENV_EXPOSED`]). Its pipe admits the
+//! runtime's principal alone, and the runtime's end admits the live execd's
+//! alone (`local.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -82,6 +95,20 @@ pub const LIVE_ISOLATION_REQUIRED: &str = "LIVE_ISOLATION_REQUIRED";
 pub const LIVE_ENV_INVALID: &str = "LIVE_ENV_INVALID";
 /// The venue refused its configuration.
 pub const LIVE_VENUE_REFUSED: &str = "LIVE_VENUE_REFUSED";
+/// The live execd does not run as its declared own principal (`--execd-sid`),
+/// or that cannot be read: no venue opened, no env file read (HIGH-1).
+pub const LIVE_IDENTITY_MISMATCH: &str = "LIVE_IDENTITY_MISMATCH";
+/// The account's env file may be read (or its access re-granted) by a
+/// principal other than the live execd's, `SYSTEM` and `Administrators`, or
+/// its security cannot be read: not read (HIGH-1).
+pub const LIVE_ENV_EXPOSED: &str = "LIVE_ENV_EXPOSED";
+/// An account's ON was given for another `[[live]]` declaration than the one
+/// this execd runs (`LiveVenueDecl::declaration_sha256`): it reads OFF until a
+/// new `LIVE_ENABLE` names this one (safety audit MED).
+pub const LIVE_APPROVAL_DECLARATION_CHANGED: &str = "LIVE_APPROVAL_DECLARATION_CHANGED";
+/// The well-known principals that may read a live env file beside the live
+/// execd's own: `SYSTEM`, `BUILTIN\Administrators`.
+pub const LIVE_ENV_TRUSTED_SIDS: [&str; 2] = ["S-1-5-18", "S-1-5-32-544"];
 
 /// Whether this build links the Toss client (`toss-live`).
 pub const TOSS_LIVE_LINKED: bool = cfg!(feature = "toss-live");
@@ -233,6 +260,17 @@ pub fn validated_live(
         if live.approved_by.trim().is_empty() {
             return Err(refuse("live config: a live account names no approver"));
         }
+        // One env file = one client id = one token: shared through one cache.
+        if declared.iter().any(|other| {
+            other.account_id != live.account_id
+                && other.env_file == live.env_file
+                && (live.token_cache_dir.is_none() || other.token_cache_dir != live.token_cache_dir)
+        }) {
+            return Err(refuse(
+                "live config: accounts naming one env_file share its client id: each must name \
+                 a token_cache_dir, the same one",
+            ));
+        }
         let scale = live.opening_cash.scale();
         if live.opening_cash.raw() < 0
             || live.order_notional_cap.scale() != scale
@@ -312,11 +350,35 @@ impl LiveBrokerOpener for RefusingLiveOpener {
     }
 }
 
+impl LiveVenueDecl {
+    /// The lowercase hex sha256 an account's ON is bound to (safety audit
+    /// MED): the whole declaration as the operator file states it and
+    /// `shadow_config.v1` carries it — account, venue, market, currency, env
+    /// file, token cache, fee schedule, opening cash, both caps, approver,
+    /// every period and the buffer — under a domain tag. The `LIVE_ENABLE`
+    /// writer records it in `live_account_approvals.declaration_sha256`; an ON
+    /// row naming another reads OFF ([`LIVE_APPROVAL_DECLARATION_CHANGED`]).
+    /// `None` when the declaration does not serialize (a non-UTF-8 path): no
+    /// ON can match it.
+    pub fn declaration_sha256(&self) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        let body = serde_json::to_vec(self).ok()?;
+        let mut hasher = Sha256::new();
+        hasher.update(b"stockbot.live_declaration.v1\n");
+        hasher.update(&body);
+        Some(hex::encode(hasher.finalize()))
+    }
+}
+
 /// The production opener: `toss_venue::api::TossService` over the account's
-/// env file and token cache.
+/// env file and token cache, the env file read only when it is the live
+/// execd's alone ([`env_file_private`]).
 #[cfg(feature = "toss-live")]
-#[derive(Debug, Default)]
-pub struct TossLiveOpener;
+#[derive(Debug)]
+pub struct TossLiveOpener {
+    /// The principal this process runs as, checked ([`live_identity`]).
+    live_sid: String,
+}
 
 #[cfg(feature = "toss-live")]
 impl LiveBrokerOpener for TossLiveOpener {
@@ -324,6 +386,12 @@ impl LiveBrokerOpener for TossLiveOpener {
         &mut self,
         declared: &LiveVenueDecl,
     ) -> std::result::Result<Box<dyn TossBrokerIo + Send>, LiveOpenRefused> {
+        // A missing file is the client's to name (LIVE_ENV_INVALID); one that
+        // exists is read only when it is private to this principal.
+        if declared.env_file.exists() {
+            env_file_private(&declared.env_file, &self.live_sid)
+                .map_err(|why| LiveOpenRefused::new(LIVE_ENV_EXPOSED, why))?;
+        }
         crate::execution::toss_venue::api::TossService::start(
             &declared.env_file,
             declared.token_cache_dir.clone(),
@@ -334,10 +402,14 @@ impl LiveBrokerOpener for TossLiveOpener {
     }
 }
 
-/// The opener a live execd uses: the Toss client when this build links it and
-/// the deployment declares the isolated identity, otherwise a refusal that reads
-/// nothing (module doc, "The live execd").
-pub fn live_opener(isolated_identity: bool) -> Box<dyn LiveBrokerOpener> {
+/// The opener a live execd uses: the Toss client when this build links it,
+/// the deployment declares the isolated identity and this process holds it
+/// (`identity`, [`live_identity`]), otherwise a refusal that reads nothing
+/// (module doc, "The live execd").
+pub fn live_opener(
+    isolated_identity: bool,
+    identity: std::result::Result<String, String>,
+) -> Box<dyn LiveBrokerOpener> {
     if !TOSS_LIVE_LINKED {
         return Box::new(RefusingLiveOpener(LiveOpenRefused::new(
             LIVE_CLIENT_ABSENT,
@@ -351,16 +423,217 @@ pub fn live_opener(isolated_identity: bool) -> Box<dyn LiveBrokerOpener> {
              (deployment.execd_has_broker_credentials = true, isolated_service_identity = true)",
         )));
     }
+    let live_sid = match identity {
+        Ok(sid) => sid,
+        Err(why) => {
+            return Box::new(RefusingLiveOpener(LiveOpenRefused::new(
+                LIVE_IDENTITY_MISMATCH,
+                why,
+            )));
+        }
+    };
     #[cfg(feature = "toss-live")]
     {
-        Box::new(TossLiveOpener)
+        Box::new(TossLiveOpener { live_sid })
     }
     #[cfg(not(feature = "toss-live"))]
     {
+        let _ = live_sid;
         Box::new(RefusingLiveOpener(LiveOpenRefused::new(
             LIVE_CLIENT_ABSENT,
             "this stock-execd was built without the toss-live feature",
         )))
+    }
+}
+
+/// The principal this process runs as, when it is the live execd's declared
+/// own (`declared`, the command line's `--execd-sid`) — OS evidence, the
+/// process token, never a claim (HIGH-1). Why not, otherwise.
+///
+/// # Errors
+///
+/// No principal declared, the token unreadable, another principal, or a
+/// platform without one.
+pub fn live_identity(declared: Option<&str>) -> std::result::Result<String, String> {
+    let declared = declared.ok_or_else(|| {
+        "the live execd's own principal is not declared (--pipe, --runtime-sid, --execd-sid)"
+            .to_string()
+    })?;
+    #[cfg(windows)]
+    {
+        let running = stock_ipc::windows::process_user_sid(None)
+            .map_err(|error| format!("this process's principal cannot be read: {error}"))?;
+        if running == declared {
+            Ok(running)
+        } else {
+            Err(
+                "this process does not run as the live execd's declared principal (--execd-sid): \
+                 the isolated identity is declared, not held - start it as that account"
+                    .to_string(),
+            )
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = declared;
+        Err("the live execd's principal is verified on Windows only".to_string())
+    }
+}
+
+/// Whether the env file at `path` is private to `live_sid` (HIGH-1): its
+/// owner and every principal an allow entry lets read its data or re-grant
+/// access (`WRITE_DAC`, `WRITE_OWNER`, generic all) is `live_sid` or one of
+/// [`LIVE_ENV_TRUSTED_SIDS`]; a NULL DACL, an allow entry of a type this does
+/// not read, or a descriptor that cannot be read is refused. Inherit-only and
+/// deny entries are passed over (they grant nothing on the file).
+///
+/// # Errors
+///
+/// Why not, naming the principal.
+pub fn env_file_private(path: &Path, live_sid: &str) -> std::result::Result<(), String> {
+    #[cfg(windows)]
+    {
+        env_acl::private(path, live_sid, &LIVE_ENV_TRUSTED_SIDS)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (path, live_sid);
+        Err("an env file's readers are verified on Windows only".to_string())
+    }
+}
+
+#[cfg(windows)]
+mod env_acl {
+    use std::ffi::c_void;
+    use std::path::Path;
+    use std::ptr::null_mut;
+
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
+    };
+    use windows_sys::Win32::Security::{
+        ACCESS_ALLOWED_ACE, ACE_HEADER, DACL_SECURITY_INFORMATION, GetAce,
+        OWNER_SECURITY_INFORMATION,
+    };
+
+    const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+    /// `ACCESS_DENIED`, `_OBJECT`, `_CALLBACK`, `_CALLBACK_OBJECT`: grant nothing.
+    const DENY_TYPES: [u8; 4] = [1, 6, 10, 12];
+    const INHERIT_ONLY_ACE: u8 = 0x08;
+    /// Reads the data, or lets its holder grant itself that.
+    const READ_OR_REGRANT: u32 = 0x0000_0001 // FILE_READ_DATA
+        | 0x0004_0000 // WRITE_DAC
+        | 0x0008_0000 // WRITE_OWNER
+        | 0x0200_0000 // MAXIMUM_ALLOWED
+        | 0x1000_0000 // GENERIC_ALL
+        | 0x8000_0000; // GENERIC_READ
+
+    /// One LocalAlloc-family allocation the OS handed over.
+    struct Local(*mut c_void);
+
+    impl Drop for Local {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: a pointer the OS allocated with LocalAlloc and handed over.
+                unsafe { LocalFree(self.0) };
+            }
+        }
+    }
+
+    fn sid_text(sid: *mut c_void) -> Result<String, String> {
+        let mut text: *mut u16 = null_mut();
+        // SAFETY: `sid` points into a live security descriptor; `text` is writable.
+        if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 || text.is_null() {
+            return Err("a principal of the env file cannot be named".to_string());
+        }
+        let _text = Local(text.cast());
+        let mut len = 0;
+        // SAFETY: Windows returns a terminated UTF-16 string.
+        unsafe {
+            while *text.add(len) != 0 {
+                len += 1;
+            }
+        }
+        // SAFETY: `len` covers the initialized string without its terminator.
+        String::from_utf16(unsafe { std::slice::from_raw_parts(text, len) })
+            .map_err(|_| "a principal of the env file cannot be named".to_string())
+    }
+
+    pub(super) fn private(path: &Path, own: &str, trusted: &[&str]) -> Result<(), String> {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut owner: *mut c_void = null_mut();
+        let mut dacl = null_mut();
+        let mut descriptor: *mut c_void = null_mut();
+        // SAFETY: `wide` is terminated; every output is writable; the
+        // descriptor the OS allocates is freed by `Local`, and `owner`/`dacl`
+        // point into it.
+        let status = unsafe {
+            GetNamedSecurityInfoW(
+                wide.as_ptr(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &mut owner,
+                null_mut(),
+                &mut dacl,
+                null_mut(),
+                &mut descriptor,
+            )
+        };
+        if status != 0 {
+            return Err(format!(
+                "the env file's security cannot be read (Windows error {status})"
+            ));
+        }
+        let _descriptor = Local(descriptor);
+        let allowed = |sid: &str| sid == own || trusted.contains(&sid);
+        if owner.is_null() {
+            return Err("the env file has no owner".to_string());
+        }
+        let owner = sid_text(owner)?;
+        if !allowed(&owner) {
+            return Err(format!(
+                "the env file is owned by another principal ({owner}): its owner may re-grant \
+                 itself read"
+            ));
+        }
+        if dacl.is_null() {
+            return Err("the env file has a NULL DACL: everybody may read it".to_string());
+        }
+        // SAFETY: a non-null DACL inside the live descriptor.
+        let count = unsafe { (*dacl).AceCount };
+        for index in 0..u32::from(count) {
+            let mut ace = null_mut();
+            // SAFETY: `index` is below the DACL's own count; `ace` is writable.
+            if unsafe { GetAce(dacl, index, &mut ace) } == 0 || ace.is_null() {
+                return Err("an access entry of the env file cannot be read".to_string());
+            }
+            // SAFETY: every ACE starts with its header.
+            let header = unsafe { &*ace.cast::<ACE_HEADER>() };
+            if header.AceFlags & INHERIT_ONLY_ACE != 0 || DENY_TYPES.contains(&header.AceType) {
+                continue;
+            }
+            if header.AceType != ACCESS_ALLOWED_ACE_TYPE {
+                return Err(format!(
+                    "the env file's DACL holds an allow entry of type {} this check does not read",
+                    header.AceType
+                ));
+            }
+            // SAFETY: an `ACCESS_ALLOWED_ACE_TYPE` entry has this layout.
+            let entry = unsafe { &*ace.cast::<ACCESS_ALLOWED_ACE>() };
+            if entry.Mask & READ_OR_REGRANT == 0 {
+                continue;
+            }
+            let sid = sid_text(std::ptr::addr_of!(entry.SidStart).cast_mut().cast())?;
+            if !allowed(&sid) {
+                return Err(format!(
+                    "the env file may be read by another principal ({sid}): only the live \
+                     execd's, SYSTEM and Administrators may"
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -892,6 +1165,71 @@ mod tests {
         assert!(validated_live(vec![decl(), decl()], &taken, &markets).is_err());
     }
 
+    /// The broker view's cache the renderer holds a shared client id to is the
+    /// client's own default.
+    #[cfg(feature = "toss-live")]
+    #[test]
+    fn the_broker_views_token_cache_is_the_clients_default() {
+        assert_eq!(
+            crate::deploy::BROKER_VIEW_TOKEN_CACHE_REL,
+            stock_broker_toss::auth::TOKEN_CACHE_REL
+        );
+    }
+
+    /// Safety audit MED: two accounts on one env file share one client id and
+    /// so one token — only through one named cache.
+    #[test]
+    fn accounts_sharing_an_env_file_share_one_token_cache() {
+        let taken = BTreeSet::new();
+        let markets: BTreeSet<&str> = ["KR", "US"].into();
+        let cache = |dir: Option<&str>| dir.map(PathBuf::from);
+        let us = |token_cache_dir| LiveVenueDecl {
+            account_id: "US-LIVE-1".to_string(),
+            market: MarketId::Us,
+            currency: "USD".to_string(),
+            token_cache_dir,
+            ..decl()
+        };
+        let kr = |token_cache_dir| LiveVenueDecl {
+            token_cache_dir,
+            ..decl()
+        };
+        let shared = if cfg!(windows) {
+            "C:/stock/data/state/toss_token"
+        } else {
+            "/stock/data/state/toss_token"
+        };
+        let other = if cfg!(windows) {
+            "C:/stock/data/state/other"
+        } else {
+            "/stock/data/state/other"
+        };
+        for (why, pair) in [
+            ("no cache at all", vec![kr(None), us(None)]),
+            (
+                "one without a cache",
+                vec![kr(cache(Some(shared))), us(None)],
+            ),
+            (
+                "two caches",
+                vec![kr(cache(Some(shared))), us(cache(Some(other)))],
+            ),
+        ] {
+            assert!(
+                validated_live(pair, &taken, &markets).is_err(),
+                "must be refused: {why}"
+            );
+        }
+        assert!(
+            validated_live(
+                vec![kr(cache(Some(shared))), us(cache(Some(shared)))],
+                &taken,
+                &markets
+            )
+            .is_ok()
+        );
+    }
+
     /// Every key is required: the token cache's explicit `null` included.
     #[test]
     fn an_omitted_key_is_refused() {
@@ -907,7 +1245,7 @@ mod tests {
     /// identity, opens nothing and reads no env file.
     #[test]
     fn the_live_opener_refuses_without_client_or_isolation() {
-        let mut opener = live_opener(false);
+        let mut opener = live_opener(false, Ok("S-1-5-21-1-2-3-1001".to_string()));
         let refused = match opener.open(&decl()) {
             Err(why) => why,
             Ok(_) => panic!("a live venue must not open without the isolated identity"),
@@ -917,9 +1255,66 @@ mod tests {
             "{refused:?}"
         );
         if !TOSS_LIVE_LINKED {
-            let mut opener = live_opener(true);
+            let mut opener = live_opener(true, Ok("S-1-5-21-1-2-3-1001".to_string()));
             assert!(matches!(opener.open(&decl()), Err(why) if why.code == LIVE_CLIENT_ABSENT));
         }
+    }
+
+    /// HIGH-1: an identity declared but not held opens nothing — the venue
+    /// is DISABLED with its own code, no env file read.
+    #[test]
+    fn the_live_opener_refuses_an_identity_not_held() {
+        let mut opener = live_opener(true, Err("another principal".to_string()));
+        let refused = match opener.open(&decl()) {
+            Err(why) => why,
+            Ok(_) => panic!("a live venue must not open as another principal"),
+        };
+        let expected = if TOSS_LIVE_LINKED {
+            LIVE_IDENTITY_MISMATCH
+        } else {
+            LIVE_CLIENT_ABSENT
+        };
+        assert_eq!(refused.code, expected, "{refused:?}");
+        assert!(
+            live_identity(None).is_err(),
+            "nothing declared, nothing held"
+        );
+        // Whatever this test runs as, it is not this principal.
+        assert!(live_identity(Some("S-1-5-21-1-2-3-999999")).is_err());
+    }
+
+    /// HIGH-1: the env file's readers. A file only this process's principal
+    /// may read passes; one a broad principal may read is refused.
+    #[cfg(windows)]
+    #[test]
+    fn an_env_file_readable_by_others_is_refused() {
+        let own = stock_ipc::windows::process_user_sid(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("live-env-acl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("toss-live.env");
+        std::fs::write(&path, "TOSS_CLIENT_ID=x\n").unwrap();
+        let icacls = |args: &[&str]| {
+            let status = std::process::Command::new("icacls")
+                .arg(&path)
+                .args(args)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "icacls {args:?}");
+        };
+        // Private: inheritance off, this principal alone.
+        icacls(&["/inheritance:r"]);
+        icacls(&["/grant:r", &format!("*{own}:F")]);
+        icacls(&["/setowner", &format!("*{own}")]);
+        assert_eq!(env_file_private(&path, &own), Ok(()));
+        // Everyone may read it: refused, naming the principal.
+        icacls(&["/grant", "*S-1-1-0:R"]);
+        let refused = env_file_private(&path, &own).unwrap_err();
+        assert!(refused.contains("S-1-1-0"), "{refused}");
+        // Another principal than the one this process runs as: refused.
+        icacls(&["/remove:g", "*S-1-1-0"]);
+        assert!(env_file_private(&path, "S-1-5-21-1-2-3-999999").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -197,7 +197,8 @@ use super::kis_venue::{
 };
 use super::market_feed::{FeedAdvance, FeedError, ShadowMarketFeed};
 use super::toss_venue::{
-    BackupOutcome, LiveLotProtection, LivePreflight, LiveVenueStatus, TossLiveVenue,
+    BackupLedger, BackupOutcome, BackupStop, LiveLotProtection, LivePreflight, LiveVenueStatus,
+    ReaskGate, TossLiveVenue,
 };
 use super::{
     ArmResults, BookReconcile, CrashPoint, ExecutionAdapter, IntentHandoff, KillSource,
@@ -205,6 +206,27 @@ use super::{
 };
 use crate::service::{HostError, HostService, Time};
 use stock_domain::execution::OrderState;
+
+/// execd's backup-stop ledger for a live venue's sync
+/// (`toss_venue::BackupLedger` over `HostService`, safety audit CRIT-1).
+struct HostBackupLedger<'a> {
+    host: &'a mut HostService,
+    now: Time,
+}
+
+impl BackupLedger for HostBackupLedger<'_> {
+    fn put(&mut self, account_id: &str, stop: &BackupStop) -> Result<(), String> {
+        self.host
+            .put_backup_stop(account_id, stop, self.now)
+            .map_err(|error| error.to_string())
+    }
+
+    fn remove(&mut self, account_id: &str, symbol: &str) -> Result<(), String> {
+        self.host
+            .remove_backup_stop(account_id, symbol, self.now)
+            .map_err(|error| error.to_string())
+    }
+}
 
 /// How far back a paper venue seats execd's sealed orders at its first tick
 /// (working ones are always seated): late notices of a day's orders still
@@ -2717,7 +2739,27 @@ impl ExecdDriver {
             let book =
                 host.account_book(&account, now.unix_ns.saturating_sub(PAPER_SEAT_WINDOW_NS))?;
             if !self.lives[live].seated {
-                self.lives[live].venue.seat(&book);
+                // The day's new risk is rebuilt from execd's own send attempts
+                // (HIGH-3): every BUY that left counts against the daily cap.
+                let mut attempts = Vec::new();
+                for booked in &book {
+                    if booked.handoff.order.side() == stock_position::Side::Buy
+                        && let Some(attempt) =
+                            host.broker_attempt(booked.handoff.order.intent_id())?
+                    {
+                        attempts.push(attempt);
+                    }
+                }
+                self.lives[live].venue.seat(&book, &attempts, now.unix_ns);
+                // The backup-stop ledger (CRIT-1): a ledger that does not read
+                // seats nothing, and the venue then writes no conditional.
+                match host.backup_stops(&account) {
+                    Ok(rows) => self.lives[live].venue.seat_backups(rows, now.unix_ns),
+                    Err(HostError::Contract(reason)) => {
+                        tick.faults.push(format!("backup ledger: {reason}"));
+                    }
+                    Err(error) => return Err(error.into()),
+                }
                 self.lives[live].seated = true;
             }
             for booked in &book {
@@ -2782,7 +2824,14 @@ impl ExecdDriver {
                 }
             }
             if let Some(lots) = self.lives[live].protection.clone() {
-                let outcomes = self.lives[live].venue.sync_backup_stops(&lots, now.unix_ns);
+                let mut ledger = HostBackupLedger {
+                    host: &mut *host,
+                    now,
+                };
+                let outcomes =
+                    self.lives[live]
+                        .venue
+                        .sync_backup_stops(&lots, &mut ledger, now.unix_ns);
                 report.backup_stops.extend(outcomes);
             }
             self.lives[live].status = Some(self.lives[live].venue.status(&book, now.unix_ns));
@@ -2804,9 +2853,10 @@ impl ExecdDriver {
         let Some(attempt) = host.broker_attempt(intent)? else {
             return Ok(());
         };
+        let gate = self.reask_gate(live, current);
         match self.lives[live]
             .venue
-            .match_unknown(&attempt, current, now.unix_ns)
+            .match_unknown(&attempt, current, gate, now.unix_ns)
         {
             UnknownVerdict::Resolved(resolution) => {
                 match host.resolve_broker_unknown(intent, &resolution, now) {
@@ -2826,6 +2876,42 @@ impl ExecdDriver {
             }
         }
         Ok(())
+    }
+
+    /// Whether an UNKNOWN live create may be asked again under its key now
+    /// (CRIT-3): a protective order always may; one that adds risk only on a
+    /// clear kill (the account's and the order's scoped ones, read now) and an
+    /// account that is ON now — the re-ask may be the first send that reaches
+    /// the broker.
+    fn reask_gate(&self, live: usize, current: &BookedOrder) -> ReaskGate {
+        if !current.handoff.plan.purpose.is_new_risk() {
+            return ReaskGate::Open;
+        }
+        let order = &current.handoff.order;
+        let strategy = current
+            .handoff
+            .plan
+            .intents
+            .first()
+            .map(|intent| intent.strategy_id().as_str());
+        match self
+            .kills
+            .kill_scoped(order.account_id(), strategy, order.instrument_id().as_str())
+        {
+            super::KillRead::Clear => {}
+            super::KillRead::Engaged => {
+                return ReaskGate::Blocked("the kill switch is engaged".to_string());
+            }
+            super::KillRead::Unreadable(why) => {
+                return ReaskGate::Blocked(format!("the kill switch does not read: {why}"));
+            }
+        }
+        let (_, read) = self.lives[live].venue.approval_evidence();
+        if read.is_on() {
+            ReaskGate::Open
+        } else {
+            ReaskGate::Blocked(format!("the account is not ON ({})", read.code()))
+        }
     }
 
     /// One working live order (`TossLiveVenue::check_working`).

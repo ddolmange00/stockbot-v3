@@ -3215,6 +3215,9 @@ pub struct ShadowExecd {
     role: crate::live_config::ExecdRole,
     /// The declared live venues a live execd did not open, with why.
     disabled_live: Vec<crate::execution::toss_venue::LiveVenueStatus>,
+    /// Where a live execd reads each account's ON — for its disabled venues'
+    /// status too (safety audit LOW (b)); `None` in the Shadow role.
+    live_approval: Option<Arc<dyn crate::execution::live_approval::LiveApprovalSource>>,
     /// Where every venue's check 1 reads each account's kill switch
     /// ([`ShadowExecd::reading_kills`]); none until execd's composition names
     /// the runtime's database.
@@ -3346,6 +3349,7 @@ impl ShadowExecd {
             disabled,
             role: crate::live_config::ExecdRole::Shadow,
             disabled_live: Vec::new(),
+            live_approval: None,
             kills: Arc::new(NoKillSource),
         })
     }
@@ -3398,6 +3402,7 @@ impl ShadowExecd {
             disabled: Vec::new(),
             role: crate::live_config::ExecdRole::Live,
             disabled_live,
+            live_approval: Some(Arc::clone(approval)),
             kills: Arc::new(NoKillSource),
         })
     }
@@ -3417,7 +3422,17 @@ impl ShadowExecd {
     /// Empty for an execd of the Shadow role.
     pub fn live_status(&self, now: Time) -> Vec<crate::execution::toss_venue::LiveVenueStatus> {
         let mut statuses = self.driver.live_status(now);
-        statuses.extend(self.disabled_live.iter().cloned());
+        // A disabled venue states the ledger's ON as read now, not `OFF`.
+        statuses.extend(
+            self.disabled_live
+                .iter()
+                .map(|status| match &self.live_approval {
+                    Some(approval) => status.clone().with_approval(
+                        &approval.approval(&status.account_id, stock_execution::BrokerVenue::Toss),
+                    ),
+                    None => status.clone(),
+                }),
+        );
         statuses.sort_by(|a, b| a.account_id.cmp(&b.account_id));
         statuses
     }

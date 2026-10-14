@@ -19,7 +19,7 @@
 //! | what an ambiguous send became ([`TossLiveVenue::match_unknown`]) | inside the idempotency window the same request under the same key (Toss answers the first result); past it the order lists, a **unique** match only |
 //! | what the account can spend ([`TossLiveVenue::cash_observation`]) | the cached `cashBuyingPower`, never a zero for a missing one |
 //! | what the account holds ([`TossLiveVenue::observe`]) | the cached holdings, for a pair with no order working |
-//! | the broker-side backup stop ([`TossLiveVenue::sync_backup_stops`]) | one conditional SINGLE per open lot below its stop |
+//! | the broker-side backup stop ([`TossLiveVenue::sync_backup_stops`]) | one conditional SINGLE per symbol below its lots' stops, every state in execd's ledger before the write ([`backup`]) |
 //!
 //! Every call into `stock-broker-toss` is behind [`TossBrokerIo`], and its one
 //! production implementation is `toss_venue::api` (feature `toss-live`): this
@@ -69,8 +69,8 @@
 //!
 //! [`BACKUP_STOP_BUFFER_BP`] (how far below the lot's stop the broker's backup
 //! trigger sits); whether a `WATCHING` conditional order reserves sellable
-//! quantity (the contract reads it as not reserving — a duplicate sale is
-//! refused by sellable quantity — so our protective sell never waits on it);
+//! quantity (taken as yes, the worst case: our own `SELL` reduces it first,
+//! waiting at most `backup::BACKUP_SELL_HOLD_NS`);
 //! whether a `DAY` order's end at the regular close arrives as a
 //! `realtime-order` row; extended-session orders (the body has no session
 //! field: a protective exit there is sent and Toss's answer recorded).
@@ -108,6 +108,8 @@ use crate::execution::BrokerAttempt;
 /// The production [`TossBrokerIo`]: the one place `stock-broker-toss` is named.
 #[cfg(feature = "toss-live")]
 pub mod api;
+/// The broker-side backup stops and their ledger (safety audit CRIT-1).
+pub mod backup;
 
 // ───────────────────────────────────────────────────────────── constants
 
@@ -128,6 +130,10 @@ pub const MASKED_ACCOUNT: &str = "********";
 pub const ROW_REFRESH_NS: i64 = 5 * 1_000_000_000;
 /// How often an UNKNOWN create is asked again under its key inside the window.
 pub const RESEND_PACE_NS: i64 = 5 * 1_000_000_000;
+/// Most same-key re-asks of one UNKNOWN create (an order, or a backup
+/// conditional) — safety audit LOW (e): past them the broker's lists decide,
+/// as they do past the window. `[U]` prior: 6 (about 30 s at the pace).
+pub const MAX_UNKNOWN_REASKS: u32 = 6;
 /// How far below a lot's stop the broker-side backup trigger sits, in basis
 /// points. `[U]` prior: 300 (3 %) — far enough that our own stop (the primary)
 /// always acts first while the stack is up, close enough to cap a gap-down while
@@ -160,6 +166,13 @@ pub const LIVE_VENUE_DISABLED: &str = "DISABLED";
 /// The prefix of an escalation for an order a broker-side backup stop sold
 /// outside execd's book.
 pub const BACKUP_STOP_SOLD: &str = "BACKUP_STOP_SOLD";
+
+/// Toss's `error.code` of a write refused because an order of the opposite
+/// side works on the symbol (`409`).
+pub const OPPOSITE_PENDING_ORDER_EXISTS: &str = "opposite-pending-order-exists";
+/// The prefix of an escalation for a `SELL` Toss refused while a `BUY` of the
+/// account worked on the symbol (safety audit CRIT-4).
+pub const OPPOSITE_ORDER_PENDING: &str = "OPPOSITE_ORDER_PENDING";
 
 /// The fault a cash observation execd refused raises.
 pub const FAULT_CASH: &str = "cash";
@@ -570,6 +583,20 @@ pub enum TossListStatus {
     Closed,
 }
 
+/// Whether an UNKNOWN create may be asked again under its key now (safety
+/// audit 2026-10-14, CRIT-3). An in-window re-ask can be the first send that
+/// reaches the broker (the first was lost before Toss read it), so for an order
+/// that adds risk it must stand on what preflight stood on: the driver re-reads
+/// the account's kill and its ON right before and passes the verdict here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReaskGate {
+    /// A protective order, or new risk on a clear kill and an ON account.
+    Open,
+    /// New risk the kill or the ON blocks now, with why: no re-ask — only the
+    /// order lists may name what the first send became.
+    Blocked(String),
+}
+
 /// The client's `match_order` answer, by order id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TossMatch {
@@ -591,12 +618,26 @@ pub trait TossBrokerIo {
     /// Whether this build can send an order at all (`Err` with why — a build
     /// without `toss-live-order`, credentials that did not load).
     fn order_capable(&self) -> Result<(), String>;
-    /// `createOrder` (never resent by the I/O).
-    fn create(&mut self, order: &TossNewOrder, wait: Duration) -> TossSend<String>;
+    /// `createOrder` (never resent by the I/O). `key_window` is how long from
+    /// now a same-key re-request still falls inside its key's window
+    /// ([`TossBrokerIo::resend_remaining`]); the I/O sends it only if it leaves
+    /// within that (HIGH-2), else answers it `NotSent`. `None`: a first send.
+    fn create(
+        &mut self,
+        order: &TossNewOrder,
+        wait: Duration,
+        key_window: Option<Duration>,
+    ) -> TossSend<String>;
     /// `cancelOrder`: answered with the **new** order id the cancel was issued.
     fn cancel(&mut self, order_id: &str, wait: Duration) -> TossSend<String>;
     /// `createConditionalOrder` (`SINGLE`, `MARKET` `SELL`): the conditional id.
-    fn create_conditional(&mut self, stop: &TossBackupStop, wait: Duration) -> TossSend<String>;
+    /// `key_window` as [`TossBrokerIo::create`]'s.
+    fn create_conditional(
+        &mut self,
+        stop: &TossBackupStop,
+        wait: Duration,
+        key_window: Option<Duration>,
+    ) -> TossSend<String>;
     /// `modifyConditionalOrder`: the **new** conditional id (the modify replaces it).
     fn modify_conditional(
         &mut self,
@@ -606,6 +647,12 @@ pub trait TossBrokerIo {
     ) -> TossSend<String>;
     /// `cancelConditionalOrder`.
     fn cancel_conditional(&mut self, conditional_id: &str, wait: Duration) -> TossSend<()>;
+    /// Asks for Toss's `OPEN` conditional list, every page (the answer arrives
+    /// through [`TossBrokerIo::conditional_orders`]).
+    fn request_conditional_orders(&mut self);
+    /// The newest **whole** `OPEN` conditional list and when it was received;
+    /// `None` before one (a list cut short by paging is not kept).
+    fn conditional_orders(&self) -> Option<Stamped<Vec<TossConditional>>>;
     /// The newest account answers.
     fn account(&self) -> TossAccountCache;
     /// Order rows received since the last drain, `realtime-order` and `GET`.
@@ -622,6 +669,10 @@ pub trait TossBrokerIo {
     fn channel(&self) -> TossChannel;
     /// The client's idempotency rule (`stock_broker_toss::resend_is_idempotent`).
     fn resend_is_idempotent(&self, first_sent_ns: i64, now_ns: i64) -> bool;
+    /// How long after `now_ns` a same-key re-request of an attempt first sent
+    /// at `first_sent_ns` may still leave (`reconcile::resend_remaining`);
+    /// `None` once the window has closed.
+    fn resend_remaining(&self, first_sent_ns: i64, now_ns: i64) -> Option<Duration>;
     /// The client's matching rule (`stock_broker_toss::match_order`) of
     /// `order`, sent first at `first_sent_ns` and last at `last_sent_ns`,
     /// against `rows`.
@@ -926,13 +977,20 @@ struct LiveOrder {
     instrument: InstrumentId,
     /// Toss's order id, once an answer or a match named it.
     order_id: Option<String>,
+    /// Its side, when the venue saw the order (a send or a seat).
+    side: Option<Side>,
+    /// Its shares, when the venue saw the order.
+    qty: Option<Qty>,
 }
 
 /// A cancel the venue sent and the broker has not answered for good.
 #[derive(Clone, Debug)]
 struct CancelEpisode {
-    /// The cancel's own new order id.
-    cancel_order_id: String,
+    /// The cancel's own new order id; `None` for one adopted from the
+    /// original's `PENDING_CANCEL` / `CANCELED` row after a restart (LOW (c)).
+    cancel_order_id: Option<String>,
+    /// When the episode began (sent, or adopted).
+    since_ns: i64,
 }
 
 /// Since when an order needs the broker's row of it.
@@ -986,47 +1044,150 @@ pub struct LiveLotProtection {
     pub stop: Price,
 }
 
-/// One backup stop the venue keeps.
+/// Where one backup conditional stands in execd's ledger (`backup`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum BackupState {
+    /// A create was written to the ledger and sent; its answer not yet held.
+    PendingCreate,
+    /// It stands at Toss under `conditional_id`.
+    Watching,
+    /// A modify of `conditional_id` was sent; its answer not yet held.
+    PendingModify,
+    /// A cancel of `conditional_id` was sent; its answer not yet held.
+    PendingCancel,
+    /// An answer was lost (or a restart found a write in flight): only Toss's
+    /// `OPEN` conditional list decides.
+    Unknown,
+}
+
+/// One symbol's backup stop, as execd's ledger holds it (`backup`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BackupStop {
-    /// The lot.
-    pub lot_key: String,
+    /// The symbol (the ledger's key with the account).
+    pub symbol: String,
     /// Its instrument.
     pub instrument: String,
-    /// The conditional order's current id (a modify issues a new one).
-    pub conditional_id: String,
+    /// Where it stands.
+    pub state: BackupState,
+    /// The conditional order's current id (a modify issues a new one); `None`
+    /// before a create's answer.
+    pub conditional_id: Option<String>,
+    /// The create's idempotency key.
+    pub client_order_id: String,
     /// Its shares.
     pub qty: Qty,
     /// Its trigger.
     pub trigger: Price,
-    /// When it was placed or last modified (wall ns).
+    /// Its expiry date as sent (`YYYY-MM-DD`): an in-window re-ask is the same
+    /// body.
+    pub expire_date: String,
+    /// When its last write was sent (wall ns).
+    pub sent_at_ns: i64,
+    /// When it was last confirmed (wall ns).
     pub at_ns: i64,
+}
+
+/// One conditional order of Toss's `OPEN` list (`GET /api/v1/conditional-orders`,
+/// every page), as the venue judges it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TossConditional {
+    /// Its id.
+    pub conditional_id: String,
+    /// The symbol.
+    pub symbol: String,
+    /// Standing — `WATCHING`, `PAUSED`, `ORDERING`, or a status this build does
+    /// not know (counted as standing).
+    pub active: bool,
+    /// Of our kind — `SINGLE`, `MARKET`, its one leg a `SELL` — or of a shape
+    /// this build does not know (counted as ours).
+    pub ours_shape: bool,
+    /// Its shares.
+    pub quantity: TossDec,
+    /// Its trigger.
+    pub trigger: Option<TossDec>,
+}
+
+/// execd's backup-stop ledger (`execution.sqlite` `toss_backup_stops`), the
+/// venue's only durable state: written **before** each conditional write
+/// (`backup` module doc). A write that fails sends nothing.
+pub trait BackupLedger {
+    /// Writes `stop` as it stands now (inserted or replaced).
+    ///
+    /// # Errors
+    ///
+    /// Why it was not written.
+    fn put(&mut self, account_id: &str, stop: &BackupStop) -> Result<(), String>;
+    /// Removes `symbol`'s row: nothing of ours stands there.
+    ///
+    /// # Errors
+    ///
+    /// Why it was not removed.
+    fn remove(&mut self, account_id: &str, symbol: &str) -> Result<(), String>;
+}
+
+/// A ledger that keeps nothing (a venue with no execd book: the goldens of the
+/// pure rules).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoBackupLedger;
+
+impl BackupLedger for NoBackupLedger {
+    fn put(&mut self, _account_id: &str, _stop: &BackupStop) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn remove(&mut self, _account_id: &str, _symbol: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Our own `SELL` waiting for its symbol's conditional to be reduced (`backup`).
+#[derive(Clone, Debug)]
+struct SellHold {
+    symbol: String,
+    qty: Qty,
+    since_ns: i64,
 }
 
 /// What one backup-stop write did.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "outcome", rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum BackupOutcome {
-    /// A conditional was placed for the lot.
+    /// A conditional was placed for the symbol.
     Placed {
-        /// The lot.
-        lot_key: String,
+        /// The symbol.
+        symbol: String,
         /// Its trigger.
         trigger: Price,
     },
-    /// The lot's stop rose (or its shares moved): the conditional was modified.
+    /// The lots' stop rose (or their shares moved): the conditional was
+    /// modified.
     Moved {
-        /// The lot.
-        lot_key: String,
+        /// The symbol.
+        symbol: String,
         /// The old trigger.
         from: Price,
         /// The new trigger.
         to: Price,
     },
-    /// The lot closed: its conditional was cancelled.
+    /// No lot is left on the symbol: its conditional was cancelled.
     Cancelled {
-        /// The lot.
-        lot_key: String,
+        /// The symbol.
+        symbol: String,
+    },
+    /// A lost answer settled from Toss's list: the one conditional of our kind
+    /// standing on the symbol is the ledger's.
+    Adopted {
+        /// The symbol.
+        symbol: String,
+        /// The conditional.
+        conditional_id: String,
+    },
+    /// A lost answer settled from Toss's list: nothing of ours stands on the
+    /// symbol; the row is gone.
+    Cleared {
+        /// The symbol.
+        symbol: String,
     },
     /// A conditional fired after our own sale and its order was refused by
     /// sellable quantity — the duplicate the contract expects to be refused.
@@ -1045,8 +1206,8 @@ pub enum BackupOutcome {
     },
     /// The write was refused, did not leave, or its answer was lost.
     Failed {
-        /// The lot.
-        lot_key: String,
+        /// The symbol (or the instrument, when it has no symbol).
+        symbol: String,
         /// Why (the broker's code, `NOT_SENT`, `UNKNOWN`).
         reason: String,
     },
@@ -1106,7 +1267,8 @@ pub struct LiveVenueStatus {
 impl LiveVenueStatus {
     /// The status of the declared live account `account_id` execd did not
     /// open: `DISABLED` for `code`, `detail` (path and key names at most,
-    /// never a value) as its one reason.
+    /// never a value) as its one reason. Its `approval` is `OFF` until
+    /// [`LiveVenueStatus::with_approval`] states the ledger's read.
     pub fn disabled(account_id: &str, code: &'static str, detail: &str) -> LiveVenueStatus {
         LiveVenueStatus {
             account_id: account_id.to_string(),
@@ -1131,6 +1293,30 @@ impl LiveVenueStatus {
             backup_outcomes: Vec::new(),
         }
     }
+
+    /// The same status with the account's ON as the ledger reads it now —
+    /// a disabled venue's too (safety audit LOW (b)): the ledger may hold an
+    /// ON this execd cannot act on, and the status says so instead of `OFF`.
+    #[must_use]
+    pub fn with_approval(mut self, read: &LiveApprovalRead) -> LiveVenueStatus {
+        let (command_id, since) = match read {
+            LiveApprovalRead::On {
+                command_id,
+                approved_at_ns,
+                ..
+            } => (Some(command_id.clone()), Some(*approved_at_ns)),
+            LiveApprovalRead::Off {
+                command_id,
+                revoked_at_ns,
+                ..
+            } => (command_id.clone(), *revoked_at_ns),
+            LiveApprovalRead::Unreadable { .. } => (None, None),
+        };
+        self.approval = read.code();
+        self.approval_command_id = command_id;
+        self.approval_since_ns = since;
+        self
+    }
 }
 
 /// Most backup outcomes a status keeps.
@@ -1152,6 +1338,17 @@ pub struct TossLiveVenue {
     evidence: Vec<TossOrderRow>,
     /// Cancels in flight, by intent.
     cancels: BTreeMap<String, CancelEpisode>,
+    /// Orders execd held in `PENDING_CANCEL` when this venue was seated —
+    /// whether their cancel left before the restart is not known (LOW (c)) —
+    /// and when the original's row was asked for (`None` before).
+    cancel_unproven: BTreeMap<String, Option<i64>>,
+    /// BUYs this venue asked to cancel so a `SELL` on their symbol may go
+    /// (CRIT-4), by the BUY's intent: the cancel's new order id.
+    preempted: BTreeMap<String, String>,
+    /// When a cancel of each such BUY was last tried and not accepted — tried
+    /// again no sooner than [`RESEND_PACE_NS`] (a rate limit or a lost answer
+    /// is not hammered every tick).
+    buy_cancel_tried: BTreeMap<String, i64>,
     /// Intents whose last send this venue withdrew before it left, since when.
     unsent: BTreeMap<String, i64>,
     /// Cancels that did not leave, by intent: how many in a row, and the
@@ -1165,6 +1362,9 @@ pub struct TossLiveVenue {
     lists_asked_ns: Option<i64>,
     /// When each UNKNOWN create was last asked again under its key, by intent.
     resent: BTreeMap<String, i64>,
+    /// How many times each UNKNOWN create was asked again, by intent (at
+    /// most [`MAX_UNKNOWN_REASKS`]).
+    reasks: BTreeMap<String, u32>,
     /// Last instant an order of the instrument was sent or filled.
     activity: BTreeMap<String, i64>,
     /// The order channel's continuity as last seen.
@@ -1177,27 +1377,41 @@ pub struct TossLiveVenue {
     faults: BTreeMap<String, String>,
     /// The last cash observation the driver published.
     published: Option<BrokerCashObservation>,
-    /// New-risk notional accepted per KST trade date (raw, money scale).
+    /// New-risk notional that left per KST trade date (raw, money scale):
+    /// every `BUY` that may stand — accepted or UNKNOWN — at its send, and
+    /// rebuilt from execd's book when a restarted venue seats (HIGH-3).
     new_risk_sent: BTreeMap<String, i128>,
+    /// The intents already in [`Self::new_risk_sent`] (each counted once).
+    new_risk_counted: BTreeSet<String>,
     /// The reservation price each `MARKET` new-risk intent was admitted at
-    /// ([`BrokerAdapter::admit_planned`], `&self`), for the daily tally on its
-    /// accept.
+    /// ([`BrokerAdapter::admit_planned`], `&self`), for the daily tally when
+    /// it leaves (taken then).
     reserved_at: std::sync::Mutex<BTreeMap<String, Price>>,
     /// The latest instant the venue was told of (poll, submit).
     clock_ns: i64,
     /// The live execd meets the credential-ownership contract
     /// (`safety::CredentialOwnership`), as the deployment measured it.
     ownership_ok: bool,
-    /// The backup stops, by lot.
+    /// The backup stops, by symbol, as the ledger holds them (`backup`).
     backups: BTreeMap<String, BackupStop>,
     /// The latest backup outcomes.
     backup_outcomes: Vec<BackupOutcome>,
-    /// When a backup-stop write of each lot was last tried and did not take.
+    /// When a backup-stop write of each symbol was last tried and did not
+    /// take (or a lost create was last asked again).
     backup_tried: BTreeMap<String, i64>,
-    /// Backup-stop creates whose answer was lost, by lot: the request and when
-    /// it was first sent — asked again under the same key inside its window
-    /// only.
-    backup_unknown: BTreeMap<String, (TossBackupStop, i64)>,
+    /// How many times each symbol's lost backup create was asked again (at
+    /// most [`MAX_UNKNOWN_REASKS`]).
+    backup_reasks: BTreeMap<String, u32>,
+    /// When the ledger was seated; `None` before — no conditional write.
+    backup_seated_ns: Option<i64>,
+    /// The seated ledger was reconciled against Toss's list read after it.
+    backup_reconciled: bool,
+    /// When the conditional list was last asked for.
+    conditional_asked_ns: Option<i64>,
+    /// Our own `SELL`s waiting for their symbol's conditional, by intent.
+    sell_holds: BTreeMap<String, SellHold>,
+    /// The lots last handed to [`TossLiveVenue::sync_backup_stops`].
+    last_lots: Vec<LiveLotProtection>,
 }
 
 impl std::fmt::Debug for TossLiveVenue {
@@ -1255,12 +1469,16 @@ impl TossLiveVenue {
             rows: BTreeMap::new(),
             evidence: Vec::new(),
             cancels: BTreeMap::new(),
+            cancel_unproven: BTreeMap::new(),
+            preempted: BTreeMap::new(),
+            buy_cancel_tried: BTreeMap::new(),
             unsent: BTreeMap::new(),
             cancel_unsent: BTreeMap::new(),
             row_needs: BTreeMap::new(),
             order_asked: BTreeMap::new(),
             lists_asked_ns: None,
             resent: BTreeMap::new(),
+            reasks: BTreeMap::new(),
             activity: BTreeMap::new(),
             continuity_seen: None,
             gap: BTreeSet::new(),
@@ -1268,13 +1486,19 @@ impl TossLiveVenue {
             faults: BTreeMap::new(),
             published: None,
             new_risk_sent: BTreeMap::new(),
+            new_risk_counted: BTreeSet::new(),
             reserved_at: std::sync::Mutex::new(BTreeMap::new()),
             clock_ns: 0,
             ownership_ok: false,
             backups: BTreeMap::new(),
             backup_outcomes: Vec::new(),
             backup_tried: BTreeMap::new(),
-            backup_unknown: BTreeMap::new(),
+            backup_reasks: BTreeMap::new(),
+            backup_seated_ns: None,
+            backup_reconciled: false,
+            conditional_asked_ns: None,
+            sell_holds: BTreeMap::new(),
+            last_lots: Vec::new(),
         })
     }
 
@@ -1437,6 +1661,33 @@ impl TossLiveVenue {
         TossDec::of_fixed(cap).units_at(self.config.money_scale)
     }
 
+    /// Adds `order`'s notional to the new risk of the KST trade date of
+    /// `at_ns`, once per intent (HIGH-3). A `BUY` whose notional cannot be
+    /// stated closes the day's new risk (fail-closed for new entries only —
+    /// the cap never holds a protective exit).
+    fn count_new_risk(&mut self, order: &OrderIntent, reservation: Option<Price>, at_ns: i64) {
+        if order.side() != Side::Buy || !self.new_risk_counted.insert(order.intent_id().to_string())
+        {
+            return;
+        }
+        let day = kst_date(at_ns);
+        let notional = match self.new_risk_notional(order, reservation) {
+            Ok(notional) => notional,
+            Err(reason) => {
+                self.note_fault(
+                    "new-risk-tally",
+                    &format!(
+                        "{}: {reason} - the day's new risk is closed",
+                        order.intent_id()
+                    ),
+                );
+                i128::MAX
+            }
+        };
+        let total = self.new_risk_sent.entry(day).or_insert(0);
+        *total = total.saturating_add(notional);
+    }
+
     /// Binds `intent` to Toss's `order_id`.
     fn bind(&mut self, intent: &str, instrument: &InstrumentId, order_id: &str) {
         self.by_order_id
@@ -1446,17 +1697,47 @@ impl TossLiveVenue {
             .or_insert_with(|| LiveOrder {
                 instrument: instrument.clone(),
                 order_id: None,
+                side: None,
+                qty: None,
             })
             .order_id = Some(order_id.to_string());
     }
 
     /// Seats execd's orders of this account (a restarted venue): every order
-    /// with a broker id this venue named is bound again.
-    pub fn seat(&mut self, book: &[BookedOrder]) {
+    /// with a broker id this venue named is bound again, and every `BUY` that
+    /// left counts again against its day's new risk (HIGH-3) — the daily cap
+    /// is execd's book's, not this process's memory. `attempts` are execd's
+    /// send attempts of the book's orders: one not `REJECTED` (`PENDING`,
+    /// `ACCEPTED`, `UNKNOWN`) left, dated by its send; an order whose record
+    /// says it left counts too, dated by its send or else `now_ns`.
+    pub fn seat(&mut self, book: &[BookedOrder], attempts: &[BrokerAttempt], now_ns: i64) {
+        self.clock_ns = self.clock_ns.max(now_ns);
+        let sent: BTreeMap<&str, &BrokerAttempt> = attempts
+            .iter()
+            .filter(|attempt| attempt.account_id == self.config.account_id)
+            .map(|attempt| (attempt.intent_id.as_str(), attempt))
+            .collect();
         for booked in book {
             let order = &booked.handoff.order;
             if order.account_id() != self.config.account_id {
                 continue;
+            }
+            let attempt = sent.get(order.intent_id());
+            let left = attempt.is_some_and(|attempt| attempt.outcome != "REJECTED")
+                || left_the_venue(&booked.record);
+            if left {
+                let at_ns = attempt
+                    .map(|attempt| attempt.attempt_at_ns)
+                    .or(booked.submitted_at_ns)
+                    .unwrap_or(now_ns);
+                self.count_new_risk(order, Some(booked.handoff.plan.reservation_price), at_ns);
+            }
+            // A cancel that may have left before the restart is never sent
+            // again on a guess (LOW (c)): its original's row decides first.
+            if booked.record.state() == OrderState::PendingCancel {
+                self.cancel_unproven
+                    .entry(order.intent_id().to_string())
+                    .or_insert(None);
             }
             if let Some(id) = booked
                 .record
@@ -1471,7 +1752,13 @@ impl TossLiveVenue {
                     .or_insert_with(|| LiveOrder {
                         instrument: order.instrument_id().clone(),
                         order_id: None,
+                        side: None,
+                        qty: None,
                     });
+            }
+            if let Some(live) = self.orders.get_mut(order.intent_id()) {
+                live.side = Some(order.side());
+                live.qty = Some(order.qty());
             }
         }
     }
@@ -1655,6 +1942,12 @@ impl TossLiveVenue {
                 ));
             }
         }
+        let withdrawn = self.withdraw_new_risk_when_off(now_ns);
+        if withdrawn > 0 {
+            poll.anomalies.push(format!(
+                "the account reads OFF: {withdrawn} working BUY order(s) are being cancelled"
+            ));
+        }
         if working
             && self
                 .lists_asked_ns
@@ -1812,11 +2105,14 @@ impl TossLiveVenue {
     ///   rows already another intent's removed — a unique match resolves, none
     ///   waits (then an operator's), several are an operator's at once.
     ///
-    /// Never grounds to send a new order.
+    /// Never grounds to send a new order. A re-ask the `reask` gate blocks
+    /// (CRIT-3: new risk under a kill or without ON) is not made: the order
+    /// lists decide, in the window as past it.
     pub fn match_unknown(
         &mut self,
         attempt: &BrokerAttempt,
         order: &BookedOrder,
+        reask: ReaskGate,
         now_ns: i64,
     ) -> UnknownVerdict {
         self.clock_ns = self.clock_ns.max(now_ns);
@@ -1874,6 +2170,8 @@ impl TossLiveVenue {
         };
         if self.io.resend_is_idempotent(attempt.attempt_at_ns, now_ns)
             && self.io.order_capable().is_ok()
+            && reask == ReaskGate::Open
+            && self.reasks.get(&intent).copied().unwrap_or(0) < MAX_UNKNOWN_REASKS
         {
             let due = self
                 .resent
@@ -1885,7 +2183,13 @@ impl TossLiveVenue {
                 );
             }
             self.resent.insert(intent.clone(), now_ns);
-            return match self.io.create(&request, self.config.submit_wait) {
+            *self.reasks.entry(intent.clone()).or_insert(0) += 1;
+            // The window judged when the re-ask leaves, not here (HIGH-2).
+            let key_window = self.io.resend_remaining(attempt.attempt_at_ns, now_ns);
+            return match self
+                .io
+                .create(&request, self.config.submit_wait, key_window)
+            {
                 TossSend::Accepted(order_id) => {
                     // The key's first result: the order. Its row says what it
                     // became.
@@ -1895,16 +2199,16 @@ impl TossLiveVenue {
                         "the key names order {order_id}; its row is awaited"
                     ))
                 }
-                // The key's first result was a refusal: nothing was placed. (A
-                // `409 request-in-progress`, a `422 idempotency-key-conflict`
-                // and a 5xx are the client's UNKNOWN fate, never a refusal:
-                // they arrive below as `Unknown` and are asked again — past
-                // the window the order lists decide.)
+                // The key's first result was a business refusal: nothing was
+                // placed. (A `409 request-in-progress`, a `422
+                // idempotency-key-conflict` and a 5xx are the client's UNKNOWN
+                // fate, never a refusal: they arrive below as `Unknown` and are
+                // asked again — past the window the order lists decide.)
                 TossSend::Refused {
                     status,
                     code,
                     message,
-                } => UnknownVerdict::Resolved(BrokerResolution {
+                } if first_result_refusal(status) => UnknownVerdict::Resolved(BrokerResolution {
                     broker_order_id: None,
                     observed: OrderState::Rejected,
                     cumulative_filled: Qty::new(0, 0).unwrap_or(order.record.cumulative_filled()),
@@ -1916,6 +2220,13 @@ impl TossLiveVenue {
                         super::storage::mask_digit_runs(&message)
                     ),
                 }),
+                // A refusal of the re-ask itself (its own token refused, a
+                // permission, a missing path): not the first request's result,
+                // which may stand — still UNKNOWN, asked again (CRIT-2).
+                TossSend::Refused { status, code, .. } => UnknownVerdict::Pending(format!(
+                    "the re-ask was refused for itself (HTTP {status} {code}), not with the key's \
+                     first result: still UNKNOWN, asked again"
+                )),
                 TossSend::RateLimited { .. }
                 | TossSend::NotSent { .. }
                 | TossSend::Withdrawn { .. }
@@ -1924,7 +2235,8 @@ impl TossLiveVenue {
                 ),
             };
         }
-        // Past the window: the broker's records only.
+        // Past the window, or a re-ask the gate blocks: the broker's records
+        // only.
         let asked = self
             .lists_asked_ns
             .is_none_or(|at| now_ns.saturating_sub(at) >= ROW_REFRESH_NS);
@@ -2321,6 +2633,18 @@ impl TossLiveVenue {
                 super::live_approval::LIVE_APPROVAL_UNREADABLE
             ));
         }
+        if let LiveApprovalRead::Off {
+            code: Some(code),
+            command_id,
+            ..
+        } = &read
+        {
+            degraded.push(format!(
+                "{code}: the ON of command {} was given for another [[live]] declaration - \
+                 OFF until a LIVE_ENABLE names this one",
+                command_id.as_deref().unwrap_or("-")
+            ));
+        }
         let (approval_command_id, approval_since_ns) = match &read {
             LiveApprovalRead::On {
                 command_id,
@@ -2330,6 +2654,7 @@ impl TossLiveVenue {
             LiveApprovalRead::Off {
                 command_id,
                 revoked_at_ns,
+                ..
             } => (command_id.clone(), *revoked_at_ns),
             LiveApprovalRead::Unreadable { .. } => (None, None),
         };
@@ -2395,37 +2720,6 @@ impl TossLiveVenue {
         Ok(price)
     }
 
-    fn backup_request(
-        &self,
-        lot: &LiveLotProtection,
-        trigger: Price,
-        now_ns: i64,
-    ) -> Result<TossBackupStop, String> {
-        let symbol = self.symbol(&lot.instrument)?.to_string();
-        let expire =
-            kst_date(now_ns.saturating_add(BACKUP_STOP_LIFETIME_DAYS * 86_400 * 1_000_000_000));
-        let expire_date = format!(
-            "{}-{}-{}",
-            expire.get(0..4).unwrap_or("0000"),
-            expire.get(4..6).unwrap_or("00"),
-            expire.get(6..8).unwrap_or("00")
-        );
-        Ok(TossBackupStop {
-            client_order_id: client_order_id(&format!(
-                "backup:{}:{}:{}:{}",
-                self.config.account_id,
-                lot.lot_key,
-                trigger.raw(),
-                lot.qty.raw()
-            )),
-            market: self.config.market,
-            symbol,
-            quantity: lot.qty,
-            trigger,
-            expire_date,
-        })
-    }
-
     fn note_backup(&mut self, outcome: BackupOutcome) {
         self.backup_outcomes.push(outcome);
         if self.backup_outcomes.len() > MAX_BACKUP_OUTCOMES {
@@ -2441,11 +2735,10 @@ impl TossLiveVenue {
         if row.side != Side::Sell {
             return;
         }
-        let guarded = self.backups.values().any(|backup| {
-            self.symbols
-                .get(&backup.instrument)
-                .is_some_and(|symbol| symbol.symbol().eq_ignore_ascii_case(&row.symbol))
-        });
+        let guarded = self
+            .backups
+            .keys()
+            .any(|symbol| symbol.eq_ignore_ascii_case(&row.symbol));
         if !guarded {
             return;
         }
@@ -2481,255 +2774,37 @@ impl TossLiveVenue {
             _ => {}
         }
     }
+}
 
-    /// Keeps one backup stop per open live lot of `lots` (module doc, §9-4
-    /// "보호 공백"): placed for a new lot, modified when the lot's trigger rose
-    /// or its shares moved (never lowered — the stop is raise-only), cancelled
-    /// once the lot is gone. At most [`MAX_BACKUP_WRITES_PER_SYNC`] writes per
-    /// call; the rest wait for the next. Our own protective sell never waits on
-    /// any of it.
-    pub fn sync_backup_stops(
-        &mut self,
-        lots: &[LiveLotProtection],
-        now_ns: i64,
-    ) -> Vec<BackupOutcome> {
-        self.clock_ns = self.clock_ns.max(now_ns);
-        let mut outcomes = Vec::new();
-        if self.io.order_capable().is_err() {
-            return outcomes;
-        }
-        let mut writes = 0_usize;
-        let wanted: BTreeMap<&str, &LiveLotProtection> = lots
-            .iter()
-            .filter(|lot| lot.qty.raw() > 0)
-            .map(|lot| (lot.lot_key.as_str(), lot))
-            .collect();
-        // A lot gone while its create's answer was lost: the conditional may
-        // stand and cannot be named — an operator's.
-        let lost: Vec<String> = self
-            .backup_unknown
-            .keys()
-            .filter(|key| !wanted.contains_key(key.as_str()))
-            .cloned()
-            .collect();
-        for key in lost {
-            let reason = format!(
-                "{BACKUP_STOP_UNKNOWN}: lot {key} is gone and its backup stop's create answer was lost — a conditional may still stand at the broker, an operator decides"
-            );
-            self.escalate(&format!("backup:{key}"), &reason);
-        }
-        // Gone lots first: a conditional left behind would sell a holding the
-        // book no longer has.
-        let gone: Vec<String> = self
-            .backups
-            .keys()
-            .filter(|key| !wanted.contains_key(key.as_str()))
-            .cloned()
-            .collect();
-        for key in gone {
-            if writes >= MAX_BACKUP_WRITES_PER_SYNC {
-                return outcomes;
-            }
-            writes += 1;
-            let Some(backup) = self.backups.get(&key).cloned() else {
-                continue;
-            };
-            let outcome = match self
-                .io
-                .cancel_conditional(&backup.conditional_id, self.config.submit_wait)
-            {
-                TossSend::Accepted(()) => {
-                    self.backups.remove(&key);
-                    BackupOutcome::Cancelled { lot_key: key }
-                }
-                TossSend::Refused { status, code, .. } if status == 404 || status == 422 => {
-                    // Already fired, expired or gone: nothing left to cancel.
-                    self.backups.remove(&key);
-                    BackupOutcome::Failed {
-                        lot_key: key,
-                        reason: format!("HTTP {status} {code}: no conditional left to cancel"),
-                    }
-                }
-                other => BackupOutcome::Failed {
-                    lot_key: key,
-                    reason: send_reason(&other),
-                },
-            };
-            self.note_backup(outcome.clone());
-            outcomes.push(outcome);
-        }
-        for (key, lot) in wanted {
-            if writes >= MAX_BACKUP_WRITES_PER_SYNC {
-                break;
-            }
-            if self
-                .backup_tried
-                .get(key)
-                .is_some_and(|at| now_ns.saturating_sub(*at) < BACKUP_RETRY_NS)
-            {
-                continue;
-            }
-            let trigger = match self.backup_trigger(lot.stop) {
-                Ok(trigger) => trigger,
-                Err(reason) => {
-                    let outcome = BackupOutcome::Failed {
-                        lot_key: key.to_string(),
-                        reason,
-                    };
-                    self.note_backup(outcome.clone());
-                    outcomes.push(outcome);
-                    continue;
-                }
-            };
-            let held = self.backups.get(key).cloned();
-            // Raise-only: a trigger is moved up with the stop, never down; a
-            // change of shares keeps the higher of the two triggers.
-            let trigger = match &held {
-                Some(backup)
-                    if backup.trigger.scale() == trigger.scale()
-                        && backup.trigger.raw() > trigger.raw() =>
-                {
-                    backup.trigger
-                }
-                _ => trigger,
-            };
-            let moved = held
-                .as_ref()
-                .map(|backup| backup.qty != lot.qty || backup.trigger != trigger);
-            if moved == Some(false) {
-                continue;
-            }
-            // A create whose answer was lost: the same request under the same
-            // key, inside its window only; past it, an operator's.
-            if held.is_none()
-                && let Some((pending, first_sent_ns)) = self.backup_unknown.get(key).cloned()
-            {
-                if !self.io.resend_is_idempotent(first_sent_ns, now_ns) {
-                    let reason = format!(
-                        "{BACKUP_STOP_UNKNOWN}: the backup stop of lot {key} was sent and its answer lost past the key's window — whether it stands is an operator's"
-                    );
-                    self.escalate(&format!("backup:{key}"), &reason);
-                    continue;
-                }
-                writes += 1;
-                let outcome = match self
-                    .io
-                    .create_conditional(&pending, self.config.submit_wait)
-                {
-                    TossSend::Accepted(conditional_id) => {
-                        self.backup_unknown.remove(key);
-                        self.backups.insert(
-                            key.to_string(),
-                            BackupStop {
-                                lot_key: key.to_string(),
-                                instrument: lot.instrument.as_str().to_string(),
-                                conditional_id,
-                                qty: pending.quantity,
-                                trigger: pending.trigger,
-                                at_ns: now_ns,
-                            },
-                        );
-                        BackupOutcome::Placed {
-                            lot_key: key.to_string(),
-                            trigger: pending.trigger,
-                        }
-                    }
-                    other => {
-                        self.backup_tried.insert(key.to_string(), now_ns);
-                        BackupOutcome::Failed {
-                            lot_key: key.to_string(),
-                            reason: send_reason(&other),
-                        }
-                    }
-                };
-                self.note_backup(outcome.clone());
-                outcomes.push(outcome);
-                continue;
-            }
-            let request = match self.backup_request(lot, trigger, now_ns) {
-                Ok(request) => request,
-                Err(reason) => {
-                    let outcome = BackupOutcome::Failed {
-                        lot_key: key.to_string(),
-                        reason,
-                    };
-                    self.note_backup(outcome.clone());
-                    outcomes.push(outcome);
-                    continue;
-                }
-            };
-            writes += 1;
-            let answer = match &held {
-                None => self
-                    .io
-                    .create_conditional(&request, self.config.submit_wait),
-                Some(backup) => self.io.modify_conditional(
-                    &backup.conditional_id,
-                    &request,
-                    self.config.submit_wait,
-                ),
-            };
-            let outcome = match answer {
-                TossSend::Accepted(conditional_id) => {
-                    let outcome = match &held {
-                        None => BackupOutcome::Placed {
-                            lot_key: key.to_string(),
-                            trigger,
-                        },
-                        Some(backup) => BackupOutcome::Moved {
-                            lot_key: key.to_string(),
-                            from: backup.trigger,
-                            to: trigger,
-                        },
-                    };
-                    self.backup_tried.remove(key);
-                    self.backups.insert(
-                        key.to_string(),
-                        BackupStop {
-                            lot_key: key.to_string(),
-                            instrument: lot.instrument.as_str().to_string(),
-                            conditional_id,
-                            qty: lot.qty,
-                            trigger,
-                            at_ns: now_ns,
-                        },
-                    );
-                    outcome
-                }
-                TossSend::Unknown { stage } => {
-                    self.backup_tried.insert(key.to_string(), now_ns);
-                    match &held {
-                        None => {
-                            self.backup_unknown
-                                .insert(key.to_string(), (request.clone(), now_ns));
-                        }
-                        Some(_) => {
-                            // A modify issues a new id; with its answer lost
-                            // the conditional cannot be named any more.
-                            let reason = format!(
-                                "{BACKUP_STOP_UNKNOWN}: the backup stop of lot {key} was modified and the answer lost ({stage}) — which conditional stands is an operator's"
-                            );
-                            self.escalate(&format!("backup:{key}"), &reason);
-                        }
-                    }
-                    BackupOutcome::Failed {
-                        lot_key: key.to_string(),
-                        reason: format!("UNKNOWN: {stage}"),
-                    }
-                }
-                other => {
-                    self.backup_tried.insert(key.to_string(), now_ns);
-                    BackupOutcome::Failed {
-                        lot_key: key.to_string(),
-                        reason: send_reason(&other),
-                    }
-                }
-            };
-            self.note_backup(outcome.clone());
-            outcomes.push(outcome);
-        }
-        outcomes
-    }
+/// Whether a refusal of an in-window re-ask under an UNKNOWN create's key is
+/// the key's **first result** (safety audit 2026-10-14, CRIT-2):
+/// only a business refusal Toss replays from the idempotency key — `400`, and
+/// the `409` / `422` codes the client's fate leaves refused (`request-in-progress`
+/// and `idempotency-key-conflict` are UNKNOWN and never arrive here). Anything
+/// about the re-ask itself — `401` (its own token), `403`, `404`, `408`, `429`,
+/// any other status — says nothing of the first request, which may stand: the
+/// attempt stays UNKNOWN and is asked again, or past the window the order lists
+/// decide.
+pub const fn first_result_refusal(status: u16) -> bool {
+    matches!(status, 400 | 409 | 422)
+}
+
+/// Whether execd's record of an order says it may have reached the broker
+/// (HIGH-3): a broker id, a fill, or a state past the send — `UNKNOWN`
+/// included. An order never sent, or refused before anything was placed,
+/// did not.
+fn left_the_venue(record: &OrderRecord) -> bool {
+    record.order_id().is_some()
+        || record.cumulative_filled().raw() > 0
+        || matches!(
+            record.state(),
+            OrderState::Submitted
+                | OrderState::Ack
+                | OrderState::Partial
+                | OrderState::PendingCancel
+                | OrderState::Filled
+                | OrderState::UnknownRecovery
+        )
 }
 
 /// The fixed reason of a write that did not become an acceptance.
@@ -2816,6 +2891,11 @@ impl BrokerAdapter for TossLiveVenue {
                 true,
             ));
         }
+        // What adds risk is judged by side as well as purpose (safety audit
+        // LOW (d)): every BUY of a cash account adds risk — the predicate
+        // preflight's kill check reads (`PreflightIntent::adds_risk`) and the
+        // daily tally counts — so no purpose label takes a BUY past the caps.
+        let adds_risk = order.side() == Side::Buy || purpose.is_new_risk();
         // Reducing risk is refused only when it cannot be expressed at all
         // (AGENTS.md §2: an entry block must not stop a protective exit), and
         // then an operator is asked rather than the reservation held forever.
@@ -2830,7 +2910,7 @@ impl BrokerAdapter for TossLiveVenue {
             return Err(VenueDeny::new(
                 crate::execution::VENUE_TIF_UNSUPPORTED,
                 reason,
-                !purpose.is_new_risk(),
+                !adds_risk,
             ));
         }
         if let Err(reason) = self.new_order(order) {
@@ -2839,9 +2919,9 @@ impl BrokerAdapter for TossLiveVenue {
             } else {
                 "VENUE_SYMBOL_UNKNOWN"
             };
-            return Err(VenueDeny::new(code, reason, !purpose.is_new_risk()));
+            return Err(VenueDeny::new(code, reason, !adds_risk));
         }
-        if !purpose.is_new_risk() {
+        if !adds_risk {
             return Ok(());
         }
         let notional = self
@@ -2904,7 +2984,32 @@ impl BrokerAdapter for TossLiveVenue {
         if let Err(reason) = self.io.order_capable() {
             return BrokerSubmitOutcome::NotSent { reason };
         }
-        let answer = self.io.create(&request, self.config.submit_wait);
+        // CRIT-4: Toss refuses a SELL while a BUY of the account works on the
+        // symbol. The account's own working BUYs there are cancelled first and
+        // the SELL waits, proven unsent (`Withdrawn`), until their rows say
+        // they ended — the protective exit is never refused for a BUY that
+        // could have been cancelled.
+        if order.side() == Side::Sell
+            && let Some(reason) = self.clear_working_buys(order, now_ns)
+        {
+            self.unsent
+                .entry(order.intent_id().to_string())
+                .or_insert(now_ns);
+            return BrokerSubmitOutcome::Withdrawn { reason };
+        }
+        // CRIT-1 / CRIT-4: the symbol's backup conditional is reduced to what
+        // the SELL leaves before the SELL goes (a WATCHING conditional is taken
+        // to reserve sellable quantity) — never longer than
+        // `backup::BACKUP_SELL_HOLD_NS`.
+        if order.side() == Side::Sell
+            && let Some(reason) = self.backup_holds_sell(order, now_ns)
+        {
+            self.unsent
+                .entry(order.intent_id().to_string())
+                .or_insert(now_ns);
+            return BrokerSubmitOutcome::Withdrawn { reason };
+        }
+        let answer = self.io.create(&request, self.config.submit_wait, None);
         if let TossSend::Withdrawn { reason } = &answer {
             self.unsent
                 .entry(order.intent_id().to_string())
@@ -2921,7 +3026,24 @@ impl BrokerAdapter for TossLiveVenue {
             .or_insert_with(|| LiveOrder {
                 instrument: order.instrument_id().clone(),
                 order_id: None,
+                side: None,
+                qty: None,
             });
+        if let Some(live) = self.orders.get_mut(order.intent_id()) {
+            live.side = Some(order.side());
+            live.qty = Some(order.qty());
+        }
+        // HIGH-3: a BUY that may stand counts against the day's new risk —
+        // accepted, or UNKNOWN (what it became is settled later; the day's
+        // tally is never lowered for it).
+        if matches!(answer, TossSend::Accepted(_) | TossSend::Unknown { .. }) {
+            let reserved = self
+                .reserved_at
+                .lock()
+                .ok()
+                .and_then(|mut held| held.remove(order.intent_id()));
+            self.count_new_risk(order, reserved, now_ns);
+        }
         match answer {
             TossSend::Accepted(order_id) => {
                 let Ok(broker_order_id) = OrderId::new(broker_order_id(&order_id)) else {
@@ -2931,16 +3053,6 @@ impl BrokerAdapter for TossLiveVenue {
                     };
                 };
                 self.bind(order.intent_id(), order.instrument_id(), &order_id);
-                let reserved = self
-                    .reserved_at
-                    .lock()
-                    .ok()
-                    .and_then(|held| held.get(order.intent_id()).copied());
-                if order.side() == Side::Buy
-                    && let Ok(notional) = self.new_risk_notional(order, reserved)
-                {
-                    *self.new_risk_sent.entry(kst_date(now_ns)).or_insert(0) += notional;
-                }
                 BrokerSubmitOutcome::Accepted {
                     broker_order_id,
                     msg_cd: String::new(),
@@ -2960,6 +3072,33 @@ impl BrokerAdapter for TossLiveVenue {
                 code,
                 msg: message,
             },
+            // CRIT-4: a BUY worked on the symbol after all (one the venue did
+            // not know, or a race): never a silent reject — its own class, an
+            // operator told, the account's BUYs there cancelled for the next
+            // exit, which goes as a new intent.
+            TossSend::Refused {
+                status: 409,
+                code,
+                message,
+            } if code == OPPOSITE_PENDING_ORDER_EXISTS => {
+                if order.side() == Side::Sell {
+                    let _ = self.clear_working_buys(order, now_ns);
+                    self.escalate(
+                        order.intent_id(),
+                        &format!(
+                            "{OPPOSITE_ORDER_PENDING}: Toss refused the SELL of {} while a BUY \
+                             works on it - the account's BUYs there are being cancelled; the \
+                             exit must go again as a new intent",
+                            order.instrument_id().as_str()
+                        ),
+                    );
+                }
+                BrokerSubmitOutcome::Refused {
+                    refusal: BrokerRefusal::OppositeOrderPending,
+                    code,
+                    msg: message,
+                }
+            }
             TossSend::Refused {
                 status,
                 code,
@@ -3025,6 +3164,101 @@ impl BrokerAdapter for TossLiveVenue {
 }
 
 impl TossLiveVenue {
+    /// The account's BUYs working at the broker on `sell`'s instrument (CRIT-4):
+    /// each asked to cancel once — its row then ends it in execd's book
+    /// ([`TossLiveVenue::check_working`], a seal without a cancel episode of
+    /// the runner's). `Some(why)` while any of them still works; `None` once
+    /// none does. A BUY whose create is UNKNOWN (no order id) cannot be
+    /// cancelled and does not hold the SELL: Toss's own refusal answers then.
+    fn clear_working_buys(&mut self, sell: &OrderIntent, now_ns: i64) -> Option<String> {
+        let working: Vec<(String, String)> = self
+            .working_buys()
+            .into_iter()
+            .filter(|(intent, _)| {
+                intent != sell.intent_id()
+                    && self
+                        .orders
+                        .get(intent)
+                        .is_some_and(|live| live.instrument == *sell.instrument_id())
+            })
+            .collect();
+        if working.is_empty() {
+            return None;
+        }
+        self.cancel_buys_once(&working, now_ns);
+        Some(format!(
+            "{} BUY order(s) of the account work on {}: cancelled first, the SELL waits for \
+             their rows (CRIT-4)",
+            working.len(),
+            sell.instrument_id().as_str()
+        ))
+    }
+
+    /// The account's `BUY`s that may still work at Toss under a known order
+    /// id, as `(intent, order_id)`; a preemption whose `BUY` no longer works
+    /// is forgotten.
+    fn working_buys(&mut self) -> Vec<(String, String)> {
+        let working: Vec<(String, String)> = self
+            .orders
+            .iter()
+            .filter(|(_, live)| live.side == Some(Side::Buy))
+            .filter_map(|(intent, live)| {
+                let order_id = live.order_id.as_ref()?;
+                let works = self
+                    .rows
+                    .get(order_id)
+                    .is_none_or(|row| row.status.is_working() != Some(false));
+                works.then(|| (intent.clone(), order_id.clone()))
+            })
+            .collect();
+        self.preempted
+            .retain(|intent, _| working.iter().any(|(held, _)| held == intent));
+        working
+    }
+
+    /// Cancels each of `working` once (`cancelOrder`, the cancel's id chained
+    /// to the intent); one already cancelled — by us or by execd's own cancel —
+    /// is asked for its row again. Its `CANCELED` row restates the order in
+    /// execd's book (`check_working`, a row that ended it unasked).
+    fn cancel_buys_once(&mut self, working: &[(String, String)], now_ns: i64) {
+        for (intent, order_id) in working {
+            let paced = self
+                .buy_cancel_tried
+                .get(intent)
+                .is_some_and(|at| now_ns.saturating_sub(*at) < RESEND_PACE_NS);
+            if paced || self.preempted.contains_key(intent) || self.cancels.contains_key(intent) {
+                self.ask_order(order_id, now_ns);
+                continue;
+            }
+            self.buy_cancel_tried.insert(intent.clone(), now_ns);
+            if let TossSend::Accepted(cancel_order_id) =
+                self.io.cancel(order_id, self.config.submit_wait)
+            {
+                self.by_order_id
+                    .insert(cancel_order_id.clone(), intent.clone());
+                self.preempted.insert(intent.clone(), cancel_order_id);
+            }
+            self.ask_order(order_id, now_ns);
+        }
+    }
+
+    /// Safety audit MED: an account read OFF (`LIVE_DISABLE`, or an ON given
+    /// for another declaration) keeps no working new risk — its working
+    /// `BUY`s are cancelled, once each. Its `SELL`s (protection) are never
+    /// touched, and an approval that does not read cancels nothing (new risk
+    /// is refused at check 5 meanwhile). Returns how many are being cancelled.
+    fn withdraw_new_risk_when_off(&mut self, now_ns: i64) -> usize {
+        let read = self
+            .approval
+            .approval(&self.config.account_id, BrokerVenue::Toss);
+        if !matches!(read, LiveApprovalRead::Off { .. }) {
+            return 0;
+        }
+        let working = self.working_buys();
+        self.cancel_buys_once(&working, now_ns);
+        working.len()
+    }
+
     /// One cancel try: the first sends `cancelOrder` (the answer is the new
     /// order id, chained to the original); later tries answer from the rows —
     /// the original's (or the cancel's) `CANCELED` row confirms the remainder,
@@ -3043,22 +3277,34 @@ impl TossLiveVenue {
             };
         };
         if let Some(episode) = self.cancels.get(&intent_id).cloned() {
-            let cancel_row = self.rows.get(&episode.cancel_order_id).cloned();
-            if cancel_row
+            let cancel_row = episode
+                .cancel_order_id
                 .as_ref()
-                .is_some_and(|row| row.status == TossOrderStatus::CancelRejected)
+                .and_then(|id| self.rows.get(id))
+                .cloned();
+            // An adopted cancel names no record of its own: a refusal shows as
+            // the original back at work in a row read after the adoption.
+            let refused_adopted = episode.cancel_order_id.is_none()
+                && self.rows.get(&original).is_some_and(|row| {
+                    row.received_at_ns >= episode.since_ns
+                        && matches!(
+                            row.status,
+                            TossOrderStatus::Pending | TossOrderStatus::PartialFilled
+                        )
+                });
+            if refused_adopted
+                || cancel_row
+                    .as_ref()
+                    .is_some_and(|row| row.status == TossOrderStatus::CancelRejected)
             {
                 self.cancels.remove(&intent_id);
                 return BrokerCancelOutcome::Answered(vec![OrderEvent::CancelRejected]);
             }
-            let sealed = [
-                Some(original.as_str()),
-                Some(episode.cancel_order_id.as_str()),
-            ]
-            .into_iter()
-            .flatten()
-            .filter_map(|id| self.rows.get(id).cloned())
-            .find(|row| row.status == TossOrderStatus::Canceled);
+            let sealed = [Some(original.as_str()), episode.cancel_order_id.as_deref()]
+                .into_iter()
+                .flatten()
+                .filter_map(|id| self.rows.get(id).cloned())
+                .find(|row| row.status == TossOrderStatus::Canceled);
             let Some(row) = sealed else {
                 self.ask_order(&original, now_ns);
                 return BrokerCancelOutcome::Answered(Vec::new());
@@ -3117,6 +3363,44 @@ impl TossLiveVenue {
         if record.remaining().raw() <= 0 {
             return BrokerCancelOutcome::Answered(Vec::new());
         }
+        // LOW (c): execd was in PENDING_CANCEL when this venue was seated —
+        // whether that cancel left before the restart is not known here, and
+        // a second cancelOrder is never sent on a guess. The original's row,
+        // read after now, decides: `PENDING_CANCEL` or `CANCELED` — it left
+        // (adopted; its end read from the rows); still at work — it did not,
+        // and it is sent.
+        if let Some(asked) = self.cancel_unproven.get(&intent_id).copied() {
+            let Some(asked) = asked else {
+                self.cancel_unproven.insert(intent_id.clone(), Some(now_ns));
+                self.ask_order(&original, now_ns);
+                return BrokerCancelOutcome::Answered(Vec::new());
+            };
+            match self
+                .rows
+                .get(&original)
+                .filter(|row| row.received_at_ns >= asked)
+                .map(|row| row.status.clone())
+            {
+                None => {
+                    self.ask_order(&original, now_ns);
+                    return BrokerCancelOutcome::Answered(Vec::new());
+                }
+                Some(TossOrderStatus::PendingCancel | TossOrderStatus::Canceled) => {
+                    self.cancel_unproven.remove(&intent_id);
+                    self.cancels.insert(
+                        intent_id.clone(),
+                        CancelEpisode {
+                            cancel_order_id: None,
+                            since_ns: now_ns,
+                        },
+                    );
+                    return self.cancel_once(record, now_ns);
+                }
+                Some(_) => {
+                    self.cancel_unproven.remove(&intent_id);
+                }
+            }
+        }
         if let Err(reason) = self.io.order_capable() {
             return BrokerCancelOutcome::NotSent { reason };
         }
@@ -3128,8 +3412,13 @@ impl TossLiveVenue {
             TossSend::Accepted(cancel_order_id) => {
                 self.by_order_id
                     .insert(cancel_order_id.clone(), intent_id.clone());
-                self.cancels
-                    .insert(intent_id, CancelEpisode { cancel_order_id });
+                self.cancels.insert(
+                    intent_id,
+                    CancelEpisode {
+                        cancel_order_id: Some(cancel_order_id),
+                        since_ns: now_ns,
+                    },
+                );
                 self.ask_order(&original, now_ns);
                 BrokerCancelOutcome::Answered(Vec::new())
             }

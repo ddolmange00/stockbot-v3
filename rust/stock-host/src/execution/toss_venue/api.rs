@@ -9,7 +9,7 @@
 //! |---|---|
 //! | `config::TossCredentials::load(&Path)` | the account's explicit env file, nothing else |
 //! | `transport::ReqwestTransport::new(Duration)`, `client::TossClient::new(transport, credentials, Option<&Path>)` | the shared token cache dir (the broker view's) |
-//! | `TossClient::{access_token, accounts, holdings, buying_power, open_orders, closed_orders, order}` | reads, `&mut self`, async |
+//! | `TossClient::{access_token, accounts, holdings, buying_power, open_orders, closed_orders, order, conditional_orders_page}` | reads, `&mut self`, async |
 //! | `model::single_brokerage_account(&[Account])` | `accountSeq` at boot |
 //! | `order::TossOrderSender::new(&mut client)` → `create_order`, `cancel_order`, `create_conditional_order`, `modify_conditional_order`, `cancel_conditional_order` | writes, feature `order-submit` only |
 //! | `request::{NewOrder, OrderSize, OrderCreateRequest, ClientOrderId, ConditionLeg, ConditionalOrderSpec, ConditionalOrderCreateRequest, ConditionalOrderModifyRequest}`, `read::OrderFilter` | request bodies, built and validated by the client |
@@ -52,9 +52,9 @@ use stock_domain::market::MarketId;
 use stock_position::Side;
 
 use super::{
-    Stamped, TossAccountCache, TossBackupStop, TossBrokerIo, TossChannel, TossDec, TossHolding,
-    TossListStatus, TossMatch, TossNewOrder, TossOrderRow, TossOrderStatus, TossOrderType,
-    TossSend, TossTif,
+    Stamped, TossAccountCache, TossBackupStop, TossBrokerIo, TossChannel, TossConditional, TossDec,
+    TossHolding, TossListStatus, TossMatch, TossNewOrder, TossOrderRow, TossOrderStatus,
+    TossOrderType, TossSend, TossTif,
 };
 
 /// How often the buying power and the holdings are asked for.
@@ -65,6 +65,11 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 pub const CLOSED_MAX_PAGES: usize = 10;
 /// How far back the `CLOSED` list is read (days, KST dates).
 pub const CLOSED_LOOKBACK_DAYS: i64 = 2;
+/// How many `OPEN` conditional pages a list read follows; a list longer than
+/// that is not kept (the venue never judges a cut list).
+pub const CONDITIONAL_MAX_PAGES: usize = 10;
+/// Conditional orders per page (the spec's maximum).
+pub const CONDITIONAL_PAGE_LIMIT: u32 = 100;
 /// The first and the longest wait before a realtime reconnect.
 const RECONNECT_FIRST: Duration = Duration::from_secs(1);
 const RECONNECT_MAX: Duration = Duration::from_secs(60);
@@ -234,6 +239,28 @@ fn row(order: &model::Order, received_at_ns: i64, realtime: bool) -> Option<Toss
     })
 }
 
+/// The venue's view of one conditional of the `OPEN` list (CRIT-1): standing
+/// and of our kind unless the code says otherwise — an unknown status or shape
+/// counts as standing and ours, so the venue never creates beside it.
+fn conditional(item: &model::ConditionalOrderDetailResponse) -> TossConditional {
+    use model::ConditionalOrderStatus as S;
+    let active = !matches!(item.status, S::Ordered | S::Completed | S::Expired);
+    let ours_shape = matches!(
+        item.order_kind,
+        model::ConditionalOrderType::Single | model::ConditionalOrderType::Unknown(_)
+    ) && !matches!(item.order_type, model::OrderType::Limit)
+        && !matches!(item.first.order_side, model::Side::Buy)
+        && item.second.is_none();
+    TossConditional {
+        conditional_id: item.conditional_order_id.clone(),
+        symbol: item.symbol.clone(),
+        active,
+        ours_shape,
+        quantity: dec(&item.quantity),
+        trigger: item.first.trigger_price.as_ref().map(dec),
+    }
+}
+
 /// The client `Order` of a venue row (for the client's matcher).
 fn order_of(row: &TossOrderRow) -> Option<model::Order> {
     let status = match &row.status {
@@ -357,6 +384,9 @@ struct Job {
     write: Write,
     claim: Arc<AtomicU8>,
     answer: mpsc::Sender<WriteAnswer>,
+    /// The instant (this process's monotonic clock) a same-key re-request must
+    /// leave by (HIGH-2); `None` for every other write.
+    deadline: Option<std::time::Instant>,
 }
 
 #[derive(Default)]
@@ -371,6 +401,10 @@ struct State {
     closed_at: Option<i64>,
     /// Why the service cannot send (boot failed); `None` while it can.
     broken: Option<String>,
+    /// The venue asked for the `OPEN` conditional list.
+    conditionals_wanted: bool,
+    /// The newest whole `OPEN` conditional list.
+    conditionals: Option<Stamped<Vec<TossConditional>>>,
     /// The token the realtime handshake sends, refreshed by the worker.
     token: Option<stock_broker_toss::secret::SecretString>,
 }
@@ -459,12 +493,26 @@ impl TossService {
     }
 
     fn write(&mut self, write: Write, wait: Duration) -> WriteAnswer {
+        self.write_by(write, wait, None)
+    }
+
+    /// A write that, as a same-key re-request, must leave within `key_window`
+    /// of now (HIGH-2): the deadline rides with the job and is checked right
+    /// before the transport.
+    fn write_by(
+        &mut self,
+        write: Write,
+        wait: Duration,
+        key_window: Option<Duration>,
+    ) -> WriteAnswer {
         let claim = Arc::new(AtomicU8::new(PENDING));
         let (answer, receiver) = mpsc::channel();
+        let deadline = key_window.map(|window| std::time::Instant::now() + window);
         lock(&self.shared).jobs.push_back(Job {
             write,
             claim: Arc::clone(&claim),
             answer,
+            deadline,
         });
         self.shared.notify.notify_one();
         match receiver.recv_timeout(wait) {
@@ -488,8 +536,13 @@ impl TossService {
         }
     }
 
-    fn id_write(&mut self, write: Write, wait: Duration) -> TossSend<String> {
-        match self.write(write, wait) {
+    fn id_write(
+        &mut self,
+        write: Write,
+        wait: Duration,
+        key_window: Option<Duration>,
+    ) -> TossSend<String> {
+        match self.write_by(write, wait, key_window) {
             WriteAnswer::Id(answer) => answer,
             WriteAnswer::Unit(_) => TossSend::NotSent {
                 reason: "the I/O answered another write".to_string(),
@@ -516,16 +569,26 @@ impl TossBrokerIo for TossService {
         lock(&self.shared).broken.clone().map_or(Ok(()), Err)
     }
 
-    fn create(&mut self, order: &TossNewOrder, wait: Duration) -> TossSend<String> {
-        self.id_write(Write::Create(order.clone()), wait)
+    fn create(
+        &mut self,
+        order: &TossNewOrder,
+        wait: Duration,
+        key_window: Option<Duration>,
+    ) -> TossSend<String> {
+        self.id_write(Write::Create(order.clone()), wait, key_window)
     }
 
     fn cancel(&mut self, order_id: &str, wait: Duration) -> TossSend<String> {
-        self.id_write(Write::Cancel(order_id.to_string()), wait)
+        self.id_write(Write::Cancel(order_id.to_string()), wait, None)
     }
 
-    fn create_conditional(&mut self, stop: &TossBackupStop, wait: Duration) -> TossSend<String> {
-        self.id_write(Write::CreateConditional(stop.clone()), wait)
+    fn create_conditional(
+        &mut self,
+        stop: &TossBackupStop,
+        wait: Duration,
+        key_window: Option<Duration>,
+    ) -> TossSend<String> {
+        self.id_write(Write::CreateConditional(stop.clone()), wait, key_window)
     }
 
     fn modify_conditional(
@@ -537,6 +600,7 @@ impl TossBrokerIo for TossService {
         self.id_write(
             Write::ModifyConditional(conditional_id.to_string(), stop.clone()),
             wait,
+            None,
         )
     }
 
@@ -549,6 +613,15 @@ impl TossBrokerIo for TossService {
                 reason: "the I/O answered another write".to_string(),
             },
         }
+    }
+
+    fn request_conditional_orders(&mut self) {
+        lock(&self.shared).conditionals_wanted = true;
+        self.shared.notify.notify_one();
+    }
+
+    fn conditional_orders(&self) -> Option<Stamped<Vec<TossConditional>>> {
+        lock(&self.shared).conditionals.clone()
     }
 
     fn account(&self) -> TossAccountCache {
@@ -580,6 +653,10 @@ impl TossBrokerIo for TossService {
 
     fn resend_is_idempotent(&self, first_sent_ns: i64, now_ns: i64) -> bool {
         stock_broker_toss::reconcile::resend_is_idempotent(first_sent_ns, now_ns)
+    }
+
+    fn resend_remaining(&self, first_sent_ns: i64, now_ns: i64) -> Option<Duration> {
+        stock_broker_toss::reconcile::resend_remaining(first_sent_ns, now_ns)
     }
 
     fn match_order(
@@ -661,7 +738,7 @@ async fn worker(shared: &Shared, client: &mut Client, account_seq: i64, market: 
                 .compare_exchange(PENDING, STARTED, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
             {
-                let answer = write_once(client, account_seq, job.write).await;
+                let answer = write_once(client, account_seq, job.write, job.deadline).await;
                 let _ = job.answer.send(answer);
             }
             continue;
@@ -676,6 +753,11 @@ async fn worker(shared: &Shared, client: &mut Client, account_seq: i64, market: 
             if let Ok(order) = client.order(account_seq, &order_id).await {
                 push_rows(shared, row(&order, now_ns(), false));
             }
+            continue;
+        }
+        let conditionals = std::mem::take(&mut lock(shared).conditionals_wanted);
+        if conditionals {
+            read_conditionals(shared, client, account_seq).await;
             continue;
         }
         if tokio::time::Instant::now() >= next_refresh {
@@ -761,6 +843,42 @@ async fn read_list(shared: &Shared, client: &mut Client, account_seq: i64, statu
     }
 }
 
+/// Every page of the `OPEN` conditional list (CRIT-1), kept only when whole: a
+/// refused page or more than [`CONDITIONAL_MAX_PAGES`] keep the last whole
+/// list, and the venue asks again.
+async fn read_conditionals(shared: &Shared, client: &mut Client, account_seq: i64) {
+    let at = now_ns();
+    let mut items = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..CONDITIONAL_MAX_PAGES {
+        let Ok(page) = client
+            .conditional_orders_page(
+                account_seq,
+                model::ListStatus::Open,
+                None,
+                cursor.as_deref(),
+                CONDITIONAL_PAGE_LIMIT,
+            )
+            .await
+        else {
+            return;
+        };
+        items.extend(page.conditional_orders.iter().map(conditional));
+        match (page.has_next, page.next_cursor) {
+            (false, _) => {
+                lock(shared).conditionals = Some(Stamped {
+                    value: items,
+                    at_ns: at,
+                });
+                return;
+            }
+            (true, Some(next)) => cursor = Some(next),
+            // More pages and no cursor to them: not whole.
+            (true, None) => return,
+        }
+    }
+}
+
 /// The `personal:order` session, reconnected with backoff; each reconnect
 /// asks the worker to re-read the `OPEN` list for the gap. The callback only
 /// queues rows.
@@ -808,8 +926,22 @@ async fn realtime(shared: &Shared, account_seq: i64) {
 }
 
 #[cfg(feature = "toss-live-order")]
-async fn write_once(client: &mut Client, account_seq: i64, write: Write) -> WriteAnswer {
-    let mut sender = stock_broker_toss::order::TossOrderSender::new(client);
+async fn write_once(
+    client: &mut Client,
+    account_seq: i64,
+    write: Write,
+    deadline: Option<std::time::Instant>,
+) -> WriteAnswer {
+    // A same-key re-request whose window already closed in the queue never
+    // starts (HIGH-2); the sender checks again right before the transport.
+    if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+        let reason = "the idempotency key's window closed before the re-request left".to_string();
+        return match write {
+            Write::CancelConditional(_) => WriteAnswer::Unit(TossSend::NotSent { reason }),
+            _ => WriteAnswer::Id(TossSend::NotSent { reason }),
+        };
+    }
+    let mut sender = stock_broker_toss::order::TossOrderSender::new(client).with_deadline(deadline);
     match write {
         Write::Create(order) => match create_request(&order) {
             Ok(request) => WriteAnswer::Id(fate(
@@ -872,7 +1004,12 @@ async fn write_once(client: &mut Client, account_seq: i64, write: Write) -> Writ
 /// A build without `toss-live-order` holds no order sender: every write is
 /// refused before anything leaves.
 #[cfg(not(feature = "toss-live-order"))]
-async fn write_once(_client: &mut Client, _account_seq: i64, write: Write) -> WriteAnswer {
+async fn write_once(
+    _client: &mut Client,
+    _account_seq: i64,
+    write: Write,
+    _deadline: Option<std::time::Instant>,
+) -> WriteAnswer {
     let reason = "execd was built without toss-live-order: no order sender".to_string();
     match write {
         Write::CancelConditional(_) => WriteAnswer::Unit(TossSend::NotSent { reason }),

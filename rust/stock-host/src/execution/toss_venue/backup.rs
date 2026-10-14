@@ -1,0 +1,902 @@
+//! The broker-side backup stops (safety audit 2026-10-14, CRIT-1 and its MED
+//! sizing rule): **one** conditional `SINGLE` `MARKET` `SELL` per symbol, sized
+//! `min(Σ live lots of the symbol, the broker's quantity)` less what our own
+//! `SELL`s already commit, its trigger the highest of the lots' backup triggers
+//! (raise-only).
+//!
+//! Every state is written to execd's ledger ([`BackupLedger`],
+//! `execution.sqlite` `toss_backup_stops`) **before** the write it precedes; a
+//! ledger write that fails sends nothing. A restart seats the ledger and writes
+//! nothing until Toss's `OPEN` conditional list, read after the seat, has been
+//! reconciled against it. An answer that was lost — a create, a modify, a
+//! cancel, a `404` of either — is never read as "gone": inside a create key's
+//! window the same create is asked again; otherwise only the list, received
+//! after the write settled, decides — one of our kind standing on the symbol is
+//! adopted, none clears the row, several go to an operator. A create is never
+//! made while the list shows one of our kind standing on the symbol that the
+//! ledger does not know.
+//!
+//! Before our own `SELL` on a symbol, the conditional is reduced to what the
+//! `SELL` leaves (`[U]` a `WATCHING` conditional reserves sellable quantity —
+//! taken as yes): the `SELL` waits, never longer than
+//! [`BACKUP_SELL_HOLD_NS`], for the next sync to do it — a protective exit is
+//! never held behind a backup write that does not answer (AGENTS §2).
+
+use super::*;
+
+/// How often the `OPEN` conditional list is read while every row is
+/// `WATCHING` (a health read; a lost answer reads it at once).
+pub const BACKUP_LIST_REFRESH_NS: i64 = 60 * 1_000_000_000;
+/// How long after a conditional write the list may answer for it.
+pub const BACKUP_SETTLE_NS: i64 = 30 * 1_000_000_000;
+/// The longest our own `SELL` waits for its symbol's conditional to be reduced.
+pub const BACKUP_SELL_HOLD_NS: i64 = 5 * 1_000_000_000;
+/// The prefix of an escalation for a conditional of our kind standing on a
+/// guarded symbol that the ledger does not know: never created beside.
+pub const BACKUP_STOP_ORPHAN: &str = "BACKUP_STOP_ORPHAN";
+
+impl BackupState {
+    /// The ledger spelling.
+    pub const fn code(self) -> &'static str {
+        match self {
+            BackupState::PendingCreate => "PENDING_CREATE",
+            BackupState::Watching => "WATCHING",
+            BackupState::PendingModify => "PENDING_MODIFY",
+            BackupState::PendingCancel => "PENDING_CANCEL",
+            BackupState::Unknown => "UNKNOWN",
+        }
+    }
+
+    /// The state of a ledger spelling.
+    pub fn parse(code: &str) -> Option<BackupState> {
+        match code {
+            "PENDING_CREATE" => Some(BackupState::PendingCreate),
+            "WATCHING" => Some(BackupState::Watching),
+            "PENDING_MODIFY" => Some(BackupState::PendingModify),
+            "PENDING_CANCEL" => Some(BackupState::PendingCancel),
+            "UNKNOWN" => Some(BackupState::Unknown),
+            _ => None,
+        }
+    }
+}
+
+/// What one symbol's conditional should be now.
+#[derive(Clone, Debug)]
+struct Wanted {
+    instrument: String,
+    /// Shares, at the lots' scale; `<= 0` = none.
+    qty: Qty,
+    trigger: Price,
+    /// A `SELL` of ours waits on this symbol's conditional.
+    holds_sell: bool,
+}
+
+/// A whole TossDec at `scale`, raw; `None` when it does not divide out.
+fn units(value: TossDec, scale: u8) -> Option<i128> {
+    value.units_at(scale)
+}
+
+impl TossLiveVenue {
+    /// Seats the ledger's rows of this account (a restarted venue): a row a
+    /// write left in flight is a lost answer. No conditional write is made
+    /// until the `OPEN` list read after this seat has been reconciled.
+    pub fn seat_backups(&mut self, rows: Vec<BackupStop>, now_ns: i64) {
+        self.backups = rows
+            .into_iter()
+            .map(|mut row| {
+                if row.state != BackupState::Watching {
+                    row.state = BackupState::Unknown;
+                }
+                (row.symbol.clone(), row)
+            })
+            .collect();
+        self.backup_seated_ns = Some(now_ns);
+        self.backup_reconciled = false;
+    }
+
+    /// Whether the ledger has been seated and reconciled against Toss's list.
+    pub const fn backups_reconciled(&self) -> bool {
+        self.backup_reconciled
+    }
+
+    fn ask_conditionals(&mut self, now_ns: i64) {
+        if self
+            .conditional_asked_ns
+            .is_none_or(|at| now_ns.saturating_sub(at) >= ROW_REFRESH_NS)
+        {
+            self.io.request_conditional_orders();
+            self.conditional_asked_ns = Some(now_ns);
+        }
+    }
+
+    /// The newest whole `OPEN` conditional list received at or after
+    /// `since_ns`.
+    fn conditional_list(&self, since_ns: i64) -> Option<Vec<TossConditional>> {
+        self.io
+            .conditional_orders()
+            .filter(|list| list.at_ns >= since_ns)
+            .map(|list| list.value)
+    }
+
+    /// The conditionals of our kind that stand (or may: an unknown status or
+    /// shape counts) on `symbol`.
+    fn standing<'a>(list: &'a [TossConditional], symbol: &str) -> Vec<&'a TossConditional> {
+        list.iter()
+            .filter(|item| {
+                item.active && item.ours_shape && item.symbol.eq_ignore_ascii_case(symbol)
+            })
+            .collect()
+    }
+
+    /// The symbol `instrument` trades under here.
+    fn symbol_of_instrument(&self, instrument: &str) -> Option<String> {
+        self.symbols
+            .get(instrument)
+            .map(|symbol| symbol.symbol().to_string())
+    }
+
+    /// What our own `SELL`s commit on `symbol` at `scale`: the remaining shares
+    /// of every working one (its row, or its whole order before a row), and
+    /// every one waiting on the conditional ([`TossLiveVenue::backup_holds_sell`]).
+    fn committed_sells(&self, symbol: &str, scale: u8) -> i128 {
+        let mut committed = 0_i128;
+        for (intent, live) in &self.orders {
+            if live.side != Some(Side::Sell)
+                || self
+                    .symbol_of_instrument(live.instrument.as_str())
+                    .is_none_or(|own| !own.eq_ignore_ascii_case(symbol))
+            {
+                continue;
+            }
+            if self.sell_holds.contains_key(intent) {
+                continue;
+            }
+            let row = live.order_id.as_ref().and_then(|id| self.rows.get(id));
+            match row {
+                Some(row) if row.status.is_working() == Some(false) => {}
+                Some(row) => {
+                    let ordered = units(row.quantity, scale).unwrap_or(0);
+                    let filled = units(row.filled_quantity, scale).unwrap_or(0);
+                    committed += (ordered - filled).max(0);
+                }
+                None if live.order_id.is_some() => {
+                    committed += live
+                        .qty
+                        .and_then(|qty| units(TossDec::of_fixed(qty), scale))
+                        .unwrap_or(0);
+                }
+                None => {}
+            }
+        }
+        for hold in self.sell_holds.values() {
+            if hold.symbol.eq_ignore_ascii_case(symbol) {
+                committed += units(TossDec::of_fixed(hold.qty), scale).unwrap_or(0);
+            }
+        }
+        committed
+    }
+
+    /// The broker's quantity of `symbol` at `scale`, from the holdings answer.
+    fn broker_quantity(&self, symbol: &str, scale: u8) -> Option<i128> {
+        let holdings = self.io.account().holdings?;
+        Some(
+            holdings
+                .value
+                .iter()
+                .filter(|holding| holding.symbol.eq_ignore_ascii_case(symbol))
+                .filter_map(|holding| units(holding.quantity, scale))
+                .sum(),
+        )
+    }
+
+    /// Every symbol's wanted conditional from `lots` (module doc). A symbol
+    /// with lots that cannot be summed, priced or bounded (no holdings answer
+    /// yet) maps to `None`: its conditional, if one stands, is kept as it is.
+    /// A symbol absent from the map has no lot.
+    fn wanted(
+        &self,
+        lots: &[LiveLotProtection],
+        outcomes: &mut Vec<BackupOutcome>,
+    ) -> BTreeMap<String, Option<Wanted>> {
+        let mut grouped: BTreeMap<String, Vec<&LiveLotProtection>> = BTreeMap::new();
+        for lot in lots.iter().filter(|lot| lot.qty.raw() > 0) {
+            match self.symbol_of_instrument(lot.instrument.as_str()) {
+                Some(symbol) => grouped.entry(symbol).or_default().push(lot),
+                None => outcomes.push(BackupOutcome::Failed {
+                    symbol: lot.instrument.as_str().to_string(),
+                    reason: format!("no symbol declared for lot {}", lot.lot_key),
+                }),
+            }
+        }
+        let mut wanted = BTreeMap::new();
+        for (symbol, lots) in grouped {
+            let scale = lots[0].qty.scale();
+            if lots.iter().any(|lot| lot.qty.scale() != scale) {
+                outcomes.push(BackupOutcome::Failed {
+                    symbol: symbol.clone(),
+                    reason: "the lots' shares are at different scales".to_string(),
+                });
+                wanted.insert(symbol, None);
+                continue;
+            }
+            let total: i128 = lots.iter().map(|lot| i128::from(lot.qty.raw())).sum();
+            let mut trigger: Option<Price> = None;
+            let mut failed = None;
+            for lot in &lots {
+                match self.backup_trigger(lot.stop) {
+                    Ok(price) => {
+                        trigger = Some(match trigger {
+                            Some(held)
+                                if held.scale() == price.scale() && held.raw() >= price.raw() =>
+                            {
+                                held
+                            }
+                            _ => price,
+                        });
+                    }
+                    Err(reason) => failed = Some(reason),
+                }
+            }
+            let Some(trigger) = trigger.filter(|_| failed.is_none()) else {
+                outcomes.push(BackupOutcome::Failed {
+                    symbol: symbol.clone(),
+                    reason: failed.unwrap_or_else(|| "no trigger".to_string()),
+                });
+                wanted.insert(symbol, None);
+                continue;
+            };
+            let Some(broker) = self.broker_quantity(&symbol, scale) else {
+                // No holdings answer yet: nothing sized, nothing written.
+                wanted.insert(symbol, None);
+                continue;
+            };
+            let qty = total.min(broker) - self.committed_sells(&symbol, scale);
+            let Ok(qty) = i64::try_from(qty.max(0))
+                .map_err(|_| ())
+                .and_then(|raw| Qty::new(raw, scale).map_err(|_| ()))
+            else {
+                wanted.insert(symbol, None);
+                continue;
+            };
+            wanted.insert(
+                symbol.clone(),
+                Some(Wanted {
+                    instrument: lots[0].instrument.as_str().to_string(),
+                    qty,
+                    trigger,
+                    holds_sell: self
+                        .sell_holds
+                        .values()
+                        .any(|hold| hold.symbol.eq_ignore_ascii_case(&symbol)),
+                }),
+            );
+        }
+        wanted
+    }
+
+    fn backup_request(
+        &self,
+        symbol: &str,
+        qty: Qty,
+        trigger: Price,
+        now_ns: i64,
+    ) -> TossBackupStop {
+        let expire =
+            kst_date(now_ns.saturating_add(BACKUP_STOP_LIFETIME_DAYS * 86_400 * 1_000_000_000));
+        let expire_date = format!(
+            "{}-{}-{}",
+            expire.get(0..4).unwrap_or("0000"),
+            expire.get(4..6).unwrap_or("00"),
+            expire.get(6..8).unwrap_or("00")
+        );
+        TossBackupStop {
+            client_order_id: client_order_id(&format!(
+                "backup:{}:{symbol}:{}:{}:{}",
+                self.config.account_id,
+                trigger.raw(),
+                qty.raw(),
+                now_ns
+            )),
+            market: self.config.market,
+            symbol: symbol.to_string(),
+            quantity: qty,
+            trigger,
+            expire_date,
+        }
+    }
+
+    /// The request a ledger row states (an in-window re-ask of a lost create
+    /// is the same body under the same key).
+    fn request_of(&self, row: &BackupStop) -> TossBackupStop {
+        TossBackupStop {
+            client_order_id: row.client_order_id.clone(),
+            market: self.config.market,
+            symbol: row.symbol.clone(),
+            quantity: row.qty,
+            trigger: row.trigger,
+            expire_date: row.expire_date.clone(),
+        }
+    }
+
+    fn ledger_put(&mut self, ledger: &mut dyn BackupLedger, row: BackupStop) -> Result<(), String> {
+        let written = ledger.put(&self.config.account_id, &row);
+        self.backups.insert(row.symbol.clone(), row);
+        written
+    }
+
+    fn ledger_remove(&mut self, ledger: &mut dyn BackupLedger, symbol: &str) -> Result<(), String> {
+        let written = ledger.remove(&self.config.account_id, symbol);
+        self.backups.remove(symbol);
+        written
+    }
+
+    fn ledger_fault(&mut self, result: Result<(), String>) {
+        if let Err(why) = result {
+            // The broker's answer is held in memory; the next boot reads the
+            // row as it was last written — in flight, so the list decides.
+            self.note_fault(
+                "backup_ledger",
+                &format!("the backup-stop ledger did not take an answer: {why}"),
+            );
+        }
+    }
+
+    /// Keeps the account's backup conditionals (module doc). `ledger` is
+    /// execd's `toss_backup_stops`. At most [`MAX_BACKUP_WRITES_PER_SYNC`]
+    /// writes per call, a symbol whose conditional holds one of our `SELL`s
+    /// first.
+    pub fn sync_backup_stops(
+        &mut self,
+        lots: &[LiveLotProtection],
+        ledger: &mut dyn BackupLedger,
+        now_ns: i64,
+    ) -> Vec<BackupOutcome> {
+        self.clock_ns = self.clock_ns.max(now_ns);
+        self.last_lots = lots.to_vec();
+        let mut outcomes = Vec::new();
+        if self.io.order_capable().is_err() {
+            return outcomes;
+        }
+        let Some(seated_ns) = self.backup_seated_ns else {
+            return outcomes;
+        };
+        let unsettled = self
+            .backups
+            .values()
+            .any(|row| row.state != BackupState::Watching);
+        let stale = self
+            .io
+            .conditional_orders()
+            .is_none_or(|list| now_ns.saturating_sub(list.at_ns) >= BACKUP_LIST_REFRESH_NS);
+        if !self.backup_reconciled || unsettled || stale {
+            self.ask_conditionals(now_ns);
+        }
+        if !self.backup_reconciled {
+            let Some(list) = self.conditional_list(seated_ns) else {
+                return outcomes;
+            };
+            self.reconcile_seated(&list, ledger);
+            self.backup_reconciled = true;
+        }
+        let wanted = self.wanted(lots, &mut outcomes);
+        let mut symbols: Vec<String> = self
+            .backups
+            .keys()
+            .chain(wanted.keys())
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        symbols.sort_by_key(|symbol| {
+            !wanted
+                .get(symbol)
+                .is_some_and(|want| want.as_ref().is_some_and(|want| want.holds_sell))
+        });
+        let mut writes = 0_usize;
+        for symbol in symbols {
+            if writes >= MAX_BACKUP_WRITES_PER_SYNC {
+                break;
+            }
+            // Lots that could not be sized: whatever stands is kept as it is.
+            if matches!(wanted.get(&symbol), Some(None)) {
+                if let Some(row) = self.backups.get(&symbol).cloned()
+                    && row.state != BackupState::Watching
+                    && self.settle_unknown(row, ledger, now_ns, &mut outcomes)
+                {
+                    writes += 1;
+                }
+                continue;
+            }
+            let want = wanted.get(&symbol).cloned().flatten();
+            let held = self.backups.get(&symbol).cloned();
+            let urgent = want.as_ref().is_some_and(|want| want.holds_sell);
+            let tried_recently = self
+                .backup_tried
+                .get(&symbol)
+                .is_some_and(|at| now_ns.saturating_sub(*at) < BACKUP_RETRY_NS);
+            match held {
+                Some(row) if row.state != BackupState::Watching => {
+                    if self.settle_unknown(row, ledger, now_ns, &mut outcomes) {
+                        writes += 1;
+                    }
+                }
+                Some(row) => {
+                    let Some(want) = want.filter(|want| want.qty.raw() > 0) else {
+                        // No lot left (or every share committed to our sells):
+                        // a conditional left behind would sell what the book
+                        // no longer has.
+                        if tried_recently && !urgent {
+                            continue;
+                        }
+                        writes += 1;
+                        self.cancel_backup(row, ledger, now_ns, &mut outcomes);
+                        continue;
+                    };
+                    // Raise-only: never lowered with a stop.
+                    let trigger = if row.trigger.scale() == want.trigger.scale()
+                        && row.trigger.raw() > want.trigger.raw()
+                    {
+                        row.trigger
+                    } else {
+                        want.trigger
+                    };
+                    if row.qty == want.qty && row.trigger == trigger {
+                        continue;
+                    }
+                    if tried_recently && !urgent {
+                        continue;
+                    }
+                    writes += 1;
+                    self.modify_backup(row, &want, trigger, ledger, now_ns, &mut outcomes);
+                }
+                None => {
+                    let Some(want) = want.filter(|want| want.qty.raw() > 0) else {
+                        continue;
+                    };
+                    if tried_recently {
+                        continue;
+                    }
+                    // Never beside one that may stand: a fresh list first.
+                    let Some(list) =
+                        self.conditional_list(now_ns.saturating_sub(BACKUP_LIST_REFRESH_NS))
+                    else {
+                        self.ask_conditionals(now_ns);
+                        continue;
+                    };
+                    let standing = Self::standing(&list, &symbol);
+                    if !standing.is_empty() {
+                        let reason = format!(
+                            "{BACKUP_STOP_ORPHAN}: {} conditional SELL order(s) of our kind stand on \
+                             {symbol} that the ledger does not know (ids {}) - none is created \
+                             beside them; an operator decides",
+                            standing.len(),
+                            standing
+                                .iter()
+                                .map(|item| item.conditional_id.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        );
+                        self.escalate(&format!("backup:{symbol}"), &reason);
+                        continue;
+                    }
+                    writes += 1;
+                    self.create_backup(&symbol, &want, ledger, now_ns, &mut outcomes);
+                }
+            }
+        }
+        outcomes
+    }
+
+    /// At the first sync after a seat: every `WATCHING` row whose conditional
+    /// the list does not show is a lost answer (it fired, expired or was
+    /// cancelled while execd was down — or the list is behind): the list
+    /// decides it like any other.
+    fn reconcile_seated(&mut self, list: &[TossConditional], ledger: &mut dyn BackupLedger) {
+        let rows: Vec<BackupStop> = self.backups.values().cloned().collect();
+        for row in rows {
+            if row.state != BackupState::Watching {
+                continue;
+            }
+            let shown = list.iter().any(|item| {
+                item.active
+                    && row
+                        .conditional_id
+                        .as_deref()
+                        .is_some_and(|id| id == item.conditional_id)
+            });
+            if !shown {
+                let mut unknown = row;
+                unknown.state = BackupState::Unknown;
+                let written = self.ledger_put(ledger, unknown);
+                self.ledger_fault(written);
+            }
+        }
+    }
+
+    fn create_backup(
+        &mut self,
+        symbol: &str,
+        want: &Wanted,
+        ledger: &mut dyn BackupLedger,
+        now_ns: i64,
+        outcomes: &mut Vec<BackupOutcome>,
+    ) {
+        let request = self.backup_request(symbol, want.qty, want.trigger, now_ns);
+        let row = BackupStop {
+            symbol: symbol.to_string(),
+            instrument: want.instrument.clone(),
+            state: BackupState::PendingCreate,
+            conditional_id: None,
+            client_order_id: request.client_order_id.clone(),
+            qty: want.qty,
+            trigger: want.trigger,
+            expire_date: request.expire_date.clone(),
+            sent_at_ns: now_ns,
+            at_ns: now_ns,
+        };
+        if let Err(why) = self.ledger_put(ledger, row.clone()) {
+            self.backups.remove(symbol);
+            self.backup_tried.insert(symbol.to_string(), now_ns);
+            self.push_backup(
+                outcomes,
+                BackupOutcome::Failed {
+                    symbol: symbol.to_string(),
+                    reason: format!("the ledger did not take the create: nothing sent ({why})"),
+                },
+            );
+            return;
+        }
+        // A new key: its re-asks are counted afresh (LOW (e)).
+        self.backup_reasks.remove(symbol);
+        let answer = self
+            .io
+            .create_conditional(&request, self.config.submit_wait, None);
+        self.settle_create(row, answer, ledger, now_ns, outcomes);
+    }
+
+    fn settle_create(
+        &mut self,
+        mut row: BackupStop,
+        answer: TossSend<String>,
+        ledger: &mut dyn BackupLedger,
+        now_ns: i64,
+        outcomes: &mut Vec<BackupOutcome>,
+    ) {
+        let symbol = row.symbol.clone();
+        let outcome = match answer {
+            TossSend::Accepted(conditional_id) => {
+                row.state = BackupState::Watching;
+                row.conditional_id = Some(conditional_id);
+                row.at_ns = now_ns;
+                let trigger = row.trigger;
+                let written = self.ledger_put(ledger, row);
+                self.ledger_fault(written);
+                self.backup_tried.remove(&symbol);
+                BackupOutcome::Placed { symbol, trigger }
+            }
+            TossSend::Unknown { stage } => {
+                row.state = BackupState::Unknown;
+                let written = self.ledger_put(ledger, row);
+                self.ledger_fault(written);
+                self.backup_tried.insert(symbol.clone(), now_ns);
+                BackupOutcome::Failed {
+                    symbol,
+                    reason: format!("UNKNOWN: {stage}"),
+                }
+            }
+            other => {
+                // Refused, not sent, withdrawn or rate limited: nothing placed.
+                let written = self.ledger_remove(ledger, &symbol);
+                self.ledger_fault(written);
+                self.backup_tried.insert(symbol.clone(), now_ns);
+                BackupOutcome::Failed {
+                    symbol,
+                    reason: send_reason(&other),
+                }
+            }
+        };
+        self.push_backup(outcomes, outcome);
+    }
+
+    fn modify_backup(
+        &mut self,
+        row: BackupStop,
+        want: &Wanted,
+        trigger: Price,
+        ledger: &mut dyn BackupLedger,
+        now_ns: i64,
+        outcomes: &mut Vec<BackupOutcome>,
+    ) {
+        let symbol = row.symbol.clone();
+        let Some(conditional_id) = row.conditional_id.clone() else {
+            return;
+        };
+        let request = self.backup_request(&symbol, want.qty, trigger, now_ns);
+        let mut pending = row.clone();
+        pending.state = BackupState::PendingModify;
+        pending.qty = want.qty;
+        pending.trigger = trigger;
+        pending.expire_date = request.expire_date.clone();
+        pending.sent_at_ns = now_ns;
+        if let Err(why) = self.ledger_put(ledger, pending.clone()) {
+            self.backups.insert(symbol.clone(), row);
+            self.backup_tried.insert(symbol.clone(), now_ns);
+            self.push_backup(
+                outcomes,
+                BackupOutcome::Failed {
+                    symbol,
+                    reason: format!("the ledger did not take the modify: nothing sent ({why})"),
+                },
+            );
+            return;
+        }
+        let answer = self
+            .io
+            .modify_conditional(&conditional_id, &request, self.config.submit_wait);
+        let outcome = match answer {
+            TossSend::Accepted(new_id) => {
+                pending.state = BackupState::Watching;
+                pending.conditional_id = Some(new_id);
+                pending.at_ns = now_ns;
+                let written = self.ledger_put(ledger, pending);
+                self.ledger_fault(written);
+                self.backup_tried.remove(&symbol);
+                BackupOutcome::Moved {
+                    symbol,
+                    from: row.trigger,
+                    to: trigger,
+                }
+            }
+            // A lost answer, or the conditional not found (fired, expired,
+            // cancelled — or not yet visible): never read as gone. The list
+            // decides; an operator is told meanwhile.
+            TossSend::Unknown { .. }
+            | TossSend::Refused {
+                status: 404 | 422, ..
+            } => {
+                let reason = send_reason(&answer);
+                pending.state = BackupState::Unknown;
+                let written = self.ledger_put(ledger, pending);
+                self.ledger_fault(written);
+                self.backup_tried.insert(symbol.clone(), now_ns);
+                self.escalate(
+                    &format!("backup:{symbol}"),
+                    &format!(
+                        "{BACKUP_STOP_UNKNOWN}: the backup stop of {symbol} was modified and the \
+                         answer was {reason} - Toss's conditional list decides which stands"
+                    ),
+                );
+                BackupOutcome::Failed { symbol, reason }
+            }
+            other => {
+                // Refused for itself or never sent: the old conditional stands.
+                let written = self.ledger_put(ledger, row);
+                self.ledger_fault(written);
+                self.backup_tried.insert(symbol.clone(), now_ns);
+                BackupOutcome::Failed {
+                    symbol,
+                    reason: send_reason(&other),
+                }
+            }
+        };
+        self.push_backup(outcomes, outcome);
+    }
+
+    fn cancel_backup(
+        &mut self,
+        row: BackupStop,
+        ledger: &mut dyn BackupLedger,
+        now_ns: i64,
+        outcomes: &mut Vec<BackupOutcome>,
+    ) {
+        let symbol = row.symbol.clone();
+        let Some(conditional_id) = row.conditional_id.clone() else {
+            return;
+        };
+        let mut pending = row.clone();
+        pending.state = BackupState::PendingCancel;
+        pending.sent_at_ns = now_ns;
+        if let Err(why) = self.ledger_put(ledger, pending.clone()) {
+            self.backups.insert(symbol.clone(), row);
+            self.backup_tried.insert(symbol.clone(), now_ns);
+            self.push_backup(
+                outcomes,
+                BackupOutcome::Failed {
+                    symbol,
+                    reason: format!("the ledger did not take the cancel: nothing sent ({why})"),
+                },
+            );
+            return;
+        }
+        let answer = self
+            .io
+            .cancel_conditional(&conditional_id, self.config.submit_wait);
+        let outcome = match answer {
+            TossSend::Accepted(()) => {
+                let written = self.ledger_remove(ledger, &symbol);
+                self.ledger_fault(written);
+                self.backup_tried.remove(&symbol);
+                BackupOutcome::Cancelled { symbol }
+            }
+            TossSend::Unknown { .. }
+            | TossSend::Refused {
+                status: 404 | 422, ..
+            } => {
+                let reason = send_reason(&answer);
+                pending.state = BackupState::Unknown;
+                let written = self.ledger_put(ledger, pending);
+                self.ledger_fault(written);
+                self.backup_tried.insert(symbol.clone(), now_ns);
+                BackupOutcome::Failed { symbol, reason }
+            }
+            other => {
+                let written = self.ledger_put(ledger, row);
+                self.ledger_fault(written);
+                self.backup_tried.insert(symbol.clone(), now_ns);
+                BackupOutcome::Failed {
+                    symbol,
+                    reason: send_reason(&other),
+                }
+            }
+        };
+        self.push_backup(outcomes, outcome);
+    }
+
+    /// A row whose answer was lost. Returns whether a write was made.
+    fn settle_unknown(
+        &mut self,
+        row: BackupStop,
+        ledger: &mut dyn BackupLedger,
+        now_ns: i64,
+        outcomes: &mut Vec<BackupOutcome>,
+    ) -> bool {
+        let symbol = row.symbol.clone();
+        // A create whose answer was lost, inside its key's window: the same
+        // request under the same key — Toss answers the first result.
+        if row.conditional_id.is_none()
+            && self.io.resend_is_idempotent(row.sent_at_ns, now_ns)
+            && self.backup_reasks.get(&symbol).copied().unwrap_or(0) < MAX_UNKNOWN_REASKS
+        {
+            let due = self
+                .backup_tried
+                .get(&symbol)
+                .is_none_or(|at| now_ns.saturating_sub(*at) >= RESEND_PACE_NS);
+            if !due {
+                return false;
+            }
+            self.backup_tried.insert(symbol.clone(), now_ns);
+            *self.backup_reasks.entry(symbol.clone()).or_insert(0) += 1;
+            let request = self.request_of(&row);
+            // The window judged when the re-ask leaves (HIGH-2).
+            let key_window = self.io.resend_remaining(row.sent_at_ns, now_ns);
+            let answer = self
+                .io
+                .create_conditional(&request, self.config.submit_wait, key_window);
+            match answer {
+                TossSend::Accepted(_) => self.settle_create(row, answer, ledger, now_ns, outcomes),
+                TossSend::Refused { status, .. } if first_result_refusal(status) => {
+                    self.settle_create(row, answer, ledger, now_ns, outcomes);
+                }
+                // Not the first result: still UNKNOWN.
+                _ => {}
+            }
+            return true;
+        }
+        // Otherwise only Toss's list, received after the write settled.
+        let since = row
+            .sent_at_ns
+            .saturating_add(BACKUP_SETTLE_NS)
+            .max(self.backup_seated_ns.unwrap_or(0));
+        let Some(list) = self.conditional_list(since) else {
+            self.ask_conditionals(now_ns);
+            if now_ns.saturating_sub(row.sent_at_ns) > self.config.unknown_escalate_after_ns {
+                self.escalate(
+                    &format!("backup:{symbol}"),
+                    &format!(
+                        "{BACKUP_STOP_UNKNOWN}: the backup stop of {symbol} is unsettled and \
+                         Toss's conditional list has not answered - an operator decides"
+                    ),
+                );
+            }
+            return false;
+        };
+        let standing = Self::standing(&list, &symbol);
+        let outcome = match standing.as_slice() {
+            [] => {
+                let written = self.ledger_remove(ledger, &symbol);
+                self.ledger_fault(written);
+                BackupOutcome::Cleared { symbol }
+            }
+            [item] => {
+                let mut adopted = row;
+                adopted.state = BackupState::Watching;
+                adopted.conditional_id = Some(item.conditional_id.clone());
+                if let Some(qty) = item
+                    .quantity
+                    .to_fixed(adopted.qty.scale())
+                    .filter(|qty| qty.raw() > 0)
+                {
+                    adopted.qty = qty;
+                }
+                if let Some(trigger) = item
+                    .trigger
+                    .and_then(|trigger| trigger.to_fixed(adopted.trigger.scale()))
+                    .filter(|trigger| trigger.raw() > 0)
+                {
+                    adopted.trigger = trigger;
+                }
+                adopted.at_ns = now_ns;
+                let conditional_id = item.conditional_id.clone();
+                let written = self.ledger_put(ledger, adopted);
+                self.ledger_fault(written);
+                self.backup_tried.remove(&symbol);
+                BackupOutcome::Adopted {
+                    symbol,
+                    conditional_id,
+                }
+            }
+            several => {
+                let reason = format!(
+                    "{BACKUP_STOP_UNKNOWN}: {} conditional SELL orders stand on {symbol} where \
+                     one of ours may - an operator decides which",
+                    several.len()
+                );
+                self.escalate(&format!("backup:{symbol}"), &reason);
+                return false;
+            }
+        };
+        self.push_backup(outcomes, outcome);
+        false
+    }
+
+    fn push_backup(&mut self, outcomes: &mut Vec<BackupOutcome>, outcome: BackupOutcome) {
+        self.note_backup(outcome.clone());
+        outcomes.push(outcome);
+    }
+
+    /// Whether our own `SELL` waits for its symbol's conditional to be
+    /// reduced first (module doc): `Some(why)` while the standing conditional
+    /// holds more than the `SELL` leaves, at most [`BACKUP_SELL_HOLD_NS`];
+    /// `None` when it may go.
+    pub(super) fn backup_holds_sell(&mut self, sell: &OrderIntent, now_ns: i64) -> Option<String> {
+        let symbol = self.symbol_of_instrument(sell.instrument_id().as_str())?;
+        let row = self.backups.get(&symbol)?.clone();
+        if row.state != BackupState::Watching {
+            self.sell_holds.remove(sell.intent_id());
+            return None;
+        }
+        let since = self
+            .sell_holds
+            .entry(sell.intent_id().to_string())
+            .or_insert(SellHold {
+                symbol: symbol.clone(),
+                qty: sell.qty(),
+                since_ns: now_ns,
+            })
+            .since_ns;
+        if now_ns.saturating_sub(since) >= BACKUP_SELL_HOLD_NS {
+            self.sell_holds.remove(sell.intent_id());
+            return None;
+        }
+        let scale = row.qty.scale();
+        let lots: i128 = self
+            .last_lots
+            .iter()
+            .filter(|lot| {
+                self.symbol_of_instrument(lot.instrument.as_str())
+                    .is_some_and(|own| own.eq_ignore_ascii_case(&symbol))
+            })
+            .filter_map(|lot| units(TossDec::of_fixed(lot.qty), scale))
+            .sum();
+        let leaves = (lots - self.committed_sells(&symbol, scale)).max(0);
+        if i128::from(row.qty.raw()) <= leaves {
+            self.sell_holds.remove(sell.intent_id());
+            return None;
+        }
+        Some(format!(
+            "the backup conditional on {symbol} holds {} shares and the SELL leaves {leaves}: \
+             it is reduced first (CRIT-4)",
+            row.qty.raw()
+        ))
+    }
+}

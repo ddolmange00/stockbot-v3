@@ -356,6 +356,14 @@ pub enum TossError {
     /// The system clock is before 1970 or out of range.
     #[error("system clock is before 1970 or out of range")]
     Clock,
+    /// A same-key re-request whose idempotency window closed before it could
+    /// leave (the token, the pacing): **not sent** — past the window the same
+    /// key would be a new order (safety audit HIGH-2).
+    #[error("{op}: the idempotency key's window closed before the re-request left - not sent")]
+    ResendWindowClosed {
+        /// The operation.
+        op: Operation,
+    },
 }
 
 /// A tick-size refusal's hint (`400 invalid-request`, `data.tickSize`).
@@ -395,7 +403,8 @@ impl TossError {
             | TossError::WebSocketHandshake { .. }
             | TossError::WebSocketReceive { .. }
             | TossError::Frame { .. }
-            | TossError::Clock => SubmitFate::NotSent,
+            | TossError::Clock
+            | TossError::ResendWindowClosed { .. } => SubmitFate::NotSent,
             TossError::Transport { stage, .. } => match stage {
                 HttpFailure::Connect | HttpFailure::ConnectTimeout => SubmitFate::NotSent,
                 HttpFailure::Timeout | HttpFailure::Send | HttpFailure::ReadBody => {
@@ -715,6 +724,14 @@ mod tests {
         assert_eq!(
             TossError::TokenLockBusy { waited_ms: 15_000 }.submit_fate(),
             SubmitFate::NotSent
+        );
+        assert_eq!(
+            TossError::ResendWindowClosed {
+                op: Operation::CreateOrder
+            }
+            .submit_fate(),
+            SubmitFate::NotSent,
+            "a re-request held back past its window never left"
         );
         assert_eq!(
             transport(HttpFailure::Timeout).submit_fate(),

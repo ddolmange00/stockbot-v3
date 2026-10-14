@@ -7,6 +7,7 @@ mod security;
 
 pub use security::PipeIdentities;
 pub use security::process_user_sid;
+pub use security::{pipe_client_user_sid, pipe_owner_sid};
 
 use std::io;
 use std::marker::PhantomData;

@@ -730,6 +730,46 @@ mod order_submit {
         (transport, result)
     }
 
+    /// HIGH-2: a same-key re-request whose deadline passed before it could
+    /// leave is not sent; one inside it is sent once.
+    #[test]
+    fn a_re_request_past_its_deadline_is_not_sent() {
+        let transport = Scripted::default();
+        transport.token("tok");
+        let mut client = client(&transport, None);
+        let rt = runtime();
+        let past = std::time::Instant::now();
+        let error = rt
+            .block_on(
+                TossOrderSender::new(&mut client)
+                    .with_deadline(Some(past))
+                    .create_order(1, &kr_limit_buy()),
+            )
+            .expect_err("the window closed");
+        assert!(
+            matches!(error, TossError::ResendWindowClosed { .. }),
+            "{error:?}"
+        );
+        assert_eq!(error.submit_fate(), SubmitFate::NotSent);
+        assert_eq!(client.writes_sent(), 0, "nothing left");
+        assert!(
+            transport
+                .api_calls()
+                .iter()
+                .all(|c| !c.url.ends_with("/api/v1/orders")),
+            "no create reached the transport"
+        );
+        transport.reply(Ok(answer(200, &entry("create_order", "200", "example"))));
+        let later = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        rt.block_on(
+            TossOrderSender::new(&mut client)
+                .with_deadline(Some(later))
+                .create_order(1, &kr_limit_buy()),
+        )
+        .expect("inside the window it leaves");
+        assert_eq!(client.writes_sent(), 1);
+    }
+
     #[test]
     fn create_order_sends_the_body_with_the_account_header() {
         let (transport, result) =

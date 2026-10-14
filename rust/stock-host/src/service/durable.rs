@@ -14,6 +14,7 @@ use stock_runtime::lifecycle::{PendingWork, ServiceKind};
 use stock_runtime::tape::DecisionTape;
 
 use super::{HostError, Result, Time, Wire};
+mod backup_stops;
 mod chain;
 mod research;
 mod runner;
