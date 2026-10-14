@@ -27,6 +27,10 @@
 //! triggers first), the highest raise, at most one add after it, the scenario revisions derived
 //! from the zone transitions.
 //!
+//! A lot's machine states and memory ([`migrate::JudgeMemory`]) come, once, from its old
+//! management sidecar ([`migrate::from_manage_memory`], preservation map §L) and round-trip
+//! back ([`migrate::to_manage_memory`]) for the install rehearsal.
+//!
 //! # What is not here
 //!
 //! No I/O, no clock, no import of stock-host or stock-stream (STAGE-BOUNDARIES §1). The
@@ -40,6 +44,7 @@ pub mod compose;
 pub mod decide;
 pub mod error;
 pub mod matrix;
+pub mod migrate;
 pub mod property;
 mod reasons;
 pub mod table;
