@@ -125,8 +125,8 @@ pub const KINDS: [&str; 24] = [
     "ESCALATION",
     "FOCUS",
     "SKIPPED_DRAFT",
-    "PAPER_NOTE",
-    "PAPER_NOT_READY",
+    "ACCOUNT_NOTE",
+    "ACCOUNT_NOT_READY",
     "UNOWNED_INTENT",
     "CANDIDATE_CLOSED",
     "WEAKENED",
@@ -416,16 +416,16 @@ pub fn rows_of(report: &TickReport, places: &dyn Places) -> Vec<Observation> {
         obs.instrument = Some(instrument.clone());
         out.push(placed(obs, places.market_of(&instrument), None));
     }
-    for item in &report.paper_notes {
-        let mut obs = row("PAPER_NOTE");
+    for item in &report.account_notes {
+        let mut obs = row("ACCOUNT_NOTE");
         obs.account = Some(item.account_id.clone());
         obs.subject = Some(item.candidate_id.clone());
         obs.code = Some(item.code.to_string());
         obs.detail = Some(item.detail.clone());
         out.push(obs);
     }
-    for (account, why) in &report.paper_not_ready {
-        let mut obs = row("PAPER_NOT_READY");
+    for (account, why) in &report.account_not_ready {
+        let mut obs = row("ACCOUNT_NOT_READY");
         obs.account = Some(account.clone());
         obs.code = reason_codes(why);
         obs.detail = Some(why.clone());

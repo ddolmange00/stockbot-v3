@@ -1267,12 +1267,12 @@ why = "러너 관측 행 종류(kind) — 사유는 그 행의 code 칸"
 site = "stock-host"
 
 [[item]]
-code = "PAPER_NOTE"
+code = "ACCOUNT_NOTE"
 why = "러너 관측 행 종류(kind) — 사유는 그 행의 code 칸"
 site = "stock-host"
 
 [[item]]
-code = "PAPER_NOT_READY"
+code = "ACCOUNT_NOT_READY"
 why = "러너 관측 행 종류(kind) — 사유는 그 행의 code 칸"
 site = "stock-host"
 

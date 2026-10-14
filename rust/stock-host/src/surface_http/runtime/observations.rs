@@ -370,7 +370,7 @@ fn answer(
             "universe_excluded": list(excluded),
             "skipped_drafts": list(skipped),
             "focus": list(focus),
-            "paper": list(on_newest_day(&["PAPER_NOTE", "PAPER_NOT_READY"])),
+            "accounts": list(on_newest_day(&["ACCOUNT_NOTE", "ACCOUNT_NOT_READY"])),
             "refusals": list(on_newest_day(&["PRODUCER_REFUSAL", "UNOWNED_INTENT"])),
             "floors": list(floors),
         },
