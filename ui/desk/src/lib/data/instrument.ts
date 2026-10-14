@@ -21,6 +21,7 @@ import { parseJudgeRow, type JudgeRow } from './judge';
 import { parseChartPatterns, type ChartPatterns } from './patterns';
 import { parseSetupOverlay, type SetupOverlay } from './setups';
 import { parseZoneList, type ZoneList } from './zones';
+import { parseFundView, parseOverlap, parseStockHolders, type FundViewEnvelope, type OverlapEnvelope, type StockHoldersEnvelope } from './nport';
 import {
   blankReasonRequired,
   boolOrNull,
@@ -79,7 +80,11 @@ export type InstrumentRequest =
   | { kind: 'chart'; market: RuntimeMarket; symbol: string; tf?: ChartTf; ext?: boolean; before?: number }
   | { kind: 'bot'; market: RuntimeMarket; symbol: string }
   | { kind: 'quick'; market: RuntimeMarket; symbol: string }
-  | { kind: 'researchHistory'; market: RuntimeMarket; symbol: string; revision?: string; asOfNs?: string; offset?: number };
+  | { kind: 'researchHistory'; market: RuntimeMarket; symbol: string; revision?: string; asOfNs?: string; offset?: number }
+  // 펀드 · ETF 보유(N-PORT, plan/UI.md §26 — 8f 경로): 이 종목을 든 펀드 · 이 ETF 의 구성 · 두 ETF 의 겹침(other = 두 번째 ETF).
+  | { kind: 'fundHolders'; market: RuntimeMarket; symbol: string; limit?: number }
+  | { kind: 'fund'; market: RuntimeMarket; symbol: string; top?: number }
+  | { kind: 'fundOverlap'; market: RuntimeMarket; symbol: string; other: string; top?: number };
 
 /** 차트 시간틀 — 일봉 · 주봉 · 월봉(서버가 완료 일봉을 묶음) · 5분봉 · 1분봉(분봉은 lake 적재 뒤에만 봉이 있다). 버튼 순서도 이 순서. */
 export const CHART_TFS = ['D1', 'W1', 'MN1', 'M5', 'M1'] as const;
@@ -112,6 +117,17 @@ export function instrumentPath(req: InstrumentRequest): string {
       return `/api/v1/runtime/instrument?${q}`;
     case 'quick':
       return `/api/v1/instrument/quick?${q}`;
+    case 'fundHolders':
+      if (req.limit !== undefined) q.set('limit', String(req.limit));
+      return `/api/v1/instrument/fund-holders?${q}`;
+    case 'fund':
+      if (req.top !== undefined) q.set('top', String(req.top));
+      return `/api/v1/instrument/fund?${q}`;
+    case 'fundOverlap': {
+      const pair = new URLSearchParams({ market: req.market, a: req.symbol, b: req.other });
+      if (req.top !== undefined) pair.set('top', String(req.top));
+      return `/api/v1/instrument/fund-overlap?${pair}`;
+    }
   }
 }
 
@@ -1684,7 +1700,15 @@ export function parseQuick(raw: unknown): QuickEnvelope {
   });
 }
 
-export type InstrumentEnvelope = OverviewEnvelope | ChartEnvelope | BotEnvelope | QuickEnvelope | ResearchHistoryEnvelope;
+export type InstrumentEnvelope =
+  | OverviewEnvelope
+  | ChartEnvelope
+  | BotEnvelope
+  | QuickEnvelope
+  | ResearchHistoryEnvelope
+  | StockHoldersEnvelope
+  | FundViewEnvelope
+  | OverlapEnvelope;
 
 export function parseInstrument(kind: InstrumentRequest['kind'], raw: unknown): InstrumentEnvelope {
   switch (kind) {
@@ -1698,5 +1722,11 @@ export function parseInstrument(kind: InstrumentRequest['kind'], raw: unknown): 
       return parseBot(raw);
     case 'quick':
       return parseQuick(raw);
+    case 'fundHolders':
+      return parseStockHolders(raw);
+    case 'fund':
+      return parseFundView(raw);
+    case 'fundOverlap':
+      return parseOverlap(raw);
   }
 }

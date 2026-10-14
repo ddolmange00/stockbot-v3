@@ -1,0 +1,115 @@
+# 펀드 · ETF 보유(N-PORT) 읽기 모델(8f stock_analysis::nport_models, 24df1b15d · 계획 docs/research/2026-10-15-nport-analysis-models.md §0 · §3)
+# — 응답의 값 자리에 오는 `{missing: CODE, detail}` 의 코드. 데스크(plan/UI.md §26)는 칸을 '—' 로 두고 이 말을 툴팁 · 머리에 적는다.
+[owner]
+id = "nport"
+ko = "펀드 · ETF 보유(N-PORT)"
+
+[[reason]]
+code = "SHARES_OUTSTANDING_UNKNOWN"
+ko = "그 시점까지 알 수 있는 발행주식수 없음 — 발행주식 대비 비율을 내지 않음"
+detail = "분석 레이크의 종목 기준 정보에 그때까지 공개된 상장 주식 수가 없다"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+name_exempt = "N-PORT 읽기 모델의 값 철자(nport_models::MISSING_CODES, 8f 24df1b15d) — 응답에 실려 오는 코드 그대로"
+
+[[reason]]
+code = "NO_TICKER"
+ko = "심볼 마스터에 이 종목의 미국 티커 없음 — 발행주식수를 찾지 못함"
+detail = "발행주식수는 티커로 찾는다"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+name_exempt = "N-PORT 읽기 모델의 값 철자(nport_models::MISSING_CODES, 8f 24df1b15d) — 응답에 실려 오는 코드 그대로"
+
+[[reason]]
+code = "SHARES_UNKNOWN"
+ko = "주식 수로 적히지 않은 보유(채권 · 계약 단위)"
+detail = "그 위치의 수량이 주식 수가 아니라 주식 수 합에서 빠지고 가치 합에는 든다"
+kind = "data_gap"
+severity = "info"
+name_exempt = "N-PORT 읽기 모델의 값 철자(nport_models::MISSING_CODES, 8f 24df1b15d) — 응답에 실려 오는 코드 그대로"
+
+[[reason]]
+code = "NOT_HELD"
+ko = "이 펀드가 더는 보유하지 않음(빠짐)"
+detail = "직전 보고에는 있었고 최신 보고에는 없다"
+kind = "record"
+severity = "info"
+name_exempt = "N-PORT 읽기 모델의 값 철자(nport_models::MISSING_CODES, 8f 24df1b15d) — 응답에 실려 오는 코드 그대로"
+
+[[reason]]
+code = "VALUE_UNKNOWN"
+ko = "그 위치의 달러 평가액이 숫자로 적히지 않음"
+kind = "data_gap"
+severity = "info"
+name_exempt = "N-PORT 읽기 모델의 값 철자(nport_models::MISSING_CODES, 8f 24df1b15d) — 응답에 실려 오는 코드 그대로"
+
+[[reason]]
+code = "NET_ASSETS_UNKNOWN"
+ko = "그 펀드 보고의 순자산 없음 — 펀드 안 비중을 내지 않음"
+detail = "제출에 순자산이 없거나 제출 행이 레이크에 없다"
+kind = "data_gap"
+severity = "info"
+name_exempt = "N-PORT 읽기 모델의 값 철자(nport_models::MISSING_CODES, 8f 24df1b15d) — 응답에 실려 오는 코드 그대로"
+
+[[reason]]
+code = "NO_SHARES"
+ko = "주식 수를 밝힌 현재 보유가 없음 — 집중도를 내지 않음"
+kind = "data_gap"
+severity = "info"
+name_exempt = "N-PORT 읽기 모델의 값 철자(nport_models::MISSING_CODES, 8f 24df1b15d) — 응답에 실려 오는 코드 그대로"
+
+[[reason]]
+code = "NO_EDGES_FOR_FUND"
+ko = "그 시점까지 알 수 있는 이 펀드의 N-PORT 보유 없음"
+detail = "클래스 티커가 N-PORT 보고와 이어지지 않았거나(뮤추얼펀드 대부분) 보고가 아직 없다 — 심볼 마스터가 종류를 적지 않은 경우도 여기서 읽어 본 뒤 답한다"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+name_exempt = "N-PORT 읽기 모델의 값 철자(nport_models::MISSING_CODES, 8f 24df1b15d) — 응답에 실려 오는 코드 그대로"
+
+[[reason]]
+code = "NOT_A_FUND"
+ko = "펀드가 아님 — 심볼 마스터가 주식 · 리츠 · ETN 같은 다른 종류로 적음"
+kind = "record"
+severity = "info"
+name_exempt = "N-PORT 읽기 모델의 값 철자(nport_models::MISSING_CODES, 8f 24df1b15d) — 응답에 실려 오는 코드 그대로"
+
+[[reason]]
+code = "NO_REPORT"
+ko = "겹침을 볼 두 펀드 중 하나가 그 시점까지 보고 없음"
+kind = "data_gap"
+severity = "info"
+name_exempt = "N-PORT 읽기 모델의 값 철자(nport_models::MISSING_CODES, 8f 24df1b15d) — 응답에 실려 오는 코드 그대로"
+
+[[reason]]
+code = "NO_LONG_HOLDINGS"
+ko = "겹침을 볼 두 펀드 중 하나의 보고에 매수 보유가 없음"
+kind = "data_gap"
+severity = "info"
+name_exempt = "N-PORT 읽기 모델의 값 철자(nport_models::MISSING_CODES, 8f 24df1b15d) — 응답에 실려 오는 코드 그대로"
+
+# 섹터 모델(§3) — 분기 비교의 빈 원인.
+
+[[reason]]
+code = "NO_PREVIOUS_QUARTER"
+ko = "비교할 직전 분기 없음(첫 분기)"
+kind = "data_gap"
+severity = "info"
+name_exempt = "N-PORT 섹터 모델의 값 철자(계획 §3, 8f) — 응답에 실려 오는 코드 그대로"
+
+[[reason]]
+code = "SECTOR_ABSENT_PREVIOUS"
+ko = "직전 분기에 이 섹터의 보유 가치가 없음"
+kind = "data_gap"
+severity = "info"
+name_exempt = "N-PORT 섹터 모델의 값 철자(계획 §3, 8f) — 응답에 실려 오는 코드 그대로"
+
+[[reason]]
+code = "NO_PANEL"
+ko = "두 분기 모두 보고한 펀드가 없어 흐름을 내지 않음"
+detail = "흐름(가격 효과 제외)은 두 분기에 다 보고한 펀드만으로 잰다"
+kind = "data_gap"
+severity = "info"
+name_exempt = "N-PORT 섹터 모델의 값 철자(계획 §3, 8f) — 응답에 실려 오는 코드 그대로"

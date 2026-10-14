@@ -39,6 +39,7 @@
   import EarningsDateBlock from './blocks/EarningsDateBlock.svelte';
   import EarningsTrend from './blocks/EarningsTrend.svelte';
   import EvidenceBlock from './blocks/EvidenceBlock.svelte';
+  import FundHoldersBlock from './blocks/FundHoldersBlock.svelte';
   import MarketFlowBlock from './blocks/MarketFlowBlock.svelte';
   import NewsBlock from './blocks/NewsBlock.svelte';
   import OwnershipBlock from './blocks/OwnershipBlock.svelte';
@@ -97,6 +98,8 @@
   const cons = new InstrumentQuery<SectionReq>();
   const rel = new InstrumentQuery<SectionReq>();
   const evid = new InstrumentQuery<SectionReq>();
+  // 펀드 · ETF 보유(N-PORT, §26.1 · 26.2) — 주주 · 수급 두 절이 이 한 요청을 나눠 쓴다. 국장은 원천 수집 전이라 묻지 않는다(공백).
+  const funds = new InstrumentQuery<Extract<InstrumentRequest, { kind: 'fundHolders' }>>();
   const plan = new PlanTracker();
   // 기업 리포트(`ui.company_report.v1`, D1 가) — 리포트 줄이 있는 절이 화면 가까이 올 때 받는다. 요청(POST)은 [리포트 받기]로만.
   const report = new ReportTracker();
@@ -104,7 +107,7 @@
   const values = new ReportDataTracker();
 
   // ── 어떤 본문을 받을지 — 종목이 바뀌면 처음부터. 국장은 첫 화면 핵심 수치 띠가 투자자 금액을 읽어 수급 본문을 바로 받는다.
-  const NONE: Record<SectionNeed, boolean> = { financials: false, news: false, flow: false, consensus: false, relations: false, evidence: false, report: false };
+  const NONE: Record<SectionNeed, boolean> = { financials: false, news: false, flow: false, consensus: false, relations: false, evidence: false, report: false, nport: false };
   let need = $state<Record<SectionNeed, boolean>>({ ...NONE });
   let needFor = '';
   /** 이 종목의 필요 목록으로 — 종목이 바뀐 첫 부름만 비운다(효과 · 절의 `onneed` 어느 쪽이 먼저 돌아도 같은 결과). */
@@ -136,6 +139,7 @@
   const consReq = $derived(reqOf('consensus', need.consensus));
   const relReq = $derived(reqOf('relations', need.relations));
   const evidReq = $derived(reqOf('evidence', need.evidence));
+  const fundsReq = $derived(mkt === 'US' && symbol && need.nport ? { kind: 'fundHolders' as const, market: mkt, symbol } : null);
   $effect(() => head.set(headReq));
   $effect(() => fin.set(finReq));
   $effect(() => news.set(newsReq));
@@ -143,6 +147,7 @@
   $effect(() => cons.set(consReq));
   $effect(() => rel.set(relReq));
   $effect(() => evid.set(evidReq));
+  $effect(() => funds.set(fundsReq));
   $effect(() => {
     plan.set(mkt, symbol);
   });
@@ -651,6 +656,8 @@
               {@render bodyState(flow.state, flow.state.env?.data.content ? null : (flow.state.env?.data.blank_reason ?? null), '지분 공시', () => flowReq && flow.reload(flowReq))}
             {/if}
             <SectionValues slot={values.slot(mkt, symbol, 'shareholder')} sectionId="shareholder" market={mkt} liveTables={LIVE_TABLES.shareholder ?? []} onretry={() => values.retry(mkt, symbol, 'shareholder')} />
+            <!-- 13F 기관 보유(위 절 값) 바로 아래 — 두 집계가 다르다는 한 문장으로 시작(§26.1). -->
+            <FundHoldersBlock market={mkt} env={funds.state.env} error={funds.state.error} pending={funds.state.pending} since={funds.state.since} onretry={() => fundsReq && funds.reload(fundsReq)} />
             {#if rep}<ReportLine report={rep} sectionId="shareholder" market={mkt} tables={false} />{/if}
           </LazySection>
 
@@ -673,7 +680,7 @@
               <p class="dim">이 시장에 없는 항목: 투자자별 수급(외국인·기관·개인 — 미국은 공개 원천 없음)</p>
             {/if}
             {#if flowBody}
-              <MarketFlowBlock body={flowBody} market={mkt} />
+              <MarketFlowBlock body={flowBody} market={mkt} funds={funds.state} onfunds={() => jump('shareholder')} />
             {:else}
               {@render bodyState(flow.state, flow.state.env?.data.content ? null : (flow.state.env?.data.blank_reason ?? null), '수급', () => flowReq && flow.reload(flowReq))}
             {/if}
