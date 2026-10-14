@@ -1972,8 +1972,9 @@ fn storage(error: rusqlite::Error) -> PackagesError {
     PackagesError::Storage(error.into())
 }
 
-/// A read-only connection to a `runtime.sqlite` of this build's generation.
-fn inspect(path: &Path) -> Result<Connection, PackagesError> {
+/// A read-only connection to a `runtime.sqlite` of this build's generation (also `stockctl lots`,
+/// `crate::lots`).
+pub(crate) fn inspect(path: &Path) -> Result<Connection, PackagesError> {
     let conn =
         Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(storage)?;
     let found: i64 = conn
@@ -2088,13 +2089,15 @@ fn open_existing_writer(path: &Path, now_ns: i64) -> Result<WriterConnection, Pa
 /// dropped without it — a panic unwinding through the command — `Drop`
 /// releases it, so an aborted command does not leave the file claimed by a
 /// process that is about to exit.
-struct Claim {
-    writer: WriterConnection,
+pub(crate) struct Claim {
+    /// The writer, under the claimed lease.
+    pub(crate) writer: WriterConnection,
     released: bool,
 }
 
 impl Claim {
-    fn release(mut self) -> Result<(), DomainError> {
+    /// Releases the lease, and says how that went.
+    pub(crate) fn release(mut self) -> Result<(), DomainError> {
         self.released = true;
         self.writer.release_lease()
     }
@@ -2126,12 +2129,7 @@ fn with_writer<T>(
     command: impl FnOnce(&mut WriterConnection, i64) -> Result<T, PackagesError>,
 ) -> Result<T, PackagesError> {
     let path = existing_database(state_dir)?;
-    require_released(&inspect(&path)?)?;
-    let at = now(clock)?;
-    let mut claim = Claim {
-        writer: open_existing_writer(&path, at)?,
-        released: false,
-    };
+    let (mut claim, at) = claim_runtime_writer(&path, clock)?;
     let outcome = command(&mut claim.writer, at);
     match claim.release() {
         Ok(()) => outcome,
@@ -2143,6 +2141,23 @@ fn with_writer<T>(
             error,
         }),
     }
+}
+
+/// Claims the existing `runtime.sqlite` at `path` as its writer — a released lease only, of this
+/// build's generation, never created — at a clock reading taken immediately before the claim,
+/// and returns the claim with that instant (the module doc's rules; [`with_writer`] and
+/// `stockctl lots`, `crate::lots`). The caller releases it ([`Claim::release`]).
+pub(crate) fn claim_runtime_writer(
+    path: &Path,
+    clock: &dyn LeaseClock,
+) -> Result<(Claim, i64), PackagesError> {
+    require_released(&inspect(path)?)?;
+    let at = now(clock)?;
+    let claim = Claim {
+        writer: open_existing_writer(path, at)?,
+        released: false,
+    };
+    Ok((claim, at))
 }
 
 #[cfg(test)]
