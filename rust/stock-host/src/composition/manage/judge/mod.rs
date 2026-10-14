@@ -32,6 +32,7 @@ mod bar;
 mod clock;
 mod close;
 mod closed;
+mod drain;
 mod effect;
 mod ext;
 mod human;
@@ -64,6 +65,7 @@ pub(super) use bar::bar_tick;
 pub(super) use clock::clock_tick;
 pub(super) use close::close_tick;
 pub(super) use closed::closed_tick;
+pub(super) use drain::drain_tick;
 pub(super) use ext::ext_tick;
 pub(super) use human::human_tick;
 pub(super) use kill::kill_tick;
@@ -216,6 +218,10 @@ impl Judgment {
             let read = resolve::<lot::LotCtx<'static>>(catalogue, Extended::ID, event, predicates)?;
             reads.insert((Extended::ID, event), read);
         }
+        // The drain: each rung's working order.
+        let predicates = set.ladder.predicates_for(Some("drain"));
+        let read = resolve::<rung::RungCtx<'static>>(catalogue, Ladder::ID, "drain", predicates)?;
+        reads.insert((Ladder::ID, "drain"), read);
         // The kill: the re-arm latch.
         let predicates = set.ladder_rearm.predicates_for(Some("kill"));
         let read = resolve::<lot::LotCtx<'static>>(catalogue, LadderRearm::ID, "kill", predicates)?;

@@ -1290,6 +1290,26 @@ pub enum CancelReason {
 }
 
 impl CancelReason {
+    /// Every reason, for the code a table row names.
+    pub const ALL: [CancelReason; 16] = [
+        CancelReason::KillRestingBuy,
+        CancelReason::DrainRestingBuy,
+        CancelReason::ExitWithdrawsBuy,
+        CancelReason::ProtectCancelFirst,
+        CancelReason::MainWithdrawsLegs,
+        CancelReason::PyramidWithdrawsPlan,
+        CancelReason::AddOutOfProfit,
+        CancelReason::AddWindowClosed,
+        CancelReason::AddViHalt,
+        CancelReason::EntryHoldWithdrawn,
+        CancelReason::DisclosureWarnFreeze,
+        CancelReason::EntryWindowClosed,
+        CancelReason::EntryViHalt,
+        CancelReason::LegWindowClosed,
+        CancelReason::EntryUnfilledCancelled,
+        CancelReason::KillScopeRestingBuy,
+    ];
+
     /// Stable contract string: the `CancelRequest::reason` the runner sends.
     pub const fn code(self) -> &'static str {
         match self {
@@ -3934,23 +3954,11 @@ impl ManageRuntime {
         if ids.is_empty() {
             return Ok(ManageBatch::default());
         }
-        self.run(seq, Some(at.decision_at_ns()), |work| {
+        let now = at.decision_at_ns();
+        self.run(seq, Some(now), |work| {
             for id in &ids {
                 let mut lot = work.take(id)?;
-                let working: Vec<String> = lot
-                    .memory
-                    .buys
-                    .iter()
-                    .filter(|(_, track)| track.working())
-                    .map(|(intent_id, _)| intent_id.clone())
-                    .collect();
-                let mut result = Ok(());
-                for intent_id in &working {
-                    result = want_cancel(work, &mut lot, intent_id, CancelReason::DrainRestingBuy);
-                    if result.is_err() {
-                        break;
-                    }
-                }
+                let result = judge::drain_tick(work, &mut lot, now);
                 work.put(lot);
                 result?;
             }

@@ -26,7 +26,7 @@ use super::effect::{self, Feed, Issuer, Sell, Under};
 use super::lot::LotCtx;
 use super::memory::{exit_state, rearm_state, set_exit_state, set_rearm_state};
 use super::request::{SellClass, SellOrigin, SellRequest};
-use super::rung::{RungCtx, rungs};
+use super::rung::{RungCtx, RungRef, rungs};
 use super::{LotLanes, hold_unjudged, lot_sources, matrix};
 
 const EVENT: &str = "candidate_closed";
@@ -139,9 +139,9 @@ pub(in crate::composition::manage) fn closed_tick(
                     continue;
                 };
                 for action in &decision.actions {
-                    match action.verb {
-                        Verb::DiscardRung => discards.push(ctx.index),
-                        other => {
+                    match (action.verb, ctx.rung) {
+                        (Verb::DiscardRung, RungRef::Plan(index)) => discards.push(index),
+                        (other, _) => {
                             return Err(ManageError::Judgment(format!(
                                 "ladder.{}: `{}` is not acted on a closed scenario",
                                 decision.row,
