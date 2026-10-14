@@ -800,6 +800,20 @@ unknown = "skip"
 owner = "de"
 
 [[predicate]]
+name = "zone_watching"
+unknown = "skip"
+under_not = "judgment state the host always has (the zone memory's watched band): never unknown"
+owner = "de"
+note = "the zone machine watches a band (zone.resist Watching or Touched): the resistance side's breakout and rejection rows may fire this bar"
+
+[[predicate]]
+name = "support_awaiting_retest"
+unknown = "skip"
+under_not = "judgment state the host always has (the zone memory's broken band): never unknown"
+owner = "de"
+note = "a broken band waits for its retest (zone.support Broken)"
+
+[[predicate]]
 name = "m5_reclaim_band"
 unknown = "skip+note"
 owner = "8f"
@@ -1574,6 +1588,12 @@ name = "pyramid_size_notional_cap"
 unknown = "skip"
 owner = "de"
 note = "pyramid_size: the instrument's notional cap (the account's, or a ladder profile's own) leaves less than one share, or the capital base is unknown (NotionalCap)"
+
+[[predicate]]
+name = "pyramid_sizing_refused"
+unknown = "skip"
+owner = "de"
+note = "pyramid_size or cash_short refused its arithmetic (an overflow, the tick grid, free cash off the account's money scale): the add alone holds ADD_REFUSED with the refusal (g19r), the call and the lot's other decisions go on"
 
 [[predicate]]
 name = "pyramid_cash_short"

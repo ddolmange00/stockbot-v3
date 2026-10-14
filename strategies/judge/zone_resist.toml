@@ -9,7 +9,12 @@
 # touched band rejects (D1): band_touched counts this bar's touch, as zone_step sets the flag
 # before zone_decide. Event: bar (the trigger timeframe's closed bar - the zone machine
 # runs in bar_step); the M15 rows read m15_fresh. The breakout and the acted rejections revise the
-# scenario through compose (strengthen r1, weaken r3-r5; one writer).
+# scenario through compose (strengthen r1, weaken r3-r5 and r3w; one writer).
+#
+# The tag's zone_decide made one event a bar (lead 10-14 Q2, Q3): a watch does not start on a bar
+# the broken band's retest fires (r7, r8 - zone.support s1 excludes the other way round), and a
+# strong rejection over the average while a sell already works records and weakens only (r3w: no
+# sell, no take-profit waiting - the tag cleared it at once).
 
 [table]
 machine = "zone.resist"
@@ -58,7 +63,7 @@ code = "ZONE_REJECT_BEFORE_START"
 id = "r3"
 state = ["Watching", "Touched"]
 event = "bar"
-when = "band_touched AND m15_fresh AND m15_close_lt_band_lo_less_buffer AND machine_started AND band_strength_ge_tp_min AND close_gt_avg"
+when = "band_touched AND m15_fresh AND m15_close_lt_band_lo_less_buffer AND machine_started AND band_strength_ge_tp_min AND close_gt_avg AND NOT sell_working"
 next = "Idle"
 do = [
   "sell.discretionary(TAKE_PROFIT)",
@@ -70,12 +75,21 @@ do = [
 code = "PM_TP_ZONE_REJECT"
 
 [[row]]
+id = "r3w"
+state = ["Watching", "Touched"]
+event = "bar"
+when = "band_touched AND m15_fresh AND m15_close_lt_band_lo_less_buffer AND machine_started AND band_strength_ge_tp_min AND close_gt_avg AND sell_working"
+next = "Idle"
+do = ["record(ZONE_REJECT)", "emit(zone_strong)", "emit(zone_take_profit)"]
+code = "ZONE_REJECT"
+
+[[row]]
 id = "r4"
 state = ["Watching", "Touched"]
 event = "bar"
 when = "band_touched AND m15_fresh AND m15_close_lt_band_lo_less_buffer AND machine_started AND band_strength_ge_tp_min AND NOT close_gt_avg"
 next = "Idle"
-do = ["record(ZONE_REJECT)", "emit(zone_strong)"]
+do = ["record(ZONE_REJECT)", "emit(zone_strong)", "emit(zone_take_profit)"]
 code = "ZONE_REJECT"
 
 [[row]]
@@ -84,7 +98,16 @@ state = ["Watching", "Touched"]
 event = "bar"
 when = "band_touched AND m15_fresh AND m15_close_lt_band_lo_less_buffer AND machine_started AND NOT band_strength_ge_tp_min"
 next = "Idle"
-do = ["raise_stop(m15_swing_low_since_fill)", "record(ZONE_REJECT)", "emit(zone_trail)"]
+do = [
+  "raise_stop(m15_swing_low_since_fill)",
+  "record(ZONE_REJECT)",
+  "emit(zone_strong)",
+  "emit(zone_take_profit)",
+  "emit(zone_trail)",
+  "emit(zone_reject_raise_subsumed)",
+  "emit(zone_variant_stop)",
+  "emit(zone_reject_raise_under_stop)",
+]
 code = "PM_ZONE_REJECT"
 
 [[row]]
@@ -98,7 +121,7 @@ next = "Touched"
 id = "r7"
 state = ["Idle"]
 event = "bar"
-when = "band_present AND NOT band_is_support AND approach AND touched_now"
+when = "band_present AND NOT band_is_support AND approach AND touched_now AND NOT (support_awaiting_retest AND m5_reclaim_band)"
 next = "Touched"
 do = ["record(ZONE_WATCH)", "emit(zone_rev)", "emit(zone_lo)", "emit(zone_hi)", "emit(zone_strength)", "emit(zone_x)", "emit(zone_h)"]
 code = "ZONE_WATCH"
@@ -107,7 +130,7 @@ code = "ZONE_WATCH"
 id = "r8"
 state = ["Idle"]
 event = "bar"
-when = "band_present AND NOT band_is_support AND approach"
+when = "band_present AND NOT band_is_support AND approach AND NOT (support_awaiting_retest AND m5_reclaim_band)"
 next = "Watching"
 do = ["record(ZONE_WATCH)", "emit(zone_rev)", "emit(zone_lo)", "emit(zone_hi)", "emit(zone_strength)", "emit(zone_x)", "emit(zone_h)"]
 code = "ZONE_WATCH"

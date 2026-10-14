@@ -690,6 +690,15 @@ when = "class_pyramid AND pyramid_size_notional_cap"
 do = ["hold(NOTIONAL_CAP)"]
 code = "NOTIONAL_CAP"
 
+# A sizing whose arithmetic refused (an overflow, the tick grid, free cash off the money scale)
+# holds this add alone - never the call, never the lot's other decisions (lead 10-14, AGENTS 2).
+[[row]]
+id = "g19r"
+event = "request"
+when = "class_pyramid AND pyramid_sizing_refused"
+do = ["hold(ADD_REFUSED)"]
+code = "ADD_REFUSED"
+
 [[row]]
 id = "g19c"
 event = "request"

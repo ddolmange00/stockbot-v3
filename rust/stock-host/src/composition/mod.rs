@@ -38,6 +38,7 @@ pub mod quotes;
 pub mod ranks;
 pub mod regime_basis;
 pub mod regular_sessions;
+pub mod rest_coverage;
 pub mod runner;
 pub mod runner_facts;
 pub mod runner_inputs;

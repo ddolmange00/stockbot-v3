@@ -61,4 +61,4 @@ add = [
 ]
 
 strengthen = ["zone.resist.r1"]
-weaken = ["zone.resist.r3", "zone.resist.r4", "zone.resist.r5"]
+weaken = ["zone.resist.r3", "zone.resist.r3w", "zone.resist.r4", "zone.resist.r5"]
