@@ -50,7 +50,7 @@ use serde_json::{Value, json};
 use super::contract::{Bundle, Cause, Cell, Column, Row, SECTIONS, Table, Unit};
 
 /// The layout's revision: bumped with any change of a table, a row or a column.
-pub const LAYOUT_REVISION: &str = "report-layout.2026-10-14.1";
+pub const LAYOUT_REVISION: &str = "report-layout.2026-10-14.2";
 
 /// The layout document's schema ([`document`]).
 pub const LAYOUT_SCHEMA: &str = "report_layout.v1";
@@ -423,6 +423,8 @@ const EARNINGS_QUALITY: &[Field] = &[
         CellKind::Multiple,
     ),
     f("interest_coverage", "이자보상배율", CellKind::Multiple),
+    f("debt_ratio", "부채비율", CellKind::Pct),
+    f("current_ratio", "유동비율", CellKind::Pct),
     f(
         "net_debt_to_ebitda",
         "순차입금 / EBITDA",
@@ -922,7 +924,7 @@ pub const TABLES: &[TableSpec] = &[
         title: "피어 비교 (첫 행 = 이 종목)",
         render: Render::List,
         markets: Markets::Both,
-        inputs: &["peers", "valuation"],
+        inputs: &["peers", "valuation", "quote", "financials_annual"],
         columns: Columns::Fixed { columns: PEER_COLS },
         rows: Rows::Keyed {
             key: "ticker",

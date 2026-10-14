@@ -7375,6 +7375,16 @@
           },
           {
             "cells": [],
+            "id": "debt_ratio",
+            "label": "부채비율"
+          },
+          {
+            "cells": [],
+            "id": "current_ratio",
+            "label": "유동비율"
+          },
+          {
+            "cells": [],
             "id": "net_debt_to_ebitda",
             "label": "순차입금 / EBITDA"
           },
@@ -7833,7 +7843,9 @@
         "id": "peers",
         "inputs": [
           "peers",
-          "valuation"
+          "valuation",
+          "quote",
+          "financials_annual"
         ],
         "note": "같은 업종에서 시가총액이 가까운 순 · 현재값 비교(스냅샷 2026-10-13)",
         "rows": [

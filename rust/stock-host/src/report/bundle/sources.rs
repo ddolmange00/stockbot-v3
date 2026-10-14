@@ -37,6 +37,42 @@ pub struct Peer {
     pub pbr: Option<f64>,
     /// Market cap.
     pub market_cap: Option<f64>,
+    /// PSR (market cap / the latest annual revenue).
+    pub psr: Option<f64>,
+    /// ROE % (the latest annual net income / equity).
+    pub roe: Option<f64>,
+    /// Operating margin % (the latest annual).
+    pub operating_margin: Option<f64>,
+    /// Revenue YoY % (the latest annual, as filed).
+    pub revenue_yoy: Option<f64>,
+}
+
+/// The latest annual period of a stage-1 document's `financial_periods`: `(revenue, operating
+/// profit, net income, equity, revenue YoY %)`, amounts in base units.
+fn latest_annual(doc: &Map<String, Value>) -> Option<[Option<f64>; 5]> {
+    let periods = doc.get("financial_periods")?.as_array()?;
+    let latest = periods
+        .iter()
+        .filter(|p| p.get("period_type").and_then(Value::as_str) == Some("ANNUAL"))
+        .max_by_key(|p| {
+            p.get("fiscal_year")
+                .and_then(Value::as_i64)
+                .unwrap_or(i64::MIN)
+        })?;
+    let unit = latest.get("unit").and_then(Value::as_f64).unwrap_or(1.0);
+    let field = |key: &str| {
+        latest
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+    };
+    Some([
+        field("revenue").map(|v| v * unit),
+        field("operating_profit").map(|v| v * unit),
+        field("net_income").map(|v| v * unit),
+        field("total_equity").map(|v| v * unit),
+        field("revenue_yoy_pct"),
+    ])
 }
 
 /// Everything a bundle reads, or why not.
@@ -606,12 +642,23 @@ fn read_peers(
         let Ok(Some(doc)) = snapshot.document(id) else {
             continue;
         };
+        let market_cap = row.number("market_cap");
+        let [revenue, operating, net_income, equity, revenue_yoy] =
+            latest_annual(&doc).unwrap_or([None; 5]);
+        let ratio = |num: Option<f64>, den: Option<f64>| match (num, den) {
+            (Some(n), Some(d)) if d > 0.0 => Some(n / d),
+            _ => None,
+        };
         peers.push(Peer {
             symbol: (*id).to_owned(),
             name: text(&doc, &["identity", "name"]).unwrap_or(*id).to_owned(),
             per: number(&doc, &["valuation", "per"]),
             pbr: number(&doc, &["valuation", "pbr"]),
-            market_cap: row.number("market_cap"),
+            market_cap,
+            psr: ratio(market_cap, revenue),
+            roe: ratio(net_income, equity).map(|v| v * 100.0),
+            operating_margin: ratio(operating, revenue).map(|v| v * 100.0),
+            revenue_yoy,
         });
     }
     if peers.is_empty() {
