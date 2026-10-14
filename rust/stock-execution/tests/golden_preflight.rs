@@ -244,8 +244,19 @@ fn fresh_quote(quality: Quality, as_of_ns: i64) -> PreflightQuote {
     .expect("quote")
 }
 
+/// Complete live approval for the fixture account (`STAGE-BOUNDARIES.md` §9-2:
+/// ON is per account).
 fn full_approval() -> ApprovalEvidence {
-    ApprovalEvidence::new(true, true, Some("owner"))
+    ApprovalEvidence::new(true, true, Some("owner")).for_account(ACCOUNT_ID)
+}
+
+/// The fixture account declared live (`enable_trading`) with its ON off or
+/// unreadable (`confirm_live` false), and whether execd's book holds a lot a
+/// live order filled in the fixture pair.
+fn live_off(live_holding: bool) -> ApprovalEvidence {
+    ApprovalEvidence::new(true, false, None)
+        .for_account(ACCOUNT_ID)
+        .with_live_holding(live_holding)
 }
 
 /// A complete KIS paper authority for the fixture account.
@@ -946,6 +957,9 @@ fn a_blank_approver_is_no_approver() {
 #[test]
 fn either_missing_live_flag_denies() {
     for approval in [
+        ApprovalEvidence::new(false, true, Some("owner")).for_account(ACCOUNT_ID),
+        ApprovalEvidence::new(true, false, Some("owner")).for_account(ACCOUNT_ID),
+        // Unscoped, as before evidence named its account: still refused.
         ApprovalEvidence::new(false, true, Some("owner")),
         ApprovalEvidence::new(true, false, Some("owner")),
     ] {
@@ -959,6 +973,178 @@ fn either_missing_live_flag_denies() {
         };
         assert_eq!(case.deny().reason, DenyReason::ApprovalMissing);
     }
+}
+
+/// ON is per account: complete evidence that names no account, or another
+/// account, is no approval for this one — live refused WITHOUT approval
+/// evidence for the intent's own account.
+#[test]
+fn live_approval_of_no_account_or_another_account_is_refused() {
+    for (why, approval) in [
+        ("unscoped", ApprovalEvidence::new(true, true, Some("owner"))),
+        (
+            "another account",
+            ApprovalEvidence::new(true, true, Some("owner")).for_account("ACC-KR-2"),
+        ),
+        (
+            "the account label padded",
+            ApprovalEvidence::new(true, true, Some("owner")).for_account(&format!(" {ACCOUNT_ID}")),
+        ),
+        (
+            "a blank account",
+            ApprovalEvidence::new(true, true, Some("owner")).for_account("  "),
+        ),
+    ] {
+        for mode in [ExecutionMode::LimitedLive, ExecutionMode::ProductionLive] {
+            let case = Case {
+                intent: IntentSpec {
+                    execution_mode: mode,
+                    ..IntentSpec::base()
+                },
+                approval: approval.clone(),
+                ..Case::base()
+            };
+            let deny = case.deny();
+            assert_eq!(
+                deny.reason,
+                DenyReason::ApprovalMissing,
+                "{why} {}",
+                mode.code()
+            );
+            assert_eq!(deny.reason.check(), Some(CheckId::ModeApproval));
+        }
+    }
+}
+
+/// OFF (or an ON that cannot be read) stops new risk and never the protection
+/// of a held lot (`AGENTS.md` §2): on a declared live account whose book holds
+/// a live-filled lot of the pair, an order that adds no risk is routed to the
+/// broker carrying `LIVE_APPROVAL_RISK_REDUCING_ONLY`.
+#[test]
+fn a_live_sell_of_a_held_lot_passes_while_the_account_is_off() {
+    for purpose in [Purpose::ProtectiveExit, Purpose::Exit, Purpose::Reduce] {
+        let case = Case {
+            intent: IntentSpec {
+                execution_mode: ExecutionMode::LimitedLive,
+                ..IntentSpec::sell(purpose)
+            },
+            approval: live_off(true),
+            ..Case::base()
+        };
+        let permit = case.permit();
+        assert_eq!(permit.route, Route::Broker, "{}", purpose.code());
+        assert!(
+            permit
+                .warnings
+                .contains(&Warn::LiveApprovalRiskReducingOnly),
+            "{:?}",
+            permit.warnings
+        );
+        assert_eq!(permit.checks, CheckId::ALL);
+    }
+}
+
+/// The carve-out is narrow: new risk is refused while OFF even on a held lot,
+/// a sell is refused when the book holds no live-filled lot of the pair, and an
+/// account that is not a declared live account refuses even a held lot's sell.
+#[test]
+fn live_refused_without_approval_beyond_the_held_lot_carve_out() {
+    let cases = [
+        (
+            "new risk on a held lot, OFF",
+            IntentSpec {
+                execution_mode: ExecutionMode::LimitedLive,
+                ..IntentSpec::base()
+            },
+            live_off(true),
+        ),
+        (
+            "a sell with no live-filled lot, OFF",
+            IntentSpec {
+                execution_mode: ExecutionMode::LimitedLive,
+                ..IntentSpec::sell(Purpose::ProtectiveExit)
+            },
+            live_off(false),
+        ),
+        (
+            "a held lot's sell on an undeclared account",
+            IntentSpec {
+                execution_mode: ExecutionMode::LimitedLive,
+                ..IntentSpec::sell(Purpose::ProtectiveExit)
+            },
+            ApprovalEvidence::new(false, false, None)
+                .for_account(ACCOUNT_ID)
+                .with_live_holding(true),
+        ),
+        (
+            "a held lot's sell on another account's evidence",
+            IntentSpec {
+                execution_mode: ExecutionMode::ProductionLive,
+                ..IntentSpec::sell(Purpose::ProtectiveExit)
+            },
+            ApprovalEvidence::new(true, false, None)
+                .for_account("ACC-KR-2")
+                .with_live_holding(true),
+        ),
+    ];
+    for (why, intent, approval) in cases {
+        let case = Case {
+            intent,
+            approval,
+            ..Case::base()
+        };
+        assert_eq!(case.deny().reason, DenyReason::ApprovalMissing, "{why}");
+    }
+}
+
+/// With complete evidence for its account a live order needs no carve-out:
+/// no warning, whatever the book holds.
+#[test]
+fn a_live_sell_with_the_account_on_carries_no_carve_out_warning() {
+    let case = Case {
+        intent: IntentSpec {
+            execution_mode: ExecutionMode::LimitedLive,
+            ..IntentSpec::sell(Purpose::ProtectiveExit)
+        },
+        approval: full_approval().with_live_holding(true),
+        ..Case::base()
+    };
+    let permit = case.permit();
+    assert_eq!(permit.route, Route::Broker);
+    assert!(
+        !permit
+            .warnings
+            .contains(&Warn::LiveApprovalRiskReducingOnly),
+        "{:?}",
+        permit.warnings
+    );
+}
+
+/// A venue takes the modes of its kind only: the paper venue `PAPER`, the live
+/// venue the two real-money modes, and nothing takes a counterfactual mode.
+#[test]
+fn a_broker_venue_takes_only_its_own_modes() {
+    use stock_execution::preflight::BrokerVenue;
+    assert_eq!(
+        BrokerVenue::ALL.map(BrokerVenue::code),
+        ["KIS_PAPER", "TOSS"]
+    );
+    for mode in ExecutionMode::ALL {
+        assert_eq!(
+            BrokerVenue::KisPaper.takes(mode),
+            mode == ExecutionMode::Paper,
+            "{}",
+            mode.code()
+        );
+        assert_eq!(
+            BrokerVenue::Toss.takes(mode),
+            mode.is_real_money(),
+            "{}",
+            mode.code()
+        );
+    }
+    assert!(BrokerVenue::Toss.is_live() && !BrokerVenue::Toss.is_paper());
+    assert!(BrokerVenue::KisPaper.is_paper() && !BrokerVenue::KisPaper.is_live());
 }
 
 // ─────────────────────── check 5 — PAPER × paper venue authority
@@ -1046,6 +1232,10 @@ fn an_incomplete_paper_authority_is_no_authority() {
         (
             "another account",
             PaperVenueAuthority::new(PaperVenue::KisPaper, "ACC-KR-2", true, Some("owner")),
+        ),
+        (
+            "a live venue",
+            PaperVenueAuthority::new(PaperVenue::Toss, ACCOUNT_ID, true, Some("owner")),
         ),
         (
             "the account label padded",
@@ -2272,6 +2462,7 @@ fn warn_codes_are_the_documented_vocabulary() {
             "QUOTE_ABSENT",
             "QUOTE_PAST_TOLERANCE",
             "QUOTE_UNHEALTHY",
+            "LIVE_APPROVAL_RISK_REDUCING_ONLY",
         ]
     );
     for warn in Warn::ALL {

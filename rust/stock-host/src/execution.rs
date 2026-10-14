@@ -5,6 +5,9 @@ mod execd;
 pub mod extended_hours;
 mod kill_source;
 pub mod kis_venue;
+// The per-account live approval (ON) a live venue's preflight reads
+// (STAGE-BOUNDARIES 9-2): `human.sqlite` `live_account_approvals`, read only.
+pub mod live_approval;
 pub mod market_feed;
 // The one-name paper test (`src/bin/kis-paper-one-name.rs`): only the build
 // with the order sender has it.
@@ -15,6 +18,9 @@ mod shadow_adapter;
 pub mod share_actions;
 mod storage;
 mod tick;
+// The Toss live venue (STAGE-BOUNDARIES 9-4): logic always built; its client
+// I/O (`toss_venue::api`) only with the `toss-live` feature.
+pub mod toss_venue;
 mod view;
 
 use rusqlite::{Connection, OptionalExtension};
@@ -172,10 +178,14 @@ pub struct IntentHandoff {
 }
 impl IntentHandoff {
     /// The plan and the order agree, and the mode is one this build drives:
-    /// the three counterfactual modes, and `PAPER` — which is sent to a
-    /// broker's simulated venue only through [`BrokerAdapter`] and its own
-    /// authority (`DurableExecution::drive_broker`); every other drive refuses
-    /// it. The live modes stay refused here.
+    /// the three counterfactual modes, `PAPER` — sent to a broker's simulated
+    /// venue only through [`BrokerAdapter`] and its own authority
+    /// (`DurableExecution::drive_broker`) — and the two live modes, sent to a
+    /// live venue only through [`BrokerAdapter`] under the account's live
+    /// approval (`DurableExecution::drive_live`, preflight check 5,
+    /// `STAGE-BOUNDARIES.md` §9-2). Every other drive refuses both; the
+    /// runtime hands a plan off live only for an account it declares live
+    /// (`commit_tick`), never a whole tick.
     pub(crate) fn validate(&self) -> Result<()> {
         if self.plan.order()? != self.order
             || !matches!(
@@ -184,6 +194,8 @@ impl IntentHandoff {
                     | ExecutionMode::Shadow
                     | ExecutionMode::LiveDryRun
                     | ExecutionMode::Paper
+                    | ExecutionMode::LimitedLive
+                    | ExecutionMode::ProductionLive
             )
         {
             return Err(invalid("handoff mismatch or broker write mode disabled"));
@@ -622,15 +634,18 @@ impl VenueDeny {
 /// which stays a non-network seam, so the Shadow and live-dry paths cannot
 /// reach a send by type.
 ///
-/// Only `DurableExecution::drive_broker` calls it, for a `PAPER` intent whose
-/// preflight (`stock_execution::preflight_with_paper`) routed it to
-/// [`stock_execution::Route::Broker`] on a [`stock_execution::PaperVenueAuthority`]
-/// the deployment's environment loader made. The adapter is the one place the
-/// broker account number lives; nothing it returns carries it.
+/// Only `DurableExecution::drive_broker` / `drive_live` call it: for a `PAPER`
+/// intent whose preflight (`stock_execution::preflight_with_paper`) routed it
+/// to [`stock_execution::Route::Broker`] on a
+/// [`stock_execution::PaperVenueAuthority`] the deployment's environment loader
+/// made, or for a live intent routed there on its account's
+/// [`stock_execution::ApprovalEvidence`]. A venue takes only the modes of its
+/// kind ([`stock_execution::BrokerVenue::takes`]). The adapter is the one place
+/// the broker account number lives; nothing it returns carries it.
 pub trait BrokerAdapter {
-    /// The simulated venue this adapter sends to — the value
+    /// The venue this adapter sends to — the value
     /// `execution_broker_submits.venue` records.
-    fn venue(&self) -> stock_execution::PaperVenue;
+    fn venue(&self) -> stock_execution::BrokerVenue;
 
     /// Whether the venue takes this order at all (a capability of the venue,
     /// judged before preflight). `purpose` lets a venue refuse new risk and
@@ -640,6 +655,25 @@ pub trait BrokerAdapter {
     ///
     /// The venue's refusal.
     fn admit(&self, order: &OrderIntent, purpose: Purpose) -> std::result::Result<(), VenueDeny>;
+
+    /// [`BrokerAdapter::admit`] with the plan's reservation price — the bound
+    /// a `MARKET` order's cash was reserved at, for a venue that holds new
+    /// risk to a notional cap (the live venue's `[[live]]` caps). The default
+    /// is [`BrokerAdapter::admit`]: a venue without caps decides as it always
+    /// did.
+    ///
+    /// # Errors
+    ///
+    /// The venue's refusal.
+    fn admit_planned(
+        &self,
+        order: &OrderIntent,
+        purpose: Purpose,
+        reservation_price: Option<Price>,
+    ) -> std::result::Result<(), VenueDeny> {
+        let _ = reservation_price;
+        self.admit(order, purpose)
+    }
 
     /// The request the venue would send for `order`, with every broker
     /// account field masked — the `execution_would_submits` payload. A
@@ -840,6 +874,20 @@ pub(crate) fn load(conn: &Connection, id: &str) -> Result<(IntentHandoff, OrderR
         return Err(invalid("record/handoff mismatch"));
     }
     Ok((handoff, record))
+}
+/// Whether execd's book holds, for `account` and `instrument`, a buy a live
+/// order filled (any part of it) — the ground on which preflight check 5 lets
+/// an order adding no risk go while the account's ON is off or does not read
+/// (`stock_execution::ApprovalEvidence::with_live_holding`, `AGENTS.md` §2).
+/// Read from execd's own `orders`, never from the approval ledger.
+pub(crate) fn live_holding(conn: &Connection, account: &str, instrument: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM orders WHERE account_id=?1 AND instrument_id=?2 \
+         AND side='BUY' AND filled_qty_raw > 0 \
+         AND execution_mode IN ('LIMITED_LIVE','PRODUCTION_LIVE'))",
+        rusqlite::params![account, instrument],
+        |r| r.get(0),
+    )?)
 }
 pub(crate) fn fresh(conn: &Connection, account: &str, instrument: &str, now: i64) -> Result<bool> {
     Ok(conn.query_row("SELECT state='MATCHED' AND observed_at_ns <= ?3 AND valid_until_ns >= ?3 FROM execution_truth WHERE account_id=?1 AND instrument_id=?2",

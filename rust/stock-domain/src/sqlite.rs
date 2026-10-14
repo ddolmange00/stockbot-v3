@@ -164,7 +164,8 @@ pub const RECEIPT_RETENTION_DDL: &str = include_str!("../migrations/receipt_rete
 pub const EXECUTION_CHAIN_DDL: &str = include_str!("../migrations/execution_chain.sql");
 /// Runtime capital and lot-consumer persistence.
 pub const RUNTIME_EXECUTION_DDL: &str = include_str!("../migrations/runtime_execution.sql");
-/// Execd persist-before-adapter evidence; physical submission remains disabled.
+/// Execd persist-before-adapter evidence and the broker submit ledger (paper and
+/// live venues, generation 9).
 pub const EXECD_EXECUTION_DDL: &str = include_str!("../migrations/execd_execution.sql");
 /// Runtime observability: the IMP-90 soak sample series and the alert ledger.
 pub const OBSERVABILITY_DDL: &str = include_str!("../migrations/observability.sql");
@@ -434,16 +435,32 @@ pub const EXECUTION_DDL: &str = concat!(
 /// CHECK changes are table rewrites in [`migrate::EXECUTION_MIGRATIONS`]; a
 /// generation-7 build refuses a generation-8 file, whose `PAPER` rows it cannot
 /// parse, and the 4 → 5 step now uses a frozen generation-5 copy of the DDL.
-pub const EXECUTION_SCHEMA_VERSION: i64 = 8;
+///
+/// Generation 9 admits the live venue (`plan/impl/STAGE-BOUNDARIES.md` §9-4,
+/// 정민님 2026-10-14): `execution_would_submits.mode` gains `LIMITED_LIVE` and
+/// `PRODUCTION_LIVE`, `real_submit_count` may exceed zero on those rows as on a
+/// `PAPER` one, and `execution_broker_submits.venue` gains `TOSS`. Both are table
+/// rebuilds carrying every row unchanged
+/// (`migrate::EXECUTION_MIGRATIONS` 8 → 9); the 7 → 8 step now uses a frozen
+/// generation-8 copy of [`EXECD_EXECUTION_DDL`]. A generation-8 build refuses a
+/// generation-9 file, so a binary rollback across it needs the pre-migration copy
+/// of `execution.sqlite`. Nothing here sends anything: a live order still needs
+/// the account's ON evidence at preflight check 5.
+pub const EXECUTION_SCHEMA_VERSION: i64 = 9;
 
 /// DDL for `human.sqlite`.
 pub const HUMAN_CONTROL_DDL: &str = include_str!("../migrations/human_control.sql");
+/// The per-account live approval ledger of `human.sqlite`
+/// (`migrations/human_live.sql`, generation 4, `plan/impl/STAGE-BOUNDARIES.md`
+/// §9-2): one append-only row per accepted `LIVE_ENABLE` / `LIVE_DISABLE`.
+pub const HUMAN_LIVE_DDL: &str = include_str!("../migrations/human_live.sql");
 /// Atomic runtime command receipts and account controls.
 pub const RUNTIME_CONTROL_DDL: &str = include_str!("../migrations/runtime_control.sql");
 /// Human schema, including the append-only kernel journal.
 pub const HUMAN_DDL: &str = concat!(
     include_str!("../migrations/human.sql"),
     include_str!("../migrations/human_control.sql"),
+    include_str!("../migrations/human_live.sql"),
 );
 /// Schema generation of [`HUMAN_DDL`].
 ///
@@ -455,7 +472,14 @@ pub const HUMAN_DDL: &str = concat!(
 /// and only its number was left behind. The number is corrected here, and
 /// [`migrate::HUMAN_MIGRATIONS`] carries a generation-1 file forward rather than
 /// letting it open into a `no such column: heartbeat_ns`.
-pub const HUMAN_SCHEMA_VERSION: i64 = 3;
+///
+/// Generation 4 adds [`HUMAN_LIVE_DDL`] (`live_account_approvals`, the
+/// per-account ON/OFF ledger execd's preflight check 5 reads,
+/// `plan/impl/STAGE-BOUNDARIES.md` §9-2): additive and empty at migration — no
+/// approval is invented; every account starts OFF. A generation-3 build refuses
+/// the file afterwards, so a binary rollback across it needs the pre-migration
+/// copy of `human.sqlite`.
+pub const HUMAN_SCHEMA_VERSION: i64 = 4;
 
 /// How long a lease stays valid without a heartbeat refresh: 30.000s.
 ///

@@ -1,0 +1,477 @@
+//! Live execution goldens (`plan/impl/STAGE-BOUNDARIES.md` §9-1, §9-2, §9-4):
+//! the one-send path `paper_execution.rs` pins, on a live venue (`TOSS`),
+//! through `HostService::drive_live_execution` under the account's ON evidence.
+//!
+//! What these pin is that the live layers refuse **without approval evidence
+//! for the account** and nothing else: a live intent is handed off only for a
+//! declared live account, never simulated, never sent through a paper venue,
+//! never sent without that account's ON (another account's ON is none), sent
+//! once with ON — and that OFF stops new risk while a held live lot's
+//! protective sell still goes (`AGENTS.md` §2). The broker is scripted data: no
+//! network, no credential.
+
+#[path = "support/world.rs"]
+mod world;
+
+use stock_domain::exec_mode::ExecutionMode;
+use stock_execution::{
+    ApprovalEvidence, BrokerVenue, OrderEvent, OrderIntent, OrderRecord, PaperVenue,
+    PaperVenueAuthority,
+};
+use stock_host::execution::{
+    BrokerAdapter, BrokerCancelOutcome, BrokerSubmitOutcome, CrashPoint, VenueDeny,
+};
+use stock_host::service::HostError;
+use stock_position::{FillId, OrderId, Purpose, Side};
+use stock_runtime::lifecycle::ServiceKind as K;
+use world::*;
+
+/// A scripted broker of either kind of venue.
+struct ScriptedVenue {
+    venue: BrokerVenue,
+    answers: Vec<BrokerSubmitOutcome>,
+    sends: usize,
+}
+
+impl ScriptedVenue {
+    fn toss(answers: Vec<BrokerSubmitOutcome>) -> ScriptedVenue {
+        ScriptedVenue {
+            venue: BrokerVenue::Toss,
+            answers,
+            sends: 0,
+        }
+    }
+
+    fn toss_accepting(order_id: &str) -> ScriptedVenue {
+        ScriptedVenue::toss(vec![BrokerSubmitOutcome::Accepted {
+            broker_order_id: OrderId::new(order_id).unwrap(),
+            msg_cd: String::new(),
+            broker_org_no: None,
+        }])
+    }
+}
+
+impl BrokerAdapter for ScriptedVenue {
+    fn venue(&self) -> BrokerVenue {
+        self.venue
+    }
+
+    fn admit(&self, _order: &OrderIntent, _purpose: Purpose) -> Result<(), VenueDeny> {
+        Ok(())
+    }
+
+    fn payload(&mut self, order: &OrderIntent) -> Result<serde_json::Value, String> {
+        Ok(serde_json::json!({
+            "path": "/api/v1/orders",
+            "account": "<accountSeq masked>",
+            "body": {"symbol": "005930", "quantity": order.qty().raw().to_string()},
+        }))
+    }
+
+    fn submit(&mut self, _order: &OrderIntent, _now_ns: i64) -> BrokerSubmitOutcome {
+        let index = self.sends.min(self.answers.len() - 1);
+        self.sends += 1;
+        self.answers[index].clone()
+    }
+
+    fn cancel(&mut self, record: &OrderRecord, _now_ns: i64) -> BrokerCancelOutcome {
+        BrokerCancelOutcome::Answered(vec![OrderEvent::CancelAck {
+            cancelled_qty: record.remaining(),
+        }])
+    }
+}
+
+/// The fixture account's ON: declared and approved, for that account only.
+fn on() -> ApprovalEvidence {
+    ApprovalEvidence::new(true, true, Some("owner")).for_account(ACCOUNT_KR)
+}
+
+/// The fixture account declared live, its ON off (or unreadable).
+fn off() -> ApprovalEvidence {
+    ApprovalEvidence::new(true, false, None).for_account(ACCOUNT_KR)
+}
+
+/// Reconciles the account flat, declares it live and hands off one
+/// `LIMITED_LIVE` BUY of `shares`.
+fn live_buy(world: &mut World, intent: &str, shares: i64) -> String {
+    world.initialize(&kr());
+    world.reconcile(ACCOUNT_KR, 0, Vec::new());
+    world
+        .runtime()
+        .declare_live_accounts([ACCOUNT_KR.to_string()]);
+    let revision = world.account_revision(ACCOUNT_KR);
+    let id = world
+        .submit_as(
+            plan(
+                "W01",
+                intent,
+                "lot-1",
+                &kr(),
+                Side::Buy,
+                shares,
+                Purpose::Add,
+                revision,
+                0,
+                10,
+            ),
+            ExecutionMode::LimitedLive,
+        )
+        .unwrap();
+    world.pump();
+    id
+}
+
+fn drive_live(
+    world: &mut World,
+    intent: &str,
+    broker: &mut ScriptedVenue,
+    approval: &ApprovalEvidence,
+) -> Result<(), HostError> {
+    let mut preflight = ScriptAdapter::new(vec![Err("a live order is never simulated".into())]);
+    let now = world.tick();
+    let result = world.execd().drive_live_execution(
+        intent,
+        &mut preflight,
+        broker,
+        approval,
+        now,
+        CrashPoint::None,
+    );
+    assert_eq!(
+        preflight.calls, 0,
+        "the preflight adapter is never asked to simulate"
+    );
+    result
+}
+
+fn attempt_count(world: &World, intent: &str) -> i64 {
+    world.count(
+        K::Execd,
+        &format!("SELECT count(*) FROM execution_broker_submits WHERE intent_id='{intent}'"),
+    )
+}
+
+fn event_json(world: &World, intent: &str, kind: &str) -> String {
+    let db = world.db(K::Execd);
+    let mut stmt = db
+        .prepare("SELECT event_json FROM execution_events WHERE intent_id=?1 ORDER BY causal_seq")
+        .unwrap();
+    let rows: Vec<String> = stmt
+        .query_map([intent], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    rows.into_iter()
+        .find(|row| row.contains(kind))
+        .unwrap_or_else(|| panic!("no {kind} event for {intent}"))
+}
+
+// ── the runtime hands off live only for a declared live account ─────────────
+
+#[test]
+fn live_is_refused_at_hand_off_without_a_declared_live_account() {
+    let mut world = World::new();
+    world.initialize(&kr());
+    world.reconcile(ACCOUNT_KR, 0, Vec::new());
+    let revision = world.account_revision(ACCOUNT_KR);
+    let buy = |intent: &str| {
+        plan(
+            "W01",
+            intent,
+            "lot-1",
+            &kr(),
+            Side::Buy,
+            10,
+            Purpose::Add,
+            revision,
+            0,
+            10,
+        )
+    };
+    // No declaration: refused, as every live hand-off was before live existed.
+    for mode in [ExecutionMode::LimitedLive, ExecutionMode::ProductionLive] {
+        assert!(
+            world.submit_as(buy("l-undeclared"), mode).is_err(),
+            "{}",
+            mode.code()
+        );
+    }
+    // Declared: LIMITED_LIVE only; PRODUCTION_LIVE stays refused.
+    world
+        .runtime()
+        .declare_live_accounts([ACCOUNT_KR.to_string()]);
+    assert!(
+        world
+            .submit_as(buy("l-production"), ExecutionMode::ProductionLive)
+            .is_err()
+    );
+    // Another account declared is no declaration of this one.
+    world
+        .runtime()
+        .declare_live_accounts(["KR-LIVE-OTHER".to_string()]);
+    assert!(
+        world
+            .submit_as(buy("l-other"), ExecutionMode::LimitedLive)
+            .is_err()
+    );
+    assert_eq!(
+        world.count(K::Runtime, "SELECT count(*) FROM execution_intents"),
+        0,
+        "nothing was reserved or handed off"
+    );
+}
+
+// ── check 5: refused WITHOUT approval evidence for the account ──────────────
+
+#[test]
+fn a_live_buy_is_refused_without_its_accounts_on_and_nothing_leaves() {
+    for (why, approval) in [
+        ("no evidence at all", ApprovalEvidence::none()),
+        ("declared, ON off", off()),
+        (
+            "another account's ON",
+            ApprovalEvidence::new(true, true, Some("owner")).for_account("KR-LIVE-OTHER"),
+        ),
+        (
+            "an unscoped ON",
+            ApprovalEvidence::new(true, true, Some("owner")),
+        ),
+        (
+            "ON without the deployment's half",
+            ApprovalEvidence::new(false, true, Some("owner")).for_account(ACCOUNT_KR),
+        ),
+    ] {
+        let mut world = World::new();
+        let id = live_buy(&mut world, "l-denied", 10);
+        let mut broker = ScriptedVenue::toss_accepting("toss-order-0");
+        drive_live(&mut world, &id, &mut broker, &approval).unwrap();
+        world.pump();
+        assert_eq!(broker.sends, 0, "{why}: nothing leaves");
+        assert_eq!(attempt_count(&world, &id), 0, "{why}: no attempt recorded");
+        let denied = event_json(&world, &id, "PreflightDenied");
+        assert!(denied.contains("APPROVAL_MISSING"), "{why}: {denied}");
+        assert_eq!(world.account(ACCOUNT_KR).reserved, 0, "{why}");
+    }
+}
+
+#[test]
+fn a_live_buy_with_its_accounts_on_is_sent_once_and_recorded_as_live() {
+    let mut world = World::new();
+    let id = live_buy(&mut world, "l-on", 10);
+    let mut broker = ScriptedVenue::toss_accepting("toss-order-1");
+    drive_live(&mut world, &id, &mut broker, &on()).unwrap();
+    world.pump();
+    assert_eq!(broker.sends, 1);
+    assert_eq!(world.order_state(&id), "ACK");
+    let (venue, outcome, order_id): (String, String, Option<String>) = world
+        .db(K::Execd)
+        .query_row(
+            "SELECT venue, outcome, broker_order_id FROM execution_broker_submits \
+             WHERE intent_id=?1",
+            [&id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (venue.as_str(), outcome.as_str(), order_id.as_deref()),
+        ("TOSS", "ACCEPTED", Some("toss-order-1"))
+    );
+    let (mode, sent): (String, i64) = world
+        .db(K::Execd)
+        .query_row(
+            "SELECT mode, real_submit_count FROM execution_would_submits WHERE intent_id=?1",
+            [&id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((mode.as_str(), sent), ("LIMITED_LIVE", 1));
+    // Driven again: settled from the file, never sent twice.
+    drive_live(&mut world, &id, &mut broker, &on()).unwrap();
+    assert_eq!(broker.sends, 1);
+}
+
+// ── a venue takes only the modes of its kind ────────────────────────────────
+
+#[test]
+fn a_live_intent_never_reaches_a_paper_venue_nor_the_simulated_one() {
+    let mut world = World::new();
+    let id = live_buy(&mut world, "l-wrong-venue", 10);
+    let mut paper = ScriptedVenue {
+        venue: BrokerVenue::KisPaper,
+        answers: vec![BrokerSubmitOutcome::NotSent {
+            reason: "never".into(),
+        }],
+        sends: 0,
+    };
+    let mut preflight = ScriptAdapter::new(vec![Err("never simulated".into())]);
+    let now = world.tick();
+    let authority = PaperVenueAuthority::new(PaperVenue::KisPaper, ACCOUNT_KR, true, Some("owner"));
+    let refused = world.execd().drive_broker_execution(
+        &id,
+        &mut preflight,
+        &mut paper,
+        Some(&authority),
+        now,
+        CrashPoint::None,
+    );
+    assert!(
+        matches!(refused, Err(HostError::Contract(why)) if why.contains("does not take")),
+        "{refused:?}"
+    );
+    assert_eq!(paper.sends, 0);
+    // The counterfactual drive refuses it before anything moves.
+    let mut shadow = ScriptAdapter::filling("never");
+    assert!(world.drive(&id, &mut shadow).is_err());
+    assert_eq!(shadow.calls, 0);
+    assert_eq!(attempt_count(&world, &id), 0);
+    assert_eq!(world.order_state(&id), "INTENT");
+}
+
+#[test]
+fn a_paper_intent_never_reaches_a_live_venue() {
+    let mut world = World::new();
+    world.initialize(&kr());
+    world.reconcile(ACCOUNT_KR, 0, Vec::new());
+    let revision = world.account_revision(ACCOUNT_KR);
+    let id = world
+        .submit_as(
+            plan(
+                "W01",
+                "p-to-live",
+                "lot-1",
+                &kr(),
+                Side::Buy,
+                10,
+                Purpose::Add,
+                revision,
+                0,
+                10,
+            ),
+            ExecutionMode::Paper,
+        )
+        .unwrap();
+    world.pump();
+    let mut live = ScriptedVenue::toss_accepting("toss-order-x");
+    let refused = drive_live(&mut world, &id, &mut live, &on());
+    assert!(
+        matches!(refused, Err(HostError::Contract(why)) if why.contains("does not take")),
+        "{refused:?}"
+    );
+    assert_eq!(live.sends, 0);
+    assert_eq!(attempt_count(&world, &id), 0);
+}
+
+// ── UNKNOWN: never sent again ───────────────────────────────────────────────
+
+#[test]
+fn an_ambiguous_live_send_is_unknown_and_never_resent() {
+    let mut world = World::new();
+    let id = live_buy(&mut world, "l-ambiguous", 10);
+    let mut broker = ScriptedVenue::toss(vec![BrokerSubmitOutcome::Ambiguous {
+        stage: "the POST timed out after it was written".into(),
+        code: None,
+    }]);
+    drive_live(&mut world, &id, &mut broker, &on()).unwrap();
+    world.pump();
+    assert_eq!(broker.sends, 1);
+    assert_eq!(world.order_state(&id), "UNKNOWN_RECOVERY");
+    let outcome: String = world
+        .db(K::Execd)
+        .query_row(
+            "SELECT outcome FROM execution_broker_submits WHERE intent_id=?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(outcome, "UNKNOWN");
+    let _ = drive_live(&mut world, &id, &mut broker, &on());
+    world.restart_execd();
+    let _ = drive_live(&mut world, &id, &mut broker, &on());
+    assert_eq!(broker.sends, 1, "an UNKNOWN live order is never sent again");
+}
+
+// ── OFF stops new risk, never the protection of a held live lot ─────────────
+
+#[test]
+fn off_refuses_new_risk_and_still_sends_a_held_live_lots_protective_sell() {
+    let mut world = World::new();
+    let buy = live_buy(&mut world, "l-held-buy", 10);
+    let mut broker = ScriptedVenue::toss_accepting("toss-order-2");
+    drive_live(&mut world, &buy, &mut broker, &on()).unwrap();
+    world.pump();
+    world.intake(
+        &buy,
+        "toss-fill-1",
+        OrderEvent::Fill {
+            fill_id: FillId::new("toss-order-2:10").unwrap(),
+            qty: qty(10),
+            price: price(PRICE),
+            fee: money(1),
+        },
+    );
+    assert_eq!(world.order_state(&buy), "FILLED");
+
+    // The owner turns the account OFF. A new buy is refused at check 5 …
+    let listing = world.mirror();
+    world.reconcile(ACCOUNT_KR, 10, listing);
+    let revision = world.account_revision(ACCOUNT_KR);
+    let more = world
+        .submit_as(
+            plan(
+                "W01",
+                "l-more",
+                "lot-2",
+                &kr(),
+                Side::Buy,
+                5,
+                Purpose::Add,
+                revision,
+                0,
+                11,
+            ),
+            ExecutionMode::LimitedLive,
+        )
+        .unwrap();
+    world.pump();
+    let mut more_broker = ScriptedVenue::toss_accepting("toss-order-3");
+    drive_live(&mut world, &more, &mut more_broker, &off()).unwrap();
+    world.pump();
+    assert_eq!(more_broker.sends, 0);
+    assert!(event_json(&world, &more, "PreflightDenied").contains("APPROVAL_MISSING"));
+
+    // … and the held lot's protective sell goes, carrying the carve-out.
+    let listing = world.mirror();
+    world.reconcile(ACCOUNT_KR, 10, listing);
+    let revision = world.account_revision(ACCOUNT_KR);
+    let sell = world
+        .submit_as(
+            plan(
+                "W01",
+                "l-protect",
+                "lot-1",
+                &kr(),
+                Side::Sell,
+                10,
+                Purpose::ProtectiveExit,
+                revision,
+                0,
+                12,
+            ),
+            ExecutionMode::LimitedLive,
+        )
+        .unwrap();
+    world.pump();
+    let mut sell_broker = ScriptedVenue::toss_accepting("toss-order-4");
+    drive_live(&mut world, &sell, &mut sell_broker, &off()).unwrap();
+    world.pump();
+    assert_eq!(
+        sell_broker.sends, 1,
+        "OFF never holds a held lot's protection"
+    );
+    assert_eq!(world.order_state(&sell), "ACK");
+    let passed = event_json(&world, &sell, "PreflightPassed");
+    assert!(
+        passed.contains("LIVE_APPROVAL_RISK_REDUCING_ONLY"),
+        "{passed}"
+    );
+}

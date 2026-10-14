@@ -16,7 +16,7 @@ use stock_domain::{
 use stock_execution::{
     ApprovalEvidence, BrokerOrderView, BrokerTermination, ExpectedOrder, FillProgress, LagBudget,
     LotId, OrderEvent, OrderKey, PaperVenueAuthority, PositionTruth, PreflightClock, PreflightDeny,
-    PreflightIntent, PreflightPermit, Route, classify, preflight, preflight_with_paper,
+    PreflightIntent, PreflightPermit, Route, classify, preflight_with_paper,
 };
 use stock_position::OrderId;
 use stock_runtime::lifecycle::ServiceKind;
@@ -256,11 +256,14 @@ const fn broker_working(state: OrderState) -> bool {
     )
 }
 
-/// Whether execd holds `intent` as a `PAPER` order (`orders.execution_mode`).
-fn paper_order(conn: &Connection, intent: &str) -> std::result::Result<bool, DomainError> {
+/// Whether execd holds `intent` as an order a broker takes
+/// (`orders.execution_mode`): `PAPER`, or a live mode (`STAGE-BOUNDARIES.md`
+/// §9-1). Such an order is driven only through its broker adapter.
+fn broker_order(conn: &Connection, intent: &str) -> std::result::Result<bool, DomainError> {
     Ok(conn
         .query_row(
-            "SELECT execution_mode='PAPER' FROM orders WHERE order_id=?1",
+            "SELECT execution_mode IN ('PAPER','LIMITED_LIVE','PRODUCTION_LIVE') \
+             FROM orders WHERE order_id=?1",
             [intent],
             |r| r.get::<_, bool>(0),
         )
@@ -627,6 +630,15 @@ impl DurableExecution {
             plan,
             mode,
         };
+        // A live mode goes out only in `LIMITED_LIVE` for an account the
+        // deployment declares live (`declare_live_accounts`, STAGE-BOUNDARIES
+        // §9-1); any other live plan is refused exactly as before live existed.
+        if request.mode.is_real_money()
+            && !(request.mode == ExecutionMode::LimitedLive
+                && self.is_live_account(request.account().account_id()))
+        {
+            return Err(chain::invalid("handoff mismatch or broker write mode disabled").into());
+        }
         request.validate()?;
         // The reserve preconditions are judged before the write: a refused
         // plan is the caller's contract, not a failure of the durable layer —
@@ -840,12 +852,13 @@ impl DurableExecution {
         fault: CrashPoint,
     ) -> Result<()> {
         self.owner(ServiceKind::Execd)?;
-        // A PAPER order goes to a broker only through `drive_broker`, its
-        // send ledger and its own authority. Here it would be "submitted" to a
-        // counterfactual venue, so it is refused before anything moves.
-        if self.writer.read(|conn| paper_order(conn, id))? {
+        // A PAPER or live order goes to a broker only through `drive_broker`
+        // / `drive_live`, its send ledger and its own authority. Here it would
+        // be "submitted" to a counterfactual venue, so it is refused before
+        // anything moves.
+        if self.writer.read(|conn| broker_order(conn, id))? {
             return Err(HostError::Contract(
-                "a PAPER order is driven only through its broker adapter",
+                "a PAPER or live order is driven only through its broker adapter",
             ));
         }
         self.advance_cancel(id, now)?;
@@ -866,7 +879,8 @@ impl DurableExecution {
         let prepared = adapter
             .preflight(&request, now.unix_ns)
             .map_err(|_| HostError::Contract("adapter preflight observation unavailable"))?;
-        let permit = self.preflight_answer(&request, &prepared, None, now)?;
+        let permit =
+            self.preflight_answer(&request, &prepared, None, &ApprovalEvidence::none(), now)?;
         let permit = match permit {
             Ok(permit) => crate::execution::PreflightRecord::from(&permit),
             Err(deny) => {
@@ -983,25 +997,37 @@ impl DurableExecution {
 
     /// The thirteen checks of `IMP-40` §10 for `request` on the venue's
     /// observations: execd's own broker truth for the pair (`chain::fresh`) as
-    /// the position truth, the lots the order trades for check 12, no live
-    /// approval, and `paper` — the paper-venue authority, read for a `PAPER`
-    /// intent only (`preflight_with_paper`; with `None` this is exactly
-    /// `stock_execution::preflight`).
+    /// the position truth, the lots the order trades for check 12, `paper` —
+    /// the paper-venue authority, read for a `PAPER` intent only — and
+    /// `approval`, the live evidence of the intent's account, read for a live
+    /// intent only (`preflight_with_paper`; with `None` and
+    /// `ApprovalEvidence::none()` this is exactly `stock_execution::preflight`).
+    ///
+    /// For a live intent the evidence is completed here with what execd's own
+    /// book says of the pair (`chain::live_holding`: a buy a live order filled),
+    /// the one ground on which an order adding no risk passes check 5 while the
+    /// account is OFF or its ON does not read (`AGENTS.md` §2).
     fn preflight_answer(
         &self,
         request: &IntentHandoff,
         prepared: &crate::execution::PreflightInput,
         paper: Option<&PaperVenueAuthority>,
+        approval: &ApprovalEvidence,
         now: Time,
     ) -> Result<std::result::Result<PreflightPermit, PreflightDeny>> {
-        let fresh = self.writer.read(|conn| {
-            chain::fresh(
-                conn,
-                request.order.account_id(),
-                request.order.instrument_id().as_str(),
-                now.unix_ns,
-            )
+        let account = request.order.account_id();
+        let instrument = request.order.instrument_id().as_str();
+        let (fresh, live_holding) = self.writer.read(|conn| {
+            let fresh = chain::fresh(conn, account, instrument, now.unix_ns)?;
+            let held =
+                request.mode.is_real_money() && chain::live_holding(conn, account, instrument)?;
+            Ok((fresh, held))
         })?;
+        let approval = if request.mode.is_real_money() {
+            approval.clone().with_live_holding(live_holding)
+        } else {
+            approval.clone()
+        };
         let truth = PositionTruth::new(
             !fresh,
             true,
@@ -1032,29 +1058,18 @@ impl DurableExecution {
         // Check 10's band (D-5-BAND): the session's daily limits the plan
         // was made under, when the planner knew them.
         .with_price_band(request.plan.price_band);
-        Ok(match paper {
-            None => preflight(
-                &intent,
-                &prepared.broker,
-                &prepared.market,
-                prepared.quote.as_ref(),
-                &prepared.account,
-                Some(&truth),
-                &ApprovalEvidence::none(),
-                PreflightClock::new(now.unix_ns),
-            ),
-            Some(_) => preflight_with_paper(
-                &intent,
-                &prepared.broker,
-                &prepared.market,
-                prepared.quote.as_ref(),
-                &prepared.account,
-                Some(&truth),
-                &ApprovalEvidence::none(),
-                paper,
-                PreflightClock::new(now.unix_ns),
-            ),
-        })
+        // `stock_execution::preflight` is this call with no paper authority.
+        Ok(preflight_with_paper(
+            &intent,
+            &prepared.broker,
+            &prepared.market,
+            prepared.quote.as_ref(),
+            &prepared.account,
+            Some(&truth),
+            &approval,
+            paper,
+            PreflightClock::new(now.unix_ns),
+        ))
     }
 
     /// Turns execd's open cancel attempt for `id` into order events, as far as
@@ -1240,12 +1255,12 @@ impl DurableExecution {
     pub fn progress_queue(&self, now: Time) -> Result<Vec<String>> {
         self.owner(ServiceKind::Execd)?;
         let working = self.writer.read(|conn| {
-            // A PAPER order's news is pushed by its broker (execution notices,
-            // `HostService::intake_execution`); a poll would ask the
-            // counterfactual venue about a real order.
+            // A PAPER or live order's news comes from its broker (execution
+            // notices, order events, `HostService::intake_execution`); a poll
+            // would ask the counterfactual venue about a real order.
             let mut stmt = conn.prepare(
                 "SELECT order_id FROM orders WHERE state IN ('ACK','PARTIAL') \
-                 AND execution_mode<>'PAPER'",
+                 AND execution_mode NOT IN ('PAPER','LIMITED_LIVE','PRODUCTION_LIVE')",
             )?;
             Ok(stmt
                 .query_map([], |r| r.get::<_, String>(0))?
@@ -1383,7 +1398,7 @@ impl DurableExecution {
                 // left yet (no marker, `NOT_SENT`, or a `SENDING` a restart
                 // left to settle) is driven; one that left is not, until
                 // reconciliation settles the order.
-                if state.as_deref() == Some("UNKNOWN_RECOVERY") && paper_order(conn, intent)? {
+                if state.as_deref() == Some("UNKNOWN_RECOVERY") && broker_order(conn, intent)? {
                     let attempt = receipt[prefix.len()..]
                         .rsplit_once(':')
                         .and_then(|(_, n)| n.parse::<u32>().ok())
@@ -1428,7 +1443,8 @@ impl DurableExecution {
         })?;
         for id in ids {
             let (request, record) = self.writer.read(|conn| chain::load(conn, &id))?;
-            if self.kind == ServiceKind::Execd && request.mode == ExecutionMode::Paper {
+            // A PAPER or live order's broker held it while execd was down.
+            if self.kind == ServiceKind::Execd && request.mode.submits_to_broker() {
                 self.recover_paper(&id, &record, now)?;
                 continue;
             }
@@ -2022,14 +2038,67 @@ impl DurableExecution {
         now: Time,
         fault: CrashPoint,
     ) -> Result<()> {
+        self.drive_broker_with(
+            id,
+            adapter,
+            broker,
+            authority,
+            &ApprovalEvidence::none(),
+            now,
+            fault,
+        )
+    }
+
+    /// Execd: drives a live intent (`LIMITED_LIVE` / `PRODUCTION_LIVE`) to its
+    /// live venue — [`Self::drive_broker`]'s path, step for step, under the
+    /// account's live `approval` instead of a paper authority
+    /// (`STAGE-BOUNDARIES.md` §9-2, §9-4): check 5 routes it to the broker
+    /// only on complete evidence for its own account, or — an order adding no
+    /// risk — on a declared live account whose book holds a live-filled lot of
+    /// the pair. `approval` is what the live venue's approval source read
+    /// (`execution::live_approval`), never a value of this process's own.
+    #[allow(clippy::too_many_arguments)]
+    pub fn drive_live(
+        &mut self,
+        id: &str,
+        adapter: &mut impl ExecutionAdapter,
+        broker: &mut dyn BrokerAdapter,
+        approval: &ApprovalEvidence,
+        now: Time,
+        fault: CrashPoint,
+    ) -> Result<()> {
+        self.drive_broker_with(id, adapter, broker, None, approval, now, fault)
+    }
+
+    /// The one broker send path of [`Self::drive_broker`] and
+    /// [`Self::drive_live`]: the venue must take the order's mode
+    /// (`BrokerVenue::takes` — a paper venue `PAPER` only, a live venue the
+    /// live modes only), so a live intent can never reach the paper venue nor
+    /// a paper intent a live one.
+    #[allow(clippy::too_many_arguments)]
+    fn drive_broker_with(
+        &mut self,
+        id: &str,
+        adapter: &mut impl ExecutionAdapter,
+        broker: &mut dyn BrokerAdapter,
+        authority: Option<&PaperVenueAuthority>,
+        approval: &ApprovalEvidence,
+        now: Time,
+        fault: CrashPoint,
+    ) -> Result<()> {
         self.owner(ServiceKind::Execd)?;
-        if !self.writer.read(|conn| paper_order(conn, id))? {
+        if !self.writer.read(|conn| broker_order(conn, id))? {
             return Err(HostError::Contract(
-                "only a PAPER order is driven to a broker",
+                "only a PAPER or live order is driven to a broker",
             ));
         }
         self.advance_cancel(id, now)?;
         let (request, record) = self.writer.read(|conn| chain::load(conn, id))?;
+        if !broker.venue().takes(request.mode) {
+            return Err(HostError::Contract(
+                "the broker venue does not take this order's mode",
+            ));
+        }
         match record.state() {
             OrderState::Intent | OrderState::Preflight => {}
             OrderState::PendingCancel => return self.drive_broker_cancel(id, broker, now, fault),
@@ -2105,7 +2174,11 @@ impl DurableExecution {
                 now,
             );
         }
-        if let Err(deny) = broker.admit(&request.order, request.plan.purpose) {
+        if let Err(deny) = broker.admit_planned(
+            &request.order,
+            request.plan.purpose,
+            Some(request.plan.reservation_price),
+        ) {
             let settle = unsent(deny.reason, &deny.detail);
             return self.event_full(
                 &format!("{id}:venue-denied"),
@@ -2123,7 +2196,7 @@ impl DurableExecution {
         let prepared = adapter
             .preflight(&request, now.unix_ns)
             .map_err(|_| HostError::Contract("adapter preflight observation unavailable"))?;
-        let permit = match self.preflight_answer(&request, &prepared, authority, now)? {
+        let permit = match self.preflight_answer(&request, &prepared, authority, approval, now)? {
             Ok(permit) => permit,
             Err(deny) => {
                 let settle = unsent("PREFLIGHT_DENIED", "preflight refused the send");
@@ -2143,7 +2216,7 @@ impl DurableExecution {
         };
         if permit.route != Route::Broker {
             return Err(HostError::Contract(
-                "a PAPER permit must route the order to the broker",
+                "a PAPER or live permit must route the order to the broker",
             ));
         }
         let permit = crate::execution::PreflightRecord::from(&permit);
@@ -2199,9 +2272,9 @@ impl DurableExecution {
             // Another request than the one on file: nothing is sent under it.
             Some(old) if *old != payload_json => Some("WOULD_SUBMIT_PAYLOAD_CHANGED"),
             Some(_) if resend => None,
-            Some(_) => self
-                .writer
-                .read(|conn| chain::pending_refusal(conn, id, &payload_hash))?,
+            Some(_) => self.writer.read(|conn| {
+                chain::pending_refusal(conn, id, &payload_hash, request.mode.code())
+            })?,
             None if resend => Some("WOULD_SUBMIT_MISSING"),
             None => None,
         };
@@ -2233,7 +2306,7 @@ impl DurableExecution {
                         id,
                         payload_json,
                         payload_hash,
-                        ExecutionMode::Paper.code(),
+                        request.mode.code(),
                         now.unix_ns
                     ],
                 )?;
@@ -2249,6 +2322,7 @@ impl DurableExecution {
                     venue,
                     &payload_hash,
                     now.unix_ns,
+                    request.mode.code(),
                 )
             })?;
         }
@@ -2796,9 +2870,9 @@ impl DurableExecution {
     ) -> Result<()> {
         self.owner(ServiceKind::Execd)?;
         let (request, record) = self.writer.read(|conn| chain::load(conn, id))?;
-        if request.mode != ExecutionMode::Paper || record.state() != OrderState::UnknownRecovery {
+        if !request.mode.submits_to_broker() || record.state() != OrderState::UnknownRecovery {
             return Err(HostError::Contract(
-                "only a PAPER order in UNKNOWN_RECOVERY is resolved from broker evidence",
+                "only a PAPER or live order in UNKNOWN_RECOVERY is resolved from broker evidence",
             ));
         }
         let event = Self::broker_resolved(resolution);
@@ -2845,9 +2919,9 @@ impl DurableExecution {
     ) -> Result<()> {
         self.owner(ServiceKind::Execd)?;
         let (request, record) = self.writer.read(|conn| chain::load(conn, id))?;
-        if request.mode != ExecutionMode::Paper || !broker_working(record.state()) {
+        if !request.mode.submits_to_broker() || !broker_working(record.state()) {
             return Err(HostError::Contract(
-                "only a working PAPER order is restated from its broker row",
+                "only a working PAPER or live order is restated from its broker row",
             ));
         }
         let settle = self.broker_settle(id, resolution)?;
@@ -2893,9 +2967,9 @@ impl DurableExecution {
     pub fn hold_broker_unknown(&mut self, id: &str, reason: &str, now: Time) -> Result<()> {
         self.owner(ServiceKind::Execd)?;
         let (request, record) = self.writer.read(|conn| chain::load(conn, id))?;
-        if request.mode != ExecutionMode::Paper || !broker_working(record.state()) {
+        if !request.mode.submits_to_broker() || !broker_working(record.state()) {
             return Err(HostError::Contract(
-                "only a working PAPER order is held for broker reconciliation",
+                "only a working PAPER or live order is held for broker reconciliation",
             ));
         }
         self.event(
@@ -3247,6 +3321,27 @@ impl crate::service::HostService {
         let result = self
             .durable
             .drive_broker(intent_id, adapter, broker, authority, now, fault);
+        self.storage_result(result)?;
+        self.refresh_counts_or_fence()
+    }
+
+    /// Execd only: drives one live intent to its live venue
+    /// (`DurableExecution::drive_live`) under the account's live `approval`
+    /// (`execution::live_approval`) — never read from the environment here.
+    #[allow(clippy::too_many_arguments)]
+    pub fn drive_live_execution(
+        &mut self,
+        intent_id: &str,
+        adapter: &mut impl ExecutionAdapter,
+        broker: &mut dyn BrokerAdapter,
+        approval: &ApprovalEvidence,
+        now: Time,
+        fault: CrashPoint,
+    ) -> Result<()> {
+        self.guard(now)?;
+        let result = self
+            .durable
+            .drive_live(intent_id, adapter, broker, approval, now, fault);
         self.storage_result(result)?;
         self.refresh_counts_or_fence()
     }

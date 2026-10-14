@@ -962,6 +962,17 @@ impl HostService {
         self.storage_result(result)
     }
 
+    /// Runtime: declares the accounts whose plans may be handed off in
+    /// `LIMITED_LIVE` — the operator file's `[[live]]` entries
+    /// (`plan/impl/STAGE-BOUNDARIES.md` §9-1), replacing any earlier set. A
+    /// plan of any other account in a live mode is refused at `commit_tick`
+    /// and `submit_execution_plan` as it always was; a declared account's
+    /// order still leaves only under its ON evidence (execd preflight check 5).
+    pub fn declare_live_accounts(&mut self, accounts: impl IntoIterator<Item = String>) {
+        self.durable
+            .declare_live_accounts(accounts.into_iter().collect());
+    }
+
     /// Execd: reconcile broker holdings across the capital actions of the canonical lake
     /// at `root` (`plan/LIVE.md` LIVE-12) — the deployment's lake root, which execd reads
     /// already. The accounts of `settlements` (the paper contest accounts) take them on

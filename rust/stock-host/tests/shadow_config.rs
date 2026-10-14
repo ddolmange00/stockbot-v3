@@ -3433,3 +3433,191 @@ fn the_paper_declaration_not_the_env_file_switches_order_submission() {
         );
     }
 }
+
+// ── live accounts (STAGE-BOUNDARIES §9-1, §9-5) ─────────────────────────────
+
+use stock_host::execution::live_approval::{LiveApprovalSource, NoLiveApproval};
+use stock_host::live_config::{ExecdRole, LIVE_CLIENT_ABSENT, LiveOpenRefused, RefusingLiveOpener};
+
+const LIVE_ACCOUNT: &str = "KR-LIVE-1";
+
+impl Deploy {
+    /// One `live` entry for `account` (its env file never read: the goldens'
+    /// opener refuses or is never asked).
+    fn live_entry(&self, account: &str) -> Value {
+        json!({
+            "account_id": account, "venue": "TOSS", "market": "KR", "currency": "KRW",
+            "env_file": self.dir.0.join("toss-live.env"), "token_cache_dir": null,
+            "fee_schedule": "KR-CASH-2026-01",
+            "opening_cash": {"raw": 10_000_000, "scale": 0},
+            "order_notional_cap": {"raw": 2_000_000, "scale": 0},
+            "daily_new_risk_cap": {"raw": 6_000_000, "scale": 0},
+            "approved_by": "owner",
+            "submit_wait_ms": 5_000, "cash_max_age_ms": 30_000,
+            "cash_validity_ms": 60_000, "unknown_escalate_after_ms": 600_000,
+            "backup_stop_buffer_bp": 300
+        })
+    }
+
+    /// The complete document with one live account.
+    fn with_live(&self) -> Value {
+        with(
+            &self.document(),
+            "/live",
+            json!([self.live_entry(LIVE_ACCOUNT)]),
+        )
+    }
+}
+
+/// The `live` list is validated from the document alone: absent is none,
+/// every key required (`token_cache_dir` as an explicit `null`), every value
+/// out of contract refused, a label no other account's.
+#[test]
+fn a_live_list_is_validated_from_the_document_alone() {
+    let deploy = Deploy::new();
+    let shadow = deploy.load(&deploy.document()).expect("Shadow only");
+    assert!(shadow.live_venues().is_empty());
+    let document = deploy.with_live();
+    let config = deploy.load(&document).expect("a live account loads");
+    let [declared] = config.live_venues() else {
+        panic!("one live account")
+    };
+    assert_eq!(declared.account_id, LIVE_ACCOUNT);
+    assert_eq!(declared.market, MarketId::Kr);
+    let inputs = config.live_inputs(declared).expect("inputs");
+    assert_eq!(inputs.lot_size, 1);
+    assert_eq!(inputs.symbols.len(), 1, "the market's universe");
+    assert!(
+        deploy
+            .load(&without(&document, "/live/0/token_cache_dir"))
+            .is_err(),
+        "token_cache_dir omitted"
+    );
+    deploy
+        .load(&with(&document, "/live/0/token_cache_dir", Value::Null))
+        .expect("token_cache_dir null");
+    for key in [
+        "/live/0/env_file",
+        "/live/0/fee_schedule",
+        "/live/0/approved_by",
+    ] {
+        assert!(deploy.load(&without(&document, key)).is_err(), "{key}");
+    }
+    let refused = [
+        ("/live/0/venue", json!("KIS_PAPER")),
+        ("/live/0/market", json!("US")),
+        ("/live/0/currency", json!("USD")),
+        ("/live/0/account_id", json!(ACCOUNT)),
+        ("/live/0/account_id", json!(" KR-LIVE-1")),
+        ("/live/0/approved_by", json!(" ")),
+        ("/live/0/fee_schedule", json!("US-CASH-2026-04")),
+        ("/live/0/env_file", json!("toss-live.env")),
+        ("/live/0/token_cache_dir", json!("relative/cache")),
+        (
+            "/live/0/opening_cash",
+            json!({"raw": 10_000_000, "scale": 2}),
+        ),
+        ("/live/0/order_notional_cap", json!({"raw": 0, "scale": 0})),
+        (
+            "/live/0/order_notional_cap",
+            json!({"raw": 7_000_000, "scale": 0}),
+        ),
+        ("/live/0/submit_wait_ms", json!(0)),
+        ("/live/0/backup_stop_buffer_bp", json!(0)),
+        ("/live/0/backup_stop_buffer_bp", json!(10_000)),
+        ("/live/0/surprise", json!(1)),
+    ];
+    for (key, value) in refused {
+        assert!(
+            deploy.load(&with(&document, key, value.clone())).is_err(),
+            "{key} = {value}"
+        );
+    }
+    let mut again = document.clone();
+    again["live"]
+        .as_array_mut()
+        .expect("live")
+        .push(deploy.live_entry(LIVE_ACCOUNT));
+    assert!(deploy.load(&again).is_err(), "one label twice");
+    let mut paper_label = deploy.with_paper();
+    paper_label["live"] = json!([deploy.live_entry(PAPER_ACCOUNT)]);
+    assert!(
+        deploy.load(&paper_label).is_err(),
+        "a paper account's label"
+    );
+}
+
+/// The Shadow role ignores the `live` list (no live env file read, no live
+/// pair); the live role books no Shadow account and opens no paper venue, and
+/// a live venue its opener refuses is left out `DISABLED` with the code — the
+/// composition opens either way and keeps its role across a rollover.
+#[test]
+fn the_live_list_is_the_live_roles_alone() {
+    let deploy = Deploy::new();
+    let config = deploy.load(&deploy.with_live()).expect("loads");
+    let state = Temp::new();
+    let opened = time(day(8, 0, 0));
+    let execd = HostService::open(
+        &state.0,
+        ServiceKind::Execd,
+        "shadow-config",
+        opened,
+        lease(),
+        DAY,
+    )
+    .expect("execd opens");
+    let instrument = InstrumentId::new(INSTRUMENT).expect("id");
+
+    let shadow = ShadowExecd::new(config.clone(), &execd, opened).expect("Shadow role");
+    assert_eq!(shadow.role(), ExecdRole::Shadow);
+    assert_eq!(
+        shadow.driver().watched(),
+        [(ACCOUNT.to_string(), instrument.clone())],
+        "no live pair in the Shadow role"
+    );
+    assert!(shadow.live_status(opened).is_empty());
+    assert!(!shadow.live_opened());
+
+    let mut opener = RefusingLiveOpener(LiveOpenRefused::new(
+        LIVE_CLIENT_ABSENT,
+        "built without toss-live",
+    ));
+    let approval: std::sync::Arc<dyn LiveApprovalSource> = std::sync::Arc::new(NoLiveApproval);
+    let mut live = ShadowExecd::open_live(config, &execd, opened, &mut opener, &approval, true)
+        .expect("the live role opens with its venue refused");
+    assert_eq!(live.role(), ExecdRole::Live);
+    assert!(!live.live_opened());
+    assert!(
+        live.driver().watched().is_empty(),
+        "no Shadow account booked, the refused live venue not routed"
+    );
+    assert!(live.paper_status(opened).is_empty());
+    let status = live.live_status(opened);
+    let [refused] = status.as_slice() else {
+        panic!("one live venue: {status:?}")
+    };
+    assert_eq!(
+        (
+            refused.account_id.as_str(),
+            refused.venue,
+            refused.reason_code
+        ),
+        (LIVE_ACCOUNT, "TOSS", Some(LIVE_CLIENT_ABSENT))
+    );
+    assert!(!refused.new_risk_ready && !refused.order_capability);
+
+    let next = time(kst(date("2026-09-23"), 0, 0, 0));
+    assert_eq!(
+        live.roll(&execd, next).expect("roll"),
+        Some(Rollover::Rolled {
+            from: session("2026-09-22"),
+            to: session("2026-09-23"),
+        })
+    );
+    assert_eq!(live.role(), ExecdRole::Live);
+    assert!(
+        live.driver().watched().is_empty(),
+        "the rollover keeps the live role's tape-only venues"
+    );
+    assert_eq!(live.live_status(next).len(), 1);
+}
