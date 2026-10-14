@@ -1003,3 +1003,15 @@ severity = "critical"
 measure = ["entry_funnel", "ops_alert"]
 args = { row = "row", detail = "text?" }
 name_exempt = "de 진입 관문(wk/de-judge 722b6ad7d)이 이 철자로 낸다 — 계획기 조건 줄(PLAN_WITHDRAWING)과 같은 이름, 리드 6e 승인"
+
+# 실거래 송신함(3a255c673 — 관문 표 g4l): 실거래 연결이 열린 채 송신함이 프레임을 받지 않는 동안 그 계좌의 프레임을 보류한다.
+
+[[reason]]
+code = "LIVE_OUTBOX_FULL"
+ko = "실거래 송신함이 가득 차 이 계좌의 주문 요청을 보류 — 보호 매도 포함"
+detail = "보내도 전달되지 않고, 보내면 모든 계좌의 그 판단 회차가 거부된다. 손절선을 깨면 보호 마감 시각을 걸어 두고 자리가 나는 첫 회차에 매도가 나가며, 마감 시각의 매도까지 보류되면 근거와 함께 한 번 상향 보고한다. 그동안 증권사 쪽 예비 손절이 선다"
+kind = "wait"
+severity = "warn"
+measure = ["pm_events", "ops_alert"]
+family = "protective"
+name_exempt = "판단 층 관문 표 g4l 의 보류 철자(de 3a255c673) — 형제 보류 코드와 같은 이름 규칙"
