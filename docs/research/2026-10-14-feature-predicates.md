@@ -14,7 +14,11 @@
 
 **이름 = 발행 키**: 특징 이름이 이미 발행된 키와 같은 값이면 그 키를 쓴다(`tick_rvol` = SESSION.ACTIVITY, `atr_14` = FEATURE.atr_14, `res1_*` = CONFLUENCE) — 특징 층 설계 §4 id 규칙.
 
-**`SubjectAnchors`(host → 특징 층, 개체마다)**: `first_fill_ns` · `entry_date` · `stop` · `avg_price` · `entry_e` · `x` · `h` · `ready_ns` · `pivot` · `breakout_bar{low, end_ns}` · `broken_band{lo, hi, at_ns}` · `last_judged_m15_end_ns` · `scenario_atr`(시나리오 쿠션에서 고정된 ATR = cushion × 10⁶ ÷ hard_stop_cushion_atr_ppm, plan.rs:4443) · `cushion`(진입 X − H, raw 가격 거리 — zone.cushion, 없으면 entry_structure_lo − initial_stop, M:6123; scenario_atr 와 다른 값) · `entry_bar_low`(PB-MOM, 첫 체결 M1 봉 저점 — 고정 전 첫 봉은 지금 값) · `gap_mid`(PB-EVT, (전일 종가 + 갭 시가)/2 — 고정 전 첫 봉은 지금 값) · `rule`(셋업 규칙) · `confirm_tf` · `trigger_tf`. 모두 판단 층이 이미 가진 값의 복사본이다(새 상태 없음).
+**`SubjectAnchors`(host → 특징 층, 개체마다)**: `first_fill_ns` · `entry_date` · `stop` · `avg_price` · `entry_e` · `x` · `h` · `ready_ns` · `pivot` · `breakout_bar{low, end_ns}` · `broken_band{lo, hi, at_ns}` · `last_judged_m15_end_ns` · `scenario_atr`(시나리오 쿠션에서 고정된 ATR = cushion × 10⁶ ÷ hard_stop_cushion_atr_ppm, plan.rs:4443) · `cushion`(진입 X − H, raw 가격 거리 — zone.cushion, 없으면 entry_structure_lo − initial_stop, M:6123; scenario_atr 와 다른 값) · `entry_bar_low`(PB-MOM, 첫 체결 M1 봉 저점 — **고정된 값**, 고정 전에는 None 이고 지금 값은 특징 열 `fill_bar_low`) · `gap_mid`(PB-EVT, (전일 종가 + 갭 시가)/2 — 고정된 값, 지금 값은 `gap_midpoint`) · `rule`(셋업 규칙) · `confirm_tf` · `trigger_tf` · `decision_price{price, quality, observed_ns}`(결정 사건의 가격 — 체결 사건 = 그 체결가, 봉 사건 = 그 봉 종가와 worse_of(능력 품질, 봉 품질), 연장 사건 = 연장 저가. 같은 as-of 에 사건마다 달라 Sources 가 아니라 개체마다, de 10-14). 모두 판단 층이 이미 가진 값의 복사본이다(새 상태 없음).
+
+**`Subject.params`(host → 특징 층, 개체마다)**: 커널 열이 읽는 패키지 매개변수(축 값), 키 = `stock_features::params::*` 상수 — 지금 `INVALIDATION_BUFFER_BPS`(PB-RET P3 의 b; 정책이 없는 패키지는 host 가 0, 태그의 unwrap_or(0)). 판단 층 매개변수 열과 같은 해석기에서 같은 값(출처 하나).
+
+**`Sources`(host → 특징 층, 공급마다; BarStore 이관 뒤에는 특징 층 자신)**: (시장, 종목, TF)별 완료 봉 `(Bar, end_ns)`(readable_bars — lot 척도·available ≤ now) · 종목별 `SessionActivity{quality, turnover, volume, tick_rvol, observed_ns}`(이번 세션 사실, worse_of 품질) · 종목별 마지막 시장 사건 ns. 공급은 레인을 as-of 까지만 읽는다(끝 > as-of 인 봉 제외).
 
 **지식 시각(사건 시각 × 지식 시각)**
 - 완료 봉: 봉 끝 ≤ now ∧ `available_at` ≤ now ∧ 품질 Healthy/Degraded ∧ lot 가격 척도(지금 `readable_bars` M:6284 그대로). D1 = 그 세션의 완료 봉(국장 08:15 아침 체인 커밋 전에는 직전 세션까지).
@@ -22,7 +26,7 @@
 - 체결(mark·연장 세션 분): 받은 시각 ≤ now. 호가·시장 사건·VI·지정 상태: 그 행의 관측 시각, 나이 한도는 열마다(아래).
 - 모든 열은 (as_of = 지식 시각, revision)을 달고 나온다 → 원자 행렬 해시에 들어간다.
 
-**U 원인 = 84 레지스트리 §2-6 가족 × `inputs.toml` 이름** — `INPUT_MISSING|NOT_PRODUCED|UNREADABLE|STALE|PARTIAL|CONFLICT|UNSUPPORTED{input}` + 특징 가족 `FEATURE_WARMUP{feature, have, need}` · `FEATURE_UNDEFINED{feature, why}`(분모 0·비유한). 지금 코드에 있는 철자는 별칭으로 남는다(예 `EXT_NO_PRINTS_YET` → `INPUT_MISSING{input=ext_minute}`, 태그의 `<판정>:M1_LANE_EMPTY`(A11 `note_unjudged` M:6308 — ZONE_RETEST·BREAKOUT_BAR·MOM_DAY_LOW·MOM_M3_TRAIL) → `INPUT_MISSING{input=lake_m1}`).
+**U 원인 = 84 레지스트리 §2-6 가족 × `inputs.toml` 이름** — `INPUT_MISSING|NOT_PRODUCED|UNREADABLE|STALE|PARTIAL|CONFLICT|UNSUPPORTED{input}` + 특징 가족 `FEATURE_WARMUP{feature, have, need}` · `FEATURE_UNDEFINED{feature, why}`(분모 0·비유한) · `FEATURE_NOT_BUILT{feature}`(가족 미구현, 임시). 문자열은 레지스트리의 한 텍스트 형식 `stock_reasons::ReasonRef`(`CODE{name=value,…}`, 판단 층은 `ReasonRef::parse_text` 로 되읽음, 84 6123ec30f) — `INPUT_STALE` 은 `as_of`(늦어진 값의 시각) 필수. 지금 코드에 있는 철자는 별칭으로 남는다(예 `EXT_NO_PRINTS_YET` → `INPUT_MISSING{input=bars_ext}`, 태그의 `<판정>:M1_LANE_EMPTY`(A11 `note_unjudged` M:6308 — ZONE_RETEST·BREAKOUT_BAR·MOM_DAY_LOW·MOM_M3_TRAIL) → `INPUT_MISSING{input=lake_m1}`).
 
 **warmup** — D1·W1 레인을 읽는 술어·특징의 warmup 은 판(패키지) 축 매개변수다(A12: 1.1.1 계열 D1 60, W1 12; W1 저장 하한 20). 특징 고유의 최소 봉은 레지스트리가 계산식에서 유도한다(예 SMA50 기울기 = `SLOPE_SESSIONS` 20 + 50 = 70 봉, score_geometry). 둘 중 큰 값이 그 열의 warmup.
 
