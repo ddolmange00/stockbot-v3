@@ -683,6 +683,14 @@ Toss 읽기 전용 실계좌. 자동매매의 가상 장부와 **숫자를 섞�
 - **동작**: Enter = 종목분석 · Shift+Enter = P-01 · ↑↓ · Esc
 - **데이터**: `ui.symbol_search.v1` (종목명 사전은 Worker 캐시)
 
+#### P-15 주문 창 (2026-10-14 정민님 D6 B — §22.1)
+
+- **트리거**: 종목분석 차트 위 [주문]
+- **형태**: 떠 있는 창 320px — 머리를 잡고 어디든 옮김(자리 기억), 접으면 "주문 · 종목 · 미체결 n" 알약. 열림 180ms(아래 8px → 제자리), 모션 줄이기 = 즉시
+- **내용**: 계좌 · 매수/매도 · 지정가/시장가 · 수량 · 지정가 · 손절선(매수 필수) · 익절선 · 체결 조건 · 서버 미리보기 · 사유 · 확정 · 영수증 · 미체결 수
+- **동작**: 차트의 지정가 · 손절 · 익절 선 끌기 ↔ 칸(D8 가) · 확정 = Shadow · 모의 버튼, 실거래 밀어서 + 고액 재확인(D7 가)
+- **데이터**: §22.1
+
 ### 키보드
 
 `1`–`7` 페이지 · `[` `]` 서브탭 이전/다음 · `/` 검색 · `J` `K` 표 행 이동 · `Enter` 드로어 · `Shift Enter` 종목분석 · `Esc` 닫기. **어떤 단축키도 쓰기 명령을 실행하지 않습니다.**
@@ -2110,7 +2118,7 @@ SEC 재무 계정별 기간 후속(10-02): 기존 `financialComparison.ts`는 v1
 POST 규칙(하나라도 어기면 쓰기·전달 0):
 
 - `Host` = 루프백(§14) · `Origin` = 정확히 `http://<Host>`(이 서버가 준 페이지) · `Sec-Fetch-Site` 가 있으면 `same-origin` · `Content-Type: application/json`(폼 전송은 preflight 없이 못 보냄 — 서버는 CORS 에 답하지 않는다) · `X-Desk-Token` = GET 이 준 프로세스별 토큰(256비트, 재기동마다 새로) · **접속 프로세스 = 운영자**: 토큰은 로컬의 어느 프로세스나 GET 으로 읽을 수 있으므로, 접속의 클라이언트 끝을 가진 프로세스를 OS 에 묻고(`GetExtendedTcpTable` `TCP_TABLE_OWNER_PID_ALL` 의 소유 PID → 그 프로세스 토큰의 사용자 SID, `stock_ipc::windows::process_user_sid`) 배포의 `--human-sid` 와 같을 때만 받는다 — 다르거나 확인하지 못하면 `403 PEER_REFUSED`(Windows 밖에서는 늘 거절) · 본문 4096바이트 이하 · 60초에 10번 · 한 번에 한 명령.
-- 본문 = `{command_id, kind, target{kind, id}, expected_revision, reason}`(모르는 필드 거부). `command_id` = `desk-` 로 시작하는 영숫자·`-`·`_` 13–64자(화면이 만든다). `kind` ∈ 위험 축소 `PAUSE_NEW_RISK`·`KILL_ACTIVATE`·`REQUEST_RECONCILE`·`DRAIN`·`STOP` + 수동 해제 `KILL_RELEASE`·`RESUME_NEW_RISK`(그 밖은 `422 KIND_NOT_OFFERED`). `target` = `SYSTEM:<러너 명령 통로가 받는 계좌>` — 시장 명령은 그 시장 계좌(`KR-SHADOW-1`·`US-SHADOW-1`), DRAIN·STOP 은 플랫폼 전체라 받는 계좌 어느 것이든(화면은 첫 계좌). `reason` = 공백 아닌 500자 이하.
+- 본문 = `{command_id, kind, target{kind, id}, expected_revision, reason}` + 주문 명령만 `payload`(주문 칸 — §22.1) · 보유 로트 · 주문 대상만 `account`(모르는 필드 거부 · 주문 칸을 받지 않는 종류에 `payload` = `422 DESK_PAYLOAD_NOT_ACCEPTED`). `command_id` = `desk-` 로 시작하는 영숫자·`-`·`_` 13–64자(화면이 만든다). `kind` ∈ 위험 축소 `PAUSE_NEW_RISK`·`KILL_ACTIVATE`·`REQUEST_RECONCILE`·`DRAIN`·`STOP` + 수동 해제 `KILL_RELEASE`·`RESUME_NEW_RISK`(그 밖은 `422 KIND_NOT_OFFERED`). `target` = `SYSTEM:<러너 명령 통로가 받는 계좌>` — 시장 명령은 그 시장 계좌(`KR-SHADOW-1`·`US-SHADOW-1`), DRAIN·STOP 은 플랫폼 전체라 받는 계좌 어느 것이든(화면은 첫 계좌). `reason` = 공백 아닌 500자 이하.
 - **수동 해제(`KILL_RELEASE`·`RESUME_NEW_RISK`)** = 위험 증가 등급: ① `expected_revision` 이 그 계좌의 지금 `human_account_control.revision`(행 없으면 0)과 다르면 표면이 먼저 `409 STALE_REVISION`(원장도 `STALE_COMMAND` — 통과 없음) ② 킬 해제는 킬이 켜져 있을 때만, 재개는 일시정지 중이고 킬이 꺼져 있을 때만(러너 `control.rs` 와 같은 조건 — 킬 해제는 킬이 건 일시정지를 남긴다) ③ 러너 DB 를 지금 읽었고 러너 가동이 확인될 때만 ④ IMP-60 §4 다섯 증거를 싣는다: `state_refresh{read_model_revision = expected_revision, observed_at = 표면이 revision 을 확인한 순간 = 명령 issued_at}` · `expected_revision` · `confirm{actor = 명령 actor(표면 SID), confirmed_at = 같은 순간}`(밀어서 확인) · `approval{approval_id = <command_id>-approval, approver = 같은 운영자, granted_at = 같은 순간}` — **운영자 한 명의 자기 승인이지 이중 통제가 아니다**(id 에 그렇게 적힌다) · `actor_auth` 는 stock-human 이 OS 에서 붙인다.
 - 같은 id + 같은 본문 = 첫 판정(다시 보내지 않음) · 같은 id + 다른 본문 = `409 COMMAND_ID_CONFLICT`(사유는 앞뒤 공백을 걷어 낸 값으로 저장·비교) · 러너 상태가 지금 허용하지 않음 = `409 NOT_ALLOWED` + 사유 · 해제의 revision 이 낡음 = `409 STALE_REVISION` · DRAIN·STOP 에 감독기 없음 · 가동 확인 안 된 러너에 해제 = `503 NOT_RUNNING`.
 - 사유는 러너 명령 계약에 칸이 없다(계좌 제어 명령은 빈 payload 만 받는다). 표면이 **보내기 전에** `<state-dir>/desk_command_reasons.jsonl` 에 `{command_id, kind, target, expected_revision, reason, asked_at}` 한 줄을 한 번의 쓰기(줄 + 줄바꿈)로 붙이고 fsync 한다(못 쓰면 보내지 않음). 파일을 읽지 못하면(없음 제외) `503 REASONS_UNREADABLE` — 읽지 못한 기록을 "사유 없음"으로 보지 않는다. 해석되지 않는 줄은 버리지 않고 `reason_log.defects` 로 보고한다. 원장을 주석할 뿐 판정하지 않는다.
@@ -2160,6 +2168,24 @@ POST 규칙(하나라도 어기면 쓰기·전달 0):
 - 해제의 승인은 운영자 자기 승인 한 겹이다(이중 통제가 필요하면 별도 승인자 경로를 명세해야 한다).
 - 사유의 원장 칸(HumanCommand/human.sql) — 지금은 표면의 사유 기록 파일.
 - legacy 쓰기(관심 추가·분류 변경·분석/시나리오 평가 요청·Toss 새로고침·개선 채택/보류·리포트 업로드)와 포지션 보호 명령(REDUCE/EXIT — 수동 청산은 live 전까지 표시하지 않음, §6 P-02)은 Rust 쓰기 경로·명령 어휘가 정해진 뒤.
+
+### 22.1 주문 창 P-15 · 실거래 켜기 패널 (§9-6 · 2026-10-14 정민님 D6 B · D7 가 · D8 가)
+
+> 주문은 새 길을 만들지 않는다: 위 운영 명령과 같은 POST(보안 · 영수증 · 사유 기록) → `stock-human` 원장 → 러너 → 집행 사전 검사 13단계. **주문 종류(`NEW_ENTRY` · `ADD` · `REDUCE` · `EXIT` · `ORDER_CANCEL` · `ORDER_MODIFY` · `LIVE_ENABLE` · `LIVE_DISABLE`)는 러너의 사람 주문 처리(de)가 들어온 뒤 `OFFERED` 에 들어간다** — 그 전에는 화면이 다 그려지되 확정은 서버 사유("주문 명령은 아직 받지 않음")로 잠긴다. 실거래 계좌는 그 계좌를 켠 뒤에만 나간다(켜는 사람 = 정민님).
+
+| 칸 | P-15 주문 창(종목분석) | 실거래 켜기 패널(자동매매 맨 위) |
+|---|---|---|
+| 질문 | 이 종목을 어느 계좌로, 얼마에, 손절을 어디에 두고 사고팔까 | 실거래 계좌가 켜져 있나, 켜려면 무엇이 막고 있나 |
+| 기능 | 떠 있는 창(머리로 옮김 · 자리 기억 · 접으면 "주문 · 종목 · 미체결 n") · 계좌(Shadow · 모의 KIS · 실거래 토스, 이 시장) · 매수 = 신규 진입(손절선 필수 — 러너 시나리오 · 보유 손절 자리로 미리 채움) · 매도 = 보유 로트 줄이기 · 청산 · 지정가 · 시장가 · 체결 조건(Shadow · 모의 = 당일, 토스 = 당일 · 시가(국장) · 종가(미장 지정가)) · 차트의 지정가 · 손절 · 익절 선을 끌면 칸이, 칸을 고치면 선이(D8 가) · 확정 = Shadow · 모의 버튼, 실거래 밀어서 + 1억 원 이상(또는 금액을 화면이 모르는 시장가 · 미장)은 금액 한 번 더(D7 가 — `confirm_high_value`) · 영수증 | 선언된 실거래 계좌마다 한 줄: 켜짐 · 꺼짐(실거래 집행이 읽은 승인 — 명령 · 시각) · 전제 조건 n/6 · [켜기](밀어서 · 사유 · 상한 표시) 또는 [끄기](버튼 한 번 — 신규 위험만 멈춤, 보유 보호 매도는 계속). 펼치면 전제 조건 여섯(레지스트리 말 · 충족/막힘/판정 안 됨) · 거래처 · 신규 위험 · 주문가능현금 · 주문 연결 · 예비 손절 · 운영자에게 넘김 |
+| 안 들어가는 것 | 자동 주문의 정정 · 취소(시스템 관리) · 계좌 켜기(→ 패널) · 브레이크(→ P-11) · 수량 · 위험 금액 계산(서버 값만) | 주문(→ P-15) · 킬 · 일시정지(→ P-11) · 계좌 장부(→ 자동매매 계좌 모델 `account=`) |
+| 원천 | `ui.human_command.v1` `order_accounts[]`(갈래 · 거래처 · 시장 · 대상 · revision · 제어 · 보낼 수 있는 명령) · `ui.runtime_account.v1`(보유 로트 · `state_revision` · 미체결 · 장부 현금 · 예약) · `ui.order_preview.v1` · `ui.runtime_live_accounts.v1` · 실시간 시세(시장가 미리보기 가격) · `ui.runtime_instrument.v1` `instrument_ids` | `ui.runtime_live_accounts.v1` · `ui.human_command.v1` `order_accounts[]` |
+| 빈 상태 | 계좌 없음 = 그 사유(창은 열리되 확정 잠김) · 실거래 꺼짐 = "실거래 꺼짐 — 자동매매에서 켜기 →" · 미리보기 칸 없음 = 그 칸의 서버 사유(0 금지) · 거부 = 영수증에 사전 검사 사유(사전 말) | 미선언 = 한 줄("실거래 계좌 미선언 — 원인") · 집행 미보고 · 낡은 상태 파일 = 그 문장 |
+| 완료 조건 | ① Shadow · 모의로 매수 · 매도 · 지정가 · 시장가가 영수증까지(실거래 없음) ② 손절선 없는 매수는 서버 거부 + 사유 ③ 선 ↔ 칸 양방향 ④ 실거래 꺼진 계좌는 확정 잠김 ⑤ 화면에 코드 · 해시 · 계좌번호 0 ⑥ 정민님 확인 | ① 전제 조건 여섯이 집행 판정 그대로 ② 막힘이 있으면 켜기 잠김(서버 `allowed`) ③ 끄기는 revision 이 바뀌어도 통과 |
+
+- **주문 칸**(`payload`, 서버 `OrderAsk` — 10진 문자열 · 낱말만, 단위는 서버가 시장에 맞춰 `Fixed` 로): `NEW_ENTRY{instrument_id(러너 종목 id KR:005930), side BUY, order_type, qty, limit_price(지정가만), tif, stop_line(필수), tp_line?, confirm_high_value?}` · `ADD{order_type, qty, limit_price?, tif}` · `REDUCE{qty, order_type?, limit_price?, tif?}` · `EXIT{order_type?, limit_price?, tif?}` · `ORDER_MODIFY{qty?, limit_price?}`(하나는 필요) · 나머지 종류는 칸 없음. 입구 규칙 = 종류가 받지 않는 칸 거부 · 지정가에만 가격 · OPG 국장만 · CLS 미장 지정가만 · 수량 정수 주 · 가격은 시장 자릿수까지(반올림 없이 거부) — `DESK_ORDER_FIELD_MISSING` · `DESK_ORDER_FIELD_INVALID` · `DESK_ORDER_TIF_REFUSED`. 호가 단위 · 가격 범위 · 매수가능 · 매도가능은 사전 검사가 거른다.
+- **대상**: 계좌(`SYSTEM:<계좌>` — 신규 진입 · 켜기 · 끄기, revision = 그 계좌 제어 revision) · 보유 로트(`POSITION:<로트>` + `account` — 추가 · 줄이기 · 청산, revision = `open_positions.state_revision`) · 주문(`ORDER:<주문>` + `account` — 정정 · 취소, 사람이 낸 주문만). 위험 증가(신규 진입 · 추가 · 켜기 · 정정 · 취소)는 낡은 revision 이면 거부, 위험 축소(줄이기 · 청산 · 끄기)는 통과하고 원장에 기록.
+- **`ui.order_preview.v1`**(`GET /api/v1/instrument/order-preview?market&symbol&account&side[&price&qty]`): 러너 · 사전 검사의 계산 그대로 — 호가 단위(`stock_data::tick`, 단위 밖이면 아래 · 위 가격) · 가격 제한폭(국장: 직전 개장일 원가 종가 × 오늘 기업행동 → `kr_reference_price` → `kr_limit_prices`, 러너 `price_band` 와 같은 순서 · 빈 칸 사유 = 러너 코드) · 한 번 체결의 수수료 · 세금(계좌 자신의 표 `FeeSchedule::fill_fee`) · 증권사 주문가능(모의 · 실거래, 집행 상태 파일) · Shadow 매수 한도는 규칙 문장(사전 검사 11: 매수 금액 ≤ 장부 현금 − 예약)만 — 빼기는 하지 않는다. 매도가능 = 고른 로트의 수량(러너가 로트별로 줄인다). 토스의 판매가능 · 수수료 · 상하한가 = 증권사 조회가 생기면(그 칸만 계약 공백).
+- **`ui.runtime_live_accounts.v1`**(`/api/v1/runtime/live-accounts`): 배포의 `live[]` 선언(인증 파일 경로는 읽지도 싣지도 않음) × `<state_dir>/live-execd/live_venue_status.json`(30초마다 다시 씀) — 거래처 상태 · 승인 · 전제 조건 여섯(`LiveOnBlocker::ALL`, 집행 `on_blockers` 로 충족/막힘, 열리지 않은 거래처면 판정 안 됨) · 신규 위험 · 현금 · 상한 · 예비 손절 · 신선도(현금 확인 주기 넘으면 STALE). 모든 자동매매 탭이 30초마다 묻는 모델이라 DB 를 읽지 않는다.
 
 ## 23 참조 데이터 생산자 — 수급 · 섹터 ETF · 종목명 사전 · 지평 점수 · core 스크린 · 태그 edge · 시가 갭 시계열 (2026-09-27)
 
