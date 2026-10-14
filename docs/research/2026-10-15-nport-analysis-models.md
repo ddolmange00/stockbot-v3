@@ -254,34 +254,42 @@ pub struct Overlap {
 - 진행 중 분기: 보고일 창(분기 끝 + 제출 기한 60일)이 아직 공개 자료로 덮이지 않은 분기는 `in_progress: true`(펀드 수가 더 늘어난다).
 - 이끈 종목 `drivers` = |종목 흐름| 상위 5.
 
-**스키마**(확정 — 구현 중)
+**스키마**(코드 확정 — `rust/stock-analysis/src/nport_sector.rs`, 6fbf07a96)
 ```rust
 pub struct SectorFlow {
     pub schema: &'static str,                // "ui.nport_sector_flow.v1"
     pub market: &'static str,                // "US"
     pub as_of_ns: i64,
-    pub computed: Computed,                  // { data_set: "2026q3", available_at_ns } — 읽은 계산
+    pub computed: Option<Computed>,          // { computed_on: "2026-10-07", available_at_ns, source_revision } — 읽은 계산
     pub lag: String,
     pub coverage_gaps: Vec<CoverageGap>,
-    pub taxonomy: TaxonomyRef,               // { file: "config/atlas_taxonomy.v1.json", version: "1.1.0" }
+    pub taxonomy: Option<TaxonomyRef>,       // { file: "config/atlas_taxonomy.v1.json", version: "1.1.0" }
     pub price_basis: &'static str,           // "IMPLIED_NPORT_VALUE_PER_SHARE"
-    pub price_basis_text: String,
-    pub quarters: Vec<QuarterInfo>,          // { quarter: "2026q2", funds, in_progress } 오래된 것부터
-    pub sectors: Vec<SectorSeries>,
+    pub price_basis_text: &'static str,
+    pub quarters: Vec<QuarterInfo>,          // { quarter: "2026q2", funds, panel_funds, in_progress } 오래된 것부터
+    pub sectors: Vec<SectorSeries>,          // 최신 분기 가치 큰 순
     pub unmapped: Vec<UnmappedPoint>,        // { quarter, value_usd: Exact, instruments } — 섹터를 모르는 종목
+    pub missing: Option<Missing>,            // NO_SECTOR_COMPUTATION
 }
-pub struct SectorSeries { pub sector: &'static str, pub name: String, pub points: Vec<SectorPoint> }  // TECH … (12)
+pub struct SectorSeries { pub sector: String, pub name: String, pub points: Vec<SectorPoint> }  // 분기마다 점 하나
 pub struct SectorPoint {
     pub quarter: String,
     pub value_usd: Exact, pub share: Measured<f64>, pub share_change: Measured<f64>,
     pub holders: i64, pub instruments: i64,
     pub value_change: Measured<Exact>,
     pub flow_usd: Measured<f64>, pub flow_pct: Measured<f64>, pub panel_funds: i64,
-    pub drivers: Vec<Driver>,                // { instrument_id, ticker, flow_usd: f64, shares_change: f64 }
+    pub unpriced: i64,                       // 가격을 정할 수 없었던 패널 위치 수
+    pub drivers: Vec<Driver>,                // { instrument_id, ticker, flow_usd: f64, shares_change: f64 } |흐름| 큰 순 5
 }
 ```
 섹터 missing 코드(§0 표에 더함): `NO_PREVIOUS_QUARTER`(첫 분기) · `SECTOR_ABSENT_PREVIOUS`(Q−1 에 그 섹터 가치 없음) ·
-`NO_PANEL`(두 분기 모두 보고한 펀드 없음).
+`NO_PANEL`(두 분기 모두 보고한 펀드 없음) · `NO_SECTOR_VALUE`(그 분기에 섹터가 정해진 가치가 없음 — share 분모 없음) ·
+`NO_SECTOR_COMPUTATION`(그 시점까지 알 수 있는 계산 없음, 최상위 `missing`).
+
+**만드는 시점**: `stock-filings sec-nport` 가 기여를 커밋한 실행 끝에 자동(`--taxonomy`, 기본 `<data>/../config/atlas_taxonomy.v1.json`),
+또는 `stock-filings nport-sector --data-root <data> [--as-of-ns N] [--dry-run]` 단독(백필 뒤 한 번). 스테이징 SQLite 는
+`<data>/state/open_data/sec_nport/` 에 만들고 끝나면 지운다. 정확 합이 i64/소수 18자리 범위를 넘으면 센트로 반올림해 싣는다
+(버리지 않는다 — `DecimalSum::rounded`).
 
 **답하지 않는 것**: 패널 밖 펀드의 흐름(처음 보고·보고 중단은 흐름이 아니다) · 분기 안의 시점 · 비공개 기관 보유.
 
