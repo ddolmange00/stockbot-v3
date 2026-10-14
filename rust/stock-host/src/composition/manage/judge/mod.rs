@@ -31,6 +31,7 @@
 mod bar;
 mod clock;
 mod close;
+mod closed;
 mod effect;
 mod ext;
 mod human;
@@ -39,6 +40,7 @@ mod lot;
 mod mark;
 mod memory;
 mod request;
+mod rung;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -47,7 +49,7 @@ use stock_domain::arrow_schema::Timeframe;
 use stock_domain::numeric::Fixed;
 use stock_features::{AsOf, ExtendedTape, FeatureLayer, SessionActivity, Sources, Subject};
 use stock_judge::catalogue::{Catalogue, NameKind};
-use stock_judge::machines::{Exit, Extended, Gate, Pm};
+use stock_judge::machines::{Exit, Extended, Gate, Ladder, LadderRearm, Pm};
 use stock_judge::{AtomMatrix, Cell, Decisions, Machine, MatrixInputBuilder, Outcome, TableSet};
 use stock_strategy::eval::{Column, Kleene};
 
@@ -60,14 +62,15 @@ use crate::composition::derive::{SESSION_TURNOVER, SESSION_VOLUME, TICK_RVOL};
 pub(super) use bar::bar_tick;
 pub(super) use clock::clock_tick;
 pub(super) use close::close_tick;
+pub(super) use closed::closed_tick;
 pub(super) use ext::ext_tick;
 pub(super) use human::human_tick;
 pub(super) use mark::mark_tick;
 
 /// The events of the exit table the host judges on so far (S6 slices: a print, a bar, the
-/// clock, the close window, the judged day's settled close, an extended session's observation
-/// and a human command).
-const EXIT_EVENTS: [&str; 7] = [
+/// clock, the close window, the judged day's settled close, an extended session's observation,
+/// a human command and the candidate's close).
+const EXIT_EVENTS: [&str; 8] = [
     "mark",
     "bar",
     "clock",
@@ -75,6 +78,7 @@ const EXIT_EVENTS: [&str; 7] = [
     "d1_settled",
     "ext",
     "human",
+    "candidate_closed",
 ];
 
 /// The events of the extended table (an extended session's observation, the first regular print
@@ -210,6 +214,23 @@ impl Judgment {
             let read = resolve::<lot::LotCtx<'static>>(catalogue, Extended::ID, event, predicates)?;
             reads.insert((Extended::ID, event), read);
         }
+        // The candidate's close: the re-arm latch (the lot) and the ladder (each rung).
+        let predicates = set.ladder_rearm.predicates_for(Some("candidate_closed"));
+        let read = resolve::<lot::LotCtx<'static>>(
+            catalogue,
+            LadderRearm::ID,
+            "candidate_closed",
+            predicates,
+        )?;
+        reads.insert((LadderRearm::ID, "candidate_closed"), read);
+        let predicates = set.ladder.predicates_for(Some("candidate_closed"));
+        let read = resolve::<rung::RungCtx<'static>>(
+            catalogue,
+            Ladder::ID,
+            "candidate_closed",
+            predicates,
+        )?;
+        reads.insert((Ladder::ID, "candidate_closed"), read);
         let predicates = set.pm.predicates_for(Some("bar"));
         let read = resolve::<lot::LotCtx<'static>>(catalogue, Pm::ID, "bar", predicates)?;
         reads.insert((Pm::ID, "bar"), read);

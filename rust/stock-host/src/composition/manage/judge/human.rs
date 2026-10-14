@@ -72,6 +72,7 @@ pub(in crate::composition::manage) fn human_tick(
             close: None,
             ext: None,
             command: Some(request),
+            invalidated: None,
             now,
         };
         let lanes = LotLanes {

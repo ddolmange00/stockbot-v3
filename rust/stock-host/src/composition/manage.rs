@@ -4394,7 +4394,7 @@ impl ManageRuntime {
                 let mut lot = work.take(id)?;
                 let result = contained(work, &mut lot, Cause::LadderDiscard, &what, |work, lot| {
                     same_market(calendar, lot.market())?;
-                    candidate_closed_step(
+                    judge::closed_tick(
                         work,
                         lot,
                         invalidated,
@@ -10446,8 +10446,8 @@ fn recaused<'a>(decision: &Decision<'a>, cause: Cause) -> Decision<'a> {
 }
 
 /// A starter lot's ladder on one price (`STRATEGY.md` §5-2), after the
-/// lattice had its say — an invalidation exit still wanted first
-/// ([`retry_invalidation_exit`]), then:
+/// lattice had its say — an invalidation exit still wanted first (exit x6
+/// on a print), then:
 ///
 /// * the next `PLANNED` leg whose price the market already traded through is
 ///   written off — no fill is invented at a price the order never rested at
@@ -10983,133 +10983,6 @@ fn main_step(
     }
     let legs = planned(lot, &[RungKind::Ladder]);
     discard_rungs(work, lot, &recaused(&decision, Cause::LadderDiscard), &legs)
-}
-
-/// [`ManageRuntime::on_candidate_closed`] for one starter lot: every planned
-/// rung is written off — the plan's scenario is over — and, when the
-/// scenario was invalidated, the lot leaves at the market under the
-/// discretionary gates; a gate that holds the exit keeps it wanted, and the
-/// lot's next price tries again ([`retry_invalidation_exit`]).
-#[allow(clippy::too_many_arguments)]
-fn candidate_closed_step(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    invalidated: bool,
-    evidence: &[EventId],
-    session: Option<SessionState>,
-    gates: &ManageGates,
-    at: Pit4,
-    calendar: &dyn MarketCalendar,
-) -> Result<(), ManageError> {
-    let now = at.decision_at_ns();
-    let account = gates_of(gates, lot)?;
-    let judge = Judge::new(gates, account, lot, session, now, calendar);
-    // §4-1: no scenario, no re-arm — a leg its `DAY` ended stays written off,
-    // whatever closed the scenario.
-    if work.package(lot)?.invalidation.is_some()
-        && let Some(ladder) = lot.memory.ladder.as_mut()
-        && ladder.rearm_off.is_none()
-    {
-        ladder.rearm_off = Some(RearmOff::ScenarioClosed);
-    }
-    if !lot.memory.contradicted && lot.state.phase() != PositionPhase::UnknownRecovery {
-        let decision = Decision {
-            cause: Cause::LadderDiscard,
-            actor: ActionActor::Auto,
-            facts: evidence.to_vec(),
-            class: PriorityClass::Position,
-            source_seq: 0,
-            at_ns: now,
-            account,
-            context: judge.context(),
-        };
-        let rungs = planned(lot, &[RungKind::Main, RungKind::Ladder]);
-        discard_rungs(work, lot, &decision, &rungs)?;
-    }
-    // A decided EXIT_BY_AVG already owns the lot's way out.
-    if invalidated && lot.memory.x_exit.is_none() {
-        if let Some(memory) = lot.memory.ladder.as_mut() {
-            memory.exit_wanted = true;
-        }
-        retry_invalidation_exit(work, lot, &judge, account, evidence)?;
-    }
-    Ok(())
-}
-
-/// The invalidation exit of a starter lot whose scenario ended invalidated
-/// (`STRATEGY.md` §5-2 "스타터 후 시나리오가 무효화되면 스타터도 … 청산"),
-/// under the discretionary gates; held, it stays wanted. A lot that holds no
-/// share yet only withdraws its working buys.
-fn retry_invalidation_exit(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    judge: &Judge,
-    account: &AccountGates,
-    facts: &[EventId],
-) -> Result<(), ManageError> {
-    if !lot
-        .memory
-        .ladder
-        .as_ref()
-        .is_some_and(|memory| memory.exit_wanted)
-    {
-        return Ok(());
-    }
-    if lot.state.phase().is_terminal() || lot.state.phase() == PositionPhase::Exiting {
-        if let Some(memory) = lot.memory.ladder.as_mut() {
-            memory.exit_wanted = false;
-        }
-        return Ok(());
-    }
-    let cause = Cause::ThesisInvalidated;
-    if lot.memory.contradicted {
-        hold(work, lot, cause, HoldReason::LotContradiction);
-        return Ok(());
-    }
-    if lot.state.phase() == PositionPhase::UnknownRecovery {
-        hold(work, lot, cause, HoldReason::UnknownRecovery);
-        return Ok(());
-    }
-    let held = judge
-        .hold(Action::Discretionary, true)
-        .or_else(|| work.sell_working(lot).then_some(HoldReason::ExitWorking));
-    if let Some(reason) = held {
-        hold(work, lot, cause, reason);
-        return Ok(());
-    }
-    if lot.state.qty().raw() > 0 && ledger_check(work, lot, account, cause) < lot.state.qty().raw()
-    {
-        return Ok(());
-    }
-    lot.memory.last_hold = None;
-    let decision = Decision {
-        cause,
-        actor: ActionActor::Auto,
-        facts: facts.to_vec(),
-        class: PriorityClass::Position,
-        source_seq: 0,
-        at_ns: judge.now_ns,
-        account,
-        context: judge.context(),
-    };
-    let ordering = work.key(
-        PriorityClass::Position,
-        0,
-        format!("invalidated:{}:{}", lot.lot_id.as_str(), judge.now_ns),
-    )?;
-    let transition = reduce(
-        lot,
-        &PositionEvent::ExitRequested {
-            ordering,
-            reason: ExitReason::ThesisInvalidated,
-        },
-        Quality::Healthy,
-        &HoldPolicy,
-    )?;
-    if let Some(memory) = lot.memory.ladder.as_mut() {
-        memory.exit_wanted = false;
-    }
-    absorb(work, lot, &decision, &transition)
 }
 
 /// STR-31 v1.15-b (lead 46): a ladder profile lot holding no share yet whose

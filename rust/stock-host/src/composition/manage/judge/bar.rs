@@ -323,6 +323,7 @@ pub(in crate::composition::manage) fn bar_tick(
                 close: Some(&close_facts),
                 ext: None,
                 command: None,
+                invalidated: None,
                 now,
             };
             let lanes = lanes(lot, input, tf, instrument.market_event_ns);
@@ -417,6 +418,7 @@ pub(in crate::composition::manage) fn bar_tick(
                 close: None,
                 ext: None,
                 command: None,
+                invalidated: None,
                 now,
             };
             let sources = lot_sources(
@@ -688,6 +690,7 @@ pub(in crate::composition::manage) fn bar_tick(
             close: None,
             ext: None,
             command: None,
+            invalidated: None,
             now,
         };
         let sources = lot_sources(
@@ -869,6 +872,7 @@ pub(in crate::composition::manage) fn bar_tick(
             close: None,
             ext: None,
             command: None,
+            invalidated: None,
             now,
         };
         let sources = lot_sources(
@@ -942,6 +946,7 @@ pub(in crate::composition::manage) fn bar_tick(
             close: None,
             ext: None,
             command: None,
+            invalidated: None,
             now,
         };
         let wrong = |cause: String| ManageError::Judgment(format!("{}: {cause}", add.row));

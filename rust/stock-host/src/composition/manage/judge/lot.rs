@@ -54,6 +54,8 @@ pub(in crate::composition::manage) struct LotCtx<'a> {
     pub(super) ext: Option<&'a ExtFacts>,
     /// The human protective command, on a command.
     pub(super) command: Option<&'a ProtectRequest>,
+    /// The candidate's scenario ended invalidated (`true`) or otherwise, on its close.
+    pub(super) invalidated: Option<bool>,
     /// The decision instant.
     pub(super) now: i64,
 }
@@ -257,6 +259,8 @@ impl Family for LotCtx<'_> {
                 Ok(phase == PositionPhase::Exiting || phase.is_terminal())
             }),
             "accumulate_lot" => truth(|c, _| Ok(matches!(c.package.grid, Grid::Accumulate))),
+            "ladder_lot" => truth(|c, _| Ok(c.lot.memory.ladder.is_some())),
+            "x_model" => truth(|c, _| Ok(c.package.invalidation.is_some())),
             "ca_suspect_active" => truth(|c, _| Ok(c.lot.memory.ca_suspect_since.is_some())),
             "held_entry_withdrawal" => {
                 truth(|c, _| {
@@ -314,6 +318,10 @@ impl Family for LotCtx<'_> {
                 }))
             }),
             "x_close_to_record" => truth(|c, _| Ok(c.close()?.x_close_to_record)),
+            // ── exit on the candidate's close (candidate_closed_step) ──
+            "scenario_invalidated" => {
+                truth(|c, _| c.invalidated.ok_or_else(|| input_missing("candidate")))
+            }
             // ── exit on a human command: the whole lot or more protects it, less reduces it ──
             "human_protect_full" => truth(|c, _| {
                 let command = c.command.ok_or_else(|| input_missing("command"))?;
