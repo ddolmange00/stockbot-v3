@@ -1316,11 +1316,19 @@ pub enum CancelReason {
     /// (`KILL_RESTING_BUY`); its sells keep working.
     #[serde(rename = "KILL_SCOPE_RESTING_BUY")]
     KillScopeRestingBuy,
+    /// A person's `ORDER_CANCEL` of their order (`plan/impl/STAGE-BOUNDARIES.md` §9-3 U8;
+    /// [`ManageRuntime::on_human_cancel`]): asked again, as a machine's, while the venue refuses.
+    #[serde(rename = "HUMAN_CANCEL")]
+    HumanCancel,
+    /// A person's `ORDER_MODIFY`: their order cancelled to be replaced once the cancel is
+    /// acknowledged. A refused one is not asked again — the order stands.
+    #[serde(rename = "HUMAN_MODIFY")]
+    HumanModify,
 }
 
 impl CancelReason {
     /// Every reason, for the code a table row names.
-    pub const ALL: [CancelReason; 16] = [
+    pub const ALL: [CancelReason; 18] = [
         CancelReason::KillRestingBuy,
         CancelReason::DrainRestingBuy,
         CancelReason::ExitWithdrawsBuy,
@@ -1337,6 +1345,8 @@ impl CancelReason {
         CancelReason::LegWindowClosed,
         CancelReason::EntryUnfilledCancelled,
         CancelReason::KillScopeRestingBuy,
+        CancelReason::HumanCancel,
+        CancelReason::HumanModify,
     ];
 
     /// Stable contract string: the `CancelRequest::reason` the runner sends.
@@ -1358,6 +1368,8 @@ impl CancelReason {
             CancelReason::LegWindowClosed => "LEG_WINDOW_CLOSED",
             CancelReason::EntryUnfilledCancelled => "ENTRY_UNFILLED_CANCELLED",
             CancelReason::KillScopeRestingBuy => "KILL_SCOPE_RESTING_BUY",
+            CancelReason::HumanCancel => "HUMAN_CANCEL",
+            CancelReason::HumanModify => "HUMAN_MODIFY",
         }
     }
 }
@@ -1792,6 +1804,60 @@ pub enum StopRaiseOutcome {
     },
 }
 
+/// A person's command that asked an order's cancel (`plan/impl/STAGE-BOUNDARIES.md` §9-3 U8; lead
+/// 6e 10-15), kept on the order's record ([`ManageRuntime::on_human_cancel`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HumanCancelMark {
+    /// The command: an `ORDER_CANCEL` or an `ORDER_MODIFY`.
+    pub command_id: String,
+    /// An `ORDER_MODIFY`'s: the order is replaced once its cancel is acknowledged.
+    pub modify: bool,
+    /// The venue refused a correction's cancel: the order stands, and it is not asked again.
+    pub refused: bool,
+}
+
+/// What became of a person's cancel of an order ([`ManageRuntime::on_human_cancel`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HumanCancelOutcome {
+    /// Asked, marked as the command's: it goes at the end of the call when the venue holds
+    /// the order and the account's frames are not held ([`ManageRuntime::hold_frames`]).
+    Asked,
+    /// The system already withdraws the order — its own cancel wanted, or an attempt in
+    /// flight it did not ask (execd's): the code of why (`CANCEL_IN_FLIGHT` for the latter).
+    /// Nothing asked: a correction never puts back what the system pulled.
+    Withdrawing {
+        /// The cancel reason's code.
+        reason: String,
+    },
+    /// Another person's command is cancelling or correcting the order.
+    Busy {
+        /// That command.
+        by: String,
+    },
+    /// The order ended — filled, cancelled or rejected — before anything was asked.
+    Ended {
+        /// Its state.
+        state: OrderState,
+    },
+    /// No lot management holds sent the order.
+    Unknown,
+}
+
+/// What management knows of one order's cancel ([`ManageRuntime::order_cancel`]): what the
+/// runner follows a person's correction on (§9-3 U8).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrderCancelView {
+    /// The order's state as the last fact left it; `None` = never observed.
+    pub state: Option<OrderState>,
+    /// The cancel wanted, and why.
+    pub wanted: Option<CancelReason>,
+    /// A cancel attempt went — sent here or seen by execd — and the venue has not refused it.
+    pub sent: bool,
+    /// The person's command that asked it.
+    pub mark: Option<HumanCancelMark>,
+}
+
 /// What an add's order goes out as beyond its price and shares (U5d): a machine's add is `DAY`
 /// and confirms no high value ([`OrderTerms::MACHINE`]); a person's is theirs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1989,6 +2055,21 @@ pub enum CandidateMove {
         /// The candidate.
         candidate: CandidateId,
     },
+}
+
+impl CandidateMove {
+    /// The candidate it moves.
+    pub const fn candidate(&self) -> &CandidateId {
+        match self {
+            CandidateMove::Active { candidate }
+            | CandidateMove::Released { candidate, .. }
+            | CandidateMove::Ordered { candidate, .. }
+            | CandidateMove::TriggerReleased { candidate, .. }
+            | CandidateMove::Invalidated { candidate, .. }
+            | CandidateMove::LotClosed { candidate, .. }
+            | CandidateMove::EntryRefused { candidate } => candidate,
+        }
+    }
 }
 
 /// Everything one call returns.
@@ -2559,6 +2640,9 @@ struct OrderTrack {
     /// the named `Fill`s execd replays right after it restate shares already
     /// counted (module doc, "Unknown broker truth").
     reconciled_fills: BTreeSet<FillId>,
+    /// A person's `ORDER_CANCEL` / `ORDER_MODIFY` that asked the cancel (§9-3 U8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    human: Option<HumanCancelMark>,
 }
 
 impl OrderTrack {
@@ -2569,6 +2653,7 @@ impl OrderTrack {
             cancel_wanted: None,
             cancel_sent: false,
             reconciled_fills: BTreeSet::new(),
+            human: None,
         }
     }
 
@@ -3754,6 +3839,36 @@ impl ManageRuntime {
         self.book.lots.values()
     }
 
+    /// What management knows of the order `intent_id`'s cancel (§9-3 U8); `None` for an order
+    /// no lot sent.
+    pub fn order_cancel(&self, intent_id: &str) -> Option<OrderCancelView> {
+        let lot = self.book.lots.get(self.book.intents.get(intent_id)?)?;
+        let track = lot
+            .memory
+            .buys
+            .get(intent_id)
+            .or_else(|| lot.memory.exits.get(intent_id).map(|ticket| &ticket.order))?;
+        Some(OrderCancelView {
+            state: track.state,
+            wanted: track.cancel_wanted,
+            sent: track.cancel_sent,
+            mark: track.human.clone(),
+        })
+    }
+
+    /// The sell that answers the human protective command `command_id` on the lot `position_id`
+    /// ([`ManageRuntime::on_protect`]): its intent, `""` when the lot had no share and the
+    /// withdrawal answered it; `None` while unanswered (held, or not yet presented).
+    pub fn protect_answer(&self, position_id: &str, command_id: &str) -> Option<&str> {
+        self.book
+            .lots
+            .get(position_id)?
+            .memory
+            .protect_commands
+            .get(command_id)
+            .map(String::as_str)
+    }
+
     /// The §7-1 thresholds of the loaded package `package_hash`, when it is a
     /// `SWING` package — what its lots are managed by (read-only; the
     /// counterfactual arms run the same lattice, `counterfactual.rs`).
@@ -4243,6 +4358,39 @@ impl ManageRuntime {
             Ok(())
         })?;
         let outcome = outcome.ok_or(ManageError::Internal("a person's add decided nothing"))?;
+        Ok((batch, outcome))
+    }
+
+    /// A person's `ORDER_CANCEL` (`modify` false) or `ORDER_MODIFY` (`modify` true) of the order
+    /// `intent_id` (`plan/impl/STAGE-BOUNDARIES.md` §9-3 U8; lead 6e 10-15): its cancel wanted
+    /// under [`CancelReason::HumanCancel`] or [`CancelReason::HumanModify`] and marked as
+    /// `command_id`'s on the order's record ([`HumanCancelMark`]) — [`HumanCancelOutcome::Asked`],
+    /// sent at the end of the call when the venue holds the order (held with the account's
+    /// frames, §9-5 g4l). Nothing is asked of an order that ended, one the system already
+    /// withdraws, one another person's command cancels or corrects, or one no lot sent. A
+    /// correction's cancel the venue refuses is not asked again (`refused` on the mark: the
+    /// order stands, the lot's as before); a cancel's is, as a machine's is. A person's sell
+    /// their own cancel took stays answered for the command that sold it ([`exit_cancelled`]).
+    pub fn on_human_cancel(
+        &mut self,
+        command_id: &str,
+        intent_id: &str,
+        modify: bool,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<(ManageBatch, HumanCancelOutcome), ManageError> {
+        let Some(position_id) = self.book.intents.get(intent_id).cloned() else {
+            return Ok((ManageBatch::default(), HumanCancelOutcome::Unknown));
+        };
+        let mut outcome = None;
+        let batch = self.run(seq, Some(at.decision_at_ns()), |work| {
+            let mut lot = work.take(&position_id)?;
+            let result = human_cancel(work, &mut lot, command_id, intent_id, modify);
+            work.put(lot);
+            outcome = Some(result?);
+            Ok(())
+        })?;
+        let outcome = outcome.ok_or(ManageError::Internal("a person's cancel decided nothing"))?;
         Ok((batch, outcome))
     }
 
@@ -7539,8 +7687,18 @@ fn fact_step(
     match &fact.event {
         OrderEvent::CancelRequested => track.cancel_sent = true,
         // The venue answered the attempt: a cancel still wanted is asked again
-        // at the end of the call (the host numbers it as the next attempt).
-        OrderEvent::CancelRejected => track.cancel_sent = false,
+        // at the end of the call (the host numbers it as the next attempt) —
+        // but a person's correction's (§9-3 U8): the order stands, the mark
+        // says it was refused, and its cancel is no longer wanted.
+        OrderEvent::CancelRejected => {
+            track.cancel_sent = false;
+            if track.cancel_wanted == Some(CancelReason::HumanModify) {
+                track.cancel_wanted = None;
+                if let Some(mark) = track.human.as_mut() {
+                    mark.refused = true;
+                }
+            }
+        }
         OrderEvent::ReconcileResolved {
             counted_fill_ids: Some(counted),
             ..
@@ -8233,10 +8391,21 @@ fn exit_cancelled(
         &HoldPolicy,
     )?;
     // Shares this sell was to sell are unsold: a human command it answered is
-    // unanswered again, and is acted on when the runner presents it next.
-    lot.memory
-        .protect_commands
-        .retain(|_, answered_by| *answered_by != fact.intent_id);
+    // unanswered again, and is acted on when the runner presents it next —
+    // unless the person's own cancel or correction took the sell (§9-3 U8):
+    // what they withdrew is not sent again by the command that sold it.
+    let persons = lot.memory.exits.get(&fact.intent_id).is_some_and(|ticket| {
+        ticket
+            .order
+            .human
+            .as_ref()
+            .is_some_and(|mark| !mark.refused)
+    });
+    if !persons {
+        lot.memory
+            .protect_commands
+            .retain(|_, answered_by| *answered_by != fact.intent_id);
+    }
     if let OrderEvent::PreflightDenied { reason } | OrderEvent::Rejected { reason } = &fact.event {
         back_off(work, lot, &fact.intent_id, reason, fact.occurred_at_ns);
     }
@@ -10667,6 +10836,61 @@ fn pyramided(state: &PositionState) -> i64 {
 }
 
 // ── kill and human commands ──────────────────────────────────────────────────
+
+/// [`ManageRuntime::on_human_cancel`] on the lot that sent the order.
+fn human_cancel(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    command_id: &str,
+    intent_id: &str,
+    modify: bool,
+) -> Result<HumanCancelOutcome, ManageError> {
+    {
+        let Some(track) = track_mut(lot, intent_id) else {
+            return Ok(HumanCancelOutcome::Unknown);
+        };
+        if let Some(state) = track.state
+            && !track.working()
+        {
+            return Ok(HumanCancelOutcome::Ended { state });
+        }
+        if let Some(mark) = &track.human
+            && !mark.refused
+        {
+            return Ok(if mark.command_id == command_id {
+                HumanCancelOutcome::Asked
+            } else {
+                HumanCancelOutcome::Busy {
+                    by: mark.command_id.clone(),
+                }
+            });
+        }
+        if let Some(reason) = track.cancel_wanted {
+            return Ok(HumanCancelOutcome::Withdrawing {
+                reason: reason.code().to_owned(),
+            });
+        }
+        if track.cancel_sent {
+            return Ok(HumanCancelOutcome::Withdrawing {
+                reason: "CANCEL_IN_FLIGHT".to_owned(),
+            });
+        }
+    }
+    let reason = if modify {
+        CancelReason::HumanModify
+    } else {
+        CancelReason::HumanCancel
+    };
+    want_cancel(work, lot, intent_id, reason)?;
+    let track =
+        track_mut(lot, intent_id).ok_or(ManageError::Internal("a cancel names no order"))?;
+    track.human = Some(HumanCancelMark {
+        command_id: command_id.to_owned(),
+        modify,
+        refused: false,
+    });
+    Ok(HumanCancelOutcome::Asked)
+}
 
 /// [`ManageRuntime::on_human_stop_raise`] on its lot.
 fn human_stop_raise(

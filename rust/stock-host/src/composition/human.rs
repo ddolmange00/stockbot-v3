@@ -108,7 +108,12 @@ pub const HUMAN_STOP_RAISED: &str = "HUMAN_STOP_RAISED";
 /// `REFUSED`: a person's stop raise left the lot's stop as it was (cause = `<CODE>: <detail>` —
 /// `STOP_NOT_ABOVE` (raise-only), `LOT_UNKNOWN`, `LOT_NOT_OPEN`, …).
 pub const HUMAN_STOP_REFUSED: &str = "HUMAN_STOP_REFUSED";
-/// `REFUSED`: a cancel's or a correction's order ended before the runner acted (cause = its state).
+/// `REFUSED`: a cancel's or a correction's order is not the runner's to act on (§9-3 U8): it ended
+/// before the runner acted (cause = its state, bare: `FILLED`, `CANCELLED`, `REJECTED`), it ended
+/// before a correction's cancel went (`CANCELLED: …`), the system already withdraws it
+/// (`<CANCEL_REASON>: the system withdraws the order` — a correction never puts back what the
+/// system pulled), another person's command cancels or corrects it (`CANCEL_PENDING: …`), or no
+/// record holds it (`ORDER_UNKNOWN: …`).
 pub const HUMAN_ORDER_ENDED: &str = "HUMAN_ORDER_ENDED";
 /// A cause of [`HUMAN_ORDER_UNPLACEABLE`]: no `HUMAN_MANUAL` is active.
 pub const HUMAN_PACKAGE_NOT_ACTIVE: &str = "HUMAN_PACKAGE_NOT_ACTIVE";
@@ -251,6 +256,27 @@ pub fn account_block(view: &CapitalView, instrument: &str) -> Option<HumanRefusa
             .then(|| CLOCK_BLOCKS_NEW_RISK.to_owned())
     })?;
     Some(HumanRefusal::new(HUMAN_ORDER_BLOCKED, cause))
+}
+
+/// The lot a person's entry intent opens (§9-3 U8: a correction's replacement of an entry is a new
+/// lot): `buy:<candidate>@<ns>#<account>` → `lot:<candidate>@<ns>#<account>` — the planner's pair
+/// ([`super::plan::entry_intent_id`], [`super::plan::entry_lot_id`]). Its position is
+/// `<account>:<lot>`. `None` for an id that is no entry's.
+pub fn lot_of_entry_intent(intent_id: &str) -> Option<String> {
+    intent_id
+        .strip_prefix("buy:")
+        .map(|rest| format!("lot:{rest}"))
+}
+
+/// The time in force a person's order is placed with, as their command states one; `None` for
+/// one no person's order takes (`IOC`, `FOK`).
+pub const fn human_tif(tif: TimeInForce) -> Option<stock_runtime::human::HumanTif> {
+    match tif {
+        TimeInForce::Day => Some(stock_runtime::human::HumanTif::Day),
+        TimeInForce::Opg => Some(stock_runtime::human::HumanTif::Opg),
+        TimeInForce::Cls => Some(stock_runtime::human::HumanTif::Cls),
+        TimeInForce::Ioc | TimeInForce::Fok => None,
+    }
 }
 
 /// A person's time in force as the order carries it.

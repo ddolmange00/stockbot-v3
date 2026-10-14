@@ -2,7 +2,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use stock_domain::execution::OrderState;
 use stock_domain::human::ActionActor;
 use stock_domain::{error::DomainError, numeric::Fixed};
-use stock_execution::OrderKind;
+use stock_execution::{OrderKind, TimeInForce};
 use stock_position::Side;
 use stock_runtime::human::{
     AccountControl, HumanEffect, HumanHandoff, HumanOrderType, HumanReceipt, HumanRequest,
@@ -170,18 +170,18 @@ fn order(
     if request.command.target().kind() != EntityKind::Order {
         return Ok(None);
     }
-    Ok(order_of(conn, request.command.target().id().as_str())?.map(|(order, _)| order))
+    Ok(order_of(conn, request.command.target().id().as_str())?.map(|row| row.order))
 }
 
 /// The order of intent `id` as this transaction reads it: its intent and record, whether a
 /// cancel of it is in flight (an attempt the venue has not refused,
-/// `DurableExecution::working_orders`' rule — returned beside it), and whether its plan is a
-/// person's (`ActionActor::Human` on every intent). `None` for an id this runtime holds no order
-/// of.
-fn order_of(
+/// `DurableExecution::working_orders`' rule), whether its plan is a person's
+/// (`ActionActor::Human` on every intent), its state and time in force. `None` for an id this
+/// runtime holds no order of.
+pub(super) fn order_of(
     conn: &Connection,
     id: &str,
-) -> std::result::Result<Option<(OrderControl, bool)>, DomainError> {
+) -> std::result::Result<Option<HumanOrderRow>, DomainError> {
     let held: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM execution_intents WHERE intent_id=?1)",
         [id],
@@ -216,8 +216,8 @@ fn order_of(
         .and_then(|intent| intent.lot_id())
         .ok_or_else(|| invalid("an order's plan names no lot"))?;
     let filled = record.cumulative_filled();
-    Ok(Some((
-        OrderControl {
+    Ok(Some(HumanOrderRow {
+        order: OrderControl {
             intent_id: id.to_owned(),
             account: AccountId::new(order.account_id()).map_err(invalid)?,
             instrument_id: order.instrument_id().as_str().to_owned(),
@@ -240,7 +240,9 @@ fn order_of(
             human,
         },
         cancelling,
-    )))
+        state: record.state(),
+        tif: order.tif(),
+    }))
 }
 
 /// One order of [`human_orders`].
@@ -250,6 +252,10 @@ pub(crate) struct HumanOrderRow {
     pub(crate) order: OrderControl,
     /// A cancel of it is in flight: an attempt the venue has not refused.
     pub(crate) cancelling: bool,
+    /// Its state as its record stands (§9-3 U8).
+    pub(crate) state: OrderState,
+    /// Its time in force as placed: a correction's replacement keeps it.
+    pub(crate) tif: TimeInForce,
 }
 
 /// The orders of `account_id` on `instrument_id` not ended — not `FILLED`, `CANCELLED` or
@@ -278,8 +284,8 @@ pub(crate) fn human_orders(
         ) {
             continue;
         }
-        if let Some((order, cancelling)) = order_of(conn, &id)? {
-            rows.push(HumanOrderRow { order, cancelling });
+        if let Some(row) = order_of(conn, &id)? {
+            rows.push(row);
         }
     }
     Ok(rows)

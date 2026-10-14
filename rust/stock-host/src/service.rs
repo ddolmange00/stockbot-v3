@@ -2018,6 +2018,24 @@ impl HostService {
         self.durable.unresolved_order_handoffs()
     }
 
+    /// A person's order of intent `intent_id` as an `ORDER` command reads it, with its state and
+    /// time in force (§9-3 U8), read-only.
+    pub(crate) fn human_order(
+        &self,
+        intent_id: &str,
+    ) -> Result<Option<crate::service::durable::control::HumanOrderRow>> {
+        self.durable.human_order(intent_id)
+    }
+
+    /// The person's `NEW_ENTRY` or `ADD` handoff that placed the order `intent_id`, through every
+    /// correction that replaced it (§9-3 U8), read-only.
+    pub fn placing_handoff(
+        &self,
+        intent_id: &str,
+    ) -> Result<Option<stock_runtime::human::HumanHandoff>> {
+        self.durable.placing_handoff(intent_id)
+    }
+
     /// What a person's held-back order handoffs wait on now, by command (lead 6e 10-15,
     /// `human_handoff_waits`), read-only.
     pub fn human_handoff_waits(
