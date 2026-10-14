@@ -31,8 +31,17 @@ CREATE TABLE IF NOT EXISTS live_account_approvals (
   -- When OFF took effect (LIVE_DISABLE only).
   revoked_at_ns  INTEGER CHECK (revoked_at_ns IS NULL OR revoked_at_ns > 0),
   recorded_at_ns INTEGER NOT NULL CHECK (recorded_at_ns > 0),
+  -- The account's [[live]] declaration the ON was given for (LIVE_ENABLE only):
+  -- lowercase hex sha256 of stock-host live_config::LiveVenueDecl::
+  -- declaration_sha256 (safety audit MED). execd reads an ON whose declaration
+  -- has since changed - env file, caps, account, any key - as OFF
+  -- (LIVE_APPROVAL_DECLARATION_CHANGED) until a new LIVE_ENABLE names it.
+  declaration_sha256 TEXT CHECK (declaration_sha256 IS NULL OR
+                       (length(declaration_sha256) = 64
+                        AND declaration_sha256 NOT GLOB '*[^0-9a-f]*')),
   CHECK ((event = 'LIVE_ENABLE') = (approved_at_ns IS NOT NULL)),
-  CHECK ((event = 'LIVE_DISABLE') = (revoked_at_ns IS NOT NULL))
+  CHECK ((event = 'LIVE_DISABLE') = (revoked_at_ns IS NOT NULL)),
+  CHECK ((event = 'LIVE_ENABLE') = (declaration_sha256 IS NOT NULL))
 ) STRICT;
 CREATE INDEX IF NOT EXISTS ix_live_account_approvals_account
   ON live_account_approvals (account_id, sequence);

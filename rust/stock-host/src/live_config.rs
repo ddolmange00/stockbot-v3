@@ -98,6 +98,10 @@ pub const LIVE_IDENTITY_MISMATCH: &str = "LIVE_IDENTITY_MISMATCH";
 /// principal other than the live execd's, `SYSTEM` and `Administrators`, or
 /// its security cannot be read: not read (HIGH-1).
 pub const LIVE_ENV_EXPOSED: &str = "LIVE_ENV_EXPOSED";
+/// An account's ON was given for another `[[live]]` declaration than the one
+/// this execd runs (`LiveVenueDecl::declaration_sha256`): it reads OFF until a
+/// new `LIVE_ENABLE` names this one (safety audit MED).
+pub const LIVE_APPROVAL_DECLARATION_CHANGED: &str = "LIVE_APPROVAL_DECLARATION_CHANGED";
 /// The well-known principals that may read a live env file beside the live
 /// execd's own: `SYSTEM`, `BUILTIN\Administrators`.
 pub const LIVE_ENV_TRUSTED_SIDS: [&str; 2] = ["S-1-5-18", "S-1-5-32-544"];
@@ -328,6 +332,26 @@ impl LiveBrokerOpener for RefusingLiveOpener {
         _declared: &LiveVenueDecl,
     ) -> std::result::Result<Box<dyn TossBrokerIo + Send>, LiveOpenRefused> {
         Err(self.0.clone())
+    }
+}
+
+impl LiveVenueDecl {
+    /// The lowercase hex sha256 an account's ON is bound to (safety audit
+    /// MED): the whole declaration as the operator file states it and
+    /// `shadow_config.v1` carries it — account, venue, market, currency, env
+    /// file, token cache, fee schedule, opening cash, both caps, approver,
+    /// every period and the buffer — under a domain tag. The `LIVE_ENABLE`
+    /// writer records it in `live_account_approvals.declaration_sha256`; an ON
+    /// row naming another reads OFF ([`LIVE_APPROVAL_DECLARATION_CHANGED`]).
+    /// `None` when the declaration does not serialize (a non-UTF-8 path): no
+    /// ON can match it.
+    pub fn declaration_sha256(&self) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        let body = serde_json::to_vec(self).ok()?;
+        let mut hasher = Sha256::new();
+        hasher.update(b"stockbot.live_declaration.v1\n");
+        hasher.update(&body);
+        Some(hex::encode(hasher.finalize()))
     }
 }
 

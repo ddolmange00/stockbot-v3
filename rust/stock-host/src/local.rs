@@ -1010,9 +1010,20 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                 );
             }
             let mut opener = crate::live_config::live_opener(ownership_ok, identity);
+            // An ON is ON for the declaration it was given for (safety audit
+            // MED): the reader knows each live account's as this execd runs it.
+            let declarations: Vec<(String, String)> = config
+                .live_venues()
+                .iter()
+                .filter_map(|live| {
+                    live.declaration_sha256()
+                        .map(|digest| (live.account_id.clone(), digest))
+                })
+                .collect();
             let approval: std::sync::Arc<dyn crate::execution::live_approval::LiveApprovalSource> =
                 std::sync::Arc::new(
-                    crate::execution::live_approval::HumanApprovalReader::in_state_dir(&shared),
+                    crate::execution::live_approval::HumanApprovalReader::in_state_dir(&shared)
+                        .with_declarations(declarations),
                 );
             // Check 1 reads each live account's kill from the runtime's rows,
             // as the Shadow and paper accounts' are read.

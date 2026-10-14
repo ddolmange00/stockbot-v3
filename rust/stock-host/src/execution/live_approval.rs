@@ -15,7 +15,7 @@
 //! | piece | stated from |
 //! |---|---|
 //! | `enable_trading` | the account is a declared `[[live]]` account of an execd built with the live order sender (the venue's own `declared`) |
-//! | `confirm_live` | this ledger reads ON for the account, on the account's venue |
+//! | `confirm_live` | this ledger reads ON for the account, on the account's venue, for the `[[live]]` declaration this execd runs (`declaration_sha256`; another reads OFF, `LIVE_APPROVAL_DECLARATION_CHANGED`) |
 //! | `approved_by` | the ON row's actor |
 //! | account scope | the account the read was for — evidence never covers another |
 //!
@@ -63,12 +63,18 @@ pub enum LiveApprovalRead {
         approved_at_ns: i64,
     },
     /// The account's latest row is an accepted `LIVE_DISABLE`, or it has none:
-    /// OFF.
+    /// OFF — or an accepted `LIVE_ENABLE` given for another declaration than
+    /// the one this execd runs (`code` [`crate::live_config::LIVE_APPROVAL_DECLARATION_CHANGED`],
+    /// `command_id` that ON's).
     Off {
-        /// The `LIVE_DISABLE` command, when there was one.
+        /// The `LIVE_DISABLE` command, when there was one (the stale ON's when
+        /// `code` says so).
         command_id: Option<String>,
         /// When OFF took effect, when a command turned it off.
         revoked_at_ns: Option<i64>,
+        /// Why an ON row reads OFF; `None` for an OFF row or none.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        code: Option<&'static str>,
     },
     /// The read could not be made, with why: not ON (module doc).
     Unreadable {
@@ -132,6 +138,7 @@ impl LiveApprovalSource for NoLiveApproval {
         LiveApprovalRead::Off {
             command_id: None,
             revoked_at_ns: None,
+            code: None,
         }
     }
 }
@@ -139,17 +146,22 @@ impl LiveApprovalSource for NoLiveApproval {
 /// `human.sqlite`'s `live_account_approvals`, read only (module doc). A file
 /// that does not exist holds no approval: OFF. The connection is opened at the
 /// first read and again after a read that could not be made sense of — a file
-/// migrated under the reader is not read through an old handle.
+/// migrated under the reader is not read through an old handle. An ON is ON
+/// only for the declaration it was given for
+/// ([`HumanApprovalReader::with_declarations`]).
 #[derive(Debug)]
 pub struct HumanApprovalReader {
     path: PathBuf,
     conn: Mutex<Option<Connection>>,
     /// Why the last read failed; cleared by a read that answers.
     failed: Mutex<Option<String>>,
+    /// Each live account's declaration digest as this execd runs it.
+    declarations: std::collections::BTreeMap<String, String>,
 }
 
-/// One ledger row with its command's projection:
-/// `event, command_id, actor, approved_at_ns, revoked_at_ns, venue, command state, command kind`.
+/// One ledger row with its command's projection: `event, command_id, actor,
+/// approved_at_ns, revoked_at_ns, venue, command state, command kind,
+/// declaration_sha256`.
 type ApprovalRow = (
     String,
     String,
@@ -157,6 +169,7 @@ type ApprovalRow = (
     Option<i64>,
     Option<i64>,
     String,
+    Option<String>,
     Option<String>,
     Option<String>,
 );
@@ -168,7 +181,21 @@ impl HumanApprovalReader {
             path: path.into(),
             conn: Mutex::new(None),
             failed: Mutex::new(None),
+            declarations: std::collections::BTreeMap::new(),
         }
+    }
+
+    /// The reader with each live account's declaration digest
+    /// (`LiveVenueDecl::declaration_sha256`) as this execd runs it: an ON row
+    /// is ON only when it names its account's — another, or an account with
+    /// none here, reads OFF ([`crate::live_config::LIVE_APPROVAL_DECLARATION_CHANGED`]).
+    #[must_use]
+    pub fn with_declarations(
+        mut self,
+        declarations: impl IntoIterator<Item = (String, String)>,
+    ) -> HumanApprovalReader {
+        self.declarations = declarations.into_iter().collect();
+        self
     }
 
     /// A reader of `state_dir`'s `human.sqlite`.
@@ -206,6 +233,7 @@ impl HumanApprovalReader {
             return LiveApprovalRead::Off {
                 command_id: None,
                 revoked_at_ns: None,
+                code: None,
             };
         }
         let Ok(mut held) = self.conn.lock() else {
@@ -223,7 +251,7 @@ impl HumanApprovalReader {
         let row: Result<Option<ApprovalRow>, rusqlite::Error> = conn
             .query_row(
                 "SELECT a.event, a.command_id, a.actor, a.approved_at_ns, a.revoked_at_ns, \
-                        a.venue, c.state, c.kind \
+                        a.venue, c.state, c.kind, a.declaration_sha256 \
                    FROM live_account_approvals a \
                    LEFT JOIN human_commands c ON c.command_id = a.command_id \
                   WHERE a.account_id = ?1 \
@@ -239,6 +267,7 @@ impl HumanApprovalReader {
                         r.get(5)?,
                         r.get(6)?,
                         r.get(7)?,
+                        r.get(8)?,
                     ))
                 },
             )
@@ -253,10 +282,13 @@ impl HumanApprovalReader {
                 ));
             }
         };
-        let Some((event, command_id, actor, approved, revoked, on_venue, state, kind)) = row else {
+        let Some((event, command_id, actor, approved, revoked, on_venue, state, kind, declared)) =
+            row
+        else {
             return LiveApprovalRead::Off {
                 command_id: None,
                 revoked_at_ns: None,
+                code: None,
             };
         };
         // The row must be the effect of an accepted command of its own kind,
@@ -273,6 +305,20 @@ impl HumanApprovalReader {
             ));
         }
         match (event.as_str(), approved, revoked) {
+            // ON for the declaration it was given for only (safety audit MED).
+            ("LIVE_ENABLE", Some(at), None)
+                if at > 0
+                    && !actor.trim().is_empty()
+                    && (declared.is_none()
+                        || declared.as_deref()
+                            != self.declarations.get(account_id).map(String::as_str)) =>
+            {
+                LiveApprovalRead::Off {
+                    command_id: Some(command_id),
+                    revoked_at_ns: None,
+                    code: Some(crate::live_config::LIVE_APPROVAL_DECLARATION_CHANGED),
+                }
+            }
             ("LIVE_ENABLE", Some(at), None) if at > 0 && !actor.trim().is_empty() => {
                 LiveApprovalRead::On {
                     command_id,
@@ -283,6 +329,7 @@ impl HumanApprovalReader {
             ("LIVE_DISABLE", None, Some(at)) if at > 0 => LiveApprovalRead::Off {
                 command_id: Some(command_id),
                 revoked_at_ns: Some(at),
+                code: None,
             },
             _ => unreadable(format!(
                 "the latest live approval row of {account_id} ({event}, command {command_id}) \
@@ -417,19 +464,39 @@ mod tests {
         .expect("command");
     }
 
+    /// The declaration digest the fixture ON rows are given for.
+    const DECLARED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
     fn row(conn: &Connection, account: &str, command: &str, event: &str, at: i64) {
-        let (on, off) = if event == "LIVE_ENABLE" {
-            (Some(at), None)
+        row_for(conn, account, command, event, at, DECLARED);
+    }
+
+    fn row_for(
+        conn: &Connection,
+        account: &str,
+        command: &str,
+        event: &str,
+        at: i64,
+        declared: &str,
+    ) {
+        let (on, off, digest) = if event == "LIVE_ENABLE" {
+            (Some(at), None, Some(declared))
         } else {
-            (None, Some(at))
+            (None, Some(at), None)
         };
         conn.execute(
             "INSERT INTO live_account_approvals (account_id, venue, event, command_id, actor, \
-             approved_at_ns, revoked_at_ns, recorded_at_ns) \
-             VALUES (?1, 'TOSS', ?2, ?3, 'owner', ?4, ?5, ?6)",
-            rusqlite::params![account, event, command, on, off, at],
+             approved_at_ns, revoked_at_ns, recorded_at_ns, declaration_sha256) \
+             VALUES (?1, 'TOSS', ?2, ?3, 'owner', ?4, ?5, ?6, ?7)",
+            rusqlite::params![account, event, command, on, off, at, digest],
         )
         .expect("approval row");
+    }
+
+    /// The reader of `scratch`, the fixture account declared as [`DECLARED`].
+    fn reader(scratch: &Scratch) -> HumanApprovalReader {
+        HumanApprovalReader::in_state_dir(&scratch.0)
+            .with_declarations([(ACCOUNT.to_owned(), DECLARED.to_owned())])
     }
 
     #[test]
@@ -468,7 +535,7 @@ mod tests {
         let conn = scratch.ledger(4);
         command(&conn, "CMD-ON", "LIVE_ENABLE", "APPLIED");
         row(&conn, ACCOUNT, "CMD-ON", "LIVE_ENABLE", 100);
-        let reader = HumanApprovalReader::in_state_dir(&scratch.0);
+        let reader = reader(&scratch);
 
         let read = reader.approval(ACCOUNT, BrokerVenue::Toss);
         assert!(read.is_on(), "{read:?}");
@@ -492,9 +559,44 @@ mod tests {
             LiveApprovalRead::Off {
                 command_id: Some("CMD-OFF".to_owned()),
                 revoked_at_ns: Some(200),
+                code: None,
             }
         );
         assert!(!read.evidence(ACCOUNT, true).confirm_live());
+    }
+
+    /// Safety audit MED: an ON is ON only for the declaration it was given
+    /// for. Once the account's `[[live]]` declaration changes (env file, caps,
+    /// any key) — or this execd declares the account no longer — the ON row
+    /// reads OFF with its own code until a new `LIVE_ENABLE` names it.
+    #[test]
+    fn an_on_for_another_declaration_reads_off() {
+        let scratch = Scratch::new("declaration");
+        let conn = scratch.ledger(4);
+        command(&conn, "CMD-ON", "LIVE_ENABLE", "APPLIED");
+        let other = "f".repeat(64);
+        row_for(&conn, ACCOUNT, "CMD-ON", "LIVE_ENABLE", 100, &other);
+        let read = reader(&scratch).approval(ACCOUNT, BrokerVenue::Toss);
+        assert_eq!(
+            read,
+            LiveApprovalRead::Off {
+                command_id: Some("CMD-ON".to_owned()),
+                revoked_at_ns: None,
+                code: Some(crate::live_config::LIVE_APPROVAL_DECLARATION_CHANGED),
+            }
+        );
+        assert!(!read.evidence(ACCOUNT, true).confirm_live());
+        // A reader that declares no digest for the account: never ON.
+        let undeclared = HumanApprovalReader::in_state_dir(&scratch.0);
+        assert!(!undeclared.approval(ACCOUNT, BrokerVenue::Toss).is_on());
+        // A new ON for this declaration: ON.
+        command(&conn, "CMD-ON-2", "LIVE_ENABLE", "APPLIED");
+        row(&conn, ACCOUNT, "CMD-ON-2", "LIVE_ENABLE", 200);
+        assert!(
+            reader(&scratch)
+                .approval(ACCOUNT, BrokerVenue::Toss)
+                .is_on()
+        );
     }
 
     /// A row whose command was not accepted is not evidence of ON.
@@ -504,7 +606,7 @@ mod tests {
         let conn = scratch.ledger(4);
         command(&conn, "CMD-ON", "LIVE_ENABLE", "DISPATCHED");
         row(&conn, ACCOUNT, "CMD-ON", "LIVE_ENABLE", 100);
-        let reader = HumanApprovalReader::in_state_dir(&scratch.0);
+        let reader = reader(&scratch);
         let read = reader.approval(ACCOUNT, BrokerVenue::Toss);
         assert_eq!(read.code(), "UNREADABLE", "{read:?}");
         assert!(!read.evidence(ACCOUNT, true).confirm_live());
@@ -517,7 +619,7 @@ mod tests {
         let conn = scratch.ledger(4);
         command(&conn, "CMD-ON", "LIVE_ENABLE", "APPLIED");
         row(&conn, ACCOUNT, "CMD-ON", "LIVE_ENABLE", 100);
-        let reader = HumanApprovalReader::in_state_dir(&scratch.0);
+        let reader = reader(&scratch);
         assert_eq!(
             reader.approval(ACCOUNT, BrokerVenue::KisPaper).code(),
             "UNREADABLE"

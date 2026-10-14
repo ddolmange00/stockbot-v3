@@ -235,6 +235,7 @@ impl LiveApprovalSource for Approval {
             LiveApprovalRead::Off {
                 command_id: None,
                 revoked_at_ns: None,
+                code: None,
             }
         }
     }

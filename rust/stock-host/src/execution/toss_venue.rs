@@ -2568,6 +2568,18 @@ impl TossLiveVenue {
                 super::live_approval::LIVE_APPROVAL_UNREADABLE
             ));
         }
+        if let LiveApprovalRead::Off {
+            code: Some(code),
+            command_id,
+            ..
+        } = &read
+        {
+            degraded.push(format!(
+                "{code}: the ON of command {} was given for another [[live]] declaration - \
+                 OFF until a LIVE_ENABLE names this one",
+                command_id.as_deref().unwrap_or("-")
+            ));
+        }
         let (approval_command_id, approval_since_ns) = match &read {
             LiveApprovalRead::On {
                 command_id,
@@ -2577,6 +2589,7 @@ impl TossLiveVenue {
             LiveApprovalRead::Off {
                 command_id,
                 revoked_at_ns,
+                ..
             } => (command_id.clone(), *revoked_at_ns),
             LiveApprovalRead::Unreadable { .. } => (None, None),
         };
