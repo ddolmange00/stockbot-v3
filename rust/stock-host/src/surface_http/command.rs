@@ -1323,6 +1323,8 @@ impl Gate {
                     "pipe": null,
                     "platform": null,
                     "scopes": [],
+                    "order_accounts": [],
+                    "order_accounts_blank_reason": NOT_CONFIGURED,
                     "recent": [],
                     "recent_blank_reason": NOT_CONFIGURED,
                     "reason_log": null,
@@ -1559,6 +1561,11 @@ struct Asked {
     /// An order command's fields ([`OrderAsk`]); absent for every other kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     payload: Option<OrderAsk>,
+    /// The account a `POSITION` / `ORDER` target belongs to (a lot or an
+    /// order names no account); absent for a `SYSTEM` target, whose id is the
+    /// account ([`target_kind_of`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     asked_at: Option<String>,
 }
@@ -1579,6 +1586,25 @@ impl Asked {
             && self.expected_revision == other.expected_revision
             && self.reason == other.reason
             && self.payload == other.payload
+            && self.account == other.account
+    }
+
+    /// The account the command is addressed to: the named one for a lot or an
+    /// order, else the `SYSTEM` target's id.
+    fn account(&self) -> &str {
+        self.account.as_deref().unwrap_or(&self.target.id)
+    }
+}
+
+/// What a kind targets: a held lot (`ADD`, `REDUCE`, `EXIT`), an order
+/// (`ORDER_CANCEL`, `ORDER_MODIFY` — human-origin orders only, the runtime's
+/// rule), else the account itself (`SYSTEM`: the brakes, the releases,
+/// `NEW_ENTRY`, `LIVE_ENABLE` / `LIVE_DISABLE`).
+fn target_kind_of(kind: &str) -> EntityKind {
+    match kind {
+        "ADD" | "REDUCE" | "EXIT" => EntityKind::Position,
+        "ORDER_CANCEL" | "ORDER_MODIFY" => EntityKind::Order,
+        _ => EntityKind::System,
     }
 }
 
@@ -1592,7 +1618,8 @@ impl Asked {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OrderAsk {
-    /// NEW_ENTRY: the instrument (`005930`, `BRK/B`).
+    /// NEW_ENTRY: the runner's instrument id (`KR:005930`, `US:AAPL` — the
+    /// deployment's `shadow_config.v1` `instruments[].instrument_id`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     instrument_id: Option<String>,
     /// NEW_ENTRY: `BUY` (a sale is REDUCE or EXIT on a position).
@@ -1794,12 +1821,12 @@ fn order_payload(
     if let Some(id) = &ask.instrument_id {
         let id = id.trim();
         if id.is_empty()
-            || id.len() > 16
+            || id.len() > 32
             || !id
                 .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'/' | b'-'))
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'/' | b'-'))
         {
-            return Err(invalid("instrument_id", "종목 코드 형식이 아님"));
+            return Err(invalid("instrument_id", "러너 종목 id 형식이 아님"));
         }
         entries.insert("instrument_id".into(), PayloadValue::Text(id.to_string()));
     }
@@ -2245,13 +2272,32 @@ fn check_body(bytes: &[u8], served: &[String]) -> Result<(Asked, HumanCommandKin
             format!("{} 명령은 주문 칸을 받지 않음", asked.kind),
         ));
     }
-    if asked.target.kind != EntityKind::System.code() || !served.contains(&asked.target.id) {
+    let wanted = target_kind_of(&asked.kind);
+    let system = wanted == EntityKind::System;
+    let target_ok = asked.target.kind == wanted.code()
+        && !asked.target.id.trim().is_empty()
+        && if system {
+            asked.account.is_none() && served.contains(&asked.target.id)
+        } else {
+            asked.account.as_ref().is_some_and(|a| served.contains(a))
+        };
+    if !target_ok {
         return Err(unprocessable(
             "TARGET_REFUSED",
-            format!(
-                "대상은 러너 명령 통로 계좌 SYSTEM:{} 뿐",
-                served.join(" · SYSTEM:")
-            ),
+            if system {
+                format!(
+                    "{} 명령의 대상은 러너 명령 통로 계좌 SYSTEM:{} 뿐",
+                    asked.kind,
+                    served.join(" · SYSTEM:")
+                )
+            } else {
+                format!(
+                    "{} 명령의 대상은 {}(보유 로트 · 주문) — 그 계좌(account)가 러너 명령 통로 계좌 {} 중 하나",
+                    asked.kind,
+                    wanted.code(),
+                    served.join(" · ")
+                )
+            },
         ));
     }
     let reason = asked.reason.trim();
@@ -2402,7 +2448,7 @@ impl Gate {
         }
         let now_ns = now_us().saturating_mul(1_000);
         let now = read_now(config, now_ns);
-        let account = asked.target.id.clone();
+        let account = asked.account().to_string();
         // A market command's account must be the one the deployment declares
         // for a market; `block` then judges that same account.
         let market = match kind {
@@ -2463,8 +2509,8 @@ impl Gate {
             actor.clone(),
             kind,
             EntityRef::new(
-                EntityKind::System,
-                EntityId::new(account.as_str()).map_err(field)?,
+                target_kind_of(&asked.kind),
+                EntityId::new(asked.target.id.as_str()).map_err(field)?,
             )
             .map_err(field)?,
             asked.expected_revision,
@@ -2770,7 +2816,7 @@ mod tests {
     /// at the market's scales and never rounded.
     #[test]
     fn an_order_payload_is_built_at_the_market_scales_under_the_door_rules() {
-        let entry = json!({"instrument_id": "005930", "side": "BUY", "order_type": "LIMIT",
+        let entry = json!({"instrument_id": "KR:005930", "side": "BUY", "order_type": "LIMIT",
             "qty": "10", "limit_price": "71200", "tif": "DAY", "stop_line": "68000",
             "tp_line": "80000", "confirm_high_value": true});
         let payload = order_payload("NEW_ENTRY", "KR", Some(&ask(entry.clone()))).unwrap();
@@ -2786,7 +2832,7 @@ mod tests {
             payload.get("confirm_high_value"),
             Some(&PayloadValue::Count(1))
         );
-        let us = json!({"instrument_id": "BRK/B", "side": "BUY", "order_type": "LIMIT",
+        let us = json!({"instrument_id": "US:BRK.B", "side": "BUY", "order_type": "LIMIT",
             "qty": "3", "limit_price": "412.5", "tif": "CLS", "stop_line": "398.1234"});
         let payload = order_payload("NEW_ENTRY", "US", Some(&ask(us))).unwrap();
         assert_eq!(

@@ -393,7 +393,7 @@ impl<'a> Doc<'a> {
     }
 
     /// The analysis' latest annual financial period: the valuation basis' EPS year and the
-    /// leverage's (`valuation::basis`, `compute_valuation`).
+    /// leverage's (stage 1's valuation inputs, `stock_analysis::valuation::basis`).
     fn latest_annual(&self) -> Option<&'a Map<String, Value>> {
         self.get("financial_periods")
             .and_then(Value::as_array)
