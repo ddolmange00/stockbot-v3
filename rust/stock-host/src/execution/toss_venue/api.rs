@@ -440,6 +440,9 @@ struct State {
     conditional_reads: std::collections::BTreeMap<String, Stamped<TossConditionalRead>>,
     /// The token the realtime handshake sends, refreshed by the worker.
     token: Option<stock_broker_toss::secret::SecretString>,
+    /// The resolved account's non-secret fingerprint
+    /// (`model::account_fingerprint`); the `accountSeq` is never kept here.
+    account_fingerprint: Option<String>,
 }
 
 struct Shared {
@@ -697,6 +700,10 @@ impl TossBrokerIo for TossService {
         lock(&self.shared).account.clone()
     }
 
+    fn account_fingerprint(&self) -> Option<String> {
+        lock(&self.shared).account_fingerprint.clone()
+    }
+
     fn drain_rows(&mut self) -> Vec<TossOrderRow> {
         lock(&self.shared).rows.drain(..).collect()
     }
@@ -773,7 +780,12 @@ impl TossBrokerIo for TossService {
 async fn run(shared: Arc<Shared>, mut client: Client, market: MarketId) {
     let account_seq = match client.accounts().await {
         Ok(accounts) => match model::single_brokerage_account(&accounts) {
-            Ok(seq) => seq,
+            Ok(seq) => {
+                // The one function the broker view calls too (lead
+                // 2026-10-15): the two fingerprints compare.
+                lock(&shared).account_fingerprint = Some(model::account_fingerprint(seq));
+                seq
+            }
             Err(why) => {
                 lock(&shared).broken = Some(why.to_string());
                 return;

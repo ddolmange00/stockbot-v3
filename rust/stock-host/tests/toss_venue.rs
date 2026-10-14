@@ -78,6 +78,8 @@ struct Script {
     conditional_reads: std::collections::BTreeMap<String, Stamped<TossConditionalRead>>,
     /// Every conditional own read asked for, in order.
     conditional_reads_asked: Vec<String>,
+    /// The resolved account's fingerprint the scripted I/O states.
+    account_fingerprint: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -193,6 +195,10 @@ impl TossBrokerIo for ScriptIo {
 
     fn account(&self) -> TossAccountCache {
         self.with(|s| s.account.clone())
+    }
+
+    fn account_fingerprint(&self) -> Option<String> {
+        self.with(|s| s.account_fingerprint.clone())
     }
 
     fn drain_rows(&mut self) -> Vec<TossOrderRow> {
@@ -2749,6 +2755,33 @@ fn a_foreign_conditional_found_at_boot_is_stated_and_never_touched() {
     assert!(status.manual_intervention.is_empty(), "it holds nothing");
     assert!(ledger.writes.is_empty());
     assert!(io.with(|s| s.conditional_cancels.is_empty() && s.conditional_modifies.is_empty()));
+}
+
+/// Lead 2026-10-15: the status states the Toss account the venue trades as
+/// the I/O's non-secret fingerprint (what the desk holds against the broker
+/// view's), none before the account resolved; a venue execd did not open
+/// states none.
+#[test]
+fn the_status_states_the_accounts_fingerprint_never_its_number() {
+    let io = ScriptIo::new();
+    let venue = venue(&io, 10_000_000);
+    assert_eq!(venue.status(&[], 1).account_fingerprint, None);
+    io.with(|s| s.account_fingerprint = Some("6b86b273ff34fce1".to_string()));
+    let status = venue.status(&[], 2);
+    assert_eq!(
+        status.account_fingerprint.as_deref(),
+        Some("6b86b273ff34fce1")
+    );
+    assert_eq!(
+        serde_json::to_value(&status).unwrap()["account_fingerprint"],
+        "6b86b273ff34fce1"
+    );
+    let disabled = stock_host::execution::toss_venue::LiveVenueStatus::disabled(
+        ACCOUNT_KR,
+        "LIVE_CLIENT_ABSENT",
+        "built without toss-live",
+    );
+    assert_eq!(disabled.account_fingerprint, None);
 }
 
 /// Without the order sender (a build without `toss-live-order`) nothing is

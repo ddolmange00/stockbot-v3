@@ -788,6 +788,12 @@ pub trait TossBrokerIo {
     fn conditional_order(&self, conditional_id: &str) -> Option<Stamped<TossConditionalRead>>;
     /// The newest account answers.
     fn account(&self) -> TossAccountCache;
+    /// The non-secret fingerprint of the Toss account this I/O resolved —
+    /// `stock_broker_toss::model::account_fingerprint` of its `accountSeq`,
+    /// the first 16 hex of sha256 over its decimal text, the one function the
+    /// broker view calls too (lead 2026-10-15) — `None` before the account
+    /// resolved. The `accountSeq` itself never leaves the I/O.
+    fn account_fingerprint(&self) -> Option<String>;
     /// Order rows received since the last drain, `realtime-order` and `GET`.
     fn drain_rows(&mut self) -> Vec<TossOrderRow>;
     /// Asks for every order of `status` (answers arrive through
@@ -1454,6 +1460,13 @@ pub struct LiveVenueStatus {
     pub state: &'static str,
     /// Why it is disabled; `None` while it is enabled.
     pub reason_code: Option<&'static str>,
+    /// The Toss account the venue trades, as a non-secret fingerprint
+    /// ([`TossBrokerIo::account_fingerprint`]: the first 16 hex of sha256 over
+    /// the resolved `accountSeq`'s decimal text), never the number itself;
+    /// `None` before the account resolved and for a venue execd did not
+    /// open. The broker view publishes the same of its snapshot, and the desk
+    /// holds the two against each other (`ACCOUNT_MISMATCH`, lead 2026-10-15).
+    pub account_fingerprint: Option<String>,
     /// The account's ON as read now (`ON`, `OFF`, `UNREADABLE`).
     pub approval: &'static str,
     /// Why it does not read ON, when a code says so
@@ -1521,6 +1534,7 @@ impl LiveVenueStatus {
             venue: BrokerVenue::Toss.code(),
             state: LIVE_VENUE_DISABLED,
             reason_code: Some(code),
+            account_fingerprint: None,
             approval: "OFF",
             approval_code: None,
             approval_command_id: None,
@@ -3032,6 +3046,7 @@ impl TossLiveVenue {
             venue: BrokerVenue::Toss.code(),
             state: LIVE_VENUE_ENABLED,
             reason_code: None,
+            account_fingerprint: self.io.account_fingerprint(),
             approval: read.code(),
             approval_code: read.reason_code(),
             approval_command_id,
