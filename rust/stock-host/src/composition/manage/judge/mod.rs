@@ -48,6 +48,7 @@ mod pyramid;
 mod request;
 mod rung;
 mod withdraw;
+mod zone;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -55,16 +56,21 @@ use stock_data::calendar::MarketCalendar;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::numeric::Fixed;
 use stock_features::{
-    AsOf, ExtendedTape, FeatureLayer, SessionActivity, Sources, Subject, SubjectExplanation, Supply,
+    AsOf, ExtendedTape, FactSnapshot, FeatureLayer, SessionActivity, Sources, Subject,
+    SubjectExplanation, Supply,
 };
 use stock_judge::catalogue::{Catalogue, NameKind};
-use stock_judge::machines::{Exit, Extended, Gate, Ladder, LadderRearm, Pm};
+use stock_judge::machines::{
+    Exit, Extended, Gate, Ladder, LadderRearm, Pm, Scenario, ZoneAdd, ZoneResist, ZoneSupport,
+    ZoneTp,
+};
 use stock_judge::{AtomMatrix, Cell, Decisions, Machine, MatrixInputBuilder, Outcome, TableSet};
 use stock_strategy::eval::{Column, Kleene};
+use stock_strategy::registry::capability::CapabilityId;
 
 use super::{
-    BarStore, Cause, HoldReason, ManageError, ManagedLot, TruthView, Work, hold_with,
-    readable_bars, session_activity,
+    BarStore, Cause, HoldReason, ManageError, ManagedLot, STRUCTURE_CONFLUENCE, TruthView, Work,
+    hold_with, readable_bars, session_activity,
 };
 use crate::composition::derive::{SESSION_TURNOVER, SESSION_VOLUME, TICK_RVOL};
 
@@ -265,6 +271,25 @@ impl Judgment {
         let predicates = set.pm.predicates_for(Some("bar"));
         let read = resolve::<lot::LotCtx<'static>>(catalogue, Pm::ID, "bar", predicates)?;
         reads.insert((Pm::ID, "bar"), read);
+        // The zone machine's four sub-machines on a bar, and the scenario's revisions of a held
+        // lot they derive.
+        for (machine, predicates) in [
+            (ZoneTp::ID, set.zone_tp.predicates_for(Some("bar"))),
+            (ZoneResist::ID, set.zone_resist.predicates_for(Some("bar"))),
+            (
+                ZoneSupport::ID,
+                set.zone_support.predicates_for(Some("bar")),
+            ),
+            (ZoneAdd::ID, set.zone_add.predicates_for(Some("bar"))),
+        ] {
+            let read = resolve::<lot::LotCtx<'static>>(catalogue, machine, "bar", predicates)?;
+            reads.insert((machine, "bar"), read);
+        }
+        for event in ["zone_strengthen", "zone_weaken"] {
+            let predicates = set.scenario.predicates_for(Some(event));
+            let read = resolve::<lot::LotCtx<'static>>(catalogue, Scenario::ID, event, predicates)?;
+            reads.insert((Scenario::ID, event), read);
+        }
         let predicates = set.gate.predicates_for(Some("request"));
         let read =
             resolve::<request::RequestCtx<'static>>(catalogue, Gate::ID, "request", predicates)?;
@@ -587,6 +612,28 @@ pub(super) fn lot_sources(
         && let Some((session, tape)) = lanes.extended
     {
         sources.set_extended(market, instrument, session, tape.clone());
+    }
+    // The view's STRUCTURE.CONFLUENCE fact (the zone machine's band), as the view holds it: its
+    // own quality is what the tag's zone step judged (`zone_fact`).
+    if inputs.contains("structure_confluence")
+        && let Some(view) = lanes.view
+        && let Some(fact) = view
+            .facts
+            .get(&CapabilityId(STRUCTURE_CONFLUENCE.to_owned()))
+    {
+        sources.set_fact(
+            market,
+            instrument,
+            STRUCTURE_CONFLUENCE,
+            FactSnapshot {
+                capability_quality: fact.quality,
+                occurred_ns: fact.occurred_at_ns,
+                available_ns: fact.available_at_ns,
+                values: fact.values.clone(),
+                codes: fact.codes.clone(),
+                flags: fact.flags.clone(),
+            },
+        );
     }
     Ok(sources)
 }

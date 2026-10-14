@@ -263,7 +263,7 @@ pub(in crate::composition::manage) fn pyramid_add(
             None => observation("adv_absent", Fixed::new(1, 0)?)?,
         },
     ];
-    if let Some(code) = add.trigger {
+    if let Some(code) = add.trigger.as_deref() {
         evidence.push(
             NumericObservation::new(
                 format!(
