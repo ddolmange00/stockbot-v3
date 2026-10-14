@@ -140,22 +140,50 @@ fn analysis_deep_get(
 /// `market` 모든 종목의 현재 분석 `(종목, 문서 원문)`, 종목 순. `all_revisions=True` 면 저장된
 /// 모든 revision 의 `(종목, 문서)`(보존 스윕이 옛 revision 의 pin 까지 보게). `written_since_ns` 를
 /// 주면 그 시각 이후에 쓰인 문서만(옛 파일에서 옮긴 문서는 그 파일의 mtime 이 쓰인 시각).
+///
+/// 한 번에 일부만(메모리 인벤토리 #8): `bucket` = 그 버킷(`0..analysis_deep_buckets()`)에 저장된
+/// 종목만 — 시장을 버킷 하나씩 걸으면 한 버킷의 문서만 손에 든다. `symbols` = 그 종목들만(그
+/// 종목들의 버킷만 읽음, 현재 분석만). 둘을 함께 주거나 `symbols` 에 `all_revisions` 를 주면
+/// `ValueError`.
 #[pyfunction]
-#[pyo3(signature = (lake_root, market, *, all_revisions=false, written_since_ns=None))]
+#[pyo3(signature = (lake_root, market, *, all_revisions=false, written_since_ns=None, bucket=None, symbols=None))]
 fn analysis_deep_latest(
     py: Python<'_>,
     lake_root: &str,
     market: &str,
     all_revisions: bool,
     written_since_ns: Option<i64>,
+    bucket: Option<u32>,
+    symbols: Option<Vec<String>>,
 ) -> PyResult<Vec<(String, String)>> {
     let lake = Path::new(lake_root);
+    if bucket.is_some() && symbols.is_some() {
+        return Err(PyValueError::new_err(
+            "bucket 과 symbols 는 둘 중 하나만 — 행을 두 가지로 고르지 않는다",
+        ));
+    }
+    if all_revisions && symbols.is_some() {
+        return Err(PyValueError::new_err(
+            "symbols 는 현재 분석만 읽는다 — all_revisions 와 함께 쓰지 않는다",
+        ));
+    }
     let rows: Vec<deep::DeepRow> = py
-        .detach(|| {
-            if all_revisions {
-                deep::read_rows(lake, market)
-            } else {
-                deep::latest(lake, market).map(|m| m.into_values().collect())
+        .detach(|| match (all_revisions, bucket, symbols.as_deref()) {
+            (true, None, _) => deep::read_rows(lake, market),
+            (true, Some(bucket), _) => deep::check_bucket(bucket)
+                .and_then(|()| deep::read_bucket(lake, market, bucket))
+                .map(|(_, rows)| rows),
+            // `written_since` filters a bucket at a time: only the documents that pass are held.
+            (false, None, None) => match written_since_ns {
+                Some(since) => deep::latest_written_since(lake, market, since),
+                None => deep::latest(lake, market),
+            }
+            .map(|m| m.into_values().collect()),
+            (false, Some(bucket), _) => {
+                deep::latest_in_bucket(lake, market, bucket).map(|m| m.into_values().collect())
+            }
+            (false, None, Some(symbols)) => {
+                deep::latest_of(lake, market, symbols).map(|m| m.into_values().collect())
             }
         })
         .map_err(analysis_err)?;
@@ -164,6 +192,12 @@ fn analysis_deep_latest(
         .filter(|r| written_since_ns.is_none_or(|since| r.written_at_ns() >= since))
         .map(|r| (r.instrument_id, r.document))
         .collect())
+}
+
+/// 심층 분석 · 점수 문서의 종목 버킷 수(`deep::DEEP_BUCKETS`) — `bucket` 인자는 `0..` 이 수.
+#[pyfunction]
+fn analysis_deep_buckets() -> u32 {
+    deep::DEEP_BUCKETS
 }
 
 /// `market` 의 최신 1단 스냅숏 열쇠(디코드 없이, `read::stage1_key_text`) —
@@ -633,12 +667,30 @@ fn analysis_scores_put(
     Ok(out.unbind())
 }
 
-/// `market` 의 저장된 점수 문서 전부 — `{종목: 문서 원문}`.
+/// `market` 의 저장된 점수 문서 전부 — `{종목: 문서 원문}`. `bucket` 을 주면 그 버킷
+/// (`0..analysis_deep_buckets()`, 종목의 심층 분석과 같은 버킷)의 문서만, `symbols` 를 주면 그
+/// 종목들의 문서만(그 버킷들만 읽음). 둘을 함께 주면 `ValueError`.
 #[pyfunction]
-fn analysis_scores_all(py: Python<'_>, lake_root: &str, market: &str) -> PyResult<Py<PyDict>> {
+#[pyo3(signature = (lake_root, market, *, bucket=None, symbols=None))]
+fn analysis_scores_all(
+    py: Python<'_>,
+    lake_root: &str,
+    market: &str,
+    bucket: Option<u32>,
+    symbols: Option<Vec<String>>,
+) -> PyResult<Py<PyDict>> {
     let lake = Path::new(lake_root);
+    if bucket.is_some() && symbols.is_some() {
+        return Err(PyValueError::new_err(
+            "bucket 과 symbols 는 둘 중 하나만 — 문서를 두 가지로 고르지 않는다",
+        ));
+    }
     let rows = py
-        .detach(|| stock_analysis::scores::all(lake, market))
+        .detach(|| match (bucket, symbols.as_deref()) {
+            (None, None) => stock_analysis::scores::all(lake, market),
+            (Some(bucket), _) => stock_analysis::scores::in_bucket(lake, market, bucket),
+            (None, Some(symbols)) => stock_analysis::scores::of(lake, market, symbols),
+        })
         .map_err(analysis_err)?;
     let out = PyDict::new(py);
     for (symbol, row) in rows {
@@ -773,6 +825,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(analysis_artifacts_history, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_scores_put, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_scores_all, m)?)?;
+    m.add_function(wrap_pyfunction!(analysis_deep_buckets, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_scores_history, m)?)?;
     m.add_function(wrap_pyfunction!(chart_series_put, m)?)?;
     m.add_function(wrap_pyfunction!(chart_series_get, m)?)?;

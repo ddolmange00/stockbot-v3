@@ -7,7 +7,7 @@
 //! same symbol buckets as `analysis_deep` ([`crate::deep::bucket_of`]). Before replacement,
 //! the old and incoming documents are committed to append-only `analysis_scores_history`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use arrow::array::{Int64Array, RecordBatch, StringArray};
@@ -265,13 +265,42 @@ pub fn all(lake: &Path, market: &str) -> Result<BTreeMap<String, ScoreRow>> {
     check_market(market)?;
     let mut out = BTreeMap::new();
     for bucket in 0..crate::deep::DEEP_BUCKETS {
-        let (_, rows) =
-            docstore::read::<ScoreRow>(lake, &SCORES_SPEC, &deep_partition(market, bucket))?;
-        for row in rows {
-            out.insert(row.instrument_id.clone(), row);
-        }
+        out.extend(in_bucket(lake, market, bucket)?);
     }
     Ok(out)
+}
+
+/// The stored documents of `symbols` (matched as [`get`] matches one), by instrument — only their
+/// buckets are read; a symbol with no document is absent.
+pub fn of(lake: &Path, market: &str, symbols: &[String]) -> Result<BTreeMap<String, ScoreRow>> {
+    check_market(market)?;
+    let buckets: BTreeSet<u32> = symbols.iter().map(|symbol| bucket_of(symbol)).collect();
+    let mut out = BTreeMap::new();
+    for bucket in buckets {
+        out.extend(
+            in_bucket(lake, market, bucket)?
+                .into_iter()
+                .filter(|(id, _)| {
+                    symbols
+                        .iter()
+                        .any(|symbol| id == symbol || id.eq_ignore_ascii_case(symbol))
+                }),
+        );
+    }
+    Ok(out)
+}
+
+/// The stored documents of one bucket (`0..DEEP_BUCKETS` — the instrument's `analysis_deep`
+/// bucket), by instrument: [`all`] one bucket at a time.
+pub fn in_bucket(lake: &Path, market: &str, bucket: u32) -> Result<BTreeMap<String, ScoreRow>> {
+    check_market(market)?;
+    crate::deep::check_bucket(bucket)?;
+    let (_, rows) =
+        docstore::read::<ScoreRow>(lake, &SCORES_SPEC, &deep_partition(market, bucket))?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.instrument_id.clone(), row))
+        .collect())
 }
 
 // ── converting the old files ────────────────────────────────────────────────
