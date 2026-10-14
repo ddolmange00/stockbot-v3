@@ -14,7 +14,7 @@
 
 **이름 = 발행 키**: 특징 이름이 이미 발행된 키와 같은 값이면 그 키를 쓴다(`tick_rvol` = SESSION.ACTIVITY, `atr_14` = FEATURE.atr_14, `res1_*` = CONFLUENCE) — 특징 층 설계 §4 id 규칙.
 
-**`SubjectAnchors`(host → 특징 층, 개체마다)**: `first_fill_ns` · `entry_date` · `stop` · `avg_price` · `entry_e` · `x` · `h` · `ready_ns` · `pivot` · `breakout_bar{low, end_ns}` · `broken_band{lo, hi, at_ns}` · `last_judged_m15_end_ns` · `scenario_atr`(시나리오 쿠션에서 고정된 ATR) · `rule`(셋업 규칙) · `confirm_tf` · `trigger_tf`. 모두 판단 층이 이미 가진 값의 복사본이다(새 상태 없음).
+**`SubjectAnchors`(host → 특징 층, 개체마다)**: `first_fill_ns` · `entry_date` · `stop` · `avg_price` · `entry_e` · `x` · `h` · `ready_ns` · `pivot` · `breakout_bar{low, end_ns}` · `broken_band{lo, hi, at_ns}` · `last_judged_m15_end_ns` · `scenario_atr`(시나리오 쿠션에서 고정된 ATR = cushion × 10⁶ ÷ hard_stop_cushion_atr_ppm, plan.rs:4443) · `cushion`(진입 X − H, raw 가격 거리 — zone.cushion, 없으면 entry_structure_lo − initial_stop, M:6123; scenario_atr 와 다른 값) · `entry_bar_low`(PB-MOM, 첫 체결 M1 봉 저점 — 고정 전 첫 봉은 지금 값) · `gap_mid`(PB-EVT, (전일 종가 + 갭 시가)/2 — 고정 전 첫 봉은 지금 값) · `rule`(셋업 규칙) · `confirm_tf` · `trigger_tf`. 모두 판단 층이 이미 가진 값의 복사본이다(새 상태 없음).
 
 **지식 시각(사건 시각 × 지식 시각)**
 - 완료 봉: 봉 끝 ≤ now ∧ `available_at` ≤ now ∧ 품질 Healthy/Degraded ∧ lot 가격 척도(지금 `readable_bars` M:6284 그대로). D1 = 그 세션의 완료 봉(국장 08:15 아침 체인 커밋 전에는 직전 세션까지).
