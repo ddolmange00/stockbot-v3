@@ -10577,3 +10577,24 @@ fn a_lots_origin_is_its_entrys_actor() {
     let sidecar = serde_json::to_value(h.lot(&person).memory()).expect("the sidecar");
     assert_eq!(sidecar["origin"], "HUMAN");
 }
+
+/// Lead 6e 10-15 (the TP sweep, finding 2): the ladder's `l2` withdraws the system's own add once
+/// the print is at or under the average (`ADD_OUT_OF_PROFIT`), never a person's — 50 at 1,450 on
+/// 100 at 1,500 is theirs below the average (owner 10-15): a print at 1,445, above the stop 1,400,
+/// leaves it working.
+#[test]
+fn a_persons_add_below_the_average_is_not_withdrawn_out_of_profit() {
+    let (mut h, lot) = parity();
+    open_gates(&mut h, INSTRUMENT);
+    let at = h.at(0, "10:00:00");
+    h.mark(INSTRUMENT, at, 1_450);
+    let (_, outcome) = h.human_add(&person_add(&lot, 50, 1_450), at + NS);
+    let add = sent_add(outcome);
+    h.submit(&add, at + 2 * NS);
+    let under = h.mark(INSTRUMENT, at + 3 * NS, 1_445);
+    assert!(
+        cancels(&under).is_empty(),
+        "the person's add stays: {:?}",
+        under.outputs
+    );
+}

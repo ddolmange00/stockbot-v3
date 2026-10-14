@@ -22,7 +22,7 @@
 
 [table]
 machine = "ladder"
-version = "ladder.2026-10-14.1"
+version = "ladder.2026-10-15.1"
 events = ["mark_rearm", "mark", "main_trigger", "main_sent", "pyramid_armed", "candidate_closed", "drain", "clock"]
 
 # ── a print (ladder_mark_step, ladder_step, rearm_legs) ─────────────────────────
@@ -37,11 +37,14 @@ id = "l1"
 event = ["mark_rearm", "mark"]
 when = "ca_suspect_active"
 
+# l2 withdraws the system's own add once the print is at or under the average; a person's add
+# (rung_is_persons_add) is theirs below the average too (owner 10-15) - the lot's stop, its
+# exit and the person's cancel end it (lead 6e 10-15).
 [[row]]
 id = "l2"
 state = ["Working"]
 event = "mark"
-when = "rung_is_pyramid AND mark_actionable AND mark_le_avg"
+when = "rung_is_pyramid AND NOT rung_is_persons_add AND mark_actionable AND mark_le_avg"
 do = ["cancel(ADD_OUT_OF_PROFIT)"]
 code = "ADD_OUT_OF_PROFIT"
 
