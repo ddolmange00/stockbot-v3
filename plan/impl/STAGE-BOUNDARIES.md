@@ -124,6 +124,10 @@ stock-host     → 위 전부 (스케줄러·입출력·영속만)
 | F-8 | 점수 카드의 플레이북 승격(BRK→BrkPb): 태그 = plan::after_breakout 이 score_context.d1_recent(최근 BREAKOUT_CONTEXT 봉)만 봄, 새 = 층의 after_breakout_now 하나(완료 D1 전체) — 그 창보다 오래된 돌파는 태그 카드가 PB-BRK, 새는 트리거와 같은 PB-BRK-PB 로 채점 | 같은 입력의 같은 시험 하나(트리거와 점수 카드가 같은 정의, 리드 승인 10-14) · [결정 — 점수·등급·우선순위] |
 | F-9 | 척도가 다른 띠: 태그 = 조용히 버림(None), 새 = U(price_scale) + 원인 | 8f 6a6f27510 · 부정형·배제 자리는 U 를 태그 결과와 같게(de 표 unknown 정책) · [기록] |
 | F-10 | m5 reclaim 커널 오류: 태그 = false, 새 = U(reclaim_refused) + 원인 | 8f 6a6f27510 · r7/r8 배제 `NOT(support_awaiting_retest AND m5_reclaim_band)` 는 U 를 태그 false 와 같게 · [기록] |
+| F-11 | 진입 관문 입력: 세션 달력이 없으면 U(INPUT_MISSING{sessions}). 태그 = session=None 으로 판정 | 모름을 정상으로 안 바꿈 · 운영엔 늘 달력 있음 · [결정 — 실무상 도달 안 함] |
+| F-12 | 확인 레인(M5) 없는 PullReclaim·Rev·BrkPb·Ret: U(INPUT_MISSING{bars_m5}) → 위험 증가 요청 보류. 태그 = 빈 조각으로 판정 | 빈 데이터로 결정 = 지어내기 · [결정 — 레인 미수신 때만] |
+| F-13 | tick_rvol 품질: Healthy/Degraded 밖이면 U. 태그 = 품질·세션 확인 없이 읽음(scan.rs:3375) | 8f 특징 층 input_state · [결정 — hold 압력 판정] |
+| F-14 | hold 판정 레인 = trigger_tf 하나(태그 hold_of 는 M15 고정, slot 은 묶인 레인) | 한 정의 · S04/T4 는 M15 라 실무 차이 없음 · [기록] |
 | V9 | vwap_turnover_session = 가격 척도 + 소수 6자리 Fixed(태그 f64 몫) | [결정 이론상] 종가가 VWAP 의 1e-6 틱 안쪽일 때만 M2 가 갈림 |
 | V11 | ema20_d1 늘 계산(태그 = 불타기 분기 안에서만), 값은 같음 | [기록] OverheatUnknown 등 기록 시점만 |
 | V10 | 연장 세션 판정은 아직 host 벽시계 판정 그대로 — 달력이 특징 층으로 올 때 적용 | 지금은 차이 없음 |
