@@ -13,8 +13,8 @@ use stock_analysis::report::contract::{Cause, Grade, Row, Unit};
 use stock_analysis::report::layout::grid_ids;
 use stock_analysis::staging::PeriodRow;
 use stock_analysis::valuation::{
-    CapitalInputs, DcfInputs, MethodRange, beta, cost_of_equity, dcf, gap_pct, percentile_rank,
-    quantile, s_rim, scenario_range, wacc,
+    BasisPeriod, CapitalInputs, DcfInputs, Figure, Gap, MethodRange, basis, beta, cost_of_equity,
+    dcf, gap_pct, percentile_rank, quantile, s_rim, scenario_range, wacc,
 };
 
 use super::{
@@ -62,14 +62,26 @@ fn weekly_returns(own: &ViewSeries, index: &ViewSeries, weeks: usize) -> (Vec<f6
     (ra, rm)
 }
 
-/// The last day of `year`'s fiscal year ending in `month` (1–12).
-fn fiscal_year_end(year: i32, month: u32) -> Option<NaiveDate> {
+/// The last day of `month` (1–12) of `year`.
+fn month_end(year: i32, month: u32) -> Option<NaiveDate> {
     let next = if month == 12 {
         NaiveDate::from_ymd_opt(year + 1, 1, 1)
     } else {
         NaiveDate::from_ymd_opt(year, month + 1, 1)
     }?;
     next.pred_opt()
+}
+
+/// The end of fiscal `year`'s quarter `quarter` (`None` = the year) for a fiscal year ending in
+/// `month`, which a fiscal year does in its own calendar year (a 52/53-week year's few days off
+/// are not read: the month's last day).
+fn period_end(year: i32, quarter: Option<i32>, month: u32) -> Option<NaiveDate> {
+    let back = 3 * (4 - quarter.unwrap_or(4));
+    let index = year * 12 + i32::try_from(month).ok()? - 1 - back;
+    month_end(
+        index.div_euclid(12),
+        u32::try_from(index.rem_euclid(12) + 1).ok()?,
+    )
 }
 
 #[allow(clippy::too_many_lines)]
@@ -103,7 +115,6 @@ pub(super) fn fill(
     let mcode = s.market.code();
     let years = annual(periods, 5);
     let latest = years.last().copied();
-    let shares = quote.shares;
     let calc = |b: &mut Builder, id: &str, label: &str, v: f64, u: Unit, d: u32| {
         b.number(Num {
             id: id.into(),
@@ -132,50 +143,92 @@ pub(super) fn fill(
             })
         };
 
-    // ── the basis (G4): the price and the per-share figures every multiple divides ──
-    let eps = latest.and_then(|p| p.number("eps"));
+    // ── the basis (G4, `stock_analysis::valuation::basis`: stage 1's, the deep analysis's and
+    // the desk's one definition): the price and the per-share figures every multiple divides ──
+    let today = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(s.as_of_ns).date_naive();
+    // The listed shares known at the instant (the reference history stage 1 reads), else the
+    // stored analysis's count.
+    let shares = s
+        .shares
+        .as_ref()
+        .ok()
+        .and_then(|list| list.iter().rev().find(|(day, _)| *day <= today))
+        .map(|(_, shares)| *shares)
+        .or(quote.shares);
+    let basis_periods: Vec<BasisPeriod> = periods.iter().map(BasisPeriod::of).collect();
+    let base = basis(mcode, quote.price, shares, &basis_periods);
+    let gap_cause = |g: &Gap| cause(g.code, g.detail.clone());
     let equity = latest.and_then(|p| amount(p, "total_equity"));
-    let revenue = latest.and_then(|p| amount(p, "revenue"));
     let net_income = latest.and_then(|p| amount(p, "net_income"));
-    let bps = match (equity, shares) {
-        (Some(e), Some(sh)) if sh > 0.0 => Some(e / sh),
-        _ => None,
-    };
-    let sps = match (revenue, shares) {
-        (Some(r), Some(sh)) if sh > 0.0 => Some(r / sh),
-        _ => None,
-    };
-    let period_name = latest.map(|p| format!("FY{} (최근 연간)", p.fiscal_year));
-    let basis_text = |b: &mut Builder, id: &str, label: &str, text: Option<&str>, u: Unit| {
-        text.and_then(|t| {
-            b.text(
-                id.into(),
-                "valuation",
-                label.into(),
-                t,
-                u,
-                A,
-                "코드 계산 (공시 재무 기간)".into(),
-                None,
-                at,
-            )
-        })
-        .ok_or_else(|| cause("PERIODS_MISSING", "공시 연간 재무 없음"))
-    };
+    let eps = base.eps.as_ref().ok().map(|f| f.value);
+    let bps = base.bps.as_ref().ok().map(|f| f.value);
     let fiscal_month = s.doc.as_ref().ok().and_then(|doc| {
         doc_path(doc, &["identity", "fiscal_month"])
             .and_then(Value::as_u64)
             .and_then(|m| u32::try_from(m).ok())
     });
-    let bps_on = latest
-        .zip(fiscal_month)
-        .and_then(|(p, m)| fiscal_year_end(p.fiscal_year, m))
-        .map(|d| d.to_string());
-    let latest_label = latest.map(period_label).unwrap_or_default();
+    let figure_cell =
+        |b: &mut Builder, id: &str, label: &str, figure: &Result<Figure, Gap>| match figure {
+            Ok(f) => calc(
+                b,
+                id,
+                &format!("{label} — {}", f.basis),
+                f.value,
+                unit,
+                decimals,
+            )
+            .ok_or_else(|| cause("NOT_COMPUTABLE", label.to_owned())),
+            Err(g) => Err(gap_cause(g)),
+        };
+    let text_cell = |b: &mut Builder,
+                     id: &str,
+                     label: &str,
+                     text: Result<String, Cause>,
+                     u: Unit|
+     -> Result<String, Cause> {
+        let text = text?;
+        b.text(
+            id.into(),
+            "valuation",
+            label.into(),
+            &text,
+            u,
+            A,
+            "코드 계산 (공시 재무 기간)".into(),
+            None,
+            at,
+        )
+        .ok_or_else(|| cause("NOT_COMPUTABLE", label.to_owned()))
+    };
+    // The EPS cell cites the earnings table's fact (one fact, one id).
+    let eps_cell = match &base.eps {
+        Ok(f) => b_id(
+            b,
+            &format!("FIN-{}-EPS", period_label(&periods[f.period])),
+            cause("FIELD_NOT_FILED", "최근 연간 EPS 가 실적 표에 없음"),
+        ),
+        Err(g) => Err(gap_cause(g)),
+    };
+    // The balance sheet's date: its fiscal period's end.
+    let bps_on = match &base.bps {
+        Ok(f) => {
+            let p = &periods[f.period];
+            fiscal_month
+                .and_then(|m| period_end(p.fiscal_year, p.fiscal_quarter, m))
+                .map(|d| d.to_string())
+                .ok_or_else(|| {
+                    cause(
+                        "FISCAL_MONTH_MISSING",
+                        "결산월이 없어 재무상태표 날짜를 셀 수 없음",
+                    )
+                })
+        }
+        Err(g) => Err(gap_cause(g)),
+    };
     let basis_rows = vec![
         row(
             "price",
-            "기준 가격",
+            "기준 가격 (마지막 완료 일봉 종가)",
             vec![b_id(b, "Q-CLOSE", cause("QUOTE_MISSING", "종가 없음"))],
         ),
         row(
@@ -183,82 +236,53 @@ pub(super) fn fill(
             "기준 가격 날짜",
             vec![b_id(b, "Q-ASOF", cause("QUOTE_MISSING", "종가 날짜 없음"))],
         ),
-        row(
-            "eps",
-            "기준 EPS (지배)",
-            vec![b_id(
-                b,
-                &format!("FIN-{latest_label}-EPS"),
-                cause("FIELD_NOT_FILED", "최근 연간 EPS 없음"),
-            )],
-        ),
+        row("eps", "기준 EPS", vec![eps_cell]),
         row(
             "eps_period",
-            "EPS 기간 (TTM / 회계연도)",
-            vec![basis_text(
+            "EPS 기간",
+            vec![text_cell(
                 b,
                 "VAL-EPS-PERIOD",
                 "PER 의 EPS 기간",
-                period_name.as_deref(),
+                base.eps
+                    .as_ref()
+                    .map(|f| f.basis.clone())
+                    .map_err(gap_cause),
                 Unit::Text,
             )],
         ),
         row(
             "bps",
-            "기준 BPS (자본총계 ÷ 발행주식수)",
-            vec![
-                bps.and_then(|v| {
-                    calc(
-                        b,
-                        "VAL-BPS",
-                        "BPS (최근 연간 자본 / 발행주식수)",
-                        v,
-                        unit,
-                        decimals,
-                    )
-                })
-                .ok_or_else(|| cause("MULTIPLE_NOT_COMPUTABLE", "자본 또는 주식수 없음")),
-            ],
+            "기준 BPS",
+            vec![figure_cell(b, "VAL-BPS", "BPS", &base.bps)],
         ),
         row(
             "bps_on",
             "BPS 기준일",
-            vec![
-                basis_text(
-                    b,
-                    "VAL-BPS-ON",
-                    "BPS 기준일 (회계연도 말)",
-                    bps_on.as_deref(),
-                    Unit::Date,
-                )
-                .map_err(|_| cause("FISCAL_MONTH_MISSING", "결산월 또는 연간 재무 없음")),
-            ],
+            vec![text_cell(
+                b,
+                "VAL-BPS-ON",
+                "BPS 기준일 (재무상태표 회계 기간 말)",
+                bps_on,
+                Unit::Date,
+            )],
         ),
         row(
             "sps",
             "기준 주당 매출",
-            vec![
-                sps.and_then(|v| {
-                    calc(
-                        b,
-                        "VAL-SPS",
-                        "주당 매출 (최근 연간 매출 / 발행주식수)",
-                        v,
-                        unit,
-                        decimals,
-                    )
-                })
-                .ok_or_else(|| cause("MULTIPLE_NOT_COMPUTABLE", "매출 또는 주식수 없음")),
-            ],
+            vec![figure_cell(b, "VAL-SPS", "주당 매출", &base.sps)],
         ),
         row(
             "sps_period",
-            "매출 기간 (TTM / 회계연도)",
-            vec![basis_text(
+            "매출 기간",
+            vec![text_cell(
                 b,
                 "VAL-SPS-PERIOD",
                 "PSR 의 매출 기간",
-                period_name.as_deref(),
+                base.sps
+                    .as_ref()
+                    .map(|f| f.basis.clone())
+                    .map_err(gap_cause),
                 Unit::Text,
             )],
         ),
@@ -276,53 +300,39 @@ pub(super) fn fill(
         vec![("value".into(), "값".into())],
         basis_rows,
         Some(
-            "PER = 기준 가격 ÷ 기준 EPS, PBR = ÷ BPS, PSR = ÷ 주당 매출 — 이 리포트의 모든 배수가 \
-             이 기준 하나"
+            "PER = 기준 가격 ÷ 기준 EPS, PBR = ÷ BPS, PSR = ÷ 주당 매출 — 1단 분석·심층 분석·데스크와 \
+             같은 정의 하나. EPS 는 최근 회계연도(4개 분기 합은 4분기 행이 아직 생산되지 않음)"
                 .into(),
         ),
     ));
 
     // ── multiples now and over their bands ──
-    let per = eps.filter(|e| *e > 0.0).map(|e| quote.price / e);
-    let pbr = bps.filter(|v| *v > 0.0).map(|v| quote.price / v);
-    let psr = sps.filter(|v| *v > 0.0).map(|v| quote.price / v);
+    let per = base.per.as_ref().ok().copied();
+    let pbr = base.pbr.as_ref().ok().copied();
+    let psr = base.psr.as_ref().ok().copied();
     let current: Vec<(&str, Result<String, Cause>)> = [
-        (
-            "per",
-            "VAL-PER",
-            "PER (기준 가격 / 기준 EPS)",
-            per,
-            "EPS 없음 또는 0 이하",
-        ),
-        (
-            "pbr",
-            "VAL-PBR",
-            "PBR (기준 가격 / BPS)",
-            pbr,
-            "자본 또는 주식수 없음",
-        ),
-        (
-            "psr",
-            "VAL-PSR",
-            "PSR (기준 가격 / 주당 매출)",
-            psr,
-            "매출 또는 주식수 없음",
-        ),
+        ("per", "VAL-PER", "PER (기준 가격 ÷ 기준 EPS)", &base.per),
+        ("pbr", "VAL-PBR", "PBR (기준 가격 ÷ BPS)", &base.pbr),
+        ("psr", "VAL-PSR", "PSR (기준 가격 ÷ 주당 매출)", &base.psr),
     ]
     .into_iter()
-    .map(|(rid, id, label, v, why)| {
+    .map(|(rid, id, label, v)| {
         (
             rid,
-            v.and_then(|v| calc(b, id, label, v, Unit::Multiple, 2))
-                .ok_or_else(|| cause("MULTIPLE_NOT_COMPUTABLE", why)),
+            match v {
+                Ok(v) => calc(b, id, label, *v, Unit::Multiple, 2)
+                    .ok_or_else(|| cause("NOT_COMPUTABLE", label.to_owned())),
+                Err(g) => Err(gap_cause(g)),
+            },
         )
     })
     .collect();
     // The bands (lead 6e 2026-10-14: computed per request, point in time): each session of the
-    // window, its raw close (as traded — the view series is split-adjusted) over the annual figure
-    // filed by that day; PBR and PSR with that day's listed shares (`instrument_reference`).
-    let filed = |field: &str, per_share: bool| -> Vec<(NaiveDate, f64)> {
-        let mut out: Vec<(NaiveDate, f64)> = annual(periods, 10)
+    // window, its raw close (as traded — the view series is split-adjusted) over the figure of the
+    // basis filed by that day (the fiscal year's EPS and revenue, the latest balance sheet's
+    // equity); PBR and PSR with that day's listed shares (`instrument_reference`).
+    let filed = |list: Vec<&PeriodRow>, field: &str, per_share: bool| -> Vec<(NaiveDate, f64)> {
+        let mut out: Vec<(NaiveDate, f64)> = list
             .iter()
             .filter_map(|p| {
                 let value = if per_share {
@@ -346,9 +356,9 @@ pub(super) fn fill(
             .map(|(_, value)| *value)
     };
     let (eps_filed, equity_filed, revenue_filed) = (
-        filed("eps", true),
-        filed("total_equity", false),
-        filed("revenue", false),
+        filed(annual(periods, 10), "eps", true),
+        filed(periods.iter().collect(), "total_equity", false),
+        filed(annual(periods, 10), "revenue", false),
     );
     let shares_by_day: &[(NaiveDate, f64)] = s.shares.as_deref().unwrap_or(&[]);
     let window_start = s
@@ -515,7 +525,7 @@ pub(super) fn fill(
         mult_rows,
         Some(format!(
             "밴드 = 최근 {band_years}년 매 거래일의 원주가(그날 체결 가격, 수정주가 아님) ÷ 그날까지 공시된 연간 EPS · \
-             BPS(자본 ÷ 그날 상장주식수) · SPS(매출 ÷ 그날 상장주식수){shares_span}"
+             BPS(최근 재무상태표 자본 ÷ 그날 상장주식수) · SPS(연간 매출 ÷ 그날 상장주식수){shares_span}"
         )),
     ));
 
