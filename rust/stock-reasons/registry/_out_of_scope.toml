@@ -2556,3 +2556,8 @@ site = "stock-host supervisor/health.rs"
 code = "EXECUTION_LIVE"
 why = "IPC 채널 이름(런타임의 두 번째 집행 연결, 사유 아닌 enum 값)"
 site = "stock-domain sqlite/ipc.rs"
+
+[[item]]
+code = "new-risk-tally"
+why = "실거래 거래처 장애 종류 이름표(note_fault 의 종류 — 사유 아님, 그 장애의 문장이 원인을 말한다)"
+site = "stock-host execution::toss_venue"

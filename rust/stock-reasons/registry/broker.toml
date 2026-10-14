@@ -151,3 +151,14 @@ family = "input_state"
 input_state = "UNREADABLE"
 input = "fx"
 legacy = true
+
+[[reason]]
+code = "OPPOSITE_ORDER_PENDING"
+ko = "같은 종목 매수 주문이 걸려 있어 증권사가 매도를 거절"
+detail = "그 계좌의 같은 종목 매수를 취소하고 보호 매도는 새 주문으로 다시 낸다 — 운영자에게 알림"
+kind = "refuse"
+severity = "critical"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "증권사 거절 분류 철자(BrokerRefusal, 실거래 안전 수정 1987fa490) — 형제 RATE_LIMIT · PERMANENT_REJECT · AUTH 와 같은 이름 규칙"

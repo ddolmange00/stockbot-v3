@@ -1957,7 +1957,10 @@ fn chart_overlays_follow_the_served_bars() {
     assert_eq!(pr["m1"], json!(1.9), "{pr}");
     assert_eq!(pr["m3"], json!(5.91), "{pr}");
     assert_eq!(pr["m6"], json!(12.56), "{pr}");
-    assert!(pr["y1"].is_null() && !pr["y1_blank_reason"].is_null(), "{pr}");
+    assert!(
+        pr["y1"].is_null() && !pr["y1_blank_reason"].is_null(),
+        "{pr}"
+    );
     assert!(
         o["range_52w"]["blank_reason"]
             .as_str()
@@ -2899,7 +2902,15 @@ fn stage1_layer_serves_instruments_without_a_deep_analysis() {
                 .is_some_and(|r| r.starts_with("valuation_inputs:")),
             "{page}"
         );
-        let keys = ["per", "pbr", "eps", "bps", "per_basis", "pbr_basis", "fundamentals_revision"];
+        let keys = [
+            "per",
+            "pbr",
+            "eps",
+            "bps",
+            "per_basis",
+            "pbr_basis",
+            "fundamentals_revision",
+        ];
         for key in keys {
             assert_eq!(header[key], page[key], "{key}: drawer {header} page {page}");
         }

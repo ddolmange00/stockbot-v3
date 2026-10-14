@@ -1037,7 +1037,8 @@ impl D1Index {
     ) -> Result<Option<(i32, stock_domain::numeric::Fixed)>, String> {
         let market = market_key(market);
         let id = market_id(market);
-        let listing = scan(lake, market).map_err(|error| format!("일봉 목록을 읽지 못함 — {error}"))?;
+        let listing =
+            scan(lake, market).map_err(|error| format!("일봉 목록을 읽지 못함 — {error}"))?;
         // Two bars reach the session before `before` even when the newest
         // month already holds today's.
         let found = self.find(lake, market, symbol, &listing, 2);
@@ -1472,7 +1473,8 @@ const RANGE_WINDOW: usize = 252;
 /// week, one, three and six months, one year — `period_returns` (desk key-stat
 /// strip, 2026-10-14 G5). Year to date is the change from the last close of the
 /// previous calendar year, read from the served bars' trade dates.
-const RETURN_WINDOWS: [(&str, usize); 5] = [("w1", 5), ("m1", 21), ("m3", 63), ("m6", 126), ("y1", 252)];
+const RETURN_WINDOWS: [(&str, usize); 5] =
+    [("w1", 5), ("m1", 21), ("m3", 63), ("m6", 126), ("y1", 252)];
 
 /// A receipt for chart geometry, not a company-analysis or runner input pin.
 /// Filter before calculating, then align each point back to the displayed
@@ -2765,7 +2767,11 @@ fn period_returns(series: &[Row], from: usize, labels: &[String]) -> Value {
     };
     let mut out = serde_json::Map::new();
     for (key, back) in RETURN_WINDOWS {
-        let value = if n > back { change(series[n - 1 - back].close) } else { Value::Null };
+        let value = if n > back {
+            change(series[n - 1 - back].close)
+        } else {
+            Value::Null
+        };
         out.insert(key.to_string(), value);
     }
     let last_label = labels.last().map(String::as_str);
@@ -2785,7 +2791,10 @@ fn period_returns(series: &[Row], from: usize, labels: &[String]) -> Value {
         "ytd_base_date".to_string(),
         ytd_base.map_or(Value::Null, |(k, _)| json!(labels[k].as_str())),
     );
-    out.insert("as_of".to_string(), last_label.map_or(Value::Null, |l| json!(l)));
+    out.insert(
+        "as_of".to_string(),
+        last_label.map_or(Value::Null, |l| json!(l)),
+    );
     out.insert("blank_reason".to_string(), Value::Null);
     let mut value = Value::Object(out);
     blank::reason_nulls(&mut value, |key: &str| match key {
@@ -2796,14 +2805,21 @@ fn period_returns(series: &[Row], from: usize, labels: &[String]) -> Value {
         ),
         "as_of" => blank::not_applicable("받은 봉에 거래일 이름표가 없음"),
         k if RETURN_WINDOWS.iter().any(|(w, back)| *w == k && n <= *back) => {
-            let back = RETURN_WINDOWS.iter().find(|(w, _)| *w == k).map_or(0, |(_, b)| *b);
+            let back = RETURN_WINDOWS
+                .iter()
+                .find(|(w, _)| *w == k)
+                .map_or(0, |(_, b)| *b);
             blank::unjudgeable(
                 format!("완료 일봉 {n}세션 — {back}세션 전 종가가 없음"),
                 "완료 일봉",
                 "세션 부족",
             )
         }
-        _ => blank::unjudgeable("기준 종가가 0 이하 — 변화율 계산 불가", "완료 일봉 종가", "기준 0"),
+        _ => blank::unjudgeable(
+            "기준 종가가 0 이하 — 변화율 계산 불가",
+            "완료 일봉 종가",
+            "기준 0",
+        ),
     });
     value
 }

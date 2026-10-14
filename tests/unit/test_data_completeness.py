@@ -7,7 +7,7 @@
 """
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -178,6 +178,12 @@ def test_every_session_filled_is_ok_and_the_baseline_is_the_market_calendar() ->
     assert session["window"] == KR[-5:]
     assert all(set(_AXIS_FIELDS) <= row.keys() for row in report["axes"])
     assert report["requirements"]["axes_without_producer"] == []
+    # Where the time went (lead 2026-10-14): every axis timed, the total, the peak stated or why not.
+    timings = report["timings"]
+    assert set(timings["axes_ms"]) == set(rows) and all(isinstance(ms, int) and ms >= 0 for ms in timings["axes_ms"].values())
+    assert isinstance(timings["total_ms"], int) and timings["total_ms"] >= 0 and timings["package_ms"] is None
+    assert timings["peak_rss_bytes"] is None or timings["peak_rss_bytes"] > 0
+    assert timings["peak_rss_basis"]
 
 
 def test_a_job_writing_several_sets_is_filled_only_when_every_set_holds_the_session() -> None:
@@ -510,3 +516,94 @@ def test_the_stockcore_probe_reads_lineage_markers_and_feature_rows(tmp_path: Pa
     assert probe.halted("US", day, day, frozenset({"AAPL"})) is None  # no US halt source
     with pytest.raises(RuntimeError):  # no symbol master: the D1 axis falls back to "after the last bar"
         probe.listed("KR", day, frozenset({"005930"}))
+
+
+def test_the_feature_day_aggregates_answer_as_the_row_reads(tmp_path: Path) -> None:
+    """Memory inventory #18 (lead 2026-10-14): the probe's feature reads go through ``stockcore.features_*_days`` and
+    answer what the old whole-partition dict reads answered — those reads are kept here verbatim as the oracle."""
+    stockcore = pytest.importorskip("stockcore")
+    if not hasattr(stockcore, "features_feature_days"):
+        pytest.skip("installed stockcore predates the feature day aggregates")
+    from stockbot_io.normalize.features import feature_row
+
+    from stockbot.learning.measurement.data_completeness import (
+        KR_STATUS_FEATURE,
+        KR_STATUS_HALTED_CODE,
+    )
+
+    features = tmp_path / "features"
+    kst = timezone(timedelta(hours=9))
+
+    def at(day: str, hour: int, minute: int = 0) -> int:
+        y, m, d = (int(x) for x in day.split("-"))
+        return int(datetime(y, m, d, hour, minute, tzinfo=UTC).timestamp()) * 10**9
+
+    # market features: a on 07-08 and 07-09 (MISSING), b at 23:30 UTC 07-09 (the UTC day, not Korea's) and 07-10
+    market_rows = [
+        feature_row("KR", "kr_mkt_a", at("2026-07-08", 6), at("2026-07-08", 7), kind="STAT", value=1.0),
+        feature_row("KR", "kr_mkt_a", at("2026-07-09", 6), at("2026-07-09", 7), kind="STAT", value=None),
+        feature_row("KR", "kr_mkt_b", at("2026-07-09", 23, 30), at("2026-07-09", 23, 40), kind="STAT", value=2.0),
+        feature_row("KR", "kr_mkt_b", at("2026-07-10", 6), at("2026-07-10", 7), kind="STAT", value=3.0),
+    ]
+    month = at("2026-07-09", 0)
+    market_partition = stockcore.market_features_partition("KR", month)
+    stockcore.lake_commit_features(str(features), market_partition, market_rows, writer_id="t",
+                                   source_revisions=["test"], expected_prev=0)
+
+    def status(iid: str, ts: int, value: float | None, feature: str = KR_STATUS_FEATURE) -> dict:
+        return {**feature_row("KR", feature, ts, ts + 60 * 10**9, kind="STAT", value=value), "instrument_id": iid}
+
+    # kr_status: halted (58) at 23:30 UTC 07-08 = 08:30 KST 07-09; another value; a MISSING row; another feature at 58
+    status_rows = [
+        status("KR-000000123", at("2026-07-08", 23, 30), KR_STATUS_HALTED_CODE),
+        status("KR-000000456", at("2026-07-08", 23, 30), 0.0),
+        status("KR-000000789", at("2026-07-09", 23, 30), None),
+        status("KR-000000456", at("2026-07-09", 23, 30), KR_STATUS_HALTED_CODE, feature="kr_status__other_code"),
+    ]
+    status_partition = stockcore.instrument_features_partition("KR", "kr_status", month)
+    stockcore.lake_commit_features(str(features), status_partition, status_rows, writer_id="t",
+                                   source_revisions=["test"], expected_prev=0)
+
+    def old_rows(partition: str) -> list[dict]:
+        current = stockcore.lake_current_generation(str(features), "features", partition)
+        if current is None:
+            return []
+        read = stockcore.lake_read_features(str(features), partition)
+        assert not read["quarantined"] and read["generation"] == current
+        return read["rows"]
+
+    def utc_day(ts_ns: int) -> str:
+        return datetime.fromtimestamp(ts_ns / 10**9, UTC).date().isoformat()
+
+    start, end = "2026-07-08", "2026-07-09"
+    old_market: dict[str, set[str]] = {}
+    for row in old_rows(market_partition):
+        day = utc_day(int(row["ts_ns"]))
+        if start <= day <= end and row.get("quality") != "MISSING":
+            old_market.setdefault(str(row["feature_id"]), set()).add(day)
+    old_set = {utc_day(int(r["ts_ns"])) for r in old_rows(status_partition) if start <= utc_day(int(r["ts_ns"])) <= end}
+    old_seen: set[str] = set()
+    old_halted: dict[str, set[str]] = {}
+    for row in old_rows(status_partition):
+        day = datetime.fromtimestamp(int(row["ts_ns"]) / 10**9, kst).date().isoformat()
+        if not start <= day <= end or row.get("feature_id") != KR_STATUS_FEATURE:
+            continue
+        old_seen.add(day)
+        if row.get("quality") != "MISSING" and row.get("value") == KR_STATUS_HALTED_CODE:
+            old_halted.setdefault(day, set()).add(str(row["instrument_id"]))
+
+    probe = StockcoreProbe(tmp_path / "canonical", features)
+    assert probe.market_feature_days("KR", start, end) == old_market == {"kr_mkt_a": {start}, "kr_mkt_b": {end}}
+    assert probe.instrument_set_days("KR", "kr_status", start, end) == old_set == {start, end}
+    read = stockcore.features_value_days(str(features), status_partition, KR_STATUS_FEATURE, KR_STATUS_HALTED_CODE,
+                                         start, end, utc_offset_s=9 * 3600)
+    assert read["seen"] == old_seen == {end}
+    assert read["matched"] == old_halted == {end: {"KR-000000123"}}
+    # nothing committed = None (the old read's empty list); a bad date or offset is refused
+    empty = stockcore.instrument_features_partition("KR", "kr_status", at("2026-05-01", 0))
+    assert stockcore.features_set_days(str(features), empty, start, end) is None
+    assert stockcore.features_value_days(str(features), empty, KR_STATUS_FEATURE, 58.0, start, end) is None
+    with pytest.raises(ValueError):
+        stockcore.features_set_days(str(features), status_partition, "07/08/2026", end)
+    with pytest.raises(ValueError):
+        stockcore.features_set_days(str(features), status_partition, start, end, utc_offset_s=10**6)

@@ -1,7 +1,8 @@
 <script lang="ts">
   /**
    * 실거래 계좌 켜기 패널(STAGE-BOUNDARIES §9-6 ③ · 명세 "실거래 ON 패널") — 자동매매 페이지 맨 위, 선언된 실거래(토스) 계좌마다 한 줄:
-   * 계좌 · 시장 · 켜짐/꺼짐과 그 시각 · 켜기 전제 조건 n/6 · [켜기] 또는 [끄기]. 펼치면 전제 조건 여섯과 거래처 상태.
+   * 계좌 · 시장 · 켜짐/꺼짐과 그 시각(꺼진 것으로 읽히는 까닭이 있으면 그 말) · 켜기 전제 조건 n/8(거래처를 여는 두 확인 + 켜기 차단 여섯) ·
+   * [켜기] 또는 [끄기]. 펼치면 전제 조건과 거래처 상태.
    *
    * - 값은 모두 서버 것: 켜짐 · 꺼짐 = 실거래 집행이 읽은 승인(`ui.runtime_live_accounts.v1`), 전제 조건 = 집행이 적은 차단 목록,
    *   보낼 수 있나 = 명령 표면의 계좌 줄(`ui.human_command.v1` order_accounts — 서버 `allowed`). 화면은 판정하지 않는다.
@@ -140,7 +141,7 @@
                 <strong>{a.account_id}</strong> · 토스 · {MARKET_WORD[a.market]}
               </button>
               <span class="state" class:warn={approval === 'UNREADABLE'} use:tip={a.approval_command_id ? `명령 ${a.approval_command_id}` : null}>
-                {APPROVAL_WORD[approval]}{#if a.approval_since} · {kstStamp(a.approval_since)}부터{/if}
+                {APPROVAL_WORD[approval]}{#if a.approval_since} · {kstStamp(a.approval_since)}부터{/if}{#if a.approval_reason_code}<span class="warn"> · {prereqWord(a.approval_reason_code)}</span>{/if}
               </span>
               <span class="pre" class:warn={blocked.length > 0}>전제 조건 {met}/{a.prerequisites.length}</span>
               {#if approval === 'ON'}

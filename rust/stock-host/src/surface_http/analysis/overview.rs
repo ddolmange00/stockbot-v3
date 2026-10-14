@@ -2389,9 +2389,7 @@ pub fn layered(root: &Path, inst: &Instrument, stored: Stored) -> Layered {
         (Stored::Loaded(map), Some(layer)) => {
             Stored::Loaded(stock_analysis::read::merge_deep(&map, &layer.doc).0)
         }
-        (Stored::Missing | Stored::Unreadable(_), Some(layer)) => {
-            Stored::Loaded(layer.doc.clone())
-        }
+        (Stored::Missing | Stored::Unreadable(_), Some(layer)) => Stored::Loaded(layer.doc.clone()),
         (Stored::Loaded(map), None) => Stored::Loaded(stock_analysis::read::deep_alone(&map)),
         (stored, None) => stored,
     };

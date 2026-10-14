@@ -10,10 +10,17 @@
 //! - `venue_state` — `ENABLED` (opened) or `DISABLED` with the code it was not opened for;
 //! - `approval` — the account's ON as execd read it (`ON` · `OFF` · `UNREADABLE`), the
 //!   `LIVE_ENABLE` / `LIVE_DISABLE` command it rests on and since when;
-//! - `prerequisites` — the six ON prerequisites ([`LiveOnBlocker::ALL`]), each `MET` or
-//!   `BLOCKED` as execd's `on_blockers` states it: the same list the runtime refuses
-//!   `LIVE_ENABLE` with, so the panel and the refusal never disagree. A venue execd did not open
-//!   states no blockers, so its prerequisites are `NOT_JUDGED` with that venue's code;
+//! - `approval_reason_code` — why an ON row reads OFF (`LIVE_APPROVAL_DECLARATION_CHANGED`: the
+//!   `[[live]]` declaration changed under it), as the status file's `approval_code` states it;
+//!   execd's `LiveVenueStatus` does not carry that field yet, so it is a named blank until it does;
+//! - `prerequisites` — first the two venue-open checks of the live safety fix ([`OPEN_CHECKS`]:
+//!   the execd runs as its isolated identity, the account's env file is private to it), from how
+//!   far the venue got in `live_config::live_opener`'s order ([`OPEN_ORDER`]): opened = both met,
+//!   refused at one = that one blocked, refused before one = it not judged; then the six ON
+//!   prerequisites ([`LiveOnBlocker::ALL`]), each `MET` or `BLOCKED` as execd's `on_blockers`
+//!   states it: the same list the runtime refuses `LIVE_ENABLE` with, so the panel and the refusal
+//!   never disagree. A venue execd did not open states no blockers, so those six are
+//!   `NOT_JUDGED` with that venue's code;
 //! - whether new risk may go, the order channel, the broker's cash and answers, the backup stops
 //!   and the orders handed to an operator.
 //!
@@ -74,7 +81,10 @@ fn source(file: &LiveFile, stale: Option<String>) -> Option<SourceFile> {
     let (status, reason) = match &file.read {
         StatusFile::Missing => (
             SourceStatus::Missing,
-            Some("실거래 집행 상태 파일 없음 — 실거래 집행 미기동 또는 실거래 선언 전 배포".to_string()),
+            Some(
+                "실거래 집행 상태 파일 없음 — 실거래 집행 미기동 또는 실거래 선언 전 배포"
+                    .to_string(),
+            ),
         ),
         StatusFile::Unreadable(why) => (
             SourceStatus::Unreadable,
@@ -101,10 +111,7 @@ fn freshness(
     decl: &LiveVenueDecl,
     now_ns: i64,
 ) -> (Freshness, Option<String>) {
-    let enabled = entry
-        .and_then(|e| e.get("state"))
-        .and_then(Value::as_str)
-        == Some("ENABLED");
+    let enabled = entry.and_then(|e| e.get("state")).and_then(Value::as_str) == Some("ENABLED");
     let limit = i64::try_from(decl.cash_validity_ms)
         .ok()
         .and_then(|ms| ms.checked_mul(1_000_000));
@@ -115,7 +122,10 @@ fn freshness(
         ),
         (true, false, _, _) => (
             Freshness::NotJudged,
-            Some("열리지 않은(DISABLED) 실거래 거래처는 상태가 바뀔 때만 기록 — 기록 시각만 표기".to_string()),
+            Some(
+                "열리지 않은(DISABLED) 실거래 거래처는 상태가 바뀔 때만 기록 — 기록 시각만 표기"
+                    .to_string(),
+            ),
         ),
         (true, true, None, _) => (
             Freshness::NotJudged,
@@ -137,11 +147,86 @@ fn freshness(
     }
 }
 
-/// The six ON prerequisites of one account ([`LiveOnBlocker::ALL`], in its order).
-fn prerequisites(entry: Option<&Value>, missing: &str) -> Vec<Value> {
-    let row = |code: &str, state: &str, why: Option<String>| {
-        json!({"code": code, "state": state, "blank_reason": why})
+/// The venue-open checks the ON panel lists before the six ON prerequisites (module doc; lead
+/// 2026-10-14, safety fix 1987fa490): the execd's identity, the env file's privacy.
+pub const OPEN_CHECKS: [&str; 2] = ["LIVE_IDENTITY_MISMATCH", "LIVE_ENV_EXPOSED"];
+
+/// `live_config::live_opener` / `TossLiveOpener::open`, in order: a venue refused at a later
+/// step passed the earlier ones. An env file that does not exist is refused `LIVE_ENV_INVALID`
+/// without its privacy read, so that code says nothing of [`OPEN_CHECKS`]' second.
+const OPEN_ORDER: [&str; 4] = [
+    "LIVE_CLIENT_ABSENT",
+    "LIVE_ISOLATION_REQUIRED",
+    "LIVE_IDENTITY_MISMATCH",
+    "LIVE_ENV_EXPOSED",
+];
+
+/// One venue-open check of `entry` (module doc): `(state, why not judged)`.
+fn open_check(entry: &Value, code: &str) -> (&'static str, Option<String>) {
+    let not_reached = || {
+        (
+            "NOT_JUDGED",
+            Some(
+                "실거래 거래처가 이 확인 전 단계에서 열리지 않음 — 열리지 않은 까닭은 계좌의 거래처 코드"
+                    .to_string(),
+            ),
+        )
     };
+    if entry.get("state").and_then(Value::as_str) != Some("DISABLED") {
+        return ("MET", None);
+    }
+    let Some(reason) = entry.get("reason_code").and_then(Value::as_str) else {
+        return not_reached();
+    };
+    if reason == code {
+        return ("BLOCKED", None);
+    }
+    let at = |c: &str| OPEN_ORDER.iter().position(|step| *step == c);
+    match (at(reason), at(code)) {
+        // Refused at an earlier step: this check was not reached.
+        (Some(refused), Some(check)) if refused < check => not_reached(),
+        // Refused at a later step of the open: this check passed.
+        (Some(_), Some(_)) => ("MET", None),
+        // The env file was refused after the identity check; its privacy is read only when it
+        // exists, so the second check may not have run.
+        (None, Some(check)) if reason == "LIVE_ENV_INVALID" => {
+            if OPEN_ORDER[check] == "LIVE_IDENTITY_MISMATCH" {
+                ("MET", None)
+            } else {
+                (
+                    "NOT_JUDGED",
+                    Some(
+                        "실거래 계좌 설정 파일이 거부됨 — 파일이 없으면 다른 계정의 읽기 권한은 보지 않으므로 이 확인을 가를 수 없음"
+                            .to_string(),
+                    ),
+                )
+            }
+        }
+        // The venue refused its configuration after the open: both checks passed.
+        (None, Some(_)) if reason == "LIVE_VENUE_REFUSED" => ("MET", None),
+        _ => not_reached(),
+    }
+}
+
+/// The ON panel's rows of one account: [`OPEN_CHECKS`], then the six ON prerequisites.
+fn prerequisites(entry: Option<&Value>, missing: &str) -> Vec<Value> {
+    let mut rows: Vec<Value> = OPEN_CHECKS
+        .iter()
+        .map(|code| {
+            let (state, why) = match entry {
+                None => ("NOT_JUDGED", Some(missing.to_string())),
+                Some(entry) => open_check(entry, code),
+            };
+            json!({"code": code, "state": state, "blank_reason": why})
+        })
+        .collect();
+    rows.extend(on_prerequisites(entry, missing));
+    rows
+}
+
+/// The six ON prerequisites of one account ([`LiveOnBlocker::ALL`], in its order).
+fn on_prerequisites(entry: Option<&Value>, missing: &str) -> Vec<Value> {
+    let row = |code: &str, state: &str, why: Option<String>| json!({"code": code, "state": state, "blank_reason": why});
     LiveOnBlocker::ALL
         .iter()
         .map(|blocker| {
@@ -180,6 +265,17 @@ fn field_blank(entry: Option<&Value>, missing: &str, key: &str) -> Value {
     let Some(entry) = entry else {
         return unjudgeable(missing, "live_venue_status.json", "계좌 없음");
     };
+    if key == "approval_code" {
+        // Not in execd's LiveVenueStatus yet (module doc): named, not guessed.
+        return match entry.get(key) {
+            None => unjudgeable(
+                "실거래 집행 상태 파일에 켜기가 풀린 사유 칸이 아직 없음 — 실거래 집행이 그 칸을 싣기 전 빌드",
+                "live_venue_status.json",
+                "키 없음",
+            ),
+            Some(_) => not_applicable("켜기가 풀린 사유 없음 — 켜짐, 끄기 명령, 또는 켜기 전"),
+        };
+    }
     if entry.get(key).is_none() {
         return unjudgeable(
             format!("실거래 집행 상태 파일에 {key} 없음 — 이 칸을 싣기 전 실거래 집행 빌드"),
@@ -247,7 +343,11 @@ fn account_row(decl: &LiveVenueDecl, file: &LiveFile, now_ns: i64) -> Value {
         StatusFile::Unreadable(why) => format!("실거래 집행 상태 파일 {why}"),
         StatusFile::Loaded { .. } => format!(
             "실거래 집행 상태 파일에 이 계좌 없음(기록된 계좌: {}) — 이 선언 전에 기동한 실거래 집행의 기록일 수 있음",
-            if listed.is_empty() { "없음" } else { listed.as_str() }
+            if listed.is_empty() {
+                "없음"
+            } else {
+                listed.as_str()
+            }
         ),
     };
     let (fresh, fresh_reason) = freshness(entry, produced_at_ns, decl, now_ns);
@@ -283,6 +383,7 @@ fn account_row(decl: &LiveVenueDecl, file: &LiveFile, now_ns: i64) -> Value {
         "approval": field("approval"),
         "approval_command_id": field("approval_command_id"),
         "approval_since": at("approval_since_ns"),
+        "approval_reason_code": field("approval_code"),
         "prerequisites": prerequisites(entry, &missing),
         "new_risk_ready": field("new_risk_ready"),
         "order_capability": field("order_capability"),
@@ -305,6 +406,7 @@ fn account_row(decl: &LiveVenueDecl, file: &LiveFile, now_ns: i64) -> Value {
     reason_nulls(&mut row, |key| match key {
         "venue_state" => field_blank(entry, &missing, "state"),
         "approval_since" => field_blank(entry, &missing, "approval_since_ns"),
+        "approval_reason_code" => field_blank(entry, &missing, "approval_code"),
         "token_rejected_at" => field_blank(entry, &missing, "token_rejected_at_ns"),
         "account_answered_at" => field_blank(entry, &missing, "account_answered_at_ns"),
         "orders_listed_at" => field_blank(entry, &missing, "orders_listed_at_ns"),
@@ -338,7 +440,9 @@ pub fn live_accounts_for(config: &RuntimeConfig, now_us: i64) -> Answer {
     } else if !config.configured() {
         (
             "NOT_CONFIGURED",
-            Some("러너 상태 폴더가 지정되지 않음 — stock-surface serve --runtime-state".to_string()),
+            Some(
+                "러너 상태 폴더가 지정되지 않음 — stock-surface serve --runtime-state".to_string(),
+            ),
         )
     } else if !instruments.live_defects.is_empty() {
         (
@@ -369,7 +473,11 @@ pub fn live_accounts_for(config: &RuntimeConfig, now_us: i64) -> Answer {
     let data = json!({
         "status": status,
         "blank_reason": blank_reason,
-        "prerequisites": LiveOnBlocker::ALL.map(LiveOnBlocker::code),
+        "prerequisites": OPEN_CHECKS
+            .iter()
+            .copied()
+            .chain(LiveOnBlocker::ALL.map(LiveOnBlocker::code))
+            .collect::<Vec<_>>(),
         "accounts": accounts,
         "declaration_defects": instruments.live_defects,
         "produced_at": at_value(produced_at_ns),
@@ -446,6 +554,8 @@ mod tests {
         assert_eq!(
             states,
             vec![
+                ("LIVE_IDENTITY_MISMATCH", "MET"),
+                ("LIVE_ENV_EXPOSED", "MET"),
                 ("LIVE_VENUE_UNDECLARED", "MET"),
                 ("LIVE_ORDER_FEATURE_ABSENT", "MET"),
                 ("LIVE_CREDENTIALS_UNREADABLE", "MET"),
@@ -459,6 +569,57 @@ mod tests {
         assert_eq!(row["order_notional_cap"], "2000000");
         assert!(row["approval_since_blank_reason"].is_object());
         assert!(!row.to_string().contains("toss.env"));
+    }
+
+    /// The venue-open checks read how far the open got: refused at the env file's privacy = the
+    /// identity passed and that check blocked; refused at the identity = the privacy not reached;
+    /// an env file refused (it may not exist) leaves the privacy unjudged. The approval's reason
+    /// is a named blank until execd writes `approval_code`, and passes through when it does.
+    #[test]
+    fn the_open_checks_follow_the_open_order() {
+        let states = |reason: &str| -> Vec<(String, String)> {
+            let entry = json!({"account_id": "KR-LIVE-1", "state": "DISABLED",
+                "reason_code": reason, "approval": "OFF", "on_blockers": []});
+            let row = account_row(&decl(), &loaded(entry, NOW), NOW);
+            row["prerequisites"].as_array().unwrap()[..2]
+                .iter()
+                .map(|p| {
+                    (
+                        p["code"].as_str().unwrap().to_string(),
+                        p["state"].as_str().unwrap().to_string(),
+                    )
+                })
+                .collect()
+        };
+        let pair = |a: &str, b: &str| {
+            vec![
+                ("LIVE_IDENTITY_MISMATCH".to_string(), a.to_string()),
+                ("LIVE_ENV_EXPOSED".to_string(), b.to_string()),
+            ]
+        };
+        assert_eq!(states("LIVE_ENV_EXPOSED"), pair("MET", "BLOCKED"));
+        assert_eq!(
+            states("LIVE_IDENTITY_MISMATCH"),
+            pair("BLOCKED", "NOT_JUDGED")
+        );
+        assert_eq!(states("LIVE_ENV_INVALID"), pair("MET", "NOT_JUDGED"));
+        assert_eq!(states("LIVE_VENUE_REFUSED"), pair("MET", "MET"));
+        assert_eq!(
+            states("LIVE_ISOLATION_REQUIRED"),
+            pair("NOT_JUDGED", "NOT_JUDGED")
+        );
+        let open = json!({"account_id": "KR-LIVE-1", "state": "ENABLED", "approval": "OFF",
+            "on_blockers": []});
+        let row = account_row(&decl(), &loaded(open, NOW), NOW);
+        assert!(row["approval_reason_code"].is_null());
+        assert!(row["approval_reason_code_blank_reason"].is_object());
+        let changed = json!({"account_id": "KR-LIVE-1", "state": "ENABLED", "approval": "OFF",
+            "approval_code": "LIVE_APPROVAL_DECLARATION_CHANGED", "on_blockers": []});
+        let row = account_row(&decl(), &loaded(changed, NOW), NOW);
+        assert_eq!(
+            row["approval_reason_code"],
+            "LIVE_APPROVAL_DECLARATION_CHANGED"
+        );
     }
 
     /// A venue execd did not open states no blockers: its prerequisites are not judged (never

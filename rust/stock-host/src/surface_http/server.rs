@@ -175,10 +175,7 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/runtime/paper-accounts",
             get(runtime_paper_accounts),
         )
-        .route(
-            "/api/v1/runtime/live-accounts",
-            get(runtime_live_accounts),
-        )
+        .route("/api/v1/runtime/live-accounts", get(runtime_live_accounts))
         .route(
             "/api/v1/runtime/holding-events",
             get(runtime_holding_events),
