@@ -1406,6 +1406,14 @@ fn held(batch: &ManageBatch) -> Vec<(String, Cause, HoldReason)> {
         .collect()
 }
 
+/// Whether `batch` decided anything under `cause`: a plan of it, or a hold under it. A request
+/// the gate held is still decided, so an assertion of no plan alone would pass on a hold the
+/// test does not name (lead 6e 10-15: the first build's run must not pass it for that reason).
+fn decided(batch: &ManageBatch, cause: Cause) -> bool {
+    plans(batch).iter().any(|(_, decided, _)| *decided == cause)
+        || held(batch).iter().any(|(_, decided, _)| *decided == cause)
+}
+
 /// The evidence of every hold of a batch that carries one.
 fn details(batch: &ManageBatch) -> Vec<(HoldReason, String)> {
     batch
@@ -5163,6 +5171,11 @@ fn pyramid_lot(tag: &'static str) -> (Harness, Lot) {
     let raise = h.bar(7, 1, RAISE_BAR);
     assert_eq!(rung(&raise), Some(Rule::StructureBreakeven));
     assert!(plans(&raise).is_empty(), "no add on the raise's tick");
+    assert!(
+        !decided(&raise, Cause::Rule(Rule::Pyramid)),
+        "no add asked, not one held: {:?}",
+        raise.outputs
+    );
     assert_eq!(h.state(&lot).stop(), Some(price(1_502)));
     (h, lot)
 }
@@ -5329,6 +5342,11 @@ fn a_structural_add_records_its_sizing_and_its_fill_reanchors_r() {
     assert_eq!(rung(&later), Some(Rule::BreakevenArm));
     assert_eq!(h.state(&lot).stop(), Some(price(1_519)));
     assert!(plans(&later).is_empty(), "{:?}", later.outputs);
+    assert!(
+        !decided(&later, Cause::Rule(Rule::Pyramid)),
+        "no add asked, not one held: {:?}",
+        later.outputs
+    );
     h.assert_tape();
 }
 
@@ -5765,7 +5783,7 @@ fn the_below_structure_streak_follows_the_python_and_survives_a_restart() {
                 [close, close + 5, close - 5, close],
             );
             assert!(
-                plans(&batch).is_empty(),
+                plans(&batch).is_empty() && !decided(&batch, Cause::AnticipatoryStop),
                 "{name} step {index}: {:?}",
                 batch.outputs
             );
@@ -5912,7 +5930,7 @@ fn the_anticipatory_stop_follows_the_python_close_by_close() {
                 assert_eq!(index + 1, steps.len(), "{name}: the exit is the last step");
             } else {
                 assert!(
-                    plans(&batch).is_empty(),
+                    plans(&batch).is_empty() && !decided(&batch, Cause::AnticipatoryStop),
                     "{name} step {index} ({}): {:?}",
                     step["reason"],
                     batch.outputs
@@ -5969,7 +5987,11 @@ fn no_frozen_level_no_anticipatory_stop() {
     h.bar_with(mild(0, 1, [1_500, 1_560, 1_495, 1_555]));
     for bar in 2..6 {
         let batch = h.bar_with(under(0, bar, 1_430, Some(3.0)));
-        assert!(plans(&batch).is_empty(), "{:?}", batch.outputs);
+        assert!(
+            plans(&batch).is_empty() && !decided(&batch, Cause::AnticipatoryStop),
+            "{:?}",
+            batch.outputs
+        );
     }
     assert_eq!(h.lot(&lot).memory().below_streak(), 0);
 }
@@ -6068,6 +6090,16 @@ fn the_close_confirm_break_follows_the_python_in_the_closing_auction() {
         let fired = !plans(&batch).is_empty();
         let matching = hms < "15:30:00";
         assert_eq!(fired, python && matching, "{hms}");
+        // Not fired: nothing decided, or — due after the matching ended — held by the session
+        // alone, never by another gate.
+        assert!(
+            fired
+                || held(&batch)
+                    .iter()
+                    .all(|(_, _, reason)| *reason == HoldReason::SessionClosed),
+            "{hms}: {:?}",
+            batch.outputs
+        );
     }
 }
 
@@ -6261,6 +6293,11 @@ fn a_kr_close_over_the_target_takes_neither_the_us_rung_nor_a_take_profit() {
     let (mut h, _lot) = parity();
     let batch = h.bar(0, 1, [1_780, 1_820, 1_770, 1_810]);
     assert!(plans(&batch).is_empty(), "{:?}", batch.outputs);
+    assert!(
+        held(&batch).is_empty(),
+        "nothing decided: {:?}",
+        batch.outputs
+    );
 }
 
 /// ③ survives a restart: the restored runtime takes the same exit, under the
@@ -7060,6 +7097,11 @@ fn a_structural_add_follows_a_higher_low_and_a_close_above_the_swing_high() {
     // The same higher low again: no second add.
     let later = h.bar(7, 4, [1_545, 1_550, 1_544, 1_548]);
     assert!(plans(&later).is_empty(), "{:?}", plans(&later));
+    assert!(
+        !decided(&later, Cause::Rule(Rule::Pyramid)),
+        "no add asked, not one held: {:?}",
+        later.outputs
+    );
 }
 
 /// §7-1b: no add while the stop is under the average — the same geometry with
@@ -7085,6 +7127,11 @@ fn no_structural_add_while_the_lot_can_still_lose() {
     assert_eq!(moved_stop(&raise), Some(1_494));
     let next = h.bar(7, 2, [1_540, 1_544, 1_539, 1_542]);
     assert!(plans(&next).is_empty(), "{:?}", plans(&next));
+    assert!(
+        !decided(&next, Cause::Rule(Rule::Pyramid)),
+        "no add asked, not one held: {:?}",
+        next.outputs
+    );
 }
 
 /// §7-1 단계 1: the entry day's H1 low 1,507 (the third hour, 11:00–12:00 KST)
@@ -8115,6 +8162,11 @@ fn a_fall_that_never_touched_the_band_is_no_rejection() {
     let band = resistance(Some(STRONG_ZONE_MILLI));
     let watch = h.bar_with(zone_bar(1, [1_540, 1_557, 1_538, 1_555], band));
     assert!(plans(&watch).is_empty(), "{:?}", watch.outputs);
+    assert!(
+        !decided(&watch, Cause::ZoneRejectTakeProfit),
+        "{:?}",
+        watch.outputs
+    );
     let zone = h.lot(&lot).memory().zone().expect("the zone machine ran");
     let watched = zone.watch.expect("1,555 is within the approach");
     assert_eq!(
@@ -8171,6 +8223,11 @@ fn a_touched_weak_band_that_rejects_raises_the_stop_to_the_m15_swing_low() {
     ] {
         let bar = h.bar_with(zone_bar(index, ohlc, band));
         assert!(plans(&bar).is_empty(), "bar {index}: {:?}", bar.outputs);
+        assert!(
+            !decided(&bar, Cause::ZoneRejectTakeProfit),
+            "bar {index}: {:?}",
+            bar.outputs
+        );
         assert!(raises(&bar).is_empty(), "bar {index}: {:?}", raises(&bar));
     }
     assert_eq!(
@@ -8229,7 +8286,7 @@ fn a_rejection_before_the_machine_starts_is_recorded_only() {
         ] {
             let bar = h.bar_with(zone_bar(index, ohlc, band));
             assert!(
-                plans(&bar).is_empty(),
+                plans(&bar).is_empty() && !decided(&bar, Cause::ZoneRejectTakeProfit),
                 "{strength} bar {index}: {:?}",
                 bar.outputs
             );
@@ -8338,7 +8395,11 @@ fn a_strong_rejection_over_the_average_takes_the_profit_even_after_a_gate_held_i
         (4, [1_500, 1_535, 1_498, 1_530]),
     ] {
         let bar = h.bar_with(zone_bar(index, ohlc, band));
-        assert!(plans(&bar).is_empty(), "bar {index}: {:?}", bar.outputs);
+        assert!(
+            plans(&bar).is_empty() && !decided(&bar, Cause::ZoneRejectTakeProfit),
+            "given up, not held: bar {index}: {:?}",
+            bar.outputs
+        );
     }
     assert!(zone_record(&h, &lot).get("take_profit").is_none());
     assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
@@ -10648,6 +10709,8 @@ fn a_systems_discretionary_exit_refused_beside_a_persons_buy_waits_on_its_cause(
         "inside the first second: {:?}",
         inside.outputs
     );
+    // Its hold is the backoff's, recorded once at the escalation: no other gate holds it.
+    assert!(held(&inside).is_empty(), "{:?}", inside.outputs);
     let (cause, plan) = only_plan(&h.close_confirm_us(at + 1 + NS, 14_390));
     assert_eq!(cause, Cause::ExitByAvgStopLoss);
     let second = intent_of(&plan);
