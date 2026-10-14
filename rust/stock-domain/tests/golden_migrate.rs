@@ -1029,7 +1029,8 @@ fn the_declared_paths_match_the_committed_generations() {
             (4, 5),
             (5, 6),
             (6, 7),
-            (7, sqlite::EXECUTION_SCHEMA_VERSION)
+            (7, 8),
+            (8, sqlite::EXECUTION_SCHEMA_VERSION)
         ]
     );
 
@@ -2013,11 +2014,12 @@ fn seed_generation_seven_evidence(conn: &Connection) {
     .expect("generation-7 evidence");
 }
 
-/// The generation-8 paper contract, stated as what SQL accepts and refuses.
+/// The current (generation-9) broker contract — paper and live venues — stated
+/// as what SQL accepts and refuses.
 ///
 /// Run on a migrated file and on a freshly bootstrapped one: both must hold
 /// the same CHECKs and triggers, whatever text `sqlite_master` keeps for them.
-fn assert_paper_contract(conn: &Connection, label: &str) {
+fn assert_broker_contract(conn: &Connection, label: &str) {
     conn.execute_batch("PRAGMA foreign_keys = ON")
         .expect("fk on");
     conn.execute_batch(
@@ -2025,7 +2027,8 @@ fn assert_paper_contract(conn: &Connection, label: &str) {
            (intent_id, account_id, instrument_id, request_json, record_json,
             allocator_json, updated_at_ns)
          VALUES ('INT-P', 'KR-PAPER', 'KRX:005930', '{}', '{}', NULL, 500),
-                ('INT-Q', 'KR-PAPER', 'KRX:000660', '{}', '{}', NULL, 500);",
+                ('INT-Q', 'KR-PAPER', 'KRX:000660', '{}', '{}', NULL, 500),
+                ('INT-L', 'KR-LIVE-1', 'KRX:005930', '{}', '{}', NULL, 500);",
     )
     .unwrap_or_else(|e| panic!("{label}: intents: {e}"));
     let refused = |sql: &str, why: &str| {
@@ -2055,7 +2058,8 @@ fn assert_paper_contract(conn: &Connection, label: &str) {
         .unwrap_or_else(|e| panic!("{label}: a PAPER order is legal: {e}"));
     refused(&order("ORD-X", "PAPER_LIVE"), "an unknown execution mode");
 
-    // would_submits: only PAPER may count a real submit.
+    // would_submits: only PAPER and the two live modes may count a real submit
+    // (a live mode is the ExecutionMode code; there is no bare `LIVE`).
     let would = |id: &str, mode: &str, real: i64| {
         format!(
             "INSERT INTO execution_would_submits
@@ -2064,23 +2068,29 @@ fn assert_paper_contract(conn: &Connection, label: &str) {
         )
     };
     for mode in ["REPLAY", "SHADOW", "LIVE_DRY_RUN"] {
-        refused(&would("INT-Q", mode, 1), "a real submit outside PAPER");
+        refused(
+            &would("INT-Q", mode, 1),
+            "a real submit outside PAPER and the live modes",
+        );
     }
     refused(&would("INT-Q", "PAPER", -1), "a negative submit count");
     refused(
-        &would("INT-Q", "LIMITED_LIVE", 0),
-        "a live mode as would-submit evidence",
+        &would("INT-Q", "LIMITED_LIVE", -1),
+        "a negative live submit count",
     );
     refused(
-        &would("INT-Q", "PRODUCTION_LIVE", 0),
-        "a live mode as would-submit evidence",
+        &would("INT-Q", "LIVE", 0),
+        "a mode that is no ExecutionMode code",
     );
     conn.execute_batch(&would("INT-P", "PAPER", 1))
         .unwrap_or_else(|e| panic!("{label}: a PAPER real submit is legal: {e}"));
+    conn.execute_batch(&would("INT-L", "LIMITED_LIVE", 1))
+        .unwrap_or_else(|e| panic!("{label}: a live real submit is legal: {e}"));
     conn.execute_batch(&would("INT-Q", "SHADOW", 0))
         .unwrap_or_else(|e| panic!("{label}: the zero-submit row is unchanged: {e}"));
 
-    // execution_broker_submits: paper venue only, PENDING before anything else.
+    // execution_broker_submits: the known venues only, PENDING before anything
+    // else.
     let attempt = |id: &str, venue: &str, outcome: &str, broker: &str, resolved: &str| {
         format!(
             "INSERT INTO execution_broker_submits
@@ -2092,7 +2102,7 @@ fn assert_paper_contract(conn: &Connection, label: &str) {
     };
     refused(
         &attempt("INT-Q", "KIS_PROD", "PENDING", "NULL", "NULL"),
-        "a live venue in the paper ledger",
+        "a venue the ledger does not know",
     );
     refused(
         &attempt("INT-Q", "KIS_PAPER", "PENDING", "NULL", "700"),
@@ -2176,7 +2186,24 @@ fn assert_paper_contract(conn: &Connection, label: &str) {
         "DELETE FROM execution_broker_submits WHERE intent_id = 'INT-P'",
         "deleting an attempt",
     );
-    assert_eq!(count(conn, "execution_broker_submits"), 1, "{label}");
+    // The live venue's attempt: the same ledger rules, TOSS named.
+    conn.execute_batch(&attempt("INT-L", "TOSS", "PENDING", "NULL", "NULL"))
+        .unwrap_or_else(|e| panic!("{label}: a TOSS attempt is legal: {e}"));
+    refused(
+        "UPDATE execution_broker_submits SET venue = 'KIS_PAPER' WHERE intent_id = 'INT-L'",
+        "moving a live attempt to another venue",
+    );
+    conn.execute_batch(
+        "UPDATE execution_broker_submits SET outcome = 'UNKNOWN', resolved_at_ns = 650
+          WHERE intent_id = 'INT-L'",
+    )
+    .unwrap_or_else(|e| panic!("{label}: a live PENDING -> UNKNOWN: {e}"));
+    refused(
+        "UPDATE execution_broker_submits SET outcome = 'PENDING', resolved_at_ns = NULL
+          WHERE intent_id = 'INT-L'",
+        "a live attempt returning to PENDING (never sent again)",
+    );
+    assert_eq!(count(conn, "execution_broker_submits"), 2, "{label}");
 }
 
 /// Generation 7 → 8 admits `PAPER` and adds the paper submit ledger.
@@ -2187,8 +2214,11 @@ fn assert_paper_contract(conn: &Connection, label: &str) {
 /// * a failure after the real rewrite leaves generation 7 exactly as it was:
 ///   old CHECKs, every row, no ledger;
 /// * the migrated file and a freshly bootstrapped generation-8 file refuse and
-///   accept the same rows ([`assert_paper_contract`]) — in particular a real
-///   submit count above zero is still refused for every mode but `PAPER`.
+///   accept the same rows ([`assert_broker_contract`], the current generation's)
+///   — in particular a real submit count above zero is still refused for every
+///   counterfactual mode. Generation 8 itself refuses the live modes and the
+///   `TOSS` venue; [`execution_generation_8_to_9_admits_the_live_venue_and_carries_every_row`]
+///   owns that step.
 #[test]
 fn execution_generation_7_to_8_widens_paper_and_carries_every_row() {
     let scratch = Scratch::new("execution-7-to-8");
@@ -2265,6 +2295,9 @@ fn execution_generation_7_to_8_widens_paper_and_carries_every_row() {
         0,
         "nothing invented"
     );
+    // Generation 8 is the frozen copy: no live mode, no live venue yet.
+    assert!(!table_sql(&conn, "execution_would_submits").contains("LIMITED_LIVE"));
+    assert!(!table_sql(&conn, "execution_broker_submits").contains("'TOSS'"));
     assert_eq!(
         conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r
             .get::<_, i64>(
@@ -2297,10 +2330,10 @@ fn execution_generation_7_to_8_widens_paper_and_carries_every_row() {
     .expect("the migrated file opens");
     drop(db);
     let migrated = Connection::open(scratch.path()).expect("reopen");
-    assert_paper_contract(&migrated, "migrated");
+    assert_broker_contract(&migrated, "migrated");
     drop(migrated);
 
-    // A file created at generation 8 holds the same contract.
+    // A file created at the current generation holds the same contract.
     let fresh = Scratch::new("execution-8-fresh");
     let db = sqlite::open_with_wal(
         fresh.path(),
@@ -2311,9 +2344,181 @@ fn execution_generation_7_to_8_widens_paper_and_carries_every_row() {
     )
     .expect("a fresh file bootstraps");
     drop(db);
-    assert_eq!(user_version(fresh.path()), 8);
+    assert_eq!(user_version(fresh.path()), sqlite::EXECUTION_SCHEMA_VERSION);
     let fresh_conn = Connection::open(fresh.path()).expect("reopen");
-    assert_paper_contract(&fresh_conn, "fresh");
+    assert_broker_contract(&fresh_conn, "fresh");
+}
+
+/// Generation-8 evidence on top of [`seed_generation_seven_evidence`]: a paper
+/// intent with its real-submit would-submit row and its answered send attempt
+/// (branch included), so the 8 → 9 rebuild of both tables has rows to carry.
+fn seed_generation_eight_evidence(conn: &Connection) {
+    conn.execute_batch(&format!(
+        "INSERT INTO execution_intents
+           (intent_id, account_id, instrument_id, request_json, record_json,
+            allocator_json, updated_at_ns)
+         VALUES ('INT-8', 'KR-PAPER', 'KRX:000660', '{{}}', '{{}}', NULL, 200);
+         INSERT INTO execution_would_submits
+           (intent_id, payload_json, payload_hash, mode, created_at_ns, real_submit_count)
+         VALUES ('INT-8', '{{\"qty\":1}}', '{HASH_A}', 'PAPER', 210, 1);
+         INSERT INTO execution_broker_submits
+           (intent_id, account_id, venue, payload_hash, attempt_at_ns, outcome,
+            broker_order_id, msg_cd, msg, resolved_at_ns, broker_org_no)
+         VALUES ('INT-8', 'KR-PAPER', 'KIS_PAPER', '{HASH_A}', 220, 'PENDING',
+                 NULL, NULL, NULL, NULL, NULL);
+         UPDATE execution_broker_submits
+            SET outcome = 'ACCEPTED', broker_order_id = 'B-8', msg_cd = 'APBK0013',
+                msg = 'accepted', resolved_at_ns = 230, broker_org_no = '00950'
+          WHERE intent_id = 'INT-8';"
+    ))
+    .expect("generation-8 evidence");
+}
+
+/// Generation 8 → 9 admits the live venue (`STAGE-BOUNDARIES.md` §9-4).
+///
+/// * `execution_would_submits` and `execution_broker_submits` are rebuilt (their
+///   CHECKs widen) and every row of both comes across unchanged, as do the
+///   `execution_shadow_results` rows whose foreign key points at the first;
+/// * the submit ledger's three triggers and its partial index — dropped with
+///   the old table — are back, and still hold (an answered attempt is final);
+/// * a failure after the real rebuild leaves generation 8 exactly as it was;
+/// * the migrated file opens as execd's own and holds the current contract
+///   ([`assert_broker_contract`]).
+#[test]
+fn execution_generation_8_to_9_admits_the_live_venue_and_carries_every_row() {
+    let scratch = Scratch::new("execution-8-to-9");
+    write_generation_one(scratch.path(), EXECUTION_V1, EXECUTION_ROWS);
+    let mut conn = Connection::open(scratch.path()).expect("open");
+    migrate::migrate(&mut conn, DbKind::Execution, 1, 7).expect("reach generation 7");
+    seed_generation_seven_evidence(&conn);
+    migrate::migrate(&mut conn, DbKind::Execution, 7, 8).expect("reach generation 8");
+    seed_generation_eight_evidence(&conn);
+
+    // Generation 8 itself refuses the live venue and a live real submit.
+    assert!(
+        conn.execute_batch(
+            "UPDATE execution_would_submits SET mode = 'LIMITED_LIVE' WHERE intent_id = 'INT-8'"
+        )
+        .is_err(),
+        "generation 8 must not already admit a live mode"
+    );
+    let ledger_objects = |conn: &Connection| -> Vec<(String, String)> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT type, name FROM sqlite_master
+                  WHERE tbl_name = 'execution_broker_submits' ORDER BY type, name",
+            )
+            .expect("prepare");
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("query")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("collect")
+    };
+    let objects_before = ledger_objects(&conn);
+    assert_eq!(
+        objects_before
+            .iter()
+            .filter(|(kind, _)| kind == "trigger")
+            .count(),
+        3,
+        "{objects_before:?}"
+    );
+
+    let carried = [
+        "execution_would_submits",
+        "execution_broker_submits",
+        "execution_shadow_results",
+        "execution_intents",
+        "orders",
+        "fills",
+    ];
+    let before: Vec<_> = carried.iter().map(|t| dump(&conn, t)).collect();
+    let before_would_sql = table_sql(&conn, "execution_would_submits");
+    let before_ledger_sql = table_sql(&conn, "execution_broker_submits");
+
+    let step = DbKind::Execution
+        .migrations()
+        .iter()
+        .find(|migration| migration.from == 8)
+        .expect("the 8 -> 9 step is declared");
+    assert_eq!(step.to, 9);
+    let fail = Migration {
+        from: 9,
+        to: 9,
+        steps: &["INSERT INTO missing_live_migration_table VALUES (1)"],
+    };
+    assert!(migrate::apply_plan(&mut conn, &[step, &fail], 8, 9).is_err());
+    assert_eq!(user_version(scratch.path()), 8);
+    assert_eq!(
+        table_sql(&conn, "execution_would_submits"),
+        before_would_sql
+    );
+    assert_eq!(
+        table_sql(&conn, "execution_broker_submits"),
+        before_ledger_sql
+    );
+    assert_eq!(
+        ledger_objects(&conn),
+        objects_before,
+        "the rollback keeps the triggers"
+    );
+    for (table, rows) in carried.iter().zip(&before) {
+        assert_eq!(&dump(&conn, table), rows, "{table} after the rollback");
+    }
+
+    let report =
+        migrate::migrate(&mut conn, DbKind::Execution, 8, 9).expect("generation 8 migrates");
+    // Two would-submit rows and one attempt copied; DROP TABLE reports none.
+    assert_eq!(
+        (
+            report.from,
+            report.to,
+            report.steps_applied,
+            report.rows_rewritten
+        ),
+        (8, 9, 2, 3)
+    );
+    assert_eq!(user_version(scratch.path()), 9);
+    for (table, rows) in carried.iter().zip(&before) {
+        assert_eq!(&dump(&conn, table), rows, "{table} lost or changed a row");
+    }
+    assert!(table_sql(&conn, "execution_would_submits").contains("'LIMITED_LIVE'"));
+    assert!(table_sql(&conn, "execution_broker_submits").contains("'TOSS'"));
+    assert_eq!(
+        ledger_objects(&conn),
+        objects_before,
+        "the ledger's triggers and index are back"
+    );
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r
+            .get::<_, i64>(
+            0
+        ))
+        .expect("fk check"),
+        0
+    );
+    // The carried answered attempt is still final.
+    assert!(
+        conn.execute_batch(
+            "UPDATE execution_broker_submits SET outcome = 'REJECTED', broker_order_id = NULL,
+                    broker_org_no = NULL WHERE intent_id = 'INT-8'"
+        )
+        .is_err(),
+        "an answered attempt is final after the rebuild"
+    );
+    drop(conn);
+
+    let db = sqlite::open_with_wal(
+        scratch.path(),
+        WriterId::StockExecd,
+        sqlite::EXECUTION_DDL,
+        sqlite::EXECUTION_SCHEMA_VERSION,
+        Durability::Full,
+    )
+    .expect("the migrated file opens");
+    drop(db);
+    let migrated = Connection::open(scratch.path()).expect("reopen");
+    assert_broker_contract(&migrated, "migrated 8 -> 9");
 }
 
 // ---------------------------------------------------------------------------

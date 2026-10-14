@@ -164,7 +164,8 @@ pub const RECEIPT_RETENTION_DDL: &str = include_str!("../migrations/receipt_rete
 pub const EXECUTION_CHAIN_DDL: &str = include_str!("../migrations/execution_chain.sql");
 /// Runtime capital and lot-consumer persistence.
 pub const RUNTIME_EXECUTION_DDL: &str = include_str!("../migrations/runtime_execution.sql");
-/// Execd persist-before-adapter evidence; physical submission remains disabled.
+/// Execd persist-before-adapter evidence and the broker submit ledger (paper and
+/// live venues, generation 9).
 pub const EXECD_EXECUTION_DDL: &str = include_str!("../migrations/execd_execution.sql");
 /// Runtime observability: the IMP-90 soak sample series and the alert ledger.
 pub const OBSERVABILITY_DDL: &str = include_str!("../migrations/observability.sql");
@@ -434,7 +435,18 @@ pub const EXECUTION_DDL: &str = concat!(
 /// CHECK changes are table rewrites in [`migrate::EXECUTION_MIGRATIONS`]; a
 /// generation-7 build refuses a generation-8 file, whose `PAPER` rows it cannot
 /// parse, and the 4 → 5 step now uses a frozen generation-5 copy of the DDL.
-pub const EXECUTION_SCHEMA_VERSION: i64 = 8;
+///
+/// Generation 9 admits the live venue (`plan/impl/STAGE-BOUNDARIES.md` §9-4,
+/// 정민님 2026-10-14): `execution_would_submits.mode` gains `LIMITED_LIVE` and
+/// `PRODUCTION_LIVE`, `real_submit_count` may exceed zero on those rows as on a
+/// `PAPER` one, and `execution_broker_submits.venue` gains `TOSS`. Both are table
+/// rebuilds carrying every row unchanged
+/// (`migrate::EXECUTION_MIGRATIONS` 8 → 9); the 7 → 8 step now uses a frozen
+/// generation-8 copy of [`EXECD_EXECUTION_DDL`]. A generation-8 build refuses a
+/// generation-9 file, so a binary rollback across it needs the pre-migration copy
+/// of `execution.sqlite`. Nothing here sends anything: a live order still needs
+/// the account's ON evidence at preflight check 5.
+pub const EXECUTION_SCHEMA_VERSION: i64 = 9;
 
 /// DDL for `human.sqlite`.
 pub const HUMAN_CONTROL_DDL: &str = include_str!("../migrations/human_control.sql");

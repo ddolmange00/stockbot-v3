@@ -572,7 +572,7 @@ CREATE TRIGGER IF NOT EXISTS execution_shadow_results_no_delete
 /// rather than carry it.
 ///
 /// `execution_broker_submits` is not here: it is additive and comes from the
-/// live [`super::EXECD_EXECUTION_DDL`], the second step of 7 → 8.
+/// frozen generation-8 DDL ([`EXECD_EXECUTION_8`]), the second step of 7 → 8.
 const EXECUTION_PAPER_7_TO_8: &str = "\
 CREATE TABLE orders_migrated (
   order_id          TEXT    NOT NULL PRIMARY KEY,
@@ -632,6 +632,85 @@ INSERT INTO execution_would_submits_migrated
   FROM execution_would_submits;
 DROP TABLE execution_would_submits;
 ALTER TABLE execution_would_submits_migrated RENAME TO execution_would_submits;
+";
+
+/// `migrations/execd_execution.sql` **as generation 8 wrote it**, byte for byte
+/// (`migrations/frozen/execd_execution_8.sql`).
+///
+/// The 7 → 8 step used to point at the live [`super::EXECD_EXECUTION_DDL`].
+/// Generation 9 widens two CHECKs in that file (the live modes and the `TOSS`
+/// venue), so the live constant would land a generation-7 file on generation 8
+/// already admitting a live submit; this frozen copy is what generation 8 was,
+/// and [`EXECUTION_LIVE_8_TO_9`] is how a file leaves it.
+const EXECD_EXECUTION_8: &str = include_str!("../../migrations/frozen/execd_execution_8.sql");
+
+/// `execution_would_submits` admits the live modes and `execution_broker_submits`
+/// the live venue `TOSS` (generation 9, `plan/impl/STAGE-BOUNDARIES.md` §9-4).
+///
+/// Both are CHECK changes, so both tables are rebuilt the way
+/// [`EXECUTION_PAPER_7_TO_8`] rebuilds them: every generation-8 value is still
+/// legal and every row is copied unchanged. `real_submit_count` may exceed zero
+/// on a `LIMITED_LIVE` / `PRODUCTION_LIVE` row as on a `PAPER` one, and stays
+/// pinned at zero for every counterfactual mode — every generation-8 row
+/// satisfies that. `execution_shadow_results.intent_id` references
+/// `execution_would_submits`, which is why this runs with foreign keys off and a
+/// `foreign_key_check` before COMMIT ([`migrate`]).
+///
+/// A rename re-parses every trigger of the schema. No trigger of another table
+/// reads either rebuilt table (`git grep` of `migrations/*.sql`: only
+/// `execd_execution.sql` names them), so none is dropped first; the
+/// `execution_broker_submits` triggers and its partial index die with the old
+/// table and come back from the live [`super::EXECD_EXECUTION_DDL`] — the second
+/// step of 8 → 9, `CREATE … IF NOT EXISTS` throughout — so the step itself
+/// leaves the generation-9 schema whole.
+const EXECUTION_LIVE_8_TO_9: &str = "\
+CREATE TABLE execution_would_submits_migrated (
+  intent_id TEXT NOT NULL PRIMARY KEY REFERENCES execution_intents(intent_id),
+  payload_json TEXT NOT NULL CHECK(json_valid(payload_json)),
+  payload_hash TEXT NOT NULL,
+  mode TEXT NOT NULL CHECK(mode IN ('REPLAY','SHADOW','LIVE_DRY_RUN','PAPER',
+                                    'LIMITED_LIVE','PRODUCTION_LIVE')),
+  created_at_ns INTEGER NOT NULL,
+  real_submit_count INTEGER NOT NULL
+    CHECK(real_submit_count >= 0
+          AND (mode IN ('PAPER','LIMITED_LIVE','PRODUCTION_LIVE') OR real_submit_count = 0))
+) STRICT;
+INSERT INTO execution_would_submits_migrated
+  (intent_id, payload_json, payload_hash, mode, created_at_ns, real_submit_count)
+  SELECT intent_id, payload_json, payload_hash, mode, created_at_ns, real_submit_count
+  FROM execution_would_submits;
+DROP TABLE execution_would_submits;
+ALTER TABLE execution_would_submits_migrated RENAME TO execution_would_submits;
+
+CREATE TABLE execution_broker_submits_migrated (
+  intent_id       TEXT    NOT NULL PRIMARY KEY REFERENCES execution_intents (intent_id),
+  account_id      TEXT    NOT NULL CHECK (length(account_id) > 0),
+  venue           TEXT    NOT NULL CHECK (venue IN ('KIS_PAPER', 'TOSS')),
+  payload_hash    TEXT    NOT NULL CHECK (length(payload_hash) = 64),
+  attempt_at_ns   INTEGER NOT NULL CHECK (attempt_at_ns >= 0),
+  outcome         TEXT    NOT NULL
+                    CHECK (outcome IN ('PENDING', 'ACCEPTED', 'REJECTED', 'UNKNOWN')),
+  broker_order_id TEXT,
+  msg_cd          TEXT,
+  msg             TEXT,
+  resolved_at_ns  INTEGER,
+  broker_org_no   TEXT CHECK (broker_org_no IS NULL OR length(broker_org_no) > 0),
+  CHECK ((outcome = 'PENDING') = (resolved_at_ns IS NULL)),
+  CHECK (resolved_at_ns IS NULL OR resolved_at_ns >= attempt_at_ns),
+  CHECK (outcome <> 'ACCEPTED'
+         OR (broker_order_id IS NOT NULL AND length(broker_order_id) > 0)),
+  CHECK (outcome NOT IN ('PENDING', 'REJECTED') OR broker_order_id IS NULL),
+  CHECK (outcome NOT IN ('PENDING', 'REJECTED') OR broker_org_no IS NULL),
+  CHECK (outcome <> 'PENDING' OR (msg_cd IS NULL AND msg IS NULL))
+) STRICT;
+INSERT INTO execution_broker_submits_migrated
+  (intent_id, account_id, venue, payload_hash, attempt_at_ns, outcome,
+   broker_order_id, msg_cd, msg, resolved_at_ns, broker_org_no)
+  SELECT intent_id, account_id, venue, payload_hash, attempt_at_ns, outcome,
+         broker_order_id, msg_cd, msg, resolved_at_ns, broker_org_no
+  FROM execution_broker_submits;
+DROP TABLE execution_broker_submits;
+ALTER TABLE execution_broker_submits_migrated RENAME TO execution_broker_submits;
 ";
 
 /// `runtime_heartbeat` gains `phase` (generation 10).
@@ -972,7 +1051,7 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
     },
 ];
 
-/// `execution.sqlite` generation 1 → 8.
+/// `execution.sqlite` generation 1 → 9.
 pub const EXECUTION_MIGRATIONS: &[Migration] = &[
     Migration {
         from: 1,
@@ -1011,12 +1090,20 @@ pub const EXECUTION_MIGRATIONS: &[Migration] = &[
         steps: &[super::RECEIPT_RETENTION_DDL],
     },
     // `PAPER` widens two CHECKs (a table rewrite each) and the paper submit
-    // ledger is added from the live DDL, whose other statements are all
-    // `IF NOT EXISTS` no-ops on a generation-7 file.
+    // ledger is added from the frozen generation-8 DDL, whose other statements
+    // are all `IF NOT EXISTS` no-ops on a generation-7 file.
     Migration {
         from: 7,
         to: 8,
-        steps: &[EXECUTION_PAPER_7_TO_8, super::EXECD_EXECUTION_DDL],
+        steps: &[EXECUTION_PAPER_7_TO_8, EXECD_EXECUTION_8],
+    },
+    // The live modes and the `TOSS` venue widen two CHECKs (a table rebuild
+    // each, every row carried unchanged), then the live DDL restores the
+    // submit ledger's triggers and index the rebuild dropped.
+    Migration {
+        from: 8,
+        to: 9,
+        steps: &[EXECUTION_LIVE_8_TO_9, super::EXECD_EXECUTION_DDL],
     },
 ];
 
