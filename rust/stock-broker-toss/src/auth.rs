@@ -85,7 +85,7 @@ pub const ISSUE_COOLDOWN: Duration = Duration::from_secs(10);
 pub const LOCK_TIMEOUT: Duration = Duration::from_secs(15);
 /// How often a waiting process tries the issuance lock again.
 pub const LOCK_POLL: Duration = Duration::from_millis(100);
-/// Rename attempts of a cache write (50 ms × attempt between them, ≈ 2.2 s in
+/// Rename attempts of a cache write (50 ms × attempt between them, 2.75 s in
 /// all) — a Windows rename fails while a reader has the cache open.
 pub const RENAME_ATTEMPTS: u64 = 10;
 /// The shared cache directory under the repository root: the default of every
