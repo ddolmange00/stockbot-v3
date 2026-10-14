@@ -81,7 +81,7 @@ id = "x5"
 independent = true
 state = ["Holding"]
 event = "bar"
-when = "NOT uses_core_invalidation AND x_focus AND x_known AND below_streak_ge_confirm AND rvol_session_ge_anticipatory_min"
+when = "NOT playbook_lot AND x_focus AND x_known AND below_streak_ge_confirm AND rvol_session_ge_anticipatory_min"
 do = ["sell.discretionary(THESIS_INVALIDATED)"]
 code = "ANTICIPATORY_STOP"
 

@@ -15,6 +15,8 @@ path = "src/lib.rs"
 [dependencies]
 stock-domain = { path = "../stock-domain" }
 stock-strategy = { path = "../stock-strategy" }
+# The reason registry (84, wk/84-desk baa4788ad): the loader's code catalogue (src/reasons.rs).
+stock-reasons = { path = "../stock-reasons" }
 serde = { workspace = true }
 toml = { workspace = true }
 thiserror = { workspace = true }

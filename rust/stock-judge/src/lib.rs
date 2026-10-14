@@ -41,6 +41,7 @@ pub mod decide;
 pub mod error;
 pub mod matrix;
 pub mod property;
+mod reasons;
 pub mod table;
 
 pub use action::{Action, Verb};

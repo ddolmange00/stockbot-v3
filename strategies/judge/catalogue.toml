@@ -64,11 +64,11 @@ owner = "de"
 note = "level: stop - ceil(atr_at_entry * 300000 / 10^6) (EXT_BREACH_ATR_PPM)"
 
 [[value]]
-name = "rvol_session"
+name = "tick_rvol"
 kind = "feature"
 type = "number"
 owner = "8f"
-note = "SESSION.ACTIVITY tick_rvol of the current session, actionable and available by now"
+note = "SESSION.ACTIVITY tick_rvol (the published key is the feature id - 8f 10-14) of the current session, actionable and available by now"
 
 [[value]]
 name = "anticipatory_rvol_min"
@@ -76,6 +76,13 @@ kind = "param"
 type = "number"
 owner = "de"
 note = "package axis: anticipatory.rvol_min"
+
+[[value]]
+name = "rvol_min"
+kind = "param"
+type = "number"
+owner = "de"
+note = "package axis: anticipatory.rvol_min (1.5)"
 
 # ── exit ───────────────────────────────────────────────────────────────────────
 
@@ -131,10 +138,10 @@ owner = "de"
 note = "the package states an invalidation model and the lot froze a breakout mark"
 
 [[predicate]]
-name = "uses_core_invalidation"
+name = "playbook_lot"
 unknown = "skip"
 owner = "de"
-note = "a playbook lot: core invalidation replaces the anticipatory stop and the reverse signal"
+note = "the lot is managed by the playbook PM (playbook::playbook_pm: a V2-factory package or a PB-EVT 1.1.x version): core invalidation replaces the anticipatory stop and the reverse signal; the variant's raises and adds replace the V4 ladder's"
 
 [[predicate]]
 name = "x_focus"
@@ -155,7 +162,7 @@ note = "below_streak >= anticipatory.confirm"
 
 [[predicate]]
 name = "rvol_session_ge_anticipatory_min"
-definition = "rvol_session >= anticipatory_rvol_min"
+definition = "tick_rvol >= anticipatory_rvol_min"
 unknown = "skip"
 owner = "8f"
 note = "today an absent or unactionable activity leaves the anticipatory stop unfired"
@@ -240,6 +247,190 @@ name = "account_orders_session"
 unknown = "skip"
 owner = "de"
 note = "account axis capability: the account takes orders in this extended session (Shadow yes, KIS paper no - D6)"
+
+# ── pm (design appendix B) ─────────────────────────────────────────────────────
+# The V4 ladder's predicates are computed by the judgment layer with today's kernels, so the
+# open V4 lots keep their exact semantics: reverse_signal_fires = giveback::should_reverse_signal_exit,
+# structure_raise_ready / breakeven_raise_ready = ladder::raise_candidate's two stages,
+# the structural add's atoms = ladder::propose_structural_add's checks in their order.
+
+[[predicate]]
+name = "accumulate_lot"
+unknown = "skip"
+owner = "de"
+note = "the package's grid is ACCUMULATE (no stop): held NO_STOP_ACCUMULATE"
+
+[[predicate]]
+name = "reverse_signal_fires"
+unknown = "skip"
+owner = "de"
+note = "giveback::should_reverse_signal_exit(lean, mfe, mark < X, axes; reverse_signal_min_mfe_r, reverse_signal_min_axes); no forecast lean = no exit, as today"
+
+[[predicate]]
+name = "structure_raise_ready"
+unknown = "skip"
+owner = "de"
+note = "raise_candidate stage 2: the daily higher low and the D1 ATR known, HL - ceil(cushion_atr * ATR) > 0 and below the mark"
+
+[[predicate]]
+name = "breakeven_raise_ready"
+unknown = "skip"
+owner = "de"
+note = "raise_candidate stages 1 / 1': break-even below the mark and (no daily higher low and the intraday low at or above break-even, or MFE >= breakeven_fallback_mfe_r)"
+
+[[predicate]]
+name = "pyramid_enabled"
+unknown = "skip"
+owner = "de"
+note = "market x package axis: the add rung is on (KR, or a playbook ladder in either market - SB-75) and the lot has a pyramid book"
+
+[[predicate]]
+name = "sleeve_swing"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "adds_lt_max"
+unknown = "skip"
+owner = "de"
+note = "adds taken < the ladder's max_adds"
+
+[[predicate]]
+name = "adds_lt_pb_max"
+unknown = "skip"
+owner = "de"
+note = "adds taken < the playbook variant's max_adds"
+
+[[predicate]]
+name = "stop_ge_avg"
+unknown = "skip"
+owner = "de"
+note = "the stop at or above the average; read on the raised stop when the add follows a raise in the tick (compose step 3)"
+
+[[predicate]]
+name = "new_high_close_and_mark"
+unknown = "skip"
+owner = "de"
+note = "the D1 close and the mark both above the prior swing high (propose_structural_add)"
+
+[[predicate]]
+name = "overheat_known"
+unknown = "skip"
+owner = "8f"
+note = "EMA20 and the D1 ATR known"
+
+[[predicate]]
+name = "overheat_clear"
+unknown = "skip"
+owner = "de"
+note = "the D1 close at or under EMA20 + floor(overheat_atr * ATR) (propose_structural_add's overheat check passed)"
+
+[[predicate]]
+name = "add_qty_ge_1"
+unknown = "skip"
+owner = "de"
+note = "floor(size_ratio * the previous leg) >= 1 share"
+
+[[predicate]]
+name = "projected_stop_lt_mark"
+unknown = "skip"
+owner = "de"
+note = "the stop the add brings stays below the price"
+
+[[predicate]]
+name = "pb_risk_defined"
+unknown = "skip"
+owner = "de"
+note = "a hard stop H on the lot's scale below the average (playbook_risk)"
+
+[[predicate]]
+name = "pb_breakeven_armed"
+unknown = "skip"
+owner = "de"
+note = "MFE >= the variant's breakeven_r and (no wait for all legs, or all legs filled) - pm::raise"
+
+[[predicate]]
+name = "pb_switched"
+unknown = "skip"
+owner = "de"
+note = "the variant switches to its D1 moving average: switch_r reached, or break-even armed when the variant has no switch_r - pm::raise"
+
+[[predicate]]
+name = "switch_ma_known"
+unknown = "skip"
+owner = "8f"
+
+[[predicate]]
+name = "legs_done"
+unknown = "skip"
+owner = "de"
+note = "no ladder rung planned, working or cancel-pending (ladder_legs_done; design M6)"
+
+[[predicate]]
+name = "trail_swing_low_known"
+unknown = "skip"
+owner = "8f"
+note = "the latest confirmed fractal low of the trail timeframe since the fill (pivot_bars)"
+
+[[predicate]]
+name = "mom_after_first_session"
+unknown = "skip"
+owner = "de"
+
+[[predicate]]
+name = "mom_day_low_known"
+unknown = "skip"
+owner = "de"
+note = "the frozen PB-MOM first-session structure low (A10), on the lot's scale"
+
+[[predicate]]
+name = "pb_add_pullback_high_break"
+unknown = "skip"
+owner = "de"
+note = "playbook axis capability: the variant's add trigger is PullbackHighBreak (PM-PULL)"
+
+[[predicate]]
+name = "pb_add_new_high_on_volume"
+unknown = "skip"
+owner = "de"
+note = "playbook axis capability: NewHighOnVolume (PM-MOM)"
+
+[[predicate]]
+name = "pb_add_breakout_pullback_reclaim"
+unknown = "skip"
+owner = "de"
+note = "playbook axis capability: BreakoutPullbackReclaim (PM-BRK)"
+
+[[predicate]]
+name = "rvol_session_ge_min"
+definition = "tick_rvol >= rvol_min"
+unknown = "skip"
+owner = "8f"
+note = "the add triggers' RVOL (rvol_ok): no activity = not ok, as today"
+
+[[predicate]]
+name = "pullback_high_broken"
+unknown = "skip"
+owner = "8f"
+note = "the trail close above the pullback high (the highest of the 10 D1 bars before the fill) and the close before it not"
+
+[[predicate]]
+name = "new_high_close"
+unknown = "skip+note"
+owner = "8f"
+note = "the trail close above the highest before it since the fill; MOM_M3_TRAIL:M1_LANE_EMPTY on the fill day without M1"
+
+[[predicate]]
+name = "brk_pb_reclaim_ready"
+unknown = "skip"
+owner = "de"
+note = "the frozen breakout pivot, the D1 ATR and the buffer known"
+
+[[predicate]]
+name = "brk_pb_reclaim"
+unknown = "skip"
+owner = "8f"
+note = "kernel: the M5 reclaim of pivot +- floor(ATR/2) confirmed on the latest bar (management side)"
 
 # ── level functions (design 7-2) ──────────────────────────────────────────────
 

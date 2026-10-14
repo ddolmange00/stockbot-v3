@@ -76,6 +76,14 @@ fn context() -> RaiseContext<'static> {
         stop: Some(price(90)),
         level: &levels,
         align: &aligned,
+        filter_each: true,
+    }
+}
+
+fn playbook_context() -> RaiseContext<'static> {
+    RaiseContext {
+        filter_each: false,
+        ..context()
     }
 }
 
@@ -241,6 +249,38 @@ fn the_highest_raise_wins_and_equal_levels_go_to_the_earlier_row() {
             (row("zone.resist.r1"), "NOT_BELOW_MARK"),
             (row("zone.resist.r5"), "LEVEL_UNKNOWN")
         ]
+    );
+}
+
+/// The two mark filters: with an offer at 300 (above the mark 200) and one at 100, a V4 lot
+/// raises to 100 (each filtered, then the highest); a playbook lot raises nothing (the highest,
+/// 300, is not below the mark).
+#[test]
+fn the_mark_filter_is_the_axis_s() {
+    let offers = vec![machine(
+        "zone.resist",
+        vec![
+            decided(
+                "zone.resist.r1",
+                vec![act(Verb::RaiseStop, &["far"])],
+                "PM_ZONE_BREAKOUT",
+                false,
+            ),
+            decided(
+                "zone.resist.r5",
+                vec![act(Verb::RaiseStop, &["hl"])],
+                "PM_ZONE_REJECT",
+                false,
+            ),
+        ],
+    )];
+    let v4 = settle(&order(), &offers, &context()).expect("settled");
+    assert_eq!(v4.raise.expect("a raise").level, price(100));
+    let playbook = settle(&order(), &offers, &playbook_context()).expect("settled");
+    assert!(playbook.raise.is_none());
+    assert_eq!(
+        playbook.dropped_raises,
+        [(row("zone.resist.r1"), "NOT_BELOW_MARK")]
     );
 }
 

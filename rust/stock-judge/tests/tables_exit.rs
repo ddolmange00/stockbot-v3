@@ -1,33 +1,19 @@
 //! The exit and extended tables (`strategies/judge/exit.toml`, `extended.toml`; design appendix
 //! C) loaded against the catalogue (`strategies/judge/catalogue.toml`) and ranked by the compose
 //! order (`compose.toml`), then read on hand-traced subjects. The reason registry is not wired
-//! here (84's `stock-reasons`); a code is accepted when it is spelled as one.
+//! here; a code is accepted when it is spelled as one (`common::Spelled`).
+
+mod common;
 
 use std::collections::BTreeMap;
 
-use stock_domain::numeric::Fixed;
-use stock_judge::{
-    AtomMatrix, Catalogue, CodeCatalogue, ComposeOrder, Decisions, Machine, MatrixInput, Outcome,
-    Subject, Table, decide_batch,
+use common::{
+    COMPOSE, EXIT, EXTENDED, Spelled, catalogue, chain_row, independent_rows, num, truths,
 };
-use stock_strategy::eval::{Column, ColumnInput, Kleene};
-
-const CATALOGUE: &str = include_str!("../../../strategies/judge/catalogue.toml");
-const EXIT: &str = include_str!("../../../strategies/judge/exit.toml");
-const EXTENDED: &str = include_str!("../../../strategies/judge/extended.toml");
-const COMPOSE: &str = include_str!("../../../strategies/judge/compose.toml");
-
-/// Until 84's registry is wired: a code spelled as one (upper-case words, `_`).
-struct Spelled;
-
-impl CodeCatalogue for Spelled {
-    fn knows(&self, _owner: &str, code: &str) -> bool {
-        !code.is_empty()
-            && code
-                .bytes()
-                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
-    }
-}
+use stock_judge::{
+    AtomMatrix, ComposeOrder, Machine, MatrixInput, Outcome, Subject, Table, decide_batch,
+};
+use stock_strategy::eval::{Column, ColumnInput};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum ExitState {
@@ -75,42 +61,6 @@ impl Machine for Extended {
             ("BreachedUnorderable", ExtendedState::BreachedUnorderable),
         ]
     }
-}
-
-fn catalogue() -> Catalogue {
-    Catalogue::load(CATALOGUE).expect("catalogue")
-}
-
-fn num(raw: i64) -> Option<Fixed> {
-    Some(Fixed::new(raw, 0).expect("fixed"))
-}
-
-fn truths(values: &[Option<bool>]) -> Column {
-    let mut words = vec![Kleene::<u64>::all_unknown(); values.len().div_ceil(64)];
-    for (subject, value) in values.iter().enumerate() {
-        let bit = 1u64 << (subject % 64);
-        match value {
-            Some(true) => words[subject / 64].t |= bit,
-            Some(false) => words[subject / 64].f |= bit,
-            None => {}
-        }
-    }
-    Column::Bool(words)
-}
-
-fn chain_row<M: Machine>(decisions: &Decisions<M>) -> String {
-    match &decisions.chain {
-        Outcome::Decided(decision) => decision.row.clone(),
-        Outcome::Unjudged { row, .. } => format!("UNJUDGED:{row}"),
-    }
-}
-
-fn independent_rows<M: Machine>(decisions: &Decisions<M>) -> Vec<String> {
-    decisions
-        .independent
-        .iter()
-        .map(|decision| decision.row.clone())
-        .collect()
 }
 
 #[test]

@@ -33,6 +33,7 @@ pub struct MatrixInput {
 #[derive(Clone, Debug)]
 pub struct AtomMatrix {
     atoms: ColumnInput,
+    predicates: BTreeSet<String>,
     causes: BTreeMap<(String, usize), Vec<String>>,
     noted: BTreeSet<(String, usize)>,
     hash: String,
@@ -105,6 +106,7 @@ impl AtomMatrix {
         let hash = matrix_hash(predicates, &atoms, &causes);
         Ok(AtomMatrix {
             atoms,
+            predicates: predicates.clone(),
             causes,
             noted,
             hash,
@@ -136,6 +138,41 @@ impl AtomMatrix {
             .get(&(predicate.to_owned(), subject))
             .map(Vec::as_slice)
             .unwrap_or(&[])
+    }
+
+    /// The atom columns with `names` true for every subject: a row condition read on them says
+    /// whether the row failed only on those atoms (refusal codes, [`crate::decide`]).
+    pub(crate) fn forced_true<'n>(
+        &self,
+        names: impl IntoIterator<Item = &'n str>,
+    ) -> Result<ColumnInput, JudgeError> {
+        let subjects = self.atoms.subjects();
+        let forced: Vec<&str> = names.into_iter().collect();
+        let mut columns = Vec::new();
+        for name in &forced {
+            let mut lanes = vec![Kleene::<u64>::all_true(); self.atoms.words()];
+            if let Some(last) = lanes.last_mut() {
+                last.t &= tail_mask(subjects);
+            }
+            columns.push(((*name).to_owned(), Column::Bool(lanes)));
+        }
+        let mut names = BTreeSet::new();
+        for name in &forced {
+            names.insert(*name);
+        }
+        for predicate in self.columns() {
+            if !names.contains(predicate.as_str())
+                && let Some(column) = self.atoms.get(predicate)
+            {
+                columns.push((predicate.clone(), column.clone()));
+            }
+        }
+        Ok(ColumnInput::new(subjects, columns)?)
+    }
+
+    /// The predicates the matrix holds.
+    fn columns(&self) -> impl Iterator<Item = &String> {
+        self.predicates.iter()
     }
 
     /// The `skip+note` atoms read false for want of their input, by `(predicate, subject)`.

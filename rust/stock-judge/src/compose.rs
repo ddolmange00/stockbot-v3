@@ -12,7 +12,12 @@
 //!    (today every sell path returns before the raise and the add). Records are kept.
 //! 2. Without a sell, **the highest raise** below the mark; equal levels go to the earlier row
 //!    of the raise order (`raise_candidate` keeps the structure level unless break-even is
-//!    strictly higher). Whether it moves the stop is the aligned level against the stop.
+//!    strictly higher). Whether it moves the stop is the aligned level against the stop. The
+//!    mark filter is the axis's ([`RaiseContext::filter_each`]): a V4 lot drops each candidate
+//!    at or above the mark and takes the highest of the rest (`raise_candidate`); a playbook lot
+//!    takes the highest offer of all and raises nothing when that one is at or above the mark
+//!    (`pm::raise`'s highest offer, the zone and invalid proposals taken "while higher", then
+//!    `walk_ladder`'s filter).
 //! 3. **At most one add**, the first of the add order, after the raise. Where the axis says
 //!    `add_after_raise = false` (a V4 lot that is no playbook lot) a tick whose raise moved the
 //!    stop adds nothing (`walk_ladder` returns at the raise). Where it is true (a playbook lot,
@@ -320,6 +325,10 @@ pub struct RaiseContext<'a> {
     pub level: &'a dyn Fn(&str) -> Option<Price>,
     /// The level on the market's tick grid, as the stop would be set.
     pub align: &'a dyn Fn(Price) -> Option<Price>,
+    /// `true`: each candidate at or above the mark is dropped before the highest is taken (V4);
+    /// `false`: the highest is taken first and dropped when at or above the mark (a playbook
+    /// lot) — module doc, step 2.
+    pub filter_each: bool,
 }
 
 /// Steps 0–2, 4 and 5 (module doc).
@@ -368,7 +377,8 @@ pub fn settle(
                     dropped_raises.push((row.row.clone(), "LEVEL_UNKNOWN"));
                     continue;
                 };
-                if context.mark.is_some_and(|mark| level.raw() >= mark.raw()) {
+                if context.filter_each && context.mark.is_some_and(|mark| level.raw() >= mark.raw())
+                {
                     dropped_raises.push((row.row.clone(), "NOT_BELOW_MARK"));
                     continue;
                 }
@@ -392,7 +402,16 @@ pub fn settle(
             }
         }
     }
-    let raise = raise.map(|(_, raise)| raise);
+    let mut raise = raise.map(|(_, raise)| raise);
+    if !context.filter_each
+        && let Some(highest) = &raise
+        && context
+            .mark
+            .is_some_and(|mark| highest.level.raw() >= mark.raw())
+    {
+        dropped_raises.push((highest.row.clone(), "NOT_BELOW_MARK"));
+        raise = None;
+    }
     let raise_moves_stop = raise.as_ref().is_some_and(|raise| {
         (context.align)(raise.level)
             .is_some_and(|aligned| context.stop.is_none_or(|stop| aligned.raw() > stop.raw()))

@@ -11,9 +11,10 @@
 //!   chain did, each that is true for the subject is a decision of its own, and one that is
 //!   undecidable is reported UNJUDGED without stopping anything (property 9). `compose` decides
 //!   among them.
-//! * **Refusals** — a row with `refusal_codes` that is false for the subject records the code
-//!   of its first false atom in the condition's reading order (an add that did not happen,
-//!   design appendix B).
+//! * **Refusals** — a row with `refusal_codes` that is false for the subject only because of
+//!   those atoms (the condition with them forced true is true) records the code of its first
+//!   false one in the condition's reading order: an add that was asked for and refused, never
+//!   a row that did not apply (design appendix B).
 
 use stock_strategy::eval::Kleene;
 
@@ -117,13 +118,29 @@ pub fn decide_batch<M: Machine>(
                 .map_err(|error| JudgeError::from(error).in_row(&row.id))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    // Each row with refusal codes, read again with those atoms forced true: where that is true
+    // and the row is false, the row failed on a refusal atom.
+    let gates = table
+        .rows()
+        .iter()
+        .map(|row| {
+            if row.refusal_codes.is_empty() {
+                return Ok(None);
+            }
+            let forced = atoms.forced_true(row.refusal_codes.keys().map(String::as_str))?;
+            row.condition
+                .evaluate_columns(&forced)
+                .map(Some)
+                .map_err(|error| JudgeError::from(error).in_row(&row.id))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let mut decided = Vec::with_capacity(subjects.len());
     for (index, subject) in subjects.iter().enumerate() {
         let mut chain = None;
         let mut independent = Vec::new();
         let mut independent_unjudged = Vec::new();
         let mut refusals = Vec::new();
-        for (row, lane) in table.rows().iter().zip(&lanes) {
+        for ((row, lane), gate) in table.rows().iter().zip(&lanes).zip(&gates) {
             if !row.applies(subject.state, subject.event.as_deref()) {
                 continue;
             }
@@ -140,7 +157,10 @@ pub fn decide_batch<M: Machine>(
                     }
                 }
                 Some(false) => {
-                    if let Some(code) = first_refusal(row, index, atoms) {
+                    let gated = gate
+                        .as_ref()
+                        .is_some_and(|gate| Kleene::lane(gate, index) == Some(true));
+                    if gated && let Some(code) = first_refusal(row, index, atoms) {
                         refusals.push((row.id.clone(), code));
                     }
                 }
