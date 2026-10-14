@@ -1345,6 +1345,10 @@ pub struct TossLiveVenue {
     /// BUYs this venue asked to cancel so a `SELL` on their symbol may go
     /// (CRIT-4), by the BUY's intent: the cancel's new order id.
     preempted: BTreeMap<String, String>,
+    /// When a cancel of each such BUY was last tried and not accepted — tried
+    /// again no sooner than [`RESEND_PACE_NS`] (a rate limit or a lost answer
+    /// is not hammered every tick).
+    buy_cancel_tried: BTreeMap<String, i64>,
     /// Intents whose last send this venue withdrew before it left, since when.
     unsent: BTreeMap<String, i64>,
     /// Cancels that did not leave, by intent: how many in a row, and the
@@ -1467,6 +1471,7 @@ impl TossLiveVenue {
             cancels: BTreeMap::new(),
             cancel_unproven: BTreeMap::new(),
             preempted: BTreeMap::new(),
+            buy_cancel_tried: BTreeMap::new(),
             unsent: BTreeMap::new(),
             cancel_unsent: BTreeMap::new(),
             row_needs: BTreeMap::new(),
@@ -3217,10 +3222,15 @@ impl TossLiveVenue {
     /// execd's book (`check_working`, a row that ended it unasked).
     fn cancel_buys_once(&mut self, working: &[(String, String)], now_ns: i64) {
         for (intent, order_id) in working {
-            if self.preempted.contains_key(intent) || self.cancels.contains_key(intent) {
+            let paced = self
+                .buy_cancel_tried
+                .get(intent)
+                .is_some_and(|at| now_ns.saturating_sub(*at) < RESEND_PACE_NS);
+            if paced || self.preempted.contains_key(intent) || self.cancels.contains_key(intent) {
                 self.ask_order(order_id, now_ns);
                 continue;
             }
+            self.buy_cancel_tried.insert(intent.clone(), now_ns);
             if let TossSend::Accepted(cancel_order_id) =
                 self.io.cancel(order_id, self.config.submit_wait)
             {
