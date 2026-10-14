@@ -35,7 +35,14 @@
 - **KSD 일정(4a2568319)**: `events.v1` `kis_ksd` 11 종류 → `calendar`(배당 기준일·주총·권리·상장 …, 원장 배당과 같은 날은 한 번) · `lockups` · `overhang` 의 다음 해제일.
 - **다음 정기보고서 제출일(L3/L4, 요청 때 그 종목 하나)** = Rust `stock_analysis::fiscal_calendar`. 기간 끝은 시장 라벨대로 — DART 사업연도 = 기간이 끝나는 달력 연도(9월 결산 `2025 Q2` = 2025-03-31, 3월 결산 `2025 1Q` = 2025-06-30), SEC = 회계연도(AAPL `2026 Q1` = 2025-12). 기간별 첫 접수일(`fundamental_periods.available_date`, 1단 스냅샷의 모든 개정 중 가장 이른 날). 대상 = 마지막 접수 기간의 다음 기간(밀린 보고서는 행 대신 '기한 지남' 메모). 연간·분기 버킷 중앙값(최근 2년; 결산일 +120일 넘는 접수는 백필 날짜라 표본 제외 — 035720 의 2020–2022 연간이 모두 2024-03-20). 표본 2 미만·추정일 지남 → 법정 기한(`stock_data::event_windows` 상수). 등급 D(우리 추정), basis = '추정 (정기보고서 접수일 패턴, n표본)' / '추정 (법정 기한, 자본시장법 §159·§160)'. 실측: KR 결산 3월 22·6월 17·9월 15 종목 — 파이썬 `estimate_next_earnings` 의 달력 분기 규칙은 이들의 버킷·기한을 틀린다(옛 데스크 캐시 판으로 남김).
 - 밸류에이션 재무상태표 날짜도 같은 `period_end` — 옛 host 사본은 비12월 KR 분기를 1년 이르게 셌다(삭제).
-- L1(잠정실적)·L2(DART '기업설명회(IR)개최' 본문)는 lake 에 없음 → L2 생산자는 원장 RPT-G7-L2(`stock-filings`, `dart_list_poll` 누적분 입력).
+- **L2 IR 공시(afafb9cb7 · d0b488698)** = Rust `stock-filings ir-notices`. `dart_list_poll` 의 기업설명회(IR)개최 공시(정정 포함)를 읽고, OpenDART `document.xml`(zip — `zip =6.0.0`, 리드 승인)에서 거래소 서식 한 가지를 읽습니다(공개 원문 4건 fixture).
+  - 읽는 행: `1. 일시 및 장소`(일시·시각, `--:--` = 시각 없음), `3. 개최목적`(실적 → 실적 IR), `7. 결정일자`, 정정 공시의 `정정관련 공시서류제출일`.
+  - 파서는 표 스캐너입니다. DART XML 이 well-formed 가 아니어서 quick-xml 은 쓰지 않습니다.
+  - 출력: `events.v1 market=KR/source=dart_ir IR_SCHEDULED`. EXACT = 원문 수신, payload 에 IR 일시·목적·stock_code 를 담습니다. 못 읽은 원문은 DEGRADED + 이유이고, 상태 응답·전송 실패는 쓰지 않고 다음 실행이 다시 묻습니다.
+  - 키: `--env-file` 의 `DART_API_KEY` 하나만.
+- **L1 잠정실적**: 원문이 필요 없습니다. 리포트가 `dart_list_poll` 의 영업(잠정)실적(공정공시) 접수일을 '직전 실적 발표'로 읽습니다.
+- **리포트 calendar(5c76325b4)**: 실적 IR 은 '실적 발표 (IR)' 확정(A)이고, 그 밖의 IR 은 '기업설명회 (IR)'입니다. 정정은 원 공시를 대체합니다. 직전 잠정실적은 메모로 둡니다. 종목은 payload `stock_code` 로 맞춥니다.
+- **남은 것**: 리드 설치 때 예약입니다(제안: 매일 08:00·19:00 KST, `--days 7 --max-calls 200`). 첫 실가동의 unread 원인 분포(UTF-8 만 읽음 — 파이썬 클라이언트는 CP949 대체)를 확인해야 합니다.
 
 ## RPT-FYE 결산월 — 구현 (7d1d32dce · 935129bef)
 
