@@ -21,7 +21,7 @@ use stock_execution::{
 use stock_host::execution::{
     BrokerAdapter, BrokerCancelOutcome, BrokerSubmitOutcome, CrashPoint, VenueDeny,
 };
-use stock_host::service::{HostError, HostService};
+use stock_host::service::{HostError, HostService, Request};
 use stock_position::{FillId, OrderId, Purpose, Side};
 use stock_runtime::lifecycle::ServiceKind as K;
 use world::*;
@@ -561,4 +561,67 @@ fn without_a_live_link_the_primary_carries_every_account() {
     let id = live_buy(&mut world, "l-primary", 10);
     assert!(world.execd().execution_order(&id).unwrap().is_some());
     assert_eq!(world.runtime().live_outbox_room().unwrap(), None);
+}
+
+/// Safety audit #7 F3: with the live link open, the take-profit lease's
+/// renewal rides the live execd's own pings and follows the live link's
+/// outbox — a primary outbox the Shadow/paper execd has not taken holds back
+/// no live renewal — and the live execd renews only on a newly steered tick:
+/// the keepalive's same bytes and a refused tick's pings renew nothing.
+#[test]
+fn the_live_link_renews_the_take_profit_lease_on_its_own_outbox() {
+    let mut world = World::new();
+    let live_dir = Temp::new();
+    let now = world.tick();
+    world.runtime().enable_live_link(now).unwrap();
+    let mut live = HostService::open(
+        &live_dir.0,
+        K::Execd,
+        "exec-session.live",
+        now,
+        world.lease,
+        8_000,
+    )
+    .unwrap();
+    let now = world.tick();
+    let hello_runtime = world.runtime().begin_live_connection(now).unwrap();
+    let hello_live = live.begin_connection(now).unwrap();
+    world.runtime().receive_live_frame(hello_live, now).unwrap();
+    live.receive_frame(hello_runtime, now).unwrap();
+    assert_eq!(live.runtime_steered_at(), None, "nothing steered yet");
+    // The primary outbox full: not the outbox the live accounts' frames take.
+    let now = world.tick();
+    let mut asked = 0;
+    while world.runtime().outbox_room().unwrap() > 0 {
+        world
+            .runtime()
+            .request(
+                Request::Reconcile {
+                    request_id: format!("r-{asked}"),
+                },
+                now,
+            )
+            .unwrap();
+        asked += 1;
+    }
+    world.runtime().note_runner_tick(true).unwrap();
+    let renewed = world.tick();
+    let ping = world.runtime().live_ping().unwrap();
+    live.receive_frame(ping.clone(), renewed).unwrap();
+    assert_eq!(
+        live.runtime_steered_at(),
+        Some(renewed.unix_ns),
+        "renewed on the live link's own room"
+    );
+    // The pipe worker's keepalive repeats the same bytes: no renewal.
+    let later = world.tick();
+    live.receive_frame(ping, later).unwrap();
+    assert_eq!(live.runtime_steered_at(), Some(renewed.unix_ns));
+    // A refused tick: the next ping carries nothing, the pipe still up.
+    world.runtime().note_runner_tick(false).unwrap();
+    let ping = world.runtime().live_ping().unwrap();
+    let after = world.tick();
+    live.receive_frame(ping, after).unwrap();
+    assert_eq!(live.runtime_steered_at(), Some(renewed.unix_ns));
+    drop(live);
 }

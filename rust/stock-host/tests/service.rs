@@ -2243,3 +2243,66 @@ fn a_backup_restored_inside_its_grace_releases_the_drain_clean() {
     assert_eq!(left["result"], "CLEAN");
     assert_eq!(left["backup_restore_pending"], serde_json::json!([]));
 }
+
+/// The steered number a runtime ping carries (`Wire::Ping`'s `steered`).
+fn steered(frame: &stock_ipc::Frame) -> Option<u64> {
+    match serde_json::from_slice::<Wire>(frame.payload()).unwrap() {
+        Wire::Ping { steered, .. } => steered,
+        other => panic!("not a ping: {other:?}"),
+    }
+}
+
+/// Safety audit #7 F3: the live take-profit lease is renewed by management's
+/// progress, not by the pipe. A runtime ping numbers a steered tick only after
+/// a runner tick that ended accepted while the outbox the live accounts'
+/// frames travel has room (here the primary's: no live link), and execd
+/// renews only when that number moves, at its own instant — never on a ping
+/// with none (a refused tick, frames held in a full outbox, before any tick),
+/// nor on the same bytes again (the pipe worker's keepalive), while the
+/// connection stays up throughout.
+#[test]
+fn the_take_profit_lease_is_renewed_by_steered_ticks_not_by_the_pipe() {
+    let dir = Temp::new();
+    let mut runtime = dir.open(K::Runtime, 0);
+    let mut execd = dir.open(K::Execd, 0);
+    connect(&mut runtime, &mut execd, 1);
+    // Before any tick: nothing steered, nothing renewed.
+    let ping = runtime.ping().unwrap();
+    assert_eq!(steered(&ping), None);
+    execd.receive_frame(ping, now(2)).unwrap();
+    assert_eq!(execd.runtime_steered_at(), None);
+    // An accepted tick with room: renewed at execd's own instant.
+    runtime.note_runner_tick(true).unwrap();
+    let ping = runtime.ping().unwrap();
+    assert_eq!(steered(&ping), Some(1));
+    execd.receive_frame(ping.clone(), now(3)).unwrap();
+    assert_eq!(execd.runtime_steered_at(), Some(now(3).unix_ns));
+    // The same bytes again: no renewal.
+    execd.receive_frame(ping, now(4)).unwrap();
+    assert_eq!(execd.runtime_steered_at(), Some(now(3).unix_ns));
+    // A refused tick: the pings carry nothing, the pipe still up.
+    runtime.note_runner_tick(false).unwrap();
+    let ping = runtime.ping().unwrap();
+    assert_eq!(steered(&ping), None);
+    execd.receive_frame(ping, now(5)).unwrap();
+    assert_eq!(execd.runtime_steered_at(), Some(now(3).unix_ns));
+    assert!(execd.snapshot().execution_connected);
+    // Accepted again: a new number renews.
+    runtime.note_runner_tick(true).unwrap();
+    let ping = runtime.ping().unwrap();
+    assert_eq!(steered(&ping), Some(2));
+    execd.receive_frame(ping, now(6)).unwrap();
+    assert_eq!(execd.runtime_steered_at(), Some(now(6).unix_ns));
+    // The outbox full — frames held, execd connected but not taking them: an
+    // accepted tick steers nothing.
+    for i in 0..64 {
+        enqueue(&mut runtime, &format!("r-{i}"), 7);
+    }
+    assert_eq!(runtime.outbox_room().unwrap(), 0);
+    runtime.note_runner_tick(true).unwrap();
+    let ping = runtime.ping().unwrap();
+    assert_eq!(steered(&ping), None);
+    execd.receive_frame(ping, now(8)).unwrap();
+    assert_eq!(execd.runtime_steered_at(), Some(now(6).unix_ns));
+    assert!(execd.snapshot().execution_connected);
+}

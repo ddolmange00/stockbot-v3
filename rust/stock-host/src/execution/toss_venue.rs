@@ -224,36 +224,44 @@ pub const MAX_ORDER_AMOUNT_EXCEEDED: &str = "MAX_ORDER_AMOUNT_EXCEEDED";
 /// venue holds no time limit of its own, so it says so.
 pub const PROTECTIVE_SELL_WITHHELD: &str = "PROTECTIVE_SELL_WITHHELD";
 
-/// How long a person's take-profit touch order may keep working while the
-/// runtime's link is down before this venue cancels it itself (safety audit #6
-/// MED-2). The touch order (`HUMAN_TP`, `STAGE-BOUNDARIES.md` §9-3: the lot's
-/// whole quantity as one `LIMIT` `DAY` reduce at the person's line, intent
-/// `pm:<lot>:HUMAN_TP:<ns>`) is meant to rest only while management watches
-/// the line — management cancels it once the bid leaves the line — and while it
-/// works the broker-side backup stop is reduced by it (`backup`: `min(lots,
-/// broker)` less our working `SELL`s, nothing at all for a whole lot). With the
-/// runtime gone nobody watches the line, and the order would rest, the lot
-/// without its broker-side protection, until the session ends. A retreat
-/// cancel held in a full live outbox is the same case: the outbox stays full
-/// only while this execd does not acknowledge, that is while the link is down;
-/// one that drains while the link holds sends the cancel itself.
+/// How long a person's take-profit touch order may keep working with no
+/// renewal from management before this venue cancels it itself (safety audit
+/// #6 MED-2, #7 F3). The touch order (`HUMAN_TP`, `STAGE-BOUNDARIES.md` §9-3:
+/// the lot's whole quantity as one `LIMIT` `DAY` reduce at the person's line,
+/// intent `pm:<lot>:HUMAN_TP:<ns>`) is meant to rest only while management
+/// steers it — management cancels it once the bid leaves the line — and while
+/// it works the broker-side backup stop is reduced by it (`backup`:
+/// `min(lots, broker)` less our working `SELL`s, nothing at all for a whole
+/// lot). When management cannot steer it the order would rest, the lot
+/// without its broker-side protection, until the session ends.
+///
+/// The lease follows management's progress, not the pipe: it is renewed only
+/// by a runtime ping whose `steered` number moved (`Wire::Ping`,
+/// `HostService::note_runner_tick`) — the runner's tick completed with its
+/// commit accepted (or nothing to commit) while the outbox the live accounts'
+/// frames travel had room. So a runtime gone or silent, one whose ticks are
+/// refused while the pipe stays up, and one whose frames are held in a full
+/// live outbox (`LIVE_OUTBOX_FULL` — a connected but slow execd, the retreat
+/// cancel among the held frames) all leave the lease to run out; the pipe
+/// worker's keepalive repeats the last ping's bytes and renews nothing, so a
+/// stalled runtime loop behind a connected pipe does too.
 ///
 /// Thirty seconds: fifteen times the link's own silence limit (`local.rs`
-/// `IPC_TIMEOUT_NS`, 2 s, pings every 0.5 s), so a reconnect of the pipe or a
-/// quick restart of the runtime never fires it and the order keeps its place
-/// in the queue; many of management's mark and clock calls, so a runtime that
-/// has not answered that long is not watching the line; and the chain's own
-/// settle horizon (`service::durable::BROKER_RESEND_WINDOW_NS`,
-/// `backup::BACKUP_SETTLE_NS`). The lot is then short of its backup for at
-/// most the lease, a row refresh ([`ROW_REFRESH_NS`]) and a sync — never for
-/// the rest of the session. Firing costs the order its queue place and one
-/// send at the next touch once the link is back, nothing more: the lease errs
-/// short.
+/// `IPC_TIMEOUT_NS`, 2 s, pings every 0.5 s), so a reconnect of the pipe, a
+/// quick restart of the runtime or a few slow or refused ticks never fire it
+/// and the order keeps its place in the queue; many of management's mark and
+/// clock calls, so a runtime that has not steered that long is not watching
+/// the line; and the chain's own settle horizon
+/// (`service::durable::BROKER_RESEND_WINDOW_NS`, `backup::BACKUP_SETTLE_NS`).
+/// The lot is then short of its backup for at most the lease, a row refresh
+/// ([`ROW_REFRESH_NS`]) and a sync — never for the rest of the session.
+/// Firing costs the order its queue place and one send at the next touch once
+/// management steers again, nothing more: the lease errs short.
 pub const TP_LEASE_NS: i64 = 30 * 1_000_000_000;
 
 /// The prefix of the operator notice of a take-profit touch order this venue
-/// cancelled when its lease ran out ([`TP_LEASE_NS`], safety audit #6 MED-2).
-/// It blocks nothing.
+/// cancelled when its lease ran out — no renewal from management for
+/// [`TP_LEASE_NS`] (safety audit #6 MED-2, #7 F3). It blocks nothing.
 pub const TP_LEASE_EXPIRED: &str = "TP_LEASE_EXPIRED";
 
 /// The fault a cash observation execd refused raises.
@@ -1851,11 +1859,12 @@ pub struct TossLiveVenue {
     backup_superseded: BTreeMap<String, Vec<Superseded>>,
     /// When a cancel of each duplicate of ours was last tried, by id.
     backup_duplicate_tried: BTreeMap<String, i64>,
-    /// Since when the runtime's link has been down, as the driver last stated
-    /// it ([`TossLiveVenue::note_runtime_link`]); `None` while it is up, and
-    /// before anything was stated — what a take-profit touch order's lease is
-    /// judged on ([`TP_LEASE_NS`], safety audit #6 MED-2).
-    runtime_link_down_since: Option<i64>,
+    /// When the runtime last renewed the take-profit lease, as the driver last
+    /// stated it ([`TossLiveVenue::note_runtime_renewal`]) — or, before any
+    /// renewal, when the venue was first told; `None` before anything was
+    /// stated — what a take-profit touch order's lease is judged on
+    /// ([`TP_LEASE_NS`], safety audit #6 MED-2, #7 F3).
+    lease_renewed_ns: Option<i64>,
     /// Take-profit touch orders this venue cancelled when their lease ran out,
     /// by intent: the cancel's new order id. Sent once each; Toss's row of the
     /// order then restates it in execd's book (`check_working`, a row that
@@ -1971,7 +1980,7 @@ impl TossLiveVenue {
             backup_vanished: BTreeSet::new(),
             backup_superseded: BTreeMap::new(),
             backup_duplicate_tried: BTreeMap::new(),
-            runtime_link_down_since: None,
+            lease_renewed_ns: None,
             tp_leased: BTreeMap::new(),
             tp_lease_tried: BTreeMap::new(),
             tp_restore: BTreeMap::new(),
@@ -2288,19 +2297,20 @@ impl TossLiveVenue {
         }
     }
 
-    /// States the runtime's link as execd holds it at `now_ns` (safety audit
-    /// #6 MED-2): the live execd's one peer is the runtime, and the link is
-    /// down — never connected since this process started, dropped, or silent
-    /// past the peer timeout (`HostService::tick`) — while execd's
-    /// `Snapshot::execution_connected` is false. The driver states it before
-    /// every [`TossLiveVenue::poll`], which cancels a take-profit touch order
-    /// once the link has been down longer than [`TP_LEASE_NS`]. A link back up
-    /// ends the episode: what was not yet cancelled is not cancelled for it.
-    pub fn note_runtime_link(&mut self, connected: bool, now_ns: i64) {
-        if connected {
-            self.runtime_link_down_since = None;
-        } else if self.runtime_link_down_since.is_none() {
-            self.runtime_link_down_since = Some(now_ns);
+    /// States when the runtime last renewed the take-profit lease, as execd
+    /// holds it at `now_ns` (safety audit #6 MED-2, #7 F3):
+    /// `HostService::runtime_steered_at` — the instant a ping arrived carrying
+    /// a newly steered tick of management's (`Wire::Ping`'s `steered`), `None`
+    /// before one did. The driver states it before every
+    /// [`TossLiveVenue::poll`], which cancels a take-profit touch order once no
+    /// renewal came for longer than [`TP_LEASE_NS`]; the venue's first word
+    /// starts the lease when no renewal is known yet (a restarted execd that
+    /// finds no runtime). A renewal inside the lease ends the episode: what was
+    /// not yet cancelled is not cancelled for it.
+    pub fn note_runtime_renewal(&mut self, renewed_at_ns: Option<i64>, now_ns: i64) {
+        let held = self.lease_renewed_ns.get_or_insert(now_ns);
+        if let Some(at) = renewed_at_ns {
+            *held = (*held).max(at);
         }
     }
 
@@ -4101,19 +4111,22 @@ impl TossLiveVenue {
         }
     }
 
-    /// Safety audit #6 MED-2: a person's take-profit touch order is leased to
-    /// the runtime's link ([`TP_LEASE_NS`]). Once the link has been down longer
-    /// than the lease, each touch order of the account still working at Toss
-    /// is cancelled here — once, this venue's own cancel
+    /// Safety audit #6 MED-2, #7 F3: a person's take-profit touch order is
+    /// leased to management's progress ([`TP_LEASE_NS`]), renewed only by a
+    /// newly steered tick of the runtime's ([`TossLiveVenue::note_runtime_renewal`]).
+    /// Once no renewal came for longer than the lease — the link down, the
+    /// runtime's ticks refused, its frames held in a full outbox, its loop
+    /// stalled — each touch order of the account still working at Toss is
+    /// cancelled here — once, this venue's own cancel
     /// ([`TossLiveVenue::send_own_cancel`]: a cancel the runtime then asks for
     /// adopts it); a cancel that does not take is tried again every
     /// [`RESEND_PACE_NS`] — and an operator is told ([`TP_LEASE_EXPIRED`]). Its
     /// row then restates it in execd's book as it is (`check_working`, a row
     /// that ended the order with no cancel of execd's in flight), the backup stop
-    /// takes its shares back at the next sync, and once the link is back
-    /// management watches the line again and sends it again on the next touch.
+    /// takes its shares back at the next sync, and once management steers
+    /// again it watches the line and sends it again on the next touch.
     /// A draining venue (lead 2026-10-15) does the same at once, whatever the
-    /// link: the stack is leaving and nobody will watch the line — no notice
+    /// lease: the stack is leaving and nobody will watch the line — no notice
     /// then, the drain's own line says it. Each symbol whose touch order a
     /// cancel of ours ended — while draining, whoever cancelled it — waits, as
     /// `tp_restore`, for a sync to place its backup stop again
@@ -4185,10 +4198,10 @@ impl TossLiveVenue {
         for symbol in restore {
             self.tp_restore.entry(symbol).or_insert(now_ns);
         }
-        let down_ns = self
-            .runtime_link_down_since
-            .map(|since| now_ns.saturating_sub(since));
-        if !(draining || down_ns.is_some_and(|down| down > TP_LEASE_NS))
+        let quiet_ns = self
+            .lease_renewed_ns
+            .map(|renewed| now_ns.saturating_sub(renewed));
+        if !(draining || quiet_ns.is_some_and(|quiet| quiet > TP_LEASE_NS))
             || self.io.order_capable().is_err()
         {
             return;
@@ -4246,11 +4259,13 @@ impl TossLiveVenue {
                 if !draining {
                     self.notice(format!(
                         "{TP_LEASE_EXPIRED}: the take-profit touch order {intent} \
-                         (toss:{order_id}) on {instrument} was cancelled - the runtime's link has \
-                         been down {} s, past its {} s lease, so nobody watches its line; the \
-                         backup stop takes its shares back at the next sync, and management \
-                         sends it again on the next touch once the link is back",
-                        down_ns.unwrap_or(0) / 1_000_000_000,
+                         (toss:{order_id}) on {instrument} was cancelled - the runtime has not \
+                         renewed its lease for {} s, past its {} s lease (no tick of \
+                         management's steered: its link down, its ticks refused or its frames \
+                         held), so nobody steers its line; the backup stop takes its shares back \
+                         at the next sync, and management sends it again on the next touch once \
+                         it steers again",
+                        quiet_ns.unwrap_or(0) / 1_000_000_000,
                         TP_LEASE_NS / 1_000_000_000
                     ));
                 }

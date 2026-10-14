@@ -2399,10 +2399,10 @@ fn touch_plan(lot: &str, shares: i64, seq: u64) -> ExecutionPlan {
     person_plan(&format!("pm:{lot}:HUMAN_TP:{seq}"), lot, shares, seq)
 }
 
-/// Safety audit #6 MED-2: a person's take-profit touch order is leased to the
-/// runtime's link. With the link down from the venue's first word (a restarted
-/// execd that found no runtime), the order works on through the lease; past it
-/// the venue cancels it itself — once — and tells an operator
+/// Safety audit #6 MED-2, #7 F3: a person's take-profit touch order is leased
+/// to management's renewals. With none from the venue's first word (a
+/// restarted execd that found no runtime), the order works on through the
+/// lease; past it the venue cancels it itself — once — and tells an operator
 /// (`TP_LEASE_EXPIRED`), and once Toss's row says it ended the backup stop
 /// takes the whole lot back.
 #[test]
@@ -2415,7 +2415,7 @@ fn a_take_profit_touch_order_past_its_lease_is_cancelled_once_and_its_backup_res
     venue.seat_backups(Vec::new(), WALL_NS);
     broker_state(&io, 100, Vec::new(), WALL_NS + 1);
     let down = WALL_NS + 2;
-    venue.note_runtime_link(false, down);
+    venue.note_runtime_renewal(None, down);
     let touch = touch_order("lot-1", 100, 90);
     venue.note_origin(touch.intent_id(), OrderOrigin::Human);
     io.with(|s| s.create_answers = vec![TossSend::Accepted("ord-tp".to_string())]);
@@ -2437,16 +2437,16 @@ fn a_take_profit_touch_order_past_its_lease_is_cancelled_once_and_its_backup_res
     assert!(io.with(|s| s.conditional_creates.is_empty()));
     // Through the lease: nothing cancelled, nobody told.
     let lease_end = down + TP_LEASE_NS;
-    venue.note_runtime_link(false, lease_end);
+    venue.note_runtime_renewal(None, lease_end);
     venue.poll(&[], lease_end);
     assert!(io.with(|s| s.cancels.is_empty()));
     assert!(venue.status(&[], lease_end).operator_notices.is_empty());
     // Past it: cancelled once, an operator told once.
     let past = lease_end + 1;
-    venue.note_runtime_link(false, past);
+    venue.note_runtime_renewal(None, past);
     venue.poll(&[], past);
     let later = past + 10_000_000_000;
-    venue.note_runtime_link(false, later);
+    venue.note_runtime_renewal(None, later);
     venue.poll(&[], later);
     assert_eq!(
         io.with(|s| s.cancels.clone()),
@@ -2482,18 +2482,21 @@ fn a_take_profit_touch_order_past_its_lease_is_cancelled_once_and_its_backup_res
     assert_eq!(io.with(|s| s.cancels.len()), 1, "never a second");
 }
 
-/// Safety audit #6 MED-2: a link back inside the lease ends its episode — the
-/// touch order is left working, and the next episode's lease starts over — and
-/// the lease never touches another `SELL`: a person's priced `EXIT` and a
-/// protective exit beside the touch order work on when it is cancelled.
+/// Safety audit #6 MED-2, #7 F3: a renewal inside the lease ends its episode —
+/// the touch order is left working, and the lease runs again from the
+/// renewal — while a renewal the driver keeps stating unchanged (pings that
+/// arrive with no newly steered tick: the pipe up, management not steering)
+/// renews nothing, and the lease runs out from it. The lease never touches
+/// another `SELL`: a person's priced `EXIT` and a protective exit beside the
+/// touch order work on when it is cancelled.
 #[test]
-fn a_link_back_inside_the_lease_leaves_the_touch_order_and_no_other_sell_is_leased() {
+fn a_renewal_inside_the_lease_leaves_the_touch_order_and_no_other_sell_is_leased() {
     use stock_host::execution::toss_venue::{OrderOrigin, TP_LEASE_NS};
     const SECOND: i64 = 1_000_000_000;
     let io = ScriptIo::new();
     let mut venue = venue(&io, 10_000_000);
     let t0 = WALL_NS;
-    venue.note_runtime_link(true, t0);
+    venue.note_runtime_renewal(Some(t0), t0);
     io.with(|s| {
         s.create_answers = vec![
             TossSend::Accepted("ord-tp".to_string()),
@@ -2513,17 +2516,21 @@ fn a_link_back_inside_the_lease_leaves_the_touch_order_and_no_other_sell_is_leas
             BrokerSubmitOutcome::Accepted { .. }
         ));
     }
-    // Down from 1 s, back at 25 s: never past the lease.
-    venue.note_runtime_link(false, t0 + SECOND);
+    // No new renewal from 0 s to 20 s, one at 25 s: never past the lease.
+    venue.note_runtime_renewal(Some(t0), t0 + 20 * SECOND);
     venue.poll(&[], t0 + 20 * SECOND);
-    venue.note_runtime_link(true, t0 + 25 * SECOND);
+    venue.note_runtime_renewal(Some(t0 + 25 * SECOND), t0 + 40 * SECOND);
     venue.poll(&[], t0 + 40 * SECOND);
-    // Down again at 50 s: its own lease, from 50 s.
-    venue.note_runtime_link(false, t0 + 50 * SECOND);
+    // The last renewal at 50 s, then the same one stated on and on: its own
+    // lease, from 50 s.
+    let last = Some(t0 + 50 * SECOND);
+    venue.note_runtime_renewal(last, t0 + 50 * SECOND);
+    venue.poll(&[], t0 + 50 * SECOND);
+    venue.note_runtime_renewal(last, t0 + 50 * SECOND + TP_LEASE_NS);
     venue.poll(&[], t0 + 50 * SECOND + TP_LEASE_NS);
     assert!(
         io.with(|s| s.cancels.is_empty()),
-        "a link back inside the lease cancels nothing"
+        "a renewal inside the lease cancels nothing"
     );
     assert!(
         venue
@@ -2531,7 +2538,9 @@ fn a_link_back_inside_the_lease_leaves_the_touch_order_and_no_other_sell_is_leas
             .operator_notices
             .is_empty()
     );
-    // Past the new lease: the touch order alone is cancelled.
+    // Past the new lease, still the same renewal: the touch order alone is
+    // cancelled.
+    venue.note_runtime_renewal(last, t0 + 50 * SECOND + TP_LEASE_NS + 1);
     venue.poll(&[], t0 + 50 * SECOND + TP_LEASE_NS + 1);
     assert_eq!(io.with(|s| s.cancels.clone()), ["ord-tp".to_string()]);
 }
@@ -2847,7 +2856,7 @@ fn a_draining_venue_restates_its_touch_orders_end_at_once_and_flags_the_backup_r
     let lots = [lot("pos-1", 100, 1_000)];
     venue.seat_backups(Vec::new(), WALL_NS);
     broker_state(&io, 100, Vec::new(), WALL_NS + 1);
-    venue.note_runtime_link(true, WALL_NS + 1);
+    venue.note_runtime_renewal(Some(WALL_NS + 1), WALL_NS + 1);
     let plan = touch_plan("lot-1", 100, 95);
     let touch = order_of(&plan, TimeInForce::Day);
     venue.note_origin(touch.intent_id(), OrderOrigin::Human);
@@ -2872,10 +2881,7 @@ fn a_draining_venue_restates_its_touch_orders_end_at_once_and_flags_the_backup_r
             .sync_backup_stops(&lots, &mut ledger, WALL_NS + 3)
             .is_empty()
     );
-    assert!(
-        io.with(|s| s.cancels.is_empty()),
-        "the link is up: no lease"
-    );
+    assert!(io.with(|s| s.cancels.is_empty()), "renewed: no lease");
     // The drain: cancelled at once, once, said on the drain's own line.
     venue.begin_drain();
     let drained = venue.poll(&book, WALL_NS + 4);
@@ -2989,7 +2995,7 @@ fn a_runtime_cancel_adopts_the_drains_own_cancel_of_a_touch_order() {
     use stock_host::execution::toss_venue::OrderOrigin;
     let io = ScriptIo::new();
     let mut venue = venue(&io, 10_000_000);
-    venue.note_runtime_link(true, WALL_NS + 1);
+    venue.note_runtime_renewal(Some(WALL_NS + 1), WALL_NS + 1);
     let plan = touch_plan("lot-1", 100, 96);
     let touch = order_of(&plan, TimeInForce::Day);
     venue.note_origin(touch.intent_id(), OrderOrigin::Human);
@@ -3050,7 +3056,7 @@ fn a_refused_own_cancel_is_settled_and_tried_again_without_a_stale_episode() {
     use stock_host::execution::toss_venue::{OrderOrigin, RESEND_PACE_NS};
     let io = ScriptIo::new();
     let mut venue = venue(&io, 10_000_000);
-    venue.note_runtime_link(true, WALL_NS + 1);
+    venue.note_runtime_renewal(Some(WALL_NS + 1), WALL_NS + 1);
     let plan = touch_plan("lot-1", 100, 97);
     let touch = order_of(&plan, TimeInForce::Day);
     venue.note_origin(touch.intent_id(), OrderOrigin::Human);

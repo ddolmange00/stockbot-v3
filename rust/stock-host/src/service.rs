@@ -229,6 +229,17 @@ pub enum Wire {
     },
     Ping {
         session_id: String,
+        /// Runtime → execd: management's progress as the live venue's
+        /// take-profit lease reads it (safety audit #7 F3,
+        /// `toss_venue::TP_LEASE_NS`) — the number of the runner's last tick
+        /// that completed with its commit accepted (or nothing to commit)
+        /// while the outbox its live accounts' frames travel had room
+        /// ([`HostService::note_runner_tick`]); absent while the newest tick
+        /// did not, before any, and from execd. Execd renews the lease when
+        /// the number moves ([`HostService::runtime_steered_at`]): the pipe
+        /// worker's keepalive repeats the same bytes, and renews nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        steered: Option<u64>,
     },
     Pong {
         session_id: String,
@@ -457,6 +468,16 @@ pub struct HostService {
     /// How long a drain holds on each of them
     /// ([`crate::live_config::LIVE_BUY_CANCEL_GRACE`]).
     drain_restore_grace_ns: i64,
+    /// Runtime: the runner's accepted ticks numbered so far
+    /// ([`HostService::note_runner_tick`], safety audit #7 F3).
+    management_ticks: u64,
+    /// Runtime: the number of the runner's last tick if it steered — accepted,
+    /// with room in the live accounts' outbox — what every ping carries;
+    /// `None` while the newest tick did not.
+    management_steered: Option<u64>,
+    /// Execd: the last steered number a runtime ping carried, and the Unix
+    /// instant it first arrived ([`HostService::runtime_steered_at`]).
+    runtime_steered: Option<(u64, i64)>,
     /// Runtime: the newest broker cash observation per account execd sent
     /// (`Wire::BrokerCash`). A process's own memory: a restarted runtime holds
     /// none until execd's next restatement, and a runner reads that absence
@@ -694,6 +715,9 @@ impl HostService {
                 crate::live_config::LIVE_BUY_CANCEL_GRACE.as_nanos(),
             )
             .unwrap_or(i64::MAX),
+            management_ticks: 0,
+            management_steered: None,
+            runtime_steered: None,
             selected: None,
             host_observation: None,
             storage_checked: false,
@@ -1560,8 +1584,50 @@ impl HostService {
     pub fn ping(&self) -> Result<Frame> {
         Wire::Ping {
             session_id: self.durable.session_id().into(),
+            steered: self.management_steered,
         }
         .control_frame()
+    }
+
+    /// Runtime: states how the runner's tick that just ran ended — `accepted`
+    /// when it completed with its commit accepted or with nothing to commit,
+    /// not when its commit was refused (`TickReport::refused`) or it failed —
+    /// as evidence that management still steers the live account's orders
+    /// (safety audit #7 F3). An accepted tick while the outbox the live
+    /// accounts' frames travel has room (the live link's when it is open,
+    /// else the primary's — `DurableExecution::link_for_account`) numbers a
+    /// new steered tick; any other leaves none until the next. Every ping then
+    /// carries it ([`Wire::Ping`]'s `steered`), and execd renews a take-profit
+    /// touch order's lease only on a number that moves
+    /// (`toss_venue::TP_LEASE_NS`): a runtime whose ticks are refused, whose
+    /// frames are held (`LIVE_OUTBOX_FULL`) or whose loop stalls behind a
+    /// connected pipe renews nothing.
+    ///
+    /// # Errors
+    ///
+    /// The outbox room could not be read.
+    pub fn note_runner_tick(&mut self, accepted: bool) -> Result<()> {
+        let room = if self.live_link.is_some() {
+            self.live_outbox_room()?.unwrap_or(0)
+        } else {
+            self.outbox_room()?
+        };
+        if accepted && room > 0 {
+            self.management_ticks = self.management_ticks.saturating_add(1);
+            self.management_steered = Some(self.management_ticks);
+        } else {
+            self.management_steered = None;
+        }
+        Ok(())
+    }
+
+    /// Execd: when the runtime last renewed the take-profit lease — the Unix
+    /// instant, on this process's clock, a ping arrived whose `steered`
+    /// number moved ([`HostService::note_runner_tick`], safety audit #7 F3);
+    /// `None` before one did. What the live venue's lease is judged on
+    /// (`TossLiveVenue::note_runtime_renewal`).
+    pub fn runtime_steered_at(&self) -> Option<i64> {
+        self.runtime_steered.map(|(_, at)| at)
     }
 
     /// Runtime: opens the live execd's link (`plan/impl/STAGE-BOUNDARIES.md`
@@ -1625,6 +1691,7 @@ impl HostService {
     pub fn live_ping(&self) -> Result<Frame> {
         Wire::Ping {
             session_id: self.durable.session_id_on(Link::Live)?.into(),
+            steered: self.management_steered,
         }
         .control_frame()
     }
@@ -1697,7 +1764,8 @@ impl HostService {
                 self.storage_result(result)?;
                 None
             }
-            Wire::Ping { session_id } => {
+            // The live execd's ping carries no steering of its own.
+            Wire::Ping { session_id, .. } => {
                 check(&self.durable, &session_id)?;
                 Some(Wire::Pong { session_id }.control_frame()?)
             }
@@ -1884,8 +1952,20 @@ impl HostService {
                 self.storage_result(result)?;
                 None
             }
-            Wire::Ping { session_id } => {
+            Wire::Ping {
+                session_id,
+                steered,
+            } => {
                 self.check_peer(&session_id)?;
+                // Safety audit #7 F3: a steered number that moved renews the
+                // take-profit lease, at this process's own instant; the same
+                // number again (the pipe worker's keepalive) renews nothing.
+                if self.fsm.kind() == ServiceKind::Execd
+                    && let Some(number) = steered
+                    && self.runtime_steered.is_none_or(|(seen, _)| seen != number)
+                {
+                    self.runtime_steered = Some((number, now.unix_ns));
+                }
                 Some(Wire::Pong { session_id }.control_frame()?)
             }
             Wire::Pong { session_id } => {
