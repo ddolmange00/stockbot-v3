@@ -101,6 +101,11 @@ pub const HUMAN_QUOTE_UNUSABLE: &str = "HUMAN_QUOTE_UNUSABLE";
 pub const HUMAN_ORDER_BLOCKED: &str = "HUMAN_ORDER_BLOCKED";
 /// `REFUSED`: the runner cannot form the order (cause = why).
 pub const HUMAN_ORDER_UNPLACEABLE: &str = "HUMAN_ORDER_UNPLACEABLE";
+/// `APPLIED`: a person's stop raise moved the lot's stop (cause = `<from>-><to>`, lead 6e 10-15).
+pub const HUMAN_STOP_RAISED: &str = "HUMAN_STOP_RAISED";
+/// `REFUSED`: a person's stop raise left the lot's stop as it was (cause = `<CODE>: <detail>` —
+/// `STOP_NOT_ABOVE` (raise-only), `LOT_UNKNOWN`, `LOT_NOT_OPEN`, …).
+pub const HUMAN_STOP_REFUSED: &str = "HUMAN_STOP_REFUSED";
 /// `REFUSED`: a cancel's or a correction's order ended before the runner acted (cause = its state).
 pub const HUMAN_ORDER_ENDED: &str = "HUMAN_ORDER_ENDED";
 /// A cause of [`HUMAN_ORDER_UNPLACEABLE`]: no `HUMAN_MANUAL` is active.

@@ -56,6 +56,9 @@ CREATE TRIGGER IF NOT EXISTS human_handoff_no_delete BEFORE DELETE ON human_exec
 --   REFUSED   (generation 26) the runner refused to act on a person's command
 --             before any order of it went out, or a correction could not be
 --             carried through (its cancel refused, its replacement not issued).
+--   APPLIED   (generation 26) the runner applied a person's command that sends
+--             no order — a stop raise (STOP_RAISE, lead 6e 10-15) — in the
+--             tick's commit, with the lot's new state.
 -- A cancel is deliberately absent: a protective attempt that is cancelled with
 -- the lot still held has not protected anything, so it keeps its claim until it
 -- expires. It becomes a resolution the day a protect handoff produces a real
@@ -65,7 +68,7 @@ CREATE TRIGGER IF NOT EXISTS human_handoff_no_delete BEFORE DELETE ON human_exec
 -- whose TTL elapsed, the intent issued, or what refused.
 --
 -- `code` (generation 26) is the registered code of the case: required for
--- ISSUED and REFUSED, and it may name the case of another resolution (a
+-- ISSUED, REFUSED and APPLIED, and it may name the case of another resolution (a
 -- correction whose order filled before its replacement: FILL +
 -- MODIFY_FILLED_NO_REPLACE). No row written before generation 26 has one.
 CREATE TABLE IF NOT EXISTS human_handoff_resolutions (
@@ -73,11 +76,11 @@ CREATE TABLE IF NOT EXISTS human_handoff_resolutions (
   account_id TEXT NOT NULL,
   position_id TEXT NOT NULL,
   resolution TEXT NOT NULL
-    CHECK(resolution IN ('FILL','RECONCILE','EXPIRY','ISSUED','REFUSED')),
+    CHECK(resolution IN ('FILL','RECONCILE','EXPIRY','ISSUED','REFUSED','APPLIED')),
   cause TEXT NOT NULL,
   resolved_at_ns INTEGER NOT NULL CHECK(resolved_at_ns > 0),
   code TEXT CHECK(code IS NULL OR length(trim(code)) > 0),
-  CHECK(resolution NOT IN ('ISSUED','REFUSED') OR code IS NOT NULL)
+  CHECK(resolution NOT IN ('ISSUED','REFUSED','APPLIED') OR code IS NOT NULL)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS ix_human_handoff_resolutions_account
   ON human_handoff_resolutions(account_id, position_id);

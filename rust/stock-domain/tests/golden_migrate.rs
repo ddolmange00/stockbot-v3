@@ -1595,10 +1595,12 @@ fn runtime_generation_15_to_16_lets_the_heartbeat_say_paper_and_carries_its_row(
     );
 }
 
-/// Generation 25 → 26 (§9-3, lead 6e 10-14): `human_handoff_resolutions` admits ISSUED and
-/// REFUSED — the runner issued or refused a person's order — each with its registered code,
-/// beside FILL, RECONCILE and EXPIRY, whose code may stay absent. Every resolution comes across
-/// unchanged with no code, the table stays append-only and its columns are a fresh file's.
+/// Generation 25 → 26 (§9-3, lead 6e 10-14, 10-15): `human_handoff_resolutions` admits ISSUED
+/// and REFUSED — the runner issued or refused a person's order — and APPLIED — it applied a
+/// stop raise — each with its registered code, beside FILL, RECONCILE and EXPIRY, whose code
+/// may stay absent. Every resolution comes across unchanged with no code, the table stays
+/// append-only, its columns are a fresh file's, and `human_handoff_waits` is there as a fresh
+/// file has it.
 #[test]
 fn runtime_generation_25_to_26_admits_issued_and_refused_resolutions() {
     let scratch = Scratch::new("runtime-25-to-26");
@@ -1665,6 +1667,37 @@ fn runtime_generation_25_to_26_admits_issued_and_refused_resolutions() {
         .is_err(),
         "a REFUSED resolution names its code"
     );
+    handoff(&conn, "cmd-applied");
+    assert!(
+        conn.execute(
+            "INSERT INTO human_handoff_resolutions \
+             (command_id, account_id, position_id, resolution, cause, resolved_at_ns) \
+             VALUES ('cmd-applied', 'KR', 'KR:lot#KR', 'APPLIED', '1400->1460', 8)",
+            [],
+        )
+        .is_err(),
+        "an APPLIED resolution names its code"
+    );
+    conn.execute(
+        "INSERT INTO human_handoff_resolutions \
+         (command_id, account_id, position_id, resolution, cause, resolved_at_ns, code) \
+         VALUES ('cmd-applied', 'KR', 'KR:lot#KR', 'APPLIED', '1400->1460', 8, \
+                 'HUMAN_STOP_RAISED')",
+        [],
+    )
+    .expect("APPLIED with its code is a resolution");
+    let applied: (String, Option<String>) = conn
+        .query_row(
+            "SELECT resolution, code FROM human_handoff_resolutions \
+              WHERE command_id = 'cmd-applied'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("read back");
+    assert_eq!(
+        applied,
+        ("APPLIED".to_owned(), Some("HUMAN_STOP_RAISED".to_owned()))
+    );
     assert!(
         conn.execute(
             "INSERT INTO human_handoff_resolutions \
@@ -1696,6 +1729,10 @@ fn runtime_generation_25_to_26_admits_issued_and_refused_resolutions() {
     assert_eq!(
         columns(&conn, "human_handoff_resolutions"),
         columns(&fresh_conn, "human_handoff_resolutions")
+    );
+    assert_eq!(
+        columns(&conn, "human_handoff_waits"),
+        columns(&fresh_conn, "human_handoff_waits")
     );
 }
 

@@ -404,7 +404,7 @@ impl DurableExecution {
             // asked it for. The receipt is the whole durable record.
             // A person's order (§9-3) moves no account control state either: the runner places
             // it, and the account's brakes stay what they were.
-            let order_handoff=matches!(&receipt.result,Ok(HumanEffect::Handoff(HumanHandoff::Entry{..}|HumanHandoff::Add{..}|HumanHandoff::Cancel{..}|HumanHandoff::Modify{..})));
+            let order_handoff=matches!(&receipt.result,Ok(HumanEffect::Handoff(HumanHandoff::Entry{..}|HumanHandoff::Add{..}|HumanHandoff::Cancel{..}|HumanHandoff::Modify{..}|HumanHandoff::StopRaise{..})));
             if let Ok(effect)=&receipt.result && !order_handoff && !matches!(effect,HumanEffect::Drain|HumanEffect::Stop|HumanEffect::LiveEnable{..}|HumanEffect::LiveDisable{..}) {
                 // STRATEGY.md §8 부재=inactive: an account nobody ever put a
                 // control on is at its open state — kill off, no pause — and
@@ -428,7 +428,7 @@ impl DurableExecution {
                     HumanEffect::Handoff(HumanHandoff::Reconcile {..})=>control.reconcile_requested=true,
                     HumanEffect::Handoff(HumanHandoff::Protect {..})=>{}
                     // Excluded above (`order_handoff`); no control row is written.
-                    HumanEffect::Handoff(HumanHandoff::Entry{..}|HumanHandoff::Add{..}|HumanHandoff::Cancel{..}|HumanHandoff::Modify{..})=>{}
+                    HumanEffect::Handoff(HumanHandoff::Entry{..}|HumanHandoff::Add{..}|HumanHandoff::Cancel{..}|HumanHandoff::Modify{..}|HumanHandoff::StopRaise{..})=>{}
                     // Excluded by the guard above; no control row is written.
                     HumanEffect::Drain|HumanEffect::Stop|HumanEffect::LiveEnable{..}|HumanEffect::LiveDisable{..}=>{}
                 }

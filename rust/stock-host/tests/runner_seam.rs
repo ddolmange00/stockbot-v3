@@ -3487,3 +3487,85 @@ fn a_tick_states_what_a_persons_handoff_waits_on_until_one_resolves_it() {
     );
     assert!(world.runtime().human_handoff_waits().unwrap().is_empty());
 }
+
+/// Lead 6e 10-15: a person's stop raise resolves `APPLIED` with its code in the tick's commit —
+/// the resolution of a command that sends no order — and only a stop raise does: `APPLIED` of an
+/// entry's handoff, `ISSUED` of a stop raise's, or `APPLIED` without its code refuses the whole
+/// tick.
+#[test]
+fn a_stop_raise_resolves_applied_and_nothing_else_does() {
+    let mut world = World::new();
+    world.initialize(&kr());
+    person_handoff(&world, "cmd-raise", "StopRaise");
+    person_handoff(&world, "cmd-entry", "Entry");
+    let rows = |world: &World| -> i64 {
+        world.count(K::Runtime, "SELECT count(*) FROM human_handoff_resolutions")
+    };
+    let tick = |human: Vec<HumanResolution>| TickCommit {
+        human,
+        ..TickCommit::default()
+    };
+    for (why, human) in [
+        (
+            "APPLIED of an entry",
+            vec![resolved(
+                "cmd-entry",
+                HumanResolutionKind::Applied,
+                "x",
+                Some("HUMAN_STOP_RAISED"),
+            )],
+        ),
+        (
+            "ISSUED of a stop raise",
+            vec![resolved(
+                "cmd-raise",
+                HumanResolutionKind::Issued,
+                "x",
+                Some("HUMAN_ORDER_ISSUED"),
+            )],
+        ),
+        (
+            "APPLIED without its code",
+            vec![resolved(
+                "cmd-raise",
+                HumanResolutionKind::Applied,
+                "1400->1460",
+                None,
+            )],
+        ),
+    ] {
+        let refusal = commit(&mut world, tick(human)).expect_err(why);
+        assert!(
+            matches!(refusal, HostError::Contract(_)),
+            "{why}: {refusal:?}"
+        );
+        assert_eq!(rows(&world), 0, "{why}: nothing written");
+    }
+    commit(
+        &mut world,
+        tick(vec![resolved(
+            "cmd-raise",
+            HumanResolutionKind::Applied,
+            "1400->1460",
+            Some("HUMAN_STOP_RAISED"),
+        )]),
+    )
+    .expect("the stop raise applied");
+    let row: (String, String, Option<String>) = world
+        .db(K::Runtime)
+        .query_row(
+            "SELECT resolution, cause, code FROM human_handoff_resolutions \
+              WHERE command_id = 'cmd-raise'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        row,
+        (
+            "APPLIED".to_owned(),
+            "1400->1460".to_owned(),
+            Some("HUMAN_STOP_RAISED".to_owned())
+        )
+    );
+}

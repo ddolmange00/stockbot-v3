@@ -263,6 +263,11 @@ code_enum! {
         /// its new risk stops at once, the protection of a lot it holds goes on
         /// (`AGENTS.md` §2). A brake, so a moved revision never refuses it.
         LiveDisable => "LIVE_DISABLE",
+        /// Raise a held lot's stop to the person's line (`plan/impl/STAGE-BOUNDARIES.md` §9-3,
+        /// lead 6e 2026-10-15; target `POSITION`, payload `stop`): a stop only rises, so a moved
+        /// revision never refuses it — whichever revision it lands on, it cannot make the
+        /// position riskier than the operator's screen showed.
+        StopRaise => "STOP_RAISE",
     }
 }
 
@@ -293,7 +298,7 @@ pub enum HumanCommandKind {
 
 impl HumanCommandKind {
     /// Every command, in declaration order.
-    pub const ALL: [HumanCommandKind; 19] = [
+    pub const ALL: [HumanCommandKind; 20] = [
         HumanCommandKind::RiskIncreasing(RiskIncreasing::Add),
         HumanCommandKind::RiskIncreasing(RiskIncreasing::NewEntry),
         HumanCommandKind::RiskIncreasing(RiskIncreasing::KillRelease),
@@ -311,6 +316,7 @@ impl HumanCommandKind {
         HumanCommandKind::RiskReducing(RiskReducing::Stop),
         HumanCommandKind::RiskReducing(RiskReducing::KillScopeActivate),
         HumanCommandKind::RiskReducing(RiskReducing::LiveDisable),
+        HumanCommandKind::RiskReducing(RiskReducing::StopRaise),
         HumanCommandKind::Neutral(NeutralCommand::Note),
         HumanCommandKind::Neutral(NeutralCommand::Acknowledge),
     ];
@@ -344,7 +350,8 @@ impl HumanCommandKind {
     /// monotone brake ([`RiskReducing::KillActivate`], [`RiskReducing::KillScopeActivate`],
     /// [`RiskReducing::PauseNewRisk`], [`RiskReducing::LiveDisable`]) or takes the runtime out of service
     /// ([`RiskReducing::Drain`], [`RiskReducing::Stop`]) or asks for broker
-    /// truth ([`RiskReducing::RequestReconcile`]), and none of them can make
+    /// truth ([`RiskReducing::RequestReconcile`]) or raises a stop
+    /// ([`RiskReducing::StopRaise`]), and none of them can make
     /// the position larger than the operator's stale screen showed, whichever
     /// revision the runtime applies it to. "가능한 범위" is the runtime's half:
     /// a trim for more than is still held is not silently re-interpreted here,

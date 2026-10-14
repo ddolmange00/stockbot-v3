@@ -752,7 +752,10 @@ fn judge_human_waits<'a>(
         let Some((account, kind, resolved)) = row else {
             refuse!("a wait names no person's handoff");
         };
-        if !matches!(kind.as_deref(), Some("Entry" | "Add" | "Cancel" | "Modify")) {
+        if !matches!(
+            kind.as_deref(),
+            Some("Entry" | "Add" | "Cancel" | "Modify" | "StopRaise")
+        ) {
             refuse!("a tick holds back a person's order handoffs only");
         }
         if resolved {
@@ -783,10 +786,12 @@ fn judge_human<'a>(
         }
         let coded = matches!(
             resolution.resolution,
-            HumanResolutionKind::Issued | HumanResolutionKind::Refused
+            HumanResolutionKind::Issued
+                | HumanResolutionKind::Refused
+                | HumanResolutionKind::Applied
         );
         match resolution.code.as_deref() {
-            None if coded => refuse!("an ISSUED or REFUSED resolution names its code"),
+            None if coded => refuse!("an ISSUED, REFUSED or APPLIED resolution names its code"),
             Some(code) if code.trim().is_empty() => refuse!("a resolution's code is blank"),
             _ => {}
         }
@@ -803,8 +808,21 @@ fn judge_human<'a>(
         let Some((account, kind, resolved)) = row else {
             refuse!("a resolution names no person's handoff");
         };
-        if !matches!(kind.as_deref(), Some("Entry" | "Add" | "Cancel" | "Modify")) {
+        if !matches!(
+            kind.as_deref(),
+            Some("Entry" | "Add" | "Cancel" | "Modify" | "StopRaise")
+        ) {
             refuse!("a tick resolves a person's order handoffs only");
+        }
+        // APPLIED is what a command that sends no order resolves as — a stop raise.
+        if (resolution.resolution == HumanResolutionKind::Applied)
+            != (kind.as_deref() == Some("StopRaise")
+                && resolution.resolution != HumanResolutionKind::Refused
+                && resolution.resolution != HumanResolutionKind::Expiry)
+        {
+            refuse!(
+                "a stop raise resolves APPLIED, REFUSED or EXPIRY, and nothing else does APPLIED"
+            );
         }
         if resolved {
             refuse!("a person's handoff is resolved already");
