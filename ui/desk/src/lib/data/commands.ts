@@ -200,7 +200,27 @@ export interface ReceiptHandoff {
     state: string;
     /** 사전 검사 거부 · 증권사 거부 코드. */
     refusal: string | null;
+    /** 그 거부 분류 아래 거래처의 세부 코드(데스크가 말하는 것만 — 안전 감사 6차 OPPOSITE_BUY_KEPT). 옛 서버 · 없으면 null. */
+    refusal_detail: string | null;
   } | null;
+  /**
+   * 사람의 매수를 지키느라 매도를 보내지 않았을 때(OPPOSITE_BUY_KEPT) 그 계좌 · 종목에 지금 걸린 매수(러너 기록) — 취소할 주문.
+   * 그 거부가 아니면 null.
+   */
+  kept_buys: KeptBuy[] | null;
+  kept_buys_blank_reason: string | null;
+}
+
+/** 매도를 막은 같은 종목의 매수 하나(러너 기록 — 취소 · 정정 명령이 판정하는 그대로). */
+export interface KeptBuy {
+  intent_id: string;
+  /** 사람이 낸 주문(계획의 주체가 사람). 아니면 시스템 또는 출처를 적지 않은 주문. */
+  human: boolean;
+  limit_price: string | null;
+  qty: string;
+  filled: string;
+  working: boolean;
+  cancelling: boolean;
 }
 
 export interface Receipt {
@@ -441,8 +461,26 @@ function parseHandoff(value: unknown, path: string): ReceiptHandoff | null {
               remaining: str(has(r, 'remaining', p), `${p}.remaining`),
               state: str(has(r, 'state', p), `${p}.state`),
               refusal: strOrNull(has(r, 'refusal', p), `${p}.refusal`),
+              refusal_detail: strOrNull(opt(r, 'refusal_detail') ?? null, `${p}.refusal_detail`),
             };
           })(),
+    kept_buys: (() => {
+      const k = opt(o, 'kept_buys');
+      if (k === null || k === undefined) return null;
+      return list(k, `${path}.kept_buys`, (v, p) => {
+        const b = obj(v, p);
+        return {
+          intent_id: str(has(b, 'intent_id', p), `${p}.intent_id`),
+          human: bool(has(b, 'human', p), `${p}.human`),
+          limit_price: strOrNull(has(b, 'limit_price', p), `${p}.limit_price`),
+          qty: str(has(b, 'qty', p), `${p}.qty`),
+          filled: str(has(b, 'filled', p), `${p}.filled`),
+          working: bool(has(b, 'working', p), `${p}.working`),
+          cancelling: bool(has(b, 'cancelling', p), `${p}.cancelling`),
+        };
+      });
+    })(),
+    kept_buys_blank_reason: strOrNull(opt(o, 'kept_buys_blank_reason') ?? null, `${path}.kept_buys_blank_reason`),
   };
 }
 

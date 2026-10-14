@@ -97,6 +97,45 @@ describe('실거래 계좌 모델(ui.runtime_live_accounts.v1)', () => {
     const odd = { ...account, prerequisites: [{ code: CODES[0], state: 'PARTLY', blank_reason: null }] };
     expect(() => parseLiveAccountsModel(envelope(odd))).toThrow();
   });
+  it('안전 감사 6차 — 익절 주문 · 예비 손절 복원 대기를 그대로, 옛 집행의 파일 · 정지 기록은 없음과 그 까닭', () => {
+    const touching = {
+      ...account,
+      working_touch_orders: [{ intent_id: 'pm:KR-LIVE-1:L-1:HUMAN_TP:1', order_id: 'toss:8', state: 'PENDING_CANCEL', cancel_sent: true }],
+      backup_restore_pending: ['005930'],
+    };
+    const a = parseLiveAccountsModel(envelope(touching)).data.accounts[0];
+    expect(a.working_touch_orders?.[0].order_id).toBe('toss:8');
+    expect(a.backup_restore_pending).toEqual(['005930']);
+    const older = parseLiveAccountsModel(envelope(account)).data.accounts[0];
+    expect(older.working_touch_orders).toBeNull();
+    expect(older.backup_restore_pending).toBeNull();
+
+    const stopped = envelope(account);
+    (stopped.data as Record<string, unknown>).forced_stop = {
+      forced_by: 'stockctl stop',
+      forced_at: '2026-10-14T09:00:00Z',
+      working_buys: [],
+      unknown_reason: null,
+      working_touch_orders: [{ intent_id: 'pm:KR-LIVE-1:L-1:HUMAN_TP:1', account_id: 'KR-LIVE-1', order_id: 'toss:8', state: 'ACK', cancel_sent: false }],
+      backup_restore_pending: [{ symbol: '005930', account_id: 'KR-LIVE-1' }],
+      touch_unknown_reason: null,
+    };
+    const fs = parseLiveAccountsModel(stopped).data.forced_stop;
+    expect(fs?.working_touch_orders?.[0].order_id).toBe('toss:8');
+    expect(fs?.backup_restore_pending?.[0].symbol).toBe('005930');
+    (stopped.data as Record<string, unknown>).forced_stop = {
+      forced_by: 'stockctl stop',
+      forced_at: '2026-10-14T09:00:00Z',
+      working_buys: [],
+      unknown_reason: null,
+      working_touch_orders: null,
+      backup_restore_pending: null,
+      touch_unknown_reason: '이 기록을 쓴 실거래 집행은 익절 주문과 예비 손절 복원을 적지 않는 판 — 증권사 화면에서 확인',
+    };
+    const old = parseLiveAccountsModel(stopped).data.forced_stop;
+    expect(old?.working_touch_orders).toBeNull();
+    expect(old?.touch_unknown_reason).toContain('적지 않는 판');
+  });
   it('주소', () => {
     expect(liveAccountsPath()).toBe('/api/v1/runtime/live-accounts');
   });
