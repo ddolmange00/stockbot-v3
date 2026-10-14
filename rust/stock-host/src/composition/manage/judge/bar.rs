@@ -63,12 +63,12 @@ use stock_strategy::playbook::pm::{self as playbook_pm, PmParams, RaiseReason, T
 use stock_strategy::registry::capability::CapabilityId;
 
 use super::super::{
-    AddContext, BarView, Cause, Forecast, Grid, HoldReason, InstrumentGates, Judge, ManageError,
-    ManagedLot, PyramidBar, SWING_LOW, SWINGS, TICK_RVOL, Work, actionable, arms, bar_timeframe,
-    before_rebase, deadline_passed, exit_forecast, fact_event_id, feed_price, freeze_breakout,
-    gates_of, hold, in_invalidation_zone, ladder_facts, lot_playbook, lot_rule, mom_day_low,
-    note_session, note_unjudged, note_unjudged_cause, observation, observe_focus, readable_bars,
-    session_activity, suspect_unrebased, tape_error, to_f64, worse_of, zone_fact,
+    BarView, Cause, Forecast, Grid, HoldReason, InstrumentGates, Judge, ManageError, ManagedLot,
+    PyramidBar, SWING_LOW, SWINGS, Work, actionable, arms, bar_timeframe, before_rebase,
+    deadline_passed, exit_forecast, fact_event_id, feed_price, freeze_breakout, gates_of, hold,
+    in_invalidation_zone, ladder_facts, lot_playbook, lot_rule, mom_day_low, note_session,
+    note_unjudged, note_unjudged_cause, observation, observe_focus, readable_bars,
+    suspect_unrebased, tape_error, worse_of, zone_fact,
 };
 use super::close::{CloseFacts, judged_close, record_judged_close};
 use super::effect::{self, Feed, Issuer, Raise, Sell, Under};
@@ -102,7 +102,7 @@ const BAR_LEVELS: [&str; 10] = [
     "entry_bar_low",
 ];
 
-/// A playbook lot's variant on a bar (`playbook_stop`).
+/// A playbook lot's variant on a bar (the pm table's `pb_*` rows, `pm::raise`).
 pub(in crate::composition::manage) struct PlaybookFacts {
     /// The variant's numbers (`pm::params`).
     pub(super) params: PmParams,
@@ -540,14 +540,8 @@ pub(in crate::composition::manage) fn bar_tick(
             };
         }
     }
-    let add_context = AddContext {
-        rvol: session_activity(view, input.calendar, now)
-            .filter(|(_, activity_quality)| actionable(*activity_quality))
-            .and_then(|(activity, _)| activity.values.get(TICK_RVOL).map(|rvol| to_f64(*rvol)))
-            .filter(|rvol| rvol.is_finite()),
-        rvol_min: package.anticipatory.rvol_min,
-        buffer_bps: package.invalidation.map(|policy| policy.buffer_bps),
-    };
+    // The package's `X` buffer: the zone machine's guard and its lanes.
+    let buffer_bps = package.invalidation.map(|policy| policy.buffer_bps);
     // STR-32 §2 PB-MOM: after its first session the lot is a swing whose hard stop is that
     // session's structure low — frozen at the first decision after it.
     if actionable(quality)
@@ -574,14 +568,9 @@ pub(in crate::composition::manage) fn bar_tick(
         }
     }
     let ladder = match &package.ladder {
-        Some(spec) if actionable(quality) => Some(ladder_facts(
-            lot,
-            input.bars,
-            spec,
-            close.scale(),
-            now,
-            add_context,
-        )?),
+        Some(spec) if actionable(quality) => {
+            Some(ladder_facts(lot, input.bars, spec, close.scale(), now)?)
+        }
         _ => None,
     };
     let playbook = package.ladder.and_then(|spec| {
@@ -609,12 +598,13 @@ pub(in crate::composition::manage) fn bar_tick(
         && actionable(quality)
         && ladder
             .as_ref()
-            .is_some_and(|(facts, _)| facts.daily_atr.is_some() && facts.playbook.is_some())
-        && add_context.buffer_bps.is_some();
+            .is_some_and(|(facts, _)| facts.daily_atr.is_some())
+        && is_playbook
+        && buffer_bps.is_some();
     let zone_lanes = match (zone_on, package.ladder, first_fill) {
         (true, Some(spec), Some(first)) => ZoneLanes {
             sell_working: work.sell_working(lot),
-            buffer_bps: add_context.buffer_bps,
+            buffer_bps,
             ..zone_lanes(input, lot, spec.pivot_bars, first, scale, now)
         },
         _ => ZoneLanes::default(),

@@ -7187,3 +7187,373 @@ fn a_persons_cancel_and_correction_of_their_entry_resolve_in_the_tick() {
         "nothing is left to resolve"
     );
 }
+
+/// A person's take-profit line for [`INSTRUMENT`] (`HUMAN_TP`, §9-3 U9): 1 000 above
+/// [`PERSON_LIMIT`], on the 10-won grid of 5 000–20 000 won (`stock_data::tick`), inside the
+/// session's band around the 10 000 closes and above the book — the sell rests.
+const PERSON_TP: i64 = 11_000;
+
+/// [`person_entry`] taking profit at `tp_line` when it names one: a `NEW_ENTRY` of [`INSTRUMENT`]
+/// on the Shadow account, a `LIMIT` `DAY` buy of [`PERSON_SHARES`] at [`PERSON_LIMIT`] with the
+/// stop line [`PERSON_STOP`], no playbook, open until `expires_at_ns` — its receipt and its
+/// handoff as [`person_order_command`] records them.
+fn person_entry_tp(rig: &Rig, command: &str, tp_line: Option<i64>, expires_at_ns: i64) {
+    use stock_runtime::human::{HumanHandoff, HumanOrder, HumanOrderType, HumanTif};
+    use stock_surface::{AccountId, CommandId};
+
+    person_order_command(
+        rig,
+        command,
+        &HumanHandoff::Entry {
+            command_id: CommandId::new(command).expect("command id"),
+            account: AccountId::new(ACCOUNT).expect("account id"),
+            instrument_id: INSTRUMENT.to_owned(),
+            quantity: fixed(PERSON_SHARES),
+            order: HumanOrder {
+                order_type: HumanOrderType::Limit,
+                limit_price: Some(fixed(PERSON_LIMIT)),
+                tif: HumanTif::Day,
+            },
+            stop_line: fixed(PERSON_STOP),
+            tp_line: tp_line.map(fixed),
+            playbook: None,
+            confirm_high_value: false,
+            expires_at_ns,
+        },
+    );
+}
+
+/// A morning whose person's `LIMIT` buy filled whole: the boot and the warm ticks,
+/// [`person_entry_tp`]'s `command` (open until 15:30, taking profit at `tp_line` when given)
+/// issued by the 09:05 deciding tick — the broker's truth half a second old, the buy the tick's
+/// one admitted intent — and the venue's acknowledgement and fill of all [`PERSON_SHARES`] at
+/// [`PERSON_LIMIT`]. No tick runs after the fill: the runtime's book holds the lot's shares,
+/// management hears of the fill at the next tick. Returns the entry's resolution.
+fn person_filled_entry(rig: &mut Rig, command: &str, tp_line: Option<i64>) -> Resolved {
+    use stock_host::composition::human::HUMAN_ORDER_ISSUED;
+
+    rig.boot(day(8, 55, 0));
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        rig.tick(at);
+    }
+    let placed_at = day(9, 5, 0);
+    person_entry_tp(rig, command, tp_line, day(15, 30, 0));
+    rig.reconcile(0, Vec::new(), placed_at - NS / 2);
+    let report = rig.tick(placed_at);
+    assert!(
+        report.refused.is_none(),
+        "{:?}\n{}",
+        report.refused,
+        explain(rig)
+    );
+    let issued = resolved(rig, command);
+    assert_eq!(
+        (issued.resolution.as_str(), issued.code.as_deref()),
+        ("ISSUED", Some(HUMAN_ORDER_ISSUED)),
+        "{issued:?}"
+    );
+    assert_eq!(
+        report
+            .receipt
+            .as_ref()
+            .expect("the tick committed")
+            .admitted,
+        [issued.cause.clone()],
+        "the person's buy and nothing beside it: {report:?}"
+    );
+    rig.pump(placed_at + 100 * MS);
+    rig.drive(
+        &issued.cause,
+        &mut ScriptAdapter::filling_at("F-PERSON", PERSON_LIMIT, 10),
+        placed_at + 200 * MS,
+    );
+    assert_eq!(
+        order_state(rig, &issued.cause),
+        ["FILLED"],
+        "the buy filled whole at the venue"
+    );
+    assert_eq!(
+        rig.count(&format!(
+            "SELECT qty_raw FROM open_positions WHERE position_id = '{}'",
+            issued.position_id
+        )),
+        PERSON_SHARES,
+        "the person's lot holds the shares"
+    );
+    issued
+}
+
+/// §9-3 U9 (lead 6e 10-14, 10-15): a person's take-profit line rides on their lot, and from the
+/// first clock call that finds the lot holding shares — its buy filled, the broker's truth fresh
+/// — one resting `LIMIT` `DAY` `REDUCE` of the lot's whole quantity at the line is kept, actor
+/// `HUMAN`, its id `pm:<lot>:HUMAN_TP:<ns>`. A second `NEW_ENTRY` of the same instrument meets
+/// the buy rule: its deciding tick asks the take-profit's cancel (`HUMAN_TP_YIELDS`), resolves
+/// nothing, admits nothing and states the wait (`HUMAN_ORDER_BLOCKED`, `HUMAN_TP_YIELDING: …`).
+/// Once the venue acknowledged the cancel, the next deciding tick issues the second buy
+/// (`HUMAN_ORDER_ISSUED`) and places no take-profit beside it — nor does the one after it while
+/// that buy rests at the venue. No tick is refused.
+#[test]
+fn a_persons_take_profit_rests_once_their_entry_filled_and_a_second_entry_stands_it_down() {
+    use stock_host::composition::human::{
+        HUMAN_MANUAL, HUMAN_ORDER_BLOCKED, HUMAN_ORDER_ISSUED, lot_of_entry_intent,
+    };
+    use stock_host::composition::manage::is_take_profit_intent;
+
+    const TAKING: &str = "cmd_person_taking_profit";
+    const AGAIN: &str = "cmd_person_buys_again";
+    let deciding = |report: &TickReport, rig: &Rig| {
+        assert!(
+            report.refused.is_none(),
+            "{:?}\n{}",
+            report.refused,
+            explain(rig)
+        );
+        assert!(
+            !report.exits_first && !report.catching_up,
+            "a deciding tick: {report:?}"
+        );
+    };
+    // Every take-profit ever handed off, in id order.
+    let take_profits = |rig: &Rig| {
+        rig.strings(
+            "SELECT intent_id FROM execution_intents \
+             WHERE instr(intent_id, ':HUMAN_TP:') > 0 ORDER BY intent_id",
+        )
+    };
+
+    // The person's buy, taking profit at PERSON_TP, filled whole at 09:05.
+    let lake = lake();
+    let mut rig = Rig::with_human(&lake.0);
+    let issued = person_filled_entry(&mut rig, TAKING, Some(PERSON_TP));
+    let lot = lot_of_entry_intent(&issued.cause).expect("an entry's lot");
+
+    // 09:06, a deciding tick, the broker's truth half a second old and holding the shares: the
+    // take-profit.
+    let rests_at = day(9, 6, 0);
+    let orders = rig.mirror();
+    rig.reconcile(PERSON_SHARES, orders, rests_at - NS / 2);
+    let report = rig.tick(rests_at);
+    deciding(&report, &rig);
+    let tp = format!("pm:{lot}:HUMAN_TP:{rests_at}");
+    assert!(is_take_profit_intent(&tp), "{tp}");
+    assert_eq!(
+        report
+            .receipt
+            .as_ref()
+            .expect("the tick committed")
+            .admitted,
+        [tp.clone()],
+        "the lot's take-profit and nothing else: {report:?}"
+    );
+    assert_eq!(
+        rig.strings(&format!(
+            "SELECT json_extract(request_json, '$.order.side') || ' ' || \
+                    json_extract(request_json, '$.order.kind') || ' ' || \
+                    json_extract(request_json, '$.order.tif') || ' ' || \
+                    json_extract(request_json, '$.order.qty.raw') || ' ' || \
+                    json_extract(request_json, '$.order.limit_price.raw') || ' ' || \
+                    json_extract(request_json, '$.plan.purpose') || ' ' || \
+                    json_extract(request_json, '$.plan.intents[0].provenance.actor') \
+             FROM execution_intents WHERE intent_id = '{tp}'"
+        )),
+        [format!(
+            "SELL LIMIT DAY {PERSON_SHARES} {PERSON_TP} REDUCE HUMAN"
+        )],
+        "a resting LIMIT DAY REDUCE of the lot's whole quantity at the line, the person's"
+    );
+
+    // The venue takes it: the take-profit rests.
+    rig.pump(rests_at + 100 * MS);
+    let mut venue = ScriptAdapter::new(vec![Ok(vec![stock_execution::OrderEvent::Ack])]);
+    venue.position_revision = rig.lot_revision();
+    rig.drive(&tp, &mut venue, rests_at + 200 * MS);
+    assert_eq!(
+        order_state(&rig, &tp),
+        ["ACK"],
+        "the take-profit rests at the venue"
+    );
+
+    // 09:07, a deciding tick: a second NEW_ENTRY of the instrument stands it down and waits.
+    let again_at = day(9, 7, 0);
+    person_entry_tp(&rig, AGAIN, None, day(15, 30, 0));
+    let orders = rig.mirror();
+    rig.reconcile(PERSON_SHARES, orders, again_at - NS / 2);
+    let report = rig.tick(again_at);
+    deciding(&report, &rig);
+    assert_eq!(
+        rig.count(&format!(
+            "SELECT count(*) FROM human_handoff_resolutions WHERE command_id = '{AGAIN}'"
+        )),
+        0,
+        "not resolved while the take-profit stands down: {report:?}"
+    );
+    let waits = rig
+        .runtime()
+        .human_handoff_waits()
+        .expect("the waits are read");
+    let wait = waits.get(AGAIN).expect("the tick states what it waits on");
+    assert_eq!(wait.code, HUMAN_ORDER_BLOCKED, "{wait:?}");
+    assert!(
+        wait.cause.starts_with("HUMAN_TP_YIELDING: ") && wait.cause.contains(INSTRUMENT),
+        "the buy rule, naming the instrument: {wait:?}"
+    );
+    let receipt = report.receipt.as_ref().expect("the tick committed");
+    assert!(receipt.admitted.is_empty(), "nothing is placed: {report:?}");
+    assert_eq!(
+        receipt.cancels,
+        [tp.clone()],
+        "the take-profit's cancel: {report:?}"
+    );
+    assert_eq!(
+        cancel_reasons(&rig, &tp),
+        ["HUMAN_TP_YIELDS"],
+        "asked under the buy rule"
+    );
+
+    // The venue acknowledges the cancel.
+    rig.pump(again_at + 100 * MS);
+    assert_eq!(order_state(&rig, &tp), ["PENDING_CANCEL"]);
+    rig.drive(&tp, &mut venue, again_at + 200 * MS);
+    assert_eq!(venue.cancel_calls, 1, "the venue is asked once");
+    assert_eq!(order_state(&rig, &tp), ["CANCELLED"]);
+
+    // 09:08, a deciding tick, the broker's truth half a second old: the second buy goes, and no
+    // take-profit beside it.
+    let issued_at = day(9, 8, 0);
+    let orders = rig.mirror();
+    rig.reconcile(PERSON_SHARES, orders, issued_at - NS / 2);
+    let report = rig.tick(issued_at);
+    deciding(&report, &rig);
+    let again = resolved(&rig, AGAIN);
+    assert_eq!(
+        (
+            again.account_id.as_str(),
+            again.resolution.as_str(),
+            again.code.as_deref(),
+            again.resolved_at_ns
+        ),
+        (ACCOUNT, "ISSUED", Some(HUMAN_ORDER_ISSUED), issued_at),
+        "{again:?}"
+    );
+    let candidate = format!("{INSTRUMENT}:{HUMAN_MANUAL}@1.0.0:CMD-{AGAIN}:DAYS:1");
+    assert!(
+        again.cause.starts_with(&format!("buy:{candidate}@")),
+        "a buy on the second command's candidate: {again:?}"
+    );
+    let admitted = &report
+        .receipt
+        .as_ref()
+        .expect("the tick committed")
+        .admitted;
+    assert_eq!(
+        *admitted,
+        [again.cause.clone()],
+        "the second buy and nothing else: {report:?}"
+    );
+    assert!(
+        !admitted.iter().any(|id| is_take_profit_intent(id)),
+        "no take-profit beside a working buy: {report:?}"
+    );
+    assert!(
+        rig.runtime()
+            .human_handoff_waits()
+            .expect("the waits are read")
+            .is_empty(),
+        "the wait is gone with its resolution"
+    );
+
+    // The venue takes the second buy; at 09:09, deciding, the broker's truth half a second old,
+    // the take-profit still stays down while that buy may work.
+    rig.pump(issued_at + 100 * MS);
+    let mut resting = ScriptAdapter::new(vec![Ok(vec![stock_execution::OrderEvent::Ack])]);
+    rig.drive(&again.cause, &mut resting, issued_at + 200 * MS);
+    assert_eq!(
+        order_state(&rig, &again.cause),
+        ["ACK"],
+        "the second buy rests at the venue"
+    );
+    let resting_at = day(9, 9, 0);
+    let orders = rig.mirror();
+    rig.reconcile(PERSON_SHARES, orders, resting_at - NS / 2);
+    let report = rig.tick(resting_at);
+    deciding(&report, &rig);
+    assert!(
+        report
+            .receipt
+            .as_ref()
+            .is_none_or(|receipt| !receipt.admitted.iter().any(|id| is_take_profit_intent(id))),
+        "no take-profit beside a working buy: {report:?}"
+    );
+    assert_eq!(
+        take_profits(&rig),
+        [tp],
+        "one take-profit was ever handed off"
+    );
+}
+
+/// Gate 3 `g12a` (one position per instrument, STR-31 §2-1) pinned on a person's lot: once a
+/// person's buy of [`INSTRUMENT`] filled, S04's trigger on it at 09:15:01 — the broker's truth
+/// half a second old and holding the person's shares, so nothing is held for it — plans no entry
+/// and admits no buy: the planner refuses the draft `SAFETY_DENY`, `INSTRUMENT_HELD`, on the S04
+/// candidate's row. The person's lot keeps its shares.
+#[test]
+fn the_planner_buys_no_instrument_a_person_holds() {
+    const HELD: &str = "cmd_person_holds";
+    let lake = lake();
+    let mut rig = Rig::with_human(&lake.0);
+    let issued = person_filled_entry(&mut rig, HELD, None);
+
+    // The trigger's deciding tick, the broker's one answer half a second before it: the person's
+    // shares and their filled buy.
+    let orders = rig.mirror();
+    rig.reconcile(PERSON_SHARES, orders, day(9, 15, 0) + NS / 2);
+    let report = rig.tick(trigger_at());
+    assert!(
+        report.refused.is_none(),
+        "{:?}\n{}",
+        report.refused,
+        explain(&rig)
+    );
+    assert!(
+        !report.exits_first && !report.catching_up,
+        "a deciding tick: {report:?}"
+    );
+    assert_eq!(
+        report.truth_holds, 0,
+        "the broker's truth is fresh: nothing is held for it: {report:?}"
+    );
+    assert_eq!(report.entries, 0, "no entry is planned: {report:?}");
+    assert!(
+        report.receipt.as_ref().is_none_or(|receipt| !receipt
+            .admitted
+            .iter()
+            .any(|id| id.starts_with(&format!("buy:{INSTRUMENT}:")))),
+        "no buy of the instrument is admitted: {report:?}"
+    );
+    assert_eq!(
+        rig.count(&format!(
+            "SELECT count(*) FROM execution_intents WHERE intent_id = '{}'",
+            shadow_entry()
+        )),
+        0,
+        "S04's entry is never handed off"
+    );
+    let rows = no_trade_rows(&rig, "INSTRUMENT_HELD");
+    assert!(
+        rows.iter().any(|row| {
+            row.contains(candidate().as_str())
+                && row.contains("SAFETY_DENY")
+                && row.contains(&format!("INSTRUMENT_HELD: {INSTRUMENT} is already held"))
+        }),
+        "the planner's refusal names the held instrument: {rows:#?}\n{}",
+        explain(&rig)
+    );
+    assert_eq!(
+        rig.count(&format!(
+            "SELECT qty_raw FROM open_positions WHERE position_id = '{}'",
+            issued.position_id
+        )),
+        PERSON_SHARES,
+        "the person's lot keeps its shares"
+    );
+}
