@@ -29,30 +29,21 @@
 //!   never computed.
 //! * Available: the receipt's Seoul date (`available_date`, `NEXT_SESSION` — DART states no
 //!   instant); instruments resolved at that day's end (no later than the cache's receipt).
-//! * Committed onto `relations/source=dart_business_table/period=<YYYY>` ([`commit`]): an edge the
-//!   partition already holds with the same content is not written again; a changed one is the
-//!   next revision (`supersedes`). Committed rows never change.
+//! * Committed by `crate::relations_lake` onto `relations/source=dart_business_table/period=<YYYY>`:
+//!   an edge the partition already holds with the same content is not written again; a changed
+//!   one is the next revision (`supersedes`). Committed rows never change.
 //! * Observation only (weight 0): no selection, sizing or score reads it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::LazyLock;
 
-use arrow::array::RecordBatch;
 use regex::Regex;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use stock_domain::canonical::{
-    RELATIONS_DATASET, RelationRow, relation_period_year, relations_batch, validate_partition,
-    validate_relations_batches, visit_relation_rows,
-};
-use stock_domain::lake::relations_partition_segment;
-use stock_lake::commit::{CommitRequest, commit_partition};
-use stock_lake::schema::RELATIONS_V1;
 
 use crate::dart_grid::{GridTable, clean, head_labels, read_tables};
 use crate::error::{Result, invalid};
-use crate::ingest::read_committed;
+use crate::relations_lake::RelationDraft;
 
 /// The `relations.v1` source.
 pub const SOURCE_ID: &str = "dart_business_table";
@@ -781,6 +772,30 @@ pub struct EdgeDraft {
     pub status: &'static str,
 }
 
+impl EdgeDraft {
+    /// The `relations.v1` edge ([`crate::relations_lake`]): available the session after the
+    /// receipt day.
+    pub fn into_relation(self) -> RelationDraft {
+        RelationDraft {
+            source_id: SOURCE_ID,
+            source_edge_id: self.source_edge_id,
+            relation_kind: self.relation_kind,
+            source_relation_kind: Some(self.source_relation_kind),
+            src_node: self.src_node,
+            src_instrument_id: Some(self.src_instrument_id),
+            dst_node: self.dst_node,
+            dst_instrument_id: self.dst_instrument_id,
+            period: self.period,
+            weight: self.weight,
+            available_at_ns: None,
+            available_date: Some(self.available_date),
+            availability_policy: "NEXT_SESSION",
+            ingested_at_ns: self.ingested_at_ns,
+            attrs_json: self.attrs_json,
+        }
+    }
+}
+
 /// What [`normalize`] made of one document.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Normalized {
@@ -870,8 +885,7 @@ pub fn resolve_ns(receipt_day: i32, ingested_at_ns: i64) -> i64 {
 
 /// The `edge_id` of a revision (`<source>:<sha256(source_edge_id)[:24]>:<revision>`).
 pub fn edge_id(source_edge_id: &str, revision: u32) -> String {
-    let digest = hex::encode(Sha256::digest(source_edge_id.as_bytes()));
-    format!("{SOURCE_ID}:{}:{revision}", &digest[..24])
+    crate::relations_lake::edge_id(SOURCE_ID, source_edge_id, revision)
 }
 
 /// `normalize_document` on one kept document: `business` = its sections 2–4, `resolve(stock
@@ -1036,170 +1050,6 @@ pub fn normalize(
         });
     }
     out
-}
-
-/// One partition's write.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct EdgeWrite {
-    /// The partition below `relations/`.
-    pub partition: String,
-    /// Edges offered.
-    pub offered: usize,
-    /// First revisions written.
-    pub added: usize,
-    /// Changed edges written as their next revision.
-    pub revised: usize,
-    /// Edges the partition already held unchanged.
-    pub held: usize,
-    /// The committed generation (0 on a dry run or with nothing written).
-    pub generation: u64,
-}
-
-/// What makes an edge's revision differ from the last (`CONTENT_COLUMNS`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Content {
-    weight_raw: Option<i64>,
-    weight_scale: Option<u8>,
-    attrs_sha256: Vec<u8>,
-    src_instrument_id: Option<String>,
-    dst_instrument_id: Option<String>,
-    source_relation_kind: Option<String>,
-}
-
-/// Commits `edges` onto their partitions of the canonical lake `root` (module doc); `dry_run`
-/// counts only.
-///
-/// # Errors
-///
-/// A partition that cannot be read, an edge the contract refuses, or a commit the lake refused.
-pub fn commit(root: &Path, edges: &[EdgeDraft], dry_run: bool) -> Result<Vec<EdgeWrite>> {
-    let mut groups: BTreeMap<String, Vec<&EdgeDraft>> = BTreeMap::new();
-    for edge in edges {
-        let year = relation_period_year(&edge.period).map_err(|e| invalid(e.to_string()))?;
-        let segment =
-            relations_partition_segment(SOURCE_ID, year).map_err(|e| invalid(e.to_string()))?;
-        groups.entry(segment).or_default().push(edge);
-    }
-    let mut out = Vec::new();
-    for (segment, incoming) in groups {
-        let committed = read_committed(root, RELATIONS_DATASET, &segment)?;
-        let (prev, batches): (u64, Vec<RecordBatch>) = committed.unwrap_or((0, Vec::new()));
-        // The latest committed revision of each logical edge: (revision, edge id, content).
-        let mut latest: HashMap<(String, String), (u32, String, Content)> = HashMap::new();
-        for batch in &batches {
-            visit_relation_rows(batch, |row| {
-                let key = (row.source_edge_id.to_owned(), row.relation_kind.to_owned());
-                let content = Content {
-                    weight_raw: row.weight_raw,
-                    weight_scale: row.weight_scale,
-                    attrs_sha256: row.attrs_sha256.to_vec(),
-                    src_instrument_id: row.src_instrument_id.map(str::to_owned),
-                    dst_instrument_id: row.dst_instrument_id.map(str::to_owned),
-                    source_relation_kind: row.source_relation_kind.map(str::to_owned),
-                };
-                if latest.get(&key).is_none_or(|held| row.revision > held.0) {
-                    latest.insert(key, (row.revision, row.edge_id.to_owned(), content));
-                }
-                Ok(())
-            })
-            .map_err(|e| invalid(format!("{segment}: {e}")))?;
-        }
-        let mut write = EdgeWrite {
-            partition: segment.clone(),
-            offered: incoming.len(),
-            ..EdgeWrite::default()
-        };
-        // (edge, revision, edge id, supersedes, attrs digest)
-        let mut rows: Vec<(&EdgeDraft, u32, String, Option<String>, [u8; 32])> = Vec::new();
-        for edge in incoming {
-            let digest: [u8; 32] = Sha256::digest(edge.attrs_json.as_bytes()).into();
-            let content = Content {
-                weight_raw: edge.weight.map(|w| w.0),
-                weight_scale: edge.weight.map(|w| w.1),
-                attrs_sha256: digest.to_vec(),
-                src_instrument_id: Some(edge.src_instrument_id.clone()),
-                dst_instrument_id: edge.dst_instrument_id.clone(),
-                source_relation_kind: Some(edge.source_relation_kind.clone()),
-            };
-            let key = (edge.source_edge_id.clone(), edge.relation_kind.to_owned());
-            match latest.get(&key) {
-                Some((_, _, held)) if *held == content => write.held += 1,
-                Some((revision, prior, _)) => {
-                    write.revised += 1;
-                    let next = revision + 1;
-                    rows.push((
-                        edge,
-                        next,
-                        edge_id(&edge.source_edge_id, next),
-                        Some(prior.clone()),
-                        digest,
-                    ));
-                }
-                None => {
-                    write.added += 1;
-                    rows.push((edge, 0, edge_id(&edge.source_edge_id, 0), None, digest));
-                }
-            }
-        }
-        if rows.is_empty() || dry_run {
-            out.push(write);
-            continue;
-        }
-        let relation_rows: Vec<RelationRow<'_>> = rows
-            .iter()
-            .map(|(edge, revision, id, supersedes, digest)| RelationRow {
-                edge_id: id,
-                source_id: SOURCE_ID,
-                source_edge_id: &edge.source_edge_id,
-                relation_kind: edge.relation_kind,
-                source_relation_kind: Some(edge.source_relation_kind.as_str()),
-                src_node: &edge.src_node,
-                src_instrument_id: Some(edge.src_instrument_id.as_str()),
-                dst_node: &edge.dst_node,
-                dst_instrument_id: edge.dst_instrument_id.as_deref(),
-                period: &edge.period,
-                weight_raw: edge.weight.map(|w| w.0),
-                weight_scale: edge.weight.map(|w| w.1),
-                occurred_at_ns: None,
-                available_at_ns: None,
-                available_date: Some(edge.available_date),
-                availability_policy: "NEXT_SESSION",
-                ingested_at_ns: edge.ingested_at_ns,
-                revision: *revision,
-                supersedes: supersedes.as_deref(),
-                attrs_json: &edge.attrs_json,
-                attrs_sha256: digest,
-                quality: "HEALTHY",
-            })
-            .collect();
-        let batch =
-            relations_batch(&relation_rows).map_err(|e| invalid(format!("{segment}: {e}")))?;
-        let mut next = batches;
-        next.push(batch);
-        validate_relations_batches(&next).map_err(|e| invalid(format!("{segment}: {e}")))?;
-        validate_partition(RELATIONS_DATASET, &segment, &next)
-            .map_err(|e| invalid(format!("{segment}: {e}")))?;
-        let source_revisions = vec![
-            format!("parser:{PARSER_REVISION}"),
-            "source:opendart document.xml".to_owned(),
-        ];
-        let manifest = commit_partition(&CommitRequest {
-            root,
-            dataset: RELATIONS_DATASET,
-            partition: &segment,
-            batches: &next,
-            schema_version: RELATIONS_V1,
-            key_columns: &["edge_id"],
-            expected_prev: prev,
-            writer_id: WRITER_ID,
-            source_revisions: &source_revisions,
-            heartbeat_rows: None,
-        })
-        .map_err(|e| invalid(format!("{segment}: {e}")))?;
-        write.generation = manifest.generation();
-        out.push(write);
-    }
-    Ok(out)
 }
 
 /// The II. 사업의 내용 sections the relations rules read (title keys, numbering removed).
@@ -1479,7 +1329,7 @@ pub struct RelationsRun {
     /// Edges made, by resolution status.
     pub statuses: BTreeMap<String, usize>,
     /// The partitions' writes.
-    pub writes: Vec<EdgeWrite>,
+    pub writes: Vec<crate::relations_lake::EdgeWrite>,
 }
 
 /// The KR run (module doc): every kept 사업보고서 of the analysis lake `analysis`, its edges
@@ -1537,7 +1387,18 @@ pub fn produce(analysis: &Path, canonical: &Path, commit_rows: bool) -> Result<R
         }
         edges.extend(normalized.edges);
     }
-    run.writes = commit(canonical, &edges, !commit_rows)?;
+    let drafts: Vec<RelationDraft> = edges.into_iter().map(EdgeDraft::into_relation).collect();
+    let source_revisions = vec![
+        format!("parser:{PARSER_REVISION}"),
+        "source:opendart document.xml".to_owned(),
+    ];
+    run.writes = crate::relations_lake::commit(
+        canonical,
+        &drafts,
+        WRITER_ID,
+        &source_revisions,
+        !commit_rows,
+    )?;
     Ok(run)
 }
 

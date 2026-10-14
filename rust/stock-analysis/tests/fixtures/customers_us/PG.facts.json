@@ -1,0 +1,21 @@
+[
+ {
+  "concept": "us-gaap:ConcentrationRiskPercentage1",
+  "context": "c-145",
+  "axis": "srt:MajorCustomersAxis",
+  "member": "pg:WalmartInc.AndAffiliatesMember",
+  "type": "us-gaap:CustomerConcentrationRiskMember",
+  "benchmark": "us-gaap:SalesRevenueNetMember",
+  "other": [],
+  "start": "2025-07-01",
+  "end": "2026-06-30",
+  "instant": null,
+  "text": "16",
+  "scale": "-2",
+  "sign": null,
+  "decimals": "2",
+  "format": null,
+  "quote": "Our largest customer, Walmart Inc. and its affiliates, accounted for consolidated net sales of approximately ⟦16⟧ % in 2026, 2025 and 2024.",
+  "row": null
+ }
+]
