@@ -468,10 +468,14 @@ impl<'a> ColumnEvaluator<'a> {
             if let (Some(left), Some(right)) = (left.cell(subject), right.cell(subject)) {
                 let bit = 1u64 << (subject % 64);
                 let word = &mut lanes[subject / 64];
-                if compare_known(op, op_offset, left, right)? {
-                    word.t |= bit;
-                } else {
-                    word.f |= bit;
+                match compare_known(op, op_offset, left, right) {
+                    Ok(true) => word.t |= bit,
+                    Ok(false) => word.f |= bit,
+                    // A pair no common scale holds leaves this subject alone undecidable: one
+                    // subject's overflow never refuses the others (module doc, "Binding and
+                    // widths").
+                    Err(EvalError::ScaleOverflow { .. }) => {}
+                    Err(other) => return Err(other),
                 }
             }
         }

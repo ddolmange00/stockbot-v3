@@ -5,7 +5,9 @@
 //! from its column — and then applies the predicate's U meaning: `skip` and `skip+note` read
 //! an undecidable subject as false (`skip+note` keeps the cause as a note), `hold` leaves it
 //! undecidable for the row to stop at. The causes come from the producers ([`MatrixInput`]):
-//! a subject's cause is the cause of each input it read that was undecidable for it.
+//! a subject's cause is the cause of each input it read that was undecidable for it - or
+//! [`SCALE_OVERFLOW_CAUSE`] when it read none (a comparison of that subject's known operands
+//! that no common scale holds: that subject alone is undecidable, the tick goes on).
 //!
 //! What a tick records is the matrix's hash, not the matrix (lead review 10-14 ②): the replay
 //! recomputes the matrix from the same lake and compares hashes.
@@ -83,11 +85,16 @@ impl AtomMatrix {
                 if meaning == UnknownMeaning::Skip {
                     continue;
                 }
-                let found: Vec<String> = read
+                let mut found: Vec<String> = read
                     .iter()
                     .filter(|input_name| undecidable(&input.columns, input_name, subject))
                     .map(|input_name| cause_of(input, input_name, subject))
                     .collect();
+                if found.is_empty() && predicate.definition().is_some() {
+                    // Every input known, yet undecidable: a comparison no common scale holds
+                    // (the column evaluation leaves that subject alone undecidable).
+                    found.push(SCALE_OVERFLOW_CAUSE.to_owned());
+                }
                 if meaning == UnknownMeaning::SkipNote {
                     noted.insert((name.clone(), subject));
                 }
@@ -206,6 +213,10 @@ fn undecidable(columns: &ColumnInput, name: &str, subject: usize) -> bool {
 }
 
 /// The producer's cause, or `INPUT_MISSING:<name>` when the producer gave none.
+/// The cause of a defined predicate left undecidable with every input known: a comparison no
+/// common scale holds (`stock_strategy::eval`, "Binding and widths").
+pub const SCALE_OVERFLOW_CAUSE: &str = "SCALE_OVERFLOW";
+
 fn cause_of(input: &MatrixInput, name: &str, subject: usize) -> String {
     input
         .causes

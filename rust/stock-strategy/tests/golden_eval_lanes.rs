@@ -134,6 +134,14 @@ fn a_row_condition_is_pure_boolean_and_a_predicate_definition_is_not() {
     assert!(!compile("k == 'K'").is_pure_boolean());
 }
 
+#[test]
+fn negated_inputs_count_the_nots_above_each_truth() {
+    // a plain; b under one NOT; k under two; x twice, once under one NOT; y only compared.
+    let program = compile("a AND NOT (b OR NOT k) AND (x OR NOT x) AND NOT (y > 1)");
+    assert_eq!(program.inputs(), ["a", "b", "k", "x", "y"]);
+    assert_eq!(program.negated_inputs(), [false, true, false, true, false]);
+}
+
 fn number(raw: i64, scale: u8) -> Fixed {
     Fixed::new(raw, scale).expect("fixed")
 }
@@ -321,4 +329,41 @@ fn a_column_that_does_not_fit_its_subjects_is_refused() {
     )
     .expect_err("twice");
     assert_eq!(twice.code(), "DUPLICATE_INPUT");
+}
+
+#[test]
+fn one_subjects_overflow_leaves_it_alone_undecidable() {
+    // Subject 0: i64::MAX at scale 0 against scale 18 - no common scale holds the pair.
+    let input = ColumnInput::new(
+        2,
+        [
+            (
+                "x",
+                Column::Number(vec![Some(number(i64::MAX, 0)), Some(number(2, 0))]),
+            ),
+            (
+                "y",
+                Column::Number(vec![Some(number(1, 18)), Some(number(1, 0))]),
+            ),
+        ],
+    )
+    .expect("input");
+    let program = compile("x > y");
+    let lanes = program.evaluate_columns(&input).expect("columns");
+    assert_eq!(Kleene::lane(&lanes, 0), None);
+    assert_eq!(Kleene::lane(&lanes, 1), Some(true));
+
+    let healthy = |value: Fixed| InputSlot {
+        value: Some(Value::Number(value)),
+        quality: Quality::Healthy,
+    };
+    let one = EvalInput::new([
+        ("x", healthy(number(i64::MAX, 0))),
+        ("y", healthy(number(1, 18))),
+    ])
+    .expect("input");
+    let refused = program
+        .evaluate(&one)
+        .expect_err("the single width refuses");
+    assert_eq!(refused.code(), "SCALE_OVERFLOW");
 }

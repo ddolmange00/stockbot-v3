@@ -79,6 +79,7 @@ pub struct Predicate {
     definition: Option<Program<ValueRef>>,
     unknown: UnknownMeaning,
     protective_skip_basis: Option<String>,
+    under_not: Option<String>,
 }
 
 impl Predicate {
@@ -101,6 +102,13 @@ impl Predicate {
     /// canonical rule that says "unknown = does not fire". `None` for every other predicate.
     pub fn protective_skip_basis(&self) -> Option<&str> {
         self.protective_skip_basis.as_deref()
+    }
+
+    /// Why an acting row may read this predicate under `NOT` though its U reads as false
+    /// there (and so as true): the safe side of an unknown, or why it cannot be unknown (a
+    /// judgment state the host always knows). `None` for a predicate no acting row negates.
+    pub fn under_not(&self) -> Option<&str> {
+        self.under_not.as_deref()
     }
 
     /// The parameters the definition reads, in the definition's input order.
@@ -167,6 +175,7 @@ pub struct CatalogueBuilder {
     values: Vec<(String, NameKind, ValueType)>,
     predicates: Vec<(String, Option<String>, UnknownMeaning)>,
     bases: Vec<(String, String)>,
+    negations: Vec<(String, String)>,
     levels: Vec<String>,
 }
 
@@ -213,6 +222,13 @@ impl CatalogueBuilder {
         self
     }
 
+    /// Why an acting row may read `predicate` under `NOT` (property 10).
+    pub fn under_not(mut self, predicate: &str, basis: &str) -> CatalogueBuilder {
+        self.negations
+            .push((predicate.to_owned(), basis.to_owned()));
+        self
+    }
+
     /// A level function the effector provides (design §7-2).
     pub fn level(mut self, name: &str) -> CatalogueBuilder {
         self.levels.push(name.to_owned());
@@ -248,6 +264,19 @@ impl CatalogueBuilder {
             }
             bases.insert(predicate, basis);
         }
+        let mut negations: BTreeMap<String, String> = BTreeMap::new();
+        for (predicate, basis) in self.negations {
+            if !self
+                .predicates
+                .iter()
+                .any(|(name, _, _)| *name == predicate)
+            {
+                return Err(JudgeError::Document(format!(
+                    "an under-NOT basis names `{predicate}`, which is no predicate"
+                )));
+            }
+            negations.insert(predicate, basis);
+        }
         let binder = ValueBinder(&values);
         let mut predicates = BTreeMap::new();
         for (name, definition, unknown) in self.predicates {
@@ -259,6 +288,7 @@ impl CatalogueBuilder {
                 ),
             };
             let protective_skip_basis = bases.remove(&name);
+            let under_not = negations.remove(&name);
             predicates.insert(
                 name.clone(),
                 Predicate {
@@ -266,6 +296,7 @@ impl CatalogueBuilder {
                     definition,
                     unknown,
                     protective_skip_basis,
+                    under_not,
                 },
             );
         }
@@ -320,14 +351,15 @@ fn catalogue_hash(
     }
     for predicate in predicates.values() {
         hasher.update(format!(
-            "predicate\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1e}",
+            "predicate\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1e}",
             predicate.name,
             predicate
                 .definition
                 .as_ref()
                 .map_or("", |program| program.source()),
             predicate.unknown.code(),
-            predicate.protective_skip_basis.as_deref().unwrap_or("")
+            predicate.protective_skip_basis.as_deref().unwrap_or(""),
+            predicate.under_not.as_deref().unwrap_or("")
         ));
     }
     for level in levels {
@@ -424,6 +456,8 @@ struct PredicateDoc {
     #[serde(default)]
     protective_skip_basis: Option<String>,
     #[serde(default)]
+    under_not: Option<String>,
+    #[serde(default)]
     owner: Option<String>,
     #[serde(default)]
     note: Option<String>,
@@ -490,6 +524,9 @@ impl Catalogue {
             };
             if let Some(basis) = &predicate.protective_skip_basis {
                 builder = builder.protective_skip_basis(&predicate.name, basis);
+            }
+            if let Some(basis) = &predicate.under_not {
+                builder = builder.under_not(&predicate.name, basis);
             }
         }
         for level in &doc.level {

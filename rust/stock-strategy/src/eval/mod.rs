@@ -213,7 +213,10 @@
 //! is the verdict [`Program::evaluate`] gives on that subject's values. A column carries no
 //! quality: its producer leaves a subject it cannot vouch for undecidable, and the reasons
 //! of an undecidable subject come from the producer (or from [`Program::evaluate`] on that
-//! subject), not from the column.
+//! subject), not from the column. One difference is deliberate: a comparison whose two known
+//! operands no common scale holds is refused by [`Program::evaluate`] (`SCALE_OVERFLOW`) but
+//! leaves only that subject undecidable in [`Program::evaluate_columns`], so one subject's
+//! overflow never refuses the others' verdicts.
 //!
 //! # Refusals
 //!
@@ -428,6 +431,33 @@ impl<B: Clone> Program<B> {
     /// boolean and every input typed `BOOL` — the shape of a judgment table's row condition.
     pub fn is_pure_boolean(&self) -> bool {
         pure_boolean(&self.root, &self.types)
+    }
+
+    /// For each input, in the order of [`Program::inputs`], whether a truth of it is read under
+    /// an odd number of `NOT`s somewhere in the expression: where an unknown read as false
+    /// becomes true (the judgment layer's loader checks such reads). An input inside a
+    /// comparison is an operand, not a truth, and is not counted.
+    pub fn negated_inputs(&self) -> Vec<bool> {
+        let mut negated = vec![false; self.inputs.len()];
+        mark_negated(&self.root, false, &mut negated);
+        negated
+    }
+}
+
+fn mark_negated(node: &parser::Node, under_not: bool, negated: &mut [bool]) {
+    match node {
+        parser::Node::Input { slot, .. } => {
+            if under_not {
+                negated[*slot] = true;
+            }
+        }
+        parser::Node::Not { operand, .. } => mark_negated(operand, !under_not, negated),
+        parser::Node::And { operands, .. } | parser::Node::Or { operands, .. } => {
+            for operand in operands {
+                mark_negated(operand, under_not, negated);
+            }
+        }
+        parser::Node::Literal { .. } | parser::Node::Compare { .. } => {}
     }
 }
 

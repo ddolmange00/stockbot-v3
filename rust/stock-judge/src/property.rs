@@ -11,6 +11,8 @@
 //! | 7 | axis parameters resolve for the deployed set | the parameter resolver |
 //! | 8 | no unreachable row | here — a warning |
 //! | 9 | a protective row's U touches no other protective row | by construction: protective rows are independent ([`crate::decide`]) |
+//! | 10 | an acting row (actions or a next state) that reads a `skip` atom under `NOT` - where an unknown read as false becomes true - names why that is safe (the predicate's `under_not`) | here — a refusal |
+//! | 11 | a refusal-coded atom is read positively (the gate forces it true and names its first false one) | here — a refusal |
 
 use crate::catalogue::{Catalogue, UnknownMeaning};
 use crate::error::JudgeError;
@@ -61,6 +63,44 @@ pub fn findings<M: Machine>(table: &Table<M>, catalogue: &Catalogue) -> Vec<Find
                         ),
                     });
                 }
+            }
+        }
+    }
+    for row in table.rows() {
+        let acts = !row.actions.is_empty() || row.next.is_some();
+        let negated = row.condition.negated_inputs();
+        for (atom, under_not) in row.condition.inputs().iter().zip(negated) {
+            if !under_not {
+                continue;
+            }
+            if row.refusal_codes.contains_key(atom) {
+                found.push(Finding {
+                    number: 11,
+                    severity: Severity::Refusal,
+                    row: row.id.clone(),
+                    detail: format!(
+                        "`{atom}` names a refusal code and is read under NOT: the gate forces \
+                         it true and records its first false atom"
+                    ),
+                });
+            }
+            if !acts {
+                continue;
+            }
+            let Some(predicate) = catalogue.predicate(atom) else {
+                continue;
+            };
+            if predicate.unknown() != UnknownMeaning::Hold && predicate.under_not().is_none() {
+                found.push(Finding {
+                    number: 10,
+                    severity: Severity::Refusal,
+                    row: row.id.clone(),
+                    detail: format!(
+                        "`{atom}` reads U as false ({}) and is read under NOT on an acting row - \
+                         an unknown makes the row true - without an under-NOT basis",
+                        predicate.unknown().code()
+                    ),
+                });
             }
         }
     }
