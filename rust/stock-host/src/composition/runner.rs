@@ -443,9 +443,9 @@ use super::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CandidateDirective, DesignationGate, GateInput,
     HeldTrigger, InstrumentFacts, MacroDial, MarkedHolding, PlanAccount, PlanBatch, PlanInput,
     PlanMarket, PlanPolicy, SUPPORTS_NO_KEY_LEVELS, SUPPORTS_NONE_BELOW, SUPPORTS_UNREADABLE,
-    SetupCapital, SizingContext, SkippedDraft, StarterDraft, StarterInput, Statistic,
-    UNCLASSIFIED_SECTOR, account_suffix, draft_decided_at, entry_intent_id, judge_one, plan,
-    plan_starters, plans_starter, starter_draft, takes_starter,
+    SetupCapital, SizingContext, SkippedDraft, StarterBatch, StarterDraft, StarterInput, Statistic,
+    UNCLASSIFIED_SECTOR, account_suffix, draft_decided_at, entry_intent_id, judge_one,
+    plan_together, plans_starter, starter_draft, takes_starter,
 };
 use super::regime_basis::{BasisRead, RegimeBasisBook, RegimeBasisTable};
 use super::regular_sessions::{
@@ -7418,7 +7418,7 @@ impl Runner {
                     .and_then(|lines| lines.get(&pair))
                     .copied()
             }),
-            // `hot_set` `STARTER_ENTRY`: the package test `plan_account_starters` applies, KR
+            // `hot_set` `STARTER_ENTRY`: the package test `starter_drafts` applies, KR
             // and US alike (lead 46 2026-10-13: the starter is confirmed by a socket print in
             // either market), with the band its starter is judged in (lead 6e D9: the slot is an
             // in-band one's; a setup pair's band is its rule's, no Family read).
@@ -9997,21 +9997,9 @@ impl Runner {
             }
             // Management's planned adds of this tick reserve before any
             // entry: durable admission deducts them first (`commit_tick`
-            // applies the exits' plans before the entries').
-            let mut view = spent(&read.view, &gathered.exits)?;
-            if mine.is_empty() {
-                self.plan_account_starters(
-                    read,
-                    &view,
-                    entries.triggered,
-                    &last,
-                    &mut room,
-                    at,
-                    gathered,
-                    report,
-                )?;
-                continue;
-            }
+            // applies the exits' plans before the entries'). The account's
+            // triggers and starters then share one snapshot (A7).
+            let view = spent(&read.view, &gathered.exits)?;
             let mut facts = PlanMarket::default();
             // The gate table's inputs (`plan::GateInput::sources`): the account's, then
             // each instrument's, read where its facts are.
@@ -10065,6 +10053,20 @@ impl Runner {
                     .instruments
                     .insert(instrument.to_owned(), instrument_facts);
             }
+            // The account's starters, drafted before its one arbitration (they take sequence
+            // values; lead 6e A7).
+            let (starters, started) = self.starter_drafts(
+                read,
+                entries.triggered,
+                &last,
+                at,
+                report,
+                &mut facts,
+                &mut sources,
+            )?;
+            if mine.is_empty() && starters.is_empty() {
+                continue;
+            }
             let candidates = match entries.triggered {
                 Some(triggered) if !shadow => triggered,
                 _ => self.scan.candidates(),
@@ -10093,10 +10095,16 @@ impl Runner {
                 holds: shadow.then_some(&holds),
             };
             let marks = self.marked_holdings(&view, now_ns);
+            // One capital order and one arbitration over the account's triggers and starters
+            // (`plan::plan_together`, lead 6e A7).
             let planned =
                 PlanAccount::from_view_marked(&view, &facts, &marks, now_ns).and_then(|planned| {
                     let mut seq = self.seq;
-                    plan(
+                    let setup = SetupCapital {
+                        table: self.setup_priority.as_ref(),
+                        open: &open,
+                    };
+                    plan_together(
                         &PlanInput {
                             drafts: &mine,
                             candidates,
@@ -10107,26 +10115,40 @@ impl Runner {
                             mode: read.mode,
                             at,
                             frame_budget: room,
-                            setup: SetupCapital {
-                                table: self.setup_priority.as_ref(),
-                                open: &open,
-                            },
+                            setup,
+                        },
+                        &StarterInput {
+                            starters: &starters,
+                            candidates,
+                            active: &self.active,
+                            account: &planned,
+                            market: &facts,
+                            policy: &read.policy,
+                            mode: read.mode,
+                            at,
+                            frame_budget: room,
+                            started: &started,
+                            setup,
                         },
                         &gates,
                         &mut seq,
                     )
-                    .map(|batch| (batch, seq))
+                    .map(|batches| (batches, seq))
                 });
-            let batch = match planned {
-                Ok((batch, seq)) => {
+            let (batch, starts) = match planned {
+                Ok((batches, seq)) => {
                     self.seq = seq;
-                    batch
+                    batches
                 }
                 Err(error) if !shadow => {
-                    for draft in &mine {
+                    let candidates = mine
+                        .iter()
+                        .map(|draft| &draft.candidate_id)
+                        .chain(starters.iter().map(|starter| &starter.draft.candidate_id));
+                    for candidate in candidates {
                         report.paper_note(
                             &account,
-                            &draft.candidate_id,
+                            candidate,
                             "PLAN_REFUSED",
                             format!("{}: {error}", error.code()),
                         );
@@ -10146,11 +10168,14 @@ impl Runner {
                     continue;
                 }
             };
-            room = room.saturating_sub(batch.plans.len());
+            room = room.saturating_sub(batch.plans.len() + starts.grants.len());
+            // One arbitration, one commit (on the triggers' batch when a trigger requested).
             gathered.allocations.extend(batch.allocation.clone());
-            // A defect of the gate refused these drafts alone (`plan::gate`, "Parity"): said
-            // loudly — each is its draft's row and release too.
-            for (candidate, code, condition) in &batch.defects {
+            gathered.allocations.extend(starts.allocation.clone());
+            // A defect of the gate refused these drafts and starters alone (`plan::gate`,
+            // "Parity"): said loudly — each is its draft's row and release, its starter's skip,
+            // too.
+            for (candidate, code, condition) in batch.defects.iter().chain(&starts.defects) {
                 report.refuse(
                     "plan.gate",
                     code,
@@ -10159,17 +10184,7 @@ impl Runner {
             }
             if !shadow {
                 self.paper_entries(&account, market, &mine, batch, &last, at, gathered, report)?;
-                view = spent(&view, &gathered.entries)?;
-                self.plan_account_starters(
-                    read,
-                    &view,
-                    entries.triggered,
-                    &last,
-                    &mut room,
-                    at,
-                    gathered,
-                    report,
-                )?;
+                self.apply_starters(read, starts, &last, at, gathered, report)?;
                 continue;
             }
             judged_holds.extend(self.hold_for_truth(&batch, &mine, &last, at, report));
@@ -10289,17 +10304,7 @@ impl Runner {
                     })
                     .map(|link| (account.clone(), link)),
             );
-            view = spent(&view, &gathered.entries)?;
-            self.plan_account_starters(
-                read,
-                &view,
-                entries.triggered,
-                &last,
-                &mut room,
-                at,
-                gathered,
-                report,
-            )?;
+            self.apply_starters(read, starts, &last, at, gathered, report)?;
         }
         self.end_unjudged_holds(&judged_holds, at, report);
         Ok(())
@@ -11006,7 +11011,7 @@ impl Runner {
     /// The starters of one account (`plan::plan_starters`) over the candidates
     /// that wait for their trigger in a package that plans a starter, each on
     /// its instrument's last view of the tick; every granted starter opens its
-    /// lot with its plan.
+    /// lot with its plan (`Runner::starter_drafts`, `Runner::apply_starters`).
     ///
     /// Only a candidate inside its band becomes a draft
     /// ([`decide_starter_band`] at `plan::starter_band_bp`, pre-judged here so a
@@ -11025,20 +11030,22 @@ impl Runner {
     /// `SWING_QUALITY` matched. A granted starter's read set carries the
     /// daily bar the grade is as of (and the §3-2 grade when it is the
     /// source).
-    #[allow(clippy::too_many_arguments)]
-    fn plan_account_starters(
+    /// The tick's starters of `read`'s account (`StarterDraft`s, module doc above), drafted —
+    /// each takes sequence values — before the account's one arbitration
+    /// (`plan::plan_together`, A7): their facts and the gate table's inputs join the triggers'
+    /// (`facts`, `sources`); the candidates that have had their starter come back with them.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn starter_drafts(
         &mut self,
         read: &AccountRead,
-        view: &CapitalView,
         triggered: Option<&CandidateRegistry>,
         last: &BTreeMap<&str, &TruthView>,
-        room: &mut usize,
         at: Pit4,
-        gathered: &mut Gathered,
         report: &mut TickReport,
-    ) -> Result<()> {
+        facts: &mut PlanMarket,
+        sources: &mut Sources,
+    ) -> Result<(Vec<StarterDraft>, BTreeSet<String>)> {
         let key = &read.key;
-        let policy = &read.policy;
         let shadow = read.is_shadow();
         let account = key.account_id().to_owned();
         let market = key.market();
@@ -11047,17 +11054,6 @@ impl Runner {
         let started = self.manage.started_candidates_of(&account);
         let prints = CapabilityId(PRINTS.to_owned());
         let mut starters = Vec::new();
-        let mut facts = PlanMarket::default();
-        // The gate table's inputs (`plan::GateInput::sources`): the account's, then each
-        // starter's instrument's, read where its facts are.
-        let mut sources = Sources::default();
-        self.account_sources(
-            &mut sources,
-            market,
-            view,
-            (policy.quote_max_age_ns, None),
-            now_ns,
-        );
         // A paper account waits on the candidates as the scan left them, and
         // starts only what its tradable list holds.
         let registry = match triggered {
@@ -11224,7 +11220,7 @@ impl Runner {
                 (market == MarketId::Kr).then(|| self.quotes.vi_source(market, instrument, now_ns));
             let polled = self.polled_of(market, instrument, now_ns);
             self.gate_sources(
-                &mut sources,
+                sources,
                 market,
                 instrument,
                 (instrument_facts.quote, vi, polled),
@@ -11252,75 +11248,24 @@ impl Runner {
                 source_eligible,
             });
         }
-        if starters.is_empty() {
-            return Ok(());
-        }
-        let candidates = match triggered {
-            Some(triggered) if !shadow => triggered,
-            _ => self.scan.candidates(),
-        };
-        let open = self.manage.open_lots_by_scope(&account);
-        let marks = self.marked_holdings(view, at.decision_at_ns());
-        let planned = PlanAccount::from_view_marked(view, &facts, &marks, at.decision_at_ns())
-            .and_then(|planned| {
-                let mut seq = self.seq;
-                plan_starters(
-                    &StarterInput {
-                        starters: &starters,
-                        candidates,
-                        active: &self.active,
-                        account: &planned,
-                        market: &facts,
-                        policy,
-                        mode: read.mode,
-                        at,
-                        frame_budget: *room,
-                        started: &started,
-                        setup: SetupCapital {
-                            table: self.setup_priority.as_ref(),
-                            open: &open,
-                        },
-                    },
-                    &GateInput {
-                        judgment: self.scan.judgment(),
-                        sources: &sources,
-                        holds: None,
-                    },
-                    &mut seq,
-                )
-                .map(|batch| (batch, seq))
-            });
-        let batch = match planned {
-            Ok((batch, seq)) => {
-                self.seq = seq;
-                batch
-            }
-            Err(error) if !shadow => {
-                for starter in &starters {
-                    report.paper_note(
-                        &account,
-                        &starter.draft.candidate_id,
-                        "PLAN_REFUSED",
-                        format!("{}: {error}", error.code()),
-                    );
-                }
-                return Ok(());
-            }
-            Err(error) => {
-                report.refuse("plan.starters", error.code(), &error);
-                return Ok(());
-            }
-        };
-        *room = room.saturating_sub(batch.grants.len());
-        // A defect of the gate refused these starters alone (`plan::gate`, "Parity"): said
-        // loudly — each is skipped `STARTER_REFUSED` too.
-        for (candidate, code, condition) in &batch.defects {
-            report.refuse(
-                "plan.gate",
-                code,
-                format!("{account} {candidate}: {condition}"),
-            );
-        }
+        Ok((starters, started))
+    }
+
+    /// The account's starters as its one arbitration left them (`plan::plan_together`): the
+    /// skipped reported, each grant's lot opened with its plan, the granted ones' links on the
+    /// tape.
+    fn apply_starters(
+        &mut self,
+        read: &AccountRead,
+        batch: StarterBatch,
+        last: &BTreeMap<&str, &TruthView>,
+        at: Pit4,
+        gathered: &mut Gathered,
+        report: &mut TickReport,
+    ) -> Result<()> {
+        let shadow = read.is_shadow();
+        let account = read.key.account_id().to_owned();
+        let market = read.key.market();
         if shadow {
             report.skipped.extend(batch.skipped);
         } else {
@@ -11333,7 +11278,6 @@ impl Runner {
                 );
             }
         }
-        gathered.allocations.extend(batch.allocation);
         let mut dropped = BTreeSet::new();
         for grant in batch.grants {
             let Some(intent_id) = grant

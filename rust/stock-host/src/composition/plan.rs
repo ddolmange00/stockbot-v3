@@ -472,6 +472,7 @@ use super::setup_priority::{PriorityRow, PriorityStatus, SetupPriorityTable, pla
 use super::vi::{ViHold, ViState, ViUnknown, vi_hold};
 use crate::execution::{AllocationCommit, BrokerTruthStamp, CapitalView, ExecutionPlan, KillView};
 
+pub(in crate::composition) mod arbitration;
 pub(in crate::composition) mod gate;
 
 pub use super::manage::judge::Judgment;
@@ -2154,19 +2155,69 @@ const fn hands_off(mode: ExecutionMode) -> bool {
 }
 
 /// Plans the tick's drafts (module doc), each through the gate table
-/// (`gates`). `seq` advances by the links the batch carries; on `Err` it is
-/// unchanged and nothing is returned.
+/// (`gates`), in one arbitration ([`plan_together`] without starters). `seq`
+/// advances by the links the batch carries; on `Err` it is unchanged and
+/// nothing is returned.
 pub fn plan(
     input: &PlanInput<'_>,
     gates: &GateInput<'_>,
     seq: &mut u64,
 ) -> Result<PlanBatch, PlanError> {
+    plan_sides(Some(input), None, gates, seq).map(|(batch, _)| batch)
+}
+
+/// Plans one account's tick — its triggers (`triggers`, [`plan`]'s) and its
+/// starters (`starters`, [`plan_starters`]') — in one capital order and one
+/// arbitration (A7, lead 6e 10-14; `arbitration`): a trigger request of an
+/// instrument supersedes the tick's starters of it, and both sides share the
+/// account's snapshot and the outbox's frame budget. The two inputs are the
+/// same account's tick.
+///
+/// # Errors
+///
+/// What refuses either side's batch (gate 0), [`PlanError::Account`] for two
+/// inputs of different accounts or ticks, or an arbitration the planner cannot
+/// read back.
+pub fn plan_together(
+    triggers: &PlanInput<'_>,
+    starters: &StarterInput<'_>,
+    gates: &GateInput<'_>,
+    seq: &mut u64,
+) -> Result<(PlanBatch, StarterBatch), PlanError> {
+    plan_sides(Some(triggers), Some(starters), gates, seq)
+}
+
+/// The triggers' side of an account's tick: its drafts past gate 0 in the
+/// capital order, and what the gate table made of each — a sized request
+/// waits for the arbitration.
+struct TriggerStage<'a> {
+    prepared: Vec<Prepared<'a>>,
+    outcomes: Vec<Outcome>,
+}
+
+impl TriggerStage<'_> {
+    /// Its keys would be minted (module doc, "Capital priority"): a setup
+    /// draft is in it, or the grade put the drafts out of their entry keys'
+    /// order.
+    fn mints(&self) -> bool {
+        self.prepared.iter().any(|entry| entry.setup.is_some())
+            || self
+                .prepared
+                .windows(2)
+                .any(|pair| pair[0].entry_key > pair[1].entry_key)
+    }
+}
+
+/// Gate 0 and gates 1–5 of the tick's triggers (module doc, "Gates").
+fn trigger_stage<'a>(
+    input: &PlanInput<'a>,
+    gates: &GateInput<'_>,
+    seq: u64,
+) -> Result<TriggerStage<'a>, PlanError> {
     let PlanInput {
         drafts,
         account,
-        policy,
         at,
-        frame_budget,
         ..
     } = *input;
     let base = batch_checks(input)?;
@@ -2181,7 +2232,7 @@ pub fn plan(
                 reason: "two drafts for one candidate".to_string(),
             });
         }
-        prepared.push(prepare(draft, input, gates.sources, *seq)?);
+        prepared.push(prepare(draft, input, gates.sources, seq)?);
     }
     // The capital order (module doc, "Capital priority"): grade, score, then the entry key
     // (lead 46 L5).
@@ -2223,72 +2274,203 @@ pub fn plan(
         };
         outcomes.push(outcome);
     }
+    Ok(TriggerStage { prepared, outcomes })
+}
 
-    // Gate 6: one arbitration over every sized request, in the capital
-    // order, held to the setup pairs' concurrency caps and to the outbox's
-    // frame budget. `arbitrate` orders by key alone, so a batch with a setup
-    // draft — or one the grade put out of entry-key order (decision h: the grade
-    // orders every draft) — is arbitrated under keys minted in the capital
-    // order; any other keeps its entry keys.
+/// Which side a request of the one arbitration is, and where its stage keeps it.
+#[derive(Clone, Copy)]
+enum Side {
+    /// The trigger at this index of its stage's `prepared` and `outcomes`.
+    Trigger(usize),
+    /// The starter at this position of its stage's `sized`.
+    Starter(usize),
+}
+
+/// [`plan`], [`plan_starters`] and [`plan_together`]: each side staged, one
+/// capital order and one arbitration over both sides' sized requests (gate
+/// 6, `arbitration`), each side finished.
+#[allow(clippy::too_many_lines)]
+fn plan_sides(
+    triggers: Option<&PlanInput<'_>>,
+    starters: Option<&StarterInput<'_>>,
+    gates: &GateInput<'_>,
+    seq: &mut u64,
+) -> Result<(PlanBatch, StarterBatch), PlanError> {
+    if let (Some(triggers), Some(starters)) = (triggers, starters)
+        && (triggers.account.account.account_id() != starters.account.account.account_id()
+            || triggers.account.snapshot.snapshot_revision()
+                != starters.account.snapshot.snapshot_revision()
+            || triggers.at != starters.at
+            || triggers.mode != starters.mode
+            || triggers.frame_budget != starters.frame_budget)
+    {
+        return Err(PlanError::Account(
+            "the triggers and the starters are not one account's tick".to_owned(),
+        ));
+    }
+    let trigger = match triggers {
+        Some(input) => trigger_stage(input, gates, *seq)?,
+        None => TriggerStage {
+            prepared: Vec::new(),
+            outcomes: Vec::new(),
+        },
+    };
+    let starter = match starters {
+        Some(input) => starter_stage(input, gates, *seq)?,
+        None => StarterStage::default(),
+    };
+    // The account, its limits, its budget and the instant: both sides' one.
+    let (account, limits, frame_budget, at) = match (triggers, starters) {
+        (Some(input), _) => (
+            input.account,
+            &input.policy.limits,
+            input.frame_budget,
+            input.at,
+        ),
+        (None, Some(input)) => (
+            input.account,
+            &input.policy.limits,
+            input.frame_budget,
+            input.at,
+        ),
+        (None, None) => return Ok((PlanBatch::default(), StarterBatch::default())),
+    };
+    let now = at.decision_at_ns();
+
+    // Gate 6: one arbitration over every sized request of both sides, in the
+    // capital order (grade, score, then the entry key), held to the outbox's
+    // frame budget. `arbitrate` orders by key alone, so a batch either side
+    // would mint for — a setup draft, a grade out of entry-key order — or one
+    // both sides request in is arbitrated under keys minted in the capital
+    // order; any other keeps its entry keys. No per-pair concurrency cap
+    // (정민님 2026-10-13 03:0x): the pair's cap and open count are recorded on
+    // the link (`setup_numbers`); the account limits alone arbitrate.
     let mut cursor = *seq;
-    let minting = prepared.iter().any(|entry| entry.setup.is_some())
-        || prepared
-            .windows(2)
-            .any(|pair| pair[0].entry_key > pair[1].entry_key);
-    let mut sized_at = Vec::new();
-    let mut requests = Vec::new();
-    for (index, (entry, outcome)) in prepared.iter().zip(&outcomes).enumerate() {
-        if let Outcome::Request(sized) = outcome {
-            sized_at.push(index);
+    let (arbitrated, triggered) = {
+        let mut order: Vec<(Side, &Prepared<'_>)> = Vec::new();
+        for (index, (entry, outcome)) in trigger.prepared.iter().zip(&trigger.outcomes).enumerate()
+        {
+            if matches!(outcome, Outcome::Request(_)) {
+                order.push((Side::Trigger(index), entry));
+            }
+        }
+        let triggered = !order.is_empty();
+        for (position, (index, _)) in starter.sized.iter().enumerate() {
+            order.push((Side::Starter(position), &starter.prepared[*index].1));
+        }
+        order.sort_by(|left, right| {
+            grade_order(left.1)
+                .cmp(&grade_order(right.1))
+                .then_with(|| left.1.entry_key.cmp(&right.1.entry_key))
+        });
+        let minting =
+            trigger.mints() || starter.mints() || (triggered && !starter.sized.is_empty());
+        let mut joint = Vec::with_capacity(order.len());
+        for &(side, entry) in &order {
             let key = if minting {
                 minted_key(entry, &mut cursor)?
             } else {
                 entry.entry_key.clone()
             };
-            // A setup ladder declares its tranches; every other request one.
-            let tranches = sized
-                .ladder
-                .as_ref()
-                .map_or(PLANNED_TRANCHES, |ladder| ladder.tranches);
-            requests.push(request(entry, sized, tranches, key)?);
+            let request = match side {
+                Side::Trigger(index) => match &trigger.outcomes[index] {
+                    // A setup ladder declares its tranches; every other request one.
+                    Outcome::Request(sized) => {
+                        let tranches = sized
+                            .ladder
+                            .as_ref()
+                            .map_or(PLANNED_TRANCHES, |ladder| ladder.tranches);
+                        request(entry, sized, tranches, key)?
+                    }
+                    _ => {
+                        return Err(internal(
+                            "a trigger in the capital order without its request",
+                        ));
+                    }
+                },
+                Side::Starter(position) => {
+                    let result = &starter.sized[position].1;
+                    request(entry, &result.sized, result.planned_tranches, key)?
+                }
+            };
+            joint.push(arbitration::Joint {
+                entry,
+                starter: matches!(side, Side::Starter(_)),
+                request,
+            });
         }
-    }
-    let mut allocation = None;
-    // No per-pair concurrency cap (정민님 2026-10-13 03:0x): the pair's cap
-    // and open count are recorded on the link (`setup_numbers`); the account
-    // limits alone arbitrate.
-    let full = if requests.is_empty() {
-        None
-    } else {
-        Some(arbitrate(&account.snapshot, &requests, &policy.limits).map_err(internal)?)
-    };
-    if let Some(full) = full {
-        let keep = within_budget(&full, frame_budget);
-        if keep == requests.len() {
-            allocation = Some(full);
+        let arbitrated = if joint.is_empty() {
+            arbitration::Arbitrated {
+                verdicts: BTreeMap::new(),
+                allocation: None,
+            }
         } else {
-            for &index in &sized_at[keep..] {
-                outcomes[index] = Outcome::Refused(
-                    prepared[index].refusal(
-                        Gate::Outbox,
-                        NoTradeReason::SafetyDeny,
-                        format!(
-                            "OUTBOX_BACKPRESSURE: the execution outbox takes {frame_budget} more \
-                             intents this tick and the batch's earlier grants use them"
-                        ),
-                    ),
-                    None,
-                );
-            }
-            requests.truncate(keep);
-            if keep > 0 {
-                allocation = Some(
-                    arbitrate(&account.snapshot, &requests, &policy.limits).map_err(internal)?,
-                );
-            }
-        }
-    }
+            arbitration::arbitrate_joint(
+                gates.judgment,
+                &joint,
+                (&account.snapshot, limits),
+                frame_budget,
+                now,
+            )?
+        };
+        (arbitrated, triggered)
+    };
 
+    let mut plans = match triggers {
+        Some(input) => finish_triggers(input, trigger, &arbitrated, &mut cursor)?,
+        None => PlanBatch::default(),
+    };
+    let mut starts = match starters {
+        Some(input) => finish_starters(input, starter, &arbitrated, &mut cursor)?,
+        None => StarterBatch::default(),
+    };
+    // One arbitration, one commit: the triggers' batch carries it when a
+    // trigger requested, else the starters'.
+    let commit = arbitrated.allocation.map(|allocation| {
+        let record = allocation.record();
+        AllocationCommit {
+            allocation_id: format!("allocation:{}", record.input_digest),
+            decided_at_ns: now,
+            record,
+        }
+    });
+    if triggered {
+        plans.allocation = commit;
+    } else {
+        starts.allocation = commit;
+    }
+    *seq = cursor;
+    Ok((plans, starts))
+}
+
+/// A trigger past the outbox's frame budget (`a2`): the batch's earlier
+/// grants use what the outbox takes this tick.
+fn outbox_refusal(entry: &Prepared<'_>, frame_budget: usize) -> Refusal {
+    entry.refusal(
+        Gate::Outbox,
+        NoTradeReason::SafetyDeny,
+        format!(
+            "OUTBOX_BACKPRESSURE: the execution outbox takes {frame_budget} more \
+             intents this tick and the batch's earlier grants use them"
+        ),
+    )
+}
+
+/// The triggers' batch: each draft's row, release, plan and links, by what
+/// its gates and the arbitration made of it (module doc, "Gates").
+#[allow(clippy::too_many_lines)]
+fn finish_triggers(
+    input: &PlanInput<'_>,
+    stage: TriggerStage<'_>,
+    arbitrated: &arbitration::Arbitrated,
+    cursor: &mut u64,
+) -> Result<PlanBatch, PlanError> {
+    let PlanInput {
+        account,
+        at,
+        frame_budget,
+        ..
+    } = *input;
     let mut batch = PlanBatch::default();
     let account_ref = format!(
         "account:{}@{}",
@@ -2302,11 +2484,10 @@ pub fn plan(
         refs.extend(account.capital_base_evidence.iter().cloned());
         refs
     };
-    let mut arbitrated = 0;
     // Each setup pair's lots as its next request finds them: the account's
     // open ones and the batch's earlier grants (`setup_open`).
     let mut held: BTreeMap<&str, u32> = BTreeMap::new();
-    for (entry, outcome) in prepared.iter().zip(outcomes) {
+    for (entry, outcome) in stage.prepared.iter().zip(stage.outcomes) {
         let candidate = &entry.draft.candidate_id;
         match outcome {
             Outcome::Skip(skipped, release) => {
@@ -2332,16 +2513,50 @@ pub fn plan(
                 release(&mut batch, entry, row, (refusal.reason, None));
             }
             Outcome::Request(sized) => {
-                let index = arbitrated;
-                arbitrated += 1;
-                let Some(allocation) = allocation.as_ref() else {
-                    return Err(internal("a request without an allocation"));
+                let verdict = arbitrated
+                    .verdicts
+                    .get(&entry.intent_id)
+                    .ok_or_else(|| internal("a request without its arbitration"))?;
+                let (grant, competing) = match verdict {
+                    arbitration::Verdict::Arbitrated { grant, competing } => (grant, competing),
+                    arbitration::Verdict::Backpressure => {
+                        let refusal = outbox_refusal(entry, frame_budget);
+                        let row = policy_row(entry, at, &refusal, evidence(entry))?;
+                        release(&mut batch, entry, row, (refusal.reason, None));
+                        continue;
+                    }
+                    // `a1`: only a defect reaches it (module doc of `arbitration`).
+                    arbitration::Verdict::Taken(earlier) => {
+                        let claimed = BTreeMap::from([(
+                            entry.instrument.as_str().to_owned(),
+                            earlier.clone(),
+                        )]);
+                        let refusal = taken_refusal(entry, &claimed)
+                            .ok_or_else(|| internal("a taken instrument without its claim"))?;
+                        let row = policy_row(entry, at, &refusal, evidence(entry))?;
+                        release(&mut batch, entry, row, (refusal.reason, None));
+                        continue;
+                    }
+                    arbitration::Verdict::Superseded => {
+                        return Err(internal("a trigger superseded by a trigger"));
+                    }
+                    arbitration::Verdict::Defect(condition) => {
+                        let refusal = Refusal::new(
+                            Gate::Outbox,
+                            NoTradeReason::SafetyDeny,
+                            Quality::Conflicted,
+                            condition.clone(),
+                        );
+                        batch.defects.push((
+                            candidate.clone(),
+                            gate::PLAN_GATE_DEFECT,
+                            condition.clone(),
+                        ));
+                        let row = policy_row(entry, at, &refusal, evidence(entry))?;
+                        release(&mut batch, entry, row, (refusal.reason, None));
+                        continue;
+                    }
                 };
-                let grant = allocation
-                    .grants()
-                    .get(index)
-                    .filter(|grant| grant.request_id().as_str() == entry.intent_id)
-                    .ok_or_else(|| internal("the allocation does not follow the request order"))?;
                 let open = entry.setup.as_ref().map(|setup| {
                     held.entry(setup.scope.as_str())
                         .or_insert_with(|| input.setup.open.get(&setup.scope).copied().unwrap_or(0))
@@ -2357,12 +2572,11 @@ pub fn plan(
                 {
                     *open += 1;
                 }
-                let capital = capital_link(entry, &sized, grant.granted(), numbers, &mut cursor)?;
+                let capital = capital_link(entry, &sized, grant.granted(), numbers, cursor)?;
                 let capital_id = capital.link_id.clone();
                 batch.links.push(capital);
                 let Some(denial) = grant.denial() else {
-                    let (plan, order) =
-                        entry_plan(entry, &sized, account, &capital_id, &mut cursor)?;
+                    let (plan, order) = entry_plan(entry, &sized, account, &capital_id, cursor)?;
                     if let Some(ladder) = &sized.ladder {
                         batch
                             .setup_ladders
@@ -2376,30 +2590,17 @@ pub fn plan(
                     });
                     continue;
                 };
+                let Some(allocation) = arbitrated.allocation.as_ref() else {
+                    return Err(internal("a denial without an allocation"));
+                };
                 let mut refs = evidence(entry);
                 refs.push(format!("allocation:{}", allocation.allocation_hash()));
-                let alone = Contest {
-                    prepared: &prepared,
-                    requests: &requests,
-                    allocation,
-                    snapshot: &account.snapshot,
-                    limits: &policy.limits,
-                };
-                let competing = alone.competitor(index, denial)?;
-                let (row, reason) = capital_row(entry, at, &sized, denial, competing, refs)?;
+                let (row, reason) =
+                    capital_row(entry, at, &sized, denial, competing.clone(), refs)?;
                 release(&mut batch, entry, row, (reason, None));
             }
         }
     }
-    batch.allocation = allocation.map(|allocation| {
-        let record = allocation.record();
-        AllocationCommit {
-            allocation_id: format!("allocation:{}", record.input_digest),
-            decided_at_ns: now,
-            record,
-        }
-    });
-    *seq = cursor;
     Ok(batch)
 }
 
@@ -5203,6 +5404,38 @@ pub fn plan_starters(
     gates: &GateInput<'_>,
     seq: &mut u64,
 ) -> Result<StarterBatch, PlanError> {
+    plan_sides(None, Some(input), gates, seq).map(|(_, batch)| batch)
+}
+
+/// The starters' side of an account's tick: its starters past gate 0 in the
+/// capital order, what the gates skipped (with the defects), and the sized
+/// ones waiting for the arbitration.
+#[derive(Default)]
+struct StarterStage<'a> {
+    prepared: Vec<(&'a StarterDraft, Prepared<'a>)>,
+    /// `(index into prepared, the sized starter)`, in the capital order.
+    sized: Vec<(usize, StarterSized)>,
+    batch: StarterBatch,
+}
+
+impl StarterStage<'_> {
+    /// [`TriggerStage::mints`], for this side.
+    fn mints(&self) -> bool {
+        self.prepared.iter().any(|(_, entry)| entry.setup.is_some())
+            || self
+                .prepared
+                .windows(2)
+                .any(|pair| pair[0].1.entry_key > pair[1].1.entry_key)
+    }
+}
+
+/// Gate 0 and the starter rows of the gate table for the tick's starters
+/// ([`plan_starters`]).
+fn starter_stage<'a>(
+    input: &StarterInput<'a>,
+    gates: &GateInput<'_>,
+    seq: u64,
+) -> Result<StarterStage<'a>, PlanError> {
     let StarterInput {
         starters,
         candidates,
@@ -5239,8 +5472,7 @@ pub fn plan_starters(
         setup: input.setup,
     };
 
-    let mut batch = StarterBatch::default();
-    let mut prepared = Vec::with_capacity(starters.len());
+    let mut stage = StarterStage::default();
     let mut seen = BTreeSet::new();
     for starter in starters {
         let candidate = &starter.draft.candidate_id;
@@ -5250,36 +5482,27 @@ pub fn plan_starters(
                 reason: "two starters for one candidate".to_owned(),
             });
         }
-        prepared.push((
+        stage.prepared.push((
             starter,
-            prepare_starter(starter, &plan_input, gates.sources, *seq)?,
+            prepare_starter(starter, &plan_input, gates.sources, seq)?,
         ));
     }
-    // The capital order, as `plan`'s (module doc, "Capital priority").
-    prepared.sort_by(|left, right| {
+    // The capital order, as the triggers' (module doc, "Capital priority").
+    stage.prepared.sort_by(|left, right| {
         grade_order(&left.1)
             .cmp(&grade_order(&right.1))
             .then_with(|| left.1.entry_key.cmp(&right.1.entry_key))
     });
 
-    let skip =
-        |batch: &mut StarterBatch, entry: &Prepared<'_>, code: &'static str, detail: String| {
-            batch.skipped.push(SkippedDraft {
-                candidate: entry.draft.candidate_id.clone(),
-                code,
-                detail,
-            });
-        };
     let mut claimed: BTreeMap<String, CandidateId> = BTreeMap::new();
-    let mut sized: Vec<(usize, StarterSized)> = Vec::new();
-    for (index, (starter, entry)) in prepared.iter().enumerate() {
+    for (index, (starter, entry)) in stage.prepared.iter().enumerate() {
         let candidate = &entry.draft.candidate_id;
         let family = entry
             .usable
             .as_ref()
             .ok()
             .and_then(|usable| usable.facts.family);
-        // The runner's pre-filter reads the same band (`runner.rs` `plan_account_starters`).
+        // The runner's pre-filter reads the same band (`runner.rs` `starter_drafts`).
         let band_bp = input
             .active
             .members
@@ -5318,17 +5541,20 @@ pub fn plan_starters(
         match decided {
             gate::Decided::Sized(result) => {
                 claimed.insert(entry.instrument.as_str().to_owned(), candidate.clone());
-                sized.push((index, result));
+                stage.sized.push((index, result));
             }
-            gate::Decided::Stopped(Outcome::Skip(skipped, _)) => batch.skipped.push(skipped),
+            gate::Decided::Stopped(Outcome::Skip(skipped, _)) => {
+                stage.batch.skipped.push(skipped);
+            }
             gate::Decided::Stopped(Outcome::Refused(refusal, _)) => {
-                skip(&mut batch, entry, STARTER_REFUSED, describe(&refusal));
+                skip_starter(&mut stage.batch, entry, STARTER_REFUSED, describe(&refusal));
             }
             gate::Decided::Stopped(Outcome::Defect(refusal, code)) => {
-                batch
+                stage
+                    .batch
                     .defects
                     .push((candidate.clone(), code, refusal.condition.clone()));
-                skip(&mut batch, entry, STARTER_REFUSED, describe(&refusal));
+                skip_starter(&mut stage.batch, entry, STARTER_REFUSED, describe(&refusal));
             }
             gate::Decided::Stopped(
                 Outcome::Registered | Outcome::Held(_) | Outcome::Request(_),
@@ -5339,64 +5565,104 @@ pub fn plan_starters(
             }
         }
     }
+    Ok(stage)
+}
 
-    // Arbitrated in the capital order under minted keys when a setup starter
-    // is in the batch or the grade reordered it, and held to the pairs' concurrency caps, as
-    // `plan`'s.
-    let mut cursor = *seq;
-    let minting = prepared.iter().any(|(_, entry)| entry.setup.is_some())
-        || prepared
-            .windows(2)
-            .any(|pair| pair[0].1.entry_key > pair[1].1.entry_key);
-    let mut requests = Vec::with_capacity(sized.len());
-    for (index, result) in &sized {
-        let entry = &prepared[*index].1;
-        let key = if minting {
-            minted_key(entry, &mut cursor)?
-        } else {
-            entry.entry_key.clone()
-        };
-        requests.push(request(entry, &result.sized, result.planned_tranches, key)?);
-    }
-    if requests.is_empty() {
-        return Ok(batch);
-    }
-    // No per-pair concurrency cap (정민님 2026-10-13 03:0x): recorded only.
-    let full = arbitrate(&account.snapshot, &requests, &policy.limits).map_err(internal)?;
-    let keep = within_budget(&full, frame_budget);
-    let allocation = if keep == requests.len() {
-        full
-    } else {
-        for (index, _) in &sized[keep..] {
-            let entry = &prepared[*index].1;
-            skip(
-                &mut batch,
-                entry,
-                STARTER_REFUSED,
-                format!(
-                    "SAFETY_DENY: OUTBOX_BACKPRESSURE: the outbox takes {frame_budget} more intents this tick"
-                ),
-            );
-        }
-        sized.truncate(keep);
-        requests.truncate(keep);
-        if keep == 0 {
-            return Ok(batch);
-        }
-        arbitrate(&account.snapshot, &requests, &policy.limits).map_err(internal)?
-    };
+/// A starter skipped with `code` and `detail` ([`StarterBatch::skipped`]).
+fn skip_starter(
+    batch: &mut StarterBatch,
+    entry: &Prepared<'_>,
+    code: &'static str,
+    detail: String,
+) {
+    batch.skipped.push(SkippedDraft {
+        candidate: entry.draft.candidate_id.clone(),
+        code,
+        detail,
+    });
+}
 
+/// The starters' batch: each sized starter's grant, or its skip, by what the
+/// arbitration made of it (`arbitration`).
+#[allow(clippy::too_many_lines)]
+fn finish_starters(
+    input: &StarterInput<'_>,
+    stage: StarterStage<'_>,
+    arbitrated: &arbitration::Arbitrated,
+    cursor: &mut u64,
+) -> Result<StarterBatch, PlanError> {
+    let StarterInput {
+        account,
+        frame_budget,
+        ..
+    } = *input;
+    let StarterStage {
+        prepared,
+        sized,
+        mut batch,
+    } = stage;
     // Each setup pair's lots as its next starter finds them (`setup_open`).
     let mut held: BTreeMap<&str, u32> = BTreeMap::new();
-    for (position, (index, result)) in sized.into_iter().enumerate() {
+    for (index, result) in sized {
         let (starter, entry) = &prepared[index];
-        let grant = allocation
-            .grants()
-            .get(position)
-            .filter(|grant| grant.request_id().as_str() == entry.intent_id)
-            .ok_or_else(|| internal("the allocation does not follow the request order"))?;
+        let verdict = arbitrated
+            .verdicts
+            .get(&entry.intent_id)
+            .ok_or_else(|| internal("a starter without its arbitration"))?;
+        let grant = match verdict {
+            arbitration::Verdict::Arbitrated { grant, .. } => grant,
+            // Lead 6e A7: one request an instrument a tick — a trigger requested for the
+            // instrument takes it; its starter waits (the starter lot's main entry is its own
+            // trigger path).
+            arbitration::Verdict::Superseded => {
+                skip_starter(
+                    &mut batch,
+                    entry,
+                    arbitration::SUPERSEDED,
+                    format!(
+                        "a trigger of {} is planned this tick: one request an instrument a tick",
+                        entry.instrument.as_str()
+                    ),
+                );
+                continue;
+            }
+            // `a1`: only a defect reaches it (module doc of `arbitration`).
+            arbitration::Verdict::Taken(earlier) => {
+                let claimed =
+                    BTreeMap::from([(entry.instrument.as_str().to_owned(), earlier.clone())]);
+                let refusal = taken_refusal(entry, &claimed)
+                    .ok_or_else(|| internal("a taken instrument without its claim"))?;
+                skip_starter(&mut batch, entry, STARTER_REFUSED, describe(&refusal));
+                continue;
+            }
+            arbitration::Verdict::Backpressure => {
+                skip_starter(
+                    &mut batch,
+                    entry,
+                    STARTER_REFUSED,
+                    format!(
+                        "SAFETY_DENY: OUTBOX_BACKPRESSURE: the outbox takes {frame_budget} more intents this tick"
+                    ),
+                );
+                continue;
+            }
+            arbitration::Verdict::Defect(condition) => {
+                batch.defects.push((
+                    entry.draft.candidate_id.clone(),
+                    gate::PLAN_GATE_DEFECT,
+                    condition.clone(),
+                ));
+                skip_starter(
+                    &mut batch,
+                    entry,
+                    STARTER_REFUSED,
+                    format!("SAFETY_DENY: {condition}"),
+                );
+                continue;
+            }
+        };
         if let Some(denial) = grant.denial() {
-            skip(
+            skip_starter(
                 &mut batch,
                 entry,
                 STARTER_REFUSED,
@@ -5412,8 +5678,7 @@ pub fn plan_starters(
         if let Some(open) = open {
             *open += 1;
         }
-        let mut capital =
-            capital_link(entry, &result.sized, grant.granted(), numbers, &mut cursor)?;
+        let mut capital = capital_link(entry, &result.sized, grant.granted(), numbers, cursor)?;
         let claim = number(
             "conditional_claim",
             result.conditional_claim,
@@ -5453,7 +5718,7 @@ pub fn plan_starters(
             capital = with_number(capital, number(why, 1, 0)?)?;
         }
         let capital_id = capital.link_id.clone();
-        let (plan, order) = entry_plan(entry, &result.sized, account, &capital_id, &mut cursor)?;
+        let (plan, order) = entry_plan(entry, &result.sized, account, &capital_id, cursor)?;
         batch.links.extend(starter.draft.links.iter().cloned());
         batch.links.push(capital);
         batch.links.push(order);
@@ -5463,13 +5728,6 @@ pub fn plan_starters(
             starter: result.starter,
         });
     }
-    let record = allocation.record();
-    batch.allocation = Some(AllocationCommit {
-        allocation_id: format!("allocation:{}", record.input_digest),
-        decided_at_ns: now,
-        record,
-    });
-    *seq = cursor;
     Ok(batch)
 }
 
@@ -6268,7 +6526,8 @@ fn size_starter_x(
 
 /// One arbitrated batch, as a refused request is judged against it.
 struct Contest<'a> {
-    prepared: &'a [Prepared<'a>],
+    /// The arbitrated requests' drafts, in the allocation's order.
+    entries: &'a [&'a Prepared<'a>],
     requests: &'a [ArbitrationRequest],
     allocation: &'a Allocation,
     snapshot: &'a AccountSnapshot,
@@ -6306,7 +6565,7 @@ impl Contest<'_> {
             .ok_or_else(|| {
                 internal("granted alone and refused in the batch with no earlier grant")
             })?;
-        self.prepared
+        self.entries
             .iter()
             .find(|entry| entry.intent_id == earlier)
             .map(|entry| Some(entry.draft.candidate_id.clone()))

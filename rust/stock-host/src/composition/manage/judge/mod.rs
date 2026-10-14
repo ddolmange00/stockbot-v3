@@ -66,8 +66,8 @@ use stock_features::{
 };
 use stock_judge::catalogue::{Catalogue, NameKind};
 use stock_judge::machines::{
-    Candidate, Entry, Exit, Extended, Gate, Invalid, Ladder, LadderRearm, Pm, Scenario, ZoneAdd,
-    ZoneResist, ZoneSupport, ZoneTp,
+    Arbitration, Candidate, Entry, Exit, Extended, Gate, Invalid, Ladder, LadderRearm, Pm,
+    Scenario, ZoneAdd, ZoneResist, ZoneSupport, ZoneTp,
 };
 use stock_judge::{AtomMatrix, Cell, Decisions, Machine, MatrixInputBuilder, Outcome, TableSet};
 use stock_strategy::eval::{Column, Kleene};
@@ -365,6 +365,23 @@ impl Judgment {
             )));
         }
         reads.insert((Gate::ID, "request"), read);
+        // One account's tick in one arbitration (`plan::arbitration`, A7).
+        let predicates = set
+            .arbitration
+            .predicates_for(Some(crate::composition::plan::arbitration::ARBITRATE));
+        let read = resolve::<crate::composition::plan::arbitration::ArbCtx>(
+            catalogue,
+            Arbitration::ID,
+            crate::composition::plan::arbitration::ARBITRATE,
+            predicates,
+        )?;
+        reads.insert(
+            (
+                Arbitration::ID,
+                crate::composition::plan::arbitration::ARBITRATE,
+            ),
+            read,
+        );
         // The venue's refusal of a candidate's own entry: the session's latch (`t0r`).
         let predicates = set
             .gate

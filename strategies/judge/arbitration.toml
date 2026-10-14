@@ -6,13 +6,14 @@
 # triggers and starters meet. The ordering and the allocation (stock-position arbitrate: one
 # snapshot, the four denial axes in that order, all or nothing) are the kernel's computation;
 # the rows map its result for each request. A refused trigger is released with its code, a
-# starter's refusal written STARTER_REFUSED(<code>) (the effector, as for the gate); a denial is
+# starter's refusal written STARTER_REFUSED(<code>) (the effector, as for the gate; a starter past
+# the budget, a2s, is skipped with no record - its code is the skip's); a denial is
 # one no-trade row CAPITAL_DENY carrying the denial and, when the request alone would have been
 # granted, COMPETING_OPPORTUNITY. A granted request goes to the effector's plan and order.
 
 [table]
 machine = "arbitration"
-version = "arbitration.2026-10-14.1"
+version = "arbitration.2026-10-14.2"
 events = ["arbitrate"]
 
 [[row]]
@@ -33,6 +34,7 @@ code = "INSTRUMENT_TAKEN"
 id = "a2s"
 event = "arbitrate"
 when = "class_starter AND beyond_frame_budget"
+code = "OUTBOX_BACKPRESSURE"
 
 [[row]]
 id = "a2"
