@@ -22,6 +22,8 @@ pub struct FakeHttp {
     pub answers: BTreeMap<String, Result<Value, &'static str>>,
     /// URL → POST body → answer (Hyperliquid's info endpoint is one URL).
     pub posts: BTreeMap<(String, String), Result<Value, &'static str>>,
+    /// URL → text body (feeds), or the failure's exception name.
+    pub texts: BTreeMap<String, Result<String, &'static str>>,
     /// Every call made, `GET url?query` / `POST url body`.
     pub calls: Arc<Mutex<Vec<String>>>,
 }
@@ -73,6 +75,52 @@ impl PublicJson for FakeHttp {
             self.posts.get(&(url.to_owned(), body.to_string())),
             &format!("{url} {body}"),
         );
+        async move { answer }
+    }
+
+    fn get_text(
+        &self,
+        url: &str,
+        params: &[(&str, &str)],
+        _timeout: Duration,
+    ) -> impl std::future::Future<Output = Result<String, PublicHttpError>> + Send {
+        let query: Vec<String> = params.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        if let Ok(mut calls) = self.calls.lock() {
+            calls.push(format!("TEXT {url}?{}", query.join("&")));
+        }
+        let answer = match self.texts.get(url) {
+            Some(Ok(body)) => Ok(body.clone()),
+            Some(Err(kind)) => Err(PublicHttpError {
+                kind,
+                detail: url.to_owned(),
+            }),
+            None => Err(PublicHttpError {
+                kind: "ConnectError",
+                detail: format!("no recorded text for {url}"),
+            }),
+        };
+        async move { answer }
+    }
+
+    /// A keyed call answers by URL as [`PublicJson::get_json`]; the recorded call names the
+    /// query keys and the header names only (a test can assert no key value is ever echoed).
+    fn get_json_keyed(
+        &self,
+        url: &str,
+        params: &[(&str, &str)],
+        headers: &[(&str, &str)],
+        _timeout: Duration,
+    ) -> impl std::future::Future<Output = Result<Value, PublicHttpError>> + Send {
+        let keys: Vec<&str> = params.iter().map(|(k, _)| *k).collect();
+        let names: Vec<&str> = headers.iter().map(|(k, _)| *k).collect();
+        if let Ok(mut calls) = self.calls.lock() {
+            calls.push(format!(
+                "KEYED {url}?{} [{}]",
+                keys.join("&"),
+                names.join(",")
+            ));
+        }
+        let answer = Self::answer(self.answers.get(url), url);
         async move { answer }
     }
 }

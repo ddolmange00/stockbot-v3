@@ -2,12 +2,16 @@
 //!
 //! ```text
 //! stock-surface desk-collect --observe-dir <data/observe> --state-dir <data/state>
+//!     --config-dir <repo config> [--producer-env-file <producer env file>]
 //!     [--env-file <quote env file> --token-cache-dir <the running collector's cache dir>]
 //!     [--rest-rate 8]
 //! ```
 //!
-//! One run: the due axes fetched and published to `<observe-dir>/desk_sections.sqlite`, one JSON
-//! line on stdout (`revision`, `changed`, `fetched`, `elapsed_ms`). Without `--env-file` the KIS
+//! One run: the due network axes fetched and published to `<observe-dir>/desk_sections.sqlite`,
+//! then the due market-data axes ([`super::market_data`]) written below `<state-dir>`; one JSON
+//! line on stdout (`revision`, `changed`, `fetched`, `market_data`, `elapsed_ms`). The producer
+//! env file is read for its five producer keys only ([`super::producer`]); without it the keyed
+//! market-data axes say so. Without `--env-file` the KIS
 //! axes say there is no quote client, as the Python ones did without quote credentials; with it,
 //! `--token-cache-dir` is required (the app key's one token is shared through that cache —
 //! `stock_stream::rest`). The env file is read by the quote-only loader
@@ -40,6 +44,10 @@ pub struct DeskCollectArgs {
     pub token_cache_dir: Option<PathBuf>,
     /// `--rest-rate`: this process's calls per second of the app key's budget.
     pub rest_rate: Option<u32>,
+    /// `--config-dir`: the repository's `config` directory (the market-data registries).
+    pub config_dir: PathBuf,
+    /// `--producer-env-file`: the producer keys of the market-data axes; `None` = none.
+    pub producer_env_file: Option<PathBuf>,
 }
 
 impl DeskCollectArgs {
@@ -51,7 +59,7 @@ impl DeskCollectArgs {
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<DeskCollectArgs, DeskError> {
         let usage = |reason: String| DeskError::Config(reason);
         let mut parsed = DeskCollectArgs::default();
-        let (mut observe, mut state) = (None, None);
+        let (mut observe, mut state, mut config) = (None, None, None);
         let mut iter = args.into_iter();
         while let Some(flag) = iter.next() {
             let mut value = |name: &str| {
@@ -61,6 +69,10 @@ impl DeskCollectArgs {
             match flag.as_str() {
                 "--observe-dir" => observe = Some(PathBuf::from(value("--observe-dir")?)),
                 "--state-dir" => state = Some(PathBuf::from(value("--state-dir")?)),
+                "--config-dir" => config = Some(PathBuf::from(value("--config-dir")?)),
+                "--producer-env-file" => {
+                    parsed.producer_env_file = Some(PathBuf::from(value("--producer-env-file")?));
+                }
                 "--env-file" => parsed.env_file = Some(PathBuf::from(value("--env-file")?)),
                 "--token-cache-dir" => {
                     parsed.token_cache_dir = Some(PathBuf::from(value("--token-cache-dir")?));
@@ -82,6 +94,7 @@ impl DeskCollectArgs {
         }
         parsed.observe_dir = observe.ok_or_else(|| usage("--observe-dir is required".into()))?;
         parsed.state_dir = state.ok_or_else(|| usage("--state-dir is required".into()))?;
+        parsed.config_dir = config.ok_or_else(|| usage("--config-dir is required".into()))?;
         if parsed.env_file.is_some() && parsed.token_cache_dir.is_none() {
             return Err(usage(
                 "--token-cache-dir is required with --env-file: the app key's token is shared \
@@ -142,8 +155,13 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
             calendar,
             Arc::new(chrono::Utc::now),
         );
+        ctx.config_dir = args.config_dir.clone();
+        if let Some(path) = &args.producer_env_file {
+            ctx.producer = super::producer::ProducerKeys::read(path);
+        }
         let store = DeskStore::in_observe_dir(&args.observe_dir);
         let (receipt, fetched) = super::run_desk_collect(&mut ctx, &store).await?;
+        let market_data = super::market_data::run_market_data(&mut ctx).await?;
         Ok::<_, DeskError>(serde_json::json!({
             "service": "stock-surface",
             "mode": "desk-collect",
@@ -152,6 +170,8 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
             "changed": receipt.changed,
             "fetched": fetched,
             "kis": ctx.kis_missing.as_deref().map_or("ready", |_| "absent"),
+            "market_data": market_data,
+            "producer_keys": ctx.producer.missing.as_deref().map_or("read", |_| "absent"),
             "elapsed_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         }))
     });
@@ -175,18 +195,36 @@ mod tests {
         DeskCollectArgs::parse(list.iter().map(|arg| (*arg).to_owned()))
     }
 
-    /// The directories are required; an env file needs the shared token cache.
+    /// The directories are required; an env file needs the shared token cache; the producer env
+    /// file is optional.
     #[test]
     fn the_arguments_of_a_run() {
-        let ok = args(&["--observe-dir", "o", "--state-dir", "s"]).expect("parsed");
-        assert_eq!((ok.observe_dir, ok.env_file), (PathBuf::from("o"), None));
-        assert!(args(&["--state-dir", "s"]).is_err());
-        assert!(args(&["--observe-dir", "o", "--state-dir", "s", "--env-file", "q"]).is_err());
-        let keyed = args(&[
+        let base = [
             "--observe-dir",
             "o",
             "--state-dir",
             "s",
+            "--config-dir",
+            "c",
+        ];
+        let with = |extra: &[&str]| args(&[&base[..], extra].concat());
+        let ok = with(&[]).expect("parsed");
+        assert_eq!(
+            (
+                ok.observe_dir,
+                ok.config_dir,
+                ok.env_file,
+                ok.producer_env_file
+            ),
+            (PathBuf::from("o"), PathBuf::from("c"), None, None)
+        );
+        assert!(args(&["--state-dir", "s", "--config-dir", "c"]).is_err());
+        assert!(
+            args(&["--observe-dir", "o", "--state-dir", "s"]).is_err(),
+            "--config-dir"
+        );
+        assert!(with(&["--env-file", "q"]).is_err());
+        let keyed = with(&[
             "--env-file",
             "q",
             "--token-cache-dir",
@@ -196,16 +234,8 @@ mod tests {
         ])
         .expect("parsed");
         assert_eq!(keyed.rest_rate, Some(6));
-        assert!(
-            args(&[
-                "--observe-dir",
-                "o",
-                "--state-dir",
-                "s",
-                "--rest-rate",
-                "40"
-            ])
-            .is_err()
-        );
+        let producer = with(&["--producer-env-file", "p"]).expect("parsed");
+        assert_eq!(producer.producer_env_file, Some(PathBuf::from("p")));
+        assert!(with(&["--rest-rate", "40"]).is_err());
     }
 }

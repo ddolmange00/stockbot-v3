@@ -1,8 +1,11 @@
 //! Keyless public JSON over HTTPS: the desk's market axes (Yahoo chart, Binance and Bybit
 //! public market data, Hyperliquid's info endpoint — `stock_host::desk_collect`).
 //!
-//! No credential is ever sent: a call carries only its URL, its query and, for a POST, its JSON
-//! body. One client (one connection pool) serves a run. A failure is a [`PublicHttpError`] whose
+//! No credential is sent by [`PublicHttp::get_json`], [`PublicHttp::post_json`] or
+//! [`PublicHttp::get_text`]: a call carries only its URL, its query and, for a POST, its JSON
+//! body. [`PublicHttp::get_json_keyed`] is the one call that carries a producer API key (the
+//! desk's market-data axes: Naver, DART, Finnhub, FRED); its errors name a status or a transport
+//! kind, never the query or a header. One client (one connection pool) serves a run. A failure is a [`PublicHttpError`] whose
 //! [`PublicHttpError::kind`] names the failure as the Python desk axes name the `httpx`
 //! exception they caught (`type(exc).__name__` in their blank reasons), so a reason reads the
 //! same whichever process collected it.
@@ -120,9 +123,62 @@ impl PublicHttp {
         Self::answer(sent).await
     }
 
-    async fn answer(
-        sent: Result<reqwest::Response, reqwest::Error>,
+    /// `GET url?params` within `timeout`: the text body of a 2xx answer (an RSS or Atom feed, a
+    /// page). Keyless, as [`PublicHttp::get_json`].
+    ///
+    /// # Errors
+    ///
+    /// A transport failure, a non-2xx status (`HTTPStatusError`), a body that is not UTF-8
+    /// (`DecodingError`).
+    pub async fn get_text(
+        &self,
+        url: &str,
+        params: &[(&str, &str)],
+        timeout: Duration,
+    ) -> Result<String, PublicHttpError> {
+        let url = if params.is_empty() {
+            url.to_owned()
+        } else {
+            format!("{url}?{}", crate::rest::query(params))
+        };
+        let sent = self.client.get(&url).timeout(timeout).send().await;
+        let bytes = Self::body(sent).await?;
+        String::from_utf8(bytes).map_err(|error| PublicHttpError {
+            kind: "DecodingError",
+            detail: error.utf8_error().to_string(),
+        })
+    }
+
+    /// `GET url?params` with request `headers` within `timeout`: the JSON body of a 2xx answer.
+    /// This is the one call that may carry a credential — a producer API key in the query
+    /// (`crtfc_key`, `token`, `api_key`) or a header (`X-Naver-Client-Id`). No error names the
+    /// URL's query or a header value ([`reqwest::Error::without_url`], status code only).
+    ///
+    /// # Errors
+    ///
+    /// As [`PublicHttp::get_json`].
+    pub async fn get_json_keyed(
+        &self,
+        url: &str,
+        params: &[(&str, &str)],
+        headers: &[(&str, &str)],
+        timeout: Duration,
     ) -> Result<Value, PublicHttpError> {
+        let url = if params.is_empty() {
+            url.to_owned()
+        } else {
+            format!("{url}?{}", crate::rest::query(params))
+        };
+        let mut request = self.client.get(&url).timeout(timeout);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        Self::answer(request.send().await).await
+    }
+
+    async fn body(
+        sent: Result<reqwest::Response, reqwest::Error>,
+    ) -> Result<Vec<u8>, PublicHttpError> {
         let response = sent.map_err(transport)?;
         let status = response.status();
         if !status.is_success() {
@@ -131,7 +187,13 @@ impl PublicHttp {
                 detail: format!("status {}", status.as_u16()),
             });
         }
-        let bytes = response.bytes().await.map_err(transport)?;
+        Ok(response.bytes().await.map_err(transport)?.to_vec())
+    }
+
+    async fn answer(
+        sent: Result<reqwest::Response, reqwest::Error>,
+    ) -> Result<Value, PublicHttpError> {
+        let bytes = Self::body(sent).await?;
         serde_json::from_slice(&bytes).map_err(|error| PublicHttpError {
             kind: "JSONDecodeError",
             detail: error.to_string(),
