@@ -16,7 +16,8 @@
                   maturin into <WheelRoot>\<release>); desk dist into a staging dir; C:\stock\src checked out at the
                   release commit
     b  quiet      disable "\STOCK\STOCK Stack watchdog", "\STOCK\STOCK Data desk_sections" (registered by hand
-                  2026-10-04 23:07) and "\STOCK\STOCK Data desk_collect" (2026-10-14) - both read runtime.sqlite
+                  2026-10-04 23:07) and "\STOCK\STOCK Data desk_collect" (2026-10-14) - the first reads
+                  runtime.sqlite, the second runs bin\stock-surface.exe, which f replaces
     c  processes  no runner/desk process (stops the enabled standalone collector / Toss reader - started again
                   when the run ends - and the desk serve only with -StopDesk)
     d  backup     SQLite backup API -> C:\stock\backup\pre-deploy-<stamp>\ (size, sha256, quick_check, and the
@@ -1359,7 +1360,8 @@ function Step-B-Quiet {
         }
         Log "desk_sections disabled (was $($ds.State))"
     }
-    # desk_collect (2026-10-14) reads runtime.sqlite too (kr_earnings' held symbols): off the same way.
+    # desk_collect (2026-10-14) reads no runner state (kr_earnings reads the analysis lake) but runs
+    # bin\stock-surface.exe every minute, which f replaces: off the same way.
     $dc = Get-TaskOrNull $TaskDeskCollect.Path $TaskDeskCollect.Name
     if ($dc) {
         if (-not (Get-DeployState).desk_collect_state) { Set-DeployState 'desk_collect_state' ([string]$dc.State) }

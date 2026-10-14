@@ -10,10 +10,9 @@ use std::path::Path;
 use stock_stream::config::EnvFile;
 
 /// The only names this process reads from the producer env file.
-pub const PRODUCER_KEYS: [&str; 5] = [
+pub const PRODUCER_KEYS: [&str; 4] = [
     "NAVER_CLIENT_ID",
     "NAVER_CLIENT_SECRET",
-    "DART_API_KEY",
     "FINNHUB_API_KEY",
     "FRED_API_KEY",
 ];
@@ -21,7 +20,7 @@ pub const PRODUCER_KEYS: [&str; 5] = [
 /// The producer keys of one run (a blank value is no key, as `settings.get(...) or None`).
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct ProducerKeys {
-    values: [Option<String>; 5],
+    values: [Option<String>; 4],
     /// Why there are none at all (`--producer-env-file` not given, unreadable).
     pub missing: Option<String>,
 }
@@ -90,10 +89,10 @@ impl ProducerKeys {
 mod tests {
     use super::*;
 
-    /// Only the five names are held: a file that also carries trading and account names yields
+    /// Only the four names are held: a file that also carries trading and account names yields
     /// the producer keys, and no other value appears in the keys, their `Debug` or a lookup.
     #[test]
-    fn only_the_five_producer_names_are_read() {
+    fn only_the_four_producer_names_are_read() {
         let dir = std::env::temp_dir().join(format!(
             "stock-host-producer-keys-{}-{}",
             std::process::id(),
@@ -114,7 +113,11 @@ mod tests {
         let keys = ProducerKeys::read(&path);
         assert_eq!(keys.get("NAVER_CLIENT_ID"), Some("naver-id-value"));
         assert_eq!(keys.get("NAVER_CLIENT_SECRET"), Some("naver secret value"));
-        assert_eq!(keys.get("DART_API_KEY"), Some("dart-key-value"));
+        assert_eq!(
+            keys.get("DART_API_KEY"),
+            None,
+            "kr_earnings reads the lake: DART is no producer key of this process"
+        );
         assert_eq!(keys.get("FINNHUB_API_KEY"), None, "blank = no key");
         assert_eq!(keys.get("FRED_API_KEY"), None);
         assert_eq!(
@@ -125,12 +128,7 @@ mod tests {
         let env = EnvFile::read_only(&path, &PRODUCER_KEYS).expect("read");
         assert_eq!(
             env.keys(),
-            [
-                "DART_API_KEY",
-                "FINNHUB_API_KEY",
-                "NAVER_CLIENT_ID",
-                "NAVER_CLIENT_SECRET"
-            ]
+            ["FINNHUB_API_KEY", "NAVER_CLIENT_ID", "NAVER_CLIENT_SECRET"]
         );
         let shown = format!("{keys:?} {env:?}");
         for secret in [

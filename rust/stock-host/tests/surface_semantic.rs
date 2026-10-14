@@ -167,7 +167,12 @@ fn briefing_outputs(repo: &LegacyRepo, overlay: &SemanticOverlay) -> (ModelOutpu
     let s = &importer.sources;
     let names = NameIndex::build(&s.kr_master.outcome, &s.us_master.outcome);
     let view = View::new(&ctx, &names).with_semantic(overlay);
-    (briefing::calendar(&view), briefing::event_radar(&view))
+    // The runner's KR interest: every symbol of the fixture's earnings calendar.
+    let kr_interest = ["005930", "000660", "035720"].map(String::from);
+    (
+        briefing::calendar(&view, &kr_interest),
+        briefing::event_radar(&view),
+    )
 }
 
 /// `(calendar, event radar)` data of one tick joined with `overlay`.

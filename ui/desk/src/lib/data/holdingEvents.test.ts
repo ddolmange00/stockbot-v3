@@ -103,6 +103,21 @@ describe('브리핑 G 보유 일정 표지 — 서버 값만 옮긴다', () => {
     expect(v.notes.find((n) => n.axis === 'earnings')?.line).toBe('실적일 지연 — 실적 캘린더 기준일 2023-11-10 — 3일 넘게 갱신되지 않음');
   });
 
+  it('실적일 일부: 제출일 없는 보유 종목마다 서버 원인을 레지스트리 말로 붙인다', () => {
+    const a = env(GOLDEN_HOLDING_EVENTS.kr);
+    a.data.axes.earnings.status = 'PARTIAL';
+    a.data.axes.earnings.blank_reason = '보유 1종목의 다음 정기보고서 제출일이 없음(000660)';
+    a.data.axes.earnings.uncovered_symbols = ['000660'];
+    a.data.axes.earnings.uncovered_causes = { '000660': { owner: 'collect', code: 'COLLECT_FISCAL_MONTH_MISSING', args: {} } };
+    const d = parseHoldingEvents(a).data;
+    expect(d.axes.earnings.uncovered_causes['000660'].code).toBe('COLLECT_FISCAL_MONTH_MISSING');
+    const v = holdingEventsView(d);
+    if (v.state !== 'ready') throw new Error('ready 기대');
+    const line = v.notes.find((n) => n.axis === 'earnings')?.line ?? '';
+    expect(line).toContain('(000660 결산월 원천 없음 — 다음 정기보고서 제출일을 추정하지 않음)');
+    expect(line).not.toContain('uncovered');
+  });
+
   it('미장: 보유 0 — 표지 없음, 미지원·원천 없음 축은 사유로', () => {
     const v = holdingEventsView(parseHoldingEvents(env(GOLDEN_HOLDING_EVENTS.us)).data);
     if (v.state !== 'ready') throw new Error('ready 기대');

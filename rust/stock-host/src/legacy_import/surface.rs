@@ -30,7 +30,7 @@
 //! * `us_market` — `index_live`, `futures_live`, `quotes`, `sectors`,
 //!   `sectors_live`, `econ_calendar`, `earnings`, `news`, `kst_date` and its
 //!   timestamps.
-//! * `kr_earnings.rows` (the calendar columns) with the non-statutory count,
+//! * `kr_earnings.by_symbol` (the calendar columns per symbol) with the non-statutory count,
 //!   `benchmark_race.series[].{basis,name,key}`,
 //!   `watchlist.rows[].current_price_stale` — the three inputs of
 //!   `surface_reader._fallbacks_in_use` (the watchlist rows are also kept,
@@ -189,7 +189,7 @@ pub enum RowsDigest {
     /// The section has no row summary, or the list was absent / not a list.
     #[default]
     None,
-    /// `kr_earnings.rows`: object rows whose `basis` is not `"statutory"`.
+    /// `kr_earnings.by_symbol`: object rows whose `basis` is not `"statutory"`.
     EstimatedEarnings(usize),
     /// `benchmark_race.series`: `str(name or key or "")` of every object
     /// series whose `basis` is `"US_CLOSE_USD_UNCONVERTED"`, empty names included.
@@ -503,7 +503,7 @@ fn spec(name: &str) -> Spec {
         "kr_earnings" => (
             false,
             &[("kst_date", Whole), ("source", Whole)],
-            Some(("rows", RowKind::Earnings)),
+            Some(("by_symbol", RowKind::Earnings)),
         ),
         "benchmark_race" => (false, &[], Some(("series", RowKind::Series))),
         "watchlist" => (false, &[], Some(("rows", RowKind::Watchlist))),
@@ -1291,7 +1291,10 @@ impl<'de> DeserializeSeed<'de> for RowsSeed {
     type Value = (RowsDigest, Option<Value>);
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        deserializer.deserialize_any(RowsVisitor(self.0))
+        match self.0 {
+            RowKind::Earnings => deserializer.deserialize_any(EarningsVisitor),
+            kind => deserializer.deserialize_any(RowsVisitor(kind)),
+        }
     }
 }
 
@@ -1307,24 +1310,10 @@ impl<'de> Visitor<'de> for RowsVisitor {
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         use super::py::{or, py_str, truthy, truthy_opt};
         match self.0 {
+            // [`RowsSeed`] hands the earnings map to [`EarningsVisitor`]; never dispatched here.
             RowKind::Earnings => {
-                let mut estimated = 0;
-                let mut kept = Vec::new();
-                while let Some(row) = seq.next_element_seed(PickSeed(EARNINGS_ROW_KEYS))? {
-                    let Some(row) = row else { continue };
-                    if row.get("basis").and_then(Value::as_str) != Some("statutory") {
-                        estimated += 1;
-                    }
-                    kept.push(Value::Object(
-                        row.into_iter()
-                            .map(|(key, value)| (key.to_string(), value))
-                            .collect(),
-                    ));
-                }
-                Ok((
-                    RowsDigest::EstimatedEarnings(estimated),
-                    Some(Value::Array(kept)),
-                ))
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok((RowsDigest::None, None))
             }
             RowKind::Series => {
                 let mut names = Vec::new();
@@ -1364,6 +1353,46 @@ impl<'de> Visitor<'de> for RowsVisitor {
     }
 
     non_seq_values!((RowsDigest::None, None));
+}
+
+/// `kr_earnings.by_symbol` (`kr_earnings_calendar.v2`: every KR instrument by symbol): each row
+/// reduced to [`EARNINGS_ROW_KEYS`] under its symbol (a non-object row is dropped), and the
+/// non-statutory count.
+struct EarningsVisitor;
+
+impl<'de> Visitor<'de> for EarningsVisitor {
+    type Value = (RowsDigest, Option<Value>);
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("rows by symbol")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut estimated = 0;
+        let mut kept = Map::new();
+        while let Some(Key(symbol)) = map.next_key()? {
+            let Some(row) = map.next_value_seed(PickSeed(EARNINGS_ROW_KEYS))? else {
+                continue;
+            };
+            if row.get("basis").and_then(Value::as_str) != Some("statutory") {
+                estimated += 1;
+            }
+            kept.insert(
+                symbol,
+                Value::Object(
+                    row.into_iter()
+                        .map(|(key, value)| (key.to_string(), value))
+                        .collect(),
+                ),
+            );
+        }
+        Ok((
+            RowsDigest::EstimatedEarnings(estimated),
+            Some(Value::Object(kept)),
+        ))
+    }
+
+    non_map_values!((RowsDigest::None, None));
 }
 
 /// Parses one export held in memory (read whole and closed first). A
@@ -1420,7 +1449,7 @@ mod tests {
             "auto": {"details": {"a": [1, 2, 3]}, "error": null},
             "candidate_transition_events": [1, 2, {"x": 1}],
             "instrument_workspaces": {"errors": [{"symbol": "005930", "detail": "bad", "big": [1]}, "text", {"code": "X"}]},
-            "kr_earnings": {"rows": [{"basis": "statutory"}, {"basis": "pattern"}, {}, 7]},
+            "kr_earnings": {"by_symbol": {"a": {"basis": "statutory"}, "b": {"basis": "pattern"}, "c": {}, "d": 7}},
             "benchmark_race": {"series": [{"basis": "US_CLOSE_USD_UNCONVERTED", "name": "S&P"},
                                           {"basis": "US_CLOSE_USD_UNCONVERTED", "key": ""}]},
             "watchlist": {"rows": [{"current_price_stale": true}, {"current_price_stale": 0}]},
@@ -1508,7 +1537,7 @@ mod tests {
             "candidates": {"count": 2, "items": [{"symbol": "A", "display_rank": 2, "key_levels": {"x": 1}},
                                                  {"symbol": "B", "display_rank": 1}], "top": [{"symbol": "A"}]},
             "external_context_features": {"rows": [{"symbol": "A", "aggregate_score": 60.0, "groups": {"x": 1}}]},
-            "kr_earnings": {"kst_date": "2026-09-23", "rows": [{"symbol": "1", "date": "2026-11-10", "basis": "pattern", "junk": 1}]},
+            "kr_earnings": {"kst_date": "2026-09-23", "by_symbol": {"1": {"symbol": "1", "date": "2026-11-10", "basis": "pattern", "junk": 1}}},
             "sector_flow": {"status": "PARTIAL", "error": null, "errors": [{"code": "E"}], "sectors": []}
         });
         let digest = parse(document.to_string().as_bytes()).unwrap();
@@ -1568,8 +1597,8 @@ mod tests {
         let earnings = digest.section("kr_earnings").unwrap();
         assert_eq!(earnings.rows, RowsDigest::EstimatedEarnings(1));
         assert_eq!(
-            earnings.fields["rows"],
-            json!([{"symbol": "1", "date": "2026-11-10", "basis": "pattern"}])
+            earnings.fields["by_symbol"],
+            json!({"1": {"symbol": "1", "date": "2026-11-10", "basis": "pattern"}})
         );
         // A whole-kept section still exposes its head fields and errors summary.
         let flow = digest.section("sector_flow").unwrap();

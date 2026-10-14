@@ -180,9 +180,16 @@ def build_world(repo: Path, now_ns: int) -> None:
         "rows": [{"title": "9월 1~20일 수출입 현황", "owner_division": "관세청",
                   "scheduled_at_utc": "2026-09-23T03:00:00+00:00"}],
     })
+    # kr_earnings_calendar.v2 (the Rust desk-collect axis): every KR instrument by symbol; the
+    # runner's holdings and open candidates pick (035720 is in the file, not in the runner's interest).
     _write(state / "kr_earnings_calendar.json", {
-        "generated_at_utc": "2026-09-22T15:00:00+00:00",
-        "rows": [{"symbol": "000660", "date": "2026-09-28", "basis": "past_pattern", "estimated": True}],
+        "schema": "kr_earnings_calendar.v2", "generated_at_utc": "2026-09-22T15:00:00+00:00",
+        "kst_date": "2026-09-23",
+        "by_symbol": {
+            "000660": {"symbol": "000660", "date": "2026-09-28", "basis": "pattern", "estimated": True},
+            "035720": {"symbol": "035720", "date": "2026-09-28", "basis": "statutory", "estimated": True},
+        },
+        "unavailable": {},
     })
 
 
@@ -256,9 +263,14 @@ def test_each_market_tab_reads_its_own_market(tmp_path: Path) -> None:
 
 
 def test_the_phase_changes_what_is_read(tmp_path: Path) -> None:
-    pre = run(tmp_path, "KR", "PRE", "2026-09-22T23:40:00Z")
-    intraday = run(tmp_path, "KR", "INTRADAY", "2026-09-23T02:00:00Z")
-    close = run(tmp_path, "KR", "CLOSE", "2026-09-23T06:50:00Z")
+    db = tmp_path / "rt" / "runtime.sqlite"
+    config = tmp_path / "rt" / "shadow_config.json"
+    _runtime(db, version=17)
+    _shadow_config(config)
+    deployments = ((db.parent, (config,)),)
+    pre = run(tmp_path, "KR", "PRE", "2026-09-22T23:40:00Z", deployments=deployments)
+    intraday = run(tmp_path, "KR", "INTRADAY", "2026-09-23T02:00:00Z", deployments=deployments)
+    close = run(tmp_path, "KR", "CLOSE", "2026-09-23T06:50:00Z", deployments=deployments)
 
     pre_f, live_f, close_f = _facts(pre), _facts(intraday), _facts(close)
     # 장전: the previous session's close, no live print.
@@ -275,6 +287,8 @@ def test_the_phase_changes_what_is_read(tmp_path: Path) -> None:
     assert close_f["kr_index.kr_mkt_kospi_last"]["basis"] == "SESSION_CLOSE"
     assert close_f["kr_index.kr_mkt_kospi_last"]["value"] == 3460.5
     assert any(f.startswith("kr_calendar.earn_") for f in close_f)  # 2026-09-28 = next session
+    # The runner's interest picks: 000660 (its candidate), never 035720 (only in the file).
+    assert "kr_calendar.earn_000660" in close_f and "kr_calendar.earn_035720" not in close_f
     assert not any(f.startswith("kr_calendar.earn_") for f in pre_f)
     # Superseded by the next phase: the close points at the intraday brief, which points at 장전.
     assert close.brief["supersedes"]["phase"] == "INTRADAY"
@@ -476,3 +490,10 @@ def test_kr_sector_flow_facts_name_the_board_when_the_producer_gives_it(tmp_path
     assert labels["kr_flows.0013_foreign_net"] == "전기·전자(코스피) 외국인 순매수(2026-09-22)"
     assert labels["kr_flows.1028_foreign_net"] == "전기·전자(코스닥) 외국인 순매수(2026-09-22)"
     assert labels["kr_flows.0008_foreign_net"] == "화학 외국인 순매수(2026-09-22)"
+
+
+def test_the_earnings_rows_need_the_runners_interest(tmp_path: Path) -> None:
+    """kr_earnings_calendar.v2 holds every KR instrument: without the runner's deployments the brief
+    picks none and says why (lead 6e 2026-10-14 - interest is the runner's own statement)."""
+    close = run(tmp_path, "KR", "CLOSE", "2026-09-23T06:50:00Z")
+    assert not any(f.startswith("kr_calendar.earn_") for f in _facts(close))

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 import sys
 import tempfile
 from datetime import UTC, datetime
@@ -173,8 +174,26 @@ def main() -> None:
         # ── calendar: the fixture schedules + a macro ledger with one released US event
         (state / "kr_macro_calendar.json").write_text(json.dumps(
             {"rows": snapshot["kr_macro_calendar"]["rows"]}, ensure_ascii=False), encoding="utf-8")
+        # kr_earnings_calendar.v2 holds every KR instrument by symbol; the runner's open candidates
+        # pick (one deployment whose candidates are the snapshot's symbols).
+        earnings = snapshot["kr_earnings"]["by_symbol"]
         (state / "kr_earnings_calendar.json").write_text(json.dumps(
-            {"rows": snapshot["kr_earnings"]["rows"]}, ensure_ascii=False), encoding="utf-8")
+            {"schema": "kr_earnings_calendar.v2", "by_symbol": earnings, "unavailable": {}},
+            ensure_ascii=False), encoding="utf-8")
+        runner = root / "runner"
+        runner.mkdir()
+        conn = sqlite3.connect(runner / "runtime.sqlite")
+        conn.executescript(
+            "CREATE TABLE position_state (instrument_id TEXT, updated_at_ns INTEGER, state_json TEXT);"
+            "CREATE TABLE candidate_record (instrument_id TEXT, state TEXT, created_at_ns INTEGER);")
+        conn.executemany("INSERT INTO candidate_record VALUES (?, 'OBSERVING', 0)",
+                         [(f"KR:{symbol}",) for symbol in earnings])
+        conn.commit()
+        conn.close()
+        shadow_config = runner / "shadow_config.json"
+        shadow_config.write_text(json.dumps({"instruments": [
+            {"instrument_id": f"KR:{symbol}", "venue_symbol": {"market": "KR", "symbol": symbol}}
+            for symbol in earnings]}), encoding="utf-8")
         ledger = [
             {"event_id": "US:BLS:CPI:2026-09-11", "kind": "CPI", "country": "US", "unit": "%",
              "scheduled_at_utc": "2026-09-11T12:30:00Z", "released_at_utc": "2026-09-11T12:30:02Z",
@@ -198,7 +217,7 @@ def main() -> None:
                      "raw_sha256": hashlib.sha256(row["event_id"].encode()).hexdigest()} for row in ledger]
         MacroReleaseStore(state / "macro_releases.sqlite3").capture(ledger, receipts)
         calendar.run(classify_fn=classify, state_dir=state, observe_dir=observe, now=NOW, llm=LLM, chat_fn=chat,
-                     release_days=30, log=lambda _m: None)
+                     release_days=30, log=lambda _m: None, deployments=((runner, (shadow_config,)),))
 
         # ── figures: the Fed registry entry over a fixture feed and statement page
         registry = root / "public_figure_sources.json"

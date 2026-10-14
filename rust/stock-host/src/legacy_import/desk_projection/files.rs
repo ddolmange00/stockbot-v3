@@ -287,40 +287,40 @@ pub fn watchlist_news(read: &JsonRead) -> Value {
     })
 }
 
-/// `readers._read_kr_earnings`.
+/// `kr_earnings_calendar.v2` (`desk_collect::kr_earnings`): every KR instrument's next periodic
+/// report by symbol and the causes of those without one, kept whole — the consumers pick the
+/// symbols they show (the briefing's calendar: the runner's holdings and open candidates).
 pub fn kr_earnings(read: &JsonRead) -> Value {
     if let JsonRead::Broken(reason) = read {
         return json!({
-            "rows": [], "kst_date": null, "status": "BROKEN", "blank_reason": null,
+            "by_symbol": {}, "unavailable": {}, "kst_date": null, "status": "BROKEN",
+            "blank_reason": null,
             "error": py_clip(&format!("kr_earnings 캐시 손상: {reason}"), 300),
         });
     }
     let Some(raw) = read.object() else {
         return json!({
-            "rows": [], "kst_date": null,
-            "blank_reason": "kr_earnings 캐시 없음 — DART_API_KEY 미배선 또는 첫 배치 전",
+            "by_symbol": {}, "unavailable": {}, "kst_date": null,
+            "blank_reason": "kr_earnings 캐시 없음 — desk-collect 의 kr_earnings 첫 실행 전",
         });
     };
-    let rows: Vec<Value> = rows_of(raw.get("rows"))
-        .iter()
-        .filter_map(Value::as_object)
-        .map(|row| {
-            pick(
-                row,
-                &[
-                    "symbol",
-                    "date",
-                    "basis",
-                    "estimated",
-                    "n_samples",
-                    "deadline",
-                ],
-            )
-        })
-        .take(80)
-        .collect();
+    if raw.get("schema").and_then(Value::as_str)
+        != Some(crate::desk_collect::kr_earnings::KR_EARNINGS_CALENDAR_SCHEMA)
+    {
+        return json!({
+            "by_symbol": {}, "unavailable": {}, "kst_date": get(raw, "kst_date"),
+            "blank_reason": "kr_earnings 캐시가 이전 판(후보 목록의 행) — 다음 수집이 종목별 판으로 다시 씀",
+        });
+    }
+    let map = |key: &str| {
+        raw.get(key)
+            .filter(|value| value.is_object())
+            .cloned()
+            .unwrap_or_else(|| json!({}))
+    };
     json!({
-        "rows": rows,
+        "by_symbol": map("by_symbol"),
+        "unavailable": map("unavailable"),
         "kst_date": get(raw, "kst_date"),
         "source": str_only(raw.get("source")),
         "blank_reason": null,

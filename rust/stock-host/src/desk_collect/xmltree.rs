@@ -1,6 +1,6 @@
 //! A small element tree over `quick-xml` (namespaces resolved), read as Python's
-//! `xml.etree.ElementTree` reads a document for the two market-data axes that parse XML: the DART
-//! `CORPCODE.xml` of `kr_earnings` and the RSS / Atom feeds of `public_figures`.
+//! `xml.etree.ElementTree` reads a document for the market-data axis that parses XML: the RSS /
+//! Atom feeds of `public_figures`.
 //!
 //! What ElementTree gives and the axes use: a tag as `{namespace}local` (an unprefixed element
 //! under no default namespace has none; an unprefixed attribute never has one), `.text` = the

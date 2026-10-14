@@ -25,10 +25,8 @@ pub struct FakeHttp {
     /// URL → text body (feeds), or the failure's exception name.
     pub texts: BTreeMap<String, Result<String, &'static str>>,
     /// `url?name=value` → a keyed call's answer, matched on the call's parameters in order before
-    /// [`FakeHttp::answers`] (one URL answering per symbol or query: Naver, DART, Finnhub).
+    /// [`FakeHttp::answers`] (one URL answering per symbol or query: Naver, Finnhub).
     pub by_query: BTreeMap<String, Result<Value, &'static str>>,
-    /// URL → a keyed binary answer (the DART `corpCode.xml` ZIP), or the failure's exception name.
-    pub bytes: BTreeMap<String, Result<Vec<u8>, &'static str>>,
     /// Every call made, `GET url?query` / `POST url body`.
     pub calls: Arc<Mutex<Vec<String>>>,
 }
@@ -130,31 +128,6 @@ impl PublicJson for FakeHttp {
             .find_map(|(name, value)| self.by_query.get(&format!("{url}?{name}={value}")))
             .or_else(|| self.answers.get(url));
         let answer = Self::answer(found, url);
-        async move { answer }
-    }
-
-    /// A keyed binary call answers from [`FakeHttp::bytes`]; recorded as `BYTES url?keys`.
-    fn get_bytes_keyed(
-        &self,
-        url: &str,
-        params: &[(&str, &str)],
-        _timeout: Duration,
-    ) -> impl std::future::Future<Output = Result<Vec<u8>, PublicHttpError>> + Send {
-        let keys: Vec<&str> = params.iter().map(|(k, _)| *k).collect();
-        if let Ok(mut calls) = self.calls.lock() {
-            calls.push(format!("BYTES {url}?{}", keys.join("&")));
-        }
-        let answer = match self.bytes.get(url) {
-            Some(Ok(body)) => Ok(body.clone()),
-            Some(Err(kind)) => Err(PublicHttpError {
-                kind,
-                detail: url.to_owned(),
-            }),
-            None => Err(PublicHttpError {
-                kind: "ConnectError",
-                detail: format!("no recorded bytes for {url}"),
-            }),
-        };
         async move { answer }
     }
 }
