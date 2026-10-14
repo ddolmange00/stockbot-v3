@@ -365,7 +365,8 @@ pub(super) fn raise(
 
 /// Judges `add` through the gate table and, passed, sends it (`emit_add`: the reducer's dry run
 /// against what the frozen 1R has left, the account's free cash) — what became of it. A hold is
-/// the caller's to record (the main entry releases its trigger under it).
+/// the caller's to record (the main entry releases its trigger under it); no row an add reaches
+/// asks a working sell to cancel first (that is a protective request's, g17p).
 pub(super) fn add(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
