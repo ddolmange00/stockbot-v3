@@ -57,20 +57,21 @@
 | `mfe_r_ge` | `high_since_fill >= mfe_line` · L = `avg + ⌊r_ppm·risk/10⁶⌋`, risk = avg − 처음 손절 | Fixed | 체결 이후 봉 최고가 | — | 완료 봉 | skip(risk ≤ 0 → 거짓, 지금과 같음) | F·닻 + L | PM:453 (불타기·giveback 은 `mark` 기준 — §5 V5) |
 | `session_structure_low_m3` (수준 특징, A10) | 첫 세션(닻 = 첫 체결의 날)의 M1 → M3 롤업 최신 확정 프랙털 저점(k = `pivot_bars`), 없으면 그 세션 M3 최저 | Fixed | M3(M1 롤업), 첫 세션 | M3 1 봉 | 완료 봉 · 첫 세션이 끝난 뒤 | skip+note · `MOM_DAY_LOW:M1_LANE_EMPTY`(A11) | F·닻 — 고정 `freeze(mom_day_low)` 은 판단 층 | M:5201·5230 |
 
-## 2. 데이터·시장 상태 (de §6-2) — 전부 F 불 열, U 는 '원천 모름'
+## 2. 데이터·시장 상태 (de §6-2) — 상태는 Code 값 열, 불 술어는 판단 층이 한 번 정의 (de S4f 제안 합의, 2026-10-14)
+
+같은 사실에 쓰임마다 U 의 뜻이 다르다(VI: 관문은 모름 = 보류, 회수 시계는 Active 만 회수, 피라미드 회수는 모름도 회수). 그래서 특징 층은 상태를 **닫힌 코드 집합의 Code 열**로 내고, `truth_fresh := truth_state == 'MATCHED'` 같은 불 술어는 판단 층 술어 목록에 한 번만 둔다(이름 `truth_fresh`·`vi_active`·`vi_recent` 는 그대로). 코드 집합은 stock-reasons 에 값 영역으로 등록한다. 코드를 만드는 문턱(`quote_max_age` 30 s, `vi_resume_ns` 60 s)은 쓰임마다 같은 값 하나라 **열 키의 매개변수**로 레지스트리에 적는다 — 다른 문턱이 필요한 쓰임이 생기면 다른 열 키다. 값 없음(행을 못 읽음) = U.
 
 | 술어 | 정의 | 값 타입 | 원천·창 | 지식 시각 | U 의미 · 원인 | 지금 위치 |
 |---|---|---|---|---|---|---|
-| `truth_fresh` | 열 직접: execution_truth `MATCHED` ∧ observed ≤ now ≤ valid_until | Bool | 브로커 대조 행(계좌×종목) | observed_at | hold · `TRUTH_MISSING/LAPSED/DIVERGED/RECOVERING/UNREADABLE` → `INPUT_*{execution_truth}` 별칭 | durable/runner.rs:160 · P:2888 |
-| `quote_fresh` | 열 직접: 나이 ≤ `quote_max_age`(P, 30 s) ∧ as_of ≤ now | Bool | live.quote | 관측 시각 | hold · `INPUT_STALE{quote}` / 미래 시각 `INPUT_MISSING` | R:3143 · P:2738 |
-| `quote_healthy` | 열 직접: 품질 Healthy | Bool | live.quote | 관측 시각 | hold · `INPUT_{품질}{quote}` | R:3143 |
+| `truth_state` | 값 열: `MATCHED`(대조 일치 ∧ observed ≤ now ≤ valid_until) · `LAPSED` · `MISSING` · `DIVERGED` · `RECOVERING` · `UNREADABLE` | Code | 브로커 대조 행(계좌×종목) | observed_at | 행을 못 읽음 = 값 없음 → 판단 층 `truth_fresh` U = hold. 진입 거절 코드 `TRUTH_*` 그대로 | durable/runner.rs:160 · P:2888 |
+| `quote_state` | 값 열: `USABLE` · `ABSENT` · `AHEAD`(미래 시각) · `STALE`(나이 > `quote_max_age` 30 s — 열 키 매개변수) · `UNHEALTHY` — 순서 미래 → 나이 → 품질(plan quote_state = runner QuoteState 와 같은 입력) | Code | live.quote | 관측 시각 | 값 없음 = U. 진입 거절 코드 `QUOTE_*` 그대로 | R:3143 · P:2738 |
 | `market_fresh` | 열 직접: now − 마지막 중대 시장 사건 < `market_stale_ns`(P: 신규 위험 15분 · 재량 청산 30분 — 열 키의 매개변수) | Bool | `execution_market_event_ns` | 사건 시각 | hold · 없음/미래 = `INPUT_STALE{market_event}` | R:7227 · P:2704 · M:6689 · PF:879–881 |
-| `vi_active` | 열 직접: VI 상태 Active | Bool | lake `vi_state`(KR, US = 해당 없음 → 능력 술어 `market_has_vi`) | 행 관측 시각, 30 s 넘으면 U | hold · `VI_UNKNOWN:*` → `INPUT_*{vi_state}` | VI:177–223 |
-| `vi_recent` | 열 직접: CLEAR 연속 구간 시작 후 < `vi_resume_ns`(P, 60 s) | Bool | 위와 같음 | 위와 같음 | hold | VI:72·160 |
+| `vi_state` | 값 열: `ACTIVE` · `RESUMING`(CLEAR 시작 뒤 < `vi_resume_ns` 60 s — 열 키 매개변수) · `CLEAR`(VI 없는 시장 포함) · `NO_SOURCE` · `NO_OBSERVATION` · `STALE` · `UNREADABLE` · `LAKE_UNREADABLE`(`vi_hold` 의 `ViUnknown` 그대로) | Code | lake `vi_state` | 행 관측 시각 | 판단 층이 쓰임마다: `vi_active := 'ACTIVE'`, `vi_recent := 'RESUMING'`, 모름 코드의 뜻은 쓰는 행이 정함 | VI:72·160·177–223 |
 | `halted` | 열 직접: 세션 상태 Halted ∨ KS `TRADING_HALT` | Bool | 달력 세션 · kr_status | 관측 시각 | hold | M:6648 · P:2940 |
 | `lower_limit_locked` | `mark <= lower_limit` | Fixed · `lower_limit` F(KR 가격 제한폭: 기준가 × 30 % 를 기준가 호가 단위로 자르고 하한은 위로 맞춤, 정수) | 체결 · 기준가 | — | 받은 시각 | skip(제한폭 없음 → 거짓, 지금과 같음) | M:6615·6507 · OP:75–101 |
 | `upper_limit_known` | 열 직접: 가격 제한폭 계산됨 | Bool | 기준가·CA 상태 | — | U 없음(거짓 원인 `NO_FIXED_LIMIT|NO_REFERENCE_CLOSE|CA_UNRESOLVED|REFERENCE_INVALID` 은 기록) | P:4534·840 |
-| `designation_hard_gate` | 열 직접: 지정 상태 ∈ {MANAGEMENT, INVEST_RISK, INVEST_WARNING, TRADING_HALT, LIQUIDATION} | Bool | lake `kr_status` 결정일(KR) | 관측 시각 | hold · 필드 없음/모르는 코드 `INPUT_UNREADABLE{kr_status}` (Replay 관측 없음 통과 = 계좌 축) | KS:41–200 · P:3001 · R:2701 |
+| `designation_state` | 값 열: 커널 판정(`kr_status::Designation`)의 종류 `BLOCKED` · `CLEAR` · `UNKNOWN` | Code | lake `kr_status` 결정일(KR) | 관측 시각 | 판단 층 `designation_blocked := 'BLOCKED'`, `designation_unknown := 'UNKNOWN'` (Replay 관측 없음 통과 = 계좌 축) | KS:41–200 · P:3001 · R:2701 |
+| `designation_detail` | 값 열(설명 전용, 술어가 읽지 않음): 막는 범주 정렬 `+` 연결(`INVEST_WARNING+MANAGEMENT`), 알림(`INVEST_CAUTION`·`OVERHEAT`)은 `~` 뒤, UNKNOWN 이면 빠진 필드·모르는 코드 | Code | 위와 같음 | 위와 같음 | 결정 기록의 `DESIGNATION_*{범주}` 근거 | KS:78–100 |
 
 ## 3. 진입 (de §6-5) — 개체 = 후보, 닻 = 시나리오 좌표(E·X·H·ready)
 
