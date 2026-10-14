@@ -251,6 +251,20 @@ pub const fn time_in_force(tif: stock_runtime::human::HumanTif) -> TimeInForce {
     }
 }
 
+/// Whether a person's buy may go for `tif` on `market` (§9-3): `DAY` everywhere, `OPG` on KR, `CLS`
+/// on US for a `LIMIT` (`limited`) buy; any other is unplaceable, `TIF_NOT_FOR_MARKET`.
+pub fn order_tif(tif: TimeInForce, market: MarketId, limited: bool) -> Result<(), HumanRefusal> {
+    match (tif, market) {
+        (TimeInForce::Day, _) | (TimeInForce::Opg, MarketId::Kr) => Ok(()),
+        (TimeInForce::Cls, MarketId::Us) if limited => Ok(()),
+        (tif, _) => Err(unplaceable(format!(
+            "TIF_NOT_FOR_MARKET: {} on {}",
+            tif.code(),
+            market.code()
+        ))),
+    }
+}
+
 /// The lot a person's entry of `instrument` opens for `account` when decided at
 /// `decided_at_ns` (`<account>:lot:<candidate>@<ns>#<account>`) — what a resolution of its
 /// handoff names; `<account>:CMD-<command>` when the candidate cannot be named.
@@ -630,17 +644,7 @@ pub fn entry(
             )));
         }
     }
-    match (ask.tif, market) {
-        (TimeInForce::Day, _) | (TimeInForce::Opg, MarketId::Kr) => {}
-        (TimeInForce::Cls, MarketId::Us) if ask.limit.is_some() => {}
-        (tif, _) => {
-            return Err(unplaceable(format!(
-                "TIF_NOT_FOR_MARKET: {} on {}",
-                tif.code(),
-                market.code()
-            )));
-        }
-    }
+    order_tif(ask.tif, market, ask.limit.is_some())?;
     let (limit, reservation, ceiling) = match ask.limit {
         Some(limit) => (limit, limit, None),
         None => {

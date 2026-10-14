@@ -340,6 +340,7 @@ pub(in crate::composition::manage) fn pyramid_add(
         AddPrefix::Lot,
         intent_id,
         evidence,
+        super::super::OrderTerms::MACHINE,
     )? {
         Added::Sent(_) => lot.memory.last_hold = None,
         Added::Held(reason, detail, evidence) => {

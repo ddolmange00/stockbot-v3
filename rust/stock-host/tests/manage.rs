@@ -70,6 +70,8 @@ use stock_host::composition::manage::{
 use stock_host::composition::manage::{
     CORPORATE_ACTION_UNRESOLVED, CorporateFacts, CorporateWatch, LotActionRequest, SUSPECT_WAIT_NS,
 };
+use stock_host::composition::manage::{HumanAddOutcome, HumanAddRequest};
+use stock_host::composition::plan::LiveCaps;
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::composition::{BarStore, TruthView};
 use stock_host::execution::extended_hours;
@@ -8882,4 +8884,139 @@ fn a_human_limit_reduce_rests_at_its_price_and_a_breach_cancels_it_first() {
             HoldReason::ExitWorking
         )]
     );
+}
+
+// ── a person's ADD (§9-3, U5d) ──────────────────────────────────────────────────
+
+/// A person's `ADD` of `qty` at `limit` to `lot`, for the day.
+fn person_add(lot: &Lot, qty: i64, limit: i64) -> HumanAddRequest {
+    HumanAddRequest {
+        command_id: "cmd-add".to_owned(),
+        position_id: lot.position_id.clone(),
+        quantity: shares(qty),
+        limit: price(limit),
+        tif: TimeInForce::Day,
+        confirm_high_value: false,
+        evidence: Vec::new(),
+    }
+}
+
+impl Harness {
+    /// A person's `ADD` at `at` (`ManageRuntime::on_human_add`), its batch absorbed.
+    fn human_add(&mut self, request: &HumanAddRequest, at: i64) -> (ManageBatch, HumanAddOutcome) {
+        self.refresh(at);
+        let session = self.calendar.session_state(at).ok();
+        let (batch, outcome) = self
+            .manage
+            .on_human_add(
+                request,
+                session,
+                &self.calendar,
+                &self.gates,
+                &mut self.seq,
+                pit(at),
+            )
+            .expect("on_human_add");
+        self.absorb(&batch);
+        (batch, outcome)
+    }
+}
+
+/// The code of a refused add.
+fn refused_add(outcome: HumanAddOutcome) -> String {
+    match outcome {
+        HumanAddOutcome::Refused { code, .. } => code,
+        HumanAddOutcome::Sent(intent) => panic!("refused, not sent: {intent}"),
+    }
+}
+
+/// §9-3 U5d: a person's `ADD` to a lot in profit is a `PYRAMID` rung of the shares they asked at
+/// their limit — a `LIMIT` `BUY` for their time in force, actor `HUMAN`, their amount
+/// confirmation on the intent, under `HUMAN_ADD` — and one add at a time.
+#[test]
+fn a_persons_add_is_a_pyramid_rung_of_their_shares_for_their_time_in_force() {
+    let (mut h, lot) = parity();
+    open_gates(&mut h, INSTRUMENT);
+    let at = h.at(0, "10:00:00");
+    h.mark(INSTRUMENT, at, 1_560);
+    let mut request = person_add(&lot, 50, 1_560);
+    request.tif = TimeInForce::Opg;
+    request.confirm_high_value = true;
+    let (batch, outcome) = h.human_add(&request, at + NS);
+    let HumanAddOutcome::Sent(intent) = outcome else {
+        panic!("sent: {outcome:?}");
+    };
+    let (cause, plan) = only_plan(&batch);
+    assert_eq!(cause, Cause::HumanAdd);
+    assert_eq!(order_of(&plan), (Side::Buy, 50, Some(1_560), Purpose::Add));
+    assert_eq!(plan.tif, TimeInForce::Opg);
+    let order = &plan.intents[0];
+    assert_eq!(order.intent_id().as_str(), intent);
+    assert_eq!(
+        order.provenance().map(|provenance| provenance.actor),
+        Some(ActionActor::Human)
+    );
+    assert!(order.high_value_confirmed());
+
+    let (batch, again) = h.human_add(&person_add(&lot, 20, 1_560), at + 2 * NS);
+    assert!(plans(&batch).is_empty());
+    assert_eq!(refused_add(again), "ADD_LIVE", "one add at a time");
+}
+
+/// §9-3 U5d: a person's `ADD` is refused by the lot's own rules, the lot untouched — never cut
+/// down to fit, never cancelling an order for room: not in profit (no 물타기, `AGENTS.md` §2),
+/// more than half the previous leg, a live account's per-order cap the shares do not fit whole,
+/// a sell working beside it, the lot's own entry still working (`PLAN_LIVE` — the person cancels
+/// it, an add never does), a lot management does not hold.
+#[test]
+fn a_persons_add_is_refused_by_the_lots_own_rules_never_cut_or_cancelling() {
+    let (mut h, lot) = parity();
+    open_gates(&mut h, INSTRUMENT);
+    let at = h.at(0, "10:00:00");
+    h.mark(INSTRUMENT, at, 1_480);
+    let (batch, losing) = h.human_add(&person_add(&lot, 50, 1_480), at + NS);
+    assert!(plans(&batch).is_empty());
+    assert_eq!(refused_add(losing), "ADD_REFUSED", "not in profit");
+
+    h.mark(INSTRUMENT, at + 2 * NS, 1_560);
+    let (_, over) = h.human_add(&person_add(&lot, 60, 1_560), at + 3 * NS);
+    assert_eq!(refused_add(over), "ADD_REFUSED", "over half the 100 bought");
+
+    // 46,800 per order leaves 30 of the 50 asked at 1,560.
+    h.account().live_caps = Some(LiveCaps {
+        per_order: Money::new(46_800, 0).expect("cap"),
+        daily_left: Money::new(10_000_000, 0).expect("room"),
+    });
+    let (batch, capped) = h.human_add(&person_add(&lot, 50, 1_560), at + 4 * NS);
+    assert!(plans(&batch).is_empty(), "never cut down to 30");
+    assert_eq!(refused_add(capped), "LIVE_ORDER_NOTIONAL_CAP");
+    h.account().live_caps = None;
+
+    let mut stranger = person_add(&lot, 10, 1_560);
+    stranger.position_id = format!("{ACCOUNT}:lot:nobody");
+    assert_eq!(
+        refused_add(h.human_add(&stranger, at + 5 * NS).1),
+        "LOT_UNKNOWN"
+    );
+
+    // A take-profit working beside it.
+    let (mut h, lot) = parity();
+    open_gates(&mut h, INSTRUMENT);
+    let tp1 = h.bar(0, 1, TP1_BAR);
+    let take_profit = intent_of(&only_plan(&tp1).1);
+    let at = h.at(0, "09:30:05");
+    h.submit(&take_profit, at);
+    h.mark(INSTRUMENT, at + NS, 1_600);
+    let (batch, beside) = h.human_add(&person_add(&lot, 20, 1_600), at + 2 * NS);
+    assert!(cancels(&batch).is_empty(), "nothing cancelled for it");
+    assert_eq!(refused_add(beside), "SELL_WORKING");
+
+    // An entry not filled yet.
+    let mut h = Harness::new(&CANONICAL);
+    let resting = h.open(&CANONICAL, Open::parity("RESTING"));
+    let at = h.at(0, "09:00:02");
+    h.submit(&resting.entry, at);
+    let (batch, unfilled) = h.human_add(&person_add(&resting, 10, 1_500), at + NS);
+    assert!(cancels(&batch).is_empty(), "the person's entry stands");
+    assert_eq!(refused_add(unfilled), "PLAN_LIVE");
 }
