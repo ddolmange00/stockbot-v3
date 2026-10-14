@@ -114,7 +114,7 @@ pub(in crate::composition::manage) fn main_tick(
         entry_intent_id(&candidate, now),
         lot_suffix(lot.lot_id.as_str(), lot.account.account_id())
     );
-    let details = add_details(lot, account, &instrument, &under);
+    let details = add_details(lot, account, &under);
     let added = effect::add(
         work,
         lot,

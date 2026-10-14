@@ -670,7 +670,6 @@ use super::forecast_inputs::indicator_rsi;
 use super::plan::{ADV_PARTICIPATION_BP, entry_intent_id, is_suffixed_lot, lot_suffix};
 use super::scan::{EntryIntentDraft, fact_event_id};
 pub use super::vi::{VI_RESUME_HOLD_NS, ViState, ViUnknown};
-use super::vi::{ViHold, vi_hold};
 use super::{BarStore, CompletedBar, TruthView, bar_timeframe};
 use crate::execution::ExecutionPlan;
 
@@ -11525,18 +11524,6 @@ fn money_of(raw: i128, scale: u8) -> Result<Money, ManageError> {
 fn add_window_open(calendar: &dyn MarketCalendar, now: i64) -> bool {
     let regular = |at: i64| calendar.session_state(at).ok() == Some(SessionState::Regular);
     regular(now) && now.checked_add(ADD_CLOSE_LEAD_NS).is_some_and(regular)
-}
-
-/// The X-3 hold (`vi.rs` [`vi_hold`]) as an add's hold: `VI_ACTIVE` in a call
-/// or its 60 s resume hold, `VI_UNKNOWN` without a known state.
-fn vi_add_hold(vi: ViState, now: i64) -> Option<(HoldReason, Option<String>)> {
-    vi_hold(vi, now).map(|hold| {
-        let reason = match hold {
-            ViHold::Active | ViHold::Resuming { .. } => HoldReason::ViActive,
-            ViHold::Unknown(_) => HoldReason::ViUnknown,
-        };
-        (reason, Some(hold.condition(now)))
-    })
 }
 
 /// A statistic as a tape number: six decimals, rounded half away from zero.

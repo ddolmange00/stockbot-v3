@@ -719,6 +719,9 @@ struct Lot {
     position_id: String,
     starter: String,
     outputs: Vec<ManageOutput>,
+    /// The filings a test stated for an instrument: its A11 input from then on; every other
+    /// instrument's window reads clear (`entry_gate::sync_manage_sources`).
+    disclosures: BTreeMap<String, stock_features::DisclosureSource>,
 }
 
 impl Lot {
@@ -835,6 +838,7 @@ impl Lot {
             lot_id,
             starter: intent,
             outputs: Vec::new(),
+            disclosures: BTreeMap::new(),
         };
         lot.take(batch);
         lot
@@ -1006,7 +1010,7 @@ impl Lot {
         {
             instrument.market_event_ns = Some(now);
         }
-        entry_gate::sync_manage_sources(&mut self.gates, MarketId::Kr, now, &BTreeMap::new());
+        entry_gate::sync_manage_sources(&mut self.gates, MarketId::Kr, now, &self.disclosures);
         let batch = self
             .manage
             .on_mark(
@@ -1034,7 +1038,7 @@ impl Lot {
         {
             instrument.market_event_ns = Some(at);
         }
-        entry_gate::sync_manage_sources(&mut self.gates, MarketId::Kr, at, &BTreeMap::new());
+        entry_gate::sync_manage_sources(&mut self.gates, MarketId::Kr, at, &self.disclosures);
     }
 
     fn rung(&self, id: &str) -> RungStatus {
@@ -1340,16 +1344,18 @@ fn new_risk_blocks_hold_the_legs_but_never_the_protective_exit() {
     );
     assert_eq!(lot.rung("leg2"), RungStatus::Planned);
 
+    // A11 as the gate reads it (the layer's disclosure input): the window cannot be read — no
+    // admissible snapshot — so the leg holds NEW_RISK_BLOCKED (`DISCLOSURE_UNKNOWN`, g13b).
     let mut lot = Lot::starter_filled();
-    lot.gates
-        .accounts
-        .get_mut(ACCOUNT)
-        .expect("account")
-        .add_blocks
-        .insert(
-            INSTRUMENT.to_owned(),
-            "DISCLOSURE_BLOCK: 횡령 (A11)".to_owned(),
-        );
+    lot.disclosures.insert(
+        INSTRUMENT.to_owned(),
+        stock_features::DisclosureSource {
+            feed: stock_features::DisclosureFeed::NoSnapshot(
+                "no acc_inputs.v1 snapshot is admissible".to_owned(),
+            ),
+            polled: Vec::new(),
+        },
+    );
     let held = lot.mark(9_900, kst(10, 6, 0));
     assert_eq!(
         holds(&held),
@@ -1772,7 +1778,7 @@ fn partial_cancel_and_unknown_release_nothing_early() {
         quiet.outputs
     );
     let at = kst(11, 0, 0);
-    entry_gate::sync_manage_sources(&mut lot.gates, MarketId::Kr, at, &BTreeMap::new());
+    entry_gate::sync_manage_sources(&mut lot.gates, MarketId::Kr, at, &lot.disclosures);
     let mut seq = lot.seq;
     let batch = lot
         .manage
@@ -2530,6 +2536,16 @@ fn a_suspected_price_sends_no_ladder_leg() {
         "{:?}",
         near.outputs
     );
+    // Held by the suspicion, not by a gate the test does not name.
+    let held = holds(&near);
+    assert!(
+        !held.is_empty()
+            && held
+                .iter()
+                .all(|(_, reason)| *reason == HoldReason::CorporateActionSuspected),
+        "{:?}",
+        near.outputs
+    );
     assert_eq!(lot.rung("leg2"), RungStatus::Planned);
 }
 
@@ -2591,6 +2607,8 @@ fn a_print_from_before_the_ex_date_sends_no_ladder_leg() {
         "{:?}",
         late.outputs
     );
+    // A print of the old basis is read by no machine: nothing asked, nothing held.
+    assert!(holds(&late).is_empty(), "{:?}", late.outputs);
     assert_eq!(lot.rung("leg2"), RungStatus::Planned);
 }
 

@@ -200,7 +200,7 @@ pub(in crate::composition::manage) fn ladder_mark_tick(
         matching_ok: judge.matching_ok,
         context: judge.context(),
     };
-    let details = add_details(lot, account, &instrument, &under);
+    let details = add_details(lot, account, &under);
     let added = effect::add(
         work,
         lot,
