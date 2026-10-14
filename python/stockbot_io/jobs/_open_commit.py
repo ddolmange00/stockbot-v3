@@ -554,36 +554,10 @@ def commit_partition(
         if done["commit"] is None:
             return outcome
         return _committed(outcome, done["commit"], lake_root, dataset, partition, gc_args, now_ns, label)
-    current = stockcore.lake_current_generation(str(lake_root), dataset, partition)
-    existing: list[dict[str, Any]] = []
-    committed_revisions: list[str] = []
-    if current is not None:
-        read = stockcore.lake_read_rows(str(lake_root), dataset, partition)
-        if read["quarantined"] or read["generation"] != current:
-            raise RuntimeError(
-                f"{partition}: 격리된 파일이 있거나 읽는 사이 generation 이 바뀌었다"
-            )
-        existing = read["rows"]
-        committed_revisions = list(read["source_revisions"])
-    snapshot, added, notes = MERGES[dataset](existing, clean)
-    outcome.added = added
-    outcome.notes = notes
-    if dry_run:
-        # A dry run judges the snapshot by the rule the commit applies (Rust row rules and the
-        # partition check, `stockcore.lake_validate_rows`) — never a green the commit would refuse
-        # (2026-10-11 LANE).
-        if added:
-            stockcore.lake_validate_rows(dataset, partition, snapshot)
-        return outcome
-    if not added:
-        return outcome
-    common = {
-        "writer_id": writer_id,
-        "source_revisions": sorted(lineage | set(committed_revisions)),
-        "expected_prev": current or 0,
-    }
-    result = stockcore.lake_commit_rows(str(lake_root), dataset, partition, snapshot, **common)
-    return _committed(outcome, result, lake_root, dataset, partition, gc_args, now_ns, label)
+    # Every MERGES dataset is read, merged and committed in Rust above (features · RUST_MERGED · events); the
+    # Python rules stay only as the originals the parity tests compare (memory inventory §2 #20, 84 10-15 —
+    # no partition is read into dicts here any more).
+    raise ValueError(f"{dataset}: no Rust merge path — commit_partition merges only {sorted(MERGES)}")
 
 
 def _committed(
