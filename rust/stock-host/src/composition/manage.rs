@@ -5606,7 +5606,7 @@ fn breakout_pullback_reclaim(
 
 /// The completed bars `(bar, end)` of `instrument`'s `tf` lane a decision at `now` may read,
 /// on the lane's price `scale`.
-fn readable_bars(
+pub(in crate::composition) fn readable_bars(
     bars: &BarStore,
     instrument: &str,
     tf: Timeframe,
