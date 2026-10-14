@@ -16,6 +16,10 @@
 //!   keyed by the symbol master's permanent id) — the instrument is the ticker its listing window
 //!   printed at the response's instant. The provider's terms allow personal research and no
 //!   redistribution: the desk shows it, nothing republishes it.
+//! * US surprises ([`finnhub`]): Finnhub's `/stock/earnings` reads `stock-filings
+//!   finnhub-earnings` keeps in the provider cache (`source=finnhub`, `earnings_<ticker>_<day>`)
+//!   — each fiscal quarter's EPS as reported, the estimate it is measured against and the
+//!   surprise, observed on the read's day.
 //! * A value a source does not state is not written — never a 0.
 
 use std::collections::{BTreeMap, HashMap};
@@ -425,6 +429,74 @@ pub mod alpha_vantage {
     }
 }
 
+pub mod finnhub {
+    //! Finnhub `/stock/earnings` (module doc of [`super`]): per element, `period` = the fiscal
+    //! quarter's end, `actual` / `estimate` the EPS, `surprise` their difference and
+    //! `surprisePercent` it over the estimate, as Finnhub states them.
+
+    use serde_json::Value;
+
+    use super::{ConsensusRow, Kind, RULE_VERSION};
+    use crate::time::parse_date;
+
+    /// The source id of its rows.
+    pub const SOURCE: &str = "finnhub_earnings";
+
+    /// The ticker and day (`YYYYMMDD`) of a kept read's key (`earnings_<ticker>_<day>`).
+    pub fn key_parts(key: &str) -> Option<(&str, &str)> {
+        let (ticker, day) = key.strip_prefix("earnings_")?.rsplit_once('_')?;
+        (day.len() == 8 && day.bytes().all(|b| b.is_ascii_digit())).then_some((ticker, day))
+    }
+
+    /// The rows of one read observed on `observed_on` (Date32), received at `available_at_ns`.
+    pub fn rows(
+        payload: &Value,
+        instrument: &str,
+        observed_on: i32,
+        available_at_ns: i64,
+        revision: &str,
+        computed_at_ns: i64,
+    ) -> Vec<ConsensusRow> {
+        let mut out = Vec::new();
+        for quarter in payload.as_array().into_iter().flatten() {
+            let Some(period_end) = quarter["period"].as_str().and_then(|d| parse_date(d).ok())
+            else {
+                continue;
+            };
+            for (stat, field, currency) in [
+                ("ACTUAL", "actual", true),
+                ("ESTIMATE", "estimate", true),
+                ("SURPRISE", "surprise", true),
+                ("SURPRISE_PCT", "surprisePercent", false),
+            ] {
+                let Some(value) = quarter[field].as_f64().filter(|v| v.is_finite()) else {
+                    continue;
+                };
+                out.push(ConsensusRow {
+                    instrument_id: instrument.to_owned(),
+                    market: "US".to_owned(),
+                    kind: Kind::Surprise,
+                    period_kind: Some("FQ".to_owned()),
+                    period_end: Some(period_end),
+                    metric: "eps".to_owned(),
+                    stat: stat.to_owned(),
+                    firm: None,
+                    value: Some(value),
+                    text: None,
+                    observed_on,
+                    available_at_ns,
+                    source_id: SOURCE.to_owned(),
+                    source_revision: revision.to_owned(),
+                    currency: currency.then(|| "USD".to_owned()),
+                    rule_version: RULE_VERSION.to_owned(),
+                    computed_at_ns,
+                });
+            }
+        }
+        out
+    }
+}
+
 /// What [`produce_us`] did.
 #[derive(Clone, Debug, Default)]
 pub struct ConsensusRun {
@@ -556,6 +628,40 @@ pub fn produce_us(
                     .or_default()
                     .extend(rows);
             }
+        }
+    }
+    // Finnhub's earnings reads, each its own observation.
+    for cache_bucket in 0..crate::provider_cache::buckets_of("earnings") {
+        let cache_partition = format!("source=finnhub/kind=earnings/bucket={cache_bucket:04}");
+        let (_, cached) = crate::docstore::read::<crate::provider_cache::CacheRow>(
+            lake,
+            &crate::provider_cache::CACHE_SPEC,
+            &cache_partition,
+        )?;
+        for entry in cached {
+            let Some((ticker, day)) = finnhub::key_parts(&entry.cache_key) else {
+                continue;
+            };
+            let Ok(observed_on) =
+                crate::time::parse_date(&format!("{}-{}-{}", &day[..4], &day[4..6], &day[6..]))
+            else {
+                continue;
+            };
+            run.responses += 1;
+            let Ok(record) = serde_json::from_str::<Value>(&entry.record) else {
+                run.unreadable += 1;
+                continue;
+            };
+            let rows = finnhub::rows(
+                &record["payload"],
+                ticker,
+                observed_on,
+                entry.written_at_ns,
+                &entry.cache_key,
+                now_ns,
+            );
+            instruments.insert(ticker.to_owned());
+            by_bucket.entry(bucket_of(ticker)).or_default().extend(rows);
         }
     }
     run.instruments = instruments.len();

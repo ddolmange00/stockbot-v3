@@ -164,3 +164,53 @@ fn a_bucket_commits_and_reads_back() {
         }
     );
 }
+
+/// A Finnhub read gives each quarter's EPS as reported, its estimate, the surprise and its
+/// percentage, observed on the read's day; a quarter without a period is not read; a key names
+/// its ticker and day.
+#[test]
+fn a_finnhub_read_gives_its_surprises() {
+    let payload = json!([
+        {"actual": 1.88, "estimate": 1.97, "period": "2026-03-31", "quarter": 2, "surprise": -0.09,
+         "surprisePercent": -4.5685, "symbol": "TEST", "year": 2026},
+        {"actual": 2.1, "estimate": null, "period": "2025-12-31", "quarter": 1, "symbol": "TEST",
+         "year": 2026},
+        {"actual": 1.0, "estimate": 1.0, "quarter": 4, "symbol": "TEST", "year": 2025}
+    ]);
+    let rows = super::finnhub::rows(
+        &payload,
+        "TEST",
+        d("2026-10-14"),
+        7,
+        "earnings_TEST_20261014",
+        9,
+    );
+    let stated: Vec<(i32, &str, f64)> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.period_end.expect("an end"),
+                row.stat.as_str(),
+                row.value.expect("a value"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        stated,
+        [
+            (d("2026-03-31"), "ACTUAL", 1.88),
+            (d("2026-03-31"), "ESTIMATE", 1.97),
+            (d("2026-03-31"), "SURPRISE", -0.09),
+            (d("2026-03-31"), "SURPRISE_PCT", -4.5685),
+            (d("2025-12-31"), "ACTUAL", 2.1),
+        ]
+    );
+    assert!(rows.iter().all(|row| row.kind == Kind::Surprise
+        && row.observed_on == d("2026-10-14")
+        && row.source_id == super::finnhub::SOURCE));
+    assert_eq!(
+        super::finnhub::key_parts("earnings_BRK.B_20261014"),
+        Some(("BRK.B", "20261014"))
+    );
+    assert_eq!(super::finnhub::key_parts("earnings_X_2026"), None);
+}

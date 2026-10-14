@@ -19,7 +19,7 @@ use stock_analysis::consensus::{self as consensus_rows, Kind as ConsensusKind};
 use stock_analysis::fiscal_calendar::period_end;
 use stock_analysis::report::contract::{Cause, Grade, Row, Unit};
 use stock_analysis::staging::PeriodRow;
-use stock_analysis::statements::{self, Basis as Covers, Line, Scope};
+use stock_analysis::statements::{self, Basis as Covers, Line, Scope, StatementRow};
 use stock_lake::analysis_schema::PERIOD_NUMBER_COLUMNS;
 
 use super::{
@@ -36,7 +36,28 @@ const HISTORY_NOT_PRODUCED: &str = "CONSENSUS_HISTORY_NOT_PRODUCED";
 pub(super) fn fill(b: &mut Builder, s: &Sources, periods: &[PeriodRow]) {
     results(b, s, periods);
     consensus(b, s, periods);
-    let mut surprises = table(
+    surprises(b, s);
+}
+
+/// A statements quarter of a consensus quarter: its end within this many days (a 52/53-week
+/// quarter ends days off its calendar month end).
+const QUARTER_END_SLACK_DAYS: i32 = 7;
+
+/// Whether a statements row is a quarter of `scope` ending within [`QUARTER_END_SLACK_DAYS`] of
+/// `end`.
+fn near(row: &StatementRow, scope: Scope, end: i32) -> bool {
+    row.scope == scope
+        && row.fiscal_quarter.is_some()
+        && (row.period_end - end).abs() <= QUARTER_END_SLACK_DAYS
+}
+
+/// The quarters' surprises (`consensus.v1` SURPRISE rows, N3), the latest eight a reader at the
+/// bundle's instant sees, newest first: the EPS as reported, the estimate it is measured against
+/// and the surprise over it (Finnhub's), the quarter's operating profit from the full statements
+/// (no source states its consensus), and the day the quarter's report was received (SEC 10-Q /
+/// 10-K — the earnings release, an 8-K, may come days before).
+fn surprises(b: &mut Builder, s: &Sources) {
+    let mut t = table(
         "earnings_surprises",
         "earnings",
         "실적 서프라이즈 (분기)",
@@ -45,11 +66,147 @@ pub(super) fn fill(b: &mut Builder, s: &Sources, periods: &[PeriodRow]) {
         Vec::new(),
         None,
     );
-    surprises.blank = Some(cause(
-        "SURPRISE_NOT_PRODUCED",
-        "발표 직전 컨센서스 대비 분기 실적(consensus.v1, N3)이 아직 없음",
-    ));
-    b.table(surprises);
+    let not_produced = || {
+        cause(
+            "SURPRISE_NOT_PRODUCED",
+            match s.market {
+                stock_domain::market::MarketId::Us => {
+                    "이 종목의 분기 서프라이즈 없음 — Finnhub 실적 읽기(stock-filings finnhub-earnings, 7일 순환) 전"
+                }
+                _ => {
+                    "국장 발표 직전 컨센서스 대비 분기 실적(consensus.v1, N3 — KIS 추정실적)이 아직 없음"
+                }
+            },
+        )
+    };
+    let Ok(rows) = &s.consensus else {
+        t.blank = Some(not_produced());
+        b.table(t);
+        return;
+    };
+    let seen: Vec<&consensus_rows::ConsensusRow> = consensus_rows::as_of(rows, s.as_of_ns)
+        .into_iter()
+        .filter(|row| row.kind == ConsensusKind::Surprise && row.metric == "eps")
+        .collect();
+    let mut ends: Vec<i32> = seen.iter().filter_map(|row| row.period_end).collect();
+    ends.sort_unstable_by(|a, b| b.cmp(a));
+    ends.dedup();
+    ends.truncate(8);
+    if ends.is_empty() {
+        t.blank = Some(not_produced());
+        b.table(t);
+        return;
+    }
+    let unit = currency(s.market);
+    let statement_rows: Vec<&StatementRow> = match &s.statements {
+        Ok(rows) => statements::as_of(rows, statements_cutoff_day(s.as_of_ns)),
+        Err(_) => Vec::new(),
+    };
+    let scope = stock_analysis::valuation::statements_scope(s.market.code(), &statement_rows);
+    let mut out = Vec::new();
+    for end in ends {
+        let key = stock_analysis::time::date_label(end);
+        let stat = |name: &str| {
+            seen.iter()
+                .copied()
+                .find(|row| row.period_end == Some(end) && row.stat == name)
+        };
+        let filed = statement_rows
+            .iter()
+            .filter(|row| near(row, scope, end) && row.basis != Covers::Derived3m)
+            .map(|row| row.available_date)
+            .min();
+        let announced = match filed {
+            Some(day) => b
+                .text(
+                    format!("SUR-{key}-FILED"),
+                    "financials_quarterly",
+                    "분기 보고서 접수일 (실적 발표보다 늦을 수 있음)".to_owned(),
+                    &stock_analysis::time::date_label(day),
+                    Unit::Date,
+                    Grade::A,
+                    match s.market {
+                        stock_domain::market::MarketId::Us => "SEC 10-Q·10-K 접수 (statements.v1)",
+                        _ => "DART 분기·사업보고서 접수 (statements.v1)",
+                    }
+                    .to_owned(),
+                    None,
+                    i64::from(day) * 86_400_000_000_000,
+                )
+                .ok_or_else(|| cause("NOT_COMPUTABLE", "분기 보고서 접수일")),
+            None => Err(cause(
+                "NOT_STATED",
+                "이 분기의 보고서 접수일 — 재무 전 계정에 이 분기 행 없음",
+            )),
+        };
+        let operating = statement_rows
+            .iter()
+            .filter(|row| {
+                near(row, scope, end)
+                    && row.line == Line::OperatingProfit
+                    && row.basis.is_three_months()
+            })
+            .max_by_key(|row| row.available_date)
+            .copied();
+        let operating_cell = match operating {
+            Some(row) => b
+                .number(Num {
+                    id: format!("SUR-{key}-OP"),
+                    input: "financials_quarterly",
+                    label: format!("영업이익 ({key} 종료 분기, 3개월)"),
+                    value: row.value,
+                    unit,
+                    decimals: 0,
+                    grade: Grade::A,
+                    source: "재무 전 계정 (statements.v1)".into(),
+                    available_ns: i64::from(row.available_date) * 86_400_000_000_000,
+                })
+                .ok_or_else(|| cause("NOT_COMPUTABLE", "영업이익")),
+            None => Err(cause(
+                "NOT_STATED",
+                "이 분기의 영업이익 — 재무 전 계정에 이 분기 행 없음",
+            )),
+        };
+        let no_consensus = || {
+            Err(cause(
+                "CONSENSUS_METRIC_NOT_STATED",
+                "영업이익 컨센서스 — 분기 서프라이즈 원천(Finnhub)은 EPS 만",
+            ))
+        };
+        let eps = |b: &mut Builder, name: &str, col: &str, label: &str, pct: bool| match stat(name)
+            .and_then(|row| row.value.map(|v| (row, v)))
+        {
+            Some((row, value)) => b
+                .number(Num {
+                    id: format!("SUR-{key}-{col}"),
+                    input: "consensus",
+                    label: format!("{label} ({key} 종료 분기)"),
+                    value,
+                    unit: if pct { Unit::Pct } else { unit },
+                    decimals: if pct { 1 } else { price_decimals(s.market) },
+                    grade: Grade::B,
+                    source: "Finnhub /stock/earnings".into(),
+                    available_ns: row.available_at_ns,
+                })
+                .ok_or_else(|| cause("NOT_COMPUTABLE", label.to_owned())),
+            None => Err(cause(
+                "NOT_STATED",
+                format!("{label} — 원천이 이 분기에 내지 않음"),
+            )),
+        };
+        let cells = vec![
+            announced,
+            operating_cell,
+            no_consensus(),
+            no_consensus(),
+            eps(b, "ACTUAL", "EPS", "EPS 실적", false),
+            eps(b, "ESTIMATE", "EPS-EST", "EPS 컨센서스", false),
+            eps(b, "SURPRISE_PCT", "EPS-SUR", "EPS 서프라이즈", true),
+        ];
+        out.push(row(&key, &format!("{key} 종료 분기"), cells));
+    }
+    t.rows = out;
+    b.table(t);
 }
 
 fn surprise_columns() -> Vec<(String, String)> {
