@@ -152,6 +152,13 @@ pub fn open_checked(dir: &Path, db: &'static str, expected: i64) -> (DbFile, Opt
     } else {
         dir.join(db)
     };
+    open_path(path, db, expected)
+}
+
+/// [`open_checked`] of the file at `path` — the live execd's book
+/// (`live-execd/execution.sqlite`, `super::live_book`), which
+/// [`crate::deploy::execd_state_dir`] does not name.
+pub fn open_path(path: PathBuf, db: &'static str, expected: i64) -> (DbFile, Option<Connection>) {
     if !path.is_file() {
         return (
             DbFile::failed(
@@ -1965,6 +1972,15 @@ pub fn fills_of(conn: &Connection, account_id: &str, instrument_id: &str) -> Sql
         "SELECT {FILL_COLUMNS} FROM fills WHERE account_id = ?1 AND instrument_id = ?2 ORDER BY occurred_at_ns DESC, fill_id LIMIT 500"
     ))?;
     let rows = stmt.query_map(params![account_id, instrument_id], fill_of)?;
+    rows.collect()
+}
+
+/// The newest `cap` fills of one account, newest first (request-time, `super::live_book`).
+pub fn account_fills(conn: &Connection, account_id: &str, cap: usize) -> Sql<Vec<Fill>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {FILL_COLUMNS} FROM fills WHERE account_id = ?1 ORDER BY occurred_at_ns DESC, fill_id LIMIT {cap}"
+    ))?;
+    let rows = stmt.query_map(params![account_id], fill_of)?;
     rows.collect()
 }
 
