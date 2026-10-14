@@ -20,9 +20,9 @@ describe('term · say', () => {
 
   it('KIND:detail — 경보 꼬리(구획 이름)는 구획 사전으로, 모르는 꼬리는 원문', () => {
     expect(say('alert', 'SECTION_BROKEN:instrument_workspaces')).toBe('구획 손상 · 종목 작업공간');
-    expect(say('alert', 'FALLBACK_IN_USE:kr_earnings')).toBe('대체 원천 사용 중 · 국장 실적 일정');
+    expect(say('alert', 'FALLBACK_IN_USE:watchlist')).toBe('대체 원천 사용 중 · 관심종목');
     expect(say('alert', 'SECTION_BROKEN:new_section')).toBe('구획 손상 · new_section');
-    expect(codeTip(term('alert', 'FALLBACK_IN_USE:kr_earnings'))).toBe('원 코드 FALLBACK_IN_USE:kr_earnings');
+    expect(codeTip(term('alert', 'FALLBACK_IN_USE:watchlist'))).toBe('원 코드 FALLBACK_IN_USE:watchlist');
   });
 
   it('null·빈 값 = 호출자의 공백 글자', () => {

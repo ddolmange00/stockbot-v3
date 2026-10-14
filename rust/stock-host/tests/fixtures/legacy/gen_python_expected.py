@@ -37,6 +37,13 @@ were deleted with the retired legacy dashboard (9101) and its surface export. Th
 regenerate, check the last runnable revision out into a scratch worktree
 (``git worktree add <dir> d1ce7707``) and run the original there. This file keeps the description
 of what each expected value came from; it imports nothing.
+
+Hand edits since the freeze (each a contract change, not Python output):
+
+* 2026-10-14 (lead 6e, 84): ``FALLBACK_IN_USE:kr_earnings`` retired with
+  ``kr_earnings_calendar.v2`` (pattern and statutory dates are its defined method, each row carries
+  its basis) — removed from ``surface.A`` / ``surface.B`` ``alerts`` and ``freshness.fallbacks``.
+  Nothing else moved.
 """
 from __future__ import annotations
 

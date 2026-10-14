@@ -142,18 +142,13 @@ pub fn age_text(minutes: f64) -> String {
     }
 }
 
-/// `_fallbacks_in_use(raw)`.
+/// `_fallbacks_in_use(raw)` — the benchmark race's unconverted series and the watchlist's stale
+/// prices. Its kr_earnings estimate count retired with `kr_earnings_calendar.v2` (lead 6e
+/// 2026-10-14): the pattern (L3) and statutory (L4) dates are that calendar's defined method and
+/// every row carries its basis; a held symbol it cannot date shows its own cause in the holding
+/// events.
 fn fallbacks_in_use(digest: &SurfaceDigest) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    if let Some(RowsDigest::EstimatedEarnings(estimated)) =
-        digest.section("kr_earnings").map(|section| &section.rows)
-        && *estimated > 0
-    {
-        out.push((
-            "kr_earnings".to_string(),
-            format!("실적일 {estimated}건이 법정 공시가 아니라 과거 패턴 추정"),
-        ));
-    }
     if let Some(RowsDigest::UnconvertedSeries(names)) = digest
         .section("benchmark_race")
         .map(|section| &section.rows)

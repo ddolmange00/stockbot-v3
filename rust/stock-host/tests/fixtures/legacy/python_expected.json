@@ -1050,11 +1050,6 @@
           "severity": "warning"
         },
         {
-          "code": "FALLBACK_IN_USE:kr_earnings",
-          "detail": "실적일 2건이 법정 공시가 아니라 과거 패턴 추정",
-          "severity": "info"
-        },
-        {
           "code": "FALLBACK_IN_USE:benchmark_race",
           "detail": "환율 미확보 — 미장 축(S&P500)이 USD 미환산이라 원화 곡선과 직접 비교 불가",
           "severity": "info"
@@ -1071,10 +1066,6 @@
           "instrument_workspaces"
         ],
         "fallbacks": [
-          {
-            "detail": "실적일 2건이 법정 공시가 아니라 과거 패턴 추정",
-            "section": "kr_earnings"
-          },
           {
             "detail": "환율 미확보 — 미장 축(S&P500)이 USD 미환산이라 원화 곡선과 직접 비교 불가",
             "section": "benchmark_race"
@@ -1113,11 +1104,6 @@
           "severity": "warning"
         },
         {
-          "code": "FALLBACK_IN_USE:kr_earnings",
-          "detail": "실적일 2건이 법정 공시가 아니라 과거 패턴 추정",
-          "severity": "info"
-        },
-        {
           "code": "FALLBACK_IN_USE:benchmark_race",
           "detail": "환율 미확보 — 미장 축(S&P500)이 USD 미환산이라 원화 곡선과 직접 비교 불가",
           "severity": "info"
@@ -1134,10 +1120,6 @@
           "instrument_workspaces"
         ],
         "fallbacks": [
-          {
-            "detail": "실적일 2건이 법정 공시가 아니라 과거 패턴 추정",
-            "section": "kr_earnings"
-          },
           {
             "detail": "환율 미확보 — 미장 축(S&P500)이 USD 미환산이라 원화 곡선과 직접 비교 불가",
             "section": "benchmark_race"

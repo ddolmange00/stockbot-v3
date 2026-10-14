@@ -2976,7 +2976,7 @@ const FALLBACK: Partial<Record<Domain, readonly Domain[]>> = {
   tag: ['signal', 'engineVote', 'strategy', 'family', 'axis'],
 };
 
-/** `코드:꼬리` 의 꼬리를 옮길 사전 — 경보 꼬리는 구획 이름(`FALLBACK_IN_USE:kr_earnings` → "… · 국장 실적 일정"). */
+/** `코드:꼬리` 의 꼬리를 옮길 사전 — 경보 꼬리는 구획 이름(`FALLBACK_IN_USE:watchlist` → "… · 관심종목"). */
 const TAIL: Partial<Record<Domain, Domain>> = {
   alert: 'exportSection',
   // family_missing:value → "팩터군 없음 · 가치"

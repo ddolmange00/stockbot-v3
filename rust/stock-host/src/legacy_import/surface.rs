@@ -30,11 +30,13 @@
 //! * `us_market` — `index_live`, `futures_live`, `quotes`, `sectors`,
 //!   `sectors_live`, `econ_calendar`, `earnings`, `news`, `kst_date` and its
 //!   timestamps.
-//! * `kr_earnings.by_symbol` (the calendar columns per symbol) with the non-statutory count,
-//!   `benchmark_race.series[].{basis,name,key}`,
-//!   `watchlist.rows[].current_price_stale` — the three inputs of
+//! * `kr_earnings.by_symbol` — the calendar columns per symbol (`EARNINGS_ROW_KEYS`), for the
+//!   briefing calendar.
+//! * `benchmark_race.series[].{basis,name,key}`,
+//!   `watchlist.rows[].current_price_stale` — the two inputs of
 //!   `surface_reader._fallbacks_in_use` (the watchlist rows are also kept,
-//!   reduced to [`WATCHLIST_ROW_KEYS`], for `ui.watchlist.v1`).
+//!   reduced to [`WATCHLIST_ROW_KEYS`], for `ui.watchlist.v1`). Its third, the kr_earnings
+//!   estimate count, retired with `kr_earnings_calendar.v2` (lead 6e 2026-10-14).
 //! * `watchlist_news` — its rows whole (≈120 KB) and its head, for
 //!   `ui.watchlist.v1`.
 //! * `tokenized_markets.rows` — only KR-underlying and backed-spot rows, with
@@ -189,8 +191,6 @@ pub enum RowsDigest {
     /// The section has no row summary, or the list was absent / not a list.
     #[default]
     None,
-    /// `kr_earnings.by_symbol`: object rows whose `basis` is not `"statutory"`.
-    EstimatedEarnings(usize),
     /// `benchmark_race.series`: `str(name or key or "")` of every object
     /// series whose `basis` is `"US_CLOSE_USD_UNCONVERTED"`, empty names included.
     UnconvertedSeries(Vec<String>),
@@ -362,6 +362,9 @@ enum Take {
     /// An array of objects, each reduced to the listed keys; the element
     /// count goes to `counts`.
     Pick(&'static [&'static str]),
+    /// A map of objects (`{key: row}`), each row reduced to the listed keys (a non-object row is
+    /// dropped).
+    PickMap(&'static [&'static str]),
     /// An array of objects without the listed keys.
     Without(&'static [&'static str]),
     /// `tokenized_markets.rows`: only `underlying_market == "KR"` or
@@ -394,14 +397,13 @@ impl Spec {
 
 #[derive(Clone, Copy)]
 enum RowKind {
-    Earnings,
     Series,
     Watchlist,
 }
 
 use Take::{
-    BriefKinds, Count, CountObjects, LaneCounts, Ownership, Pick, TokenizedRows, Value as Whole,
-    Without,
+    BriefKinds, Count, CountObjects, LaneCounts, Ownership, Pick, PickMap, TokenizedRows,
+    Value as Whole, Without,
 };
 
 fn spec(name: &str) -> Spec {
@@ -502,8 +504,12 @@ fn spec(name: &str) -> Spec {
         ),
         "kr_earnings" => (
             false,
-            &[("kst_date", Whole), ("source", Whole)],
-            Some(("by_symbol", RowKind::Earnings)),
+            &[
+                ("kst_date", Whole),
+                ("source", Whole),
+                ("by_symbol", PickMap(EARNINGS_ROW_KEYS)),
+            ],
+            None,
         ),
         "benchmark_race" => (false, &[], Some(("series", RowKind::Series))),
         "watchlist" => (false, &[], Some(("rows", RowKind::Watchlist))),
@@ -825,6 +831,9 @@ impl<'de> DeserializeSeed<'de> for TakeSeed {
                 .deserialize_any(CountObjectsVisitor)
                 .map(Taken::Count),
             Pick(keys) => deserializer.deserialize_any(RowListVisitor(RowFilter::Pick(keys))),
+            PickMap(keys) => deserializer
+                .deserialize_any(PickMapVisitor(keys))
+                .map(|value| value.map_or(Taken::Absent, Taken::Value)),
             Without(keys) => deserializer.deserialize_any(RowListVisitor(RowFilter::Without(keys))),
             TokenizedRows => deserializer.deserialize_any(RowListVisitor(RowFilter::Tokenized)),
             LaneCounts => deserializer
@@ -1275,7 +1284,7 @@ impl<'de> Visitor<'de> for ErrorsVisitor {
     non_seq_values!(ErrorsSummary::default());
 }
 
-/// The kr_earnings calendar columns kept beside the estimated count.
+/// The kr_earnings calendar columns kept per symbol (the briefing calendar's).
 const EARNINGS_ROW_KEYS: &[&str] = &[
     "symbol",
     "date",
@@ -1291,10 +1300,7 @@ impl<'de> DeserializeSeed<'de> for RowsSeed {
     type Value = (RowsDigest, Option<Value>);
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        match self.0 {
-            RowKind::Earnings => deserializer.deserialize_any(EarningsVisitor),
-            kind => deserializer.deserialize_any(RowsVisitor(kind)),
-        }
+        deserializer.deserialize_any(RowsVisitor(self.0))
     }
 }
 
@@ -1310,11 +1316,6 @@ impl<'de> Visitor<'de> for RowsVisitor {
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         use super::py::{or, py_str, truthy, truthy_opt};
         match self.0 {
-            // [`RowsSeed`] hands the earnings map to [`EarningsVisitor`]; never dispatched here.
-            RowKind::Earnings => {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok((RowsDigest::None, None))
-            }
             RowKind::Series => {
                 let mut names = Vec::new();
                 while let Some(row) = seq.next_element_seed(PickSeed(&["basis", "name", "key"]))? {
@@ -1355,44 +1356,36 @@ impl<'de> Visitor<'de> for RowsVisitor {
     non_seq_values!((RowsDigest::None, None));
 }
 
-/// `kr_earnings.by_symbol` (`kr_earnings_calendar.v2`: every KR instrument by symbol): each row
-/// reduced to [`EARNINGS_ROW_KEYS`] under its symbol (a non-object row is dropped), and the
-/// non-statutory count.
-struct EarningsVisitor;
+/// [`Take::PickMap`]: `{key: row}` with each object row reduced to the listed keys (a non-object
+/// row is dropped); a value of another shape is absent.
+struct PickMapVisitor(&'static [&'static str]);
 
-impl<'de> Visitor<'de> for EarningsVisitor {
-    type Value = (RowsDigest, Option<Value>);
+impl<'de> Visitor<'de> for PickMapVisitor {
+    type Value = Option<Value>;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("rows by symbol")
+        formatter.write_str("rows by key")
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut estimated = 0;
         let mut kept = Map::new();
-        while let Some(Key(symbol)) = map.next_key()? {
-            let Some(row) = map.next_value_seed(PickSeed(EARNINGS_ROW_KEYS))? else {
+        while let Some(Key(key)) = map.next_key()? {
+            let Some(row) = map.next_value_seed(PickSeed(self.0))? else {
                 continue;
             };
-            if row.get("basis").and_then(Value::as_str) != Some("statutory") {
-                estimated += 1;
-            }
             kept.insert(
-                symbol,
+                key,
                 Value::Object(
                     row.into_iter()
-                        .map(|(key, value)| (key.to_string(), value))
+                        .map(|(name, value)| (name.to_string(), value))
                         .collect(),
                 ),
             );
         }
-        Ok((
-            RowsDigest::EstimatedEarnings(estimated),
-            Some(Value::Object(kept)),
-        ))
+        Ok(Some(Value::Object(kept)))
     }
 
-    non_map_values!((RowsDigest::None, None));
+    non_map_values!(None);
 }
 
 /// Parses one export held in memory (read whole and closed first). A
@@ -1472,8 +1465,12 @@ mod tests {
             Some(Value::String("bad".into()))
         );
         assert_eq!(
+            digest.field("kr_earnings", "by_symbol"),
+            Some(&json!({"a": {"basis": "statutory"}, "b": {"basis": "pattern"}, "c": {}}))
+        );
+        assert_eq!(
             digest.section("kr_earnings").unwrap().rows,
-            RowsDigest::EstimatedEarnings(2)
+            RowsDigest::None
         );
         assert_eq!(
             digest.section("benchmark_race").unwrap().rows,
@@ -1595,7 +1592,6 @@ mod tests {
             Some(&json!([{"symbol": "A", "aggregate_score": 60.0}]))
         );
         let earnings = digest.section("kr_earnings").unwrap();
-        assert_eq!(earnings.rows, RowsDigest::EstimatedEarnings(1));
         assert_eq!(
             earnings.fields["by_symbol"],
             json!({"1": {"symbol": "1", "date": "2026-11-10", "basis": "pattern"}})
