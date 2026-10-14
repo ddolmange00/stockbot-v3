@@ -71,7 +71,8 @@ use stock_host::composition::manage::{
     CORPORATE_ACTION_UNRESOLVED, CorporateFacts, CorporateWatch, LotActionRequest, SUSPECT_WAIT_NS,
 };
 use stock_host::composition::manage::{
-    HumanAddOutcome, HumanAddRequest, StopRaiseOutcome, StopRaiseRequest,
+    HumanAddOutcome, HumanAddRequest, HumanCancelMark, HumanCancelOutcome, StopRaiseOutcome,
+    StopRaiseRequest,
 };
 use stock_host::composition::plan::LiveCaps;
 use stock_host::composition::scan::EntryIntentDraft;
@@ -8949,6 +8950,42 @@ impl Harness {
         self.absorb(&batch);
         (batch, outcome)
     }
+
+    /// A person's `ORDER_CANCEL` (`modify` false) or `ORDER_MODIFY` of the order `intent` at `at`
+    /// (`ManageRuntime::on_human_cancel`), its batch absorbed.
+    fn human_cancel(
+        &mut self,
+        command: &str,
+        intent: &str,
+        modify: bool,
+        at: i64,
+    ) -> (ManageBatch, HumanCancelOutcome) {
+        self.refresh(at);
+        let (batch, outcome) = self
+            .manage
+            .on_human_cancel(command, intent, modify, &mut self.seq, pit(at))
+            .expect("on_human_cancel");
+        self.absorb(&batch);
+        (batch, outcome)
+    }
+}
+
+/// A person's resting `REDUCE` of 30 at 1,600 on `lot` at `at` (`cmd-limit`), submitted: the
+/// protective request and the sell's intent.
+fn resting_reduce(h: &mut Harness, lot: &Lot, at: i64) -> (ProtectRequest, String) {
+    let request = ProtectRequest {
+        command_id: "cmd-limit".to_owned(),
+        position_id: lot.position_id.clone(),
+        quantity: shares(30),
+        expires_at_ns: at + MINUTE,
+        sell: Some(HumanSell {
+            limit: Some(price(1_600)),
+            tif: TimeInForce::Day,
+        }),
+    };
+    let resting = intent_of(&only_plan(&h.protect(&request, at)).1);
+    h.submit(&resting, at + NS);
+    (request, resting)
 }
 
 /// The code and the detail of a refused add.
@@ -9219,5 +9256,160 @@ fn a_persons_stop_raise_only_raises() {
     assert!(
         matches!(&unknown, StopRaiseOutcome::Refused { code, .. } if code == "LOT_UNKNOWN"),
         "{unknown:?}"
+    );
+}
+
+/// §9-3 U8 (lead 6e 10-15): a person's `ORDER_CANCEL` of their resting `REDUCE` is wanted under
+/// `HUMAN_CANCEL` and marked as their command's, sent at the end of the call. The same command
+/// asks nothing twice; another person's command is `Busy`. The venue refusing it, it is asked
+/// again as a machine's would be. Once acknowledged, the protective command that sold it stays
+/// answered: presented again inside its TTL it sends nothing — what the person withdrew is not
+/// sold again. An ended order is `Ended`, nothing asked; an order no lot sent is `Unknown`.
+#[test]
+fn a_persons_cancel_of_their_resting_sell_is_asked_once_and_never_sold_again_by_its_command() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let (request, resting) = resting_reduce(&mut h, &lot, at);
+
+    let (batch, asked) = h.human_cancel("cmd-cancel", &resting, false, at + 2 * NS);
+    assert_eq!(asked, HumanCancelOutcome::Asked);
+    assert_eq!(
+        cancels(&batch),
+        vec![(resting.clone(), CancelReason::HumanCancel)]
+    );
+    let view = h.manage.order_cancel(&resting).expect("the order's record");
+    assert_eq!(
+        view.mark,
+        Some(HumanCancelMark {
+            command_id: "cmd-cancel".to_owned(),
+            modify: false,
+            refused: false,
+        })
+    );
+    assert_eq!(view.wanted, Some(CancelReason::HumanCancel));
+    assert!(view.sent);
+
+    let (batch, again) = h.human_cancel("cmd-cancel", &resting, false, at + 3 * NS);
+    assert_eq!(again, HumanCancelOutcome::Asked);
+    assert!(cancels(&batch).is_empty(), "nothing asked twice");
+    let (batch, busy) = h.human_cancel("cmd-other", &resting, true, at + 3 * NS);
+    assert_eq!(
+        busy,
+        HumanCancelOutcome::Busy {
+            by: "cmd-cancel".to_owned()
+        }
+    );
+    assert!(cancels(&batch).is_empty());
+
+    // The venue refuses it: asked again, as the order's next attempt.
+    let t = at + 4 * NS;
+    let facts = [
+        h.fact(&resting, OrderEvent::CancelRequested, t),
+        h.fact(&resting, OrderEvent::CancelRejected, t),
+    ];
+    assert_eq!(
+        cancels(&h.exec(&facts)),
+        vec![(resting.clone(), CancelReason::HumanCancel)]
+    );
+
+    // Acknowledged: the lot keeps its shares, and the command that sold them stays answered.
+    let t = at + 5 * NS;
+    let facts = [
+        h.fact(&resting, OrderEvent::CancelRequested, t),
+        h.fact(
+            &resting,
+            OrderEvent::CancelAck {
+                cancelled_qty: shares(30),
+            },
+            t,
+        ),
+    ];
+    h.exec(&facts);
+    assert_eq!(h.state(&lot).qty().raw(), 100);
+    let presented = h.protect(&request, at + 6 * NS);
+    assert!(
+        plans(&presented).is_empty(),
+        "the person's withdrawn sell is not sold again by its command"
+    );
+
+    let (batch, ended) = h.human_cancel("cmd-late", &resting, false, at + 7 * NS);
+    assert_eq!(
+        ended,
+        HumanCancelOutcome::Ended {
+            state: OrderState::Cancelled
+        }
+    );
+    assert!(cancels(&batch).is_empty());
+    assert_eq!(
+        h.human_cancel("cmd-none", "sell:nobody", false, at + 8 * NS)
+            .1,
+        HumanCancelOutcome::Unknown
+    );
+}
+
+/// §9-3 U8 (lead 6e 10-15): a person's `ORDER_MODIFY` wants its order's cancel under
+/// `HUMAN_MODIFY`. The venue refusing it, the order stands: the cancel is no longer wanted and is
+/// not asked again, and the mark says it was refused — a later `ORDER_CANCEL` by another command
+/// is taken. An order the system's own cancel already withdraws (a breach cancels a resting
+/// take-profit first) refuses a correction: `Withdrawing`, with the system's reason, nothing
+/// asked — a correction never puts back what the system pulled.
+#[test]
+fn a_persons_correction_refused_by_the_venue_is_not_asked_again_nor_taken_over_a_systems_cancel() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let (_, resting) = resting_reduce(&mut h, &lot, at);
+
+    let (batch, asked) = h.human_cancel("cmd-modify", &resting, true, at + 2 * NS);
+    assert_eq!(asked, HumanCancelOutcome::Asked);
+    assert_eq!(
+        cancels(&batch),
+        vec![(resting.clone(), CancelReason::HumanModify)]
+    );
+    let t = at + 3 * NS;
+    let facts = [
+        h.fact(&resting, OrderEvent::CancelRequested, t),
+        h.fact(&resting, OrderEvent::CancelRejected, t),
+    ];
+    assert!(
+        cancels(&h.exec(&facts)).is_empty(),
+        "a correction's refused cancel is not asked again"
+    );
+    let view = h.manage.order_cancel(&resting).expect("the order's record");
+    assert_eq!(view.wanted, None);
+    assert!(!view.sent);
+    assert!(view.mark.as_ref().is_some_and(|mark| mark.refused));
+    assert!(
+        cancels(&h.clock(at + 4 * NS)).is_empty(),
+        "nor on a later call"
+    );
+
+    let (batch, cancel) = h.human_cancel("cmd-cancel", &resting, false, at + 5 * NS);
+    assert_eq!(cancel, HumanCancelOutcome::Asked);
+    assert_eq!(
+        cancels(&batch),
+        vec![(resting.clone(), CancelReason::HumanCancel)]
+    );
+
+    // The system's own cancel first: a breach cancels the resting sell before the protection.
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let (_, resting) = resting_reduce(&mut h, &lot, at);
+    let breach = h.mark(INSTRUMENT, at + MINUTE, 1_385);
+    assert_eq!(
+        cancels(&breach),
+        vec![(resting.clone(), CancelReason::ProtectCancelFirst)]
+    );
+    let (batch, withdrawing) = h.human_cancel("cmd-modify", &resting, true, at + MINUTE + NS);
+    assert_eq!(
+        withdrawing,
+        HumanCancelOutcome::Withdrawing {
+            reason: "PROTECT_CANCEL_FIRST".to_owned()
+        }
+    );
+    assert!(cancels(&batch).is_empty(), "nothing asked");
+    assert_eq!(
+        h.manage.order_cancel(&resting).and_then(|view| view.mark),
+        None,
+        "no mark"
     );
 }

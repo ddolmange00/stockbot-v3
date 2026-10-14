@@ -2614,6 +2614,40 @@ fn placed(gathered: &mut Gathered, command_id: &str, waited: Option<&HumanWait>,
     }
 }
 
+/// A correction's replacement as its resolution states it (§9-3 U8, lead 6e 10-15), under the
+/// correction's command on the lot its order was placed for: `ISSUED` `MODIFY_REPLACED` with
+/// the new intent; any refusal `REFUSED` `MODIFY_REPLACE_REFUSED` `"<code>: <cause>"`; held back,
+/// the same refusal pending.
+fn replaced(placing: Placing, command_id: &str, position_id: &str) -> Placing {
+    use super::human::{HumanRefusal, MODIFY_REPLACE_REFUSED, MODIFY_REPLACED};
+    match placing {
+        Placing::Resolved(resolution) if resolution.resolution == HumanResolutionKind::Issued => {
+            Placing::Resolved(HumanResolution {
+                command_id: command_id.to_owned(),
+                position_id: position_id.to_owned(),
+                resolution: HumanResolutionKind::Issued,
+                cause: resolution.cause,
+                code: Some(MODIFY_REPLACED.to_owned()),
+            })
+        }
+        Placing::Resolved(resolution) => Placing::Resolved(HumanResolution {
+            command_id: command_id.to_owned(),
+            position_id: position_id.to_owned(),
+            resolution: HumanResolutionKind::Refused,
+            cause: format!(
+                "{}: {}",
+                resolution.code.as_deref().unwrap_or("REFUSED"),
+                resolution.cause
+            ),
+            code: Some(MODIFY_REPLACE_REFUSED.to_owned()),
+        }),
+        Placing::Waits(refusal) => Placing::Waits(HumanRefusal::new(
+            MODIFY_REPLACE_REFUSED,
+            format!("{}: {}", refusal.code, refusal.cause),
+        )),
+    }
+}
+
 /// The live `BUY` notional `account`'s plans of this tick already take of its day's room — the
 /// venue's measure (`execution::live_caps::notional`) at `scale`.
 fn live_buys_taken(gathered: &Gathered, account: &str, scale: u8) -> i128 {
@@ -7971,8 +8005,10 @@ impl Runner {
     /// deciding tick a `NEW_ENTRY` or an `ADD` is placed as the person asked
     /// ([`Runner::place_entry`], [`Runner::place_add`]) — `ISSUED`, `REFUSED` with its code, or
     /// held back, its wait stated ([`placed`]); an exits-first or catching-up tick places none,
-    /// and the handoff waits for the next, its TTL permitting. A handoff of an account this
-    /// runner does not run is not its to resolve.
+    /// and the handoff waits for the next, its TTL permitting. A `STOP_RAISE` and an
+    /// `ORDER_CANCEL` act on any tick ([`Runner::raise_stop`], [`Runner::cancel_order`]); an
+    /// `ORDER_MODIFY` follows its own steps across ticks ([`Runner::correct_order`]). A handoff
+    /// of an account this runner does not run is not its to resolve.
     #[allow(clippy::too_many_arguments)]
     fn human_orders(
         &mut self,
@@ -8013,6 +8049,11 @@ impl Runner {
                 let instrument = match handoff {
                     HumanHandoff::Entry { instrument_id, .. } => instrument_id.as_str(),
                     HumanHandoff::Add { position, .. } => position.instrument_id.as_str(),
+                    HumanHandoff::Modify { order, .. }
+                        if order.side == stock_runtime::human::HumanSide::Buy =>
+                    {
+                        order.instrument_id.as_str()
+                    }
                     _ => return None,
                 };
                 let read = reads
@@ -8108,23 +8149,35 @@ impl Runner {
                     };
                     gathered.human.push(resolution);
                 }
-                // A person's cancel and correction: placed by their own steps; past the TTL with
-                // none of them acting, `EXPIRY`.
+                // A person's cancel (U8): asked on any tick, its TTL permitting.
                 HumanHandoff::Cancel {
                     command_id,
                     order,
                     expires_at_ns,
                     ..
+                } => {
+                    let resolution = if now_ns > *expires_at_ns {
+                        expired(command_id.as_str(), order.position_id.clone())
+                    } else {
+                        self.cancel_order(
+                            command_id.as_str(),
+                            order,
+                            &account,
+                            at,
+                            gathered,
+                            report,
+                        )
+                    };
+                    gathered.human.push(resolution);
                 }
-                | HumanHandoff::Modify {
-                    command_id,
-                    order,
-                    expires_at_ns,
-                    ..
-                } if now_ns > *expires_at_ns => {
-                    gathered
-                        .human
-                        .push(expired(command_id.as_str(), order.position_id.clone()));
+                // A person's correction (U8): its own steps across ticks.
+                HumanHandoff::Modify { command_id, .. } => {
+                    let waited = waits.get(command_id.as_str());
+                    if let Some(placing) = self.correct_order(
+                        host, reads, read, &handoff, views, at, decides, waited, gathered, report,
+                    )? {
+                        placed(gathered, command_id.as_str(), waited, placing);
+                    }
                 }
                 _ => {}
             }
@@ -8142,6 +8195,473 @@ impl Runner {
         Ok(())
     }
 
+    /// A person's `ORDER_CANCEL` of `order` on `account` (§9-3 U8, lead 6e 10-15): its cancel asked
+    /// of management ([`super::manage::ManageRuntime::on_human_cancel`]) — `ISSUED`
+    /// `HUMAN_CANCEL_SENT`, the order its cause, once management takes it (it goes at the end of
+    /// the call, or when the account's frames are no longer held, g4l), or when the system's own
+    /// cancel already withdraws the order; `REFUSED` `HUMAN_ORDER_ENDED` for an order that ended
+    /// first (its state), one another person's command cancels or corrects
+    /// (`CANCEL_PENDING: …`), one management holds no record of (`ORDER_UNKNOWN: …`). What the
+    /// venue then does — cancelled, filled first, a refusal asked again — is the order's own
+    /// record.
+    fn cancel_order(
+        &mut self,
+        command_id: &str,
+        order: &stock_runtime::human::OrderControl,
+        account: &str,
+        at: Pit4,
+        gathered: &mut Gathered,
+        report: &mut TickReport,
+    ) -> HumanResolution {
+        use super::human::{HUMAN_CANCEL_SENT, HUMAN_ORDER_ENDED, HUMAN_ORDER_UNPLACEABLE};
+        use super::manage::HumanCancelOutcome;
+        let resolution =
+            |resolution: HumanResolutionKind, cause: String, code: &str| HumanResolution {
+                command_id: command_id.to_owned(),
+                position_id: order.position_id.clone(),
+                resolution,
+                cause,
+                code: Some(code.to_owned()),
+            };
+        let mut seq = self.seq;
+        let (batch, outcome) =
+            match self
+                .manage
+                .on_human_cancel(command_id, &order.intent_id, false, &mut seq, at)
+            {
+                Ok(decided) => decided,
+                Err(error) => {
+                    return resolution(
+                        HumanResolutionKind::Refused,
+                        format!("{}: {error}", error.code()),
+                        HUMAN_ORDER_UNPLACEABLE,
+                    );
+                }
+            };
+        self.seq = seq;
+        self.absorb(batch, account, at, gathered, report);
+        let ended =
+            |cause: String| resolution(HumanResolutionKind::Refused, cause, HUMAN_ORDER_ENDED);
+        match outcome {
+            HumanCancelOutcome::Asked | HumanCancelOutcome::Withdrawing { .. } => resolution(
+                HumanResolutionKind::Issued,
+                order.intent_id.clone(),
+                HUMAN_CANCEL_SENT,
+            ),
+            HumanCancelOutcome::Ended { state } => ended(state.code().to_owned()),
+            HumanCancelOutcome::Busy { by } => ended(format!(
+                "CANCEL_PENDING: {by} cancels or corrects this order"
+            )),
+            HumanCancelOutcome::Unknown => ended(format!(
+                "ORDER_UNKNOWN: management holds no order {}",
+                order.intent_id
+            )),
+        }
+    }
+
+    /// A person's `ORDER_MODIFY` (§9-3 U8, lead 6e 10-15), its steps across ticks — what this tick
+    /// makes of it, `None` when nothing yet:
+    ///
+    /// * Its cancel not asked yet: past its TTL `EXPIRY` ([`timed_out`]); else the order's cancel
+    ///   asked of management under [`super::manage::CancelReason::HumanModify`], marked as this
+    ///   command's ([`super::manage::ManageRuntime::on_human_cancel`]) — from then the TTL no
+    ///   longer ends it. `REFUSED` `HUMAN_ORDER_ENDED` instead for an order that ended first (its
+    ///   state), one the system already withdraws (`<REASON>: the system withdraws the order`: a
+    ///   correction never puts back what the system pulled), one another person's command
+    ///   cancels or corrects (`CANCEL_PENDING: …`), or a buy no person's entry or add placed and
+    ///   an order no record holds (`ORDER_UNKNOWN: …`) — nothing is cancelled for a replacement
+    ///   that could not be formed.
+    /// * Asked: followed on the order's record in management — the venue refused the cancel,
+    ///   `REFUSED` `MODIFY_CANCEL_REFUSED`, the order's intent the cause (it stands, not asked
+    ///   again); filled, `FILL` `MODIFY_FILLED_NO_REPLACE`; rejected, or cancelled before its
+    ///   cancel went, `REFUSED` `HUMAN_ORDER_ENDED`; cancelled by its cancel, replaced
+    ///   ([`Runner::replace_order`]) — a replacement held back past the TTL is refused at once.
+    #[allow(clippy::too_many_arguments)]
+    fn correct_order(
+        &mut self,
+        host: &HostService,
+        reads: &[AccountRead],
+        read: &AccountRead,
+        handoff: &stock_runtime::human::HumanHandoff,
+        views: &[TruthView],
+        at: Pit4,
+        decides: bool,
+        waited: Option<&HumanWait>,
+        gathered: &mut Gathered,
+        report: &mut TickReport,
+    ) -> Result<Option<Placing>> {
+        use super::human::{
+            HUMAN_ORDER_ENDED, HUMAN_ORDER_UNPLACEABLE, MODIFY_CANCEL_REFUSED,
+            MODIFY_FILLED_NO_REPLACE,
+        };
+        use super::manage::HumanCancelOutcome;
+        use stock_domain::execution::OrderState;
+        use stock_runtime::human::{HumanHandoff, HumanSide};
+        let HumanHandoff::Modify {
+            command_id,
+            order,
+            expires_at_ns,
+            ..
+        } = handoff
+        else {
+            return Err(HostError::Contract(
+                "correct_order corrects an ORDER_MODIFY",
+            ));
+        };
+        let now_ns = at.decision_at_ns();
+        let account = read.key.account_id().to_owned();
+        let resolved = |resolution: HumanResolutionKind, cause: String, code: &str| {
+            Some(Placing::Resolved(HumanResolution {
+                command_id: command_id.as_str().to_owned(),
+                position_id: order.position_id.clone(),
+                resolution,
+                cause,
+                code: Some(code.to_owned()),
+            }))
+        };
+        let ended =
+            |cause: String| resolved(HumanResolutionKind::Refused, cause, HUMAN_ORDER_ENDED);
+        let view = self.manage.order_cancel(&order.intent_id);
+        let asked = view.as_ref().filter(|view| {
+            view.mark
+                .as_ref()
+                .is_some_and(|mark| mark.command_id == command_id.as_str())
+        });
+        let Some(view) = asked else {
+            if now_ns > *expires_at_ns {
+                return Ok(Some(Placing::Resolved(timed_out(
+                    command_id.as_str(),
+                    order.position_id.clone(),
+                    waited,
+                ))));
+            }
+            if order.side == HumanSide::Buy {
+                match host.placing_handoff(&order.intent_id) {
+                    Ok(Some(_)) => {}
+                    Ok(None) => {
+                        return Ok(ended(format!(
+                            "ORDER_UNKNOWN: no person's entry or add placed {}",
+                            order.intent_id
+                        )));
+                    }
+                    Err(error) => {
+                        report.refuse("human_orders", "HUMAN_ORDER_NOT_READ", &error);
+                        return Ok(None);
+                    }
+                }
+            }
+            let mut seq = self.seq;
+            let (batch, outcome) = match self.manage.on_human_cancel(
+                command_id.as_str(),
+                &order.intent_id,
+                true,
+                &mut seq,
+                at,
+            ) {
+                Ok(decided) => decided,
+                Err(error) => {
+                    return Ok(resolved(
+                        HumanResolutionKind::Refused,
+                        format!("{}: {error}", error.code()),
+                        HUMAN_ORDER_UNPLACEABLE,
+                    ));
+                }
+            };
+            self.seq = seq;
+            self.absorb(batch, &account, at, gathered, report);
+            return Ok(match outcome {
+                HumanCancelOutcome::Asked => None,
+                HumanCancelOutcome::Withdrawing { reason } => {
+                    ended(format!("{reason}: the system withdraws the order"))
+                }
+                HumanCancelOutcome::Busy { by } => ended(format!(
+                    "CANCEL_PENDING: {by} cancels or corrects this order"
+                )),
+                HumanCancelOutcome::Ended { state } => ended(state.code().to_owned()),
+                HumanCancelOutcome::Unknown => ended(format!(
+                    "ORDER_UNKNOWN: management holds no order {}",
+                    order.intent_id
+                )),
+            });
+        };
+        if view.mark.as_ref().is_some_and(|mark| mark.refused) {
+            return Ok(resolved(
+                HumanResolutionKind::Refused,
+                order.intent_id.clone(),
+                MODIFY_CANCEL_REFUSED,
+            ));
+        }
+        match view.state {
+            Some(OrderState::Filled) => Ok(resolved(
+                HumanResolutionKind::Fill,
+                order.intent_id.clone(),
+                MODIFY_FILLED_NO_REPLACE,
+            )),
+            Some(OrderState::Rejected) => Ok(ended(OrderState::Rejected.code().to_owned())),
+            Some(OrderState::Cancelled) if !view.sent => Ok(ended(format!(
+                "{}: the order ended before its cancel went",
+                OrderState::Cancelled.code()
+            ))),
+            Some(OrderState::Cancelled) => {
+                let placing = self.replace_order(
+                    host, reads, read, handoff, views, at, decides, gathered, report,
+                )?;
+                // A cancel acknowledged past the correction's TTL leaves its replacement no time to
+                // wait (lead 6e 10-15).
+                Ok(placing.map(|placing| match placing {
+                    Placing::Waits(refusal) if now_ns > *expires_at_ns => {
+                        Placing::Resolved(HumanResolution {
+                            command_id: command_id.as_str().to_owned(),
+                            position_id: order.position_id.clone(),
+                            resolution: HumanResolutionKind::Refused,
+                            cause: refusal.cause,
+                            code: Some(refusal.code.to_owned()),
+                        })
+                    }
+                    placing => placing,
+                }))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// The replacement of a person's corrected order once its cancel was acknowledged (§9-3 U8,
+    /// lead 6e 10-15): the new total less what filled meanwhile (none above zero: `FILL`
+    /// `MODIFY_FILLED_NO_REPLACE`), at the new limit or the one placed, for the time in force it
+    /// was placed with, decided now and judged as a new order is, with the correction's own
+    /// `confirm_high_value`, never the original's. An entry's remainder is a new lot under the
+    /// original command's candidate and terms — stop line, take-profit, playbook
+    /// ([`Runner::place_entry`]); an add's, a rung of the same lot ([`Runner::place_add`]) — both
+    /// on a deciding tick only; a sell's, a person's protective sell of the lot
+    /// ([`super::manage::ManageRuntime::on_protect`]) on any: `ISSUED` with the sell that answers
+    /// it, a wait while management holds it, `FILL` when the lot had no share left. Stated as
+    /// [`replaced`] states it.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn replace_order(
+        &mut self,
+        host: &HostService,
+        reads: &[AccountRead],
+        read: &AccountRead,
+        handoff: &stock_runtime::human::HumanHandoff,
+        views: &[TruthView],
+        at: Pit4,
+        decides: bool,
+        gathered: &mut Gathered,
+        report: &mut TickReport,
+    ) -> Result<Option<Placing>> {
+        use super::human::{
+            self, HUMAN_ORDER_UNPLACEABLE, HumanRefusal, MODIFY_FILLED_NO_REPLACE,
+            MODIFY_REPLACE_REFUSED, MODIFY_REPLACED,
+        };
+        use super::manage::{HumanSell, ProtectRequest};
+        use stock_runtime::human::{HumanHandoff, HumanOrder, HumanOrderType, HumanSide};
+        let HumanHandoff::Modify {
+            command_id,
+            account,
+            order,
+            quantity,
+            limit_price,
+            confirm_high_value,
+            expires_at_ns,
+        } = handoff
+        else {
+            return Err(HostError::Contract(
+                "replace_order replaces an ORDER_MODIFY's order",
+            ));
+        };
+        let now_ns = at.decision_at_ns();
+        let resolution = |resolution: HumanResolutionKind, cause: String, code: &str| {
+            Placing::Resolved(HumanResolution {
+                command_id: command_id.as_str().to_owned(),
+                position_id: order.position_id.clone(),
+                resolution,
+                cause,
+                code: Some(code.to_owned()),
+            })
+        };
+        let refused = |cause: String| {
+            Some(resolution(
+                HumanResolutionKind::Refused,
+                format!("{HUMAN_ORDER_UNPLACEABLE}: {cause}"),
+                MODIFY_REPLACE_REFUSED,
+            ))
+        };
+        // A buy is placed on a deciding tick, as every entry and add is; a sell on any.
+        if order.side == HumanSide::Buy && !decides {
+            return Ok(None);
+        }
+        let row = match host.human_order(&order.intent_id) {
+            Ok(Some(row)) => row,
+            Ok(None) => {
+                return Ok(refused(format!(
+                    "ORDER_UNKNOWN: the runtime holds no order {}",
+                    order.intent_id
+                )));
+            }
+            Err(error) => {
+                report.refuse("human_orders", "HUMAN_ORDER_NOT_READ", &error);
+                return Ok(None);
+            }
+        };
+        // The new total less what filled while the cancel was on its way.
+        let total = quantity.unwrap_or(order.quantity);
+        if total.scale() != row.order.filled.scale() {
+            return Ok(refused(format!(
+                "QUANTITY_SCALE: the total is at scale {}, the fills at {}",
+                total.scale(),
+                row.order.filled.scale()
+            )));
+        }
+        let left = total.raw().saturating_sub(row.order.filled.raw());
+        if left <= 0 {
+            return Ok(Some(resolution(
+                HumanResolutionKind::Fill,
+                order.intent_id.clone(),
+                MODIFY_FILLED_NO_REPLACE,
+            )));
+        }
+        let Ok(left) = Fixed::new(left, total.scale()) else {
+            return Ok(refused("QUANTITY: the remainder is no quantity".to_owned()));
+        };
+        let limit = limit_price.or(order.limit_price);
+        if order.side == HumanSide::Sell {
+            let price = |fixed: Fixed| Price::new(fixed.raw(), fixed.scale());
+            let (Ok(shares), Ok(limit)) = (
+                Qty::new(left.raw(), left.scale()),
+                limit.map(price).transpose(),
+            ) else {
+                return Ok(refused(
+                    "PRICE_SCALE: the replacement's amounts are no price or quantity".to_owned(),
+                ));
+            };
+            let request = ProtectRequest {
+                command_id: command_id.as_str().to_owned(),
+                position_id: order.position_id.clone(),
+                quantity: shares,
+                expires_at_ns: now_ns.max(*expires_at_ns),
+                sell: Some(HumanSell {
+                    limit,
+                    tif: row.tif,
+                }),
+            };
+            let gates = self.gates(host, reads, now_ns)?;
+            let market = read.key.market();
+            let session = self
+                .composition
+                .boot
+                .calendar(market)
+                .session_state(now_ns)
+                .ok();
+            let mut seq = self.seq;
+            match self.manage.on_protect(
+                &request,
+                session,
+                self.composition.boot.calendar(market),
+                &gates,
+                &mut seq,
+                at,
+            ) {
+                Ok(batch) => {
+                    self.seq = seq;
+                    self.absorb(batch, account.as_str(), at, gathered, report);
+                }
+                Err(error) => return Ok(refused(format!("{}: {error}", error.code()))),
+            }
+            return Ok(Some(
+                match self
+                    .manage
+                    .protect_answer(&order.position_id, command_id.as_str())
+                {
+                    Some("") => resolution(
+                        HumanResolutionKind::Fill,
+                        order.intent_id.clone(),
+                        MODIFY_FILLED_NO_REPLACE,
+                    ),
+                    Some(intent) => resolution(
+                        HumanResolutionKind::Issued,
+                        intent.to_owned(),
+                        MODIFY_REPLACED,
+                    ),
+                    None => Placing::Waits(HumanRefusal::new(
+                        MODIFY_REPLACE_REFUSED,
+                        format!(
+                            "{HUMAN_ORDER_UNPLACEABLE}: SELL_HELD: management holds the \
+                             replacement sell; the lot's hold names why"
+                        ),
+                    )),
+                },
+            ));
+        }
+        let Some(tif) = human::human_tif(row.tif) else {
+            return Ok(refused(format!(
+                "TIF_NOT_FOR_MARKET: {} is no time in force of a person's order",
+                row.tif.code()
+            )));
+        };
+        let priced = HumanOrder {
+            order_type: if limit.is_some() {
+                HumanOrderType::Limit
+            } else {
+                HumanOrderType::Market
+            },
+            limit_price: limit,
+            tif,
+        };
+        let placing = match host.placing_handoff(&order.intent_id) {
+            Ok(Some(HumanHandoff::Entry {
+                command_id: original,
+                account: entry_account,
+                instrument_id,
+                stop_line,
+                tp_line,
+                playbook,
+                expires_at_ns: original_expiry,
+                ..
+            })) => {
+                let entry = HumanHandoff::Entry {
+                    command_id: original,
+                    account: entry_account,
+                    instrument_id,
+                    quantity: left,
+                    order: priced,
+                    stop_line,
+                    tp_line,
+                    playbook,
+                    confirm_high_value: *confirm_high_value,
+                    expires_at_ns: original_expiry,
+                };
+                self.place_entry(host, read, &entry, views, at, gathered, report)?
+            }
+            Ok(Some(HumanHandoff::Add { position, .. })) => {
+                let add = HumanHandoff::Add {
+                    command_id: command_id.clone(),
+                    account: account.clone(),
+                    position,
+                    quantity: left,
+                    order: priced,
+                    confirm_high_value: *confirm_high_value,
+                    expires_at_ns: *expires_at_ns,
+                };
+                self.place_add(host, reads, read, &add, at, gathered, report)?
+            }
+            Ok(_) => {
+                return Ok(refused(format!(
+                    "ORDER_UNKNOWN: no person's entry or add placed {}",
+                    order.intent_id
+                )));
+            }
+            Err(error) => {
+                report.refuse("human_orders", "HUMAN_ORDER_NOT_READ", &error);
+                return Ok(None);
+            }
+        };
+        Ok(Some(replaced(
+            placing,
+            command_id.as_str(),
+            &order.position_id,
+        )))
+    }
+
     /// A person's `NEW_ENTRY` placed on `read`'s account (§9-3): `ISSUED` with its lot opened
     /// in management and its plan, links and frames gathered; `REFUSED` with the code and the
     /// cause — the account's brakes ([`human_brake`]), no active
@@ -8153,7 +8673,8 @@ impl Runner {
     /// kill, a pause, a drain; one that clears by itself holds it back, its TTL permitting
     /// ([`Placing::Waits`], lead 6e 10-15) — the clock blocking new risk, the account's new
     /// risk not ready otherwise (its broker cash, its tradable list, the instrument's broker
-    /// truth not fresh), its link taking no frame this tick.
+    /// truth not fresh), a market buy's usable ask, its link taking no frame this tick. A `LIMIT`
+    /// outside the session's known daily limits is refused ([`super::human::limit_in_band`]).
     #[allow(clippy::too_many_arguments)]
     fn place_entry(
         &mut self,
@@ -8167,8 +8688,8 @@ impl Runner {
     ) -> Result<Placing> {
         use super::human::{
             self, CASH_SHORT, EntryAsk, EntryTerms, HUMAN_MANUAL, HUMAN_ORDER_ISSUED,
-            HUMAN_ORDER_UNPLACEABLE, HUMAN_PACKAGE_NOT_ACTIVE, HumanRefusal, OUTBOX_BACKPRESSURE,
-            QUOTE_ABSENT,
+            HUMAN_ORDER_UNPLACEABLE, HUMAN_PACKAGE_NOT_ACTIVE, HUMAN_QUOTE_UNUSABLE, HumanRefusal,
+            OUTBOX_BACKPRESSURE, QUOTE_ABSENT,
         };
         use stock_strategy::ir::RuntimeState;
         let stock_runtime::human::HumanHandoff::Entry {
@@ -8250,6 +8771,16 @@ impl Runner {
         } else {
             self.human_ask(read, instrument_id, now_ns, report)
         };
+        // A market buy with no usable ask waits for one, its TTL permitting (lead 6e 10-15), as
+        // an add does: the HOT demand claims the instrument, so the socket's book comes.
+        if limit.is_none()
+            && let Err(cause) = ask
+        {
+            return Ok(Placing::Waits(HumanRefusal::new(
+                HUMAN_QUOTE_UNUSABLE,
+                cause,
+            )));
+        }
         // The cash the account has free after the tick's earlier buys (`spent`).
         let view = spent(&spent(&read.view, &gathered.exits)?, &gathered.entries)?;
         let decided = views.iter().find(|view| view.instrument == *instrument_id);
@@ -8619,9 +9150,17 @@ impl Runner {
                 )));
             }
         };
+        // The session's daily limits, when known (KR): a person's `LIMIT` inside them, a market
+        // add's ceiling at most the upper (audit #4 L7, lead 6e 10-15).
+        let band = self.price_band(market, instrument, now_ns).ok();
         // A market buy goes as a `LIMIT` at its ceiling (lead 6e X2), as an entry does.
         let (limit, evidence) = match limit {
-            Some(limit) => (limit, Vec::new()),
+            Some(limit) => {
+                if let Err(refusal) = human::limit_in_band(limit, band) {
+                    return Ok(refused(refusal));
+                }
+                (limit, Vec::new())
+            }
             None => {
                 let best = quote.ask();
                 let Some(cap) = self
@@ -8633,13 +9172,8 @@ impl Runner {
                 else {
                     return Ok(refused(unplaceable(HUMAN_PACKAGE_NOT_ACTIVE.to_owned())));
                 };
-                // At most the session's upper limit (KR 상한가, audit #4 L7).
-                let upper = self
-                    .price_band(market, instrument, now_ns)
-                    .ok()
-                    .map(|band| band.upper);
                 let ceiling = match cap.and_then(|cap| {
-                    human::market_ceiling_under(market, best, cap, upper)
+                    human::market_ceiling_under(market, best, cap, band.map(|band| band.upper))
                         .map(|ceiling| (ceiling, cap))
                 }) {
                     Ok(ceiling) => ceiling,
@@ -10474,6 +11008,10 @@ impl Runner {
                         ),
                     }
                 }
+                // A person's lot never moves a scan candidate (`human.rs`, "A person's lot"): its
+                // `CMD-` candidate is in no registry.
+                ManageOutput::Candidate(candidate_move)
+                    if candidate_move.candidate().strategy_id() == super::human::HUMAN_MANUAL => {}
                 ManageOutput::Candidate(CandidateMove::Active { candidate }) => {
                     if let Err(error) = self.scan.mark_active(&candidate, at) {
                         report.refuse("scan.mark_active", error.code(), &error);

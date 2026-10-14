@@ -334,7 +334,11 @@ pub enum HumanHandoff {
         /// The new limit price; absent = the order's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit_price: Option<Fixed>,
-        /// Command expiry (ns): its cancel not sent by then, never sent.
+        /// The popup's second amount confirmation of the corrected amount (lead 6e 10-15): the
+        /// replacement carries this, never the original command's.
+        #[serde(default, skip_serializing_if = "is_false")]
+        confirm_high_value: bool,
+        /// Command expiry (ns): its cancel not asked by then, never asked.
         expires_at_ns: i64,
     },
     /// Raise a held lot's stop (`STOP_RAISE`, §9-3, lead 6e 2026-10-15) to the person's line:
@@ -1012,9 +1016,10 @@ fn stop_raise(
 }
 
 /// `ORDER_MODIFY` (§9-3): a new total above what has filled and/or a new limit price of a
-/// `LIMIT` order, at the order's scales — and something must change.
+/// `LIMIT` order, at the order's scales — and something must change — with the popup's amount
+/// confirmation of the corrected amount (`confirm_high_value`, lead 6e 10-15).
 fn modify(request: &HumanRequest, order: &OrderControl) -> Result<HumanEffect, &'static str> {
-    only_keys(request, &["qty", "limit_price"])?;
+    only_keys(request, &["qty", "limit_price", "confirm_high_value"])?;
     let quantity = amount(request, "qty")?;
     let limit_price = amount(request, "limit_price")?;
     if let Some(qty) = quantity
@@ -1045,6 +1050,7 @@ fn modify(request: &HumanRequest, order: &OrderControl) -> Result<HumanEffect, &
         order: order.clone(),
         quantity,
         limit_price,
+        confirm_high_value: confirmed(request)?,
         expires_at_ns: command.expires_at_ns(),
     }))
 }
