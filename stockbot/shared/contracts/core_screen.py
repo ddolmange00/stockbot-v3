@@ -37,8 +37,9 @@
 연환산·역산 **프록시**(``quality_proxy``)이고 US 는 SEC companyfacts **TTM 정본**(``quality``)이라,
 같은 이름을 공유하면 "무엇을 잰 값인가"가 화면에서 뭉개지기 때문이다. 행의 시장 축 3필드
 (``market``·``exchange``·``market_cap_usd``)는 전부 기본값이 KR 이라 **KR 생성·판독 경로는 바뀌지
-않고 KR 행의 to_dict 는 확장 이전과 byte-identical** 이다(회귀 락 = ``tests/unit/test_us_core_screen.py``).
-US 산출물은 ``us_trade/strategy/us_core_screen.py`` 가 만든다.
+않고 KR 행의 to_dict 는 확장 이전과 byte-identical** 이다(회귀 락 = ``tests/unit/test_core_screen.py``).
+US 산출물은 Rust ``stock-analysis core-screen --market US``(``rust/stock-analysis/src/us_core_screen.rs``)가 만든다 —
+2026-10-14 이관 전 Python 이 쓰던 텍스트와 바이트 그대로(골든 ``rust/stock-analysis/tests/fixtures/us_core_screen_parity.json``).
 """
 from __future__ import annotations
 

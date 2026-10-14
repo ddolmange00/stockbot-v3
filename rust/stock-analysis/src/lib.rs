@@ -46,6 +46,7 @@ pub mod market_breadth;
 pub mod piotroski;
 pub mod price_basis;
 pub mod provider_cache;
+pub mod py_compat;
 pub mod read;
 pub mod report;
 pub mod scan_setups;
@@ -58,6 +59,8 @@ pub mod staging;
 pub mod table;
 pub mod tag_edge;
 pub mod time;
+pub mod us_core_screen;
+pub mod us_core_screen_forward;
 pub mod valuation;
 pub mod valuation_inputs;
 

@@ -42,6 +42,12 @@
 //!                        axis scrin_select, STR-30; observe-only, weight 0)
 //! stock-analysis macro-window --market KR|US --data-root <data> [--as-of-ns N] [--mode dry-run|commit]
 //!                        (STRATEGY section 9 macro event window -> MKT:<M> <m>_mkt_macro_event_window)
+//! stock-analysis core-screen --market US --data-root <data> [--top-n 50] [--print-top 20]
+//!                        [--skip-forward] [--lake-root <analysis>]
+//!                        (the US cross-sectional core screen of the latest completed session:
+//!                        core_screen.v1 into the analysis lake, then the forward ledger
+//!                        <data>/us/learning/us_core_screen_forward.json registered and settled;
+//!                        KR stays scripts/run_core_screen.py)
 //!
 //! `--lake-root <dir>` writes/reads another analysis lake than `<data>/lake/analysis` (a conversion
 //! rehearsal reads the real old files and writes an isolated lake).
@@ -117,6 +123,12 @@ struct Args {
     out: Option<PathBuf>,
     /// `pending-breaks`: keep the sessions from this date (`YYYY-MM-DD`).
     since: Option<String>,
+    /// `core-screen`: length of the listed top prefix.
+    top_n: usize,
+    /// `core-screen`: rows printed after the summary (0 = none).
+    print_top: usize,
+    /// `core-screen`: store the screen only, leave the forward ledger alone.
+    skip_forward: bool,
 }
 
 impl Args {
@@ -147,7 +159,9 @@ fn usage() -> ExitCode {
          stock-analysis <convert-cache|verify-cache|convert-charts|verify-charts> --data-root <dir> \
          [--lake-root <dir>]\n       \
          stock-analysis capture --market KR|US --data-root <dir> --as-of YYYY-MM-DD (the session) \
-         [--runtime-state <dir>]... [--mode dry-run|commit] [--json <file>] [--lake-root <dir>]"
+         [--runtime-state <dir>]... [--mode dry-run|commit] [--json <file>] [--lake-root <dir>]\n       \
+         stock-analysis core-screen --market US --data-root <dir> [--top-n 50] [--print-top 20] \
+         [--skip-forward] [--lake-root <dir>]"
     );
     ExitCode::from(1)
 }
@@ -183,8 +197,15 @@ fn parse() -> Option<Args> {
         allow_file: None,
         out: None,
         since: None,
+        top_n: 50,
+        print_top: 20,
+        skip_forward: false,
     };
     while let Some(flag) = it.next() {
+        if flag == "--skip-forward" {
+            args.skip_forward = true;
+            continue;
+        }
         let value = it.next()?;
         match flag.as_str() {
             "--market" => args.market = value.to_ascii_uppercase(),
@@ -229,6 +250,8 @@ fn parse() -> Option<Args> {
             "--allow-file" => args.allow_file = Some(PathBuf::from(value)),
             "--out" => args.out = Some(PathBuf::from(value)),
             "--since" => args.since = Some(value),
+            "--top-n" => args.top_n = value.parse().ok().filter(|n: &usize| *n >= 1)?,
+            "--print-top" => args.print_top = value.parse().ok()?,
             _ => return None,
         }
     }
@@ -1542,6 +1565,38 @@ fn screen_inputs(args: &Args) -> Result<(), (u8, String)> {
     Ok(())
 }
 
+/// The US core screen (`stock_analysis::us_core_screen`): the latest completed session's
+/// `core_screen.v1` into the analysis lake, then the forward ledger registered and settled.
+fn core_screen_us(args: &Args) -> Result<(), (u8, String)> {
+    use stock_analysis::us_core_screen::{ScreenOptions, ScreenPaths, run};
+    if args.market != "US" {
+        return Err((
+            1,
+            "core-screen is US only: the KR screen is scripts/run_core_screen.py".to_string(),
+        ));
+    }
+    let mut paths = ScreenPaths::under(&args.data_root);
+    paths.analysis_lake = args.lake();
+    let options = ScreenOptions {
+        top_n: args.top_n,
+        print_top: args.print_top,
+        skip_forward: args.skip_forward,
+    };
+    let started = Instant::now();
+    let outcome = run(&paths, &options, now_ns(), &mut log)
+        .map_err(|e| (e.exit_code(), e.message().to_string()))?;
+    log(&format!(
+        "  core_screen {} {} rows={} sha256={} unchanged={} ({:.2}s)",
+        outcome.put.market,
+        outcome.put.trading_date,
+        outcome.put.rows,
+        outcome.put.document_sha256,
+        outcome.put.unchanged,
+        started.elapsed().as_secs_f64()
+    ));
+    Ok(())
+}
+
 fn macro_window(args: &Args) -> Result<(), (u8, String)> {
     use stock_data::macro_window::MacroWindow;
     let market = stock_domain::market::MarketId::from_code(&args.market)
@@ -2002,6 +2057,7 @@ fn main() -> ExitCode {
         "verify-cache" => verify_cache(&args),
         "screen-inputs" => screen_inputs(&args),
         "macro-window" => macro_window(&args),
+        "core-screen" => core_screen_us(&args),
         _ => return usage(),
     };
     if let Some(peak) = peak_memory_mib() {

@@ -247,7 +247,6 @@ __all__ = [
     "us_cik_map_cache_path",
     "us_core_book_path",
     "us_core_fills_path",
-    "us_core_screen_forward_path",
     "us_core_status_path",
     "us_index_history_cache_path",
     "us_intraday_evidence_log_path",
@@ -503,7 +502,6 @@ EOD_REVIEW_DIRNAME = "eod_review"                                  # SH-8.3 장�
 WEEKLY_REVIEW_DIRNAME = "weekly_review"                            # STR-8 주간 회고(일요일, dated)
 EQUITY_CURVE_DIRNAME = "equity_curve"                              # KP-2 일별 시가평가 자본곡선 원장(모드별 1파일)
 CORE_SCREEN_FORWARD_FILENAME = "core_screen_forward.json"          # SC-2 스크린 forward 측정(전 등재일 1파일)
-US_CORE_SCREEN_FORWARD_FILENAME = "us_core_screen_forward.json"    # US-1 미장 스크린 forward 예측 등록부
 # W6-g 미장 월말 횡단면 등급(KR W6-b 자매). 원장 = append-only, 리포트 = 원장에서 전량 재생되는
 # 파생물. 계약·판독 SSOT = stockbot/learning/us_stock_direction_grade.py.
 US_STOCK_DIRECTION_GRADE_LEDGER_FILENAME = "us_stock_direction_grade_observations.jsonl"
@@ -1259,21 +1257,11 @@ def us_sec_facts_path(observe_dir: str | Path, symbol: str) -> Path:
     return us_sec_facts_dir(observe_dir) / f"{symbol}.json"
 
 
-def us_core_screen_forward_path(learning_dir: str | Path) -> Path:
-    """US-1 미장 스크린 forward 예측 등록부(``<us learning>/us_core_screen_forward.json``).
-
-    KR :func:`core_screen_forward_path` 의 미장 자매다. 여기서도 **learning_dir 이 필수** —
-    미장 측정물이 국장 learning 계층에 섞이면 두 시장의 판정 계약이 한 파일에서 뒤엉킨다.
-    """
-    return Path(learning_dir) / US_CORE_SCREEN_FORWARD_FILENAME
-
-
 def us_stock_direction_grade_ledger_path(learning_dir: str | Path) -> Path:
     """W6-g 미장 월말 횡단면 등급 **등록 원장**(``<us learning>/us_stock_direction_grade_observations.jsonl``).
 
-    KR :func:`stock_direction_grade_ledger_path` 의 미장 자매다. ``learning_dir`` 이 **필수**인
-    이유는 :func:`us_core_screen_forward_path` 와 같다 — 기본값으로 폴백하면 미장 관측이 국장
-    원장에 섞이고, 캘린더가 다른 두 시장을 한 파일에 섞으면 월 단위 관측 축이 무너진다.
+    KR :func:`stock_direction_grade_ledger_path` 의 미장 자매다. ``learning_dir`` 이 **필수**다 — 기본값으로
+    폴백하면 미장 관측이 국장 원장에 섞이고, 캘린더가 다른 두 시장을 한 파일에 섞으면 월 단위 관측 축이 무너진다.
     """
     return Path(learning_dir) / US_STOCK_DIRECTION_GRADE_LEDGER_FILENAME
 

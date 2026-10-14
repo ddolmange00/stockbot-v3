@@ -8,8 +8,8 @@ bulk or writes per-date JSON:
   one document, same-day cached): the US core screen, the atlas and the analysis universe read it for
   sector and market cap;
 * the daily OHLCV the core screen and its settlement read is the lake's US ``D1``
-  (``STOCK Ingest D1 US atlas``: ~6,100 symbols of KIS exchange prints) — read through
-  :class:`~stockbot.markets.us.sources.us_lake_daily.UsLakeDailyBars`, nothing to collect here;
+  (``STOCK Ingest D1 US atlas``: ~6,100 symbols of KIS exchange prints) — read by Rust
+  (``stock-analysis core-screen --market US``), nothing to collect here;
 * the market internals the session briefs read are derived from that lake into ``features``
   ``MKT:US`` (``stockbot_io.derive.us_breadth``, ``us_breadth_<field>``) for every recent completed
   session the lake already holds as a cross-section.
@@ -36,6 +36,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -53,9 +54,16 @@ from stockbot.markets.us.sources.us_sector_provider import (
     UsSectorScreenerError,
 )
 from stockbot.markets.us.us_market_clock import latest_completed_session
-from stockbot.strategies.us_core_screen import CORPORATE_ACTION_LOG_RETURN_LIMIT
 
 logger = logging.getLogger(__name__)
+
+#: The US corporate-action jump the breadth guard injects (``ca_log_return_limit``): an adjacent-session
+#: ``|ln(close / previous)| ≥ 0.4`` (+49 % / −33 % in one session) in raw exchange prints is read as a basis
+#: discontinuity (a split) rather than a move — 2:1 (ln 0.69), 3:1 and 4:1 splits are caught, an
+#: earnings-sized ±30 % gap passes; a smaller split or a special-dividend drop is not. An unmeasured starting
+#: point, the same value as the Rust US core screen's (``stock_analysis::us_core_screen::
+#: CORPORATE_ACTION_LOG_RETURN_LIMIT``); the Rust breadth kernel = ``stock_data::breadth::log_return_jump``.
+CORPORATE_ACTION_LOG_RETURN_LIMIT = 0.4
 
 #: Recent completed sessions recomputed each run — the atlas pass re-fetches 5 sessions, so a D1
 #: revision can land that far back (older gaps are a backfill,
@@ -267,11 +275,35 @@ def collect_us_market_daily(
     return summary
 
 
+def has_corporate_action_jump(
+    series: Sequence[tuple[str, float]],
+    *,
+    max_abs_log_return: float = CORPORATE_ACTION_LOG_RETURN_LIMIT,
+) -> bool:
+    """The same guard as a Python ``ca_jump`` for ``BreadthInternalsAccumulator``: is there an adjacent-session
+    move ``|ln(close / previous)| ≥ max_abs_log_return`` in ``series`` (``(YYYYMMDD, close)`` ascending)?
+
+    A non-positive close breaks the chain (the next positive close has no previous one); the whole window is
+    judged, never the stretch after a jump.
+    """
+    previous: float | None = None
+    for _date, close in series:
+        if close <= 0:
+            previous = None
+            continue
+        if previous is not None and abs(math.log(close / previous)) >= max_abs_log_return:
+            return True
+        previous = close
+    return False
+
+
 __all__ = [
     "BREADTH_AXIS_SESSIONS",
     "CATCH_UP_SESSIONS",
+    "CORPORATE_ACTION_LOG_RETURN_LIMIT",
     "UsMarketDailySummary",
     "collect_us_market_daily",
     "committed_breadth",
+    "has_corporate_action_jump",
     "recorded_sessions",
 ]

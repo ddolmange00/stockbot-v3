@@ -44,7 +44,8 @@ US 10-Q 는 Q4 를 제출하지 않으므로 "최근 4분기 단순합"이 그�
 ## 경계
 
 read-only · 주문 무관 · ``us_trade`` → ``trade.shared`` 단방향. 수집 CLI 는 하루 1회 워커 슬롯
-(``desk-us-facts-bulk``)이 호출하고, 스크린(``us_trade.strategy.us_core_screen``)은 이 캐시를
+(``desk-us-facts-bulk``)이 호출하고, 스크린(Rust ``stock-analysis core-screen --market US`` —
+``rust/stock-analysis/src/us_core_screen.rs``)은 이 캐시를
 **읽기만** 한다(네트워크 0). SEC transport의 파일락 스로틀은 워커 본체와 이 벌크 자식 프로세스가
 같은 OS 임시 슬롯을 공유하므로, 둘이 겹쳐도 합산 요청 시작률이 10 req/s를 넘지 않는다.
 

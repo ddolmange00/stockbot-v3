@@ -80,10 +80,11 @@ pub fn breadth_measurement_contract() -> GradeMeasurementContract {
 /// why it is not a constant in this file.
 pub type CaJump<'a> = &'a dyn Fn(&[(NaiveDate, f64)]) -> bool;
 
-/// The adjacent-close log-return verdict — the port of the US screen's
-/// `has_corporate_action_jump` (`stockbot/strategies/us_core_screen.py`), with
-/// the limit passed in by the caller (the US screen owns
-/// `CORPORATE_ACTION_LOG_RETURN_LIMIT`; no copy of it lives here).
+/// The adjacent-close log-return verdict — the port of
+/// `has_corporate_action_jump` (`stockbot/markets/us/sources/us_market_daily.py`,
+/// the US breadth's guard; the US core screen's own copy is
+/// `stock_analysis::us_core_screen`), with the limit passed in by the caller
+/// (`CORPORATE_ACTION_LOG_RETURN_LIMIT` lives with the callers; no copy here).
 ///
 /// `true` when two adjacent positive closes are `|ln(close / previous)| >=
 /// max_abs_log_return` apart; a non-positive close breaks the chain (the next

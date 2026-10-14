@@ -259,7 +259,7 @@ _US: tuple[DataAxis, ...] = (
     ),
     DataAxis(
         "scan.us_d1_cross_section", STAGE_SCAN, "scripts/ops/backfill_us_daily.py", "STOCK Ingest D1 US atlas",
-        ("scripts/run_us_core_screen.py", "stockbot_io.derive.us_breadth:derive_rows"),
+        ("rust/stock-analysis/src/us_core_screen.rs", "stockbot_io.derive.us_breadth:derive_rows"),
         FRESH_SESSION, SOURCE_KIS, "US", Evidence(EV_BARS_CROSS_SECTION),
         note="아틀라스 명부 전 종목(≈6,100) — 일자별 JSON 원장(us_market_ohlcv_history)을 대체",
     ),

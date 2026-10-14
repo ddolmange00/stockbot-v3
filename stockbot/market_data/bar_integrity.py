@@ -12,7 +12,8 @@ provider·producer·오프라인 dry-run 이 **같은 산식 한 벌**을 쓴다
 
 **분업(중복 아님)**: 한 시계열 **내부**의 인접봉 corporate-action 점프 가드는 이미 두 곳이
 소유한다 — KR lake 일봉의 기업행위 view(``stock_analysis::price_basis`` · 날짜별 가격제한폭 ±15/±30%)
-과 US ``us_trade.strategy.us_core_screen.has_corporate_action_jump``(|log return| ≥ 0.4). 이 커널은
+과 US ``stockbot.markets.us.sources.us_market_daily.has_corporate_action_jump``(|log return| ≥ 0.4 — Rust
+``stock_data::breadth::log_return_jump`` · 미장 core 스크린 ``stock_analysis::us_core_screen``). 이 커널은
 그 둘이 구조적으로 볼 수 없는 축, 즉 **서로 다른 시계열 사이**(1m ↔ 1d)의 조정기준 불일치만
 판정한다(:func:`cross_tf_basis_deviation`). 임계·구현을 이쪽으로 복제하지 않는다.
 """

@@ -2,7 +2,7 @@
 """core(장기 편입) 횡단면 스크린 — 두 시장 독립 작업(전환 뒤에도 돈다).
 
     python scripts/ops/data_jobs/core_screen.py --market KR
-    python scripts/ops/data_jobs/core_screen.py --market US [--skip-facts]
+    python scripts/ops/data_jobs/core_screen.py --market US [--skip-facts] [--compute-bin C:\\stock\\bin\\stock-analysis.exe]
 
 무엇을 부르나(새 스크린 규칙 없음 — 기존 진입점을 그대로 부른다):
 
@@ -15,10 +15,12 @@
   있던 ``--refresh-prices``(per-date JSON 원장 `state/market_ohlcv_history/` 백필 CLI)는 원장과 함께 퇴역했다 —
   등록된 작업 인자가 아직 그것을 넘겨도 실패하지 않도록 받기만 하고 "퇴역·무시"를 로그에 남긴다.
 * 미장 = 분석 워커의 두 슬롯 순서 그대로: SEC companyfacts 수집(`python -m stockbot.markets.us.sources.
-  sec_facts_store` — 완주해야 exit 0) → 완주한 날에만 `scripts/run_us_core_screen.py`
-  (→ 분석 lake `core_screen` + `core_screen_rows` `market=US` — 2026-10-04 까지
-  `us/observe/core_screen/US_<날짜>.json`; 일봉 = lake `bars/market=US/tf=D1`). 수집이 예산에 걸려 끝나지 않으면 스크린을 건너뛴다(절반의
-  재무로 순위를 세우지 않는 기존 규칙). ``--skip-facts`` = 오늘 수집이 이미 끝났을 때.
+  sec_facts_store` — 완주해야 exit 0) → 완주한 날에만 Rust ``stock-analysis core-screen --market US``
+  (`rust/stock-analysis/src/us_core_screen.rs` — 2026-10-14 Python 판에서 이관; 일봉
+  `bars/market=US/tf=D1` 은 Rust 가 lake 에서 직접 읽어 Python 으로 건너오지 않는다 → 분석 lake `core_screen` +
+  `core_screen_rows` `market=US` + forward 원장 `us/learning/us_core_screen_forward.json`, 문서·원장 바이트는 이관 전과
+  같다). 수집이 예산에 걸려 끝나지 않으면 스크린을 건너뛴다(절반의 재무로 순위를 세우지 않는 기존 규칙). ``--skip-facts`` =
+  오늘 수집이 이미 끝났을 때. 계산기 실행 파일이 없으면(배포 전) 원천 실패로 끝낸다.
 
 네트워크: 국장 스크린 0 · 미장 SEC 공개 XBRL(무키). 주문·계좌 0.
 권장 일정: 국장 장마감 뒤 18:40 KST(18:30 보드 일봉 적재 뒤) · 미장 장마감 뒤 20:00 ET.
@@ -35,6 +37,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _refdata as rd
+from screen_inputs import DEFAULT_COMPUTE_BIN, run_compute
 
 JOB = "core_screen"
 FACTS_MAX_SECONDS = 5400
@@ -82,16 +85,15 @@ def run_us(args: argparse.Namespace, data_root: Path, now: datetime, log: Callab
         if rc != 0:
             log("재무 수집이 끝나지 않았다 — 스크린 건너뜀(다음 실행이 이어서 수집)")
             return rd.EXIT_PARTIAL
-    rc = _script_main("run_us_core_screen")([
-        "--state-dir", str(data_root / "state"),
-        "--lake-root", str(data_root / "lake" / "canonical"),
-        "--analysis-root", str(data_root / "lake" / "analysis"),
-        "--observe-dir", str(us_observe),
-        "--learning-dir", str(data_root / "us" / "learning"),
-        "--print-top", "0",
-    ])
-    log(f"run_us_core_screen rc={rc}")
-    return rd.EXIT_OK if rc == 0 else rd.EXIT_SOURCE
+    binary = Path(args.compute_bin)
+    if not binary.is_file():
+        log(f"계산기 없음: {binary} — stock-analysis core-screen 이 배포되기 전에는 미장 스크린을 만들지 않는다")
+        return rd.EXIT_SOURCE
+    # 경로는 data_root 아래 그대로다(state · lake/canonical · lake/analysis · us/observe · us/learning).
+    return run_compute(
+        [str(binary), "core-screen", "--market", "US", "--data-root", str(data_root), "--print-top", "0"],
+        log,
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -104,6 +106,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="퇴역(2026-10-04) — 받기만 하고 무시한다(국장 일봉 = lake KR D1)",
     )
     parser.add_argument("--skip-facts", action="store_true", help="미장 SEC 재무 수집 생략")
+    parser.add_argument(
+        "--compute-bin", default=DEFAULT_COMPUTE_BIN, help="미장 스크린 = stock-analysis 실행 파일"
+    )
     return parser
 
 

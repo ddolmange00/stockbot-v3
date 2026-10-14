@@ -487,3 +487,109 @@ def test_core_screen_never_imports_the_order_path():
         if m.startswith(("stockbot.execution", "stockbot.risk", "stockbot.app.runtime", "stockbot.app.runner"))
     ]
     assert not forbidden, f"core 스크린이 주문 경로를 import 했다: {forbidden}"
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════
+# 시장 축(US-1 additive) — KR 무회귀 + 미장 문서는 Rust 생산자(`stock-analysis core-screen`)가 쓴다
+# (2026-10-14 옛 미장 스크린 테스트에서 계약 몫만 옮겨 왔다; 미장 스크린 규칙의 값은
+# `rust/stock-analysis/tests/us_core_screen_parity.rs` 가 골든으로 잠근다)
+# ══════════════════════════════════════════════════════════════════════════════════════
+
+_US_GOLDEN = _REPO_ROOT / "rust" / "stock-analysis" / "tests" / "fixtures" / "us_core_screen_parity.json"
+
+
+def _kr_extension_row(symbol: str, score: float) -> cs.CoreScreenRow:
+    return cs.CoreScreenRow(
+        symbol=symbol,
+        name="종목",
+        board="KOSPI",
+        sector="반도체",
+        sector_code="0131",
+        percentile_basis=cs.BASIS_SECTOR,
+        sector_group_size=42,
+        composite_score=score,
+        family_scores=dict.fromkeys(cs.ALL_FAMILIES, 50.0),
+        axis_percentiles=dict.fromkeys(cs.ALL_AXES, 50.0),
+        axis_values=dict.fromkeys(cs.ALL_AXES, 0.1),
+        market_cap_100m=1234,
+    )
+
+
+_KR_ROW_KEYS = {
+    "symbol", "name", "board", "sector", "sector_code", "percentile_basis",
+    "sector_group_size", "composite_score", "family_scores", "axis_percentiles",
+    "axis_values", "market_cap_100m", "median_turnover_krw", "close", "close_date",
+    "fiscal_period_end", "months_accumulated", "flags", "blank_reasons",
+}
+
+
+def test_kr_row_serialization_is_unchanged_by_the_us_extension():
+    """KR 행 dict 에 시장 축·재무상태표 as-of 키가 새로 끼지 않는다 — 기존 스냅샷 바이트가 그대로다."""
+    payload = _kr_extension_row("005930", 88.0).to_dict()
+    assert set(payload) == _KR_ROW_KEYS
+    assert "market" not in payload and "exchange" not in payload
+
+
+def test_kr_row_defaults_to_kr_market_and_still_requires_board():
+    row = _kr_extension_row("005930", 88.0)
+    assert row.market == cs.MARKET_KR and row.exchange == "" and row.market_cap_usd is None
+    with pytest.raises(cs.CoreScreenError, match="board"):
+        cs.CoreScreenRow(
+            symbol="005930", name="n", board="", sector="", sector_code="",
+            percentile_basis=cs.BASIS_MARKET, sector_group_size=0, composite_score=1.0,
+            family_scores=dict.fromkeys(cs.ALL_FAMILIES, 50.0),
+            axis_percentiles=dict.fromkeys(cs.ALL_AXES, 50.0),
+            axis_values=dict.fromkeys(cs.ALL_AXES, 0.1),
+        )
+
+
+def test_legacy_kr_row_without_market_key_still_parses():
+    payload = _kr_extension_row("005930", 88.0).to_dict()
+    payload.pop("market", None)
+    restored = cs.CoreScreenRow.from_dict(payload)
+    assert restored.market == cs.MARKET_KR and restored.board == "KOSPI"
+
+
+def test_unknown_market_is_rejected_not_downgraded_to_kr():
+    with pytest.raises(cs.CoreScreenError, match="unknown market"):
+        cs.axes_for_market("JP")
+    with pytest.raises(cs.CoreScreenError, match="unknown market"):
+        cs.families_for_market("JP")
+
+
+def _us_documents() -> list[str]:
+    golden = json.loads(_US_GOLDEN.read_text(encoding="utf-8"))
+    return [run["document"] for run in golden["runs"]]
+
+
+def test_the_rust_us_document_reads_through_the_contract_byte_for_byte():
+    """Rust 생산자 문서(= 이관 전 Python 텍스트 골든)를 계약이 읽고 같은 텍스트로 다시 쓴다 — 판독자는 바뀐 것이 없다."""
+    for text in _us_documents():
+        snapshot = cs.CoreScreenSnapshot.from_dict(json.loads(text))
+        assert json.dumps(snapshot.to_dict(), ensure_ascii=False) == text
+        assert snapshot.market == cs.MARKET_US
+        row = snapshot.rows[0]
+        assert set(row.axis_values) == set(cs.US_ALL_AXES)
+        assert set(row.family_scores) == set(cs.US_ALL_FAMILIES)
+        assert row.exchange and row.board == "" and row.market_cap_100m is None
+        assert snapshot.missing_design_axes == ("investment_asset_growth_0.10",)
+        assert snapshot.design_weight_covered == pytest.approx(0.90)
+
+
+def test_snapshot_rejects_rows_from_another_market():
+    us_rows = cs.CoreScreenSnapshot.from_dict(json.loads(_us_documents()[0])).rows
+    with pytest.raises(cs.CoreScreenError, match="market"):
+        cs.CoreScreenSnapshot(
+            market=cs.MARKET_KR,
+            trading_date="2026-08-21",
+            generated_at_utc="2026-08-23T00:00:00+00:00",
+            price_asof="20260821",
+            value_asof="",
+            sector_asof="",
+            momentum_window=("20250820", "20260723"),
+            weights=dict.fromkeys(cs.ALL_FAMILIES, 0.3),
+            missing_design_axes=(),
+            universe_count=1,
+            top_n=1,
+            rows=us_rows[:1],
+        )
