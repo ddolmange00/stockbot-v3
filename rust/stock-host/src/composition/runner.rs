@@ -436,7 +436,7 @@ use super::manage::{
     AccountGates, CandidateMove, Cause, EntryOpening, ExecutionFact, ExtendedMark, FocusNote,
     HoldEvidence, HoldReason, InstrumentGates, LotSnapshot, ManageBatch, ManageError, ManageGates,
     ManageOutput, ManageRuntime, ManageSnapshot, Mark, ProtectRequest, QuoteState, ViState,
-    ViUnknown, entry_atr, in_close_confirm_span,
+    ViUnknown, entry_atr, in_close_confirm_span, readable_bars,
 };
 use super::plan::gate::{PLAN_GATE_DEFECT, entry_rejected, refused_this_session};
 use super::plan::{
@@ -10054,6 +10054,13 @@ impl Runner {
                     (instrument_facts.quote, vi, polled),
                     now_ns,
                 );
+                // The score card's playbook (`after_breakout_now`, lead 6e F-8) reads the D1 lane.
+                sources.set_bars(
+                    market,
+                    instrument,
+                    Timeframe::D1,
+                    readable_bars(&self.bars, instrument, Timeframe::D1, scale, now_ns),
+                );
                 facts
                     .instruments
                     .insert(instrument.to_owned(), instrument_facts);
@@ -10584,6 +10591,13 @@ impl Runner {
             instrument,
             (quote, vi_source, self.polled_of(market, instrument, now_ns)),
             now_ns,
+        );
+        // The score card's playbook (`after_breakout_now`, lead 6e F-8) reads the D1 lane.
+        sources.set_bars(
+            market,
+            instrument,
+            Timeframe::D1,
+            readable_bars(&self.bars, instrument, Timeframe::D1, scale, now_ns),
         );
         let drafted = draft_for(
             record,
@@ -11215,6 +11229,13 @@ impl Runner {
                 instrument,
                 (instrument_facts.quote, vi, polled),
                 now_ns,
+            );
+            // The score card's playbook (`after_breakout_now`, lead 6e F-8) reads the D1 lane.
+            sources.set_bars(
+                market,
+                instrument,
+                Timeframe::D1,
+                readable_bars(&self.bars, instrument, Timeframe::D1, scale, now_ns),
             );
             facts
                 .instruments

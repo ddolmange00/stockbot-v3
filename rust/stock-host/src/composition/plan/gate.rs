@@ -69,8 +69,8 @@ use super::{
     Gate, GateInput, Outcome, PlanError, PlanInput, PlaybookCard, Prepared, Refusal,
     STARTER_INELIGIBLE, STARTER_STALE, ScoreRefusal, Sizing, SkippedDraft, Standing, StarterDraft,
     TRUTH_HOLD_NS, UnusableKind, Usable, account_refusal, below_threshold, designation_refusal,
-    disclosure_refusal, event_refusal, held_refusal, playbook_card, quote_refusal, scope_refusal,
-    session_refusal, stop_refusal, taken_refusal, truth_refusal, vi_refusal, working_refusal,
+    disclosure_refusal, event_refusal, held_refusal, quote_refusal, scope_refusal, session_refusal,
+    stop_refusal, taken_refusal, truth_refusal, vi_refusal, working_refusal,
 };
 
 /// The gate table's event of a request.
@@ -859,15 +859,15 @@ pub(super) fn decide<S>(
     let state = held.map_or(GateState::Requested, |held| held.state);
     let hold_window = gates.holds.is_some()
         && now.saturating_sub(held.map_or(now, |held| held.since_ns)) < TRUTH_HOLD_NS;
-    // STR-32 §0-2: a RISK_BASED trigger's playbook card — the score rows' and the size's (a
-    // starter's sizing reads its own).
+    // STR-32 §0-2: a RISK_BASED trigger's playbook card (`super::card_of`, prepared) — the score
+    // rows' and the size's (a starter's sizing reads it itself).
     let card = match (&entry.usable, kind) {
         (Ok(usable), Kind::Trigger) if matches!(usable.sizing, Sizing::Risk { .. }) => {
-            playbook_card(entry, usable.facts)
+            entry.card.as_ref()
         }
         _ => None,
     };
-    let score = below_threshold(entry, card.as_ref());
+    let score = below_threshold(entry, card);
     let market = input.account.account.market();
     let starter = matches!(kind, Kind::Starter { .. });
     let pass = |size: Option<&Refusal>| -> Result<(Decisions<GateMachine>, Pass), Defect> {
@@ -912,7 +912,7 @@ pub(super) fn decide<S>(
             .outcome(),
         ));
     };
-    let refusal = match sizer(usable, card.as_ref())? {
+    let refusal = match sizer(usable, card)? {
         Ok(sized) => return Ok(Decided::Sized(sized)),
         Err(refusal) => refusal,
     };

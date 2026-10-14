@@ -47,6 +47,7 @@ use stock_domain::entry::EntryState;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
+use stock_domain::scenario::ScenarioCoordinates;
 use stock_features::{
     AsOf, FeatureLayer, SessionActivity, SetupContext, Sources, Subject, SubjectAnchors, params,
 };
@@ -56,7 +57,7 @@ use stock_judge::{Cell, Decisions, Machine, Outcome};
 use stock_provider::orchestrator::health::worse_of;
 use stock_runtime::no_trade::NoTradeReason;
 use stock_strategy::eval::{EntryDecision, EvalError, InputSlot, Value, Verdict, evaluate_entry};
-use stock_strategy::ir::NormalizedCapabilityRequirement;
+use stock_strategy::ir::{NormalizedCapabilityRequirement, NormalizedStrategyIr};
 use stock_strategy::lifecycle::{CandidateRecord, ScenarioFactory};
 use stock_strategy::playbook::{self, Playbook};
 use stock_strategy::policy_params::{EntryHold, PositionPolicyParams};
@@ -234,11 +235,9 @@ pub(super) fn subject(
     let scope = record.id().structural_scope();
     let coordinates = record.scenario().map(|scenario| scenario.coordinates());
     let rule = rule_of(package);
-    let pair = rule.and_then(|rule| rule.pair_of_scope(scope));
-    let support = coordinates.and_then(playbook::support_of);
-    let timing = support
-        .map(|(_, timing)| timing)
-        .or(pair.map(|(_, timing)| timing));
+    let setup = setup_context(ir, scope, coordinates);
+    let pair = setup.pair;
+    let timing = setup.timing();
     let position = stock_strategy::position_policy_params(ir).ok();
     let mut values = BTreeMap::new();
     if let Some(model) = position
@@ -290,25 +289,36 @@ pub(super) fn subject(
             ..SubjectAnchors::default()
         },
         params: values,
-        setup: Some(SetupContext {
-            pair,
-            scope: if DiscoveryRule::is_m15_scope(scope) {
-                Timeframe::M15
-            } else {
-                Timeframe::D1
-            },
-            support,
-            has_support: coordinates.is_some_and(|coordinates| coordinates.support().is_some()),
-            setup_v2: ScenarioFactory::of(ir) == Ok(ScenarioFactory::SetupV2),
-            anchor_observed_ns: coordinates
-                .and_then(|coordinates| coordinates.anchor_observed_at_ns()),
-            price_tf: ir.entry.price_timeframe(),
-            // An intraday momentum package's candidate is PB-MOM's with or without its anchor
-            // (the tag's draft_playbook; 8f ce8674c0d).
-            intraday_momentum: rule
-                .is_some_and(|rule| rule.kind() == DiscoveryKind::IntradayMomentum),
-        }),
+        setup: Some(setup),
         score: None,
+    }
+}
+
+/// A candidate's setup as the feature layer reads it under the package `ir` (`SetupContext`):
+/// its structural `scope`'s pair, its scenario's support (`coordinates`), the factory, the
+/// momentum anchor, the price lane, the intraday momentum rule — one constructor for the scan's
+/// subject and the planner's score card (`plan.rs` `card_of`).
+pub(in crate::composition) fn setup_context(
+    ir: &NormalizedStrategyIr,
+    scope: &str,
+    coordinates: Option<&ScenarioCoordinates>,
+) -> SetupContext {
+    let rule = ir.discovery.policy_ref.as_ref().and_then(DiscoveryRule::of);
+    SetupContext {
+        pair: rule.and_then(|rule| rule.pair_of_scope(scope)),
+        scope: if DiscoveryRule::is_m15_scope(scope) {
+            Timeframe::M15
+        } else {
+            Timeframe::D1
+        },
+        support: coordinates.and_then(playbook::support_of),
+        has_support: coordinates.is_some_and(|coordinates| coordinates.support().is_some()),
+        setup_v2: ScenarioFactory::of(ir) == Ok(ScenarioFactory::SetupV2),
+        anchor_observed_ns: coordinates.and_then(|coordinates| coordinates.anchor_observed_at_ns()),
+        price_tf: ir.entry.price_timeframe(),
+        // An intraday momentum package's candidate is PB-MOM's with or without its anchor (the
+        // tag's draft_playbook; 8f ce8674c0d).
+        intraday_momentum: rule.is_some_and(|rule| rule.kind() == DiscoveryKind::IntradayMomentum),
     }
 }
 

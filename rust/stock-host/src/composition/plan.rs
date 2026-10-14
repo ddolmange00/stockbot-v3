@@ -434,7 +434,7 @@ use stock_execution::{
     AccountKey, ENTRY_BLOCK_TIER_NS, FeeSchedule, IntentId, LotId, PreflightQuote, PriceBand,
     StrategyId, StrategyIntent, TimeInForce,
 };
-use stock_features::Sources;
+use stock_features::{AsOf, FeatureLayer, ScoreInputs, Sources, Subject, SubjectAnchors};
 use stock_judge::machines::GateState;
 use stock_position::arbitration::{
     AccountId, AccountSnapshot, Allocation, ArbitrationRequest, ConcentrationLimits, DenialReason,
@@ -451,7 +451,7 @@ use stock_runtime::trial::PackagePin;
 use stock_strategy::accumulate::Grade;
 use stock_strategy::accumulate::tranche::{TRANCHES, TrancheSizing, size_tranche};
 use stock_strategy::ir::{CompiledPackage, NormalizedStrategyIr};
-use stock_strategy::lifecycle::{CandidateRecord, CandidateRegistry, ScenarioFactory};
+use stock_strategy::lifecycle::{CandidateRegistry, ScenarioFactory};
 use stock_strategy::playbook::Playbook;
 use stock_strategy::playbook::score::{Grade as ScoreGrade, IndicatorStatus, ScoreCard};
 use stock_strategy::policy_params::{LadderProfile, position_policy_params};
@@ -870,7 +870,7 @@ impl PlanAccount {
 /// its number when it has none ([`InstrumentFacts::score_inputs`]).
 pub type ScoreReading = (&'static str, Result<Statistic, (&'static str, i64)>);
 
-/// A score-table row with its reading as `f64` (`playbook_card`'s inputs).
+/// A score-table row with its reading as `f64` (`score_supply`'s inputs).
 type StatedReading = (&'static str, Result<f64, (&'static str, i64)>);
 
 /// No fixed daily limit in this market (US): [`InstrumentFacts::price_band`].
@@ -1628,10 +1628,11 @@ struct Prepared<'a> {
     /// The draft's setup pair, when its package is a setup package (module
     /// doc, "Setup entries", "Capital priority").
     setup: Option<SetupDraft>,
-    /// The draft's playbook (STR-32): its setup pair's, or `PB-MOM` for an
-    /// intraday momentum package's draft — which has no pair; `None` for any
-    /// other package. Its score card sizes and gates the entry.
-    playbook: Option<Playbook>,
+    /// The draft's playbook score card (STR-32 §0-2, [`card_of`]): the
+    /// feature layer's over what this host supplies; `None` for a draft whose
+    /// package or facts the planner cannot size, or whose playbook has no table.
+    /// It orders the batch, sizes the entry and gates it (`g19c*`).
+    card: Option<PlaybookCard>,
     /// The entry archetype the package's discovery rule declares, when it is not a setup
     /// rule (the intraday momentum rule: `BREAKOUT`, 300 bp) — the cap its trigger fires
     /// under ([`Prepared::limit_rule`]).
@@ -1639,6 +1640,13 @@ struct Prepared<'a> {
 }
 
 impl Prepared<'_> {
+    /// The playbook the draft's card is scored on — the feature layer's, the trigger's own
+    /// definition (lead 6e F-8); `None` without a card. PB-EVT, which has no table, reads as none:
+    /// no rule here reads it.
+    fn playbook(&self) -> Option<Playbook> {
+        self.card.as_ref().map(|card| card.card.playbook)
+    }
+
     /// How the draft's limit is set from `E` (module doc, "Setup entries"): a setup pair's
     /// by its rule; a draft of a rule that declares its entry archetype (PB-MOM) by that
     /// archetype — its trigger fires up to `E × (1 + cap)` (`scan.rs` `chase_bp`), so the
@@ -1695,9 +1703,6 @@ struct SetupDraft {
     scope: String,
     /// The pair's timing.
     timing: Timing,
-    /// The pair's place in `SETUP_TIMINGS` — the catalog order a pair with no
-    /// row ranks in.
-    catalog: usize,
     /// The rule's entry archetype (its chase cap); `None` = no chase.
     archetype: Option<EntryArchetype>,
     /// The pair enters by the setup ladder (`SETUP_LADDER_PAIRS`: C4 · D2 ·
@@ -1792,10 +1797,15 @@ fn setup_draft(
     let (setup, timing) = rule
         .pair_of_scope(scope)
         .ok_or_else(|| malformed(format!("scope {scope} is no pair of {}", rule.pin())))?;
-    let catalog = SETUP_TIMINGS
+    if !SETUP_TIMINGS
         .iter()
-        .position(|&(code, catalog_timing)| code == setup && catalog_timing == timing)
-        .ok_or_else(|| malformed(format!("{setup} {} is no catalog pair", timing.code())))?;
+        .any(|&(code, catalog_timing)| code == setup && catalog_timing == timing)
+    {
+        return Err(malformed(format!(
+            "{setup} {} is no catalog pair",
+            timing.code()
+        )));
+    }
     let package = format!("{}@{}", ir.identity.strategy_id, ir.identity.version);
     let row = planner_row(
         input.setup.table,
@@ -1809,7 +1819,6 @@ fn setup_draft(
     Ok(Some(SetupDraft {
         scope: scope.to_string(),
         timing,
-        catalog,
         archetype: rule.entry_archetype(),
         ladder: SETUP_LADDER_PAIRS.contains(&(setup, timing)),
         profile: position_policy_params(ir).ok().and_then(|params| {
@@ -1908,18 +1917,14 @@ pub fn takes_starter(ir: &NormalizedStrategyIr, candidate: &CandidateId) -> bool
 /// class and no table rank in the order — the table's row is stated on the capital link, its
 /// value and cap read, but it orders nothing).
 fn grade_order(entry: &Prepared<'_>) -> (u8, std::cmp::Reverse<u32>, bool) {
-    let card = entry
-        .usable
-        .as_ref()
-        .ok()
-        .and_then(|usable| playbook_card(entry, usable.facts));
-    let grade = match card.as_ref().map_or(ScoreGrade::B, |card| card.card.grade) {
+    let card = entry.card.as_ref();
+    let grade = match card.map_or(ScoreGrade::B, |card| card.card.grade) {
         ScoreGrade::A => 0,
         ScoreGrade::B => 1,
         ScoreGrade::C => 2,
         ScoreGrade::D => 3,
     };
-    let score = card.as_ref().and_then(|card| card.card.score_ppm);
+    let score = card.and_then(|card| card.card.score_ppm);
     (
         grade,
         std::cmp::Reverse(score.unwrap_or(0)),
@@ -2176,7 +2181,7 @@ pub fn plan(
                 reason: "two drafts for one candidate".to_string(),
             });
         }
-        prepared.push(prepare(draft, input, *seq)?);
+        prepared.push(prepare(draft, input, gates.sources, *seq)?);
     }
     // The capital order (module doc, "Capital priority"): grade, score, then the entry key
     // (lead 46 L5).
@@ -2486,6 +2491,7 @@ fn within_budget(allocation: &Allocation, budget: usize) -> usize {
 fn prepare<'a>(
     draft: &'a EntryIntentDraft,
     input: &PlanInput<'a>,
+    sources: &Sources,
     seq: u64,
 ) -> Result<Prepared<'a>, PlanError> {
     let now = input.at.decision_at_ns();
@@ -2588,11 +2594,17 @@ fn prepare<'a>(
     if let (Some(setup), Some((_, timing))) = (setup.as_mut(), support) {
         setup.timing = timing;
     }
-    let playbook = match support {
-        Some((playbook, _)) => Some(playbook),
-        None => draft_playbook(&compiled.frozen.ir, setup.as_ref()).map(|playbook| {
-            after_breakout(playbook, draft, input.candidates.get(candidate), facts)
-        }),
+    // STR-32 §0-2: the playbook card, for a draft the planner can size.
+    let card = match &usable {
+        Ok(usable) => card_of(
+            draft,
+            &compiled.frozen.ir,
+            input,
+            usable.facts,
+            sources,
+            now,
+        )?,
+        Err(_) => None,
     };
     Ok(Prepared {
         draft,
@@ -2614,7 +2626,7 @@ fn prepare<'a>(
         quality,
         usable,
         setup,
-        playbook,
+        card,
         rule_archetype: compiled
             .frozen
             .ir
@@ -3011,7 +3023,7 @@ pub(crate) fn judge_one(
     seq: u64,
 ) -> Result<Result<Sized, Refusal>, PlanError> {
     let base = batch_checks(input)?;
-    let entry = prepare(draft, input, seq)?;
+    let entry = prepare(draft, input, gates.sources, seq)?;
     let request = gate::Request {
         entry: &entry,
         input,
@@ -4032,59 +4044,36 @@ pub(super) fn spread_refusal(quote: Option<PreflightQuote>) -> Option<String> {
         .then(|| format!("spread {bid}/{ask} is wider than {MAX_SPREAD_BP} bp of the mid"))
 }
 
-/// The playbook of a draft of `ir` (STR-32): its setup pair's
-/// (`playbook::of_pair`), `PB-MOM` for an intraday momentum package (no pair:
-/// its candidates come from the rank lists), `None` otherwise.
-fn draft_playbook(ir: &NormalizedStrategyIr, setup: Option<&SetupDraft>) -> Option<Playbook> {
-    if let Some(setup) = setup {
-        let (code, timing) = *SETUP_TIMINGS.get(setup.catalog)?;
-        return stock_strategy::playbook::of_pair(code, timing);
-    }
-    ir.discovery
-        .policy_ref
-        .as_ref()
-        .and_then(DiscoveryRule::of)
-        .filter(|rule| rule.kind() == DiscoveryKind::IntradayMomentum)
-        .map(|_| Playbook::Mom)
+/// What this host supplies a draft's score (STR-32 §0-2; the feature layer's `score_*`, which
+/// picks the playbook and its table): the runner's readings and the draft's own — the ask over
+/// `E`, the room to the next resistance band in R, the zone at `E` and its hold, the breakout's
+/// low hold and volume, the sell depth over its pivot — whichever playbook the layer scores it on,
+/// and the evidence its card's link states beside the card.
+struct ScoreSupply {
+    inputs: ScoreInputs,
+    /// `(indicator id, (cause code, its number))` of every reading stated as missing.
+    causes: Vec<(&'static str, (&'static str, i64))>,
+    /// The regime bucket the table is chosen by, or why there is none.
+    regime: Result<&'static str, (&'static str, i64)>,
+    news_window: Option<(NaiveDate, NaiveDate)>,
+    rs_benchmark: Option<String>,
+    /// Which band `zone_hold_at_e` read — kept by the card for a playbook whose table reads it.
+    hold_basis: Option<&'static str>,
+    sector_stamps: Vec<(String, i128, u8)>,
+    /// Every record row, the runner's reading or the draft's own, or why there is none.
+    records: Vec<(&'static str, u8, StatedRecord)>,
 }
 
-/// The playbook the draft's trigger fired under (lead 46 pre-install review
-/// 2026-10-13): a `PB-BRK` pair whose breakout a D1 close confirmed fires by the
-/// `PB-BRK-PB` rule (the feature layer's setup kernel, `after_breakout_now`), so it is
-/// scored on the `PB-BRK-PB` table and carded `PB_BRK_PB` — the same test on the same inputs:
-/// `playbook_entry::breakout_confirmed` over the scenario's `E`, the candidate's
-/// detection instant (its creation, `scan::after_breakout`'s) and the runner's last
-/// [`super::score_geometry::BREAKOUT_CONTEXT`] completed D1 bars (a breakout older than
-/// those is not seen here). Every other playbook, and a draft without its record or
-/// facts, keeps the pair's.
-fn after_breakout(
-    playbook: Playbook,
-    draft: &EntryIntentDraft,
-    record: Option<&CandidateRecord>,
-    facts: Option<&InstrumentFacts>,
-) -> Playbook {
-    if playbook != Playbook::Brk {
-        return playbook;
-    }
-    let (Some(record), Some(facts)) = (record, facts) else {
-        return playbook;
-    };
-    let confirmed = stock_data::structure::playbook_entry::breakout_confirmed(
-        draft.scenario.coordinates().entry(),
-        record.created().occurred_at_ns(),
-        &facts.score_context.d1_recent,
-    );
-    if confirmed { Playbook::BrkPb } else { playbook }
-}
+/// The playbook of PB-BRK's sell depth over its pivot (a record row): another playbook's card
+/// states `NOT_PB_BRK` for it.
+const PIVOT_SELL_DEPTH: &str = "book_pivot_sell_depth";
 
-/// The draft's playbook score card (STR-32 §0-2): its setup pair's playbook
-/// scored on the runner's indicator readings; `None` for a draft without a
-/// pair, or a playbook §0-2 has no table for (PB-RET, PB-EVT — the base risk).
-fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<PlaybookCard> {
-    let playbook = entry.playbook?;
+/// The draft's [`ScoreSupply`] from its facts (module doc, "Sizing").
+#[allow(clippy::too_many_lines)]
+fn score_supply(draft: &EntryIntentDraft, facts: &InstrumentFacts) -> ScoreSupply {
     // The draft's own readings (`score_geometry.rs`): the ask over `E`, and
     // the room to the next resistance band in R.
-    let coordinates = entry.draft.scenario.coordinates();
+    let coordinates = draft.scenario.coordinates();
     let e = stock_data::bar::to_f64(coordinates.entry());
     let h = coordinates.stop().map_or(e, stock_data::bar::to_f64);
     let resistance = super::score_geometry::next_resistance_r(
@@ -4105,18 +4094,12 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
         )],
         _ => Vec::new(),
     };
-    // The zone at E (af's bands): its evidence and timeframes, or the known
-    // state that no band lies there (f = 0).
+    // The zone at E (af's bands): its evidence and timeframes and (rule .7, PB-PULL's) its
+    // hold, or the known state that no band lies there (f = 0).
     let evidence_id = stock_strategy::playbook::score::ZONE_EVIDENCE_COUNT;
     let tfs_id = stock_strategy::playbook::score::ZONE_TIMEFRAME_COUNT;
-    // Rule .7: PB-PULL's hold of that band.
     let hold_id = stock_strategy::playbook::score::ZONE_HOLD_AT_E;
-    let reads_hold = stock_strategy::playbook::score::table(playbook)
-        .is_some_and(|rows| rows.iter().any(|row| row.id == hold_id));
-    let zone_ids: Vec<&'static str> = [evidence_id, tfs_id]
-        .into_iter()
-        .chain(reads_hold.then_some(hold_id))
-        .collect();
+    let zone_ids = [evidence_id, tfs_id, hold_id];
     let mut zone_readings: Vec<(&'static str, super::score_inputs::Reading)> = Vec::new();
     let mut hold_basis = None;
     match &facts.zones {
@@ -4150,17 +4133,15 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
                 Some((evidence, tfs, hold, inside)) => {
                     zone_readings.push((evidence_id, Ok(f64::from(evidence))));
                     zone_readings.push((tfs_id, Ok(f64::from(tfs))));
-                    if reads_hold {
-                        hold_basis = Some(if inside { "in_band" } else { "side_band" });
-                        zone_readings.push((
-                            hold_id,
-                            hold.map_err(|code| super::score_inputs::Missing {
-                                code,
-                                value: 1,
-                                detail: "the band at E".to_owned(),
-                            }),
-                        ));
-                    }
+                    hold_basis = Some(if inside { "in_band" } else { "side_band" });
+                    zone_readings.push((
+                        hold_id,
+                        hold.map_err(|code| super::score_inputs::Missing {
+                            code,
+                            value: 1,
+                            detail: "the band at E".to_owned(),
+                        }),
+                    ));
                 }
                 None => {
                     for &id in &zone_ids {
@@ -4183,45 +4164,29 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
         ),
     )];
     // PB-BRK-PB's and PB-RET's breakout-low hold at the draft's E (weight priors §4-3).
-    let holds_id = stock_strategy::playbook::score::PULLBACK_HOLDS_BREAKOUT_LOW;
-    if stock_strategy::playbook::score::table(playbook)
-        .is_some_and(|rows| rows.iter().any(|row| row.id == holds_id))
-    {
-        own.push((
-            holds_id,
-            super::score_geometry::pullback_holds_breakout_low(&facts.score_context.d1_recent, e),
-        ));
-    }
+    own.push((
+        stock_strategy::playbook::score::PULLBACK_HOLDS_BREAKOUT_LOW,
+        super::score_geometry::pullback_holds_breakout_low(&facts.score_context.d1_recent, e),
+    ));
     // Their breakout day's volume against the 50 sessions before it (lead 46 pre-install review 7).
     let volume_id = stock_strategy::playbook::score::BREAKOUT_VOLUME_MULTIPLE;
-    if stock_strategy::playbook::score::table(playbook)
-        .is_some_and(|rows| rows.iter().any(|row| row.id == volume_id))
-        && !runner_states(volume_id)
-    {
+    if !runner_states(volume_id) {
         own.push((
             volume_id,
             super::score_geometry::breakout_volume_multiple(&facts.score_context.d1_recent, e),
         ));
     }
-    // SB-64: PB-BRK's sell depth over its pivot (a record row, weight 0).
+    // SB-64: PB-BRK's sell depth over its pivot (a record row, weight 0; [`PIVOT_SELL_DEPTH`]).
     own.push((
-        "book_pivot_sell_depth",
-        if playbook == stock_strategy::playbook::Playbook::Brk {
-            super::score_inputs::pivot_sell_depth(
-                facts.score_context.book.as_ref(),
-                e,
-                stock_data::indicators::wilder_atr(&facts.score_context.d1_recent, 14)
-                    .ok()
-                    .flatten()
-                    .map(|atr| atr.stat()),
-            )
-        } else {
-            Err(super::score_inputs::Missing {
-                code: "NOT_PB_BRK",
-                value: 1,
-                detail: "the pivot's sell depth is PB-BRK's".to_owned(),
-            })
-        },
+        PIVOT_SELL_DEPTH,
+        super::score_inputs::pivot_sell_depth(
+            facts.score_context.book.as_ref(),
+            e,
+            stock_data::indicators::wilder_atr(&facts.score_context.d1_recent, 14)
+                .ok()
+                .flatten()
+                .map(|atr| atr.stat()),
+        ),
     ));
     let own_room = match resistance {
         Ok(Some(r)) => Some(Ok(r)),
@@ -4249,20 +4214,10 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
                 }),
         )
         .collect();
-    let inputs: Vec<(&str, Option<f64>)> = stated
-        .iter()
-        .map(|(id, value)| (*id, value.as_ref().ok().copied()))
-        .collect();
     let causes = stated
         .iter()
         .filter_map(|(id, value)| value.as_ref().err().map(|cause| (*id, *cause)))
         .collect();
-    // STR-32 §0-3 4: the table of the instrument's regime bucket (02's
-    // `regime_bucket`); no bucket = the base table, said on the link.
-    let regime = facts
-        .regime_bucket
-        .ok()
-        .and_then(stock_strategy::playbook::score::RegimeBucket::parse);
     // SB-64: every record row, the runner's reading or `NO_PRODUCER` (weight 0, never scored).
     let records = stock_strategy::playbook::score::RECORD_ROWS
         .iter()
@@ -4274,18 +4229,88 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
             (id, scale, reading)
         })
         .collect();
-    stock_strategy::playbook::score::score_in(playbook, regime, &inputs, &states).map(|card| {
-        PlaybookCard {
-            card,
-            causes,
-            regime: facts.regime_bucket,
-            news_window: facts.score_context.news_window,
-            rs_benchmark: facts.score_context.rs_benchmark.clone(),
-            hold_basis,
-            sector_stamps: facts.score_context.sector_stamps.clone(),
-            records,
-        }
-    })
+    // STR-32 §0-3 4: the table of the instrument's regime bucket (02's `regime_bucket`); no
+    // bucket = the base table, said on the link.
+    let regime = match facts.regime_bucket {
+        Ok(bucket) => stock_strategy::playbook::score::RegimeBucket::parse(bucket)
+            .ok_or(("REGIME_BUCKET_UNKNOWN", 1)),
+        Err((cause, number)) => Err((cause, u32::try_from(number).unwrap_or(u32::MAX))),
+    };
+    ScoreSupply {
+        inputs: ScoreInputs {
+            regime,
+            readings: stated
+                .iter()
+                .map(|(id, value)| ((*id).to_owned(), value.as_ref().ok().copied()))
+                .collect(),
+            states: states
+                .iter()
+                .map(|(id, code, f_ppm)| ((*id).to_owned(), *code, *f_ppm))
+                .collect(),
+        },
+        causes,
+        regime: facts.regime_bucket,
+        news_window: facts.score_context.news_window,
+        rs_benchmark: facts.score_context.rs_benchmark.clone(),
+        hold_basis,
+        sector_stamps: facts.score_context.sector_stamps.clone(),
+        records,
+    }
+}
+
+/// The draft's playbook score card (STR-32 §0-2): the feature layer's (`score_*`, one card a
+/// subject — the playbook its support's, else its pair's, PB-MOM for an intraday momentum
+/// package, a PB-BRK pair a D1 close confirmed on PB-BRK-PB's table; lead 6e F-8) over this
+/// host's [`ScoreSupply`]; `None` for a draft without a playbook, or one §0-2 has no table for
+/// (PB-RET, PB-EVT — the base risk).
+///
+/// # Errors
+///
+/// [`PlanError::Internal`] when the feature layer refuses the supply (a column it does not know).
+fn card_of(
+    draft: &EntryIntentDraft,
+    ir: &NormalizedStrategyIr,
+    input: &PlanInput<'_>,
+    facts: &InstrumentFacts,
+    sources: &Sources,
+    now: i64,
+) -> Result<Option<PlaybookCard>, PlanError> {
+    let supply = score_supply(draft, facts);
+    let candidate = &draft.candidate_id;
+    let market = input.account.account.market();
+    let coordinates = draft.scenario.coordinates();
+    let subject = Subject {
+        market,
+        instrument: candidate.instrument_id().to_owned(),
+        session: None,
+        anchors: SubjectAnchors {
+            entry_e: Some(coordinates.entry()),
+            // The candidate's detection: its record's creation (`after_breakout_now`); none
+            // without the record, which keeps a PB-BRK pair on its own table.
+            detected_ns: input
+                .candidates
+                .get(candidate)
+                .map(|record| record.created().occurred_at_ns()),
+            ..SubjectAnchors::default()
+        },
+        params: BTreeMap::new(),
+        setup: Some(super::scan::entry::setup_context(
+            ir,
+            candidate.structural_scope(),
+            Some(coordinates),
+        )),
+        score: Some(supply.inputs.clone()),
+    };
+    let supplied = FeatureLayer::new(sources.subset(market, candidate.instrument_id()))
+        .supply(&["score_known"], &[subject], AsOf::at(now))
+        .map_err(internal)?;
+    let Some(card) = supplied
+        .explanation(0)
+        .and_then(|explanation| explanation.score.clone())
+    else {
+        return Ok(None);
+    };
+    Ok(Some(PlaybookCard::of(card, supply)))
 }
 
 /// One `STRUCTURE.CONFLUENCE` band: `(lo, hi, evidence_n, timeframes, hold, inside)` — the hold
@@ -4328,6 +4353,7 @@ fn leg_holds(
 }
 
 /// A draft's score card and why each unknown row is unknown.
+#[derive(Clone)]
 struct PlaybookCard {
     card: ScoreCard,
     /// `(indicator id, (cause code, its number))` of every reading the runner
@@ -4351,6 +4377,40 @@ struct PlaybookCard {
 
 /// A record row's reading: the value, or `(cause, number)`.
 type StatedRecord = Result<f64, (&'static str, i64)>;
+
+impl PlaybookCard {
+    /// The feature layer's `card` with this host's evidence, the playbook-specific parts as the
+    /// card's playbook keeps them: which band `zone_hold_at_e` read for a table that reads it,
+    /// PB-BRK's sell depth for PB-BRK (`NOT_PB_BRK` for another).
+    fn of(card: ScoreCard, supply: ScoreSupply) -> PlaybookCard {
+        let reads_hold =
+            stock_strategy::playbook::score::table(card.playbook).is_some_and(|rows| {
+                rows.iter()
+                    .any(|row| row.id == stock_strategy::playbook::score::ZONE_HOLD_AT_E)
+            });
+        let records = supply
+            .records
+            .into_iter()
+            .map(|(id, scale, reading)| {
+                if id == PIVOT_SELL_DEPTH && card.playbook != Playbook::Brk {
+                    (id, scale, Err(("NOT_PB_BRK", 1)))
+                } else {
+                    (id, scale, reading)
+                }
+            })
+            .collect();
+        PlaybookCard {
+            card,
+            causes: supply.causes,
+            regime: supply.regime,
+            news_window: supply.news_window,
+            rs_benchmark: supply.rs_benchmark,
+            hold_basis: supply.hold_basis.filter(|_| reads_hold),
+            sector_stamps: supply.sector_stamps,
+            records,
+        }
+    }
+}
 
 /// `base` stepped by the card's grade ([`ScoreCard::apply_tier`]); the base
 /// without a card. Rounds down, as the kernel.
@@ -4727,7 +4787,7 @@ fn size_tranche_one(
 fn chase_anchor(entry: &Prepared<'_>, stop: Price) -> Price {
     let coordinates = entry.draft.scenario.coordinates();
     let e = coordinates.entry();
-    if entry.playbook != Some(Playbook::BrkPb) {
+    if entry.playbook() != Some(Playbook::BrkPb) {
         return e;
     }
     let (Some(x), Some(cushion_ppm)) = (
@@ -5190,7 +5250,10 @@ pub fn plan_starters(
                 reason: "two starters for one candidate".to_owned(),
             });
         }
-        prepared.push((starter, prepare_starter(starter, &plan_input, *seq)?));
+        prepared.push((
+            starter,
+            prepare_starter(starter, &plan_input, gates.sources, *seq)?,
+        ));
     }
     // The capital order, as `plan`'s (module doc, "Capital priority").
     prepared.sort_by(|left, right| {
@@ -5438,6 +5501,7 @@ fn describe(refusal: &Refusal) -> String {
 fn prepare_starter<'a>(
     starter: &'a StarterDraft,
     input: &PlanInput<'a>,
+    sources: &Sources,
     seq: u64,
 ) -> Result<Prepared<'a>, PlanError> {
     let draft = &starter.draft;
@@ -5545,11 +5609,17 @@ fn prepare_starter<'a>(
     if let (Some(setup), Some((_, timing))) = (setup.as_mut(), support) {
         setup.timing = timing;
     }
-    let playbook = match support {
-        Some((playbook, _)) => Some(playbook),
-        None => draft_playbook(&compiled.frozen.ir, setup.as_ref()).map(|playbook| {
-            after_breakout(playbook, draft, input.candidates.get(candidate), facts)
-        }),
+    // STR-32 §0-2: the playbook card, for a draft the planner can size.
+    let card = match &usable {
+        Ok(usable) => card_of(
+            draft,
+            &compiled.frozen.ir,
+            input,
+            usable.facts,
+            sources,
+            now,
+        )?,
+        Err(_) => None,
     };
     Ok(Prepared {
         draft,
@@ -5571,7 +5641,7 @@ fn prepare_starter<'a>(
         quality,
         usable,
         setup,
-        playbook,
+        card,
         rule_archetype: compiled
             .frozen
             .ir
@@ -5640,8 +5710,8 @@ fn size_starter(
 ) -> Result<Result<StarterSized, Refusal>, PlanError> {
     // STR-32 §0-2: the playbook grade's risk step, as [`size`]; §0-3: no
     // entry under the threshold.
-    let card = playbook_card(entry, usable.facts);
-    if let Some((_, refusal)) = below_threshold(entry, card.as_ref()) {
+    let card = entry.card.as_ref();
+    if let Some((_, refusal)) = below_threshold(entry, card) {
         return Ok(Err(refusal));
     }
     let sized = size_starter_tiered(
@@ -5651,10 +5721,10 @@ fn size_starter(
         input,
         base,
         stop,
-        tiered(card.as_ref(), risk_bp),
+        tiered(card, risk_bp),
     )?;
     Ok(sized.map(|mut result| {
-        if let Some(card) = &card {
+        if let Some(card) = card {
             card_record(card, &mut result.sized.evidence);
         }
         starter_record(starter, &mut result.sized.evidence);
@@ -5939,7 +6009,7 @@ fn size_starter_tiered(
 /// stop ATR), so the two agree. A V1 scenario was never held to that test, so its draft —
 /// whatever its playbook — and every other draft keep the package's cap.
 fn draft_x_model(entry: &Prepared<'_>, x_model: XModel) -> XModel {
-    match entry.playbook {
+    match entry.playbook() {
         Some(Playbook::Brk | Playbook::BrkPb | Playbook::Mom) if x_model.playbook_factory => {
             XModel {
                 cap_ppm: x_model
