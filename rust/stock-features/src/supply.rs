@@ -48,6 +48,19 @@ pub struct SubjectExplanation {
     pub score: Option<ScoreCard>,
     /// What the disclosure verdicts fired on; `None` = none asked fired or was unknown.
     pub disclosure: Option<DisclosureExplanation>,
+    /// What `designation_state` blocked on or why it could not decide; `None` = clear or not
+    /// asked.
+    pub designation: Option<DesignationExplanation>,
+}
+
+/// What a subject's KR designation verdict rests on (A16): the gate's hold details
+/// (`DESIGNATION_BLOCK: <blocks>`, `DESIGNATION_UNKNOWN: <why>`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DesignationExplanation {
+    /// `BLOCKED`: the blocking categories (`kr_status::Block::code`), sorted.
+    pub blocks: Vec<&'static str>,
+    /// `UNKNOWN`, `NO_SOURCE`, `NO_OBSERVATION`: why the fields cannot decide.
+    pub unknown: Option<String>,
 }
 
 /// The filings a subject's disclosure verdicts fired on, each with the source read

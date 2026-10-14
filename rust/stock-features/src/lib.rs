@@ -58,5 +58,6 @@ pub use sources::{
     ViObservation, ViObserved, ViSource,
 };
 pub use supply::{
-    AsOf, DisclosureExplanation, FeatureError, FeatureLayer, SubjectExplanation, Supplied, Supply,
+    AsOf, DesignationExplanation, DisclosureExplanation, FeatureError, FeatureLayer,
+    SubjectExplanation, Supplied, Supply,
 };

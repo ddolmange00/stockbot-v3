@@ -33,6 +33,7 @@ use stock_domain::quality::Quality;
 use super::{Cell, Ctx, Value, missing, not_produced, undefined};
 use crate::anchors::Subject;
 use crate::sources::{DesignationSource, ViObservation, ViObserved, ViSource};
+use crate::supply::DesignationExplanation;
 
 /// A VI answer older than this is stale (the collector's `VI_MAX_AGE_NS`).
 pub const VI_MAX_AGE_NS: i64 = 30_000_000_000;
@@ -147,24 +148,60 @@ fn vi_code(rows: &[ViObservation], at_ns: i64) -> &'static str {
     }
 }
 
-/// `designation_state` (module doc).
-pub(super) fn designation_state(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+/// `designation_state` (module doc); the blocks or the reason are the explanation's (A16's hold
+/// details — the tag's `designation_of` text, without the observation instant the fields do not
+/// carry).
+pub(super) fn designation_state(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
     if subject.market != MarketId::Kr {
         return code("CLEAR");
     }
-    match ctx
+    let (state, explanation) = match ctx
         .sources
         .designation(subject.market, &subject.instrument)
         .ok_or_else(|| missing("kr_designation"))?
     {
-        DesignationSource::NoSource => code("NO_SOURCE"),
-        DesignationSource::NoObservation => code("NO_OBSERVATION"),
-        DesignationSource::Fields(values) => code(match classify_features(*values) {
-            Designation::Blocked { .. } => "BLOCKED",
-            Designation::Clear { .. } => "CLEAR",
-            Designation::Unknown { .. } => "UNKNOWN",
-        }),
+        DesignationSource::NoSource => (
+            "NO_SOURCE",
+            Some(DesignationExplanation {
+                blocks: Vec::new(),
+                unknown: Some("no kr_status source: no features lake or no master id".to_owned()),
+            }),
+        ),
+        DesignationSource::NoObservation => (
+            "NO_OBSERVATION",
+            Some(DesignationExplanation {
+                blocks: Vec::new(),
+                unknown: Some("no kr_status answer since the session began".to_owned()),
+            }),
+        ),
+        DesignationSource::Fields(values) => match classify_features(*values) {
+            Designation::Blocked { blocks, .. } => (
+                "BLOCKED",
+                Some(DesignationExplanation {
+                    blocks: blocks.iter().map(|block| block.code()).collect(),
+                    unknown: None,
+                }),
+            ),
+            Designation::Clear { .. } => ("CLEAR", None),
+            Designation::Unknown {
+                missing,
+                unknown_codes,
+            } => (
+                "UNKNOWN",
+                Some(DesignationExplanation {
+                    blocks: Vec::new(),
+                    unknown: Some(format!(
+                        "the kr_status observation cannot decide: missing {missing:?}, outside \
+                         the table {unknown_codes:?}"
+                    )),
+                }),
+            ),
+        },
+    };
+    if let Some(explanation) = explanation {
+        ctx.memo.designation.borrow_mut().insert(i, explanation);
     }
+    code(state)
 }
 
 #[cfg(test)]
@@ -396,6 +433,40 @@ mod tests {
                 "CLEAR"
             ],
             "a caution notice is clear; a halt and a management flag block; a missing field is unknown"
+        );
+        let subjects: Vec<Subject> = ["A", "B", "D", "E"]
+            .iter()
+            .map(|i| subject(MarketId::Kr, i))
+            .collect();
+        let supplied = FeatureLayer::new(sources)
+            .supply(&["designation_state"], &subjects, AsOf::at(1))
+            .expect("supply");
+        let explained = |i: usize| supplied.explanation(i).and_then(|e| e.designation.clone());
+        assert_eq!(explained(0), None, "clear explains nothing");
+        let blocked = explained(1).expect("blocked");
+        let stock_data::kr_status::Designation::Blocked { blocks, .. } =
+            stock_data::kr_status::classify_features([
+                Some(58.0),
+                Some(0.0),
+                Some(0.0),
+                Some(0.0),
+                Some(0.0),
+            ])
+        else {
+            panic!("a halt blocks");
+        };
+        assert_eq!(
+            blocked.blocks,
+            blocks.iter().map(|block| block.code()).collect::<Vec<_>>()
+        );
+        assert!(
+            explained(2)
+                .and_then(|e| e.unknown)
+                .is_some_and(|why| why.starts_with("the kr_status observation cannot decide"))
+        );
+        assert_eq!(
+            explained(3).and_then(|e| e.unknown).as_deref(),
+            Some("no kr_status answer since the session began")
         );
     }
 }
