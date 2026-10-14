@@ -36,7 +36,7 @@ const kr = {
       row({ kind: 'SKIPPED_DRAFT', instrument: '000270', name: '기아', subject: 'cand:KR:000270:1', codes: ['NO_CAPITAL'], detail: '계좌 여력 없음' }),
     ],
     focus: [],
-    paper: [],
+    accounts: [],
     refusals: [],
     floors: [
       row({ kind: 'KR_LIQUIDITY_FLOOR', codes: ['MONTH_ANCHOR_PERCENTILE'], detail: '{"latest":"2026-10-08","rule":"MONTH_ANCHOR_PERCENTILE"}' }),
@@ -54,7 +54,7 @@ const kr = {
 const us = {
   market: 'US',
   session: null,
-  now: { add_blocks: null, escalations: null, universe_excluded: [], skipped_drafts: [], focus: [], paper: [], refusals: [], floors: [] },
+  now: { add_blocks: null, escalations: null, universe_excluded: [], skipped_drafts: [], focus: [], accounts: [], refusals: [], floors: [] },
   recent: [],
   recorder: null,
   read: { files: 1, truncated: 0, unreadable: [] },

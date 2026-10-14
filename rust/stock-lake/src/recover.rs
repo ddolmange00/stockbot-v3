@@ -144,6 +144,13 @@ pub fn recover(
             .removed_partial_files
             .push(layout::CURRENT_TMP_FILE.to_string());
     }
+    let retired_tmp = partition_dir.join(layout::RETIRED_TMP_FILE);
+    if retired_tmp.exists() {
+        layout::remove_file(&retired_tmp)?;
+        report
+            .removed_partial_files
+            .push(layout::RETIRED_TMP_FILE.to_string());
+    }
     let lock_tmp = partition_dir.join(layout::LOCK_TMP_FILE);
     if lock_tmp.exists() {
         layout::remove_file(&lock_tmp)?;
@@ -194,6 +201,7 @@ pub fn recover(
                 | layout::LOCK_FILE
                 | layout::LOCK_TMP_FILE
                 | layout::CURRENT_FILE
+                | layout::RETIRED_FILE
         ) {
             continue;
         }

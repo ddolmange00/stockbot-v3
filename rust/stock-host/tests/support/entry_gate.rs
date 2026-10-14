@@ -1,9 +1,10 @@
 //! The gate table's inputs of a planner test (`plan::GateInput`, S6 E4a): the tables the runtime
 //! boots, and the feature layer's inputs of the drafts' instruments, read off the facts the test
 //! states — each the same datum in the layer's shape: the quote, the last market event, the
-//! account's broker truth (its rows, else one `MATCHED` answer around the instant for each fresh
-//! instrument), the quote age limit, the market's sessions, and a disclosure feed that shows the
-//! A11 window clear (KR: an admissible snapshot's empty list; the US: an SEC receipt over it).
+//! account's broker truth (one `MATCHED` answer around the instant for each instrument the case
+//! states fresh, [`Raw::fresh`]; none for any other), the quote age limit, the market's sessions,
+//! and a disclosure feed that shows the A11 window clear (KR: an admissible snapshot's empty list;
+//! the US: an SEC receipt over it).
 //!
 //! A test of VI, A16 or A11 states the scenario at the input level too ([`Raw`]: [`vi_source`],
 //! [`designation_source`], [`disclosure_source`] — the answers that verdict is read from), so the
@@ -12,7 +13,7 @@
 
 #![allow(dead_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use chrono::{Days, NaiveDate};
@@ -47,6 +48,9 @@ pub struct Raw {
     pub designation: BTreeMap<String, DesignationSource>,
     /// Disclosure inputs (else the clear feed).
     pub disclosures: BTreeMap<String, DisclosureSource>,
+    /// The instruments whose broker truth is `MATCHED` and valid at the instant; any other has
+    /// no answer on record (`TRUTH_MISSING`).
+    pub fresh: BTreeSet<String>,
 }
 
 /// The local date of `at` in `market`.
@@ -65,30 +69,17 @@ pub fn sources(
     let of = account.account.market();
     let mut sources = Sources::default();
     sources.set_quote_max_age_ns(quote_max_age_ns);
-    match &account.broker_truth {
-        Some(rows) => sources.set_broker_truth(rows.iter().map(|(instrument, stamp)| {
-            (
-                of,
-                instrument.clone(),
-                TruthStamp {
-                    state: stamp.state.clone(),
-                    observed_ns: stamp.observed_at_ns,
-                    valid_until_ns: stamp.valid_until_ns,
-                },
-            )
-        })),
-        None => sources.set_broker_truth(account.fresh_instruments.iter().map(|instrument| {
-            (
-                of,
-                instrument.clone(),
-                TruthStamp {
-                    state: "MATCHED".to_owned(),
-                    observed_ns: at - S,
-                    valid_until_ns: at + 60 * S,
-                },
-            )
-        })),
-    }
+    sources.set_broker_truth(raw.fresh.iter().map(|instrument| {
+        (
+            of,
+            instrument.clone(),
+            TruthStamp {
+                state: "MATCHED".to_owned(),
+                observed_ns: at - S,
+                valid_until_ns: at + 60 * S,
+            },
+        )
+    }));
     // The session before the decision's date, and the decision's own.
     sources.set_sessions(
         of,
@@ -156,37 +147,36 @@ pub fn clear_disclosures(market: MarketId, at: i64) -> DisclosureSource {
 }
 
 /// The raw answers each instrument's stated verdicts are read from ([`vi_source`],
-/// [`designation_source`], [`disclosure_source`]) — for a case that states its scenario as the
-/// verdicts of its facts.
+/// [`designation_source`]) — for a case that states its scenario as the verdicts of its facts —
+/// each instrument's broker truth fresh, and the A11 window clear (a case states another by
+/// [`disclosure_source`]).
 pub fn raw_of(market: &PlanMarket, at: i64) -> Raw {
     let mut raw = Raw::default();
     for (instrument, facts) in &market.instruments {
+        raw.fresh.insert(instrument.clone());
         if let Some(vi) = vi_source(facts.vi, at) {
             raw.vi.insert(instrument.clone(), vi);
         }
         if let Some(designation) = designation_source(&facts.designation) {
             raw.designation.insert(instrument.clone(), designation);
         }
-        raw.disclosures.insert(
-            instrument.clone(),
-            disclosure_source(&facts.disclosure, facts.market, at),
-        );
     }
     raw
 }
 
 /// The disclosure input a verdict on `market` is read from at `at` (module doc): a block's
-/// filing in an admissible snapshot's list, an unknown's missing snapshot, a clear window
-/// otherwise.
+/// filing in the list of the admissible snapshot it names (its `source`), an unknown's missing
+/// snapshot, a clear window otherwise.
 pub fn disclosure_source(gate: &DisclosureGate, market: MarketId, at: i64) -> DisclosureSource {
     match gate {
-        DisclosureGate::Blocked { hit, .. } => {
+        DisclosureGate::Blocked { source: read, hit } => {
             let mut source = clear_disclosures(MarketId::Kr, at);
             if let DisclosureFeed::Snapshot {
+                id,
                 feed: Input::Present(feed),
-                ..
             } = &mut source.feed
             {
+                id.clone_from(read);
                 feed.records.push(Disclosure {
                     date: hit.date,
                     title: hit.title.clone(),
@@ -207,19 +197,27 @@ pub fn disclosure_source(gate: &DisclosureGate, market: MarketId, at: i64) -> Di
 
 /// The `kr_status` fields a KR designation verdict is read from (`REQUIRED_FIELDS` order: the
 /// status code, the market warning code, liquidation, halt, management); `None` = no answer to
-/// state (a market without designations: the column reads none, which passes).
+/// state (a market without designations: the column reads none, which passes). A block's
+/// fields state each of its blocks (`kr_status::Block::code`): 관리 `mang_issu_cls_code` Y,
+/// 투자위험 `iscd` 52, 투자경고 `mrkt_warn` 02, 거래정지 `temp_stop_yn` Y, 정리매매 `sltr_yn` Y.
 pub fn designation_source(gate: &DesignationGate) -> Option<DesignationSource> {
     match gate {
         DesignationGate::NotApplicable => None,
         DesignationGate::Clear { .. } => Some(DesignationSource::Fields([Some(0.0); 5])),
-        // 투자경고 (`mrkt_warn` 02) and 관리 (`mang_issu_cls_code` Y): blocked.
-        DesignationGate::Blocked { .. } => Some(DesignationSource::Fields([
-            Some(0.0),
-            Some(2.0),
-            Some(0.0),
-            Some(0.0),
-            Some(1.0),
-        ])),
+        DesignationGate::Blocked { blocks, .. } => {
+            let mut fields = [Some(0.0); 5];
+            for block in blocks {
+                match *block {
+                    "MANAGEMENT" => fields[4] = Some(1.0),
+                    "INVEST_RISK" => fields[0] = Some(52.0),
+                    "INVEST_WARNING" => fields[1] = Some(2.0),
+                    "TRADING_HALT" => fields[3] = Some(1.0),
+                    "LIQUIDATION" => fields[2] = Some(1.0),
+                    other => panic!("no kr_status field states the block {other}"),
+                }
+            }
+            Some(DesignationSource::Fields(fields))
+        }
         DesignationGate::Unknown {
             observed: false, ..
         } => Some(DesignationSource::NoObservation),

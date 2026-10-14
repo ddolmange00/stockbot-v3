@@ -33,7 +33,7 @@ use stock_domain::quality::Quality;
 use super::{Cell, Ctx, Value, missing, not_produced, undefined};
 use crate::anchors::Subject;
 use crate::sources::{DesignationSource, ViObservation, ViObserved, ViSource};
-use crate::supply::DesignationExplanation;
+use crate::supply::{DesignationExplanation, QuoteExplanation, TruthExplanation, ViExplanation};
 
 /// A VI answer older than this is stale (the collector's `VI_MAX_AGE_NS`).
 pub const VI_MAX_AGE_NS: i64 = 30_000_000_000;
@@ -46,7 +46,9 @@ fn code(text: &str) -> Cell {
 }
 
 /// `truth_state` (module doc).
-pub(super) fn truth_state(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+/// A state other than `MATCHED` keeps the row's own state and window
+/// ([`TruthExplanation`]).
+pub(super) fn truth_state(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
     let rows = ctx
         .sources
         .broker_truth()
@@ -54,7 +56,7 @@ pub(super) fn truth_state(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
     let Some(stamp) = rows.get(&(subject.market, subject.instrument.clone())) else {
         return code("MISSING");
     };
-    code(match stamp.state.as_str() {
+    let state = match stamp.state.as_str() {
         "MATCHED" if stamp.observed_ns <= ctx.as_of && ctx.as_of <= stamp.valid_until_ns => {
             "MATCHED"
         }
@@ -62,11 +64,24 @@ pub(super) fn truth_state(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
         "DIVERGED_UNKNOWN" => "DIVERGED",
         "RECOVERING" => "RECOVERING",
         _ => "UNREADABLE",
-    })
+    };
+    if state != "MATCHED" {
+        ctx.memo.truth.borrow_mut().insert(
+            i,
+            TruthExplanation {
+                state: stamp.state.clone(),
+                observed_ns: stamp.observed_ns,
+                valid_until_ns: stamp.valid_until_ns,
+            },
+        );
+    }
+    code(state)
 }
 
 /// `quote_state` (module doc).
-pub(super) fn quote_state(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+/// A state other than `USABLE` keeps the quote's instant, the accepted age and its quality
+/// ([`QuoteExplanation`]).
+pub(super) fn quote_state(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
     let Some(quote) = ctx.sources.quote(subject.market, &subject.instrument) else {
         return code("ABSENT");
     };
@@ -75,7 +90,7 @@ pub(super) fn quote_state(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
         .quote_max_age_ns()
         .ok_or_else(|| undefined("quote_state", "no_quote_max_age"))?;
     let age = i128::from(ctx.as_of) - i128::from(quote.as_of_ns);
-    code(if age < 0 {
+    let state = if age < 0 {
         "AHEAD"
     } else if age > i128::from(max_age) {
         "STALE"
@@ -83,11 +98,23 @@ pub(super) fn quote_state(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
         "UNHEALTHY"
     } else {
         "USABLE"
-    })
+    };
+    if state != "USABLE" {
+        ctx.memo.quote.borrow_mut().insert(
+            i,
+            QuoteExplanation {
+                as_of_ns: quote.as_of_ns,
+                max_age_ns: max_age,
+                quality: quote.quality,
+            },
+        );
+    }
+    code(state)
 }
 
 /// `vi_state` (module doc).
-pub(super) fn vi_state(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+/// `RESUMING` keeps the instant its clear run started ([`ViExplanation`]).
+pub(super) fn vi_state(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
     if subject.market != MarketId::Kr {
         return code("CLEAR");
     }
@@ -98,12 +125,22 @@ pub(super) fn vi_state(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
     {
         ViSource::NoSource => code("NO_SOURCE"),
         ViSource::LakeUnreadable => code("LAKE_UNREADABLE"),
-        ViSource::Rows(rows) => code(vi_code(rows, ctx.as_of)),
+        ViSource::Rows(rows) => {
+            let (state, clear_since) = vi_code(rows, ctx.as_of);
+            if let Some(clear_since_ns) = clear_since {
+                ctx.memo
+                    .vi
+                    .borrow_mut()
+                    .insert(i, ViExplanation { clear_since_ns });
+            }
+            code(state)
+        }
     }
 }
 
-/// The VI state `rows` say at `at_ns` (module doc).
-fn vi_code(rows: &[ViObservation], at_ns: i64) -> &'static str {
+/// The VI state `rows` say at `at_ns` (module doc), with the start of the clear run for
+/// `RESUMING`.
+fn vi_code(rows: &[ViObservation], at_ns: i64) -> (&'static str, Option<i64>) {
     let mut seen: BTreeMap<i64, (u32, ViObserved)> = BTreeMap::new();
     for row in rows.iter().filter(|row| row.available_ns <= at_ns) {
         let entry = seen
@@ -118,14 +155,14 @@ fn vi_code(rows: &[ViObservation], at_ns: i64) -> &'static str {
         .map(|(ts, (_, state))| (ts, state))
         .collect();
     let Some(&(newest_ns, newest)) = observed.last() else {
-        return "NO_OBSERVATION";
+        return ("NO_OBSERVATION", None);
     };
     if at_ns.saturating_sub(newest_ns) > VI_MAX_AGE_NS {
-        return "STALE";
+        return ("STALE", None);
     }
     match newest {
-        ViObserved::Unreadable => "UNREADABLE",
-        ViObserved::Active => "ACTIVE",
+        ViObserved::Unreadable => ("UNREADABLE", None),
+        ViObserved::Active => ("ACTIVE", None),
         ViObserved::Clear => {
             let mut start = newest_ns;
             for pair in observed.windows(2).rev() {
@@ -140,9 +177,9 @@ fn vi_code(rows: &[ViObservation], at_ns: i64) -> &'static str {
                 start = *before_ns;
             }
             if at_ns.saturating_sub(start) < VI_RESUME_NS {
-                "RESUMING"
+                ("RESUMING", Some(start))
             } else {
-                "CLEAR"
+                ("CLEAR", None)
             }
         }
     }
@@ -393,6 +430,114 @@ mod tests {
         assert_eq!(
             codes(&sources, "vi_state", &["G"], 100 * S),
             ["INPUT_MISSING{input=vi_state}"]
+        );
+    }
+
+    /// The explanation keeps the facts a state that is not clear read (de B4): the truth row's
+    /// own state and window, the quote's instant, accepted age and quality, the VI clear run's
+    /// start; none for `MATCHED`, `MISSING`, `USABLE`, `ABSENT` or `CLEAR`.
+    #[test]
+    fn a_state_that_is_not_clear_explains_its_facts() {
+        use crate::supply::{QuoteExplanation, TruthExplanation, ViExplanation};
+
+        let mut sources = Sources::default();
+        sources.set_broker_truth([
+            (
+                MarketId::Kr,
+                "A".to_owned(),
+                TruthStamp {
+                    state: "MATCHED".to_owned(),
+                    observed_ns: 50 * S,
+                    valid_until_ns: 99 * S,
+                },
+            ),
+            (
+                MarketId::Kr,
+                "B".to_owned(),
+                TruthStamp {
+                    state: "MATCHED".to_owned(),
+                    observed_ns: 50 * S,
+                    valid_until_ns: 200 * S,
+                },
+            ),
+        ]);
+        sources.set_quote_max_age_ns(30 * S);
+        sources.set_quote(
+            MarketId::Kr,
+            "A",
+            QuoteObservation {
+                quality: Quality::Degraded,
+                as_of_ns: 90 * S,
+            },
+        );
+        sources.set_quote(
+            MarketId::Kr,
+            "B",
+            QuoteObservation {
+                quality: Quality::Healthy,
+                as_of_ns: 90 * S,
+            },
+        );
+        let row = |ts: i64, observed| ViObservation {
+            ts_ns: ts * S,
+            available_ns: ts * S,
+            revision: 0,
+            observed,
+        };
+        sources.set_vi(
+            MarketId::Kr,
+            "A",
+            ViSource::Rows(vec![
+                row(70, ViObserved::Active),
+                row(80, ViObserved::Clear),
+                row(100, ViObserved::Clear),
+            ]),
+        );
+        sources.set_vi(
+            MarketId::Kr,
+            "B",
+            ViSource::Rows(vec![row(100, ViObserved::Clear)]),
+        );
+        let subjects = [subject(MarketId::Kr, "A"), subject(MarketId::Kr, "B")];
+        let supply = FeatureLayer::new(sources)
+            .supply(
+                &["truth_state", "quote_state", "vi_state"],
+                &subjects,
+                AsOf::at(100 * S),
+            )
+            .expect("supply");
+        let a = supply.explanation(0).expect("A is not clear");
+        assert_eq!(
+            a.truth,
+            Some(TruthExplanation {
+                state: "MATCHED".to_owned(),
+                observed_ns: 50 * S,
+                valid_until_ns: 99 * S,
+            })
+        );
+        assert_eq!(
+            a.quote,
+            Some(QuoteExplanation {
+                as_of_ns: 90 * S,
+                max_age_ns: 30 * S,
+                quality: Quality::Degraded,
+            })
+        );
+        assert_eq!(
+            a.vi,
+            Some(ViExplanation {
+                clear_since_ns: 80 * S
+            })
+        );
+        // B: MATCHED inside its window, a usable quote, a single clear answer 0 s ago — which
+        // starts a run, so RESUMING with the run starting at it.
+        let b = supply.explanation(1).expect("B resumes");
+        assert_eq!((b.truth.as_ref(), b.quote), (None, None));
+        assert_eq!(
+            b.vi,
+            Some(ViExplanation {
+                clear_since_ns: 100 * S
+            })
         );
     }
 

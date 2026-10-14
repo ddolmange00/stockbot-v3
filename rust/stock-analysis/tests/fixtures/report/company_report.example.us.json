@@ -9391,6 +9391,14 @@
         "status": "OK"
       },
       {
+        "cause": {
+          "code": "NPORT_NOT_COLLECTED",
+          "detail": "N-PORT 펀드 보유(nport_contributions.v1) 수집 전 — stock-filings sec-nport"
+        },
+        "id": "nport",
+        "status": "MISSING"
+      },
+      {
         "cause": null,
         "id": "ownership",
         "status": "OK"
@@ -13386,6 +13394,50 @@
       },
       {
         "blank": {
+          "code": "NPORT_NOT_COLLECTED",
+          "detail": "N-PORT 펀드 보유(nport_contributions.v1) 수집 전 — stock-filings sec-nport"
+        },
+        "columns": [
+          {
+            "id": "shares",
+            "label": "보유 주식 수"
+          },
+          {
+            "id": "stake",
+            "label": "지분율"
+          },
+          {
+            "id": "change_shares",
+            "label": "직전 보고 대비"
+          },
+          {
+            "id": "weight_in_fund",
+            "label": "펀드 내 비중"
+          },
+          {
+            "id": "value",
+            "label": "평가액"
+          },
+          {
+            "id": "status",
+            "label": "변화"
+          },
+          {
+            "id": "reported_for",
+            "label": "보고일"
+          }
+        ],
+        "id": "fund_holders",
+        "inputs": [
+          "nport"
+        ],
+        "note": null,
+        "rows": [],
+        "section": "shareholder",
+        "title": "펀드 보유 (N-PORT)"
+      },
+      {
+        "blank": {
           "code": "DILUTION_NOT_PRODUCED",
           "detail": "dilution.v1(N4) 생산 전 — 8-K·424B 희석 원장 없음"
         },
@@ -14475,7 +14527,8 @@
         "dividends",
         "major_holders",
         "insider_trades",
-        "institutional_holders"
+        "institutional_holders",
+        "fund_holders"
       ],
       "title": "주주환원·지배구조"
     },

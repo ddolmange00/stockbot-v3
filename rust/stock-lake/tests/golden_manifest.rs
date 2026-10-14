@@ -615,6 +615,8 @@ fn the_symbol_master_dataset_is_registered() {
             "volume_profiles",
             // SB-54: SEC submissions read receipts (canonical source dataset).
             "sec_fetch_receipts",
+            // N-PORT filings' parts per issuer ticker and per filing (lead 6e 2026-10-15).
+            "nport_contributions",
             // Complete reads of a KST day's DART filing list (catalyst_today, lead 6e 2026-10-14).
             "dart_list_receipts",
             // The KR kernels' regular-session day (owner 2026-10-12).
@@ -675,7 +677,11 @@ fn the_symbol_master_dataset_is_registered() {
             // RPT-N4: the KR bonds' dilution ledger.
             "dilution",
             // RPT-N6: what the company's own filings say could go wrong.
-            "risk_factors"
+            "risk_factors",
+            // N-PORT positioning by atlas sector and report quarter.
+            "nport_sector_flow",
+            // Every KR ETF's composition (KIS PDF).
+            "kr_etf_holdings"
         ]
     );
     schema::check_schema_version("symbol_master", schema::SYMBOL_MASTER_V1)

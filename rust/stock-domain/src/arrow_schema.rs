@@ -616,6 +616,37 @@ pub fn dart_list_receipts_schema() -> Schema {
     ])
 }
 
+/// What one SEC N-PORT filing reports for one issuer ticker, and an index row per filing
+/// (`nport_contributions.v1`, `crate::canonical::NPORT_CONTRIBUTIONS_DATASET`, lead 6e
+/// 2026-10-15): the parts the holdings aggregate as of an instant is summed from.
+pub fn nport_contributions_schema() -> Schema {
+    Schema::new(vec![
+        Field::new("contribution_id", DataType::Utf8, false),
+        Field::new("row_kind", DataType::Utf8, false),
+        Field::new("source_id", DataType::Utf8, false),
+        Field::new("accession", DataType::Utf8, false),
+        Field::new("holder_key", DataType::Utf8, false),
+        Field::new("series_id", DataType::Utf8, true),
+        Field::new("holder_name", DataType::Utf8, true),
+        Field::new("fund_instrument_id", DataType::Utf8, true),
+        Field::new("net_assets_raw", DataType::Int64, true),
+        Field::new("net_assets_scale", DataType::UInt8, true),
+        Field::new("report_date", DataType::Date32, false),
+        Field::new("filing_date", DataType::Date32, true),
+        Field::new("ticker", DataType::Utf8, true),
+        Field::new("instrument_id", DataType::Utf8, true),
+        Field::new("holdings_n", DataType::Int64, false),
+        Field::new("shares_raw", DataType::Int64, true),
+        Field::new("shares_scale", DataType::UInt8, true),
+        Field::new("shares_n", DataType::Int64, false),
+        Field::new("value_raw", DataType::Int64, true),
+        Field::new("value_scale", DataType::UInt8, true),
+        Field::new("value_n", DataType::Int64, false),
+        Field::new("available_at_ns", DataType::Int64, false),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+    ])
+}
+
 /// One SEC `submissions` read of one filer, per instrument it covers
 /// (`sec_fetch_receipts.v1`, `crate::canonical::sec_fetch_receipts`, SB-54):
 /// how far back `filings.recent` reached and whether pages were left unread.

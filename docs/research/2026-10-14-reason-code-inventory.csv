@@ -9,6 +9,8 @@ ACCEPTED_STALE,stock-host,stock-host/src/surface_http/command.rs,1579,enum,desk,
 ACCOUNT_CONTRACT,stock-host,stock-host/src/composition/plan.rs,1438,enum,ops,0,no,,warn,variant Self::Account tier:ctx
 ACCOUNT_EXPIRED,stock-host,stock-host/src/execution.rs,497,enum,exec,0,no,,refuse,variant BrokerRefusal::AccountExpired tier:core
 ACCOUNT_GATES_MISSING,stock-host,stock-host/src/composition/manage.rs,1984,enum,ops,0,no,,warn,variant Self::AccountGatesMissing tier:core
+ACCOUNT_NOTE,stock-host,stock-host/src/runner_observations.rs,128,const,?,9,yes,runnerObs:계좌 메모,warn,in list KINDS tier:ctx
+ACCOUNT_NOT_READY,stock-host,stock-host/src/runner_observations.rs,129,const,?,9,yes,runnerObs:계좌 신규 위험 준비 전,warn,in list KINDS tier:core
 ACCOUNT_OPEN,stock-host,stock-host/src/service/durable/control.rs,326,literal,ops,0,no,,block,literal-only (no const/enum def); in 1 rust files tier:ctx
 ACCOUNT_SNAPSHOT_MISMATCH,stock-execution,stock-execution/src/preflight.rs,194,literal,exec,0,no,,block,literal-only (no const/enum def); in 1 rust files tier:core
 ACCOUNT_TRUTH_NOT_HEALTHY,stock-execution,stock-execution/src/preflight.rs,196,literal,exec,0,no,,unknown,literal-only (no const/enum def); in 1 rust files tier:core
@@ -1639,8 +1641,6 @@ PAGE_CAP_NO_SLICE,stock-stream,stock-stream/src/ranks.rs,1587,literal,collect,0,
 PAPER_ACCOUNT_NOT_OPENED,stock-host,stock-host/src/shadow_config.rs,4380,const,?,1,yes,runnerPaperReason:모의 장부 미개설,unknown,tier:core
 PAPER_AUTHORITY_MISSING,stock-execution,stock-execution/src/preflight.rs,212,literal,exec,0,no,,warn,literal-only (no const/enum def); in 1 rust files tier:core
 PAPER_ISOLATION_REQUIRED,stock-host,stock-host/src/shadow_config.rs,1004,const,?,4,yes,paperReason:격리된 서비스 계정 필요,unknown,tier:ctx
-PAPER_NOTE,stock-host,stock-host/src/runner_observations.rs,128,const,?,9,yes,runnerObs:모의 계좌 메모,warn,in list KINDS tier:ctx
-PAPER_NOT_READY,stock-host,stock-host/src/runner_observations.rs,129,const,?,9,yes,runnerObs:모의 계좌 준비 전,warn,in list KINDS tier:core
 PAPER_ORDER_FEATURE_ABSENT,stock-host,stock-host/src/shadow_config.rs,1000,const,?,3,yes,paperReason:주문 기능 없는 빌드,warn,tier:core
 PAPER_SERVICE_START_FAILED,stock-host,stock-host/src/shadow_config.rs,1017,const,?,1,yes,paperReason:브로커 서비스 시작 실패,refuse,tier:core
 PAPER_SUBMIT_OFF_WITH_HOLDINGS,stock-host,stock-host/src/shadow_config.rs,1028,const,?,1,no,,warn,tier:ctx

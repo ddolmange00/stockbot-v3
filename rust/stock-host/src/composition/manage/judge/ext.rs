@@ -24,9 +24,7 @@ use stock_domain::quality::Quality;
 use stock_domain::time::Pit4;
 use stock_features::DecisionPrice;
 use stock_judge::machines::{Exit, Extended};
-use stock_judge::{
-    Machine, MachineDecisions, Outcome, RaiseContext, Subject, Verb, decide_batch, settle,
-};
+use stock_judge::{Machine, MachineDecisions, Outcome, RaiseContext, Subject, Verb, settle};
 use stock_position::{ExitReason, PositionPhase};
 use stock_runtime::event::EventId;
 
@@ -38,7 +36,7 @@ use super::effect::{self, Feed, Issuer, Sell, Under, hold_reason};
 use super::lot::{ExtFacts, LotCtx};
 use super::memory::{exit_state, extended_state, set_exit_state, set_extended_state};
 use super::request::{SellClass, SellOrigin, SellRequest};
-use super::{LotLanes, hold_unjudged, lot_sources, matrix};
+use super::{LotLanes, decide_lot, hold_unjudged, lot_sources, matrix};
 
 /// The extended session of `mark` for `lot` (module doc).
 pub(in crate::composition::manage) fn ext_tick(
@@ -141,28 +139,28 @@ pub(in crate::composition::manage) fn ext_tick(
             .zip(row.number("ext_low_ns"))
             .map(|(price, at_ns)| (price, at_ns.raw()));
         let event = Some("ext".to_owned());
-        let exit_decided = decide_batch(
+        let exit_decided = decide_lot(
+            &work.traces,
+            lot,
             &judgment.set().exit,
-            &[Subject {
+            Subject {
                 state: exit_before,
                 event: event.clone(),
-            }],
+            },
             &exit_judged.atoms,
-        )?
-        .into_iter()
-        .next()
-        .ok_or(ManageError::Internal("an exit decision for no lot"))?;
-        let extended_decided = decide_batch(
+            now,
+        )?;
+        let extended_decided = decide_lot(
+            &work.traces,
+            lot,
             &judgment.set().extended,
-            &[Subject {
+            Subject {
                 state: extended_before,
                 event,
-            }],
+            },
             &extended_judged.atoms,
-        )?
-        .into_iter()
-        .next()
-        .ok_or(ManageError::Internal("an extended decision for no lot"))?;
+            now,
+        )?;
         (exit_decided, extended_decided, low)
     };
     let stop = lot.state.stop();

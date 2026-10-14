@@ -50,7 +50,7 @@ use serde_json::{Value, json};
 use super::contract::{Bundle, Cause, Cell, Column, Row, SECTIONS, Table, Unit};
 
 /// The layout's revision: bumped with any change of a table, a row or a column.
-pub const LAYOUT_REVISION: &str = "report-layout.2026-10-15.1";
+pub const LAYOUT_REVISION: &str = "report-layout.2026-10-15.2";
 
 /// The layout document's schema ([`document`]).
 pub const LAYOUT_SCHEMA: &str = "report_layout.v1";
@@ -540,6 +540,19 @@ const INSIDER_COLS: &[Field] = &[
     f("price", "단가", CellKind::PerShare),
     f("value", "금액", CellKind::Money),
     f("holding_after", "거래 후 보유", CellKind::Shares),
+];
+
+/// A fund's position as its latest N-PORT report states it (US, `stock_analysis::nport_models`):
+/// shares, the stake in the shares outstanding, the change against the fund's own previous report,
+/// the position's weight in the fund, the value, the change in words, the report date.
+const FUND_HOLDER_COLS: &[Field] = &[
+    f("shares", "보유 주식 수", CellKind::Shares),
+    f("stake", "지분율", CellKind::Pct),
+    f("change_shares", "직전 보고 대비", CellKind::Shares),
+    f("weight_in_fund", "펀드 내 비중", CellKind::Pct),
+    f("value", "평가액", CellKind::Money),
+    f("status", "변화", CellKind::Text),
+    f("reported_for", "보고일", CellKind::Date),
 ];
 
 const INSTITUTION_COLS: &[Field] = &[
@@ -1043,6 +1056,22 @@ pub const TABLES: &[TableSpec] = &[
         inputs: &["ownership"],
         columns: Columns::Fixed {
             columns: INSTITUTION_COLS,
+        },
+        rows: Rows::Keyed {
+            key: "holder",
+            max: 15,
+        },
+        kind: None,
+    },
+    TableSpec {
+        id: "fund_holders",
+        section: "shareholder",
+        title: "펀드 보유 (N-PORT)",
+        render: Render::List,
+        markets: Markets::Us,
+        inputs: &["nport"],
+        columns: Columns::Fixed {
+            columns: FUND_HOLDER_COLS,
         },
         rows: Rows::Keyed {
             key: "holder",

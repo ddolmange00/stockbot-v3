@@ -1610,6 +1610,12 @@ pub fn sector_flow(view: &View<'_>) -> ModelOutput {
         (_, Some(section)) => section_blank(section, "market_flow_analysis", key),
     });
 
+    // Each US sector-ETF row's atlas sector (plan/UI.md §26.5): the brief's sector modal reads the
+    // N-PORT sector flow by it — the declared mapping states it, the desk never guesses.
+    let taxonomy_file = atlas_sectors(view.ctx.importer.root(), [&mut live, &mut daily]);
+    let mut files = vec![surface_file(view.ctx)];
+    files.push(taxonomy_file);
+
     ModelOutput {
         data: json!({
             "kr_rs": kr_rs,
@@ -1620,9 +1626,64 @@ pub fn sector_flow(view: &View<'_>) -> ModelOutput {
             "sector_flows": sector_flows,
             "analysis": analysis_block,
         }),
-        files: vec![surface_file(view.ctx)],
+        files,
         volatile: &[],
     }
+}
+
+/// Why a US sector-ETF row has no atlas sector when the declared mapping does not read.
+const ATLAS_SECTORS_ABSENT: &str = "선언 매핑 파일(config/atlas_taxonomy.v1.json)을 읽지 못해 섹터 ETF 의 아틀라스 섹터를 정할 수 없음";
+
+/// Puts `atlas_sector` (`TECH` …) on every row of the US sector-ETF blocks `blocks` (`rows[]`,
+/// each with its `symbol`): the declared taxonomy's `fund_sectors` entry for that fund — the same
+/// watched file the instrument head's names read ([`super::analysis::overview::taxonomy_slots`]).
+/// A fund the mapping does not name, and a mapping that does not read, are `null` with the reason.
+/// Returns the mapping's source entry.
+fn atlas_sectors(root: &std::path::Path, blocks: [&mut Value; 2]) -> SourceFile {
+    let mut slots = super::analysis::overview::taxonomy_slots()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let slot = slots.entry(root.to_path_buf()).or_insert_with(|| {
+        super::atlas::sources::Watched::new("atlas_taxonomy", "config/atlas_taxonomy.v1.json")
+    });
+    slot.poll(root, super::atlas::taxonomy::parse_taxonomy);
+    let file = slot.file(ATLAS_SECTORS_ABSENT);
+    let absent = slot.blank(ATLAS_SECTORS_ABSENT);
+    let taxonomy = slot.outcome.loaded();
+    for block in blocks {
+        let Some(rows) = block.get_mut("rows").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+            let symbol = row.get("symbol").and_then(Value::as_str).map(str::to_owned);
+            let sector = taxonomy.zip(symbol.as_deref()).and_then(|(t, fund)| {
+                t.fund_sectors
+                    .get(fund)
+                    .and_then(|&i| t.sectors.get(i))
+                    .map(|d| d.id.clone())
+            });
+            match sector {
+                Some(id) => {
+                    row.insert("atlas_sector".into(), json!(id));
+                }
+                None => {
+                    let why = match &absent {
+                        Some(reason) => blank::unjudgeable(
+                            reason.clone(),
+                            "config/atlas_taxonomy.v1.json",
+                            "읽지 못함",
+                        ),
+                        None => blank::not_applicable(
+                            "선언 매핑(fund_sectors)에 이 섹터 ETF 가 없음 — 아틀라스 섹터를 정하지 않음",
+                        ),
+                    };
+                    row.insert("atlas_sector".into(), Value::Null);
+                    row.insert("atlas_sector_blank_reason".into(), why);
+                }
+            }
+        }
+    }
+    file
 }
 
 // ---------------------------------------------------------------- calendar
@@ -4564,4 +4625,41 @@ pub fn report_facts(
         }),
         vec![report_file(entry, SourceStatus::Ok, None)],
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use serde_json::json;
+
+    use super::atlas_sectors;
+
+    /// A US sector-ETF row names its atlas sector from the declared mapping (the repository's own
+    /// config file); a fund the mapping does not name and a root without the file are `null` with
+    /// the reason — the desk never maps ETF to sector itself (plan/UI.md §26.5).
+    #[test]
+    fn us_sector_etf_rows_name_their_atlas_sector_from_the_declared_mapping() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut live = json!({"rows": [{"symbol": "XLK"}, {"symbol": "ZZZQ"}]});
+        let mut daily = json!({"rows": null});
+        let _ = atlas_sectors(&root, [&mut live, &mut daily]);
+        assert_eq!(live["rows"][0]["atlas_sector"], "TECH", "{live}");
+        assert!(live["rows"][1]["atlas_sector"].is_null());
+        assert_eq!(
+            live["rows"][1]["atlas_sector_blank_reason"]["code"],
+            "NOT_APPLICABLE"
+        );
+
+        let bare = std::env::temp_dir().join(format!("brief-atlas-{}", std::process::id()));
+        let mut rows = json!({"rows": [{"symbol": "XLK"}]});
+        let mut none = json!({});
+        let file = atlas_sectors(&bare, [&mut rows, &mut none]);
+        assert!(rows["rows"][0]["atlas_sector"].is_null());
+        assert_eq!(
+            rows["rows"][0]["atlas_sector_blank_reason"]["code"],
+            "UNJUDGEABLE"
+        );
+        assert_eq!(file.name, "atlas_taxonomy");
+    }
 }

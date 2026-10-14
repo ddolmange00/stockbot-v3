@@ -82,6 +82,19 @@ pub enum Outcome<M: Machine> {
     },
 }
 
+/// What one row of a subject's state waits for (design §14-2 G13): one branch of its condition
+/// and the atoms that keep that branch from being true.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Waiting {
+    /// The row.
+    pub row: String,
+    /// The reason code it decides with, when it has one.
+    pub code: Option<String>,
+    /// The branch's blocking atoms, in the condition's reading order: a positive literal not
+    /// true, a negative one not false — each with its truth (`None` = undecidable) and causes.
+    pub blocking: Vec<AtomTruth>,
+}
+
 /// Everything a table decided for one subject.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decisions<M: Machine> {
@@ -192,6 +205,65 @@ pub fn decide_batch<M: Machine>(
         });
     }
     Ok(decided)
+}
+
+/// What the rows of subject `index`'s state wait for (design §14-2 G13): for each row of `table`
+/// that applies to the subject's state and event — the default row aside, the chain's and the
+/// independent ones alike — and is not true, one [`Waiting`] a branch of its condition
+/// ([`Row::branches`]) with the literals that block it. A row with a branch wholly true is true
+/// and waits for nothing (the branches are the condition's normal form, so this is exactly the
+/// lane `decide_batch` reads). Mechanical, never a new judgement: the same table and matrix
+/// give the same list. The rows of another event are not this matrix's to judge.
+pub fn waiting<M: Machine>(
+    table: &Table<M>,
+    subject: &Subject<M>,
+    index: usize,
+    atoms: &AtomMatrix,
+) -> Vec<Waiting> {
+    let mut out = Vec::new();
+    for row in table.rows() {
+        if row.is_default() || !row.applies(subject.state, subject.event.as_deref()) {
+            continue;
+        }
+        let inputs = row.condition.inputs();
+        let offsets = row.condition.offsets();
+        let mut blocked = Vec::with_capacity(row.branches.len());
+        let mut holds = false;
+        for branch in &row.branches {
+            let mut blocking: Vec<(usize, AtomTruth)> = branch
+                .iter()
+                .filter_map(|&(slot, positive)| {
+                    let atom = inputs[slot].as_str();
+                    let truth = atoms.truth(atom, index);
+                    (truth != Some(positive)).then(|| {
+                        (
+                            offsets[slot],
+                            AtomTruth {
+                                atom: atom.to_owned(),
+                                truth,
+                                causes: atoms.causes(atom, index).to_vec(),
+                            },
+                        )
+                    })
+                })
+                .collect();
+            if blocking.is_empty() {
+                holds = true;
+                break;
+            }
+            blocking.sort_by_key(|(offset, _)| *offset);
+            blocked.push(blocking.into_iter().map(|(_, atom)| atom).collect());
+        }
+        if holds {
+            continue;
+        }
+        out.extend(blocked.into_iter().map(|blocking| Waiting {
+            row: row.id.clone(),
+            code: row.code.clone(),
+            blocking,
+        }));
+    }
+    out
 }
 
 fn decide_row<M: Machine>(

@@ -1130,6 +1130,48 @@ measure = ["ops_alert"]
 args = { detail = "text?" }
 name_exempt = "실거래 집행 쪽 철자(실거래 안전 재감사 wk/6e-livex → cd4a7d8c8) — 형제 VENUE_* · BACKUP_STOP_* · LIVE_* 와 같은 이름 규칙"
 
+# 안전 감사 6차(리드 10-15): 사람의 매수를 지키는 매도 거부 · 익절 주문 임대 만료 · 종료 절차가 익절 주문과 예비 손절 복원을 기다림.
+
+[[reason]]
+code = "OPPOSITE_BUY_KEPT"
+ko = "같은 종목에 사람이 낸(또는 출처를 적지 않은) 매수가 걸려 있어 매도를 보내지 않음 — 그 매수를 취소하면 매도가 나감"
+detail = "사람의 매도 · 시스템의 재량 축소 · 청산은 사람이 낸 매수나 출처를 적지 않은 매수를 취소하지 않고, 익절 주문은 어떤 매수도 취소하지 않는다 — 사람의 매수를 취소하는 것은 시스템의 보호 청산뿐(§9-3). 아무것도 보내지 않았고 아무것도 취소하지 않았다. 증권사 거절 분류 '같은 종목 반대 주문' 아래의 세부 코드"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(안전 감사 6차 wk/6e-livex e98d989e9..d027f2b56) — 형제 VENUE_* · BACKUP_STOP_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "TP_LEASE_EXPIRED"
+ko = "러너 연결이 30초 넘게 끊겨 거래처가 익절 주문을 거두고 예비 손절을 되돌림"
+detail = "익절선을 지켜볼 러너가 없는 동안 걸려 있는 익절 주문은 그 로트의 예비 손절을 줄인다 — 거래처가 스스로 취소하고 예비 손절을 다시 건다. 아무것도 막지 않으며, 연결이 돌아오면 선에 닿을 때 다시 나간다"
+kind = "record"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(안전 감사 6차 wk/6e-livex e98d989e9..d027f2b56) — 형제 VENUE_* · BACKUP_STOP_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "DRAIN_TOUCH_ORDER_PENDING"
+ko = "실거래 집행 종료 절차가 증권사의 익절 주문이 끝나기를 기다림"
+detail = "종료 절차가 매수와 함께 익절 주문을 취소하고, 그 주문이 끝날 때까지 임대를 붙든다 — 끝나면 종료가 이어진다"
+kind = "record"
+severity = "info"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(안전 감사 6차 wk/6e-livex e98d989e9..d027f2b56) — 형제 VENUE_* · BACKUP_STOP_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "DRAIN_BACKUP_RESTORE_PENDING"
+ko = "익절 주문이 끝난 종목의 예비 손절이 다시 걸릴 때까지 종료 절차가 기다림"
+detail = "우리 취소로 끝난 익절 주문 뒤 예비 손절이 아직 다시 걸리지 않았다 — 다시 걸린 뒤에야 그 주문의 끝을 집행 장부에 적고 종료가 이어진다"
+kind = "record"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(안전 감사 6차 wk/6e-livex e98d989e9..d027f2b56) — 형제 VENUE_* · BACKUP_STOP_* · LIVE_* 와 같은 이름 규칙"
+
 # 사람 주문 처리 결과(runtime gen 26 human_handoff_resolutions.code, de 172f33e7e · 리드 10-14 H2) — 나감(ISSUED) · 거부(REFUSED) · 정정의 세 경우, 그리고 거부 원인.
 
 [[reason]]

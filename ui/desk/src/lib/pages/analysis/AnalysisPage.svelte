@@ -39,6 +39,8 @@
   import EarningsDateBlock from './blocks/EarningsDateBlock.svelte';
   import EarningsTrend from './blocks/EarningsTrend.svelte';
   import EvidenceBlock from './blocks/EvidenceBlock.svelte';
+  import FundComposition from './blocks/FundComposition.svelte';
+  import FundHoldersBlock from './blocks/FundHoldersBlock.svelte';
   import MarketFlowBlock from './blocks/MarketFlowBlock.svelte';
   import NewsBlock from './blocks/NewsBlock.svelte';
   import OwnershipBlock from './blocks/OwnershipBlock.svelte';
@@ -72,7 +74,7 @@
   import BotSection from './sections/BotSection.svelte';
   import LazySection from './sections/LazySection.svelte';
   import SectionIndex from './sections/SectionIndex.svelte';
-  import { isSectionId, LIVE_TABLES, sectionDef, sectionDomId, type SectionId, type SectionNeed } from './sections/sections';
+  import { fundClassOf, isSectionId, LIVE_TABLES, sectionDef, sectionDomId, type SectionId, type SectionNeed } from './sections/sections';
   import { setupFocus } from './setupFocus.svelte';
   import SummaryPanel from './SummaryPanel.svelte';
   import { ANALYSIS_KEY_LABELS, field, levelsOf, numberText, priceText, signedPct, slotOfLevel } from './view';
@@ -97,6 +99,10 @@
   const cons = new InstrumentQuery<SectionReq>();
   const rel = new InstrumentQuery<SectionReq>();
   const evid = new InstrumentQuery<SectionReq>();
+  // 펀드 · ETF 보유(N-PORT, §26.1 · 26.2) — 주주 · 수급 두 절이 이 한 요청을 나눠 쓴다. 국장은 원천 수집 전이라 묻지 않는다(공백).
+  const funds = new InstrumentQuery<Extract<InstrumentRequest, { kind: 'fundHolders' }>>();
+  // ETF 구성(§26.3) — 심볼 마스터가 펀드로 적은 종목에서 그 절이 화면 가까이 올 때 한 번. 국장 ETF 는 원천 수집 전이라 묻지 않는다.
+  const fundView = new InstrumentQuery<Extract<InstrumentRequest, { kind: 'fund' }>>();
   const plan = new PlanTracker();
   // 기업 리포트(`ui.company_report.v1`, D1 가) — 리포트 줄이 있는 절이 화면 가까이 올 때 받는다. 요청(POST)은 [리포트 받기]로만.
   const report = new ReportTracker();
@@ -104,7 +110,7 @@
   const values = new ReportDataTracker();
 
   // ── 어떤 본문을 받을지 — 종목이 바뀌면 처음부터. 국장은 첫 화면 핵심 수치 띠가 투자자 금액을 읽어 수급 본문을 바로 받는다.
-  const NONE: Record<SectionNeed, boolean> = { financials: false, news: false, flow: false, consensus: false, relations: false, evidence: false, report: false };
+  const NONE: Record<SectionNeed, boolean> = { financials: false, news: false, flow: false, consensus: false, relations: false, evidence: false, report: false, nport: false, fund: false };
   let need = $state<Record<SectionNeed, boolean>>({ ...NONE });
   let needFor = '';
   /** 이 종목의 필요 목록으로 — 종목이 바뀐 첫 부름만 비운다(효과 · 절의 `onneed` 어느 쪽이 먼저 돌아도 같은 결과). */
@@ -116,6 +122,8 @@
   $effect(() => needsOf(`${market}/${symbol}`));
   function onneed(id: SectionId) {
     needsOf(`${market}/${symbol}`);
+    // 펀드의 회사 전용 절은 접혀 본문을 받지 않는다(§26.3 — 주소로 바로 온 경우도).
+    if (foldOf(id)) return;
     // 표지(투자 요약)는 리포트 문서의 절 — 지금 값은 나머지 배치 절만.
     const valuesSection = sectionDef(id).report;
     if (valuesSection !== null && valuesSection !== 'cover') values.need(mkt, symbol, valuesSection);
@@ -134,6 +142,7 @@
   const consReq = $derived(reqOf('consensus', need.consensus));
   const relReq = $derived(reqOf('relations', need.relations));
   const evidReq = $derived(reqOf('evidence', need.evidence));
+  const fundsReq = $derived(mkt === 'US' && symbol && need.nport ? { kind: 'fundHolders' as const, market: mkt, symbol } : null);
   $effect(() => head.set(headReq));
   $effect(() => fin.set(finReq));
   $effect(() => news.set(newsReq));
@@ -141,6 +150,7 @@
   $effect(() => cons.set(consReq));
   $effect(() => rel.set(relReq));
   $effect(() => evid.set(evidReq));
+  $effect(() => funds.set(fundsReq));
   $effect(() => {
     plan.set(mkt, symbol);
   });
@@ -266,6 +276,15 @@
   const displayName = $derived(
     (ref !== 'pending' && ref?.name) || headData?.name || (typeof field(identity, 'name') === 'string' ? (field(identity, 'name') as string) : null),
   );
+  /** 심볼 마스터가 펀드(ETF · ETP)로 적은 종목의 그 종류 코드(plan/UI.md §26.3) — 미상은 null(보통 종목 화면, 접지 않음). */
+  const fundClass = $derived(fundClassOf(headData?.instrument_class ?? null));
+  const fundViewReq = $derived(mkt === 'US' && symbol && fundClass && need.fund ? { kind: 'fund' as const, market: mkt, symbol, top: 25 } : null);
+  $effect(() => fundView.set(fundViewReq));
+  /** 펀드의 회사 전용 절 한 줄 — 회사가 아니면 null(절을 그대로 그린다). */
+  function foldOf(id: SectionId): string | null {
+    if (!fundClass || !sectionDef(id).company) return null;
+    return `${say('instrumentClass', fundClass, fundClass)} — 회사가 아니라 펀드라서 이 절의 항목이 해당하지 않음 · 보유 종목은 'ETF 구성' 절(심볼 마스터가 적은 종류 기준)`;
+  }
   const botData = $derived(bot.state.env?.data ?? null);
   const firstCard = $derived(botData?.scenario_cards[0] ?? null);
   const finBody = $derived.by(() => {
@@ -443,6 +462,9 @@
           {/if}
           <span class="code mono">{symbol}</span>
           {#if field(identity, 'corp_class')}<span class="exch"><Term domain="exchange" code={field(identity, 'corp_class') as string} /></span>{/if}
+          {#if headData?.instrument_class && headData.instrument_class !== 'STOCK'}
+            <span class="exch" use:tip={'심볼 마스터가 적은 종목 종류'}>{say('instrumentClass', headData.instrument_class, headData.instrument_class)}</span>
+          {/if}
           {#if sectorName}
             <button type="button" class="chip" onclick={openSector} use:tip={sectorName.tip}>{sectorName.text}</button>
           {/if}
@@ -543,7 +565,7 @@
           {/if}
         </div>
 
-        <SectionIndex market={mkt} {symbol} onjump={jump} head={foldedHead} watch={symEl} />
+        <SectionIndex market={mkt} {symbol} onjump={jump} head={foldedHead} watch={symEl} fund={fundClass !== null} />
 
         <div class="sections">
           <!-- 절은 종목마다 새로(절이 한 번만 묻는다 — 같은 페이지에서 종목을 바꾸면 화면에 있던 절도 새 종목 본문을 다시 묻게). -->
@@ -556,6 +578,13 @@
               <p class="dim">리포트를 받으면 이 절에 의견 · 핵심 포인트 · 적정가가, 아래 절마다 그 절의 리포트 줄이 붙는다. 지금 값은 각 절에.</p>
             {/if}
           </LazySection>
+
+          {#if fundClass}
+            <!-- 펀드(ETF · ETP)에만 — 구성 · 직전 보고 대비 · 다른 ETF 와 겹침(§26.3). -->
+            <LazySection id="fund" {onneed}>
+              <FundComposition market={mkt} {symbol} env={fundView.state.env} error={fundView.state.error} pending={fundView.state.pending} since={fundView.state.since} onretry={() => fundViewReq && fundView.reload(fundViewReq)} />
+            </LazySection>
+          {/if}
 
           <LazySection id="bot" {onneed}>
             <BotSection
@@ -574,7 +603,7 @@
             />
           </LazySection>
 
-          <LazySection id="earnings" {onneed}>
+          <LazySection id="earnings" {onneed} folded={foldOf('earnings')}>
             {#if finBody}
               <EarningsTrend body={finBody} market={mkt} />
             {:else}
@@ -591,7 +620,7 @@
             {#if rep}<ReportLine report={rep} sectionId="earnings" market={mkt} tables={false} />{/if}
           </LazySection>
 
-          <LazySection id="statements" {onneed}>
+          <LazySection id="statements" {onneed} folded={foldOf('statements')}>
             {#if finBody}
               <FinancialComparison block={finBody.comparison} />
             {:else}
@@ -607,7 +636,7 @@
             {#if rep}<ReportLine report={rep} sectionId="statements" market={mkt} tables={false} />{/if}
           </LazySection>
 
-          <LazySection id="business" {onneed}>
+          <LazySection id="business" {onneed} folded={foldOf('business')}>
             <BusinessFacts overview={overviewBody} financials={finBody} />
             {#if relBody}
               <p class="line">
@@ -621,7 +650,7 @@
             {#if rep}<ReportLine report={rep} sectionId="business" market={mkt} tables={false} />{/if}
           </LazySection>
 
-          <LazySection id="valuation" {onneed}>
+          <LazySection id="valuation" {onneed} folded={foldOf('valuation')}>
             <SummaryPanel market={mkt} body={overviewBody} chart={daily} rows={['valuation']} source={false} />
             {#if finBody}
               <ValuationBlock body={finBody} market={mkt} />
@@ -639,10 +668,12 @@
               {@render bodyState(flow.state, flow.state.env?.data.content ? null : (flow.state.env?.data.blank_reason ?? null), '지분 공시', () => flowReq && flow.reload(flowReq))}
             {/if}
             <SectionValues slot={values.slot(mkt, symbol, 'shareholder')} sectionId="shareholder" market={mkt} liveTables={LIVE_TABLES.shareholder ?? []} onretry={() => values.retry(mkt, symbol, 'shareholder')} />
+            <!-- 13F 기관 보유(위 절 값) 바로 아래 — 두 집계가 다르다는 한 문장으로 시작(§26.1). -->
+            <FundHoldersBlock market={mkt} env={funds.state.env} error={funds.state.error} pending={funds.state.pending} since={funds.state.since} onretry={() => fundsReq && funds.reload(fundsReq)} />
             {#if rep}<ReportLine report={rep} sectionId="shareholder" market={mkt} tables={false} />{/if}
           </LazySection>
 
-          <LazySection id="dilution" {onneed}>
+          <LazySection id="dilution" {onneed} folded={foldOf('dilution')}>
             {#if flowBody}
               <DilutionBlock body={flowBody} />
             {:else}
@@ -661,7 +692,7 @@
               <p class="dim">이 시장에 없는 항목: 투자자별 수급(외국인·기관·개인 — 미국은 공개 원천 없음)</p>
             {/if}
             {#if flowBody}
-              <MarketFlowBlock body={flowBody} market={mkt} />
+              <MarketFlowBlock body={flowBody} market={mkt} funds={funds.state} onfunds={() => jump('shareholder')} />
             {:else}
               {@render bodyState(flow.state, flow.state.env?.data.content ? null : (flow.state.env?.data.blank_reason ?? null), '수급', () => flowReq && flow.reload(flowReq))}
             {/if}

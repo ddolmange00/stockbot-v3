@@ -26,9 +26,26 @@
 //! | `APPLIED` | a lot command the runtime applied without an order (§9-3 `STOP_RAISE` → `HUMAN_STOP_RAISED`; `TP_LINE` → `HUMAN_TP_MOVED` / `TP_RETIRED` — cause = `<from>-><to>` in raw prices, `-` = no line, de 38b23f63c · ad3a37ca5), with `moved {from, to}` as decimals at the order account's market price scale (`null` for `-`) |
 //! | `WAITING` | not resolved: the runner holds the order back for a brake that clears by itself (`human_handoff_waits`, de 930777669 — a statement of now, gone in the transaction that resolves the handoff) — `cause` the brake, `code` what it resolves under if its time runs out still waiting, `since` / `updated_at` |
 //!
-//! An issued person's add (`pm:<lot>:<cause>:<ns>`) carries `risk_budget {from, to}`: its
-//! `ENTRY_PM_INTENT` link's `risk_budget_from` / `risk_budget_to` (de f29b8c378, owner-decision 9 —
-//! the add raises the lot's 1R), each at its own scale; absent when the link states none.
+//! An issued person's add (`pm:<lot>:<cause>:<ns>`) carries `risk_budget {from, to, requested,
+//! settled}`: `from` and the requested `to` are its `ENTRY_PM_INTENT` link's `risk_budget_from` /
+//! `risk_budget_to` (de f29b8c378, owner-decision 9 — the add raises the lot's 1R), each at its own
+//! scale; the add raises it only for what it bought (de 8d380f734), so `to` is the lot's latest
+//! `RISK_BUDGET_SETTLED` record of that add (`manage_hold_record`, cause `HUMAN_ADD`, detail
+//! `intent_id` = the add's intent — de 8ae0e5da4 — and `text` = `<from>-><to>` raw at that scale,
+//! `settled: true`) when there is one, else the requested one. Absent when the link states none.
+//!
+//! An order's `refusal` is its head as the runner reads it; `refusal_detail` is the venue's own
+//! code under that head when the desk words one (`composition::manage::REFUSAL_DETAIL_CODES` — the
+//! runtime's list, safety audit #6 LOW-2:
+//! `OPPOSITE_BUY_KEPT` under `OPPOSITE_ORDER_PENDING`, a SELL not sent for a BUY a person placed or
+//! one of unstated origin, which only the system's protective exit cancels). Then the block carries
+//! `kept_buys`: the account's BUYs on the pair the runtime holds not ended now (`human` = a
+//! person's, `working`, `cancelling`, price and shares) — the one to cancel for the SELL to go.
+//!
+//! A person's `REDUCE` / `EXIT` whose sell was refused waits (de e100ea4c4, `human_handoff_waits`:
+//! `code` the refusal's head, `cause` = `"<detail>: <intent id>"`): its `WAITING` block carries that
+//! sell as `order` (its head and detail as above) and, for `OPPOSITE_BUY_KEPT`, `kept_buys` the
+//! same way — the receipt says which BUY holds the protective sell.
 //!
 //! A file before generation 26 has no `code` column: its rows read with `code` null (only
 //! protective handoffs then — no `ISSUED` or `REFUSED` row exists before it).
@@ -38,6 +55,9 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use stock_execution::{OrderEvent, OrderRecord};
+use stock_runtime::human::HumanSide;
+
+use crate::composition::manage::refusal_detail;
 
 use super::blank;
 use super::runtime::read::{self, fixed};
@@ -148,18 +168,18 @@ fn read_handoff(
         |r| r.get(0),
     )?;
     let sql = if has_code > 0 {
-        "SELECT resolution, cause, resolved_at_ns, code FROM human_handoff_resolutions \
+        "SELECT resolution, cause, resolved_at_ns, code, position_id FROM human_handoff_resolutions \
          WHERE command_id = ?1"
     } else {
-        "SELECT resolution, cause, resolved_at_ns, NULL FROM human_handoff_resolutions \
+        "SELECT resolution, cause, resolved_at_ns, NULL, position_id FROM human_handoff_resolutions \
          WHERE command_id = ?1"
     };
-    let row: Option<(String, String, i64, Option<String>)> = conn
+    let row: Option<(String, String, i64, Option<String>, String)> = conn
         .query_row(sql, params![command_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })
         .optional()?;
-    let Some((resolution, cause, resolved_at_ns, code)) = row else {
+    let Some((resolution, cause, resolved_at_ns, code, position_id)) = row else {
         let handed: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM human_execution_handoffs WHERE command_id = ?1)",
             params![command_id],
@@ -206,7 +226,15 @@ fn read_handoff(
         "cause": cause,
         "resolved_at": rfc3339_micros(resolved_at_ns / 1_000),
         "reading": reading,
-        "order": order.as_ref().map(|o| order_value(o, &cause, ceiling, refusal.as_deref())),
+        "order": order.as_ref().map(|o| {
+            order_value(
+                o,
+                &cause,
+                ceiling,
+                refusal.as_ref().map(|(head, _)| head.as_str()),
+                refusal.as_ref().and_then(|(_, detail)| detail.as_deref()),
+            )
+        }),
         "order_blank_reason": order_blank,
     });
     // A lot command applied without an order: its raw `<from>-><to>` as decimals, `-` = no
@@ -240,9 +268,16 @@ fn read_handoff(
             }
         }
     }
+    // A SELL the venue did not send for a BUY it must not cancel (safety audit #6 LOW-2): the
+    // account's BUYs on the pair now, as the runtime holds them — the one the owner cancels.
+    if let (Some(o), Some((_, Some(detail)))) = (&order, &refusal)
+        && detail == crate::execution::toss_venue::OPPOSITE_BUY_KEPT
+    {
+        put_kept_buys(conn, o, &mut block);
+    }
     // A person's add raises the lot's 1R: "위험 예산 X → Y" from its PM link.
     if resolution == "ISSUED" && cause.starts_with("pm:") {
-        match risk_budget(conn, &cause) {
+        match risk_budget(conn, &cause, &position_id, resolved_at_ns) {
             Ok(Some(budget)) => block["risk_budget"] = budget,
             Ok(None) => {}
             Err(error) => {
@@ -269,10 +304,16 @@ fn read_handoff(
     Ok(Found::Resolved(block))
 }
 
-/// The 1R move a person's add `intent_id` recorded on its `ENTRY_PM_INTENT` link
-/// (`ENTRY_PM_INTENT:<intent>`, the item's numeric `risk_budget_from` / `risk_budget_to`, money at
-/// its own scale) as decimals; `None` without the link or the two numbers.
-fn risk_budget(conn: &Connection, intent_id: &str) -> rusqlite::Result<Option<Value>> {
+/// The 1R move of a person's add `intent_id` on lot `position_id` (module doc): its
+/// `ENTRY_PM_INTENT` link's numbers, the requested `to` replaced by that add's
+/// `RISK_BUDGET_SETTLED` record on the lot (matched by its `intent_id`; `resolved_at_ns` bounds it
+/// to after the add resolved); `None` without the link or its two numbers.
+fn risk_budget(
+    conn: &Connection,
+    intent_id: &str,
+    position_id: &str,
+    resolved_at_ns: i64,
+) -> rusqlite::Result<Option<Value>> {
     let item: Option<String> = conn
         .query_row(
             "SELECT item_json FROM decision_tape_link WHERE link_id = ?1 LIMIT 1",
@@ -283,7 +324,7 @@ fn risk_budget(conn: &Connection, intent_id: &str) -> rusqlite::Result<Option<Va
     let Some(item) = item.and_then(|text| serde_json::from_str::<Value>(&text).ok()) else {
         return Ok(None);
     };
-    let value = |label: &str| -> Option<String> {
+    let value = |label: &str| -> Option<(i64, i64)> {
         let n = item["numeric"]
             .as_array()?
             .iter()
@@ -291,12 +332,36 @@ fn risk_budget(conn: &Connection, intent_id: &str) -> rusqlite::Result<Option<Va
         let raw = n["raw"]
             .as_i64()
             .or_else(|| n["raw"].as_str().and_then(|text| text.parse().ok()))?;
-        Some(read::decimal(raw, n["scale"].as_i64()?))
+        Some((raw, n["scale"].as_i64()?))
     };
-    Ok(match (value("risk_budget_from"), value("risk_budget_to")) {
-        (Some(from), Some(to)) => Some(json!({"from": from, "to": to})),
-        _ => None,
-    })
+    let (Some((from, scale)), Some((requested, _))) =
+        (value("risk_budget_from"), value("risk_budget_to"))
+    else {
+        return Ok(None);
+    };
+    // The add ended with shares unbought: management gave their risk back (de 8d380f734).
+    let settled: Option<String> = conn
+        .query_row(
+            "SELECT detail_json FROM manage_hold_record WHERE position_id = ?1 \
+             AND reason = 'RISK_BUDGET_SETTLED' AND cause = 'HUMAN_ADD' AND decided_at_ns >= ?2 \
+             AND json_extract(detail_json, '$.intent_id') = ?3 \
+             ORDER BY decided_at_ns DESC, ordinal DESC LIMIT 1",
+            params![position_id, resolved_at_ns, intent_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let settled_to = settled
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|detail| {
+            let text = detail["text"].as_str()?.to_string();
+            text.split_once("->")?.1.trim().parse::<i64>().ok()
+        });
+    Ok(Some(json!({
+        "from": read::decimal(from, scale),
+        "to": read::decimal(settled_to.unwrap_or(requested), scale),
+        "requested": read::decimal(requested, scale),
+        "settled": settled_to.is_some(),
+    })))
 }
 
 /// The `WAITING` reading of a handed-off command the runner holds back (module doc): its brake
@@ -318,7 +383,10 @@ fn waiting(conn: &Connection, command_id: &str) -> rusqlite::Result<Option<Value
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    Ok(row.map(|(code, cause, since_ns, updated_at_ns)| {
+    let Some((code, cause, since_ns, updated_at_ns)) = row else {
+        return Ok(None);
+    };
+    let mut block = {
         json!({
             "resolution": null,
             "resolution_blank_reason": blank::not_ready(
@@ -337,14 +405,86 @@ fn waiting(conn: &Connection, command_id: &str) -> rusqlite::Result<Option<Value
             "order": null,
             "order_blank_reason": blank::not_applicable("기다리는 중 — 아직 주문이 나가지 않음"),
         })
-    }))
+    };
+    // A person's protective command whose sell was refused (de e100ea4c4): `cause` names that sell
+    // — `"<detail>: <intent id>"`, the intent all after the first `": "`. A brake's cause names no
+    // order the runtime holds, and stays as it is.
+    if let Some((detail, intent_id)) = cause.split_once(": ") {
+        let record: Option<String> = conn
+            .query_row(
+                "SELECT record_json FROM execution_intents WHERE intent_id = ?1",
+                params![intent_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(text) = record {
+            match serde_json::from_str::<OrderRecord>(&text) {
+                Ok(order) => {
+                    let refusal = refusal_of(conn, intent_id)?;
+                    block["order"] = order_value(
+                        &order,
+                        intent_id,
+                        false,
+                        refusal.as_ref().map(|(head, _)| head.as_str()),
+                        refusal.as_ref().and_then(|(_, detail)| detail.as_deref()),
+                    );
+                    block["order_blank_reason"] = Value::Null;
+                    if detail == crate::execution::toss_venue::OPPOSITE_BUY_KEPT {
+                        put_kept_buys(conn, &order, &mut block);
+                    }
+                }
+                Err(error) => {
+                    block["order_blank_reason"] = blank::error(
+                        "거부된 매도의 주문 기록을 읽지 못함",
+                        "runtime.sqlite execution_intents.record_json",
+                        &error.to_string(),
+                        None,
+                    );
+                }
+            }
+        }
+    }
+    Ok(Some(block))
+}
+
+/// `kept_buys` of a SELL the venue did not send for a BUY it must not cancel (module doc): the
+/// account's BUYs on the pair the runtime holds not ended now, or why they do not read.
+fn put_kept_buys(conn: &Connection, order: &OrderRecord, block: &mut Value) {
+    let intent = order.intent();
+    match crate::service::durable::control::human_orders(
+        conn,
+        intent.account_id(),
+        intent.instrument_id().as_str(),
+    ) {
+        Ok(rows) => {
+            block["kept_buys"] = Value::Array(
+                rows.iter()
+                    .filter(|row| row.order.side == HumanSide::Buy)
+                    .map(kept_buy)
+                    .collect(),
+            );
+        }
+        Err(error) => {
+            block["kept_buys"] = Value::Null;
+            block["kept_buys_blank_reason"] = blank::error(
+                "같은 종목에 걸린 매수를 읽지 못함",
+                "runtime.sqlite execution_intents",
+                &error.to_string(),
+                None,
+            );
+        }
+    }
 }
 
 /// The last preflight denial or broker refusal recorded for `intent_id`, read as the runner reads
 /// it (`composition::manage::refusal_code`, de 1be10cb80): a deny's `reason`, a broker refusal of
 /// its own, a venue's own code under its class (`PERMANENT_REJECT: APBK0919`) — never the raw
-/// record, so the desk words it from the registry.
-fn refusal_of(conn: &Connection, intent_id: &str) -> rusqlite::Result<Option<String>> {
+/// record, so the desk words it from the registry — with the venue's detail code under it when
+/// the desk words one (`composition::manage::refusal_detail`, the runtime's rule).
+fn refusal_of(
+    conn: &Connection,
+    intent_id: &str,
+) -> rusqlite::Result<Option<(String, Option<String>)>> {
     let mut statement = conn.prepare(
         "SELECT event_json FROM execution_events WHERE intent_id = ?1 ORDER BY causal_seq",
     )?;
@@ -355,10 +495,31 @@ fn refusal_of(conn: &Connection, intent_id: &str) -> rusqlite::Result<Option<Str
             && let OrderEvent::PreflightDenied { reason, .. } | OrderEvent::Rejected { reason, .. } =
                 update.event
         {
-            last = Some(crate::composition::manage::refusal_code(&reason));
+            last = Some((
+                crate::composition::manage::refusal_code(&reason),
+                refusal_detail(&reason),
+            ));
         }
     }
     Ok(last)
+}
+
+/// One BUY of the pair a refused SELL names (`OPPOSITE_BUY_KEPT`): as an `ORDER` command evaluates it.
+fn kept_buy(row: &crate::service::durable::control::HumanOrderRow) -> Value {
+    let order = &row.order;
+    let mut value = json!({
+        "intent_id": order.intent_id,
+        "human": order.human,
+        "limit_price": order.limit_price.map(fixed),
+        "qty": fixed(order.quantity),
+        "filled": fixed(order.filled),
+        "working": order.working,
+        "cancelling": row.cancelling,
+    });
+    blank::reason_nulls(&mut value, |_| {
+        blank::not_applicable("시장가 주문 — 지정가 없음")
+    });
+    value
 }
 
 /// The order a resolution names (`cause` = its intent id).
@@ -367,6 +528,7 @@ fn order_value(
     intent_id: &str,
     ceiling: bool,
     refusal: Option<&str>,
+    detail: Option<&str>,
 ) -> Value {
     let intent = order.intent();
     let limit = intent.limit_price();
@@ -382,9 +544,13 @@ fn order_value(
         "remaining": fixed(order.remaining()),
         "state": order.state().code(),
         "refusal": refusal,
+        "refusal_detail": detail,
     });
     blank::reason_nulls(&mut value, |key| match key {
         "limit_price" => blank::not_applicable("시장가 주문 — 지정가 없음"),
+        "refusal_detail" if refusal.is_some() => {
+            blank::not_applicable("데스크가 읽는 세부 코드 없음 — 거부 분류만")
+        }
         _ => blank::not_applicable("거부되지 않음 — 사전 검사 거부 · 증권사 거부 기록 없음"),
     });
     value
@@ -474,6 +640,8 @@ mod tests {
              CREATE TABLE execution_events (causal_seq INTEGER PRIMARY KEY AUTOINCREMENT,
                intent_id TEXT, event_json TEXT);
              CREATE TABLE decision_tape_link (link_id TEXT, item_json TEXT);
+             CREATE TABLE manage_hold_record (position_id TEXT, decided_at_ns INTEGER, ordinal INTEGER,
+               cause TEXT, reason TEXT, detail_json TEXT);
              PRAGMA user_version = {};",
             if code { ", code TEXT" } else { "" },
             stock_domain::sqlite::RUNTIME_SCHEMA_VERSION
@@ -673,8 +841,27 @@ mod tests {
         let (added, _) = reader.handoff("desk-add", false, false, Some(0));
         assert_eq!(
             added["risk_budget"],
-            json!({"from": "10000", "to": "18000"}),
+            json!({"from": "10000", "to": "18000", "requested": "18000", "settled": false}),
             "{added}"
+        );
+        // de 8d380f734: its order ended with shares unbought — the 1R settles lower; a later add's
+        // settle on the same lot is not this add's (de 8ae0e5da4: matched by intent_id).
+        Connection::open(dir.join(read::RUNTIME_DB))
+            .unwrap()
+            .execute(
+                "INSERT INTO manage_hold_record VALUES ('#KR-LIVE-1', 1800000000000000001, 0, \
+                 'HUMAN_ADD', 'RISK_BUDGET_SETTLED', \
+                 '{\"intent_id\":\"pm:KR-LIVE-1:L-1:HUMAN_ADD:1\",\"text\":\"18000->13200\"}'), \
+                 ('#KR-LIVE-1', 1800000000000000009, 0, 'HUMAN_ADD', 'RISK_BUDGET_SETTLED', \
+                 '{\"intent_id\":\"pm:KR-LIVE-1:L-1:HUMAN_ADD:2\",\"text\":\"30000->25000\"}')",
+                [],
+            )
+            .unwrap();
+        let (settled, _) = HandoffReader::open(&dir).handoff("desk-add", false, false, Some(0));
+        assert_eq!(
+            settled["risk_budget"],
+            json!({"from": "10000", "to": "13200", "requested": "18000", "settled": true}),
+            "{settled}"
         );
         // An issued entry (not a pm intent) carries none.
         assert!(
@@ -740,6 +927,74 @@ mod tests {
         let (block, _) = HandoffReader::open(&dir).handoff("desk-p", false, true, None);
         assert_eq!(block["reading"], "PROTECT_EXPIRED", "{block}");
         assert!(block["code"].is_null() && block["code_blank_reason"].is_object());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Safety audit #6 LOW-2: a SELL the venue kept back for a person's BUY reads its head as the
+    /// runner does with the venue's detail code beside it, and the block names the pair's BUYs —
+    /// here from a table without the columns the runtime's order read needs, so their reason. A
+    /// deny states no detail.
+    #[test]
+    fn a_sell_kept_back_for_a_persons_buy_names_the_detail_and_the_buys() {
+        let dir = temp("kept");
+        let conn = runtime(&dir, true);
+        intent_row(
+            &conn,
+            &order("i-sell"),
+            &[OrderEvent::Rejected {
+                reason: r#"{"venue":"TOSS","class":"OPPOSITE_ORDER_PENDING","refusal":"OPPOSITE_ORDER_PENDING","code":"OPPOSITE_BUY_KEPT","msg":"a person's SELL never cancels a BUY a person placed"}"#
+                    .to_string(),
+            }],
+        );
+        resolve(
+            &conn,
+            "desk-k",
+            "ISSUED",
+            "i-sell",
+            Some("HUMAN_ORDER_ISSUED"),
+        );
+        let (block, _) = HandoffReader::open(&dir).handoff("desk-k", false, false, None);
+        assert_eq!(block["reading"], "REJECTED", "{block}");
+        assert_eq!(
+            block["order"]["refusal"], "OPPOSITE_ORDER_PENDING",
+            "{block}"
+        );
+        assert_eq!(
+            block["order"]["refusal_detail"], "OPPOSITE_BUY_KEPT",
+            "{block}"
+        );
+        assert!(block["kept_buys"].is_null(), "{block}");
+        assert!(block["kept_buys_blank_reason"].is_object(), "{block}");
+
+        // de e100ea4c4: a person's EXIT waits on that refused sell — the cause names it, the
+        // WAITING block carries it with its detail and the pair's BUYs (their reason here).
+        conn.execute_batch(
+            "CREATE TABLE human_handoff_waits (command_id TEXT PRIMARY KEY, account_id TEXT, code TEXT, \
+             cause TEXT, since_ns INTEGER, updated_at_ns INTEGER);
+             INSERT INTO human_execution_handoffs (command_id) VALUES ('desk-p');
+             INSERT INTO human_handoff_waits VALUES ('desk-p', 'KR-LIVE-1', 'OPPOSITE_ORDER_PENDING', \
+             'OPPOSITE_BUY_KEPT: i-sell', 1800000000000000000, 1800000000000000000);",
+        )
+        .unwrap();
+        let (wait, _) = HandoffReader::open(&dir).handoff("desk-p", false, true, None);
+        assert_eq!(wait["reading"], "WAITING", "{wait}");
+        assert_eq!(wait["code"], "OPPOSITE_ORDER_PENDING");
+        assert_eq!(wait["order"]["intent_id"], "i-sell", "{wait}");
+        assert_eq!(
+            wait["order"]["refusal_detail"], "OPPOSITE_BUY_KEPT",
+            "{wait}"
+        );
+        assert!(wait["order_blank_reason"].is_null(), "{wait}");
+        assert!(wait["kept_buys_blank_reason"].is_object(), "{wait}");
+
+        assert_eq!(
+            refusal_detail(r#"{"reason":"LIVE_OFF","detail":"KR-LIVE-1 was never turned ON"}"#),
+            None
+        );
+        assert_eq!(
+            refusal_detail(r#"{"refusal":"PERMANENT_REJECT","code":"APBK0919","msg":"x"}"#),
+            None
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

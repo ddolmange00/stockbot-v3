@@ -163,6 +163,8 @@ pub struct Sources {
     /// (`relations.v1`, RPT-N8 — KR the 사업보고서's tables, US Sampoq's third-party extraction),
     /// or exactly why none ([`business`]).
     pub relations: Result<Vec<RelationEdge>, Cause>,
+    /// US: the registered funds holding it (N-PORT, `stock_analysis::nport_models`).
+    pub nport: Result<stock_analysis::nport_models::StockHolders, Cause>,
 }
 
 /// The foreign fields of KIS's current-price answer (`FHKST01010100`) the open-data job keeps
@@ -524,6 +526,8 @@ pub struct Needs {
     pub segments: bool,
     /// The customers and suppliers (`relations.v1`).
     pub relations: bool,
+    /// US: the registered funds' holdings (N-PORT, `nport_contributions.v1`).
+    pub nport: bool,
 }
 
 impl Needs {
@@ -545,6 +549,7 @@ impl Needs {
         risk_factors: true,
         segments: true,
         relations: true,
+        nport: true,
     };
 
     /// What `sections` read — each one's own sources and those of the facts it cites (the cover
@@ -567,6 +572,7 @@ impl Needs {
             risk_factors: false,
             segments: false,
             relations: false,
+            nport: false,
         };
         for section in sections {
             match *section {
@@ -596,6 +602,7 @@ impl Needs {
                     needs.dividends = true;
                     needs.ownership = true;
                     needs.statements = true;
+                    needs.nport = true;
                 }
                 "market" => {
                     needs.series = true;
@@ -939,6 +946,14 @@ impl Sources {
                 business::read_relations(root, &lake, market_id, symbol, as_of_ns)
             } else {
                 not_requested("주요 고객 · 공급사")
+            },
+            nport: match (needs.nport, market_id) {
+                (false, _) => not_requested("펀드 보유 (N-PORT)"),
+                (true, MarketId::Kr) => Err(cause(
+                    "NOT_AVAILABLE_KR",
+                    "국장에는 공모펀드 종목별 보유의 1차 공시가 없음 — ETF 구성종목은 kr_etf_holdings",
+                )),
+                (true, MarketId::Us) => business::read_fund_holders(root, &lake, symbol, as_of_ns),
             },
         })
     }

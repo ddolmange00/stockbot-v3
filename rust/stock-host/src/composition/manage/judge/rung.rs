@@ -19,6 +19,7 @@ use stock_judge::machines::{Ladder, LadderRearmState, RungState};
 use stock_judge::{Action, Machine, Outcome, decide_batch};
 use stock_position::{KillState, LadderRung, PositionPhase, RungKind, RungStatus};
 
+use super::super::view::{TraceKey, Traces};
 use super::super::{
     BP, CancelReason, ENTRY_UNFILLED_CANCEL_NS, InstrumentGates, LADDER_LEG_PARTIAL,
     LEG_ARMING_BAND_BP, ManageError, ManagedLot, PmPackage, before_rebase,
@@ -255,9 +256,11 @@ pub(super) struct RungActions {
 
 /// The ladder machine on `event` over `lot`'s rungs (`rungs`, judged with `scope`) and `sources`
 /// (the event's lanes): each rung a row acts on, with its actions, in plan order then the entry.
-/// A rung its rows leave undecided refuses the call.
+/// A rung its rows leave undecided refuses the call. Each plan rung's trace is kept in `traces`
+/// (its last chosen row and its waits, the `ladder` row's `rungs`; design §14-2 G13).
 pub(super) fn ladder_on(
     judgment: &Judgment,
+    traces: &Traces,
     lot: &ManagedLot,
     scope: RungScope<'_>,
     event: &'static str,
@@ -278,7 +281,19 @@ pub(super) fn ladder_on(
     let judged = matrix(judgment, Ladder::ID, event, &contexts, sources, now)?;
     let decided = decide_batch(&judgment.set().ladder, &subjects, &judged.atoms)?;
     let mut acted = Vec::new();
-    for (ctx, decided) in contexts.iter().zip(decided) {
+    for (index, (ctx, decided)) in contexts.iter().zip(decided).enumerate() {
+        if let Some(rung) = ctx.plan_rung() {
+            traces.record(
+                &lot.position_id,
+                TraceKey::Rung(rung.id().to_string()),
+                &judgment.set().ladder,
+                &subjects[index],
+                index,
+                &decided,
+                &judged.atoms,
+                now,
+            );
+        }
         match decided.chain {
             Outcome::Decided(decision) => {
                 if !decision.actions.is_empty() {
@@ -324,6 +339,11 @@ impl Family for RungCtx<'_> {
             "rung_is_leg" => truth(|c, _| Ok(c.kind == Some(RungKind::Ladder))),
             "rung_is_main" => truth(|c, _| Ok(c.kind == Some(RungKind::Main))),
             "rung_is_pyramid" => truth(|c, _| Ok(c.kind == Some(RungKind::Pyramid))),
+            // A person's add: the pyramid rung carrying their 1R raise (owner-decision 9).
+            "rung_is_persons_add" => truth(|c, _| {
+                Ok(c.plan_rung()
+                    .is_some_and(|rung| rung.human_risk().is_some()))
+            }),
             "rung_is_entry" => truth(|c, _| Ok(c.rung == RungRef::Entry)),
             // WP8: a trigger entry (the entry, the main) still unfilled its window after it went
             // out.

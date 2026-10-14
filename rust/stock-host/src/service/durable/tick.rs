@@ -793,7 +793,11 @@ fn judge_judge_view<'a>(
 
 /// A person's order handoffs the tick holds back (lead 6e 10-15, generation 26
 /// `human_handoff_waits`): each the handoff of an order command not resolved yet, nor by this
-/// tick, once, with the code and the cause it waits on.
+/// tick, once, with the code and the cause it waits on — or of a protective command (`Protect`,
+/// `REDUCE` · `EXIT`) whose sell was refused. A protective handoff resolves outside the tick (a
+/// fill or a reconcile as execd's events land, a later command's intake expiring it —
+/// `execution::resolve_protect_handoffs`, which deletes its wait): one resolved before this
+/// commit waits on nothing, and its wait is left out, not refused.
 fn judge_human_waits<'a>(
     conn: &Connection,
     tick: &'a TickCommit,
@@ -829,11 +833,14 @@ fn judge_human_waits<'a>(
         };
         if !matches!(
             kind.as_deref(),
-            Some("Entry" | "Add" | "Cancel" | "Modify" | "StopRaise" | "TpLine")
+            Some("Entry" | "Add" | "Cancel" | "Modify" | "StopRaise" | "TpLine" | "Protect")
         ) {
-            refuse!("a tick holds back a person's order handoffs only");
+            refuse!("a tick holds back a person's order and protective handoffs only");
         }
         if resolved {
+            if kind.as_deref() == Some("Protect") {
+                continue;
+            }
             refuse!("a person's handoff is resolved already");
         }
         writes.human_waits.push((wait, account));

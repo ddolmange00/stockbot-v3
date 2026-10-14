@@ -6,12 +6,18 @@
    * 기본 축 = 상대 추세 회전(§21.3 `ui.rs_rotation.v1`, 단계 들어갈 때 한 번 요청): x = 상대 추세 · y = 추세 변화(100 기준), 꼬리·재생·체류 일수·
    * 부모 지수 배경은 그 배열 그대로. 회전 값을 못 받거나 NOT_READY 면 창 차이(60·20세션 부모 대비) 보기로 돌아가고 사유를 적는다 — 빈 지도는 없다(4f 2026-10-08).
    * 묶음 가중이 표시 전용(FIXED_ASOF_CAP)이면 그 표지를 지도에 보인다. 5세션 창은 서버가 실으면 창 선택에 그대로.
+   * 셋째 축 = 분기 펀드 포지셔닝(plan/UI.md §26.4, `ui.nport_sector_flow.v1` — 시장 단계만): x = 직전 분기 대비 비중 변화 %p, y = 가격 효과 뺀
+   * 순매수 ÷ 직전 분기 섹터 가치 %, 원 넓이 = 그 분기 섹터 보유 가치, 색 = 비중 변화 부호, 꼬리 · 재생 = 분기. 섹터 안 · 못 받음 · 국장 =
+   * 창 차이로 그리고 사유 한 줄. 사분면은 두 부호를 말로 옮길 뿐(판정 이름 없음).
    * 옛 시장 지도의 구획은 §5.7.1 표대로 모두 옮겼다(요약 수치·출처·검색·선택 종목 패널·연결 기준·형식 결함·러너 원천).
    */
   import { NO_REASON, reasonText } from '../../../blank';
   import { demandTopics, desk, requestRotation } from '../../../data/client.svelte';
   import type { AtlasMarket, MarketMapData, SectorGraphData } from '../../../data/atlas';
   import type { RotationData, RotationRequest } from '../../../data/atlasRotation';
+  import { fundPositioning } from '../../../data/fundPositioning.svelte';
+  import { exactValue } from '../../../data/nport';
+  import { measuredWhy, missingWhy, nsStamp, usdText } from '../../analysis/nportView';
   import { describeError, type AtlasTopicId, type RotationOutcome } from '../../../data/protocol';
   import { reducedMotion } from '../../../shell/motion';
   import { kstStamp } from '../../../format';
@@ -33,6 +39,7 @@
   import FlowCanvas from './FlowCanvas.svelte';
   import Ladder from './Ladder.svelte';
   import {
+    attachFund,
     attachRotation,
     axisWindows,
     axisWords,
@@ -57,6 +64,7 @@
     valueAt,
     windowsOf,
     type FlowPath,
+    type FundSeries,
   } from './model';
   import RelView from './RelView.svelte';
   import { DRAW_LIMIT, sceneOf, type SceneBuild } from './scene';
@@ -158,13 +166,58 @@
     return rotOutcome.env.data.status === 'READY' ? null : (rotOutcome.env.data.blank_reason ?? '회전 문서가 NOT_READY');
   });
   const useRot = $derived(flowState.basis === 'rotation' && rot !== null);
-  const last = $derived(rot ? rot.axis.length - 1 : 0);
+
+  // ── 분기 펀드 포지셔닝(§26.4) — 시장 단계(섹터)만, 축을 고를 때 한 번(시장마다 한 벌 — 섹터 상세 · 브리핑 모달과 나눠 씀). 국장은 생산 전. ──
+  $effect(() => {
+    if (flowState.basis === 'fund' && market === 'US') fundPositioning.need('US');
+  });
+  const fundSlot = $derived(market === 'US' ? fundPositioning.slot('US') : null);
+  const fundData = $derived(fundSlot?.env?.data ?? null);
+  const fundAtRoot = $derived(path.sector === null);
+  const useFund = $derived(flowState.basis === 'fund' && market === 'US' && fundAtRoot && fundData !== null && fundData.missing === null && fundData.quarters.length > 0);
+  const fundPending = $derived(flowState.basis === 'fund' && market === 'US' && fundAtRoot && fundData === null && !fundSlot?.error);
+  /** 펀드 포지셔닝을 보이지 못한 사유(창 차이로 그린다). */
+  const fundFail = $derived.by((): string | null => {
+    if (flowState.basis !== 'fund') return null;
+    if (market !== 'US') return '국장 분기 펀드 포지셔닝 — ETF 보유의 섹터 노출 · 투자자별 순매수 섹터 합 생산 전';
+    if (!fundAtRoot) return '분기 펀드 포지셔닝은 섹터 단계만(분기 보고 합)';
+    if (fundSlot?.error && !fundData) return `분기 펀드 포지셔닝을 받지 못함 — ${describeError(fundSlot.error)}`;
+    if (fundData?.missing) return missingWhy(fundData.missing)?.text ?? '분기 펀드 포지셔닝 없음';
+    if (fundData && fundData.quarters.length === 0) return '분기 펀드 포지셔닝 표가 비어 있음';
+    return null;
+  });
+  /** 섹터마다 서버 점을 축 단위로만 옮긴 계열(0–1 → %p · %). */
+  const fundSeries = $derived.by(() => {
+    const m = new Map<string, FundSeries>();
+    if (!fundData) return m;
+    for (const s of fundData.sectors) {
+      m.set(s.sector, {
+        x: s.points.map((p) => (p.share_change.value === null ? null : p.share_change.value * 100)),
+        y: s.points.map((p) => (p.flow_pct.value === null ? null : p.flow_pct.value * 100)),
+        value: s.points.map((p) => exactValue(p.value_usd)),
+        xWhy: s.points.map((p) => measuredWhy(p.share_change)?.text ?? null),
+        yWhy: s.points.map((p) => measuredWhy(p.flow_pct)?.text ?? null),
+      });
+    }
+    return m;
+  });
+  const fundTailOptions = [
+    { id: '0', label: '없음' },
+    { id: '1', label: '1분기' },
+    { id: '2', label: '2분기' },
+    { id: '4', label: '4분기' },
+  ];
+
+  const last = $derived(useFund && fundData ? fundData.quarters.length - 1 : rot ? rot.axis.length - 1 : 0);
   /** 재생 중 소수 시점(그림) · 그 반올림(목록·요약·말풍선 — 세션이 바뀔 때만 다시 그린다). */
   const tDraw = $derived(Math.max(0, Math.min(last, flowState.t ?? last)));
   const tInt = $derived(Math.round(tDraw));
-  const axes = $derived<Axes>(useRot && rot ? { ...axesW, rot: { t: tInt, dates: rot.axis } } : axesW);
-  const axesDraw = $derived<Axes>(useRot && rot ? { ...axesW, rot: { t: tDraw, dates: rot.axis } } : axesW);
-  const view = $derived(viewW && doc && useRot && rot ? attachRotation(viewW, doc, rot) : viewW);
+  const fundQuarters = $derived(fundData ? fundData.quarters.map((q) => q.quarter) : []);
+  const axes = $derived<Axes>(useFund ? { ...axesW, fund: { t: tInt, quarters: fundQuarters } } : useRot && rot ? { ...axesW, rot: { t: tInt, dates: rot.axis } } : axesW);
+  const axesDraw = $derived<Axes>(useFund ? { ...axesW, fund: { t: tDraw, quarters: fundQuarters } } : useRot && rot ? { ...axesW, rot: { t: tDraw, dates: rot.axis } } : axesW);
+  const view = $derived(viewW && doc && useFund ? attachFund(viewW, fundSeries) : viewW && doc && useRot && rot ? attachRotation(viewW, doc, rot) : viewW);
+  /** 지금 분기(펀드 포지셔닝 보기). */
+  const fundQ = $derived(useFund && fundData ? (fundData.quarters[tInt] ?? null) : null);
 
   // 재생 — 공개 구간을 초당 12세션으로(모션 줄이기면 단추 대신 끌기만).
   let playing = $state(false);
@@ -186,7 +239,8 @@
     const step = (now: number) => {
       const dt = prev ? Math.min(0.05, (now - prev) / 1000) : 0;
       prev = now;
-      const next = (flowState.t ?? last) + dt * 12;
+      // 회전 = 초당 12세션, 펀드 포지셔닝 = 초당 1.5분기(분기 몇 개뿐).
+      const next = (flowState.t ?? last) + dt * (useFund ? 1.5 : 12);
       if (next >= last) {
         flowState.t = null;
         stopPlay();
@@ -240,7 +294,7 @@
     return s;
   });
 
-  const build = $derived(view && doc ? sceneOf(view, axesDraw, win, doc.mcap_unit, botCodes, useRot ? flowState.tail : 0) : null);
+  const build = $derived(view && doc ? sceneOf(view, axesDraw, win, doc.mcap_unit, botCodes, useFund ? flowState.fundTail : useRot ? flowState.tail : 0) : null);
   const sorted = $derived(view ? sortItems(view.items, flowState.sort, axes) : []);
   const order = $derived(sorted.filter((it) => build?.scene.items.some((s) => s.key === it.key)).map((it) => it.key));
   const summary = $derived(view ? summarize(view, axes) : null);
@@ -329,7 +383,7 @@
   let held: { build: SceneBuild; motion: typeof motion } | null = null;
   const display = $derived.by(() => {
     if (!build) return held;
-    if (rotPending && held) return held;
+    if ((rotPending || fundPending) && held) return held;
     held = { build, motion };
     return held;
   });
@@ -344,8 +398,18 @@
     const words = axisWords(axes);
     const lines: [string, string, string?][] = [];
     if (axes.rot) lines.push(['시점', axes.rot.dates[tInt] ?? '', 'muted']);
-    lines.push([`${words.x}${axes.rot ? '' : ` ${view.parent.name} 대비`}`, coordText(x, axes) ?? (coordBlank(it, axes, 'x') ?? '값 없음'), tone(x)]);
-    lines.push([`${words.y}${axes.rot ? '' : ` ${view.parent.name} 대비`}`, coordText(y, axes) ?? (coordBlank(it, axes, 'y') ?? '값 없음'), tone(y)]);
+    if (axes.fund) lines.push(['분기', `${axes.fund.quarters[tInt] ?? ''}${fundQ?.in_progress ? ' · 보고 들어오는 중' : ''}`, 'muted']);
+    const rel = axes.rot || axes.fund ? '' : ` ${view.parent.name} 대비`;
+    lines.push([`${words.x}${rel}`, coordText(x, axes, 'x') ?? (coordBlank(it, axes, 'x') ?? '값 없음'), tone(x)]);
+    lines.push([`${words.y}${rel}`, coordText(y, axes, 'y') ?? (coordBlank(it, axes, 'y') ?? '값 없음'), tone(y)]);
+    if (axes.fund && fundData) {
+      const pt = fundData.sectors.find((s) => `S:${s.sector}` === key)?.points[tInt] ?? null;
+      if (pt) {
+        lines.push(['보유 가치', usdText(pt.value_usd)]);
+        lines.push(['보유 펀드', `${pt.holders.toLocaleString('ko-KR')}곳 · 패널 ${pt.panel_funds.toLocaleString('ko-KR')}곳`]);
+        if (pt.unpriced > 0) lines.push(['값 못 매긴 위치', `${pt.unpriced.toLocaleString('ko-KR')}`, 'muted']);
+      }
+    }
     const w = valueAt(it, win);
     lines.push([`${win}세션 등락`, pctText(w?.ret ?? null) ?? '값 없음', tone(w?.ret ?? null)]);
     if (it.shareBp !== null) lines.push([`${view.parent.name} 안 비중`, shareText(it.shareBp) ?? (it.shareBlank ?? NO_REASON)]);
@@ -405,11 +469,13 @@
           options={[
             { id: 'rotation', label: '상대 추세 회전' },
             { id: 'windows', label: `${axesW.long}·${axesW.short}세션 차이` },
+            { id: 'fund', label: '분기 펀드 포지셔닝' },
           ]}
           value={flowState.basis}
           onchange={(v) => {
             stopPlay();
-            flowState.basis = v as 'rotation' | 'windows';
+            flowState.t = null;
+            flowState.basis = v as 'rotation' | 'windows' | 'fund';
           }}
         />
         <Segmented label={useRot ? '순위 창' : '색·순위 창'} options={windows.map((w) => ({ id: String(w), label: `${w}세션` }))} value={String(win)} onchange={(v) => (flowState.window = Number(v))} />
@@ -434,6 +500,16 @@
     <!-- 첫 회전 문서가 오기 전(대개 0.1–0.2초)에는 요약·순위·그림을 자리째 감춘다 — 창 기준 값으로 먼저 그렸다 회전 값으로 다시 줄바꿈·줄 세우면
          아래가 밀린다(2026-10-11 perf-gate 390px 24px). 회전 조회가 실패·시간 초과면 rotPending 이 풀려 창 기준으로 보인다. -->
     <div class="settle" class:waiting={rotPending && !rotSeen}>
+    {#if useFund && fundData && fundQ}
+      <p class="summary">
+        <b>{fundQ.quarter}</b>{fundQ.in_progress ? ' (보고 들어오는 중)' : ''} 등록 펀드 · ETF {fundQ.funds.toLocaleString('ko-KR')}곳 보고 · 두 분기 모두 보고 {fundQ.panel_funds.toLocaleString('ko-KR')}곳 · 섹터 {view.items.filter((it) => it.fund).length}개.
+        {#if summary.best && summary.worst}
+          {@const b = coords(summary.best, axes).x}
+          {@const w = coords(summary.worst, axes).x}
+          비중이 가장 늘어난 섹터는 <b>{summary.best.name}</b> <span class="tnum tone-{(b ?? 0) >= 0 ? 'up' : 'down'}">{coordText(b, axes, 'x')}</span>, 가장 줄어든 쪽은 <b>{summary.worst.name}</b> <span class="tnum tone-{(w ?? 0) >= 0 ? 'up' : 'down'}">{coordText(w, axes, 'x')}</span>.
+        {/if}
+      </p>
+    {:else}
     <p class="summary">
       <b>{view.parent.name}</b> {win}세션 <span class="tnum tone-{pw?.ret === null || pw?.ret === undefined ? 'none' : pw.ret >= 0 ? 'up' : 'down'}" use:tip={pw?.blank ?? null}>{pctText(pw?.ret ?? null) ?? '값 없음'}</span>
       · {KIND_WORD[view.level]} {view.items.length.toLocaleString('ko-KR')}개 중 선도 <b>{summary.counts.LEAD}</b> · 개선 <b>{summary.counts.IMPR}</b> · 약화 <b>{summary.counts.WEAK}</b> · 침체 <b>{summary.counts.LAG}</b>{summary.unknown ? ` · 값 없음 ${summary.unknown}` : ''}.
@@ -443,6 +519,7 @@
         {axes.rot ? `${axes.rot.dates[tInt] ?? ''} 상대 추세가 가장 높은` : `${axes.long}세션 기준보다 가장 강한`} {KIND_WORD[view.level]}는 <b>{summary.best.name}</b> <span class="tnum tone-{(b ?? 0) >= 0 ? 'up' : 'down'}">{coordText(b, axes)}</span>, 가장 낮은 쪽은 <b>{summary.worst.name}</b> <span class="tnum tone-{(w ?? 0) >= 0 ? 'up' : 'down'}">{coordText(w, axes)}</span>.
       {/if}
     </p>
+    {/if}
     <!-- 지도 조회(map)는 섹터 그래프보다 늦게 온다 — 줄 자리를 먼저 잡아 아래 그림이 밀리지 않게(2026-10-11 perf-gate 레이아웃 이동 31px). -->
     {#if !map}<p class="counts" aria-hidden="true">&nbsp;</p>{/if}
     {#if map}
@@ -453,6 +530,12 @@
     {/if}
     {#if note}<p class="note">{note}</p>{/if}
     {#if rotFail}<p class="note">상대 추세 회전을 받지 못해 {axesW.long}·{axesW.short}세션 차이로 보인다 — {rotFail}</p>{/if}
+    {#if fundFail}<p class="note">{fundFail} — {axesW.long}·{axesW.short}세션 차이로 보인다</p>{/if}
+    {#if fundPending}<p class="weight" aria-hidden="true">&nbsp;</p>{/if}
+    {#if useFund && fundData}
+      <p class="weight" use:tip={fundData.price_basis_text}>{fundData.lag} 흐름은 두 분기 모두 보고한 펀드의 주식 수 차에 그 펀드가 적은 주당 가치를 곱한 것(가격 효과 뺌, 서버 계산).</p>
+      {#each fundData.coverage_gaps as g (g.data_set)}<p class="weight">{g.data_set} 분기 데이터셋의 펀드별 기여분 적재 전 — {g.affects_report_dates_through} 이전 보고일 합에서 그 데이터셋 펀드가 빠져 있을 수 있음</p>{/each}
+    {/if}
     <!-- 회전 조회는 지도보다 늦게 온다 — 가중 기준 줄 자리도 먼저 잡는다(2026-10-11 실측: 이 줄이 늦게 들어와 아래 그림이 31px 밀림). -->
     {#if rotPending}<p class="weight" aria-hidden="true">&nbsp;</p>{/if}
     {#if useRot && rot?.weight_basis?.rule === 'FIXED_ASOF_CAP'}
@@ -510,16 +593,47 @@
                 <Segmented label="꼬리" options={tailOptions} value={String(flowState.tail)} onchange={(v) => (flowState.tail = Number(v))} />
               </div>
               <p class="dim">시간 축 뒤 선 = {view.parent.name} 지수(서버 parent_level, 첫날 100){parentLine ? ` · ${parentLine.lo.toFixed(1)}~${parentLine.hi.toFixed(1)}` : ''}. 끌거나 재생하면 지난 세션의 자리로 돌아간다(값은 서버 배열 그대로, 재생 중 두 세션 사이는 이어 그리기만).</p>
+            {:else if useFund && fundData}
+              <div class="scrub">
+                {#if !reducedMotion()}
+                  <button type="button" class="play" aria-label={playing ? '재생 멈춤' : `지난 ${fundData.quarters.length}분기 재생`} onclick={togglePlay}>
+                    <svg viewBox="0 0 14 14" aria-hidden="true">{#if playing}<path d="M3 2h3v10H3zM8 2h3v10H8z" />{:else}<path d="M3 1.8v10.4L12 7z" />{/if}</svg>
+                  </button>
+                {/if}
+                <label class="track">
+                  <span class="sr">분기</span>
+                  <input
+                    type="range"
+                    min="0"
+                    max={last}
+                    step="1"
+                    value={tInt}
+                    oninput={(e) => {
+                      stopPlay();
+                      const v = Number((e.currentTarget as HTMLInputElement).value);
+                      flowState.t = v >= last ? null : v;
+                    }}
+                  />
+                </label>
+                <span class="when tnum">{fundQ?.quarter ?? ''}{fundQ?.in_progress ? ' · 보고 들어오는 중' : tInt >= last ? ' · 최신' : ''}</span>
+                <Segmented label="꼬리" options={fundTailOptions} value={String(flowState.fundTail)} onchange={(v) => (flowState.fundTail = Number(v))} />
+              </div>
+              <p class="dim">보고 분기(보고일의 달력 분기)마다 서버 값 — 끌거나 재생하면 지난 분기의 자리로 돌아간다(재생 중 두 분기 사이는 이어 그리기만).</p>
             {/if}
             {#if display.build.hidden > 0}<p class="dim">그림에는 시총 큰 {display.build.scene.items.length + display.build.unplaced.length}종목 — 나머지 {display.build.hidden.toLocaleString('ko-KR')}종목은 오른쪽 순위 목록에 있다.</p>{/if}
             {#if display.build.unplaced.length}
               <p class="dim" use:tip={display.build.unplaced.map((u) => `${u.name}: ${coordBlank(u, axes, 'y') ?? coordBlank(u, axes, 'x') ?? '값 없음'}`).join('\n')}>{useRot ? '상대 추세 값이 없어' : '창 값이 없어'} 그림에 못 올림 {display.build.unplaced.length} — {display.build.unplaced.slice(0, 6).map((u) => u.name).join(', ')}{display.build.unplaced.length > 6 ? ' 외' : ''}</p>
             {/if}
-            {#if !useRot}<ContractGap field="꼬리·지난 시점 재생·사분면 체류 일수" reason={flowState.basis === 'rotation' ? '상대 추세 회전을 받지 못함(위 사유)' : '창 차이 보기 — 꼬리·재생은 상대 추세 회전 보기에서'} compact />{/if}
+            {#if !useRot && !useFund}<ContractGap field="꼬리·지난 시점 재생·사분면 체류 일수" reason={flowState.basis === 'rotation' ? '상대 추세 회전을 받지 못함(위 사유)' : flowState.basis === 'fund' ? '분기 펀드 포지셔닝을 그리지 못함(위 사유)' : '창 차이 보기 — 꼬리·재생은 상대 추세 회전 보기에서'} compact />{/if}
             {#if !windows.includes(5)}<ContractGap field="5세션 창" reason="서버 창이 20·60세션뿐(이전 판 서버)" compact />{/if}
             {#if view.level !== 'FIELD' && doc.share_coverage === null}<ContractGap field="{view.parent.name} 안 비중 %" reason="섹터·분야 단계 부모 안 비중을 싣지 않는 이전 판 서버 — 원 넓이는 서버 시총 합" compact />{/if}
             <p class="legend">
-              <span><i class="up"></i>{win}세션 부모보다 더 오름</span><span><i class="down"></i>덜 오름</span><span>원 넓이 = 시총{view.level === 'FIELD' ? '' : ' 합'}</span>
+              {#if useFund}
+                <span><i class="up"></i>비중 늘어남</span><span><i class="down"></i>비중 줄어듦</span><span>원 넓이 = 그 분기 섹터 보유 가치(달러)</span>
+                {#if flowState.fundTail > 0}<span>꼬리 = 지난 {flowState.fundTail}분기의 자리</span>{/if}
+              {:else}
+                <span><i class="up"></i>{win}세션 부모보다 더 오름</span><span><i class="down"></i>덜 오름</span><span>원 넓이 = 시총{view.level === 'FIELD' ? '' : ' 합'}</span>
+              {/if}
               {#if useRot && flowState.tail > 0}<span>꼬리 = 지난 {flowState.tail}세션의 자리(작은 점 = 5세션마다)</span>{/if}
               {#if view.level === 'FIELD'}<span>점선 고리 = 봇이 지금 다루는 종목(열린 후보·보유)</span><span>원 둘레 작은 점 = 섹터 ETF 로 걸친 다른 섹터 수</span>{/if}<span>▶ = 그림 범위 밖(값은 말풍선·순위에)</span>
               <span>한 번 누름 = 선택 · 다시 누름·→ = {view.level === 'FIELD' ? '종목분석' : '안으로'} · Esc = 위로</span>
@@ -543,7 +657,17 @@
               {#if map.row_defects.length}<span use:tip={map.row_defects.map((r) => `${r.code}: ${r.reason}`).join('\n')}> · 형식 결함 행 {map.row_defects.length}건(지도에 싣지 않음)</span>{/if}
             </p>
           {/if}
-          {#if useRot && rot}
+          {#if useFund && fundData}
+            {@const um = fundData.unmapped.find((u) => u.quarter === fundQ?.quarter) ?? null}
+            <p class="dim">
+              x = 직전 분기 대비 섹터 비중 변화 %p · y = 가격 효과 뺀 순매수 ÷ 직전 분기 섹터 가치 %(두 분기 모두 보고한 펀드만) · 둘 다 서버 값, 가운데 십자 = 변화 0.
+              계산 {fundData.computed ? `${fundData.computed.computed_on} · 공개 ${nsStamp(fundData.computed.available_at_ns)}` : '없음'}
+              · 분류표 {fundData.taxonomy ? `${fundData.taxonomy.version}(${fundData.taxonomy.file} — 손으로 올리는 판, 시점 판 아님)` : '없음'}
+              {#if um}· 섹터를 모르는 종목 {um.instruments.toLocaleString('ko-KR')}개 {usdText(um.value_usd)}(섹터 합에서 빠짐){/if}.
+              사분면은 두 값의 부호를 말로 옮길 뿐이다.
+            </p>
+            {#if fundData.computed}<details class="rule"><summary>읽은 기여 파티션(출처)</summary><p>{fundData.computed.source_revision}</p></details>{/if}
+          {:else if useRot && rot}
             <p class="dim">x = 상대 추세 · y = 추세 변화(둘 다 100 기준, 서버 {rot.params.k_basis} 정규화) · 가운데 십자 = {rot.parent.name}(100·100) · 회전 기준일 {rot.as_of ?? rotReason(rot)} · 계산 {rot.computed_at ? kstStamp(rot.computed_at, now.ms) : rotReason(rot)}. 사분면은 두 값의 부호 정의일 뿐이다.</p>
             <details class="rule"><summary>회전 계산 규칙(서버 문장)</summary><p>{rot.rule}</p></details>
           {:else}

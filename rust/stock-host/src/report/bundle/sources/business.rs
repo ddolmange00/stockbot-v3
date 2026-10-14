@@ -216,6 +216,48 @@ fn instrument_id(
         })
 }
 
+/// The registered funds holding US `symbol` as of `as_of_ns` (N-PORT,
+/// `stock_analysis::nport_models::load_stock_holders`): the first [`FUND_HOLDERS_MAX`] funds,
+/// the summary over all; `root` the data root, `lake` its analysis lake.
+pub fn read_fund_holders(
+    root: &Path,
+    lake: &Path,
+    symbol: &str,
+    as_of_ns: i64,
+) -> Result<stock_analysis::nport_models::StockHolders, Cause> {
+    let canonical = canonical_lake(root);
+    let collected = stock_analysis::nport::quarter_partitions(
+        &canonical,
+        stock_domain::canonical::NPORT_CONTRIBUTIONS_DATASET,
+    )
+    .map_err(|e| cause("NPORT_UNREADABLE", e.to_string()))?;
+    if collected.is_empty() {
+        return Err(cause(
+            "NPORT_NOT_COLLECTED",
+            "N-PORT 펀드 보유(nport_contributions.v1) 수집 전 — stock-filings sec-nport",
+        ));
+    }
+    let id = instrument_id(root, MarketId::Us, symbol, as_of_ns)?;
+    let master = stock_symbol::arrow_io::load_committed_cached(&canonical, MarketId::Us)
+        .map_err(|e| cause("SYMBOL_MASTER_UNREADABLE", format!("US 심볼 마스터 — {e}")))?;
+    let tickers = |id: &str| crate::surface_http::atlas::supply::us_ticker(&master, id);
+    stock_analysis::nport_models::load_stock_holders(
+        stock_analysis::nport_models::Lakes {
+            canonical: &canonical,
+            analysis: lake,
+        },
+        &id,
+        Some(symbol),
+        &tickers,
+        as_of_ns,
+        FUND_HOLDERS_MAX,
+    )
+    .map_err(|e| cause("NPORT_UNREADABLE", e.to_string()))
+}
+
+/// The funds the report's `fund_holders` table lists at most (the layout's keyed maximum).
+pub const FUND_HOLDERS_MAX: usize = 15;
+
 /// `symbol`'s segment figures known at `as_of_ns` (module doc), or why none; `root` the data
 /// root, `lake` its analysis lake.
 pub fn read_segments(

@@ -118,6 +118,16 @@ pub const DILUTION_V1: &str = "dilution.v1";
 pub const RISK_FACTORS_DATASET: &str = "risk_factors";
 /// First contract of [`RISK_FACTORS_DATASET`].
 pub const RISK_FACTORS_V1: &str = "risk_factors.v1";
+/// The registered funds' N-PORT positioning by atlas sector and report quarter
+/// (`stock_analysis::nport_sector`, lead 6e 2026-10-15): one computation per partition.
+pub const NPORT_SECTOR_FLOW_DATASET: &str = "nport_sector_flow";
+/// First contract of [`NPORT_SECTOR_FLOW_DATASET`].
+pub const NPORT_SECTOR_FLOW_V1: &str = "nport_sector_flow.v1";
+/// Every KR ETF's composition (PDF) as KIS states it on a day (`stock_analysis::kr_etf_holdings`,
+/// lead 6e 2026-10-15): the KR side of the fund positioning.
+pub const KR_ETF_HOLDINGS_DATASET: &str = "kr_etf_holdings";
+/// First contract of [`KR_ETF_HOLDINGS_DATASET`].
+pub const KR_ETF_HOLDINGS_V1: &str = "kr_etf_holdings.v1";
 /// Deep (per-request) analyses, one row per instrument and analysis revision.
 pub const ANALYSIS_DEEP_DATASET: &str = "analysis_deep";
 /// First contract of [`ANALYSIS_DEEP_DATASET`].
@@ -867,6 +877,103 @@ pub fn risk_factors_schema_v1() -> Schema {
         utf8("rule_version", false),
         Field::new("computed_at_ns", DataType::Int64, false),
     ])
+}
+
+/// `nport_sector_flow.v1` — the registered funds' holdings by atlas sector and report quarter, and
+/// the flow between quarters (`stock_analysis::nport_sector`): one computation per partition
+/// `market=US/computed=<YYYY-MM-DD>` (the UTC day of its knowledge instant).
+///
+/// * `row_kind`: `QUARTER` (a report quarter: `funds` with a live report, `panel_funds` that also
+///   reported the quarter before, `in_progress`, `report_date_max`), `SECTOR` (a sector's or
+///   `UNMAPPED`'s quarter: the exact value sum, holders, instruments, the panel's flow, the
+///   panel's value the quarter before, positions it could not price), `DRIVER` (an instrument's
+///   flow and share change in its sector's quarter), `GAP` (a data set whose parts the lake did
+///   not hold: `quarter` = the data set, `report_date_max` = the latest report date it touches).
+/// * `row_key` = `<kind>|<quarter>[|<sector>[|<instrument>]]`, the commit key.
+/// * `available_at_ns` = the computation's knowledge instant (the latest filing it could read),
+///   the same on every row; `taxonomy_version` the atlas taxonomy's; `source_revision` the
+///   contribution partitions' generations read.
+pub fn nport_sector_flow_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("market", false),
+        Field::new("computed_on", DataType::Date32, false),
+        utf8("row_key", false),
+        utf8("row_kind", false),
+        utf8("quarter", false),
+        utf8("sector", true),
+        utf8("sector_name", true),
+        utf8("instrument_id", true),
+        utf8("ticker", true),
+        Field::new("value_raw", DataType::Int64, true),
+        Field::new("value_scale", DataType::Int32, true),
+        Field::new("value_n", DataType::Int64, true),
+        Field::new("funds", DataType::Int64, true),
+        Field::new("instruments", DataType::Int64, true),
+        Field::new("panel_funds", DataType::Int64, true),
+        Field::new("flow_usd", DataType::Float64, true),
+        Field::new("panel_value_prev_usd", DataType::Float64, true),
+        Field::new("shares_change", DataType::Float64, true),
+        Field::new("unpriced", DataType::Int64, true),
+        Field::new("in_progress", DataType::Boolean, true),
+        Field::new("report_date_max", DataType::Date32, true),
+        utf8("taxonomy_version", false),
+        Field::new("available_at_ns", DataType::Int64, false),
+        utf8("source_revision", false),
+        utf8("rule_version", false),
+        Field::new("computed_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// `kr_etf_holdings.v1` — every KR ETF's composition as KIS `FHKST121600C0` (ETF 구성종목시세)
+/// states it when read (`stock_analysis::kr_etf_holdings`): partition `market=KR/date=<YYYY-MM-DD>`
+/// (the Seoul day it was read).
+///
+/// * `row_kind`: `FUND` (one per ETF read: its price, NAV, net assets, creation-unit size and the
+///   component count it declares beside the rows returned, `status` `OK` · `EMPTY` · `FAILED:<code>`)
+///   or `COMPONENT` (one per row of the answer, in its order: the code and name as printed, the
+///   symbol-master id of a KR stock, the weight, the valuation in the ETF and the price).
+/// * Numbers are exact as printed (`*_raw` / `*_scale`); units are KIS's (no conversion).
+/// * `available_at_ns` = the instant the ETF's answer was received (the answer states no date of
+///   its own); `row_key` = `FUND|<etf>` · `COMPONENT|<etf>|<line>`, the commit key.
+pub fn kr_etf_holdings_schema_v1() -> Schema {
+    let exact = |name: &str| {
+        [
+            Field::new(format!("{name}_raw"), DataType::Int64, true),
+            Field::new(format!("{name}_scale"), DataType::Int32, true),
+        ]
+    };
+    let mut fields = vec![
+        utf8("market", false),
+        Field::new("as_of_date", DataType::Date32, false),
+        utf8("row_key", false),
+        utf8("row_kind", false),
+        utf8("etf_code", false),
+        utf8("etf_instrument_id", true),
+        Field::new("line_no", DataType::Int32, true),
+        utf8("component_code", true),
+        utf8("component_name", true),
+        utf8("component_instrument_id", true),
+    ];
+    for name in [
+        "weight",
+        "valuation",
+        "price",
+        "nav",
+        "net_assets",
+        "cu_units",
+    ] {
+        fields.extend(exact(name));
+    }
+    fields.extend([
+        Field::new("declared_components", DataType::Int64, true),
+        Field::new("returned_components", DataType::Int64, true),
+        utf8("status", true),
+        Field::new("available_at_ns", DataType::Int64, false),
+        utf8("source_id", false),
+        utf8("source_revision", false),
+        Field::new("collected_at_ns", DataType::Int64, false),
+    ]);
+    Schema::new(fields)
 }
 
 /// `filing_documents.v1` — one disclosure's original document as the producer extracted it

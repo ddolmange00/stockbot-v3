@@ -10,7 +10,6 @@
 | ``luxalgo_mt`` | LuxAlgo market-trackers-data daily deltas (Form 3/4/5, 13F, congress, Fed, FDA, trials, contracts, grants, lobbying, Reg SHO short volume, wiki pageviews, COT) | events · features |
 | ``cftc_cot`` | CFTC legacy futures-only COT (public Socrata) | features ``MKT:US`` |
 | ``sec_fsds`` | SEC Financial Statement (and Notes) data sets, as filed (no ``--period``: quarters from the SEC list + ledger) | fundamentals |
-| ``sec_nport`` | SEC N-PORT data sets (fund/ETF holdings; no ``--period``: same quarter rule) | relations · features |
 | ``finra_shint`` | FINRA equity short interest (twice a month, public settlement-date files) | features |
 | ``cboe`` | Cboe index history CSVs (VIX family) + put/call archive | features ``MKT:US`` |
 | ``av_estimates`` | Alpha Vantage EARNINGS_ESTIMATES (needs the budget-ledger adapter → run through data_jobs) | events |
@@ -65,7 +64,6 @@ SOURCES = (
     "luxalgo_mt",
     "cftc_cot",
     "sec_fsds",
-    "sec_nport",
     "finra_shint",
     "cboe",
     "av_estimates",
@@ -75,7 +73,7 @@ SOURCES = (
     "kofia",
     "ksd_slb",
 )
-SEC_SOURCES = ("sec_fsds", "sec_nport")
+SEC_SOURCES = ("sec_fsds",)
 #: events 를 쓰는 원천 — 옛 배치 이관 확인 대상.
 EVENT_SOURCES = ("luxalgo_mt", "av_estimates")
 SEC_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
@@ -113,19 +111,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--period",
         default=None,
-        help="sec_fsds 2026q2 · fsn 2026_08 · sec_nport 2026q2 (생략 = SEC 게시 목록 + 받은 분기 원장으로 판정)",
+        help="sec_fsds 2026q2 · fsn 2026_08 (생략 = SEC 게시 목록 + 받은 분기 원장으로 판정)",
     )
     p.add_argument(
         "--backfill-quarters",
         type=int,
         default=None,
-        help="sec_fsds/sec_nport --period 생략 때: 최근 게시 분기 앞으로 몇 분기까지(기본 fsds 8 · nport 4)",
+        help="sec_fsds --period 생략 때: 최근 게시 분기 앞으로 몇 분기까지(기본 8)",
     )
     p.add_argument(
         "--max-quarters",
         type=int,
         default=None,
-        help="sec_fsds/sec_nport --period 생략 때: 한 실행에 받는 분기 수(기본 fsds 9 · nport 5 = 첫 실행에 기본 범위 전부)",
+        help="sec_fsds --period 생략 때: 한 실행에 받는 분기 수(기본 9 = 첫 실행에 기본 범위 전부)",
     )
     p.add_argument("--dataset", default="fsds", choices=("fsds", "fsn"))
     p.add_argument("--all-tags", action="store_true")
@@ -358,21 +356,6 @@ def build_source(
             keep_cache=args.keep_cache,
             now_ns=now_ns,
         )
-    if name == "sec_nport":
-        from ..providers.us.sec_nport import MF_TICKERS_URL, SecNportSource, series_ticker_map
-
-        if not args.period:
-            raise ProviderError("sec_nport: --period 필요(예: 2026q2)")
-        series = series_ticker_map(_get_json(http, MF_TICKERS_URL))
-        return SecNportSource(
-            http,
-            period=args.period,
-            cache_dir=cache,
-            series_tickers=series,
-            fund_resolver=resolver,
-            keep_cache=args.keep_cache,
-            now_ns=now_ns,
-        )
     if name == "kofia":
         from ..providers.kr.kofia_stats import DEFAULT_DAYS, OPERATIONS, KofiaStatsSource
 
@@ -542,8 +525,9 @@ def main(
 
 
 def _quarterly(args: argparse.Namespace) -> bool:
-    """SEC 분기 데이터셋(``sec_nport`` · ``sec_fsds --dataset fsds``) — 월별 FSN 은 분기 원장 밖."""
-    return args.source == "sec_nport" or (args.source == "sec_fsds" and args.dataset == "fsds")
+    """SEC 분기 데이터셋(``sec_fsds --dataset fsds``) — 월별 FSN 은 분기 원장 밖. N-PORT 는 Rust 생산자
+    (``stock-filings sec-nport``, 2026-10-15)가 같은 원장을 읽는다."""
+    return args.source == "sec_fsds" and args.dataset == "fsds"
 
 
 def _is_quarter(period: str | None) -> bool:

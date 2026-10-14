@@ -422,8 +422,6 @@ fn account(cash: i64, pending: i64, held: &[(&str, i64)]) -> PlanAccount {
         paused: false,
         clock_blocks_new_risk: false,
         draining: false,
-        fresh_instruments: BTreeSet::new(),
-        broker_truth: Default::default(),
         occupied_instruments: held.iter().map(|(i, _)| (*i).to_string()).collect(),
         registered_intents: BTreeSet::new(),
         capital_base_evidence: Vec::new(),
@@ -464,9 +462,6 @@ fn facts(at: i64) -> InstrumentFacts {
         sector: None,
         family: Some(Family::F02BreakoutContinuation),
         hidden_gem_grade: None,
-        disclosure: DisclosureGate::Clear {
-            source: "KR/2026-09-18/1/fixture".into(),
-        },
         designation: DesignationGate::Clear { observed_ns: 0 },
         sizing: SizingContext::default(),
         macro_window: MacroDial::Inactive,
@@ -556,14 +551,13 @@ impl Case {
         self.facts(instrument).designation = gate;
     }
 
-    /// `instrument`'s A11 verdict, and the input it is read from.
+    /// `instrument`'s A11 verdict, as the input it is read from.
     fn set_disclosure(&mut self, instrument: &str, gate: DisclosureGate) {
         let market = self.facts(instrument).market;
         self.raw.disclosures.insert(
             instrument.to_owned(),
             entry_gate::disclosure_source(&gate, market, self.at),
         );
-        self.facts(instrument).disclosure = gate;
     }
 
     /// Adds an S04 trigger of `instrument`/`scope` ([`Case::add_id`]).
@@ -593,7 +587,7 @@ impl Case {
             .instruments
             .entry(instrument.clone())
             .or_insert_with(|| facts(self.at));
-        self.account.fresh_instruments.insert(instrument);
+        self.raw.fresh.insert(instrument);
         id
     }
 
@@ -613,7 +607,7 @@ impl Case {
             .instruments
             .entry(instrument.clone())
             .or_insert_with(|| facts(self.at));
-        self.account.fresh_instruments.insert(instrument);
+        self.raw.fresh.insert(instrument);
         id
     }
 
@@ -729,7 +723,7 @@ impl Case {
             .instruments
             .entry(instrument.clone())
             .or_insert_with(|| facts(self.at));
-        self.account.fresh_instruments.insert(instrument);
+        self.raw.fresh.insert(instrument);
         StarterDraft {
             draft,
             price: price(10_010),
@@ -1663,9 +1657,7 @@ fn a_limit_at_or_below_the_stop_is_refused() {
     case.market
         .instruments
         .insert("KRX:000001".to_string(), facts);
-    case.account
-        .fresh_instruments
-        .insert("KRX:000001".to_string());
+    case.raw.fresh.insert("KRX:000001".to_string());
     let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
     assert!(
         row.missing_condition()
@@ -1803,7 +1795,7 @@ fn new_risk_enters_only_in_the_regular_session() {
 fn an_instrument_without_fresh_truth_is_refused() {
     let mut case = Case::new(at_default());
     let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
-    case.account.fresh_instruments.clear();
+    case.raw.fresh.clear();
     let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
     assert!(row.missing_condition().unwrap().contains("not MATCHED"));
 }
@@ -1817,9 +1809,6 @@ fn duplicates_are_refused_three_ways() {
     let mut held = Case::new(at);
     let id = held.add("KRX:005930", "BASE", BASE_GEOMETRY);
     held.account = account(10_000_000, 0, &[("KRX:005930", 1_000_000)]);
-    held.account
-        .fresh_instruments
-        .insert("KRX:005930".to_string());
     let row = assert_refused(&held, &id, NoTradeReason::SafetyDeny);
     assert!(row.missing_condition().unwrap().contains("already held"));
 
@@ -1904,10 +1893,13 @@ fn the_disclosure_hard_gate_refuses_new_risk() {
         reason: "no KR acc_inputs.v1 snapshot is admissible".into(),
     });
     let row = assert_refused(&case, &id, NoTradeReason::DataNotReady);
+    // The feature layer's words (`disclosure.rs` `feed_of`): the list missing, and why.
+    let text = row.missing_condition().unwrap();
     assert!(
-        row.missing_condition()
-            .unwrap()
-            .starts_with("DISCLOSURE_UNKNOWN: no KR acc_inputs.v1 snapshot is admissible"),
+        text.starts_with(
+            "DISCLOSURE_UNKNOWN: 공시 목록 없음: no KR acc_inputs.v1 snapshot is admissible"
+        ),
+        "{text}"
     );
     assert_eq!(row.data_quality(), Quality::Missing);
 
@@ -1935,7 +1927,9 @@ fn the_disclosure_hard_gate_refuses_new_risk() {
 }
 
 /// `STRATEGY.md` §2 종목 상태 · §5-1 A16: a KRX HARD designation in the
-/// instrument's observation of the date refuses `SAFETY_DENY` naming it;
+/// instrument's observation of the date refuses `SAFETY_DENY` naming it, in the
+/// feature layer's words (phase B 4: the blocks its explanation states, in
+/// `kr_status::Block` order; the observation instant is no longer stated);
 /// input that cannot decide is `DATA_NOT_READY` / `MISSING` — except a replay
 /// with no observation at all, which plans stamped `designation_unobserved`;
 /// a market without a designation source plans on. The gate holds an
@@ -1954,22 +1948,29 @@ fn the_designation_hard_gate_refuses_new_risk() {
 
     let (case, id) = run(
         DesignationGate::Blocked {
-            blocks: vec!["INVEST_WARNING", "MANAGEMENT"],
+            blocks: vec!["MANAGEMENT", "INVEST_WARNING"],
             observed_ns,
         },
         ExecutionMode::Shadow,
     );
     let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
-    let text = row.missing_condition().unwrap();
-    assert!(
-        text.starts_with(&format!(
-            "DESIGNATION_BLOCK: INVEST_WARNING,MANAGEMENT (KRX designation observed at \
-             {observed_ns};"
-        )),
-        "{text}"
+    assert_eq!(
+        row.missing_condition(),
+        Some("DESIGNATION_BLOCK: MANAGEMENT,INVEST_WARNING (§2 · §5-1 A16 HARD_GATE)")
     );
 
-    for observed in [true, false] {
+    // The feature layer's words: an answer whose status code is missing, or no answer since
+    // the session began (`entry_gate::designation_source`).
+    for (observed, words) in [
+        (
+            true,
+            r#"DESIGNATION_UNKNOWN: the kr_status observation cannot decide: missing ["iscd_stat_cls_code"]"#,
+        ),
+        (
+            false,
+            "DESIGNATION_UNKNOWN: no kr_status answer since the session began",
+        ),
+    ] {
         let (case, id) = run(
             DesignationGate::Unknown {
                 reason: "no kr_status observation since 2026-09-22".into(),
@@ -1978,11 +1979,8 @@ fn the_designation_hard_gate_refuses_new_risk() {
             ExecutionMode::Shadow,
         );
         let row = assert_refused(&case, &id, NoTradeReason::DataNotReady);
-        assert!(
-            row.missing_condition()
-                .unwrap()
-                .starts_with("DESIGNATION_UNKNOWN: no kr_status observation since 2026-09-22"),
-        );
+        let text = row.missing_condition().unwrap();
+        assert!(text.starts_with(words), "{text}");
         assert_eq!(row.data_quality(), Quality::Missing);
     }
 
@@ -3753,7 +3751,6 @@ fn the_capital_view_maps_onto_the_planner_account() {
     );
     assert_eq!(account.kill, KillView::Unreadable);
     assert!(account.paused && account.clock_blocks_new_risk && !account.draining);
-    assert_eq!(account.fresh_instruments, view.fresh_instruments);
     assert_eq!(account.occupied_instruments, view.occupied_instruments);
     assert_eq!(account.registered_intents, view.registered_intents);
 
@@ -4068,9 +4065,6 @@ fn an_accumulate_first_tranche_is_sized_within_the_caps_and_never_ordered() {
             ("KRX:000004", 900_000),
         ],
     );
-    case.account
-        .fresh_instruments
-        .insert("KRX:000660".to_string());
     let text = condition(&assert_refused(&case, &id, NoTradeReason::SafetyDeny));
     assert!(text.contains("sized 12 at limit 10000"), "{text}");
     assert!(!text.contains("cap-clipped"), "{text}");

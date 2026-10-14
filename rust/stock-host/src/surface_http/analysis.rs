@@ -9,6 +9,7 @@
 //! | `GET /api/v1/instrument/quick?market=&symbol=` | `ui.symbol_quick.v1` | `COMPOSITE` — the three above, cut to the P-01 drawer ([`quick`]) |
 //! | `GET /api/v1/instrument/order-preview?market=&symbol=&account=&side=[&price=&qty=]` | `ui.order_preview.v1` | `COMPOSITE` — what an order of the account would meet: tick, KR price band, fee of one fill, the execd's broker cash, from the runtime's and the preflight's own kernels ([`order_preview`], §9-6 O2) |
 //! | `GET /api/v1/instrument/research/history?market=&symbol=[&revision=&as_of_ns=&offset=&limit=]` | `ui.company_research_history.v1` | `LEGACY_IMPORT` — original captured research, independent of current inputs ([`research_history`]) |
+//! | `GET /api/v1/instrument/fund-holders?market=US&symbol=[&limit=]` · `…/fund?market=US&symbol=[&top=]` · `…/fund-overlap?market=US&a=&b=[&top=]` · `GET /api/v1/atlas/fund-positioning?market=US` | `ui.nport_stock_holders.v1` · `ui.nport_fund.v1` · `ui.nport_fund_overlap.v1` · `ui.nport_sector_flow.v1` | `LEGACY_IMPORT` — the N-PORT fund positioning as of the request ([`nport`]) |
 //!
 //! Every route is read when requested, off the async threads, and never
 //! writes: the stored analysis is read from the lake's committed generation
@@ -28,8 +29,10 @@
 
 pub mod bot;
 pub mod chart;
+mod class;
 mod company_macro;
 mod financials;
+pub mod nport;
 pub mod observed_tags;
 pub mod order_preview;
 pub mod overview;
@@ -559,6 +562,70 @@ async fn research_history_route(
     .await
 }
 
+async fn fund_holders_route(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    read_model(
+        state,
+        query,
+        headers,
+        super::envelope::SOURCE_KIND,
+        nport::STOCK_HOLDERS,
+        nport::read_holders,
+    )
+    .await
+}
+
+async fn fund_route(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    read_model(
+        state,
+        query,
+        headers,
+        super::envelope::SOURCE_KIND,
+        nport::FUND,
+        nport::read_fund,
+    )
+    .await
+}
+
+async fn fund_overlap_route(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    read_model(
+        state,
+        query,
+        headers,
+        super::envelope::SOURCE_KIND,
+        nport::FUND_OVERLAP,
+        nport::read_overlap,
+    )
+    .await
+}
+
+async fn fund_positioning_route(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    read_model(
+        state,
+        query,
+        headers,
+        super::envelope::SOURCE_KIND,
+        nport::FUND_POSITIONING,
+        nport::read_positioning,
+    )
+    .await
+}
+
 /// Instrument routes, merged into the server's router.
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -571,6 +638,13 @@ pub fn routes() -> Router<AppState> {
             get(research_history_route),
         )
         .route("/api/v1/runtime/instrument", get(bot_route))
+        .route("/api/v1/instrument/fund-holders", get(fund_holders_route))
+        .route("/api/v1/instrument/fund", get(fund_route))
+        .route("/api/v1/instrument/fund-overlap", get(fund_overlap_route))
+        .route(
+            "/api/v1/atlas/fund-positioning",
+            get(fund_positioning_route),
+        )
 }
 
 #[cfg(test)]

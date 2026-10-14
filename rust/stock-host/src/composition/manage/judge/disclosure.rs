@@ -12,9 +12,7 @@ use stock_data::calendar::{MarketCalendar, SessionState};
 use stock_domain::numeric::Price;
 use stock_domain::time::Pit4;
 use stock_judge::machines::Exit;
-use stock_judge::{
-    Machine, MachineDecisions, Outcome, RaiseContext, Subject, Verb, decide_batch, settle,
-};
+use stock_judge::{Machine, MachineDecisions, Outcome, RaiseContext, Subject, Verb, settle};
 use stock_position::ExitReason;
 use stock_runtime::event::EventId;
 
@@ -25,7 +23,7 @@ use super::effect::{self, Feed, Issuer, Sell, Under};
 use super::lot::LotCtx;
 use super::memory::{exit_state, set_exit_state};
 use super::request::{SellClass, SellOrigin, SellRequest};
-use super::{LotLanes, hold_unjudged, lot_sources, matrix};
+use super::{LotLanes, decide_lot, hold_unjudged, lot_sources, matrix};
 
 const EVENT: &str = "disclosure";
 
@@ -89,17 +87,17 @@ pub(in crate::composition::manage) fn disclosure_tick(
             .explanation(0)
             .and_then(|explanation| explanation.disclosure.as_ref())
             .and_then(|disclosure| disclosure.exit.clone());
-        let decided = decide_batch(
+        let decided = decide_lot(
+            &work.traces,
+            lot,
             &judgment.set().exit,
-            &[Subject {
+            Subject {
                 state: before,
                 event: Some(EVENT.to_owned()),
-            }],
+            },
             &judged.atoms,
-        )?
-        .into_iter()
-        .next()
-        .ok_or(ManageError::Internal("an exit decision for no lot"))?;
+            now,
+        )?;
         (decided, fired)
     };
     hold_unjudged(work, lot, Cause::AdverseDisclosure, &decided);

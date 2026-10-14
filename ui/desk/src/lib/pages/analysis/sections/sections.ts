@@ -6,11 +6,15 @@
  */
 import type { InstrumentSection } from '../../../data/instrument';
 
-/** 절이 읽는 본문 — 조회 모델 절 7 중 머리(`overview`)를 뺀 여섯 + 리포트. 머리·일봉·러너·계획은 늘 받는다. */
-export type SectionNeed = Exclude<InstrumentSection, 'overview'> | 'report';
+/**
+ * 절이 읽는 본문 — 조회 모델 절 7 중 머리(`overview`)를 뺀 여섯 + 리포트 + 펀드 · ETF 보유(N-PORT, `ui.nport_stock_holders.v1` — 주주 ·
+ * 수급 두 절이 한 요청을 나눠 씀, plan/UI.md §26.1 · 26.2). 머리·일봉·러너·계획은 늘 받는다.
+ */
+export type SectionNeed = Exclude<InstrumentSection, 'overview'> | 'report' | 'nport' | 'fund';
 
 export type SectionId =
   | 'cover'
+  | 'fund'
   | 'bot'
   | 'earnings'
   | 'statements'
@@ -30,23 +34,41 @@ export interface SectionDef {
   needs: readonly SectionNeed[];
   /** 이 절에 붙는 리포트 절 id(`company_report.v1` sections[].id) — 없으면 리포트 줄 없음. */
   report: string | null;
+  /** 회사에만 있는 항목의 절 — 펀드(ETF · ETP)면 한 줄로 접고 본문을 받지 않는다(plan/UI.md §26.3). */
+  company: boolean;
+  /** 펀드(ETF · ETP)에만 있는 절 — 그 밖의 종목에는 목차 · 본문 모두 없다(§26.3 "ETF 구성"). */
+  fundOnly?: boolean;
 }
 
 export const SECTION_DEFS: readonly SectionDef[] = [
-  { id: 'cover', label: '투자 요약', needs: ['report', 'consensus', 'financials'], report: 'cover' },
-  { id: 'bot', label: '봇 판단', needs: [], report: null },
-  { id: 'earnings', label: '실적', needs: ['financials', 'consensus', 'report'], report: 'earnings' },
-  { id: 'statements', label: '재무제표', needs: ['financials', 'report'], report: 'statements' },
-  { id: 'business', label: '사업', needs: ['financials', 'consensus', 'relations', 'report'], report: 'business' },
-  { id: 'valuation', label: '밸류에이션', needs: ['financials', 'report'], report: 'valuation' },
-  { id: 'shareholder', label: '주주환원·지배구조', needs: ['flow', 'report'], report: 'shareholder' },
-  { id: 'dilution', label: '희석·오버행', needs: ['flow', 'report'], report: 'dilution' },
-  { id: 'market', label: '수급·시장', needs: ['flow', 'relations', 'report'], report: 'market' },
-  { id: 'calendar', label: '이벤트 달력', needs: ['consensus', 'report'], report: 'calendar' },
-  { id: 'risks', label: '리스크', needs: ['news', 'report'], report: 'risks' },
-  { id: 'news', label: '공시·뉴스', needs: ['news'], report: null },
-  { id: 'evidence', label: '근거', needs: ['evidence', 'financials', 'consensus', 'flow'], report: null },
+  { id: 'cover', label: '투자 요약', needs: ['report', 'consensus', 'financials'], report: 'cover', company: false },
+  { id: 'fund', label: 'ETF 구성', needs: ['fund'], report: null, company: false, fundOnly: true },
+  { id: 'bot', label: '봇 판단', needs: [], report: null, company: false },
+  { id: 'earnings', label: '실적', needs: ['financials', 'consensus', 'report'], report: 'earnings', company: true },
+  { id: 'statements', label: '재무제표', needs: ['financials', 'report'], report: 'statements', company: true },
+  { id: 'business', label: '사업', needs: ['financials', 'consensus', 'relations', 'report'], report: 'business', company: true },
+  { id: 'valuation', label: '밸류에이션', needs: ['financials', 'report'], report: 'valuation', company: true },
+  { id: 'shareholder', label: '주주환원·지배구조', needs: ['flow', 'report', 'nport'], report: 'shareholder', company: false },
+  { id: 'dilution', label: '희석·오버행', needs: ['flow', 'report'], report: 'dilution', company: true },
+  { id: 'market', label: '수급·시장', needs: ['flow', 'relations', 'report', 'nport'], report: 'market', company: false },
+  { id: 'calendar', label: '이벤트 달력', needs: ['consensus', 'report'], report: 'calendar', company: false },
+  { id: 'risks', label: '리스크', needs: ['news', 'report'], report: 'risks', company: false },
+  { id: 'news', label: '공시·뉴스', needs: ['news'], report: null, company: false },
+  { id: 'evidence', label: '근거', needs: ['evidence', 'financials', 'consensus', 'flow'], report: null, company: false },
 ];
+
+/** 펀드 화면을 여는 종목 종류(심볼 마스터 `InstrumentClass`, plan/UI.md §26.0) — ETN 은 채권형 증권이라 구성이 없어 넣지 않는다. */
+export const FUND_CLASSES: readonly string[] = ['ETF', 'ETP'];
+
+/** 이 종목의 절 — 펀드면 펀드 전용 절까지, 아니면 그것을 뺀 목록(문서 순서 그대로). */
+export function sectionsFor(fund: boolean): readonly SectionDef[] {
+  return fund ? SECTION_DEFS : SECTION_DEFS.filter((d) => !d.fundOnly);
+}
+
+/** 머리의 `instrument_class` 가 펀드면 그 코드, 아니거나 미상이면 null(미상은 보통 종목 화면 — 접지 않는다). */
+export function fundClassOf(instrumentClass: string | null): string | null {
+  return instrumentClass !== null && FUND_CLASSES.includes(instrumentClass) ? instrumentClass : null;
+}
 
 const BY_ID = new Map(SECTION_DEFS.map((d) => [d.id, d]));
 
@@ -77,8 +99,8 @@ export const LIVE_TABLES: Readonly<Partial<Record<SectionId, readonly string[]>>
   statements: ['income_statement', 'cash_flow'],
   // 회사 개요 = 사업 개요 · 사업 사실 원문.
   business: ['profile'],
-  // 주요 주주 · 임원 거래 = 지분 공시 블록. 배당 · 기관 보유(미장)는 절 값.
-  shareholder: ['major_holders', 'insider_trades'],
+  // 주요 주주 · 임원 거래 = 지분 공시 블록. 펀드 · ETF 보유(N-PORT) = 펀드 보유 블록(§26.1 — 같은 응답). 배당 · 기관 보유(미장 13F)는 절 값.
+  shareholder: ['major_holders', 'insider_trades', 'fund_holders'],
   // 증자·메자닌 발행 = 희석 공시 블록. 오버행 · 미전환 잔액 · 보호예수는 절 값.
   dilution: ['equity_issues'],
   // 기간 성과 · 수급 · 공매도·신용 · 차트 · 레벨 = 첫 화면 차트 · 핵심 수치 · 이 절의 수급 블록. 문장만 붙는다.

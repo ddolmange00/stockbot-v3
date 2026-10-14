@@ -4,12 +4,26 @@
    * 아니라 여기 접어 둔다(같은 숫자의 원문). 값이 없는 구획은 끝 한 줄("이 시장에 없는 항목"(미장) · "값 없는 항목"(국장)), 사유 전문은 이름 툴팁.
    */
   import type { Block, FlowBody } from '../../../data/instrument';
+  import type { StockHoldersEnvelope } from '../../../data/nport';
+  import type { FetchError } from '../../../data/protocol';
   import { tip } from '../../../shell/tooltip.svelte';
   import BlockView from '../BlockView.svelte';
   import FlowSummary from '../FlowSummary.svelte';
   import InvestorFlowPanel from '../InvestorFlowPanel.svelte';
 
-  let { body, market }: { body: FlowBody; market: 'KR' | 'US' } = $props();
+  let {
+    body,
+    market,
+    funds = null,
+    onfunds,
+  }: {
+    body: FlowBody;
+    market: 'KR' | 'US';
+    /** 펀드 · ETF 보유(N-PORT) 응답 상태 — 주주 절과 같은 요청(§26.2). */
+    funds?: { env: StockHoldersEnvelope | null; error: FetchError | null; pending: boolean } | null;
+    /** 그 줄을 누르면 주주 절의 펀드 보유 블록으로. */
+    onfunds?: () => void;
+  } = $props();
 
   const BLOCKS: { key: keyof FlowBody; title: string }[] = [
     { key: 'short_interest', title: '공매도 잔고' },
@@ -30,7 +44,7 @@
 
 </script>
 
-<FlowSummary {body} {market} />
+<FlowSummary {body} {market} {funds} {onfunds} />
 
 {#if present.length || (market === 'KR' && body.investor_daily)}
   <details class="raw">

@@ -83,8 +83,8 @@ use stock_domain::arrow_schema::{
     Timeframe, bars_schema, bars_schema_v2, break_verdicts_schema, candidates_schema,
     corporate_actions_schema, daily_values_schema, dart_list_receipts_schema, decisions_schema,
     events_schema, features_schema, fundamentals_schema, investor_flows_schema,
-    regular_session_values_schema, relations_schema, sec_fetch_receipts_schema, segments_schema,
-    symbol_master_schema, volume_profiles_schema,
+    nport_contributions_schema, regular_session_values_schema, relations_schema,
+    sec_fetch_receipts_schema, segments_schema, symbol_master_schema, volume_profiles_schema,
 };
 use stock_domain::canonical;
 use stock_domain::feature_rows;
@@ -103,7 +103,8 @@ use crate::analysis_schema::{
     FILING_DOCUMENTS_DATASET, FILING_DOCUMENTS_V1, FUNDAMENTAL_PERIODS_DATASET,
     FUNDAMENTAL_PERIODS_V1, FUNDAMENTAL_PERIODS_V2, INSTRUMENT_REFERENCE_DATASET,
     INSTRUMENT_REFERENCE_V1, INSTRUMENT_REFERENCE_V2, INSTRUMENT_REFERENCE_V3,
-    KNOWLEDGE_EVENTS_DATASET, KNOWLEDGE_EVENTS_V1, MOVER_CAPTURE_DATASET, MOVER_CAPTURE_V1,
+    KNOWLEDGE_EVENTS_DATASET, KNOWLEDGE_EVENTS_V1, KR_ETF_HOLDINGS_DATASET, KR_ETF_HOLDINGS_V1,
+    MOVER_CAPTURE_DATASET, MOVER_CAPTURE_V1, NPORT_SECTOR_FLOW_DATASET, NPORT_SECTOR_FLOW_V1,
     OWNERSHIP_DATASET, OWNERSHIP_V1, PROVIDER_CACHE_DATASET, PROVIDER_CACHE_V1,
     RISK_FACTORS_DATASET, RISK_FACTORS_V1, SEC_FACTS_DATASET, SEC_FACTS_V1, SETUP_EVENTS_DATASET,
     SETUP_EVENTS_V1, STATEMENTS_DATASET, STATEMENTS_V1, TAG_EDGE_OBS_DATASET, TAG_EDGE_OBS_V1,
@@ -116,9 +117,9 @@ use crate::analysis_schema::{
     edge_stats_schema_v1, filing_digests_schema_v1, filing_documents_schema_v1,
     fundamental_periods_schema_v1, fundamental_periods_schema_v2, instrument_reference_schema_v1,
     instrument_reference_schema_v2, instrument_reference_schema_v3, knowledge_events_schema_v1,
-    mover_capture_schema_v1, ownership_schema_v1, provider_cache_schema_v1, risk_factors_schema_v1,
-    sec_facts_schema_v1, setup_events_schema_v1, statements_schema_v1, tag_edge_obs_schema_v1,
-    tag_edge_stats_schema_v1,
+    kr_etf_holdings_schema_v1, mover_capture_schema_v1, nport_sector_flow_schema_v1,
+    ownership_schema_v1, provider_cache_schema_v1, risk_factors_schema_v1, sec_facts_schema_v1,
+    setup_events_schema_v1, statements_schema_v1, tag_edge_obs_schema_v1, tag_edge_stats_schema_v1,
 };
 use crate::error::LakeError;
 
@@ -166,6 +167,9 @@ pub const VOLUME_PROFILES_V1: &str = "volume_profiles.v1";
 /// SEC `submissions` read receipts, per instrument
 /// (`stock_domain::canonical::SEC_FETCH_RECEIPTS_DATASET`, SB-54).
 pub const SEC_FETCH_RECEIPTS_V1: &str = "sec_fetch_receipts.v1";
+/// SEC N-PORT filings' parts per issuer ticker and per filing
+/// (`stock_domain::canonical::NPORT_CONTRIBUTIONS_DATASET`, lead 6e 2026-10-15).
+pub const NPORT_CONTRIBUTIONS_V1: &str = "nport_contributions.v1";
 /// Complete reads of a KST day's DART filing list
 /// (`stock_domain::canonical::DART_LIST_RECEIPTS_DATASET`, lead 6e 2026-10-14).
 pub const DART_LIST_RECEIPTS_V1: &str = "dart_list_receipts.v1";
@@ -217,7 +221,7 @@ pub const STREAM_COVERAGE_DATASET: &str = "stream_coverage";
 pub const STREAM_COVERAGE_V1: &str = "stream_coverage.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 59] = [
+pub const KNOWN: [(&str, &[&str]); 62] = [
     ("bars", &[BARS_V1, BARS_V2]),
     // Extended-session (pre-/after-market) minutes: the `bars` columns, kept
     // out of `bars` whose minutes every reader takes as the regular session
@@ -261,6 +265,10 @@ pub const KNOWN: [(&str, &[&str]); 59] = [
     (
         canonical::SEC_FETCH_RECEIPTS_DATASET,
         &[SEC_FETCH_RECEIPTS_V1],
+    ),
+    (
+        canonical::NPORT_CONTRIBUTIONS_DATASET,
+        &[NPORT_CONTRIBUTIONS_V1],
     ),
     (
         canonical::DART_LIST_RECEIPTS_DATASET,
@@ -351,6 +359,10 @@ pub const KNOWN: [(&str, &[&str]); 59] = [
     (DILUTION_DATASET, &[DILUTION_V1]),
     // RPT-N6: what the company's own filings say could go wrong.
     (RISK_FACTORS_DATASET, &[RISK_FACTORS_V1]),
+    // N-PORT positioning by atlas sector and report quarter (the desk's rotation map).
+    (NPORT_SECTOR_FLOW_DATASET, &[NPORT_SECTOR_FLOW_V1]),
+    // Every KR ETF's composition (KIS PDF), the KR side of the fund positioning.
+    (KR_ETF_HOLDINGS_DATASET, &[KR_ETF_HOLDINGS_V1]),
 ];
 
 /// Dataset of the collector's REST minute tape (`stock_stream::tape`).
@@ -788,6 +800,9 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         (canonical::SEC_FETCH_RECEIPTS_DATASET, SEC_FETCH_RECEIPTS_V1) => {
             Ok(sec_fetch_receipts_schema())
         }
+        (canonical::NPORT_CONTRIBUTIONS_DATASET, NPORT_CONTRIBUTIONS_V1) => {
+            Ok(nport_contributions_schema())
+        }
         (canonical::DART_LIST_RECEIPTS_DATASET, DART_LIST_RECEIPTS_V1) => {
             Ok(dart_list_receipts_schema())
         }
@@ -855,6 +870,8 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         (OWNERSHIP_DATASET, OWNERSHIP_V1) => Ok(ownership_schema_v1()),
         (DILUTION_DATASET, DILUTION_V1) => Ok(dilution_schema_v1()),
         (RISK_FACTORS_DATASET, RISK_FACTORS_V1) => Ok(risk_factors_schema_v1()),
+        (NPORT_SECTOR_FLOW_DATASET, NPORT_SECTOR_FLOW_V1) => Ok(nport_sector_flow_schema_v1()),
+        (KR_ETF_HOLDINGS_DATASET, KR_ETF_HOLDINGS_V1) => Ok(kr_etf_holdings_schema_v1()),
         _ => Err(LakeError::UnknownSchemaVersion {
             dataset: dataset.to_string(),
             schema_version: schema_version.to_string(),
@@ -871,7 +888,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
 /// an arm in [`dataset_rules`]; a dataset in neither is refused at commit
 /// (`every_known_dataset_declares_its_row_rules` keeps the two in step, so a
 /// new dataset cannot slip through with no validation at all).
-pub const NO_ROW_RULES: [&str; 46] = [
+pub const NO_ROW_RULES: [&str; 48] = [
     "bars",
     BARS_EXT_DATASET,
     BARS_REST_DATASET,
@@ -918,6 +935,8 @@ pub const NO_ROW_RULES: [&str; 46] = [
     OWNERSHIP_DATASET,
     DILUTION_DATASET,
     RISK_FACTORS_DATASET,
+    NPORT_SECTOR_FLOW_DATASET,
+    KR_ETF_HOLDINGS_DATASET,
 ];
 
 /// The row rules of a `dataset` that declares some — `None` when it declares
@@ -959,6 +978,10 @@ pub(crate) fn dataset_rules(
         }
         canonical::SEC_FETCH_RECEIPTS_DATASET => {
             canonical::validate_sec_fetch_receipts_batches(batches)
+                .and_then(|()| canonical::validate_partition(dataset, partition, batches))
+        }
+        canonical::NPORT_CONTRIBUTIONS_DATASET => {
+            canonical::validate_nport_contributions_batches(batches)
                 .and_then(|()| canonical::validate_partition(dataset, partition, batches))
         }
         FEATURES_DATASET => feature_rows::validate_features_batches(batches)

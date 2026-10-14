@@ -61,6 +61,38 @@
 //!      time; at most --max-calls requests (the index days' too), paced with the Python SEC
 //!      client's shared lock; SEC_USER_AGENT alone from the env file, never printed; --dry-run
 //!      plans from what the lake holds, no call — the index is not read)
+//! stock-filings sec-nport --data-root <data> --env-file <env> [--period 2026q3 [--zip <file>]
+//!     | --received] [--force-merge] [--backfill-quarters 4] [--max-quarters 5] [--keep-cache]
+//!     [--taxonomy <file>] [--dry-run]
+//!     (SEC N-PORT data sets -> relations.v1 source=sec_nport/period=<filing quarter>: the newest
+//!      listed quarter and the ones before it within --backfill-quarters the received-quarter
+//!      ledger lacks, at most --max-quarters a run, or --period; refused while a sec_nport year
+//!      partition is not moved (nport-quarters migrate); SEC_USER_AGENT from the env file, else
+//!      this process's environment, never printed; --zip = a held copy of --period's zip, no
+//!      download, the ledger not marked; --received = every quarter the ledger lists, again
+//!      (the nport_contributions backfill); --force-merge reads a release the lineage already
+//!      names (funds the master resolves now get their edges); --dry-run reads and counts, no
+//!      commit, no ledger)
+//! stock-filings kis-etf-holdings --data-root <data> --env-file <env> --token-cache-dir <dir>
+//!     [--rest-rate N] [--max-calls 1500] [--dry-run]
+//!     (every KR ETF's composition, KIS FHKST121600C0 ETF 구성종목시세, after the close ->
+//!      analysis kr_etf_holdings.v1 market=KR/date=<Seoul day>: the ETFs the KR master states,
+//!      those not read today first; the collector's quote client and token cache, the second
+//!      quote key when configured; a re-run the same day reads what is left; --dry-run plans,
+//!      no call)
+//! stock-filings nport-sector --data-root <data> [--taxonomy <file>] [--as-of-ns N] [--dry-run]
+//!     (the N-PORT positioning by atlas sector and report quarter -> analysis
+//!      nport_sector_flow.v1 market=US/computed=<day>, as of the latest filing in the lake or
+//!      --as-of-ns: the live parts staged in SQLite under <data>/state/open_data/sec_nport, the
+//!      US symbol master's tickers and the analysis lake's sectors at that instant, the taxonomy
+//!      <data>/../config/atlas_taxonomy.v1.json unless --taxonomy; sec-nport runs it after a run
+//!      that committed parts)
+//! stock-filings nport-quarters (migrate [--dry-run] | retire) --data-root <data>
+//!     (the one-time move of the sec_nport year partitions into filing-quarter partitions with
+//!      per-year parity — the source_edge_id set and the content digest before and after —
+//!      recorded in relations/source=sec_nport/_quarter_migration.v1.json; retire = the RETIRED
+//!      marker on each year partition only when every year's parity holds — exit 2 otherwise,
+//!      nothing marked; stock-stream --lake-gc --retired collects them after the grace)
 //! ```
 //!
 //! One JSON line on stdout per run: the dates read, the rows added, re-observed and in conflict
@@ -92,7 +124,15 @@ const USAGE: &str = "stock-filings treasury-yields --data-root <data> [--years 2
                      --data-root <data> --env-file <env> --symbols-file <file> \
                      [--max-calls 500] [--dry-run] | stock-filings sec-10k \
                      --data-root <data> --env-file <env> (--all | --symbols-file <file>) \
-                     [--max-calls N] [--max-mb 3000] [--dry-run]";
+                     [--max-calls N] [--max-mb 3000] [--dry-run] | stock-filings sec-nport \
+                     --data-root <data> --env-file <env> [--period 2026q3 [--zip <file>] | \
+                     --received] [--force-merge] \
+                     [--backfill-quarters 4] [--max-quarters 5] [--keep-cache] \
+                     [--taxonomy <file>] [--dry-run] | stock-filings nport-sector \
+                     --data-root <data> [--taxonomy <file>] [--as-of-ns N] [--dry-run] | \
+                     stock-filings kis-etf-holdings --data-root <data> --env-file <env> \
+                     --token-cache-dir <dir> [--rest-rate N] [--max-calls 1500] [--dry-run] | \
+                     stock-filings nport-quarters (migrate [--dry-run] | retire) --data-root <data>";
 
 fn now_ns() -> i64 {
     std::time::SystemTime::now()
@@ -117,6 +157,10 @@ fn main() -> ExitCode {
         Some("dart-risk") => dart_risk(args),
         Some("dart-business") => dart_business(args),
         Some("sec-10k") => sec_10k(args),
+        Some("sec-nport") => sec_nport(args),
+        Some("nport-sector") => nport_sector(args),
+        Some("kis-etf-holdings") => kis_etf_holdings(args),
+        Some("nport-quarters") => nport_quarters(args),
         Some(other) => {
             eprintln!("unknown command {other}; {USAGE}");
             ExitCode::from(1)
@@ -1695,5 +1739,493 @@ fn ir_notices(mut args: impl Iterator<Item = String>) -> ExitCode {
             }
         }
         Err(why) => lake_error(why),
+    }
+}
+
+/// `sec-nport` (module doc, `stock_filings::nport_run`).
+fn sec_nport(mut args: impl Iterator<Item = String>) -> ExitCode {
+    use stock_filings::nport_run::{RunOptions, TIMEOUT, run};
+    use stock_filings::sec_facts::Throttle;
+    use stock_filings::sec_nport::parse_quarter;
+    use stock_filings::sec_quarters::{NPORT_BACKFILL, NPORT_MAX_PER_RUN};
+
+    let mut options = RunOptions {
+        data_root: PathBuf::new(),
+        period: None,
+        received: false,
+        force_merge: false,
+        zip: None,
+        backfill: NPORT_BACKFILL,
+        max_per_run: NPORT_MAX_PER_RUN,
+        keep_cache: false,
+        dry_run: false,
+    };
+    let (mut data_root, mut env_file) = (None::<PathBuf>, None::<PathBuf>);
+    let mut taxonomy = None::<PathBuf>;
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--data-root" => data_root = args.next().map(PathBuf::from),
+            "--env-file" => env_file = args.next().map(PathBuf::from),
+            "--taxonomy" => taxonomy = args.next().map(PathBuf::from),
+            "--period" => match args.next().as_deref().and_then(parse_quarter) {
+                Some(quarter) => options.period = Some(quarter),
+                None => {
+                    eprintln!("--period needs a quarter like 2026q3; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--zip" => options.zip = args.next().map(PathBuf::from),
+            "--backfill-quarters" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
+                Some(value) => options.backfill = value,
+                None => {
+                    eprintln!("--backfill-quarters needs a number; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--max-quarters" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
+                Some(value) if value > 0 => options.max_per_run = value,
+                _ => {
+                    eprintln!("--max-quarters needs a positive number; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--keep-cache" => options.keep_cache = true,
+            "--received" => options.received = true,
+            "--force-merge" => options.force_merge = true,
+            "--dry-run" => options.dry_run = true,
+            other => {
+                eprintln!("unknown flag {other}; {USAGE}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let Some(data_root) = data_root else {
+        eprintln!("--data-root required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    if options.received && options.period.is_some() {
+        eprintln!("--received and --period name different quarters; {USAGE}");
+        return ExitCode::from(1);
+    }
+    if options.zip.is_some() && options.period.is_none() {
+        eprintln!("--zip needs --period; {USAGE}");
+        return ExitCode::from(1);
+    }
+    options.data_root = data_root;
+    let source_error = |why: &str| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "sec-nport", "error": why})
+        );
+        ExitCode::from(2)
+    };
+    // The User-Agent is read by name and goes into the requests only — no line carries it. The
+    // env file's when it has one, else this process's (a user environment variable on the desk
+    // PC, as the Python open_data wrapper reads it).
+    let from_file = env_file
+        .as_ref()
+        .and_then(|path| stock_stream::config::EnvFile::read(path).ok())
+        .and_then(|file| file.get("SEC_USER_AGENT").map(str::to_string));
+    let Some(user_agent) = from_file
+        .or_else(|| std::env::var("SEC_USER_AGENT").ok())
+        .map(|ua| ua.trim().to_string())
+        .filter(|ua| !ua.is_empty() && !ua.contains(['\r', '\n']))
+    else {
+        return source_error("SEC_USER_AGENT_MISSING");
+    };
+    let canonical = options.data_root.join("lake").join("canonical");
+    let master = match stock_symbol::arrow_io::load_committed(
+        &canonical,
+        stock_domain::market::MarketId::Us,
+    ) {
+        Ok(master) if !master.events().is_empty() => master,
+        Ok(_) => {
+            println!(
+                "{}",
+                serde_json::json!({"producer": "sec-nport", "lake_error": "US symbol master not committed"})
+            );
+            return ExitCode::from(3);
+        }
+        Err(e) => {
+            println!(
+                "{}",
+                serde_json::json!({"producer": "sec-nport", "lake_error": e.to_string()})
+            );
+            return ExitCode::from(3);
+        }
+    };
+    let runtime = match runtime() {
+        Ok(runtime) => runtime,
+        Err(code) => return code,
+    };
+    let Ok(client) = reqwest::Client::builder().timeout(TIMEOUT).build() else {
+        return source_error("SEC_HTTP_CLIENT");
+    };
+    let throttle = Throttle::shared();
+    let report = runtime.block_on(run(
+        &options,
+        &client,
+        &user_agent,
+        &throttle,
+        &master,
+        now_ns,
+    ));
+    let quarters: Vec<serde_json::Value> = report
+        .quarters
+        .iter()
+        .map(|one| {
+            serde_json::json!({
+                "data_set": one.quarter, "revision": one.revision,
+                "available_basis": one.available_basis,
+                "submissions": one.load.submissions, "winners": one.load.winners,
+                "replaced": one.load.losers, "holding_rows": one.load.holding_rows,
+                "funds": one.funds, "holding_tickers": one.holding_tickers.0,
+                "holding_tickers_resolved": one.holding_tickers.1, "edges": one.edges.edges,
+                "writes": one.writes.iter().map(|w| serde_json::json!({
+                    "partition": w.partition, "offered": w.offered, "added": w.added,
+                    "revised": w.revised, "held": w.held, "known_release": w.known_release,
+                    "generation": w.generation,
+                })).collect::<Vec<_>>(),
+                "contributions": serde_json::json!({
+                    "filings": one.contributions.filings, "issuers": one.contributions.issuers,
+                    "issuers_resolved": one.contributions.resolved,
+                    "writes": one.contribution_writes.iter().map(|w| serde_json::json!({
+                        "partition": w.partition, "added": w.added, "held": w.held,
+                        "conflicts": w.conflicts, "known_release": w.known_release,
+                        "generation": w.generation,
+                    })).collect::<Vec<_>>(),
+                }),
+                "exit": one.exit, "error": one.error, "manifest": one.manifest,
+            })
+        })
+        .collect();
+    // The sector positioning follows a run that committed parts (its own exit beside the run's).
+    let committed = report.quarters.iter().any(|one| {
+        one.contribution_writes
+            .iter()
+            .any(|w| w.generation.is_some())
+    });
+    let (sector_flow, sector_exit) = if committed && !options.dry_run {
+        sector_run(&options.data_root, taxonomy, None, false)
+    } else {
+        (serde_json::Value::Null, 0)
+    };
+    let exit = report.exit.max(sector_exit);
+    println!(
+        "{}",
+        serde_json::json!({
+            "producer": "sec-nport", "dry_run": options.dry_run, "notes": report.notes,
+            "class_tickers": report.class_tickers.0, "fund_series": report.class_tickers.1,
+            "quarters": quarters, "sector_flow": sector_flow, "exit": exit,
+            "error": report.error,
+        })
+    );
+    ExitCode::from(exit)
+}
+
+/// The sector positioning of `data_root`'s lakes (`stock_analysis::nport_sector::run`): its
+/// outcome as JSON and an exit (0, or 3 when it did not complete).
+fn sector_run(
+    data_root: &std::path::Path,
+    taxonomy: Option<PathBuf>,
+    as_of_ns: Option<i64>,
+    dry_run: bool,
+) -> (serde_json::Value, u8) {
+    use stock_analysis::nport_sector::{SectorRun, TAXONOMY_FILE, run};
+
+    let taxonomy = taxonomy.unwrap_or_else(|| {
+        data_root
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new(""))
+            .join(TAXONOMY_FILE)
+    });
+    let canonical = data_root.join("lake").join("canonical");
+    let analysis = data_root.join("lake").join("analysis");
+    let scratch = data_root.join("state").join("open_data").join("sec_nport");
+    let job = SectorRun {
+        canonical: &canonical,
+        analysis: &analysis,
+        taxonomy: &taxonomy,
+        scratch: &scratch,
+        as_of_ns,
+        dry_run,
+        computed_at_ns: now_ns(),
+    };
+    match run(&job) {
+        Ok(outcome) => (
+            serde_json::to_value(&outcome).unwrap_or(serde_json::Value::Null),
+            0,
+        ),
+        Err(e) => (
+            serde_json::json!({"error": e.to_string(), "taxonomy": taxonomy.display().to_string()}),
+            3,
+        ),
+    }
+}
+
+/// `kis-etf-holdings` (module doc, `stock_filings::kis_etf_holdings`).
+fn kis_etf_holdings(mut args: impl Iterator<Item = String>) -> ExitCode {
+    use stock_filings::kis_etf_holdings::{MAX_CALLS, plan, read_today, run, universe};
+    use stock_stream::rest::{KisRest, RestConfig};
+
+    let mut rest = RestConfig::default();
+    let (mut data_root, mut env_file, mut max_calls, mut dry_run) =
+        (None::<PathBuf>, None::<PathBuf>, MAX_CALLS, false);
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--data-root" => data_root = args.next().map(PathBuf::from),
+            "--env-file" => env_file = args.next().map(PathBuf::from),
+            "--token-cache-dir" => rest.token_cache_dir = args.next().map(PathBuf::from),
+            "--rest-rate" => match args.next().and_then(|v| v.parse::<u32>().ok()) {
+                Some(rate) if rate > 0 => rest.rate_per_sec = rate,
+                _ => {
+                    eprintln!("--rest-rate needs a positive rate; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--max-calls" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
+                Some(value) if value > 0 => max_calls = value,
+                _ => {
+                    eprintln!("--max-calls needs a positive count; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--dry-run" => dry_run = true,
+            other => {
+                eprintln!("unknown flag {other}; {USAGE}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let Some(data_root) = data_root else {
+        eprintln!("--data-root required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    let canonical = data_root.join("lake").join("canonical");
+    let analysis = data_root.join("lake").join("analysis");
+    let now = now_ns();
+    let lake_error = |why: String| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "kis-etf-holdings", "lake_error": why})
+        );
+        ExitCode::from(3)
+    };
+    let master = match stock_symbol::arrow_io::load_committed(
+        &canonical,
+        stock_domain::market::MarketId::Kr,
+    ) {
+        Ok(master) if !master.events().is_empty() => master,
+        Ok(_) => return lake_error("KR symbol master not committed".to_string()),
+        Err(e) => return lake_error(e.to_string()),
+    };
+    let found = universe(&master, now);
+    drop(master);
+    let today = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(now)
+        .with_timezone(&chrono_tz::Asia::Seoul)
+        .date_naive();
+    let day = stock_analysis::time::date32(today);
+    let read = match read_today(&analysis, day) {
+        Ok(read) => read,
+        Err(why) => return lake_error(why),
+    };
+    let planned = plan(&found, &read, max_calls);
+    if dry_run || planned.is_empty() {
+        println!(
+            "{}",
+            serde_json::json!({
+                "producer": "kis-etf-holdings", "day": today.to_string(),
+                "etfs": found.etfs.len(), "listings": found.listings.len(),
+                "read_today": read.len(), "planned": planned.len(), "dry_run": dry_run,
+            })
+        );
+        return ExitCode::SUCCESS;
+    }
+    let source_error = |why: &str| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "kis-etf-holdings", "error": why})
+        );
+        ExitCode::from(2)
+    };
+    if rest.token_cache_dir.is_none() {
+        eprintln!("--token-cache-dir required (the collector's shared token cache); {USAGE}");
+        return ExitCode::from(1);
+    }
+    let Some(env_file) = env_file else {
+        eprintln!("--env-file required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    // The keys are read by name and go into the client only — no line carries them. The second
+    // quote key (SB-42) when configured, else the first: the data reads stay off the collector's.
+    let Ok(file) = stock_stream::config::EnvFile::read(&env_file) else {
+        return source_error("KIS_ENV_FILE_UNREADABLE");
+    };
+    let credentials = match stock_stream::config::StreamCredentials::all_from_env_file(&file) {
+        Ok(mut all) => match all.pop() {
+            Some(last) => last,
+            None => return source_error("KIS_QUOTE_KEY_MISSING"),
+        },
+        Err(e) => return source_error(e.code()),
+    };
+    let runtime = match runtime() {
+        Ok(runtime) => runtime,
+        Err(code) => return code,
+    };
+    let mut api = match KisRest::new(&credentials, &rest) {
+        Ok(api) => api,
+        Err(e) => return source_error(e.code()),
+    };
+    let outcome = runtime.block_on(run(&mut api, &analysis, &found, &planned, day, now));
+    match outcome {
+        Ok(done) => {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "producer": "kis-etf-holdings", "day": today.to_string(),
+                    "key": credentials.namespace().code(), "etfs": found.etfs.len(),
+                    "planned": done.planned, "calls": done.calls, "read": done.read,
+                    "empty": done.empty, "short": done.short, "components": done.components,
+                    "resolved": done.resolved, "failed": done.failed, "stopped": done.stopped,
+                    "generations": done.generations, "sample": done.sample,
+                })
+            );
+            if done.stopped.is_none() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            }
+        }
+        Err(why) => lake_error(why),
+    }
+}
+
+/// `nport-sector` (module doc, `stock_analysis::nport_sector`).
+fn nport_sector(mut args: impl Iterator<Item = String>) -> ExitCode {
+    let (mut data_root, mut taxonomy) = (None::<PathBuf>, None::<PathBuf>);
+    let (mut as_of_ns, mut dry_run) = (None::<i64>, false);
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--data-root" => data_root = args.next().map(PathBuf::from),
+            "--taxonomy" => taxonomy = args.next().map(PathBuf::from),
+            "--as-of-ns" => match args.next().and_then(|v| v.parse::<i64>().ok()) {
+                Some(value) => as_of_ns = Some(value),
+                None => {
+                    eprintln!("--as-of-ns needs a number; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--dry-run" => dry_run = true,
+            other => {
+                eprintln!("unknown flag {other}; {USAGE}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let Some(data_root) = data_root else {
+        eprintln!("--data-root required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    let (outcome, exit) = sector_run(&data_root, taxonomy, as_of_ns, dry_run);
+    println!(
+        "{}",
+        serde_json::json!({
+            "producer": "nport-sector", "dry_run": dry_run, "outcome": outcome, "exit": exit,
+        })
+    );
+    ExitCode::from(exit)
+}
+
+/// `nport-quarters migrate|retire` (module doc, `stock_filings::nport_quarters`).
+fn nport_quarters(mut args: impl Iterator<Item = String>) -> ExitCode {
+    use stock_filings::nport_quarters::{migrate, read_record, retire};
+
+    let Some(action) = args.next() else {
+        eprintln!("nport-quarters needs migrate or retire; {USAGE}");
+        return ExitCode::from(1);
+    };
+    let (mut data_root, mut dry_run) = (None::<PathBuf>, false);
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--data-root" => data_root = args.next().map(PathBuf::from),
+            "--dry-run" if action == "migrate" => dry_run = true,
+            other => {
+                eprintln!("unknown flag {other}; {USAGE}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let Some(data_root) = data_root else {
+        eprintln!("--data-root required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    let lake = data_root.join("lake").join("canonical");
+    let now = now_ns();
+    match action.as_str() {
+        "migrate" => match migrate(&lake, now, dry_run) {
+            Ok(report) => {
+                let proven = report.parity.values().all(|ok| *ok);
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "producer": "nport-quarters", "action": "migrate", "dry_run": dry_run,
+                        "years": report.years, "rows": report.rows, "undated": report.undated,
+                        "quarters": report.quarters.iter().map(|(partition, (added, already, generation))| {
+                            serde_json::json!({"partition": partition, "added": added,
+                                "already": already, "generation": generation})
+                        }).collect::<Vec<_>>(),
+                        "amendments_across_quarters": report.amendments.iter().map(|(series, period, filings)| {
+                            serde_json::json!({"series": series, "report_date": period, "filings": filings})
+                        }).collect::<Vec<_>>(),
+                        "parity": report.parity,
+                        "record": read_record(&lake).ok().map(|r| r.years),
+                    })
+                );
+                if report.undated > 0 || !proven {
+                    ExitCode::from(2)
+                } else {
+                    ExitCode::SUCCESS
+                }
+            }
+            Err(why) => {
+                println!(
+                    "{}",
+                    serde_json::json!({"producer": "nport-quarters", "action": "migrate", "lake_error": why})
+                );
+                ExitCode::from(3)
+            }
+        },
+        "retire" => match retire(&lake, now) {
+            Ok(done) => {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "producer": "nport-quarters", "action": "retire",
+                        "retired": done.iter().map(|(year, outcome)| match outcome {
+                            Ok(r) => serde_json::json!({"partition": year, "generation": r.generation,
+                                "retired_at_ns": r.retired_at_ns}),
+                            Err(why) => serde_json::json!({"partition": year, "error": why}),
+                        }).collect::<Vec<_>>(),
+                        "record": read_record(&lake).ok().map(|r| r.years),
+                    })
+                );
+                ExitCode::SUCCESS
+            }
+            Err(why) => {
+                println!(
+                    "{}",
+                    serde_json::json!({"producer": "nport-quarters", "action": "retire", "error": why})
+                );
+                if why.starts_with("parity not proven") {
+                    ExitCode::from(2)
+                } else {
+                    ExitCode::from(3)
+                }
+            }
+        },
+        other => {
+            eprintln!("nport-quarters {other}: migrate or retire; {USAGE}");
+            ExitCode::from(1)
+        }
     }
 }

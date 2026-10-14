@@ -4,14 +4,30 @@
    * 요약 줄은 각 원천의 마지막 행 값 그대로(합계·비율을 새로 만들지 않는다), 차트는 원천 일별 행을 그대로 선으로.
    * 투자자별 순매수 추이 선 차트는 지웠다(2026-10-14 개편 — 같은 원천을 수급 N거래일 막대 `FlowDays` 가 그린다, 정본 한 곳).
    * 금액 단위가 백만원(KIS)이면 억·조원으로 자리만 옮겨 적는다. 원천 표 전문은 아래 [원천 값 표]에 접어 둔다.
+   * 펀드 · ETF 보유(N-PORT, plan/UI.md §26.2) = 13F 줄 바로 아래 한 줄(발행주식 대비 · 보유 펀드 수 · 보고 기준) — 누르면 주주 절의 표.
    */
   import type { Block, FlowBody } from '../../data/instrument';
+  import type { StockHoldersEnvelope } from '../../data/nport';
+  import type { FetchError } from '../../data/protocol';
+  import { describeError } from '../../data/protocol';
+  import { measuredWhy, NPORT_KR_GAP, ratioPctText } from './nportView';
   import type { LineSeries } from '../../components/lineChart';
   import LineChart from '../../components/LineChart.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import { field, numberText } from './view';
 
-  let { body, market }: { body: FlowBody; market: 'KR' | 'US' } = $props();
+  let {
+    body,
+    market,
+    funds = null,
+    onfunds,
+  }: {
+    body: FlowBody;
+    market: 'KR' | 'US';
+    funds?: { env: StockHoldersEnvelope | null; error: FetchError | null; pending: boolean } | null;
+    onfunds?: () => void;
+  } = $props();
+  const fd = $derived(funds?.env?.data ?? null);
 
   type Row = Record<string, unknown>;
   const rowsOf = (v: unknown, key: string): Row[] => {
@@ -138,6 +154,30 @@
         </dd>
       </div>
     {/if}
+    {#if funds && market === 'US'}
+      <div class="row">
+        <dt>펀드 · ETF 보유(N-PORT){#if fd?.summary.report_dates}<span class="d">{fd.summary.report_dates.to} 보고까지</span>{/if}</dt>
+        <dd>
+          {#if fd}
+            {@const why = measuredWhy(fd.summary.pct_of_outstanding)}
+            <button type="button" class="jump" onclick={() => onfunds?.()} use:tip={fd.lag}>
+              발행주식 대비 <b>{ratioPctText(fd.summary.pct_of_outstanding)}</b> · {fd.summary.holders.toLocaleString('ko-KR')}곳
+            </button>
+            {#if why}<span class="dim" use:tip={why.tip}>{why.text}</span>{/if}
+            <span class="dim">분기 보유량 — 13F 와 더하지 않음</span>
+          {:else if funds.error}
+            <span class="dim" use:tip={describeError(funds.error)}>펀드 보유를 읽지 못함</span>
+          {:else}
+            <span class="dim">받는 중</span>
+          {/if}
+        </dd>
+      </div>
+    {:else if market === 'KR'}
+      <div class="row">
+        <dt>펀드 · ETF 보유</dt>
+        <dd><span class="dim">{NPORT_KR_GAP}</span></dd>
+      </div>
+    {/if}
   </dl>
 
   {#if saleSeries.length || loanSeries.length || creditSeries.length}
@@ -247,6 +287,17 @@
 
   .warn {
     color: var(--ink);
+  }
+
+  .jump {
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    color: var(--ink2);
+    cursor: pointer;
+    text-decoration: underline dotted;
+    text-underline-offset: 3px;
   }
 
   figure {

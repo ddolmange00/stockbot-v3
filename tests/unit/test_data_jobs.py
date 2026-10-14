@@ -644,12 +644,19 @@ def test_open_data_hands_each_source_only_its_names(in_process, phase, env_value
     assert sorted(environ) == expected_names
 
 
+def _binary(calls, code=0, output='{"producer": "sec-nport", "exit": 0}'):
+    def run(argv, env, timeout_s):
+        calls.append((list(argv), dict(env)))
+        return code, output
+    return run
+
+
 def test_open_data_sec_phase_leaves_the_quarter_to_the_collector(in_process):
     """DAT-24d: the wrapper used to pass "the quarter before today" (2026q3 on 2026-10-03 = HTTP 404,
     not yet published). Without ``--period`` it now passes none; the collector reads the SEC list."""
     module = _load("open_data")
     calls: list = []
-    base = ["--phase", "us_nport", "--cwd", str(in_process), "--state-dir", str(in_process / "state")]
+    base = ["--phase", "us_fsds", "--cwd", str(in_process), "--state-dir", str(in_process / "state")]
     process = {"SEC_USER_AGENT": "ops x@example.invalid"}
     assert module.main(base, collector=_collector(calls), process_env=process) == 0
     assert "--period" not in calls[0][0] and "--backfill-quarters" not in calls[0][0]
@@ -661,6 +668,37 @@ def test_open_data_sec_phase_leaves_the_quarter_to_the_collector(in_process):
     assert argv[argv.index("--max-quarters") + 1] == "3" and "--period" not in argv
 
 
+def test_open_data_nport_runs_the_rust_producer(in_process):
+    """us_nport = ``stock-filings sec-nport`` (lead 6e 2026-10-15): the quarter flags as given, the
+    User-Agent in the child's environment (never its command line), the child's lines in the job log, its exit
+    code the phase's; no executable = nothing read (2)."""
+    module = _load("open_data")
+    calls: list = []
+    agent = "ops-contact x@example.invalid"
+    base = ["--phase", "us_nport", "--cwd", str(in_process), "--state-dir", str(in_process / "state"),
+            "--env-file", str(in_process / "missing.env")]  # fmt: skip
+    process = {"SEC_USER_AGENT": agent, "PATH": "p"}
+    assert module.main(base, binary=_binary(calls), process_env=process) == 0
+    [(argv, env)] = calls
+    assert argv[1:4] == ["sec-nport", "--data-root", "data"]
+    assert "--period" not in argv and "--dry-run" not in argv
+    assert env["SEC_USER_AGENT"] == agent and env["PATH"] == "p"
+    assert agent not in " ".join(argv)
+    calls.clear()
+    args = [*base, "--period", "2026q3", "--max-quarters", "2", "--dry-run", "--data-root", "D"]
+    assert module.main(args, binary=_binary(calls, code=3), process_env=process) == 3
+    argv = calls[0][0]
+    assert argv[argv.index("--period") + 1] == "2026q3" and argv[argv.index("--data-root") + 1] == "D"
+    assert argv[argv.index("--max-quarters") + 1] == "2" and argv[-1] == "--dry-run"
+    [log] = (in_process / "state" / "logs" / "open_data").glob("*.log")
+    text = log.read_text(encoding="utf-8")
+    assert '{"producer": "sec-nport", "exit": 0}' in text and "sec-nport exit=3" in text
+    assert agent not in text
+    missing = [*base, "--filings-bin", str(in_process / "no.exe")]
+    assert module.main(missing, process_env=process) == 2
+    assert "executable not found" in log.read_text(encoding="utf-8")
+
+
 def test_open_data_takes_a_name_the_file_lacks_from_the_process_environment(in_process):
     """2026-10-03 첫 실행: ``us_fsds``/``us_nport`` 가 ``names loaded []`` 로 SEC_USER_AGENT 없이 돌았다 — 그 이름은
     ``trade.env`` 줄이 아니라 사용자 환경변수였고(기존 SEC 수집기는 ``os.environ`` + env-file 로 읽는다), 래퍼는 파일만 봤다."""
@@ -669,7 +707,7 @@ def test_open_data_takes_a_name_the_file_lacks_from_the_process_environment(in_p
     calls: list = []
     agent = "ops-contact x@example.invalid"
     code = module.main(
-        ["--phase", "us_nport", "--cwd", str(in_process), "--env-file", str(env),
+        ["--phase", "us_fsds", "--cwd", str(in_process), "--env-file", str(env),
          "--state-dir", str(in_process / "state"), "--period", "2026q2"],
         collector=_collector(calls),
         process_env={"SEC_USER_AGENT": agent, "KIS_APP_KEY": "proc", "ALPHA_VANTAGE_API_KEY": "x"},

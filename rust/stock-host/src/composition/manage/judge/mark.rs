@@ -23,9 +23,7 @@ use stock_domain::numeric::Price;
 use stock_domain::time::Pit4;
 use stock_features::DecisionPrice;
 use stock_judge::machines::{Exit, Extended, ExtendedState};
-use stock_judge::{
-    Machine, MachineDecisions, Outcome, RaiseContext, Subject, Verb, decide_batch, settle,
-};
+use stock_judge::{Machine, MachineDecisions, Outcome, RaiseContext, Subject, Verb, settle};
 use stock_position::policies::focus::Observation;
 use stock_position::{ExitReason, PositionPhase, Rule};
 
@@ -38,7 +36,7 @@ use super::effect::{self, Feed, Issuer, Sell, Under};
 use super::lot::LotCtx;
 use super::memory::{exit_state, extended_state, set_exit_state, set_extended_state};
 use super::request::{SellClass, SellOrigin, SellRequest};
-use super::{LotLanes, hold_unjudged, lot_sources, matrix};
+use super::{LotLanes, decide_lot, hold_unjudged, lot_sources, matrix};
 
 /// The exit machine on `mark` for `lot`, and its sell (module doc).
 pub(in crate::composition::manage) fn mark_tick(
@@ -126,7 +124,7 @@ pub(in crate::composition::manage) fn mark_tick(
         && !suspected
         && judge.matching_ok
         && extended_before == ExtendedState::BreachedUnorderable;
-    let (decisions, reopened) = {
+    let (decided, reopened) = {
         let ctx = LotCtx {
             lot,
             package,
@@ -158,13 +156,16 @@ pub(in crate::composition::manage) fn mark_tick(
             sources,
             now,
         )?;
-        let decisions = decide_batch(
+        let decided = decide_lot(
+            &work.traces,
+            lot,
             &judgment.set().exit,
-            &[Subject {
+            Subject {
                 state: before,
                 event: Some("mark".to_owned()),
-            }],
+            },
             &judged.atoms,
+            now,
         )?;
         let reopened = if reopen {
             const EVENT: &str = "first_regular_mark";
@@ -177,25 +178,22 @@ pub(in crate::composition::manage) fn mark_tick(
                 sources,
                 now,
             )?;
-            decide_batch(
+            Some(decide_lot(
+                &work.traces,
+                lot,
                 &judgment.set().extended,
-                &[Subject {
+                Subject {
                     state: extended_before,
                     event: Some(EVENT.to_owned()),
-                }],
+                },
                 &judged.atoms,
-            )?
-            .into_iter()
-            .next()
+                now,
+            )?)
         } else {
             None
         };
-        (decisions, reopened)
+        (decided, reopened)
     };
-    let decided = decisions
-        .into_iter()
-        .next()
-        .ok_or(ManageError::Internal("an exit decision for no lot"))?;
     hold_unjudged(work, lot, Cause::Lattice, &decided);
     if let Some(reopened) = &reopened {
         hold_unjudged(work, lot, Cause::Lattice, reopened);

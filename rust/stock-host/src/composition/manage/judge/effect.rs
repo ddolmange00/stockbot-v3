@@ -53,8 +53,8 @@ use super::super::{
     AccountGates, AddPrefix, Added, CancelReason, Cause, Decision, HoldEvidence, HoldReason,
     HumanSell, InstrumentGates, IssueContext, LADDER_LEG_PARTIAL, LAST_MINUTE, ManageError,
     ManageGates, ManageOutput, ManagedLot, ShortLeg, Work, absorb, absorb_noting, arms,
-    backoff_holds, cancel_first, emit_add, emit_exit, escalate, feed_price, hold, hold_with,
-    observation, pm_link, reduce, vi_add_hold, withdrawable,
+    backoff_holds, cancel_first, emit_add, emit_exit, escalate, exit_backed_off, feed_price, hold,
+    hold_with, human_backed_off, observation, pm_link, reduce, vi_add_hold, withdrawable,
 };
 use super::request::{
     AddRequest, RaiseRequest, Request, RequestCtx, SellClass, SellOrigin, SellRequest,
@@ -266,10 +266,20 @@ pub(super) fn sell(
         return exit(work, lot, sell, under).map(|()| true);
     }
     let armed = lot.state.protection_due_ns().is_some();
-    let backoff = if sell.request.class == SellClass::Protective {
+    // A person's command its own refused sell holds — that command only, and inside its wait it
+    // lifts no park of the lot's (lead 6e 10-15, L1 · L2: `human_back_off`); the system's
+    // discretionary exit, its cause's refused sell (`exit_back_off`).
+    let own = match &sell.issuer {
+        Issuer::Human(command, _) => human_backed_off(lot, command, under.now),
+        Issuer::Machine | Issuer::Filing(_) if sell.request.class == SellClass::Discretionary => {
+            exit_backed_off(lot, sell.request.cause, under.now)
+        }
+        Issuer::Machine | Issuer::Filing(_) | Issuer::HumanTp(_) => None,
+    };
+    let backoff = if own.is_none() && sell.request.class == SellClass::Protective {
         backoff_holds(lot, &under.context, under.now, sell.request.human)
     } else {
-        None
+        own
     };
     let (gated, unknowns) = gate(
         work,
@@ -289,6 +299,16 @@ pub(super) fn sell(
         } => {
             if let Some(first) = first {
                 cancel_first(work, lot, first)?;
+            }
+            // A protective sell waiting on a working one keeps the pair's take-profit touch
+            // order from going back in front of it (safety audit #6 LOW-1, `take_profit`).
+            if sell.request.class == SellClass::Protective
+                && matches!(
+                    reason,
+                    HoldReason::ExitWorking | HoldReason::ProtectionOverdue
+                )
+            {
+                lot.memory.protect_waiting_ns = Some(under.now);
             }
             hold_with(work, lot, cause, reason, detail);
             if fed_when_held(sell.feed, sell.price, matching, armed, Some(reason)) {
@@ -906,6 +926,9 @@ fn exit(
 ) -> Result<(), ManageError> {
     let cause = sell.request.cause;
     lot.memory.last_hold = None;
+    if sell.request.class == SellClass::Protective {
+        lot.memory.protect_waiting_ns = None;
+    }
     let (actor, class) = match sell.issuer {
         Issuer::Machine => (ActionActor::Auto, PriorityClass::Position),
         Issuer::HumanTp(_) => (ActionActor::Human, PriorityClass::Position),

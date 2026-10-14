@@ -82,10 +82,11 @@
 //! runner, `gate::refused_this_session`); a Shadow batch's broker-truth and
 //! quote refusals within [`TRUTH_HOLD_NS`] of the first are held
 //! ([`PlanBatch::held`], [`GateInput::holds`]) instead of written. A defect
-//! of the gate on one draft — the planner's check and the table disagree, or
-//! the table decided what the planner cannot apply — refuses that draft
-//! alone (`PLAN_GATE_PARITY`, `PLAN_GATE_DEFECT`, [`PlanBatch::defects`]); the
-//! batch plans on (§7 F-7).
+//! of the gate on one draft — the table decided what the planner cannot
+//! apply — refuses that draft alone (`PLAN_GATE_DEFECT`,
+//! [`PlanBatch::defects`]); the batch plans on (§7 F-7). The state columns'
+//! records are worded from the feature layer's own matrix (`gate.rs`), never
+//! from a second reading here.
 //!
 //! `WAVE2_CONTRACT` §6's sizing chain names `CAPITAL_DENY` for every size below
 //! one share; a size the ADV clip leaves below one share is refused
@@ -466,11 +467,10 @@ use stock_strategy::swing_ladder::{
     plan_profile_ladder_on, plan_setup_ladder_on, plan_starter_ladder,
 };
 
-use super::disclosure::DisclosureGate;
 use super::manage::{LadderOrigin, PlannedRung, StarterPlan};
 use super::scan::{EntryIntentDraft, read_set_refs};
 use super::setup_priority::{PriorityRow, PriorityStatus, SetupPriorityTable, planner_row};
-use super::vi::{ViHold, ViState, ViUnknown, vi_hold};
+use super::vi::ViState;
 use crate::execution::{AllocationCommit, BrokerTruthStamp, CapitalView, ExecutionPlan, KillView};
 
 pub(in crate::composition) mod arbitration;
@@ -715,12 +715,6 @@ pub struct PlanAccount {
     pub clock_blocks_new_risk: bool,
     /// The host is draining.
     pub draining: bool,
-    /// Instruments whose broker truth is `MATCHED` and valid now.
-    pub fresh_instruments: BTreeSet<String>,
-    /// The account's broker truth rows as stamped
-    /// ([`CapitalView::broker_truth`]): only the wording of a refusal on an
-    /// instrument outside `fresh_instruments`; `None` when not read.
-    pub broker_truth: Option<BTreeMap<String, BrokerTruthStamp>>,
     /// Instruments held or with a working BUY.
     pub occupied_instruments: BTreeSet<String>,
     /// Every intent id registered for the account.
@@ -837,8 +831,6 @@ impl PlanAccount {
             paused: view.paused,
             clock_blocks_new_risk: view.clock_blocks_new_risk,
             draining: view.draining,
-            fresh_instruments: view.fresh_instruments.clone(),
-            broker_truth: view.broker_truth.clone(),
             occupied_instruments: view.occupied_instruments.clone(),
             registered_intents: view.registered_intents.clone(),
             capital_base_evidence,
@@ -939,8 +931,6 @@ pub struct InstrumentFacts {
     /// The decided §3-2 grade (`HIDDEN_GEM.GRADE`) at the instant, when one
     /// is; sizes a `TARGET_WEIGHT` tranche.
     pub hidden_gem_grade: Option<Grade>,
-    /// The A11 disclosure gate at the instant (`disclosure::entry_gate`).
-    pub disclosure: DisclosureGate,
     /// The A16 designation gate at the instant (`runner_inputs.rs`).
     pub designation: DesignationGate,
     /// The `STRATEGY.md` §5-3 axes' inputs at the instant (module doc,
@@ -1500,7 +1490,7 @@ pub struct PlanBatch {
     /// releases them, in draft order.
     pub released: Vec<(CandidateId, String)>,
     /// The drafts a defect of the gate refused (module doc, "The table
-    /// decides"): the defect's code (`PLAN_GATE_PARITY`, `PLAN_GATE_DEFECT`)
+    /// decides"): the defect's code (`PLAN_GATE_DEFECT`)
     /// and its row's condition, for the operator — each is also the draft's
     /// row and release, in draft order.
     pub defects: Vec<(CandidateId, &'static str, String)>,
@@ -2817,8 +2807,8 @@ fn prepare<'a>(
     let facts = input.market.instruments.get(candidate.instrument_id());
     let quality = facts.map_or(Quality::Missing, |facts| {
         worse_of(
-            event_age(facts.last_market_event_ns, now).0,
-            quote_state(facts.quote, input, now).0,
+            event_quality(facts.last_market_event_ns, now),
+            quote_quality(facts.quote, input, now),
         )
     });
     let usable = usability(
@@ -3130,83 +3120,43 @@ fn standing(
     None
 }
 
-/// The market event's quality at `now` and, when it refuses, why.
-fn event_age(last_event_ns: Option<i64>, now: i64) -> (Quality, Option<String>) {
+/// The market event's quality at `now`: the draft's quality, every refusal's
+/// (the gate's `g14e` refuses it on the feature layer's `market_event_age_ns`
+/// and words it from there, `gate.rs`).
+fn event_quality(last_event_ns: Option<i64>, now: i64) -> Quality {
     let Some(last) = last_event_ns else {
-        return (
-            Quality::Missing,
-            Some("no market event observed".to_string()),
-        );
+        return Quality::Missing;
     };
     let age = i128::from(now) - i128::from(last);
     if age < 0 {
-        (
-            Quality::Missing,
-            Some(format!(
-                "market event at {last} is after the decision instant"
-            )),
-        )
+        Quality::Missing
     } else if age >= i128::from(ENTRY_BLOCK_TIER_NS) {
-        (
-            Quality::Stale,
-            Some(format!(
-                "market event {age}ns old, new risk stops at {ENTRY_BLOCK_TIER_NS}ns (STRATEGY.md §8)"
-            )),
-        )
+        Quality::Stale
     } else {
-        (Quality::Healthy, None)
+        Quality::Healthy
     }
 }
 
-/// The quote's quality at `now` and, when it refuses, why — preflight check
-/// 13's order for an order that is not a protective exit: age first, then
-/// quality. A replay without a quote is `HEALTHY` with nothing to use: the
-/// spread is not observed. Each refusal's condition leads with its code
-/// (`QUOTE_ABSENT` · `QUOTE_AHEAD` · `QUOTE_STALE` · `QUOTE_UNHEALTHY`): the
-/// runner holds a trigger refused for an absent, stale or unhealthy book and
-/// judges it again on the pending book (`runner.rs` `hold_for_truth`, CODEMAP A8).
-fn quote_state(
-    quote: Option<PreflightQuote>,
-    input: &PlanInput<'_>,
-    now: i64,
-) -> (Quality, Option<String>) {
+/// The quote's quality at `now` — preflight check 13's order for an order
+/// that is not a protective exit: age first, then quality. A replay without a
+/// quote is `HEALTHY` with nothing to use: the spread is not observed. The
+/// draft's quality, every refusal's (the gate's `g15*` refuse it on the
+/// feature layer's `quote_state` and word it from there, `gate.rs`).
+fn quote_quality(quote: Option<PreflightQuote>, input: &PlanInput<'_>, now: i64) -> Quality {
     let Some(quote) = quote else {
         return if input.mode == ExecutionMode::Replay {
-            (Quality::Healthy, None)
+            Quality::Healthy
         } else {
-            (
-                Quality::Missing,
-                Some("QUOTE_ABSENT: quote absent".to_string()),
-            )
+            Quality::Missing
         };
     };
     let age = i128::from(now) - i128::from(quote.as_of_ns());
-    let tolerance = input.policy.quote_max_age_ns;
     if age < 0 {
-        (
-            Quality::Missing,
-            Some(format!(
-                "QUOTE_AHEAD: quote as of {} is after the decision instant",
-                quote.as_of_ns()
-            )),
-        )
-    } else if age > i128::from(tolerance) {
-        (
-            Quality::Stale,
-            Some(format!(
-                "QUOTE_STALE: quote {age}ns old, the venue's preflight accepts {tolerance}ns"
-            )),
-        )
-    } else if quote.quality() != Quality::Healthy {
-        (
-            quote.quality(),
-            Some(format!(
-                "QUOTE_UNHEALTHY: quote quality {}",
-                quote.quality().code()
-            )),
-        )
+        Quality::Missing
+    } else if age > i128::from(input.policy.quote_max_age_ns) {
+        Quality::Stale
     } else {
-        (Quality::Healthy, None)
+        quote.quality()
     }
 }
 
@@ -3315,21 +3265,29 @@ fn trigger_size(
     }
 }
 
+/// The base of every broker-truth refusal's words: `instrument` and the
+/// decision instant (this and the gate's `g11*` records, `gate.rs`).
+fn truth_base(instrument: &str, now: i64) -> String {
+    format!("broker truth of {instrument} is not MATCHED and valid at {now}")
+}
+
 /// Why the broker truth of `instrument` does not admit new risk at `now`, as
 /// a `SAFETY_DENY` condition — the wording only: the refusal itself is the
-/// instrument's absence from `fresh_instruments`. With the account's truth
+/// instrument's absence from [`CapitalView::fresh_instruments`]. With the account's truth
 /// rows read: `TRUTH_MISSING` (no answer on record), `TRUTH_LAPSED` (a
 /// `MATCHED` answer whose window `now` is outside), `TRUTH_DIVERGED` /
 /// `TRUTH_RECOVERING` (the row's state), the row's own `observed_at` and
 /// `valid_until` and the decision's `now` stated as stamped, never as a
 /// computed age, so the no-trade row can be audited against
-/// `execution_truth`. Without them (`None`), the plain wording.
+/// `execution_truth`. Without them (`None`), the plain wording. A person's
+/// new risk (`runner.rs` `NEW_RISK_NOT_READY`); an entry's words are the
+/// gate's, from the feature layer's explanation.
 pub(crate) fn truth_condition(
     instrument: &str,
     rows: Option<&BTreeMap<String, BrokerTruthStamp>>,
     now: i64,
 ) -> String {
-    let base = format!("broker truth of {instrument} is not MATCHED and valid at {now}");
+    let base = truth_base(instrument, now);
     let Some(rows) = rows else {
         return base;
     };
@@ -3389,19 +3347,6 @@ fn session_refusal(entry: &Prepared<'_>, facts: &InstrumentFacts, now: i64) -> O
         None => format!("the calendar has no session verdict at {now}"),
     };
     Some(entry.refusal(Gate::Instrument, NoTradeReason::SafetyDeny, condition))
-}
-
-/// Gate 3's broker truth (`g11*`): `MATCHED` and valid at `now`
-/// (`fresh_instruments`), else refused in [`truth_condition`]'s words.
-fn truth_refusal(entry: &Prepared<'_>, account: &PlanAccount, now: i64) -> Option<Refusal> {
-    let instrument = entry.instrument.as_str();
-    (!account.fresh_instruments.contains(instrument)).then(|| {
-        entry.refusal(
-            Gate::Instrument,
-            NoTradeReason::SafetyDeny,
-            truth_condition(instrument, account.broker_truth.as_ref(), now),
-        )
-    })
 }
 
 /// Gate 3's held instrument (`g12a`).
@@ -3464,116 +3409,6 @@ fn stop_refusal(entry: &Prepared<'_>, usable: &Usable<'_>) -> Option<Refusal> {
             ),
         )
     })
-}
-
-/// A11 공시 하드블록 (`g13ea`, `g13eb`; `disclosure.rs`, every package).
-fn disclosure_refusal(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Refusal> {
-    match &facts.disclosure {
-        DisclosureGate::NotApplicable | DisclosureGate::Clear { .. } => None,
-        DisclosureGate::Blocked { source, hit } => Some(entry.refusal(
-            Gate::Instrument,
-            NoTradeReason::SafetyDeny,
-            format!(
-                "DISCLOSURE_BLOCK: {} in {source} (A11 HARD_GATE)",
-                hit.describe()
-            ),
-        )),
-        DisclosureGate::Unknown { reason } => Some(Refusal::new(
-            Gate::Instrument,
-            NoTradeReason::DataNotReady,
-            Quality::Missing,
-            format!("DISCLOSURE_UNKNOWN: {reason} (A11 HARD_GATE)"),
-        )),
-    }
-}
-
-/// `STRATEGY.md` §2 종목 상태 · §5-1 A16 (`g13ec`, `g13ed`): a replay with no
-/// observation at all passes (`designation_unobserved`).
-fn designation_refusal(
-    entry: &Prepared<'_>,
-    facts: &InstrumentFacts,
-    mode: ExecutionMode,
-) -> Option<Refusal> {
-    match &facts.designation {
-        DesignationGate::NotApplicable | DesignationGate::Clear { .. } => None,
-        DesignationGate::Blocked {
-            blocks,
-            observed_ns,
-        } => Some(entry.refusal(
-            Gate::Instrument,
-            NoTradeReason::SafetyDeny,
-            format!(
-                "DESIGNATION_BLOCK: {} (KRX designation observed at {observed_ns}; \
-                 §2 · §5-1 A16 HARD_GATE)",
-                blocks.join(",")
-            ),
-        )),
-        DesignationGate::Unknown {
-            observed: false, ..
-        } if mode == ExecutionMode::Replay => None,
-        DesignationGate::Unknown { reason, .. } => Some(Refusal::new(
-            Gate::Instrument,
-            NoTradeReason::DataNotReady,
-            Quality::Missing,
-            format!("DESIGNATION_UNKNOWN: {reason} (§5-1 A16 HARD_GATE)"),
-        )),
-    }
-}
-
-/// The market event (`g14e`, [`event_age`]).
-fn event_refusal(facts: &InstrumentFacts, now: i64) -> Option<Refusal> {
-    let (quality, condition) = event_age(facts.last_market_event_ns, now);
-    condition.map(|condition| {
-        Refusal::new(
-            Gate::Instrument,
-            NoTradeReason::DataNotReady,
-            quality,
-            condition,
-        )
-    })
-}
-
-/// The quote (`g15e*`, [`quote_state`]).
-fn quote_refusal(facts: &InstrumentFacts, input: &PlanInput<'_>, now: i64) -> Option<Refusal> {
-    let (quality, condition) = quote_state(facts.quote, input, now);
-    condition.map(|condition| {
-        Refusal::new(
-            Gate::Instrument,
-            NoTradeReason::DataNotReady,
-            quality,
-            condition,
-        )
-    })
-}
-
-/// `STRATEGY.md` §5-1 X-3 (`g16e*`): the trigger is held, not reshaped — the
-/// release leaves the entry at `WATCH`, and a later trigger is judged again; a
-/// replay with no VI recorded at all passes (`vi_unobserved`).
-fn vi_refusal(
-    entry: &Prepared<'_>,
-    facts: &InstrumentFacts,
-    mode: ExecutionMode,
-    now: i64,
-) -> Option<Refusal> {
-    match vi_hold(facts.vi, now) {
-        None => None,
-        Some(ViHold::Unknown(ViUnknown::NoSource | ViUnknown::NoObservation))
-            if mode == ExecutionMode::Replay =>
-        {
-            None
-        }
-        Some(hold @ ViHold::Unknown(_)) => Some(Refusal::new(
-            Gate::Instrument,
-            NoTradeReason::DataNotReady,
-            Quality::Missing,
-            hold.condition(now),
-        )),
-        Some(hold) => Some(entry.refusal(
-            Gate::Instrument,
-            NoTradeReason::SafetyDeny,
-            hold.condition(now),
-        )),
-    }
 }
 
 /// A replay passed the A16 gate with no designation recorded (gate 3).
@@ -6053,8 +5888,8 @@ fn prepare_starter<'a>(
     let facts = input.market.instruments.get(candidate.instrument_id());
     let quality = facts.map_or(Quality::Missing, |facts| {
         worse_of(
-            event_age(facts.last_market_event_ns, now).0,
-            quote_state(facts.quote, input, now).0,
+            event_quality(facts.last_market_event_ns, now),
+            quote_quality(facts.quote, input, now),
         )
     });
     let usable = usability(

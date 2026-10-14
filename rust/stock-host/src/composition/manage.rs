@@ -152,6 +152,7 @@
 //! | quote stale or unhealthy | passes | `QUOTE_UNUSABLE` | `QUOTE_UNUSABLE` | passes |
 //! | another sell of the account and instrument working | `EXIT_WORKING`, resting take-profits asked to cancel first; 10 s past the protection deadline `PROTECTION_OVERDUE`, escalated once with the working sells (audit #5 HIGH-3) | `EXIT_WORKING` | `EXIT_WORKING` | passes |
 //! | a protective sell was refused and its backoff runs | `REISSUE_BACKOFF` (the refusal as detail) | passes | passes | passes |
+//! | a discretionary exit of the same cause was refused and its wait runs | passes | `REISSUE_BACKOFF` (the refusal as detail) | passes | passes |
 //! | a protective sell issued under a lock ([`ProtectionLock`]: a halt, a VI single-price call, a KR mark at the 하한가) was refused | `FAILED_TO_EXECUTE_PROTECTION` recorded once (`<lock>: <refusal>`), no fill invented; issued again on the first decision the lock has cleared (IN-0064) | passes | passes | passes |
 //! | the lot holds more than the durable lot ledger | cut to the ledger's quantity; none there: held — `LEDGER_BEHIND` escalated once | `LEDGER_BEHIND` | `LEDGER_BEHIND` when the take-profit exceeds the ledger | passes |
 //! | `ACCUMULATE` lot | `NO_STOP_ACCUMULATE` | ← | ← | ← |
@@ -210,6 +211,33 @@
 //! instrument's truth back to `RECOVERING` until its reconcile
 //! (`execution/driver.rs`), and a reconcile does not answer a stale
 //! revision.
+//!
+//! A person's protective command waits on its own (lead 6e 10-15, S1 · L1 ·
+//! L2). A sell answering it — their market sell or their priced one — that
+//! preflight or the venue refused never backs the lot's protection off: the
+//! system's protective sell need not meet that refusal (a `BUY` a person
+//! placed refuses their sell, `OPPOSITE_BUY_KEPT`, and the system's
+//! protective exit cancels it), and backs itself off on its own refusal. The
+//! command is acted on again after the same doubling wait, counted over its
+//! own sells' refusals in a row — a lot-revision refusal the first time at
+//! once — ended when the venue takes one of its sells or the lot fills, each
+//! repeat escalated once (`REISSUE_BACKOFF`); a refusal the same exit would
+//! meet again (`NON_RETRYABLE`) parks the command for the rest of its life
+//! (`FAILED_TO_EXECUTE_PROTECTION`, once) — a person acts with a new command
+//! once it resolved. Inside its wait the command lifts no park of the lot's;
+//! [`ManageRuntime::protect_refusal`] states what it waits on.
+//!
+//! The system's discretionary exit (a full `EXIT` of a non-protective cause:
+//! the anticipatory stop, `EXIT_BY_AVG`, a starter's invalidation) waits on
+//! its own cause the same way (lead 6e 10-15): refused — a `BUY` a person
+//! placed works on the pair (`OPPOSITE_BUY_KEPT`), or anything else — a sell
+//! of that cause is not decided again before the doubling wait runs out
+//! (the rows that keep it wanted re-sell on every print), counted over that
+//! day's refusals in a row, ended when the venue takes one or the lot fills;
+//! one the same exit would meet again (`NON_RETRYABLE`) waits for the lot's
+//! shares to change. The episode is escalated once (`REISSUE_BACKOFF`): at
+//! once when a person's `BUY` holds it or it parks — a person acts — else
+//! when it repeats. The protective column is never held for it.
 //!
 //! # Unknown broker truth
 //!
@@ -397,7 +425,7 @@
 //!
 //! | rule | when | fires | legacy |
 //! |---|---|---|---|
-//! | US 계획 target 도달 (`TARGET_REACHED`) | on a US bar decision whose lattice did not hit the stop (③ first), before everything else it decides | the decidable close ≥ the target; a scenario without one (the S04 factory's `target = NONE`) never | `UsShadowBook._manage_one` step 2 (`last >= target`, filled there at the target; a `MARKET` sell here) |
+//! | US 계획 target 도달 (`TARGET_REACHED`) — **retired** (정민님 10-06 고정 익절 폐지, lead 6e 10-15: no judgment table emits it; the code stays readable on old tape rows) | on a US bar decision whose lattice did not hit the stop (③ first), before everything else it decides | the decidable close ≥ the target; a scenario without one (the S04 factory's `target = NONE`) never | `UsShadowBook._manage_one` step 2 (`last >= target`, filled there at the target; a `MARKET` sell here) |
 //! | ① 선제손절 (`ANTICIPATORY_STOP`) | on a bar decision whose lattice sent nothing but a raise or an add | the decision's own close is the [`ANTICIPATORY_CONFIRM_POLLS`]th or later in a row under the level (`below_streak`, counted as above) ∧ the session's `tick_rvol` — decidable — ≥ [`ANTICIPATORY_RVOL_MIN`]; an unknown RVOL holds | `anticipatory_exit.evaluate_anticipatory_exit` (`AnticipatoryParams` 3 · 1.5) |
 //! | ③ 종가확정 이탈 (`CLOSE_CONFIRM_BREAK`; a `SWING_PM_V3` lot's is the `X` confirmation, "Invalidation model") | every tick of the KR closing-auction window — the dated closing call auction up to its completion, 15:20–15:30 on a regular day, while orders match — on the instrument's latest print of the same trading day ([`ManageRuntime::on_close_confirm`]) | `print < level × (1 − 0.5 %)`, the legacy `decide_support_lost` in `f64` | `close_confirm_break.close_confirm_window_due` + `decide_support_lost(…, CloseConfirmParams.break_buffer_pct)` |
 //!
@@ -653,7 +681,7 @@ pub use sidecar::{
     SIDECAR_ALREADY_CONVERTED, SIDECAR_CONVERTED, SIDECAR_JUDGE, SIDECAR_LEGACY, SidecarConversion,
     SidecarRefusal, convert_sidecar,
 };
-pub use view::{FREEZE_CLEAR, FREEZE_FROZEN, FREEZE_MACHINE, LotFreeze};
+pub use view::{FREEZE_CLEAR, FREEZE_FROZEN, FREEZE_MACHINE, LotFreeze, LotTraces, Trace};
 
 // ── constants ────────────────────────────────────────────────────────────────
 
@@ -669,6 +697,15 @@ pub const PM_PROTECTION_MS: u32 = 1_000;
 /// the deadline is stuck. The hold is the same before and after — the sell goes the moment the
 /// cancel is acknowledged.
 pub const PROTECTION_OVERDUE_GRACE_MS: u32 = 10_000;
+
+/// How long after a protective sell was last held behind a working sell a take-profit touch
+/// order of its account and instrument is not sent (safety audit #6 LOW-1, lead 6e 10-15): a
+/// person's protective command and a filing's sell are presented again on every call, so the
+/// wait is refreshed while they wait and the touch order cannot take the shares back between
+/// a cancel-first's acknowledgement and the protective sell. `[U]` prior: thirty seconds — many
+/// ticks, so one slow tick does not lift it; an episode that ended without a sell (its command
+/// expired) delays the line at most this long, never locks it.
+pub const PROTECT_WAITING_NS: i64 = 30_000_000_000;
 
 /// First wait before a protective sell refused at preflight or by the broker
 /// is issued again, in milliseconds; each further refusal doubles it up to
@@ -945,9 +982,9 @@ pub enum HoldReason {
     /// Audit #5 HIGH-3 (lead 6e 10-15, gate `g17d`): the protective sell is still held behind a
     /// working sell of its account and instrument [`PROTECTION_OVERDUE_GRACE_MS`] past its
     /// protection deadline — the wait `EXIT_WORKING` is until then, escalated: recorded once,
-    /// the working sells and their cancels as detail. The resting take-profits are asked to cancel first as at
-    /// `g17p`, and an attempt whose answer was lost is asked again once the broker's order
-    /// detail finds the order open (`OrderTrack::cancel_sent`).
+    /// the working sells and their cancels as detail. The resting sells are asked to cancel
+    /// first as at `g17p`; an attempt whose answer was lost is execd's to drive again, never
+    /// asked a second time here (safety audit #6 HIGH-1).
     #[serde(rename = "PROTECTION_OVERDUE")]
     ProtectionOverdue,
     /// The judgment layer could not decide: a row of a machine or of the gate stopped at an
@@ -1381,6 +1418,12 @@ pub enum CancelReason {
     /// bid touches the line.
     #[serde(rename = "HUMAN_TP_UNTOUCHED")]
     HumanTpUntouched,
+    /// The bid under a person's take-profit line is unknown while its touch order works — no
+    /// usable quote or book (§9-3, safety audit #6 MED-2): the order is withdrawn fail-closed,
+    /// so the broker-side backup stop gets its shares back, and the line is watched again once
+    /// a bid is known.
+    #[serde(rename = "HUMAN_TP_UNQUOTED")]
+    HumanTpUnquoted,
     /// A person moved their take-profit's line (`TP_LINE`, or `ORDER_MODIFY` of its touch
     /// order): the touch order at the old line is withdrawn; the new line is watched.
     #[serde(rename = "HUMAN_TP_MOVED")]
@@ -1393,7 +1436,7 @@ pub enum CancelReason {
 
 impl CancelReason {
     /// Every reason, for the code a table row names.
-    pub const ALL: [CancelReason; 21] = [
+    pub const ALL: [CancelReason; 22] = [
         CancelReason::KillRestingBuy,
         CancelReason::DrainRestingBuy,
         CancelReason::ExitWithdrawsBuy,
@@ -1413,6 +1456,7 @@ impl CancelReason {
         CancelReason::HumanCancel,
         CancelReason::HumanModify,
         CancelReason::HumanTpUntouched,
+        CancelReason::HumanTpUnquoted,
         CancelReason::HumanTpMoved,
         CancelReason::HumanTpRetired,
     ];
@@ -1439,6 +1483,7 @@ impl CancelReason {
             CancelReason::HumanCancel => "HUMAN_CANCEL",
             CancelReason::HumanModify => "HUMAN_MODIFY",
             CancelReason::HumanTpUntouched => "HUMAN_TP_UNTOUCHED",
+            CancelReason::HumanTpUnquoted => "HUMAN_TP_UNQUOTED",
             CancelReason::HumanTpMoved => "HUMAN_TP_MOVED",
             CancelReason::HumanTpRetired => "HUMAN_TP_RETIRED",
         }
@@ -2778,8 +2823,8 @@ struct OrderTrack {
     /// A cancel is wanted, and why.
     cancel_wanted: Option<CancelReason>,
     /// A cancel attempt is in flight — sent here or seen by execd — and the
-    /// venue has not refused it, nor has the broker's order detail found the
-    /// order open with no cancel pending since (its answer lost, audit #5 HIGH-3).
+    /// venue has not refused it. An attempt whose answer was lost stays in
+    /// flight: execd re-drives it (safety audit #6 HIGH-1).
     cancel_sent: bool,
     /// The fills the order's latest reconciliation counted in its cumulative:
     /// the named `Fill`s execd replays right after it restate shares already
@@ -3079,6 +3124,45 @@ struct Reissue {
     cause: Cause,
 }
 
+/// A person's protective command whose answering sell preflight or the venue refused (module
+/// doc, "Re-issue backoff"; lead 6e 10-15, S1 · L1 · L2): that command's own wait.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProtectRefused {
+    /// The refused sell's intent id.
+    intent_id: String,
+    /// The refusal, as preflight or the broker stated it.
+    refusal: String,
+    /// Refusals of the command's sells in a row: ended when the venue takes one, or the lot
+    /// fills.
+    refusals: u32,
+    /// The command is not acted on again before this instant (`i64::MAX`: parked, a refusal
+    /// the same exit would meet again — [`NON_RETRYABLE`]).
+    retry_at_ns: i64,
+}
+
+/// The system's discretionary exit of one cause that preflight or the venue refused (module
+/// doc, "Re-issue backoff"; lead 6e 10-15): that cause's own wait.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExitRefused {
+    /// The refused sell's intent id.
+    intent_id: String,
+    /// The refusal, as preflight or the broker stated it.
+    refusal: String,
+    /// Refusals of the cause's sells in a row on `date`: ended when the venue takes one, or the
+    /// lot fills.
+    refusals: u32,
+    /// The market-local date the refused sell was decided on: another day counts afresh.
+    date: NaiveDate,
+    /// No sell of the cause is decided before this instant (`i64::MAX`: parked, a refusal the
+    /// same exit would meet again — until the lot's shares change).
+    retry_at_ns: i64,
+    /// The episode was escalated — once. Absent while not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    escalated: bool,
+}
+
 /// A recorded hold, so the same one is not recorded twice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -3132,7 +3216,8 @@ pub struct ManageMemory {
     last_hold: Option<HoldMark>,
     /// Human protective commands acted on, each with the sell that answers
     /// it; a command whose sell ends unfilled is dropped from here and acted
-    /// on again when the runner presents it. Absent while none (the judgment layer's shape keeps
+    /// on again when the runner presents it — one whose sell was refused, after its own wait
+    /// (`protect_refused`). Absent while none (the judgment layer's shape keeps
     /// it as it is, design §12-1 C); a document without it reads as none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     protect_commands: BTreeMap<String, String>,
@@ -3287,6 +3372,20 @@ pub struct ManageMemory {
     /// cleared once a write splits again. Absent while false.
     #[serde(default, skip_serializing_if = "is_false")]
     sidecar_contained: bool,
+    /// When a protective sell of this lot was last held behind a working sell (`EXIT_WORKING`,
+    /// `PROTECTION_OVERDUE`; safety audit #6 LOW-1): a take-profit touch order of the pair waits
+    /// [`PROTECT_WAITING_NS`] from it; cleared when a protective sell goes. Absent while none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    protect_waiting_ns: Option<i64>,
+    /// A person's protective command whose answering sell was refused, by command id (module
+    /// doc, "Re-issue backoff"; lead 6e 10-15): what it waits on, never the lot's protection.
+    /// A lot's protective commands come one at a time, so at most its latest. Absent while none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    protect_refused: BTreeMap<String, ProtectRefused>,
+    /// The system's discretionary exits refused, by cause code (module doc, "Re-issue backoff";
+    /// lead 6e 10-15): each cause's own wait, never the lot's protection. Absent while none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    exit_refused: BTreeMap<String, ExitRefused>,
 }
 
 /// Who opened a lot (`plan/impl/STAGE-BOUNDARIES.md` §9-3: "lot 에 origin HUMAN|AUTO", lead 6e):
@@ -3332,6 +3431,16 @@ struct HumanTp {
     /// refusal on the day's limits holds all day); a refusal that clears by itself locks nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     refused_on: Option<NaiveDate>,
+    /// Refusals of its touch order in a row for what clears by itself (safety audit #6 LOW-3,
+    /// lead 6e 10-15): the venue's own (`OPPOSITE_ORDER_PENDING`, `NOT_SENT`, a throttle …);
+    /// ended when the venue takes one. Absent while none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    refusals: u32,
+    /// No touch order goes before this instant: the protective re-issue's doubling wait after
+    /// the last of [`HumanTp::refusals`] ([`backoff_wait_ns`], at most
+    /// [`REISSUE_BACKOFF_CAP_MS`]) — the line is never locked by it. Absent while none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retry_at_ns: Option<i64>,
 }
 
 /// What a playbook lot's core invalidation keeps (§19 ⑨, [`invalid_step`]): the scenario's `E`
@@ -3937,6 +4046,11 @@ pub struct ManageRuntime {
     /// [`ManageRuntime::hold_frames`]): the cancels of their lots wait. Not part of a snapshot —
     /// the runner states it at every tick.
     frames_held: BTreeMap<String, String>,
+    /// What the effector kept of each lot's decisions — each machine's last decision and its
+    /// waits (`judge_view`, design §14-2 G13; view.rs, "Last decision and waits"), by position
+    /// id. Not part of a snapshot nor of the lots: the display's, so a wait that moves writes
+    /// no sidecar; a restarted runtime is seeded from what the runner last committed.
+    traces: BTreeMap<String, LotTraces>,
 }
 
 /// Cash each account's buys reserved at one decision instant, notional plus
@@ -3971,6 +4085,7 @@ impl ManageRuntime {
             book: Book::default(),
             tick_cash: None,
             frames_held: BTreeMap::new(),
+            traces: BTreeMap::new(),
         })
     }
 
@@ -4096,37 +4211,13 @@ impl ManageRuntime {
         instrument: &str,
         price: Price,
     ) -> Option<(&'static str, String)> {
-        let held = self.book.lots.values().filter(|lot| {
-            lot.account == *account
-                && lot.instrument() == instrument
-                && !lot.state.phase().is_terminal()
-                && lot.state.qty().raw() > 0
-        });
-        for lot in held {
-            if let Some(due) = lot.state.protection_due_ns() {
-                return Some((
-                    "PROTECTION_DUE",
-                    format!(
-                        "{}'s stop was breached: its protection is due at {due}, no buy beside it",
-                        lot.position_id
-                    ),
-                ));
-            }
-            if let Some(stop) = lot.state.stop()
-                && price.raw() <= stop.raw()
-            {
-                return Some((
-                    "BELOW_INVALIDATION",
-                    format!(
-                        "the price {} is not above {}'s stop {} - the line that invalidates it",
-                        price.raw(),
-                        lot.position_id,
-                        stop.raw()
-                    ),
-                ));
-            }
-        }
-        None
+        pair_buy_refusal_of(
+            self.book
+                .lots
+                .values()
+                .filter(|lot| lot.account == *account && lot.instrument() == instrument),
+            price,
+        )
     }
 
     /// Why the lot `position_id` is leaving (audit #5 MED-1): `LOT_CLOSED`, `LOT_EXITING`,
@@ -4241,6 +4332,21 @@ impl ManageRuntime {
             .protect_commands
             .get(command_id)
             .map(String::as_str)
+    }
+
+    /// What the person's protective command `command_id` on the lot `position_id` waits out
+    /// (module doc, "Re-issue backoff"; lead 6e 10-15): the sell answering it that preflight or
+    /// the venue last refused, and that refusal as recorded — until the venue takes one of its
+    /// sells or the lot fills. `None` while none was refused since.
+    pub fn protect_refusal(&self, position_id: &str, command_id: &str) -> Option<(&str, &str)> {
+        let refused = self
+            .book
+            .lots
+            .get(position_id)?
+            .memory
+            .protect_refused
+            .get(command_id)?;
+        Some((refused.intent_id.as_str(), refused.refusal.as_str()))
     }
 
     /// The §7-1 thresholds of the loaded package `package_hash`, when it is a
@@ -5320,6 +5426,7 @@ impl ManageRuntime {
                 _ => BTreeMap::new(),
             },
             held: BTreeSet::new(),
+            traces: view::Traces::default(),
         };
         call(&mut work)?;
         flush_cancels(&mut work);
@@ -5329,6 +5436,7 @@ impl ManageRuntime {
             mut batch,
             cash_spent,
             live_spent,
+            traces,
             ..
         } = work;
         if let Some(at_ns) = at_ns {
@@ -5371,6 +5479,7 @@ impl ManageRuntime {
             book.issued_seq = cursor;
         }
         self.book = book;
+        self.keep_traces(traces);
         *seq = cursor;
         Ok(batch)
     }
@@ -5410,6 +5519,8 @@ struct Work<'p> {
     /// evaluated a lot and left it out ends its hold episode
     /// ([`contained`]).
     held: BTreeSet<String>,
+    /// What the call's decisions traced, kept once it succeeds ([`ManageRuntime::traces`]).
+    traces: view::Traces,
 }
 
 impl<'p> Work<'p> {
@@ -5524,6 +5635,40 @@ impl<'p> Work<'p> {
             .flat_map(|each| each.memory.exits.iter())
             .find(|(_, ticket)| ticket.order.working() && persons_sell(ticket.cause))
             .map(|(intent, _)| intent.clone())
+    }
+
+    /// What a person's add of `lot` at `price` meets of the other lots of its account and
+    /// instrument (safety audit #6 MED-3, [`pair_buy_refusal_of`]); `lot`'s own stop and breach
+    /// are its add's own checks.
+    fn pair_buy_refusal(&self, lot: &ManagedLot, price: Price) -> Option<(&'static str, String)> {
+        pair_buy_refusal_of(
+            self.book.lots.values().filter(|other| {
+                other.position_id != lot.position_id
+                    && other.account == lot.account
+                    && other.instrument() == lot.instrument()
+            }),
+            price,
+        )
+    }
+
+    /// Whether a protective decision of `lot`'s account and instrument — `lot` itself (out of
+    /// the book) and every other lot — waits now (safety audit #6 LOW-1): a lot's protection due,
+    /// or a protective sell held behind a working one within [`PROTECT_WAITING_NS`] of `now`
+    /// (`ManageMemory::protect_waiting_ns`, a person's command or a filing's sell presented again
+    /// on every call). A take-profit touch order is not sent beside it.
+    fn protection_waiting(&self, lot: &ManagedLot, now: i64) -> bool {
+        let others = self.book.lots.values().filter(|other| {
+            other.position_id != lot.position_id
+                && other.account == lot.account
+                && other.instrument() == lot.instrument()
+        });
+        std::iter::once(lot).chain(others).any(|each| {
+            each.state.protection_due_ns().is_some()
+                || each
+                    .memory
+                    .protect_waiting_ns
+                    .is_some_and(|at| now.saturating_sub(at) < PROTECT_WAITING_NS)
+        })
     }
 
     /// The working sells of `lot`'s account and instrument — `lot` itself (out of the book)
@@ -7298,12 +7443,16 @@ fn backoff_holds(
 
 /// Starts or lengthens the re-issue backoff after protective sell `intent_id`
 /// was refused at `at_ns`: `REISSUE_BACKOFF_BASE_MS`, doubled per refusal in a
-/// row under the same context, never above `REISSUE_BACKOFF_CAP_MS`.
+/// row under the same context, never above `REISSUE_BACKOFF_CAP_MS`. A person's
+/// sell never backs the lot's protection off (lead 6e 10-15, S1): their command
+/// waits on its own ([`human_back_off`]).
 fn back_off(work: &mut Work<'_>, lot: &mut ManagedLot, intent_id: &str, refusal: &str, at_ns: i64) {
     let Some(ticket) = lot.memory.exits.get(intent_id) else {
         return;
     };
-    if ticket.purpose != Purpose::ProtectiveExit {
+    if ticket.purpose != Purpose::ProtectiveExit
+        || matches!(ticket.cause, Cause::HumanProtect | Cause::HumanReduce)
+    {
         return;
     }
     let context = ticket.issued;
@@ -7430,6 +7579,190 @@ fn back_off(work: &mut Work<'_>, lot: &mut ManagedLot, intent_id: &str, refusal:
     }
 }
 
+/// The person's protective command `command` waits on its own after the sell answering it,
+/// `intent_id`, was refused at `at_ns` (module doc, "Re-issue backoff"; lead 6e 10-15, S1 · L1 ·
+/// L2): [`REISSUE_BACKOFF_BASE_MS`] doubled per refusal of its sells in a row, never above
+/// [`REISSUE_BACKOFF_CAP_MS`] — a lot-revision refusal the first time not at all, one the same
+/// exit would meet again ([`NON_RETRYABLE`]) for the rest of its life — each repeat escalated
+/// once (`REISSUE_BACKOFF`), a park once (`FAILED_TO_EXECUTE_PROTECTION`); a refusal by a gate
+/// that never holds a protective sell is said once a refusal, as for the system's. The lot's
+/// protection is not backed off for it ([`back_off`]).
+fn human_back_off(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    command: &str,
+    intent_id: &str,
+    refusal: &str,
+    at_ns: i64,
+) {
+    let cause = lot
+        .memory
+        .exits
+        .get(intent_id)
+        .map_or(Cause::HumanProtect, |ticket| ticket.cause);
+    let code = refusal_code(refusal);
+    let parked = NON_RETRYABLE.contains(&code.as_str());
+    let refusals = lot
+        .memory
+        .protect_refused
+        .get(command)
+        .map_or(1, |previous| previous.refusals.saturating_add(1));
+    let retry_at_ns = if parked {
+        i64::MAX
+    } else if is_stale(refusal) && refusals == 1 {
+        at_ns
+    } else {
+        at_ns.saturating_add(backoff_wait_ns(refusals))
+    };
+    // A lot's protective commands come one at a time (a second is refused while the first is
+    // unresolved, `service::durable::control`): an older command's record is done.
+    lot.memory
+        .protect_refused
+        .retain(|other, _| other == command);
+    lot.memory.protect_refused.insert(
+        command.to_owned(),
+        ProtectRefused {
+            intent_id: intent_id.to_owned(),
+            refusal: refusal.to_owned(),
+            refusals,
+            retry_at_ns,
+        },
+    );
+    if parked {
+        lot.memory.last_hold = None;
+        hold_with(
+            work,
+            lot,
+            cause,
+            HoldReason::FailedToExecuteProtection,
+            Some(format!(
+                "{code}: the venue refuses this exit as one order (sell {intent_id}) - command \
+                 {command} is not acted on again; a person acts with a new one once it resolved"
+            )),
+        );
+    } else if refusals > 1 {
+        lot.memory.last_hold = None;
+        hold_with(
+            work,
+            lot,
+            cause,
+            HoldReason::ReissueBackoff,
+            Some(format!(
+                "{code} {refusals} times in a row (last {intent_id}): command {command} acted \
+                 on again at {retry_at_ns} or later"
+            )),
+        );
+    }
+    if refusal_axis(refusal) == RefusalAxis::Breach {
+        lot.memory.last_hold = None;
+        hold_with(
+            work,
+            lot,
+            cause,
+            HoldReason::ProtectiveSellGateBreach,
+            Some(format!(
+                "{code}: a protective sell ({intent_id}) was refused by a gate that never holds one"
+            )),
+        );
+    }
+}
+
+/// The refusal the person's protective command `command` still waits out on `lot` at `now`
+/// ([`human_back_off`]): its sell's, while its wait runs.
+fn human_backed_off(lot: &ManagedLot, command: &str, now: i64) -> Option<String> {
+    lot.memory
+        .protect_refused
+        .get(command)
+        .filter(|refused| now < refused.retry_at_ns)
+        .map(|refused| refused.refusal.clone())
+}
+
+/// The system's discretionary exit `intent_id` (a full `EXIT` of a non-protective cause) was
+/// refused at `at_ns` (module doc, "Re-issue backoff"; lead 6e 10-15): its cause waits on its
+/// own — [`REISSUE_BACKOFF_BASE_MS`] doubled per refusal of its sells in a row that day, never
+/// above [`REISSUE_BACKOFF_CAP_MS`]; one the same exit would meet again ([`NON_RETRYABLE`])
+/// until the lot's shares change. The episode is escalated once (`REISSUE_BACKOFF`): at once
+/// when a `BUY` a person placed holds it (`OPPOSITE_BUY_KEPT` — a person cancels it, or the
+/// system's protective exit does at the stop) or it parks, any other refusal when it repeats.
+fn exit_back_off(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    intent_id: &str,
+    refusal: &str,
+    at_ns: i64,
+) {
+    let Some(ticket) = lot.memory.exits.get(intent_id) else {
+        return;
+    };
+    if ticket.purpose != Purpose::Exit {
+        return;
+    }
+    let cause = ticket.cause;
+    let date = ticket.issued.date;
+    let code = refusal_code(refusal);
+    let parked = NON_RETRYABLE.contains(&code.as_str());
+    let kept = refusal_detail(refusal).is_some();
+    let previous = lot
+        .memory
+        .exit_refused
+        .get(cause.code())
+        .filter(|previous| previous.date == date);
+    let refusals = previous.map_or(1, |previous| previous.refusals.saturating_add(1));
+    let escalated = previous.is_some_and(|previous| previous.escalated);
+    let retry_at_ns = if parked {
+        i64::MAX
+    } else {
+        at_ns.saturating_add(backoff_wait_ns(refusals))
+    };
+    let escalate = !escalated && (kept || parked || refusals > 1);
+    lot.memory.exit_refused.insert(
+        cause.code().to_owned(),
+        ExitRefused {
+            intent_id: intent_id.to_owned(),
+            refusal: refusal.to_owned(),
+            refusals,
+            date,
+            retry_at_ns,
+            escalated: escalated || escalate,
+        },
+    );
+    if escalate {
+        let next = if parked {
+            "the venue refuses this exit as one order; it is not decided again until the lot's \
+             shares change"
+                .to_owned()
+        } else if kept {
+            format!(
+                "a BUY a person placed works on the pair, which only the system's protective exit \
+                 cancels; decided again at {retry_at_ns} or later"
+            )
+        } else {
+            format!("decided again at {retry_at_ns} or later")
+        };
+        lot.memory.last_hold = None;
+        hold_with(
+            work,
+            lot,
+            cause,
+            HoldReason::ReissueBackoff,
+            Some(format!(
+                "{code} {refusals} times in a row (last {intent_id}): the {} exit - {next}",
+                cause.code()
+            )),
+        );
+    }
+}
+
+/// The refusal a sell of the system's discretionary `cause` still waits out on `lot` at `now`
+/// ([`exit_back_off`]).
+fn exit_backed_off(lot: &ManagedLot, cause: Cause, now: i64) -> Option<String> {
+    lot.memory
+        .exit_refused
+        .get(cause.code())
+        .filter(|refused| now < refused.retry_at_ns)
+        .map(|refused| refused.refusal.clone())
+}
+
 /// Whether a recorded refusal is preflight's `STALE_POSITION_REVISION`.
 fn is_stale(refusal: &str) -> bool {
     refusal_code(refusal) == DenyReason::StalePositionRevision.code()
@@ -7521,6 +7854,42 @@ pub(crate) fn refusal_code(refusal: &str) -> String {
         (Some(class), _) => class.to_owned(),
         (None, None) => field("refusal").map_or_else(|| refusal.to_owned(), str::to_owned),
     }
+}
+
+/// What a person's protective handoff (`REDUCE` · `EXIT`) waits on once the sell its command
+/// issued, `intent_id`, was refused `refusal` (lead 6e 10-15; `human_handoff_waits`, the desk's
+/// receipt, 84): `code` — the refusal's head as the runner reads it ([`refusal_code`] before its
+/// first `": "`: `OPPOSITE_ORDER_PENDING`, `PERMANENT_REJECT`, `NOT_SENT`, a preflight denial's
+/// reason); `cause` — `"<detail>: <intent id>"`, the detail the venue's own code under that head
+/// the desk words ([`REFUSAL_DETAIL_CODES`]: `OPPOSITE_BUY_KEPT`), else the venue code the head
+/// carries (`PERMANENT_REJECT: APBK0919` → `APBK0919`), else the head itself. A detail holds no
+/// `": "` and an intent id holds none: the intent is all after the first.
+pub(crate) fn refusal_wait(refusal: &str, intent_id: &str) -> (String, String) {
+    let read = refusal_code(refusal);
+    let (code, carried) = match read.split_once(": ") {
+        Some((head, rest)) => (head.to_owned(), Some(rest.to_owned())),
+        None => (read.clone(), None),
+    };
+    let detail = refusal_detail(refusal)
+        .or(carried)
+        .unwrap_or_else(|| code.clone());
+    (code, format!("{detail}: {intent_id}"))
+}
+
+/// The venue's own codes under a refusal's head the runtime and the desk word beside it (safety
+/// audit #6 LOW-2): a `SELL` not sent for a `BUY` it must not cancel.
+pub(crate) const REFUSAL_DETAIL_CODES: [&str; 1] =
+    [crate::execution::toss_venue::OPPOSITE_BUY_KEPT];
+
+/// A broker rejection record's `code` (`service::durable::chain::broker_rejection`) when it is
+/// one of [`REFUSAL_DETAIL_CODES`]; a deny, any other venue code and an unreadable record state
+/// none.
+pub(crate) fn refusal_detail(refusal: &str) -> Option<String> {
+    let record: serde_json::Value = serde_json::from_str(refusal).ok()?;
+    let code = record.get("code")?.as_str()?;
+    REFUSAL_DETAIL_CODES
+        .contains(&code)
+        .then(|| code.to_owned())
 }
 
 /// The wait after the `refusals`-th refusal in a row: the base, doubled per
@@ -7836,6 +8205,9 @@ fn open_lot(
         // A lot opened in the judgment layer's shape has no older document (design §12-1 C).
         legacy: None,
         sidecar_contained: false,
+        protect_waiting_ns: None,
+        protect_refused: BTreeMap::new(),
+        exit_refused: BTreeMap::new(),
         unjudged: BTreeMap::new(),
         origin: if provenance.actor == ActionActor::Human {
             LotOrigin::Human
@@ -7845,6 +8217,8 @@ fn open_lot(
         human_tp: opening.take_profit.map(|line| HumanTp {
             line,
             refused_on: None,
+            refusals: 0,
+            retry_at_ns: None,
         }),
     };
     work.book.intents.insert(intent_id, position_id.clone());
@@ -7955,18 +8329,47 @@ fn fact_step(
             if let Some(counted) = counted_fill_ids {
                 track.reconciled_fills = counted.iter().cloned().collect();
             }
-            // Audit #5 HIGH-3 (lead 6e 10-15): the order detail found the order open at the
-            // venue, no cancel pending — an attempt sent before was lost with its answer
-            // (`UNKNOWN`, then this resolution). A cancel still wanted is asked again at the
-            // end of the call, as after a refusal; the sell it stands in front of would
-            // otherwise wait on an attempt no venue holds.
-            if matches!(fact.state, OrderState::Ack | OrderState::Partial) {
-                track.cancel_sent = false;
-            }
+            // A resolution that finds the order open again leaves `cancel_sent` as it was
+            // (safety audit #6 HIGH-1, lead 6e 10-15): a cancel whose answer was lost keeps its
+            // attempt open in the runtime, and execd re-drives it itself (`PENDING_CANCEL`,
+            // `chain.rs` `CANCEL_REDRIVE_INTERVAL_NS`). Asking again here would be refused for
+            // the whole tick while that attempt is in flight. A protective sell it stands in
+            // front of is the gate's `g17d` (`PROTECTION_OVERDUE`) once its deadline passes.
         }
         _ => {}
     }
     lot.applied_cursor = fact.causal_seq;
+    // The venue took a take-profit touch order: its refusals in a row end (safety audit #6
+    // LOW-3).
+    if matches!(
+        fact.state,
+        OrderState::Ack | OrderState::Partial | OrderState::Filled
+    ) && lot
+        .memory
+        .exits
+        .get(&fact.intent_id)
+        .is_some_and(|ticket| ticket.cause == Cause::HumanTp)
+        && let Some(tp) = lot.memory.human_tp.as_mut()
+    {
+        tp.refusals = 0;
+        tp.retry_at_ns = None;
+    }
+    // The venue took a sell answering a person's protective command: its refusals in a row end
+    // (lead 6e 10-15, `human_back_off`).
+    if matches!(
+        fact.state,
+        OrderState::Ack | OrderState::Partial | OrderState::Filled
+    ) {
+        let answered = &lot.memory.protect_commands;
+        lot.memory
+            .protect_refused
+            .retain(|command, _| answered.get(command) != Some(&fact.intent_id));
+        // ... and the system's discretionary exit's cause's (`exit_back_off`).
+        if let Some(ticket) = lot.memory.exits.get(&fact.intent_id) {
+            let cause = ticket.cause.code();
+            lot.memory.exit_refused.remove(cause);
+        }
+    }
     // §4-1 재무장 tells a `DAY` expiry from a cancel by when the leg ended.
     if fact.state == OrderState::Cancelled
         && let Some(ladder) = lot.memory.ladder.as_mut()
@@ -8645,6 +9048,17 @@ fn exit_cancelled(
                 .as_ref()
                 .is_some_and(|mark| !mark.refused)
     });
+    // The person's commands it answered: refused, each waits on its own (`human_back_off`).
+    let answered: Vec<String> = if withdrawn {
+        Vec::new()
+    } else {
+        lot.memory
+            .protect_commands
+            .iter()
+            .filter(|(_, answered_by)| **answered_by == fact.intent_id)
+            .map(|(command, _)| command.clone())
+            .collect()
+    };
     if !withdrawn {
         lot.memory
             .protect_commands
@@ -8662,13 +9076,34 @@ fn exit_cancelled(
             .is_some_and(|ticket| ticket.cause == Cause::HumanTp);
         if take_profit {
             let date = local_datetime(fact.occurred_at_ns, market_tz(lot.market())).date_naive();
-            if refusal_repeats(reason)
-                && let Some(tp) = lot.memory.human_tp.as_mut()
-            {
-                tp.refused_on = Some(date);
+            if let Some(tp) = lot.memory.human_tp.as_mut() {
+                if refusal_repeats(reason) {
+                    tp.refused_on = Some(date);
+                } else {
+                    // Safety audit #6 LOW-3: what clears by itself is tried again after the
+                    // protective re-issue's doubling wait, never on every touch.
+                    tp.refusals = tp.refusals.saturating_add(1);
+                    tp.retry_at_ns = Some(
+                        fact.occurred_at_ns
+                            .saturating_add(backoff_wait_ns(tp.refusals)),
+                    );
+                }
             }
         } else {
+            for command in &answered {
+                human_back_off(
+                    work,
+                    lot,
+                    command,
+                    &fact.intent_id,
+                    reason,
+                    fact.occurred_at_ns,
+                );
+            }
             back_off(work, lot, &fact.intent_id, reason, fact.occurred_at_ns);
+            if !withdrawn {
+                exit_back_off(work, lot, &fact.intent_id, reason, fact.occurred_at_ns);
+            }
         }
     }
     Ok(())
@@ -8736,8 +9171,11 @@ fn apply_fill(
         return Ok(());
     }
     // A fill of this lot: the venue works its orders again, so whatever a
-    // re-issue backoff was waiting out is over.
+    // re-issue backoff — the lot's, a person's command's, a discretionary
+    // exit's — was waiting out is over.
     lot.memory.backoff = None;
+    lot.memory.protect_refused.clear();
+    lot.memory.exit_refused.clear();
     note_fills(lot, fact);
     fill_links(work, lot, fact, fill_id, qty, price)
 }
@@ -11166,6 +11604,8 @@ fn human_tp_line(
     lot.memory.human_tp = Some(HumanTp {
         line,
         refused_on: None,
+        refusals: 0,
+        retry_at_ns: None,
     });
     if let Some(intent) = touching {
         want_cancel(work, lot, &intent, CancelReason::HumanTpMoved)?;
@@ -11331,6 +11771,42 @@ fn human_stop_raise(
     Ok(StopRaiseOutcome::Raised { from })
 }
 
+/// What a person's buy at `price` meets of `pair` — lots of one account and instrument
+/// ([`ManageRuntime::pair_buy_refusal`]): `PROTECTION_DUE` while a held lot's breach arms its
+/// protection, `BELOW_INVALIDATION` at or under a held lot's stop; `None` when none holds a share
+/// or the price is above every held lot's stop.
+fn pair_buy_refusal_of<'a>(
+    pair: impl Iterator<Item = &'a ManagedLot>,
+    price: Price,
+) -> Option<(&'static str, String)> {
+    let held = pair.filter(|lot| !lot.state.phase().is_terminal() && lot.state.qty().raw() > 0);
+    for lot in held {
+        if let Some(due) = lot.state.protection_due_ns() {
+            return Some((
+                "PROTECTION_DUE",
+                format!(
+                    "{}'s stop was breached: its protection is due at {due}, no buy beside it",
+                    lot.position_id
+                ),
+            ));
+        }
+        if let Some(stop) = lot.state.stop()
+            && price.raw() <= stop.raw()
+        {
+            return Some((
+                "BELOW_INVALIDATION",
+                format!(
+                    "the price {} is not above {}'s stop {} - the line that invalidates it",
+                    price.raw(),
+                    lot.position_id,
+                    stop.raw()
+                ),
+            ));
+        }
+    }
+    None
+}
+
 /// [`ManageRuntime::on_human_add`] on its lot.
 fn human_add(
     work: &mut Work<'_>,
@@ -11423,6 +11899,12 @@ fn human_add(
             "PROTECTION_DUE",
             format!("{lot_id}'s stop was breached: its protection is due at {due}, no add"),
         );
+    }
+    // The pair's other lots (safety audit #6 MED-3, lead 6e 10-15): an add buys above each one's
+    // stop and never into one's armed breach, as a person's entry is held to them — the lot's own
+    // stop and breach are judged on its fed bid below.
+    if let Some((code, detail)) = work.pair_buy_refusal(lot, request.limit) {
+        return refused(code, detail);
     }
     // Audit #4 MED-1 (10-15): in profit on the market's price now (`AGENTS.md` §2) — the fresh
     // bid the runner read is the lot's mark before the add is judged, as the machine's pyramid
@@ -12201,5 +12683,46 @@ mod tests {
         );
         assert_eq!(playbook_risk(Some(p(10_030)), average), None);
         assert_eq!(playbook_risk(None, average), None);
+    }
+
+    /// The receipt gap's spelling (lead 6e 10-15, 84): a protective handoff's wait is the
+    /// refusal's head, and `"<detail>: <intent>"` — the kept-`BUY` detail the desk words, the
+    /// venue code a permanent reject carries, else the head itself.
+    #[test]
+    fn a_refused_protective_sells_wait_is_its_head_then_its_detail_and_intent() {
+        let wait = |refusal: &str| refusal_wait(refusal, "pm:lot:HUMAN_PROTECT:1");
+        let spelled = |code: &str, cause: &str| (code.to_owned(), cause.to_owned());
+        assert_eq!(
+            wait(
+                r#"{"venue":"TOSS","class":"MARKET_STATE","refusal":"OPPOSITE_ORDER_PENDING","code":"OPPOSITE_BUY_KEPT","msg":"x"}"#
+            ),
+            spelled(
+                "OPPOSITE_ORDER_PENDING",
+                "OPPOSITE_BUY_KEPT: pm:lot:HUMAN_PROTECT:1"
+            )
+        );
+        assert_eq!(
+            wait(
+                r#"{"venue":"TOSS","class":"MARKET_STATE","refusal":"OPPOSITE_ORDER_PENDING","code":"opposite-pending-order-exists","msg":""}"#
+            ),
+            spelled(
+                "OPPOSITE_ORDER_PENDING",
+                "OPPOSITE_ORDER_PENDING: pm:lot:HUMAN_PROTECT:1"
+            )
+        );
+        assert_eq!(
+            wait(
+                r#"{"venue":"KIS_PAPER","class":"PERMANENT_REJECT","refusal":"PERMANENT_REJECT","code":"APBK0919","msg":"x"}"#
+            ),
+            spelled("PERMANENT_REJECT", "APBK0919: pm:lot:HUMAN_PROTECT:1")
+        );
+        assert_eq!(
+            wait(r#"{"reason":"QUOTE_UNUSABLE","detail":"x"}"#),
+            spelled("QUOTE_UNUSABLE", "QUOTE_UNUSABLE: pm:lot:HUMAN_PROTECT:1")
+        );
+        assert_eq!(
+            wait("NOT_SENT"),
+            spelled("NOT_SENT", "NOT_SENT: pm:lot:HUMAN_PROTECT:1")
+        );
     }
 }
