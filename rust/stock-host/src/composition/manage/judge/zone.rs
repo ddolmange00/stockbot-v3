@@ -26,24 +26,48 @@
 //!
 //! Compose takes the zone's sell (r3, t2: the tag's early exit), raise (r1 `h_prime`, r5 the M15
 //! trail) and add with the other machines' (`bar.rs`).
+//!
+//! # D3 — the holding revision's legs (`STRATEGY.md` §7-3 "새 E·새 다리", lead 10-14)
+//!
+//! A breakout's revision (`scenario` s5 `ladder.revise(revised_legs)`) lays new legs under the
+//! band it broke: the setup ladder's own tranche rule (`plan_setup_ladder`) over `E′` (the band's
+//! high, down onto the tick grid), `X′` and the lot's stop as it stands (`H′` once the
+//! breakout's raise went through — the stop the reducer checks the legs against), sized on the
+//! 1R the lot has left (`initial_risk_1r − total_committed_risk`), the instrument's notional cap
+//! (the account's, or a profile lot's own) less what it holds, and 1 % of ADV; every tranche a
+//! ladder leg (`z<rev>l<n>`), sent later by the ladder's l9 / l11. They wait (`revise` in the
+//! zone memory, the reason recorded once each) while an old leg's order works, the breakout's
+//! own add is still asked or a pyramid add is live — the breakout's add goes first (the tag's
+//! order; its plan withdrawal would write off legs laid before it) — while a buy is unknown, and
+//! while the cap is unknown. A bar that sells lays nothing (compose); the lot leaving, its
+//! scenario invalidated, a kill engaged or a later breakout's revision drops a waiting one
+//! (recorded). No room in the 1R, the cap or ADV records `LADDER_REVISE_NO_ROOM`; a refusal of
+//! the kernel or the reducer `LADDER_REVISE_REFUSED{reason}`.
 
+use stock_data::tick::round_to_market_tick;
 use stock_domain::human::ActionActor;
-use stock_domain::numeric::Price;
+use stock_domain::numeric::{Price, Qty, RoundMode};
 use stock_domain::scenario::ScenarioRevisionKind;
 use stock_features::DecisionPrice;
 use stock_judge::columns::input_missing;
 use stock_judge::machines::{
-    Scenario, ZoneAddState, ZoneResist, ZoneResistState, ZoneSupport, ZoneSupportState, ZoneTp,
-    ZoneTpState,
+    ExitState, Scenario, ZoneAddState, ZoneResist, ZoneResistState, ZoneSupport, ZoneSupportState,
+    ZoneTp, ZoneTpState,
 };
 use stock_judge::{
     ComposeOrder, Decision as RowDecision, Decisions, Machine, MachineDecisions, Outcome,
     RevisionKind, RowRef, Subject, Table, Verb, decide_batch,
 };
+use stock_position::{
+    HoldPolicy, Invariant, KillState, PositionError, PositionEvent, PositionPhase, RevisedLeg,
+    RungId, RungKind,
+};
 use stock_runtime::event::EventId;
 use stock_runtime::queue::PriorityClass;
 use stock_runtime::tape::{NumericObservation, StepItem, StepKind, TapeLink};
 use stock_strategy::playbook::pm::{ZONE_ADD_BREAKOUT_CODE, ZONE_ADD_RETEST_CODE};
+use stock_strategy::policy_params::PPM;
+use stock_strategy::swing_ladder::{LadderRefusal, SetupLadderInput, plan_setup_ladder};
 
 use stock_data::bar::Bar;
 use stock_data::structure::SwingKind;
@@ -51,16 +75,19 @@ use stock_data::structure::market_structure::fractal_pivots;
 use stock_domain::arrow_schema::Timeframe;
 
 use super::super::{
-    AccountGates, BarView, Cause, Decision, InstrumentGates, Judge, ManageError, ManageOutput,
-    ManagedLot, PmPackage, Work, ZONE_REJECT_BEFORE_START, ZONE_TP_MIN_STRENGTH_MILLI, ZoneBand,
-    ZoneMark, ZoneMemory, framed_digest, note_unjudged, observation, pm_link, readable_bars,
-    roll_minutes, tape_error, withdraw_zone_legs,
+    ADV_PARTICIPATION_BP, AccountGates, BP, BarView, Cause, Decision, InstrumentGates, Judge,
+    ManageError, ManageOutput, ManagedLot, PmPackage, Work, ZONE_REJECT_BEFORE_START,
+    ZONE_TP_MIN_STRENGTH_MILLI, ZoneBand, ZoneMark, ZoneMemory, ZoneRevise, framed_digest,
+    note_unjudged, observation, pm_link, readable_bars, reduce, roll_minutes, tape_error,
+    withdraw_zone_legs,
 };
 use super::bar::{BarFacts, lanes};
 use super::lot::LotCtx;
 use super::memory::{
-    scenario_state, zone_add_state, zone_resist_state, zone_support_state, zone_tp_state,
+    exit_state, scenario_state, zone_add_state, zone_resist_state, zone_support_state,
+    zone_tp_state,
 };
+use super::pyramid::instrument_cap_ppm;
 use super::{Judged, hold_unjudged, lanes_unread, lot_sources, matrix};
 
 /// What a zone decision read and when: its links' facts and order.
@@ -511,7 +538,28 @@ fn act<M: Machine>(
     }
     // The scenario's revision, then the record, then the legs.
     if let (Some(kind), Some(band)) = (revision, &band) {
-        next.revision_link = Some(revise(work, lot, &next, kind, band, zread)?);
+        let (link, lay) = revise(work, lot, &next, kind, band, zread)?;
+        if lay && let Some(x) = lot.memory.entry_structure_lo {
+            if let Some(waiting) = next.revise.take() {
+                revise_record(
+                    work,
+                    lot,
+                    format!(
+                        "LADDER_REVISE_DROPPED_SUPERSEDED{{revision_link={}}}",
+                        waiting.link
+                    ),
+                    None,
+                );
+            }
+            next.revise = Some(ZoneRevise {
+                link: link.clone(),
+                rev: next.rev,
+                entry: band.hi,
+                x,
+                waiting: None,
+            });
+        }
+        next.revision_link = Some(link);
     }
     lot.memory.zone = Some(next.clone());
     if let (Some(mark), Some(band)) = (record, &band) {
@@ -567,7 +615,8 @@ fn judge_revision(
 }
 
 /// The scenario's revision of a held lot (`scenario` s5 / s6 — its one writer): the
-/// `SCENARIO_REVISION` link, whose id the zone keeps as the next one's `after`.
+/// `SCENARIO_REVISION` link, whose id the zone keeps as the next one's `after`, and whether the
+/// row lays new legs (s5 `ladder.revise`, D3).
 fn revise(
     work: &mut Work<'_>,
     lot: &ManagedLot,
@@ -575,7 +624,7 @@ fn revise(
     kind: RevisionKind,
     band: &ZoneBand,
     zread: ZoneRead<'_>,
-) -> Result<String, ManageError> {
+) -> Result<(String, bool), ManageError> {
     let judgment = work.judgment;
     let event = match kind {
         RevisionKind::Strengthen => "zone_strengthen",
@@ -623,6 +672,7 @@ fn revise(
         )));
     };
     let mut link = None;
+    let mut lay = false;
     for action in &decision.actions {
         match (action.verb, action.args.first().map(String::as_str)) {
             (Verb::Revise, Some("STRENGTHENED")) => {
@@ -645,17 +695,309 @@ fn revise(
                     zread,
                 )?);
             }
-            // D3's legs: laid after compose, when the bar sells nothing.
-            (Verb::LadderRevise, _) => {}
+            // D3's legs: laid once nothing they wait on is live (`lay_revised`).
+            (Verb::LadderRevise, _) => lay = true,
             (other, _) => return Err(not_acted(Scenario::ID, &decision.row, other)),
         }
     }
-    link.ok_or_else(|| {
+    link.map(|link| (link, lay)).ok_or_else(|| {
         ManageError::Judgment(format!(
             "scenario.{} on `{event}` revises nothing",
             decision.row
         ))
     })
+}
+
+/// A D3 record of `lot` (cause `LADDER_REVISED`), `code` in the registry's text form.
+fn revise_record(work: &mut Work<'_>, lot: &ManagedLot, code: String, detail: Option<String>) {
+    work.output(ManageOutput::Recorded {
+        position_id: lot.position_id.clone(),
+        cause: Cause::LadderRevised,
+        code,
+        detail,
+    });
+}
+
+/// Drops `lot`'s waiting revision (module doc, D3), recorded `LADDER_REVISE_DROPPED_<why>`
+/// (`EXIT`, `INVALIDATED`, `KILL`).
+pub(super) fn drop_revise(work: &mut Work<'_>, lot: &mut ManagedLot, why: &str) {
+    let Some(waiting) = lot.memory.zone.as_mut().and_then(|zone| zone.revise.take()) else {
+        return;
+    };
+    revise_record(
+        work,
+        lot,
+        format!(
+            "LADDER_REVISE_DROPPED_{why}{{revision_link={}}}",
+            waiting.link
+        ),
+        None,
+    );
+}
+
+/// What a waiting revision's legs wait on (module doc, D3), recorded
+/// `LADDER_REVISE_WAIT_<why>`; `None` = nothing.
+fn revise_waits(lot: &ManagedLot, cap_known: bool) -> Option<&'static str> {
+    let state = &lot.state;
+    if state
+        .ladder()
+        .rungs()
+        .iter()
+        .any(|rung| rung.kind() == RungKind::Ladder && rung.status().is_open())
+    {
+        Some("LEGS_LIVE")
+    } else if lot
+        .memory
+        .zone
+        .as_ref()
+        .is_some_and(|zone| zone.pending_add.is_some())
+    {
+        Some("ADD_PENDING")
+    } else if state.pyramid_book().is_some_and(|book| book.add_live) {
+        Some("ADD_LIVE")
+    } else if state.has_unknown_buy() {
+        Some("UNKNOWN_BUY")
+    } else if !cap_known {
+        Some("CAP_UNKNOWN")
+    } else {
+        None
+    }
+}
+
+/// The reducer's refusal as the registry names it: the invariant it guards.
+fn refusal_reason(error: &PositionError) -> &'static str {
+    match error {
+        PositionError::InvariantViolated(invariant) => invariant.code(),
+        _ => Invariant::PlannedLadderOnly.code(),
+    }
+}
+
+/// D3 on a bar that sells nothing (module doc): `lot`'s waiting revision dropped, kept waiting,
+/// or its legs sized and laid (`PositionEvent::LadderRevised`, one PM link naming them).
+#[allow(clippy::too_many_lines)]
+pub(super) fn lay_revised(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    (instrument, account, judge): (&InstrumentGates, &AccountGates, &Judge),
+    zread: ZoneRead<'_>,
+) -> Result<(), ManageError> {
+    let Some(pending) = lot
+        .memory
+        .zone
+        .as_ref()
+        .and_then(|zone| zone.revise.clone())
+    else {
+        return Ok(());
+    };
+    if exit_state(lot) != ExitState::Holding {
+        drop_revise(work, lot, "INVALIDATED");
+        return Ok(());
+    }
+    if lot.state.kill() == KillState::Engaged {
+        drop_revise(work, lot, "KILL");
+        return Ok(());
+    }
+    if !matches!(
+        lot.state.phase(),
+        PositionPhase::Open | PositionPhase::Reducing
+    ) {
+        drop_revise(work, lot, "EXIT");
+        return Ok(());
+    }
+    let package = work.package(lot)?;
+    let cap = match (
+        account.capital_base,
+        instrument_cap_ppm(package, lot, account),
+    ) {
+        (Some(base), Some(ppm)) => Some(i128::from(base.raw()) * i128::from(ppm) / i128::from(PPM)),
+        _ => None,
+    };
+    if let Some(why) = revise_waits(lot, cap.is_some()) {
+        if pending.waiting.as_deref() != Some(why) {
+            revise_record(
+                work,
+                lot,
+                format!("LADDER_REVISE_WAIT_{why}{{revision_link={}}}", pending.link),
+                None,
+            );
+            if let Some(revise) = lot
+                .memory
+                .zone
+                .as_mut()
+                .and_then(|zone| zone.revise.as_mut())
+            {
+                revise.waiting = Some(why.to_owned());
+            }
+        }
+        return Ok(());
+    }
+    // From here the revision is laid or recorded why not: it waits no more.
+    if let Some(zone) = lot.memory.zone.as_mut() {
+        zone.revise = None;
+    }
+    let link = pending.link.clone();
+    let refused = |reason: &str, detail: String| {
+        (
+            format!("LADDER_REVISE_REFUSED{{revision_link={link},reason={reason}}}"),
+            Some(detail),
+        )
+    };
+    let no_room = format!("LADDER_REVISE_NO_ROOM{{revision_link={link}}}");
+    let market = lot.market();
+    let (Some(stop), Some(cap)) = (lot.state.stop(), cap) else {
+        let (code, detail) = refused(
+            Invariant::PlannedLadderOnly.code(),
+            "a lot without a stop lays no leg".to_owned(),
+        );
+        revise_record(work, lot, code, detail);
+        return Ok(());
+    };
+    if stop.scale() != account.money_scale {
+        let (code, detail) = refused(
+            LadderRefusal::Geometry.code(),
+            format!(
+                "the stop is at scale {}, the account's money at {}",
+                stop.scale(),
+                account.money_scale
+            ),
+        );
+        revise_record(work, lot, code, detail);
+        return Ok(());
+    }
+    let committed = lot.state.total_committed_risk()?;
+    let budget = i128::from(lot.state.initial_risk_1r().raw()) - i128::from(committed.raw());
+    let held = account
+        .exposure_by_instrument
+        .get(lot.instrument())
+        .map_or(0, |money| i128::from(money.raw()));
+    if budget <= 0 || cap - held <= 0 {
+        revise_record(
+            work,
+            lot,
+            no_room,
+            Some(format!(
+                "the 1R has {budget} left, the cap {} after {held} held",
+                cap - held
+            )),
+        );
+        return Ok(());
+    }
+    let entry = match round_to_market_tick(market, pending.entry, RoundMode::Down) {
+        Ok(entry) => entry,
+        Err(_) => {
+            let (code, detail) = refused(
+                LadderRefusal::Tick.code(),
+                format!("E' {} is off the tick grid", pending.entry.raw()),
+            );
+            revise_record(work, lot, code, detail);
+            return Ok(());
+        }
+    };
+    let input = SetupLadderInput {
+        market,
+        entry,
+        invalidation: pending.x,
+        hard_stop: stop,
+        budget_1r: budget,
+        notional_cap: cap - held,
+        order_cap: instrument
+            .adv_turnover
+            .map(|adv| i128::from(adv.raw()) * i128::from(ADV_PARTICIPATION_BP) / i128::from(BP)),
+    };
+    let ladder = match plan_setup_ladder(&input) {
+        Ok(ladder) => ladder,
+        Err(LadderRefusal::NoShares) => {
+            revise_record(
+                work,
+                lot,
+                no_room,
+                Some(format!(
+                    "no share fits {budget} of the 1R, {} of the cap or the ADV clip",
+                    cap - held
+                )),
+            );
+            return Ok(());
+        }
+        Err(refusal) => {
+            let (code, detail) = refused(
+                refusal.code(),
+                format!(
+                    "E' {} X' {} stop {}",
+                    entry.raw(),
+                    pending.x.raw(),
+                    stop.raw()
+                ),
+            );
+            revise_record(work, lot, code, detail);
+            return Ok(());
+        }
+    };
+    let mut legs = Vec::with_capacity(ladder.tranches.len());
+    let mut numeric = Vec::with_capacity(ladder.tranches.len() * 2 + 2);
+    for (n, tranche) in ladder.tranches.iter().enumerate() {
+        let id = RungId::new(format!("z{}l{}", pending.rev, n + 1))?;
+        numeric.push(observation(&format!("revised_{id}"), tranche.price)?);
+        numeric.push(
+            NumericObservation::new(format!("revised_qty_{id}"), i128::from(tranche.qty), 0)
+                .map_err(tape_error)?,
+        );
+        legs.push(RevisedLeg {
+            id,
+            trigger_price: tranche.price,
+            planned_qty: Qty::new(tranche.qty, 0)?,
+        });
+    }
+    numeric.push(
+        NumericObservation::new("revised_planned_risk", ladder.planned_risk, stop.scale())
+            .map_err(tape_error)?,
+    );
+    numeric.push(
+        NumericObservation::new("revised_sized_budget", ladder.sized_budget, stop.scale())
+            .map_err(tape_error)?,
+    );
+    let count = legs.len();
+    let ordering = work.key(
+        PriorityClass::Position,
+        zread.source_seq,
+        format!("revise:{}:{link}", lot.lot_id.as_str()),
+    )?;
+    match reduce(
+        lot,
+        &PositionEvent::LadderRevised {
+            ordering,
+            scenario_revision_link: link.clone(),
+            legs,
+        },
+        stock_domain::quality::Quality::Healthy,
+        &HoldPolicy,
+    ) {
+        Ok(_) => {}
+        Err(ManageError::Position(error)) => {
+            let (code, detail) = refused(refusal_reason(&error), error.to_string());
+            revise_record(work, lot, code, detail);
+            return Ok(());
+        }
+        Err(other) => return Err(other),
+    }
+    let decision = Decision {
+        cause: Cause::LadderRevised,
+        actor: ActionActor::Auto,
+        facts: zread.read.to_vec(),
+        class: PriorityClass::Position,
+        source_seq: zread.source_seq,
+        at_ns: zread.now,
+        account,
+        context: judge.context(),
+    };
+    let (pm, _) = pm_link(work, lot, &decision, numeric)?;
+    work.link(&lot.account, pm);
+    revise_record(
+        work,
+        lot,
+        format!("LADDER_REVISED{{revision_link={link},legs={count}}}"),
+        None,
+    );
+    Ok(())
 }
 
 /// A weak rejection's revision and record (module doc, step 3): `variant` is the PM variant's
@@ -671,14 +1013,7 @@ pub(super) fn finish_weak(
     let Some(mut zone) = lot.memory.zone.clone() else {
         return Ok(());
     };
-    zone.revision_link = Some(revise(
-        work,
-        lot,
-        &zone,
-        RevisionKind::Weaken,
-        &weak.band,
-        zread,
-    )?);
+    zone.revision_link = Some(revise(work, lot, &zone, RevisionKind::Weaken, &weak.band, zread)?.0);
     lot.memory.zone = Some(zone.clone());
     let mut notes = zone_notes(&zone, &weak.band, lot.memory.entry_structure_lo)?;
     let stop = lot.state.stop();

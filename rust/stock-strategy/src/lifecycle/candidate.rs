@@ -39,7 +39,8 @@
 //!
 //! # Entry moves after the trigger
 //!
-//! The scan steps `WATCH` and `ARMED` only ([`super::step_entry`]). From
+//! The scan moves `WATCH` and `ARMED` only — the entry machine's decision, recorded by
+//! [`CandidateRegistry::apply_entry_move`]. From
 //! `TRIGGERED` on the entry belongs to capital and execution, which move it
 //! with four methods — each a domain edge through `EntryState::transition`:
 //!
@@ -107,7 +108,6 @@ use stock_domain::scenario::{Horizon, ScenarioEnvelope};
 use stock_domain::time::Pit4;
 
 use super::LifecycleError;
-use super::entry::EntryStep;
 use crate::ir::RawIdentity;
 
 /// Discovery epoch of an identity's first candidate.
@@ -440,7 +440,7 @@ impl CandidateRecord {
             return Err(LifecycleError::EntryStateMismatch {
                 candidate_id: self.id.as_str().to_string(),
                 current,
-                step_from: from,
+                move_from: from,
             });
         }
         self.check_instant(at_ns, self.floor_ns())?;
@@ -1050,30 +1050,39 @@ impl CandidateRegistry {
         })
     }
 
-    /// Records one [`EntryStep`] and its instant.
+    /// Records one entry move the scan decided — `from → to`, the same state
+    /// when it waits — and its instant (the entry machine, `stock-judge`
+    /// `entry.toml`).
     ///
-    /// The step must start at the record's entry state; a move goes through
-    /// `EntryState::transition` again, so no step can carry the record where
-    /// the domain table does not go.
-    pub fn apply_entry_step(
+    /// The scan moves `WATCH` and `ARMED` only (`NOT_STEPPABLE` from the later
+    /// states, which capital's and execution's methods move); `from` must be the
+    /// record's entry state, and a move goes through `EntryState::transition`
+    /// again, so no decision can carry the record where the domain table does
+    /// not go (`WATCH → TRIGGERED` crosses two states: refused). A wait that
+    /// stays is bookkeeping (the instant only), a move is a revision; a move to
+    /// `TRIGGERED` clears the why_not marker.
+    pub fn apply_entry_move(
         &mut self,
         id: &CandidateId,
-        step: &EntryStep,
+        from: EntryState,
+        to: EntryState,
         at_ns: i64,
     ) -> Result<EntryState, LifecycleError> {
         let record = open_record(&mut self.records, id)?;
         let current = record.entry.ok_or_else(|| LifecycleError::NoEntry {
             candidate_id: id.as_str().to_string(),
         })?;
-        if step.from() != current {
+        if !matches!(from, EntryState::Watch | EntryState::Armed) {
+            return Err(LifecycleError::NotSteppable(from));
+        }
+        if from != current {
             return Err(LifecycleError::EntryStateMismatch {
                 candidate_id: id.as_str().to_string(),
                 current,
-                step_from: step.from(),
+                move_from: from,
             });
         }
         record.check_instant(at_ns, record.floor_ns())?;
-        let to = step.to();
         let revision = if to == current {
             record.revision
         } else {

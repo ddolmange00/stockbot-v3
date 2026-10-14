@@ -1,5 +1,5 @@
 # The entry machine (design appendix G; map E). The kernel table (stock-strategy
-# lifecycle/entry.rs 136-165, state x outcome) row for row, the outcome being classify's over
+# lifecycle/entry.rs 136-165 at 96f3731d4, gone with step_entry; state x outcome) row for row, the outcome being classify's over
 # the three guards: invalidate true decides first; a guard left undecidable leaves the step
 # undecided (the kernel's Wait(DataNotReady): the inputs are the causes, no state moves); WATCH
 # arms on Armed and on Triggered alike (one step never crosses two states) but not while

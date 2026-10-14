@@ -3768,8 +3768,8 @@ fn draft_playbook(ir: &NormalizedStrategyIr, setup: Option<&SetupDraft>) -> Opti
 
 /// The playbook the draft's trigger fired under (lead 46 pre-install review
 /// 2026-10-13): a `PB-BRK` pair whose breakout a D1 close confirmed fires by the
-/// `PB-BRK-PB` rule (`scan.rs` `playbook_verdict`), so it is scored on the
-/// `PB-BRK-PB` table and carded `PB_BRK_PB` — the same test on the same inputs:
+/// `PB-BRK-PB` rule (the feature layer's setup kernel, `after_breakout_now`), so it is
+/// scored on the `PB-BRK-PB` table and carded `PB_BRK_PB` — the same test on the same inputs:
 /// `playbook_entry::breakout_confirmed` over the scenario's `E`, the candidate's
 /// detection instant (its creation, `scan::after_breakout`'s) and the runner's last
 /// [`super::score_geometry::BREAKOUT_CONTEXT`] completed D1 bars (a breakout older than

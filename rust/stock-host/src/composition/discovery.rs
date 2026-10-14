@@ -124,6 +124,25 @@
 //! the daily judgment of that session names the same pair (its daily
 //! candidate stands instead).
 //!
+//! # The candidate machine
+//!
+//! What the steps decide for a candidate is a candidate's own machine's
+//! (`strategies/judge/candidate.toml` on `discovery`, [`candidate`]; S6 E2b):
+//! one matrix per instrument's view over each identity of a planned package's
+//! rule the view shows a detection in and no open candidate holds (`d1`: a
+//! signal live by the rule's kind — the feature layer's `detection_live` with
+//! the rule counting its `breakout_detector`, `setup_pair_live` of the scope's
+//! pair — under the registry's recording rule above), then each open candidate
+//! (`i1` / `i2` an intraday candidate's end, `c1`–`c4` the composition's
+//! attach or close; the default row, a ready candidate's revision — the scenario
+//! machine's, [`scenario`]); one
+//! more over the momentum rule's identities (`momentum_ready`: its rank book's)
+//! and observing candidates. The readers, `intraday_end`, the compositions and
+//! the factories are its inputs; its rows decide, and their effects keep the
+//! order the planner had: the signals, then the candidates in registry order.
+//! The universe is no discovery judgment: the runner's gate on every
+//! producer's signal, after the planner.
+//!
 //! # Closes
 //!
 //! An `OBSERVING` candidate that cannot get its scenario is closed, with a
@@ -234,7 +253,7 @@ use stock_strategy::lifecycle::{
     trigger_level,
 };
 use stock_strategy::lifecycle::{
-    LegPlan, MomAtrSource, MomEntry, MomStop, MomentumAnchor, PlaybookScenario, next_support_v2,
+    LegPlan, MomAtrSource, MomEntry, MomStop, MomentumAnchor, PlaybookScenario,
 };
 use stock_strategy::registry::capability::CapabilityId;
 use stock_strategy::registry::policy::{DiscoveryKind, DiscoveryRule};
@@ -250,6 +269,11 @@ use super::runner::{DecisionInputs, Injected};
 use super::scan::{FamilyFact, ScanRuntime};
 use super::{BarStore, TruthView};
 use crate::service::HostError;
+
+use candidate::{DiscoveryCtx, IntradayEnd};
+
+pub(in crate::composition) mod candidate;
+pub(in crate::composition) mod scenario;
 
 /// The instrument's daily breakout (`registry::capability`) and its keys.
 const BREAKOUT: &str = "STRUCTURE.BREAKOUT";
@@ -376,7 +400,7 @@ pub struct DiscoveryPlan {
     /// What the V2 factory decided for each scenario it made.
     pub scenario_notes: Vec<ScenarioNote>,
     /// The next revision of a `SCENARIO_READY` candidate's scenario (TRADING-PIPELINE
-    /// §7-3, [`revise_setup`]), with the instant it applies at.
+    /// §7-3, the scenario machine's rows: [`scenario`]), with the instant it applies at.
     pub scenario_revisions: Vec<(CandidateId, ScenarioFacts, Pit4)>,
 }
 
@@ -409,6 +433,10 @@ pub enum DiscoveryError {
     /// A candidate id of the registry's own numbering was refused — a defect.
     #[error("discovery: {0}")]
     Domain(#[from] DomainError),
+    /// The candidate machine refused (the table set, a matrix), or decided a row its inputs do
+    /// not carry — a defect.
+    #[error("discovery: judgment refused: {0}")]
+    Judgment(String),
 }
 
 impl DiscoveryError {
@@ -417,6 +445,7 @@ impl DiscoveryError {
         match self {
             Self::ViewInstantMismatch { .. } => "VIEW_INSTANT_MISMATCH",
             Self::Domain(_) => "DOMAIN_REFUSED",
+            Self::Judgment(_) => "JUDGMENT_REFUSED",
         }
     }
 }
@@ -626,16 +655,7 @@ impl DiscoveryPlanner {
             } else {
                 Setups::Unknown
             };
-            signals(
-                instrument,
-                &breakout,
-                (&setups, &intraday),
-                &packages,
-                scan,
-                at,
-                &mut plan,
-            )?;
-            scenarios(
+            decide_instrument(
                 instrument,
                 view,
                 (&breakout, &setups, &intraday),
@@ -645,7 +665,7 @@ impl DiscoveryPlanner {
                 scan,
                 at,
                 &mut plan,
-            );
+            )?;
             family(
                 instrument, view, &breakout, &packages, bars, scan, at, &mut plan,
             );
@@ -969,138 +989,468 @@ fn read_setups_of<'v>(
 
 // ── 1. signals ───────────────────────────────────────────────────────────────
 
-fn signals(
-    instrument: &str,
-    breakout: &Breakout<'_>,
-    (setups, intraday): (&Setups<'_>, &Setups<'_>),
-    packages: &[Discovering<'_>],
-    scan: &ScanRuntime,
-    at: Pit4,
-    plan: &mut DiscoveryPlan,
-) -> Result<(), DiscoveryError> {
-    for package in packages {
-        match package.rule.kind() {
-            DiscoveryKind::Breakout => {
-                let Breakout::Live(live) = breakout else {
-                    continue;
-                };
-                let Some(scope) = package.rule.structural_scope() else {
-                    continue;
-                };
-                if package.rule.detectors().contains(&live.detector.code()) {
-                    signal(
-                        instrument,
-                        package,
-                        scope,
-                        (live.detected_at_ns, live.fact),
-                        scan,
-                        at,
-                        plan,
-                    )?;
-                }
-            }
-            // One signal per pair of the rule the judged day names, each in
-            // its own scope (module doc, "Setup rules").
-            DiscoveryKind::Setups => {
-                if let Setups::Judged(judged) = setups {
-                    for pair in package.rule.pairs() {
-                        let (Some(live), Some(scope)) =
-                            (judged.get(pair), package.rule.scope_of(*pair))
-                        else {
-                            continue;
-                        };
-                        signal(
-                            instrument,
-                            package,
-                            &scope,
-                            (live.detected_at_ns, live.fact),
-                            scan,
-                            at,
-                            plan,
-                        )?;
-                    }
-                }
-                // The intraday pairs, each in its `M15_SETUP_*` scope — none while the pair's
-                // daily candidate is open (module doc, "Intraday setups").
-                if let Setups::Judged(judged) = intraday {
-                    for pair in package.rule.pairs() {
-                        let (Some(live), Some(scope)) =
-                            (judged.get(pair), package.rule.m15_scope_of(*pair))
-                        else {
-                            continue;
-                        };
-                        if let Some(daily_scope) = package.rule.scope_of(*pair)
-                            && newest_candidate(
-                                scan.candidates(),
-                                instrument,
-                                &package.ir.identity,
-                                &daily_scope,
-                                package.rule.horizon(),
-                            )?
-                            .is_some_and(CandidateRecord::is_open)
-                        {
-                            continue;
-                        }
-                        signal(
-                            instrument,
-                            package,
-                            &scope,
-                            (live.detected_at_ns, live.fact),
-                            scan,
-                            at,
-                            plan,
-                        )?;
-                    }
-                }
-            }
-            // Read from the ranking lists, not the view (module doc, "The
-            // intraday momentum rule").
-            DiscoveryKind::IntradayMomentum => {}
-        }
-    }
-    Ok(())
+/// One subject of the candidate machine on discovery's pass, as the effector needs it (module
+/// doc, "The candidate machine").
+enum Judging<'r> {
+    /// An identity with no open candidate: its signal, built from its detection, and the
+    /// package it is for.
+    Identity {
+        instrument: String,
+        strategy_id: String,
+        signal: Result<DiscoverySignal, String>,
+    },
+    /// An open candidate: its intraday end, its composition and a ready one's revision, as the
+    /// planner computed them where it always did.
+    Record {
+        record: &'r CandidateRecord,
+        end: Option<(CandidateTerminalReason, String)>,
+        step: Option<Step>,
+        /// Its revision's place among the view's revisable candidates (`scenario`).
+        revision: Option<usize>,
+    },
 }
 
-/// The discovery hit of `package` in `scope` for the detection made at
-/// `detected_at_ns` and read from `fact`, unless the registry would not record
-/// it (module doc, step 1): the identity's newest candidate is open, was
-/// discovered from this detection or a later one, or closed at or after the
-/// decision instant.
-fn signal(
+/// The setup package a ready candidate's revision is judged under (TRADING-PIPELINE §7-3): its
+/// own package's setup rule, on a D1 scope.
+fn revising<'p, 's>(
+    record: &CandidateRecord,
+    packages: &'p [Discovering<'s>],
+) -> Option<&'p Discovering<'s>> {
+    let id = record.id();
+    let scope = id.structural_scope();
+    if record.state() != CandidateState::ScenarioReady || DiscoveryRule::is_m15_scope(scope) {
+        return None;
+    }
+    packages.iter().find(|package| {
+        package.strategy_id == id.strategy_id()
+            && package.ir.identity.version == id.strategy_version()
+            && package.rule.owns_scope(scope)
+            && package.rule.kind() == DiscoveryKind::Setups
+    })
+}
+
+/// The subjects of one matrix: what the effector needs, the host's arms, the table's states.
+#[derive(Default)]
+struct Subjects<'r> {
+    judging: Vec<Judging<'r>>,
+    ctxs: Vec<DiscoveryCtx>,
+    states: Vec<stock_judge::machines::CandidateState>,
+}
+
+/// The composition's outcome as the candidate table reads it (`compose_outcome`): a close by
+/// its reason's code (`STRUCTURE_LOST`, `SUPERSEDED`, `HORIZON_EXPIRED`).
+fn outcome(step: &Step) -> &'static str {
+    match step {
+        Step::Wait => "WAIT",
+        Step::Attach(_) | Step::AttachNoted(..) => "ATTACH",
+        Step::Close(why, _) => why.code(),
+    }
+}
+
+/// One identity of `package` in `scope` on the view, unless its newest candidate is open (that
+/// candidate is its own subject) or the view shows no detection of it (nothing could signal).
+/// Recordable under the registry's rule (module doc, step 1): not a detection delivered again,
+/// not after a close at or after the decision instant — and an intraday pair's not while its
+/// daily candidate is open.
+#[allow(clippy::too_many_arguments)]
+fn identity<'r>(
     instrument: &str,
+    market: MarketId,
     package: &Discovering<'_>,
     scope: &str,
     (detected_at_ns, fact): (i64, &NormalizedFact),
+    daily_open: bool,
+    registry: &'r CandidateRegistry,
+    now: i64,
+    subjects: &mut Subjects<'r>,
+) -> Result<(), DiscoveryError> {
+    let horizon = package.rule.horizon();
+    let newest = newest_candidate(registry, instrument, &package.ir.identity, scope, horizon)?;
+    if newest.is_some_and(CandidateRecord::is_open) {
+        return Ok(());
+    }
+    let recordable = !daily_open
+        && newest.is_none_or(|record| {
+            record.created().occurred_at_ns() < detected_at_ns
+                && record
+                    .terminal()
+                    .is_none_or(|(_, closed_at_ns)| closed_at_ns < now)
+        });
+    subjects.ctxs.push(DiscoveryCtx::identity(
+        candidate::subject(market, instrument, package.rule, scope, package.ir),
+        package.rule,
+        scope,
+        false,
+        Ok(recordable),
+    ));
+    subjects
+        .states
+        .push(candidate::phase(newest.map(CandidateRecord::state)));
+    subjects.judging.push(Judging::Identity {
+        instrument: instrument.to_owned(),
+        strategy_id: package.strategy_id.to_owned(),
+        signal: signal_of(instrument, scope, horizon, (detected_at_ns, fact), now),
+    });
+    Ok(())
+}
+
+/// The pair's live detection on the view: its instant and the fact.
+fn live_pair<'v>(setups: &Setups<'v>, pair: &SetupPair) -> Option<(i64, &'v NormalizedFact)> {
+    match setups {
+        Setups::Judged(judged) => judged
+            .get(pair)
+            .map(|live| (live.detected_at_ns, live.fact)),
+        Setups::Unknown => None,
+    }
+}
+
+/// The candidate machine on one instrument's view (module doc, "The candidate machine"): the
+/// identities of the planned packages' rules, then the open candidates — one matrix, the
+/// effects in that order.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn decide_instrument(
+    instrument: &str,
+    view: &TruthView,
+    (breakout, setups, intraday): (&Breakout<'_>, &Setups<'_>, &Setups<'_>),
+    packages: &[Discovering<'_>],
+    bars: &BarStore,
+    basis: &PriceBasisBook,
     scan: &ScanRuntime,
     at: Pit4,
     plan: &mut DiscoveryPlan,
 ) -> Result<(), DiscoveryError> {
     let now = at.decision_at_ns();
-    let horizon = package.rule.horizon();
-    let newest = newest_candidate(
-        scan.candidates(),
-        instrument,
-        &package.ir.identity,
-        scope,
-        horizon,
-    )?;
-    if let Some(record) = newest {
-        let recorded = record.is_open()
-            || record.created().occurred_at_ns() >= detected_at_ns
-            || record
-                .terminal()
-                .is_some_and(|(_, closed_at_ns)| closed_at_ns >= now);
-        if recorded {
-            return Ok(());
+    let market = view.market;
+    let registry = scan.candidates();
+    let mut subjects = Subjects::default();
+    // 1. The identities, package by package in strategy-id order: the breakout scope; each
+    // pair's daily scope, then its intraday one.
+    for package in packages {
+        match package.rule.kind() {
+            DiscoveryKind::Breakout => {
+                let (Some(scope), Breakout::Live(live)) =
+                    (package.rule.structural_scope(), breakout)
+                else {
+                    continue;
+                };
+                identity(
+                    instrument,
+                    market,
+                    package,
+                    scope,
+                    (live.detected_at_ns, live.fact),
+                    false,
+                    registry,
+                    now,
+                    &mut subjects,
+                )?;
+            }
+            DiscoveryKind::Setups => {
+                for pair in package.rule.pairs() {
+                    let daily = package.rule.scope_of(*pair);
+                    if let (Some(scope), Some(detection)) = (&daily, live_pair(setups, pair)) {
+                        identity(
+                            instrument,
+                            market,
+                            package,
+                            scope,
+                            detection,
+                            false,
+                            registry,
+                            now,
+                            &mut subjects,
+                        )?;
+                    }
+                    if let (Some(scope), Some(detection)) =
+                        (package.rule.m15_scope_of(*pair), live_pair(intraday, pair))
+                    {
+                        // One candidate per instrument and pair (module doc, "Intraday setups").
+                        let daily_open = match &daily {
+                            Some(daily) => newest_candidate(
+                                registry,
+                                instrument,
+                                &package.ir.identity,
+                                daily,
+                                package.rule.horizon(),
+                            )?
+                            .is_some_and(CandidateRecord::is_open),
+                            None => false,
+                        };
+                        identity(
+                            instrument,
+                            market,
+                            package,
+                            &scope,
+                            detection,
+                            daily_open,
+                            registry,
+                            now,
+                            &mut subjects,
+                        )?;
+                    }
+                }
+            }
+            // Read from the ranking lists, not the view (module doc, "The intraday momentum
+            // rule").
+            DiscoveryKind::IntradayMomentum => {}
         }
     }
-    match signal_of(instrument, scope, horizon, (detected_at_ns, fact), now) {
-        Ok(signal) => plan.signals.push((signal, package.strategy_id.to_string())),
-        Err(detail) => plan.faults.push(PlanFault {
-            scope: instrument.to_string(),
-            code: "SIGNAL_REFUSED",
-            detail,
-        }),
+    let identities = subjects.judging.len();
+    // A ready setup candidate's revisions are the scenario machine's (`scenario`): the feature
+    // layer's breakout and break over the view's D1 lane first, the factories then in registry
+    // order below.
+    let revised: Vec<(&CandidateRecord, &Discovering<'_>)> = registry
+        .open_for_instrument(instrument)
+        .into_iter()
+        .filter_map(|record| revising(record, packages).map(|package| (record, package)))
+        .collect();
+    let mut revisable = scenario::Revisable::supply(
+        scan.judgment(),
+        revised.iter().map(|(record, _)| *record).collect(),
+        view,
+        &revised
+            .iter()
+            .map(|(_, package)| *package)
+            .collect::<Vec<_>>(),
+        bars,
+        now,
+    )
+    .map_err(DiscoveryError::Judgment)?;
+    let mut revised_at = 0;
+    // 2. The open candidates in registry order, each computed where the planner always did:
+    // an intraday one's end first, then a ready one's revision, an observing one's composition.
+    let mut faults = Vec::new();
+    for record in registry.open_for_instrument(instrument) {
+        let id = record.id();
+        let scope = id.structural_scope();
+        let owns = |package: &Discovering<'_>| {
+            package.strategy_id == id.strategy_id()
+                && package.ir.identity.version == id.strategy_version()
+                && package.rule.owns_scope(scope)
+        };
+        let Some(owner) = packages.iter().find(|package| owns(package)) else {
+            continue;
+        };
+        // Composed from the registry (`momentum`), with or without a view.
+        if owner.rule.kind() == DiscoveryKind::IntradayMomentum {
+            continue;
+        }
+        let state = record.state();
+        let end = if DiscoveryRule::is_m15_scope(scope)
+            && matches!(
+                state,
+                CandidateState::Observing | CandidateState::ScenarioReady
+            ) {
+            intraday_end(record, owner, view, setups, bars, at)
+        } else {
+            None
+        };
+        let mut revision = None;
+        let mut step = None;
+        if end.is_none() && state == CandidateState::ScenarioReady {
+            // TRADING-PIPELINE §7-3: a ready setup candidate's scenario may need its next
+            // revision (the BRK pair after its breakout, the next support).
+            if let Some(package) = revising(record, packages) {
+                revisable.judge(revised_at, package, view, bars, at, &mut faults);
+                revision = Some(revised_at);
+                revised_at += 1;
+            }
+        } else if end.is_none()
+            && state == CandidateState::Observing
+            && let Some(package) = packages
+                .iter()
+                .find(|package| owns(package) && package.rule.horizon() == id.horizon())
+        {
+            step = Some(match package.rule.kind() {
+                DiscoveryKind::Breakout => compose(
+                    record,
+                    package.ir,
+                    view,
+                    breakout,
+                    (bars, basis),
+                    at,
+                    &mut faults,
+                ),
+                // An intraday scope reads the session's fact (module doc, "Intraday setups").
+                DiscoveryKind::Setups => compose_setup(
+                    record,
+                    package,
+                    view,
+                    if DiscoveryRule::is_m15_scope(scope) {
+                        intraday
+                    } else {
+                        setups
+                    },
+                    bars,
+                    at,
+                    &mut faults,
+                ),
+                DiscoveryKind::IntradayMomentum => Step::Wait,
+            });
+        }
+        let ended = end.as_ref().map(|(why, _)| {
+            if *why == CandidateTerminalReason::Superseded {
+                IntradayEnd::SupersededByD1
+            } else {
+                IntradayEnd::SessionEnded
+            }
+        });
+        subjects.ctxs.push(DiscoveryCtx::record(
+            candidate::subject(market, instrument, owner.rule, scope, owner.ir),
+            owner.rule,
+            scope,
+            ended,
+            step.as_ref().map(outcome),
+        ));
+        subjects.states.push(candidate::phase(Some(state)));
+        subjects.judging.push(Judging::Record {
+            record,
+            end,
+            step,
+            revision,
+        });
+    }
+    let revisions = revisable
+        .decide(scan.judgment())
+        .map_err(DiscoveryError::Judgment)?;
+    let sources = candidate::sources(view, &[BREAKOUT, SETUPS, SETUPS_M15]);
+    settle(
+        scan,
+        subjects,
+        identities,
+        (faults, revisions),
+        sources,
+        at,
+        plan,
+    )
+}
+
+/// Decides `subjects` and applies the rows (module doc, "The candidate machine"): the first
+/// `identities` are identities, the rest open candidates; `faults` the candidates'
+/// computations', reported after the identities' as the planner always did.
+fn settle(
+    scan: &ScanRuntime,
+    subjects: Subjects<'_>,
+    identities: usize,
+    (faults, mut revisions): (Vec<PlanFault>, Vec<Option<scenario::Revision>>),
+    sources: stock_features::Sources,
+    at: Pit4,
+    plan: &mut DiscoveryPlan,
+) -> Result<(), DiscoveryError> {
+    let Subjects {
+        judging,
+        ctxs,
+        states,
+    } = subjects;
+    if ctxs.is_empty() {
+        plan.faults.extend(faults);
+        return Ok(());
+    }
+    let decided = candidate::decide(
+        scan.judgment(),
+        &ctxs,
+        &states,
+        sources,
+        at.decision_at_ns(),
+    )
+    .map_err(DiscoveryError::Judgment)?;
+    let defect = |what: &str| DiscoveryError::Judgment(what.to_owned());
+    let mut faults = Some(faults);
+    for (index, (judging, decided)) in judging.into_iter().zip(&decided).enumerate() {
+        if index == identities
+            && let Some(faults) = faults.take()
+        {
+            plan.faults.extend(faults);
+        }
+        let row = candidate::row(decided).map_err(DiscoveryError::Judgment)?;
+        match judging {
+            Judging::Identity {
+                instrument,
+                strategy_id,
+                signal,
+            } => {
+                if row != candidate::DISCOVER {
+                    continue;
+                }
+                match signal {
+                    Ok(signal) => plan.signals.push((signal, strategy_id)),
+                    Err(detail) => plan.faults.push(PlanFault {
+                        scope: instrument,
+                        code: "SIGNAL_REFUSED",
+                        detail,
+                    }),
+                }
+            }
+            Judging::Record {
+                record,
+                end,
+                step,
+                revision,
+            } => {
+                let id = record.id().clone();
+                match (row, end, step, revision) {
+                    (
+                        candidate::SUPERSEDED_BY_D1 | candidate::SESSION_ENDED,
+                        Some((why, code)),
+                        ..,
+                    ) => {
+                        plan.closes.push(PlannedClose {
+                            candidate: id,
+                            why,
+                            code,
+                        });
+                    }
+                    (candidate::ATTACH, _, Some(Step::Attach(facts)), _) => {
+                        plan.scenario_facts.push((id, facts, at));
+                    }
+                    (candidate::ATTACH, _, Some(Step::AttachNoted(facts, note)), _) => {
+                        plan.scenario_facts.push((id, facts, at));
+                        plan.scenario_notes.push(note);
+                    }
+                    (row, _, Some(Step::Close(why, code)), _)
+                        if candidate::CLOSES.contains(&row) =>
+                    {
+                        plan.closes.push(PlannedClose {
+                            candidate: id,
+                            why,
+                            code,
+                        });
+                    }
+                    (
+                        candidate::SUPERSEDED_BY_D1
+                        | candidate::SESSION_ENDED
+                        | candidate::ATTACH
+                        | candidate::DISCOVER,
+                        ..,
+                    ) => return Err(defect("a candidate row its inputs do not carry")),
+                    (row, ..) if candidate::CLOSES.contains(&row) => {
+                        return Err(defect("a close without the composition's"));
+                    }
+                    // The default row: a ready candidate's revision, as the scenario machine
+                    // decided it.
+                    (_, _, _, Some(index)) => {
+                        match revisions.get_mut(index).and_then(Option::take) {
+                            Some(scenario::Revision::Revise(facts, note)) => {
+                                plan.scenario_revisions.push((id, facts, at));
+                                plan.scenario_notes.push(note);
+                            }
+                            Some(scenario::Revision::Close(why, code)) => {
+                                plan.closes.push(PlannedClose {
+                                    candidate: id,
+                                    why,
+                                    code,
+                                });
+                            }
+                            None => {}
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    if let Some(faults) = faults {
+        plan.faults.extend(faults);
     }
     Ok(())
 }
@@ -1155,108 +1505,6 @@ fn newest_candidate<'r>(
 }
 
 // ── 2. scenarios ─────────────────────────────────────────────────────────────
-
-#[allow(clippy::too_many_arguments)]
-fn scenarios(
-    instrument: &str,
-    view: &TruthView,
-    (breakout, setups, intraday): (&Breakout<'_>, &Setups<'_>, &Setups<'_>),
-    packages: &[Discovering<'_>],
-    bars: &BarStore,
-    basis: &PriceBasisBook,
-    scan: &ScanRuntime,
-    at: Pit4,
-    plan: &mut DiscoveryPlan,
-) {
-    for record in scan.candidates().open_for_instrument(instrument) {
-        // An intraday setup candidate ends with its session (module doc, "Intraday setups").
-        if DiscoveryRule::is_m15_scope(record.id().structural_scope())
-            && matches!(
-                record.state(),
-                CandidateState::Observing | CandidateState::ScenarioReady
-            )
-            && let Some(package) = packages.iter().find(|package| {
-                package.strategy_id == record.id().strategy_id()
-                    && package.ir.identity.version == record.id().strategy_version()
-                    && package.rule.owns_scope(record.id().structural_scope())
-            })
-            && let Some((why, code)) = intraday_end(record, package, view, setups, bars, at)
-        {
-            plan.closes.push(PlannedClose {
-                candidate: record.id().clone(),
-                why,
-                code,
-            });
-            continue;
-        }
-        if record.state() == CandidateState::ScenarioReady {
-            // TRADING-PIPELINE §7-3: a ready setup candidate's scenario may need its
-            // next revision (the BRK pair after its breakout).
-            if let Some(package) = packages.iter().find(|package| {
-                package.strategy_id == record.id().strategy_id()
-                    && package.ir.identity.version == record.id().strategy_version()
-                    && package.rule.kind() == DiscoveryKind::Setups
-                    && package.rule.owns_scope(record.id().structural_scope())
-                    && !DiscoveryRule::is_m15_scope(record.id().structural_scope())
-            }) && let Some((facts, note)) =
-                revise_setup(record, package, view, bars, at, &mut plan.faults)
-                    .or_else(|| revise_to_support(record, package, view, bars, at, &mut plan.faults))
-            {
-                plan.scenario_revisions
-                    .push((record.id().clone(), facts, at));
-                plan.scenario_notes.push(note);
-            }
-            continue;
-        }
-        if record.state() != CandidateState::Observing {
-            continue;
-        }
-        let id = record.id();
-        let Some(package) = packages.iter().find(|package| {
-            package.strategy_id == id.strategy_id()
-                && package.ir.identity.version == id.strategy_version()
-                && package.rule.owns_scope(id.structural_scope())
-                && package.rule.horizon() == id.horizon()
-        }) else {
-            continue;
-        };
-        let step = match package.rule.kind() {
-            DiscoveryKind::Breakout => compose(
-                record,
-                package.ir,
-                view,
-                breakout,
-                (bars, basis),
-                at,
-                &mut plan.faults,
-            ),
-            DiscoveryKind::Setups => {
-                // An intraday scope reads the session's fact (module doc, "Intraday setups").
-                let read = if DiscoveryRule::is_m15_scope(id.structural_scope()) {
-                    intraday
-                } else {
-                    setups
-                };
-                compose_setup(record, package, view, read, bars, at, &mut plan.faults)
-            }
-            // Composed from the registry (`momentum`), with or without a view.
-            DiscoveryKind::IntradayMomentum => continue,
-        };
-        match step {
-            Step::Wait => {}
-            Step::Attach(facts) => plan.scenario_facts.push((id.clone(), facts, at)),
-            Step::AttachNoted(facts, note) => {
-                plan.scenario_facts.push((id.clone(), facts, at));
-                plan.scenario_notes.push(note);
-            }
-            Step::Close(why, code) => plan.closes.push(PlannedClose {
-                candidate: id.clone(),
-                why,
-                code,
-            }),
-        }
-    }
-}
 
 /// The factory's inputs for one `OBSERVING` candidate and what the factory
 /// makes of them (module doc, step 2 and "Closes").
@@ -1437,7 +1685,20 @@ fn compose_setup(
     let Setups::Judged(judged) = setups else {
         return Step::Wait;
     };
+    // A setup candidate whose scope is no pair of its package's rule: the package's
+    // configuration, never a wait that never ends (lead 6e 10-14 ⑤, §7 F-18) — named, and the
+    // candidate is not composed.
     let Some(pair) = package.rule.pair_of_scope(record.id().structural_scope()) else {
+        faults.push(PlanFault {
+            scope: package.strategy_id.to_string(),
+            code: "SETUP_PAIR_UNKNOWN",
+            detail: format!(
+                "{}: {} is no pair of {}",
+                record.id(),
+                record.id().structural_scope(),
+                package.rule.pin()
+            ),
+        });
         return Step::Wait;
     };
     // The judged day no longer names the pair: it is not live. The factory's
@@ -1570,207 +1831,6 @@ fn compose_setup(
     }
 }
 
-/// The next revision of a `SCENARIO_READY` setup candidate's scenario, when one is due
-/// (TRADING-PIPELINE §7-3, lead 46 2026-10-13; SB-74): a PB-BRK pair at `WATCH` or `ARMED`
-/// whose breakout a completed D1 close confirmed after its scenario was attached
-/// (`scan::after_breakout` from the detection, and not already from the bars that ended by
-/// `ready_at_ns` — a scenario composed after the breakout is the band's from its first
-/// revision) and that is still on its first revision is recomposed by the V2 factory at
-/// `SetupStage::AfterBreakout` — `E` as frozen, `X` the breakout band's under the buffer,
-/// `H` under it — on the latest price close, the D1 ATR and the bands of `at`. The note
-/// says the revision and its cause (`BRK_TO_BRK_PB`). `None`: nothing due, or an input
-/// missing (the next view decides again), or a factory refusal (recorded as a fault — the
-/// candidate keeps the scenario it has).
-fn revise_setup(
-    record: &CandidateRecord,
-    package: &Discovering<'_>,
-    view: &TruthView,
-    bars: &BarStore,
-    at: Pit4,
-    faults: &mut Vec<PlanFault>,
-) -> Option<(ScenarioFacts, ScenarioNote)> {
-    use stock_domain::entry::EntryState;
-    use stock_strategy::playbook::Playbook;
-    if !matches!(record.entry(), Some(EntryState::Watch | EntryState::Armed)) {
-        return None;
-    }
-    let ir = package.ir;
-    if ScenarioFactory::of(ir) != Ok(ScenarioFactory::SetupV2) {
-        return None;
-    }
-    let scenario = record.scenario()?;
-    if scenario.revision() != stock_strategy::lifecycle::FIRST_SCENARIO_REVISION {
-        return None;
-    }
-    // A support scenario is no breakout to confirm (TRADING-PIPELINE §7-3).
-    if scenario.coordinates().support().is_some() {
-        return None;
-    }
-    let (setup, timing) = package.rule.pair_of_scope(record.id().structural_scope())?;
-    let coordinates = scenario.coordinates();
-    let instrument = view.instrument.as_str();
-    let now = at.decision_at_ns();
-    let held: Vec<(Bar, i64)> = bars
-        .completed(instrument, Timeframe::D1)
-        .filter(|bar| bar.provenance.available_at_ns <= now)
-        .map(|bar| (*bar.bar, bar.provenance.occurred_at_ns))
-        .collect();
-    let d1: Vec<Bar> = held.iter().map(|(bar, _)| *bar).collect();
-    let detected = record.created().occurred_at_ns();
-    if !super::scan::after_breakout(setup, timing, coordinates.entry(), detected, &d1) {
-        return None;
-    }
-    let ready = record.ready_at_ns()?;
-    let at_attach: Vec<Bar> = held
-        .iter()
-        .filter(|(_, end)| *end <= ready)
-        .map(|(bar, _)| *bar)
-        .collect();
-    if super::scan::after_breakout(setup, timing, coordinates.entry(), detected, &at_attach) {
-        return None;
-    }
-    let calendar = bars.calendar(view.market)?;
-    let daily = bars.latest_completed(instrument, Timeframe::D1)?;
-    let atr = read_atr(view, daily.bar.close().scale(), faults)?;
-    let last = bars.latest_completed(instrument, ir.entry.price_timeframe())?;
-    let inputs = V2Inputs {
-        market: view.market,
-        last_price: last.bar.close(),
-        atr_14: atr,
-        source: V2Source::Setup {
-            entry: coordinates.entry(),
-            invalidation: coordinates.structure_floor()?,
-            detected_at_ns: detected,
-            timing,
-            stage: SetupStage::AfterBreakout,
-        },
-        levels: confluence_bands(view, faults),
-    };
-    match setup_scenario_v2(ir, record, &inputs, calendar) {
-        Ok(v2) if v2.playbook == Playbook::BrkPb => {
-            let mut note = scenario_note(record, view.market, &v2);
-            note.detail.push_str(&format!(
-                " revision={} cause=BRK_TO_BRK_PB",
-                scenario.revision() + 1
-            ));
-            Some((v2.scenario.facts, note))
-        }
-        Ok(_) => None,
-        Err(FactoryRefusal::CalendarUnknown { .. }) => None,
-        Err(refusal) => {
-            faults.push(PlanFault {
-                scope: instrument.to_owned(),
-                code: "SCENARIO_REVISION_REFUSED",
-                detail: format!("{}: {}", record.id(), refusal.code()),
-            });
-            None
-        }
-    }
-}
-
-/// Lead 46 L2 (TRADING-PIPELINE §7-3, decision d, approved 2026-10-13): a `WATCH`/`ARMED` setup
-/// candidate of a playbook package whose `X` broke on a completed D1 close since it was ready —
-/// the scan's own break (`setup_entry::x_broken`'s close leg: `close < X × (1 − b)`) — is revised
-/// to the next support band under the old `X` and the latest close (`next_support_v2`), before
-/// the scan judges it in the same tick: the new `X` lies under every close since ready. Its card is
-/// the support playbook's, scored again; its queue expiry counts from now. No band that fits: no
-/// revision — the scan's invalidation closes the candidate, as before.
-fn revise_to_support(
-    record: &CandidateRecord,
-    package: &Discovering<'_>,
-    view: &TruthView,
-    bars: &BarStore,
-    at: Pit4,
-    faults: &mut Vec<PlanFault>,
-) -> Option<(ScenarioFacts, ScenarioNote)> {
-    use stock_domain::entry::EntryState;
-    if !matches!(record.entry(), Some(EntryState::Watch | EntryState::Armed)) {
-        return None;
-    }
-    let ir = package.ir;
-    if ScenarioFactory::of(ir) != Ok(ScenarioFactory::SetupV2) {
-        return None;
-    }
-    let scenario = record.scenario()?;
-    let coordinates = scenario.coordinates();
-    let x = coordinates.structure_floor()?;
-    let buffer_bps = stock_strategy::position_policy_params(ir)
-        .ok()?
-        .invalidation_model()?
-        .invalidation_confirm_buffer_bps();
-    let (_, timing) = package.rule.pair_of_scope(record.id().structural_scope())?;
-    let instrument = view.instrument.as_str();
-    let now = at.decision_at_ns();
-    let ready = record.ready_at_ns()?;
-    let since: Vec<Bar> = bars
-        .completed(instrument, Timeframe::D1)
-        // The scan's own window: the D1 bars that began at or after ready (`x_broken`).
-        .filter(|bar| bar.provenance.available_at_ns <= now && bar.bar.ts_ns() >= ready)
-        .map(|bar| *bar.bar)
-        .collect();
-    let under = |close: Price| {
-        close.scale() == x.scale()
-            && i128::from(close.raw()) * 10_000
-                < i128::from(x.raw()) * (10_000 - i128::from(buffer_bps))
-    };
-    let last_close = since.last()?.close();
-    if !since.iter().any(|bar| under(bar.close())) {
-        return None;
-    }
-    let ceiling = if last_close.raw() < x.raw() {
-        last_close
-    } else {
-        x
-    };
-    let calendar = bars.calendar(view.market)?;
-    let daily = bars.latest_completed(instrument, Timeframe::D1)?;
-    let atr = read_atr(view, daily.bar.close().scale(), faults)?;
-    // The last price only records staleness and reach: before the session's first bar on the
-    // price lane, the break's own D1 close stands for it — the revision must not wait for a
-    // bar while the scan, in the same tick, would close the candidate on the break, nor read
-    // an earlier session's last bar, older than the break.
-    let last_price = bars
-        .latest_completed(instrument, ir.entry.price_timeframe())
-        .filter(|last| last.provenance.occurred_at_ns > daily.provenance.occurred_at_ns)
-        .map_or_else(|| daily.bar.close(), |last| last.bar.close());
-    let inputs = V2Inputs {
-        market: view.market,
-        last_price,
-        atr_14: atr,
-        source: V2Source::Setup {
-            entry: coordinates.entry(),
-            invalidation: x,
-            detected_at_ns: record.created().occurred_at_ns(),
-            timing,
-            stage: SetupStage::First,
-        },
-        levels: confluence_bands(view, faults),
-    };
-    let (from_entry, depth) = match coordinates.support() {
-        Some(support) => (support.from_entry, support.depth.saturating_add(1)),
-        None => (coordinates.entry(), 1),
-    };
-    match next_support_v2(ir, record, &inputs, ceiling, from_entry, depth, now, calendar) {
-        Ok(Some(v2)) => {
-            let mut note = scenario_note(record, view.market, &v2);
-            note.detail.push_str(&format!(
-                " revision={} cause=SCENARIO_NEXT_SUPPORT depth={depth}",
-                scenario.revision() + 1
-            ));
-            Some((v2.scenario.facts, note))
-        }
-        Ok(None) | Err(FactoryRefusal::CalendarUnknown { .. }) => None,
-        Err(refusal) => {
-            faults.push(PlanFault {
-                scope: instrument.to_owned(),
-                code: "SCENARIO_REVISION_REFUSED",
-                detail: format!("{}: {}", record.id(), refusal.code()),
-            });
-            None
-        }
-    }
-}
-
 /// `STRUCTURE.CONFLUENCE` (af's level engine, contract 221b3f23) as the V2
 /// factory reads it: the support bands `sup1`…`sup5` under `conf_anchor`,
 /// nearest first. A band whose keys are not all there is skipped (the fact
@@ -1900,11 +1960,16 @@ fn momentum(
     plan: &mut DiscoveryPlan,
 ) -> Result<(), DiscoveryError> {
     let now = at.decision_at_ns();
+    let registry = scan.candidates();
     let rules: Vec<&Discovering<'_>> = packages
         .iter()
         .filter(|package| package.rule.kind() == DiscoveryKind::IntradayMomentum)
         .collect();
-    // 1. Signals, from each market's lists on its own session date.
+    let mut subjects = Subjects::default();
+    // 1. The identities, from each market's lists on its own session date: a member of a ready
+    // book (`momentum_ready`) of a rule with no open candidate, recordable once a session — not
+    // the day its newest candidate was created, nor after a close at or after the decision
+    // instant.
     for (market, book) in ranks {
         if book.state != RankBookState::Ready {
             continue;
@@ -1920,25 +1985,17 @@ fn momentum(
                     continue;
                 };
                 let horizon = package.rule.horizon();
-                let held = newest_candidate(
-                    scan.candidates(),
-                    instrument,
-                    &package.ir.identity,
-                    scope,
-                    horizon,
-                )?;
-                if let Some(record) = held {
-                    let created_today =
-                        local_datetime(record.created().occurred_at_ns(), tz).date_naive() == today;
-                    let recorded = record.is_open()
-                        || created_today
-                        || record
-                            .terminal()
-                            .is_some_and(|(_, closed_at_ns)| closed_at_ns >= now);
-                    if recorded {
-                        continue;
-                    }
+                let held =
+                    newest_candidate(registry, instrument, &package.ir.identity, scope, horizon)?;
+                if held.is_some_and(CandidateRecord::is_open) {
+                    continue;
                 }
+                let recordable = held.is_none_or(|record| {
+                    local_datetime(record.created().occurred_at_ns(), tz).date_naive() != today
+                        && record
+                            .terminal()
+                            .is_none_or(|(_, closed_at_ns)| closed_at_ns < now)
+                });
                 let clocks = Pit4::new(
                     newest.ts_ns,
                     newest.available_at_ns,
@@ -1954,54 +2011,81 @@ fn momentum(
                                 .map_err(|error| error.to_string())
                         })
                     });
-                match signal {
-                    Ok(signal) => plan.signals.push((signal, package.strategy_id.to_string())),
-                    Err(detail) => plan.faults.push(PlanFault {
-                        scope: instrument.clone(),
-                        code: "SIGNAL_REFUSED",
-                        detail,
-                    }),
-                }
+                subjects.ctxs.push(DiscoveryCtx::identity(
+                    candidate::subject(*market, instrument, package.rule, scope, package.ir),
+                    package.rule,
+                    scope,
+                    true,
+                    Ok(recordable),
+                ));
+                subjects
+                    .states
+                    .push(candidate::phase(held.map(CandidateRecord::state)));
+                subjects.judging.push(Judging::Identity {
+                    instrument: instrument.clone(),
+                    strategy_id: package.strategy_id.to_owned(),
+                    signal,
+                });
             }
         }
     }
+    let identities = subjects.judging.len();
     // 2. Scenarios, of every observing candidate of the rule.
-    let observing: Vec<(&CandidateRecord, &Discovering<'_>)> = scan
-        .candidates()
+    let mut faults = Vec::new();
+    for record in registry
         .iter()
         .filter(|record| record.state() == CandidateState::Observing)
-        .filter_map(|record| {
-            let id = record.id();
-            rules
-                .iter()
-                .find(|package| {
-                    package.strategy_id == id.strategy_id()
-                        && package.ir.identity.version == id.strategy_version()
-                        && package.rule.owns_scope(id.structural_scope())
-                        && package.rule.horizon() == id.horizon()
-                })
-                .map(|package| (record, *package))
-        })
-        .collect();
-    for (record, package) in observing {
-        let rest = rest.get(record.id().instrument_id()).map(Vec::as_slice);
-        let step = compose_momentum(record, package, bars, rest, at, &mut plan.faults);
+    {
         let id = record.id();
-        match step {
-            Step::Wait => {}
-            Step::Attach(facts) => plan.scenario_facts.push((id.clone(), facts, at)),
-            Step::AttachNoted(facts, note) => {
-                plan.scenario_facts.push((id.clone(), facts, at));
-                plan.scenario_notes.push(note);
-            }
-            Step::Close(why, code) => plan.closes.push(PlannedClose {
-                candidate: id.clone(),
-                why,
-                code,
-            }),
-        }
+        let Some(package) = rules.iter().find(|package| {
+            package.strategy_id == id.strategy_id()
+                && package.ir.identity.version == id.strategy_version()
+                && package.rule.owns_scope(id.structural_scope())
+                && package.rule.horizon() == id.horizon()
+        }) else {
+            continue;
+        };
+        let instrument = id.instrument_id();
+        let rest = rest.get(instrument).map(Vec::as_slice);
+        let step = compose_momentum(record, package, bars, rest, at, &mut faults);
+        // The market of the rule's lists (compose_momentum's own reading).
+        let market = if stock_stream::hot::is_krx_short_code(instrument) {
+            MarketId::Kr
+        } else {
+            MarketId::Us
+        };
+        subjects.ctxs.push(DiscoveryCtx::record(
+            candidate::subject(
+                market,
+                instrument,
+                package.rule,
+                id.structural_scope(),
+                package.ir,
+            ),
+            package.rule,
+            id.structural_scope(),
+            None,
+            Some(outcome(&step)),
+        ));
+        subjects
+            .states
+            .push(candidate::phase(Some(CandidateState::Observing)));
+        subjects.judging.push(Judging::Record {
+            record,
+            end: None,
+            step: Some(step),
+            revision: None,
+        });
     }
-    Ok(())
+    settle(
+        scan,
+        subjects,
+        identities,
+        (faults, Vec::new()),
+        stock_features::Sources::default(),
+        at,
+        plan,
+    )
 }
 
 /// `[open, completion)` of the regular session of `date`, in UTC ns.

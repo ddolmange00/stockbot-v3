@@ -645,7 +645,7 @@ use super::vi::{ViHold, vi_hold};
 use super::{BarStore, CompletedBar, TruthView, bar_timeframe};
 use crate::execution::ExecutionPlan;
 
-mod judge;
+pub(in crate::composition) mod judge;
 
 // ── constants ────────────────────────────────────────────────────────────────
 
@@ -1065,6 +1065,10 @@ pub enum Cause {
     /// §4-1 재무장: a ladder leg whose `DAY` order expired unfilled is planned
     /// again at the same price (`PositionEvent::RungRearmed`).
     LadderRearm,
+    /// D3 (`STRATEGY.md` §7-3 "새 E·새 다리", lead 10-14): a zone breakout's holding revision
+    /// laid its new legs (`PositionEvent::LadderRevised`), or recorded why they wait or never
+    /// came (`judge::zone`).
+    LadderRevised,
     /// §4-1 the closing judgement of `X` itself, never a sell: a judgement
     /// the print could not support (held `DATA_NOT_ACTIONABLE`), and the
     /// judged print set beside the day's actual close (module doc,
@@ -1119,6 +1123,7 @@ impl Cause {
             Cause::ExitByAvgStopLoss => "EXIT_BY_AVG_STOP_LOSS",
             Cause::ExitByAvgTakeProfit => "EXIT_BY_AVG_TAKE_PROFIT",
             Cause::LadderRearm => "LADDER_REARM",
+            Cause::LadderRevised => "LADDER_REVISED",
             Cause::InvalidationJudgement => "INVALIDATION_JUDGEMENT",
             Cause::FailedBreakout => "FAILED_BREAKOUT",
             Cause::LegsWithdrawnOnZoneBreakout => "LEGS_WITHDRAWN_ON_ZONE_BREAKOUT",
@@ -1151,6 +1156,7 @@ impl Cause {
             "EXIT_BY_AVG_STOP_LOSS" => Cause::ExitByAvgStopLoss,
             "EXIT_BY_AVG_TAKE_PROFIT" => Cause::ExitByAvgTakeProfit,
             "LADDER_REARM" => Cause::LadderRearm,
+            "LADDER_REVISED" => Cause::LadderRevised,
             "INVALIDATION_JUDGEMENT" => Cause::InvalidationJudgement,
             "FAILED_BREAKOUT" => Cause::FailedBreakout,
             "LEGS_WITHDRAWN_ON_ZONE_BREAKOUT" => Cause::LegsWithdrawnOnZoneBreakout,
@@ -5207,13 +5213,29 @@ fn lot_playbook(
     lot: &ManagedLot,
     rule: &DiscoveryRule,
 ) -> Option<stock_strategy::playbook::Playbook> {
+    playbook_of(
+        lot.memory.support_playbook.as_deref(),
+        rule,
+        lot.memory.candidate_id.structural_scope(),
+    )
+}
+
+/// [`lot_playbook`] of a lot whose support playbook at the entry is `support` (its code) and
+/// whose candidate's structural scope is `scope`: the support's first — never the pair's, so a
+/// breakout lot moved to a support scenario is managed by its support (W2-8); a code no playbook
+/// spells, or a scope no pair of `rule` names, is none (the bar says so, `PLAYBOOK_UNRESOLVED`).
+fn playbook_of(
+    support: Option<&str>,
+    rule: &DiscoveryRule,
+    scope: &str,
+) -> Option<stock_strategy::playbook::Playbook> {
     use stock_strategy::playbook::Playbook;
-    if let Some(code) = lot.memory.support_playbook.as_deref() {
+    if let Some(code) = support {
         return Playbook::ALL
             .into_iter()
             .find(|playbook| playbook.code() == code);
     }
-    match rule.pair_of_scope(lot.memory.candidate_id.structural_scope()) {
+    match rule.pair_of_scope(scope) {
         Some((setup, timing)) => stock_strategy::playbook::of_pair(setup, timing),
         None if rule.kind() == DiscoveryKind::IntradayMomentum => Some(Playbook::Mom),
         None => None,
@@ -5375,6 +5397,24 @@ struct ZoneMemory {
     /// `after` of the next — the entry's scenario link until the first (CODEMAP A5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     revision_link: Option<String>,
+    /// D3: a breakout's holding revision whose new legs are not laid yet (`judge::zone`
+    /// `lay_revised`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revise: Option<ZoneRevise>,
+}
+
+/// D3 (`STRATEGY.md` §7-3, lead 10-14): a zone breakout's holding revision whose new legs wait
+/// to be laid — its `SCENARIO_REVISION` link, the zone revision it is, `E′` (the broken band's
+/// high) and `X′`, and what it last waited on (recorded once a reason).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ZoneRevise {
+    link: String,
+    rev: u32,
+    entry: Price,
+    x: Price,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    waiting: Option<String>,
 }
 
 /// The note of a rejection before the zone machine started ([`ZoneMemory::noted`]).
@@ -5490,164 +5530,6 @@ fn zone_fact(view: &TruthView, first: i64, now: i64) -> Option<&NormalizedFact> 
 /// pressure on its own [U].
 const ZONE_TP_MIN_STRENGTH_MILLI: i64 = 4_159;
 
-/// What [`invalid_step`] reads beyond the lot, the view and the bars.
-struct InvalidStep<'a> {
-    rule: &'a DiscoveryRule,
-    first: i64,
-    now: i64,
-    close: Price,
-    daily_atr: Option<Price>,
-    add_context: AddContext,
-    read: &'a [EventId],
-    source_seq: u64,
-}
-
-/// A held playbook lot's core invalidation (정민님 §19 ⑨, lead 46 17:3x; `invalid.rs`, the table
-/// `stock_strategy::playbook::pm::Invalidation`): its playbook from its candidate's pair (a
-/// PB-BRK pair entered after the D1 confirmation, `BreakoutBar::AfterConfirmed`, is PB-BRK-PB;
-/// an intraday momentum rule's lot PB-MOM), PB-MOM's entry bar and PB-EVT's gap frozen at the
-/// first decision that holds them, then every condition that holds now and has not held before:
-/// a withdrawal discards the planned legs and cancels the resting ones under its
-/// `PM_INVALID_*` cause (the support revision's [`pm::NEXT_SUPPORT_LINK`] on the record); a raise
-/// and a record are kept on the sidecar. Every raise that held is offered as the PM variant's
-/// proposal while it is the highest (raise-only, the reducer's).
-///
-/// [`pm::NEXT_SUPPORT_LINK`]: stock_strategy::playbook::pm::NEXT_SUPPORT_LINK
-fn invalid_step(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    (view, bars, calendar): (&TruthView, &BarStore, &dyn MarketCalendar),
-    (judge, account): (&Judge, &AccountGates),
-    step: &InvalidStep<'_>,
-    playbook: &mut PlaybookStop,
-) -> Result<(), ManageError> {
-    use stock_strategy::playbook::Playbook;
-    use stock_strategy::playbook::pm::{InvalidAction, Invalidation, NEXT_SUPPORT_LINK};
-    let Some(mut memory) = lot.memory.invalid.clone() else {
-        return Ok(());
-    };
-    let scale = step.close.scale();
-    if memory.level.scale() != scale {
-        return Ok(());
-    }
-    let Some(mut kind) = lot_playbook(lot, step.rule) else {
-        return Ok(());
-    };
-    if kind == Playbook::Brk
-        && matches!(
-            lot.memory.breakout,
-            Some(BreakoutMark {
-                bar: Some(BreakoutBar::AfterConfirmed),
-                ..
-            })
-        )
-    {
-        kind = Playbook::BrkPb;
-    }
-    let instrument = lot.instrument().to_owned();
-    let d1 = readable_bars(bars, &instrument, Timeframe::D1, scale, step.now);
-    let m15 = readable_bars(bars, &instrument, Timeframe::M15, scale, step.now);
-    if kind == Playbook::Mom && memory.entry_bar_low.is_none() {
-        memory.entry_bar_low = super::invalid::entry_bar_low(
-            step.first,
-            &readable_bars(bars, &instrument, Timeframe::M1, scale, step.now),
-        );
-    }
-    if kind == Playbook::Evt && memory.gap_mid.is_none() {
-        memory.gap_mid = super::invalid::gap_midpoint(step.first, &d1);
-    }
-    let breakout = match lot.memory.breakout {
-        Some(BreakoutMark {
-            pivot,
-            bar: Some(BreakoutBar::Found { end_ns, .. }),
-        }) => Some((pivot, end_ns)),
-        _ => None,
-    };
-    let cushion = match (
-        lot.memory.zone.as_ref(),
-        lot.memory.entry_structure_lo,
-        lot.state.initial_stop(),
-    ) {
-        (Some(zone), _, _) => Some(zone.cushion),
-        (None, Some(x), Some(h)) => Some(x.raw().saturating_sub(h.raw()).max(0)),
-        _ => None,
-    };
-    let vwap = session_activity(view, calendar, step.now)
-        .filter(|(_, quality)| *quality == Quality::Healthy)
-        .and_then(|(fact, _)| {
-            let turnover = fact.values.get(SESSION_TURNOVER)?;
-            let volume = fact.values.get(SESSION_VOLUME)?;
-            (volume.raw() > 0).then(|| to_f64(*turnover) / to_f64(*volume))
-        });
-    let legs_open = lot.state.ladder().rungs().iter().any(|rung| {
-        rung.kind() == RungKind::Ladder
-            && matches!(
-                rung.status(),
-                RungStatus::Planned | RungStatus::Working | RungStatus::CancelPending
-            )
-    });
-    let read = super::invalid::InvalidRead {
-        playbook: kind,
-        first: step.first,
-        level: Some(memory.level),
-        x: lot.memory.entry_structure_lo,
-        cushion,
-        breakout,
-        d1: &d1,
-        m15: &m15,
-        daily_atr: step.daily_atr,
-        buffer_bps: step.add_context.buffer_bps.unwrap_or(0),
-        vwap,
-        rvol: step.add_context.rvol,
-        legs_open,
-        entry_bar_low: memory.entry_bar_low,
-        gap_mid: memory.gap_mid,
-    };
-    for verdict in super::invalid::judge(&read) {
-        let code = verdict.it.code();
-        if memory.held.iter().any(|mark| mark.code == code) {
-            continue;
-        }
-        let detail = match verdict.it.action() {
-            InvalidAction::Wait => format!("{} | {NEXT_SUPPORT_LINK}", verdict.detail),
-            InvalidAction::Raise | InvalidAction::Record => verdict.detail.clone(),
-        };
-        memory.held.push(InvalidMark {
-            code: code.to_owned(),
-            at_ns: step.now,
-            raise_to: verdict.raise_to,
-            detail,
-        });
-        if verdict.it.action() == InvalidAction::Wait {
-            let decision = Decision {
-                cause: Cause::PlaybookInvalid(verdict.it),
-                actor: ActionActor::Auto,
-                facts: step.read.to_vec(),
-                class: PriorityClass::Position,
-                source_seq: step.source_seq,
-                at_ns: step.now,
-                account,
-                context: judge.context(),
-            };
-            withdraw_zone_legs(work, lot, &decision)?;
-        }
-    }
-    for mark in &memory.held {
-        if let Some(level) = mark.raise_to
-            && level.scale() == scale
-            && let Some(it) = Invalidation::from_code(&mark.code)
-            && playbook
-                .proposal
-                .is_none_or(|(_, held)| level.raw() > held.raw())
-        {
-            playbook.proposal = Some((Rule::StructureBreakeven, level));
-            playbook.reason = Some(it.code());
-        }
-    }
-    lot.memory.invalid = Some(memory);
-    Ok(())
-}
-
 /// The planned ladder legs written off and the resting ones asked to cancel at a zone
 /// breakout (`LEGS_WITHDRAWN_ON_ZONE_BREAKOUT`, lead 46: as §7-1b withdraws them before the
 /// first add).
@@ -5749,8 +5631,20 @@ const UNJUDGED_M1_LANE_EMPTY: &str = "M1_LANE_EMPTY";
 /// `judgement` could not be made for want of M1 bars (`empty`) — noted once with the instant —
 /// or could (the note cleared) ([`ManageMemory::unjudged`]).
 fn note_unjudged(lot: &mut ManagedLot, judgement: &str, empty: bool, now: i64) {
-    let key = format!("{judgement}:{UNJUDGED_M1_LANE_EMPTY}");
-    if empty {
+    note_unjudged_cause(lot, judgement, UNJUDGED_M1_LANE_EMPTY, empty, now);
+}
+
+/// `judgement` could not be made for `cause` (`unjudged`) — noted once with the instant,
+/// `<judgement>:<cause>` — or could (the note cleared) ([`ManageMemory::unjudged`]).
+fn note_unjudged_cause(
+    lot: &mut ManagedLot,
+    judgement: &str,
+    cause: &str,
+    unjudged: bool,
+    now: i64,
+) {
+    let key = format!("{judgement}:{cause}");
+    if unjudged {
         lot.memory.unjudged.entry(key).or_insert(now);
     } else {
         lot.memory.unjudged.remove(&key);
@@ -8978,8 +8872,9 @@ fn managed_risk(lot: &ManagedLot) -> Option<Price> {
 }
 
 /// The `SESSION.ACTIVITY` fact a decision at `now` may read: of the current
-/// session, describing an instant at or before `now` and knowable by then.
-fn session_activity<'v>(
+/// session, describing an instant at or before `now` and knowable by then (a held lot's and a
+/// scanned candidate's alike).
+pub(super) fn session_activity<'v>(
     view: &'v TruthView,
     calendar: &dyn MarketCalendar,
     now: i64,
@@ -10540,6 +10435,7 @@ mod tests {
                 Cause::ExitByAvgStopLoss,
                 Cause::ExitByAvgTakeProfit,
                 Cause::LadderRearm,
+                Cause::LadderRevised,
                 Cause::InvalidationJudgement,
                 Cause::FailedBreakout,
                 Cause::LegsWithdrawnOnZoneBreakout,
@@ -10571,6 +10467,43 @@ mod tests {
                 format!("\"{}\"", reason.code())
             );
         }
+    }
+
+    /// W2-8 (84 10-14, the deleted `test_w2_setup_axis` contracts 3, 6, 8-9): a lot is managed —
+    /// and its core invalidation judged — by its support playbook at the entry, never re-derived
+    /// from its candidate's pair (a breakout lot moved to a support scenario is PB-PULL's, not
+    /// PB-BRK's); without a support, by its pair; a support code no playbook spells, or a scope
+    /// no pair of the rule names, is no playbook at all — never the primary's (the bar notes
+    /// `INVALIDATION:PLAYBOOK_UNRESOLVED`).
+    #[test]
+    fn a_lots_playbook_is_its_support_first_and_never_a_fallback() {
+        use stock_strategy::playbook::{Playbook, of_pair};
+        use stock_strategy::registry::policy::SETUP_SCOPE_PREFIX;
+        let (rule, scope) = DiscoveryRule::ALL
+            .into_iter()
+            .find_map(|rule| {
+                rule.pairs()
+                    .iter()
+                    .find(|&&(setup, timing)| of_pair(setup, timing) == Some(Playbook::Brk))
+                    .map(|&(setup, timing)| {
+                        (
+                            rule,
+                            format!("{SETUP_SCOPE_PREFIX}{setup}_{}", timing.short()),
+                        )
+                    })
+            })
+            .expect("a rule with a PB-BRK pair");
+        assert_eq!(playbook_of(None, &rule, &scope), Some(Playbook::Brk));
+        assert_eq!(
+            playbook_of(Some(Playbook::Pull.code()), &rule, &scope),
+            Some(Playbook::Pull),
+            "the support scenario's playbook, not the pair's"
+        );
+        assert_eq!(playbook_of(Some("PB-NOT-A-PLAYBOOK"), &rule, &scope), None);
+        assert_eq!(
+            playbook_of(None, &rule, &format!("{SETUP_SCOPE_PREFIX}NOT_A_SETUP_X")),
+            None
+        );
     }
 
     /// Every zone mark's code reads back to it, and its record's one-hot label names its event.

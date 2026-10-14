@@ -12,13 +12,16 @@
 //! | [`swing_v2`] | `SWING_SCENARIO_FACTORY_V2@1.0.0` (`STRATEGY.md` §4-1): the same entry, the invalidation line `X` (the base zone's low) as the structure floor and the hard stop `H = X − cushion` as the stop; [`swing_scenario`] picks V1 or V2 by the pin | as V1, plus no base zone below the entry (`NO_INVALIDATION_STRUCTURE`) and a package without `hard_stop_cushion_atr` |
 //! | [`setup_scenario`] | `SETUP_SCENARIO_FACTORY_V1@1.0.0` (`plan/impl/STR-31-setups.md` §3): a setup candidate's own pair — `E` on the tick grid by its timing, `X` below it as the structure floor, `H = X − cushion` as the stop | a pair that is not the candidate's (`SETUP_NOT_LIVE`), `X` not under `E` (`NO_INVALIDATION_STRUCTURE`), `E − H` over the package's cap (`STOP_TOO_WIDE`), and V2's gates |
 //! | [`on_candidate_ready`] | revision [`FIRST_SCENARIO_REVISION`] of a candidate's [`ScenarioEnvelope`](stock_domain::scenario::ScenarioEnvelope), from the package IR and the coordinate facts | a coordinate the IR declares and the facts lack, a coordinate the IR does not declare, a package or horizon that is not the candidate's, a long geometry that is not `stop < entry < target` |
-//! | [`step_entry`] | one Entry FSM step over [`crate::eval::evaluate_entry`] | a state the scan does not step (`TRIGGERED`, `ORDER_PENDING`, `ACTIVE`) |
 //! | [`classify_family_v0`] | an instrument's Family under [`FAMILY_CLASSIFIER_V0`]: `F02_BREAKOUT_CONTINUATION` or `UNRESOLVED` | a price rescale that leaves `i64` |
 //!
-//! What the kernel does **not** decide: the discovery predicate. Discovery
+//! What the kernel does **not** decide: the Entry FSM's step — a `WATCH` or
+//! `ARMED` candidate on a scan is the entry machine's (`strategies/judge/entry.toml`
+//! in `stock-judge`, over [`crate::eval::evaluate_entry`]'s verdicts), and the
+//! registry records the move it decided ([`CandidateRegistry::apply_entry_move`]);
+//! nor the discovery predicate. Discovery
 //! signals are inputs until a producer exists, and the factory's market facts
 //! (the breakout detection, the support zone, a setup candidate's pair, the
-//! ATR) are the host's to read from its views. The mapping of step results onto the `IMP-70` §15
+//! ATR) are the host's to read from its views. The mapping of the scan's decisions onto the `IMP-70` §15
 //! why_not codes is the host's (`stock-host` `composition::scan`): the codes
 //! belong to `stock-runtime`, which this crate does not depend on, so the
 //! registry stores the host's code and decision digest as opaque text and
@@ -42,11 +45,10 @@
 //! | `SCENARIO_REVISION_REFUSED` | [`CandidateRegistry::revise_scenario`] of a candidate that is not `SCENARIO_READY` with an entry at `WATCH` or `ARMED` |
 //! | `DUPLICATE_SCENARIO_ID` | [`CandidateRegistry::attach_scenario`] with a scenario id another open candidate holds |
 //! | `ALREADY_EXPIRED` | [`CandidateRegistry::attach_scenario`], [`CandidateRegistry::revise_scenario`] or [`CandidateRegistry::mark_ordered`] at or after the scenario's expiry |
-//! | `NO_ENTRY` | an entry step, entry move, decision or why_not marker on a record without an entry state |
-//! | `ENTRY_STATE_MISMATCH` | an [`EntryStep`] that does not start at the record's entry state; an entry move from any state but its own (`TRIGGERED` for [`CandidateRegistry::mark_ordered`] and [`CandidateRegistry::release_trigger`], `ORDER_PENDING` for [`CandidateRegistry::mark_active`] and [`CandidateRegistry::release_order`]) |
+//! | `NO_ENTRY` | an entry move, decision or why_not marker on a record without an entry state |
+//! | `ENTRY_STATE_MISMATCH` | an entry move from any state but the record's ([`CandidateRegistry::apply_entry_move`]) or its own (`TRIGGERED` for [`CandidateRegistry::mark_ordered`] and [`CandidateRegistry::release_trigger`], `ORDER_PENDING` for [`CandidateRegistry::mark_active`] and [`CandidateRegistry::release_order`]) |
 //! | `ILLEGAL_ENTRY_TRANSITION` | an entry move `EntryState::transition` refuses |
-//! | `NOT_STEPPABLE` | [`step_entry`] from `TRIGGERED`, `ORDER_PENDING` or `ACTIVE` |
-//! | `EVAL_REFUSED` | [`step_entry`] when [`crate::eval::evaluate_entry`] refuses |
+//! | `NOT_STEPPABLE` | [`CandidateRegistry::apply_entry_move`] from `TRIGGERED`, `ORDER_PENDING` or `ACTIVE` — those move by capital's and execution's methods only |
 //! | `INSTANT_REGRESSION` | an instant before the record's floor ([`CandidateRecord::floor_ns`]) |
 //! | `BLANK_WHY_NOT` | [`CandidateRegistry::note_why_not`] with a blank code; a release ([`CandidateRegistry::release_trigger`], [`CandidateRegistry::release_order`]) with a blank reason |
 //! | `BLANK_INTENT` | [`CandidateRegistry::mark_ordered`] with a blank intent id |
@@ -60,7 +62,6 @@
 //! | `DOMAIN_REFUSED` | a `stock-domain` constructor (`CandidateId::new`, …) |
 
 mod candidate;
-mod entry;
 mod factory;
 mod family;
 mod scenario;
@@ -70,18 +71,16 @@ use stock_domain::entry::EntryState;
 use stock_domain::error::DomainError;
 use thiserror::Error;
 
-use crate::eval::EvalError;
-
 pub use candidate::{
     CandidateRecord, CandidateRecordWire, CandidateRegistry, CandidateTerminalWire,
     CandidateTransition, DecisionMark, DiscoverySignal, EntryMove, FIRST_EPOCH, OrderMark,
     ScenarioRef,
 };
-pub use entry::{EntryAction, EntryStep, WaitReason, step_entry};
 pub use factory::v2::{
-    BREAKOUT_STOP_WIDTH_CAP_PPM, BRK_PB_BAND_ATR_PPM, BandState, FallbackReason, LegPlan, LevelBand, LevelInput, MomAtrSource,
-    MomEntry, MomStop, MomentumAnchor, PlaybookScenario, SetupStage, V2Inputs, V2Source, XSource,
-    next_support_v2, pick_legs, setup_scenario_v2, setup_scenario_v2_at,
+    BREAKOUT_STOP_WIDTH_CAP_PPM, BRK_PB_BAND_ATR_PPM, BandState, FallbackReason, LegPlan,
+    LevelBand, LevelInput, MomAtrSource, MomEntry, MomStop, MomentumAnchor, PlaybookScenario,
+    SetupStage, V2Inputs, V2Source, XSource, next_support_v2, pick_legs, setup_scenario_v2,
+    setup_scenario_v2_at,
 };
 pub use factory::{
     BASE_LOW, BASE_MAX_ATR, BreakoutDetection, FactoryRefusal, FloorSource, INVALIDATION_HARD_STOP,
@@ -168,23 +167,20 @@ pub enum LifecycleError {
     /// Entry state exists only from `SCENARIO_READY` on.
     #[error("candidate {candidate_id} has no entry state")]
     NoEntry { candidate_id: String },
-    /// The step was computed from another entry state than the record holds.
-    #[error("candidate {candidate_id}: the step starts at {step_from}, the record is at {current}")]
+    /// The move starts at another entry state than the record holds.
+    #[error("candidate {candidate_id}: the move starts at {move_from}, the record is at {current}")]
     EntryStateMismatch {
         candidate_id: String,
         current: EntryState,
-        step_from: EntryState,
+        move_from: EntryState,
     },
     /// `EntryState::transition` refused the move.
     #[error("{from} -> {to} is not an entry transition")]
     IllegalEntryTransition { from: EntryState, to: EntryState },
-    /// The scan steps `WATCH` and `ARMED` only; the later states belong to
-    /// execution and position management.
-    #[error("entry state {0} is not stepped by the scan")]
+    /// The scan moves `WATCH` and `ARMED` only; the later states belong to
+    /// capital, execution and position management.
+    #[error("entry state {0} is not moved by the scan")]
     NotSteppable(EntryState),
-    /// The entry guards refused to evaluate; a refusal is never a verdict.
-    #[error("entry guards refused: {0}")]
-    Eval(#[from] EvalError),
     /// An instant before the record's floor.
     #[error("candidate {candidate_id}: instant {at_ns} precedes {floor_ns}")]
     InstantRegression {
@@ -251,7 +247,6 @@ impl LifecycleError {
             Self::EntryStateMismatch { .. } => "ENTRY_STATE_MISMATCH",
             Self::IllegalEntryTransition { .. } => "ILLEGAL_ENTRY_TRANSITION",
             Self::NotSteppable(_) => "NOT_STEPPABLE",
-            Self::Eval(_) => "EVAL_REFUSED",
             Self::InstantRegression { .. } => "INSTANT_REGRESSION",
             Self::BlankWhyNot { .. } => "BLANK_WHY_NOT",
             Self::BlankDecisionRead { .. } => "BLANK_DECISION_READ",

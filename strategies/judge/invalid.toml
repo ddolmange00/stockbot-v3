@@ -6,26 +6,28 @@
 # SCENARIO_NEXT_SUPPORT, the support revision's cause - pm::NEXT_SUPPORT_LINK); a record-type
 # condition records. A condition is taken once the machine recorded its code (the memory of
 # recorded codes is today's held set). The entry bar low (PB-MOM) and the gap midpoint (PB-EVT)
-# freeze on the first bar they price, before the conditions read them (the level reads the
-# value it freezes to on that bar). Every row is independent: several conditions may act on one
-# bar (PB-RET p2 and p3), in row order.
+# freeze on the first bar they price, before the conditions read them: the host decides the
+# freeze event on the bar first, then the bar - the bar's conditions (the feature layer's M2 and
+# E2 kernels read the frozen anchor) and levels read the value frozen that bar, as invalid_step
+# froze them before it judged. Every row is independent: several conditions may act on one bar
+# (PB-RET p2 and p3), in row order.
 
 [table]
 machine = "invalid"
-version = "invalid.2026-10-14.1"
-events = ["bar"]
+version = "invalid.2026-10-14.2"
+events = ["freeze", "bar"]
 
 [[row]]
 id = "freeze_entry_bar_low"
 independent = true
-event = "bar"
+event = "freeze"
 when = "playbook_lot AND invalid_ready AND entry_bar_low_to_freeze"
 do = ["freeze(entry_bar_low)"]
 
 [[row]]
 id = "freeze_gap_mid"
 independent = true
-event = "bar"
+event = "freeze"
 when = "playbook_lot AND invalid_ready AND gap_mid_to_freeze"
 do = ["freeze(gap_mid)"]
 

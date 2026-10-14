@@ -90,6 +90,10 @@ pub(in crate::composition::manage) fn kill_tick(
             reap(work, lot, &transition, reason)
         })?;
     }
+    // No new legs under a kill: a holding revision's waiting ones are dropped (D3).
+    if engaged {
+        super::zone::drop_revise(work, lot, "KILL");
+    }
     if engaged && lot.memory.contradicted {
         let working: Vec<String> = lot
             .memory

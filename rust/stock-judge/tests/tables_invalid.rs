@@ -1,8 +1,8 @@
 //! The invalid machine (`strategies/judge/invalid.toml`, map B.3) on hand-traced subjects: a
 //! condition's first hold (its raise frozen, its code recorded) and its kept raise afterwards;
 //! two conditions on one bar in the list's order; PULL L2 only with legs open; the entry bar
-//! low and the gap midpoint frozen on the bar they price; an unknown condition skipped; the
-//! bar_step gate. Compose: the kept raise against the variant's breakeven, equal levels to the
+//! low and the gap midpoint frozen on the freeze event of the bar they price (decided before the
+//! bar); an unknown condition skipped; the bar_step gate. Compose: the kept raise against the variant's breakeven, equal levels to the
 //! variant's row (today's proposal is replaced only by a strictly higher level).
 
 mod common;
@@ -50,19 +50,22 @@ fn the_invalid_table_loads_and_every_raise_is_ranked() {
 /// | 2 | PB-RET | P2 · F · T, P3 · F · T | — | — | ret_p2, ret_p3 |
 /// | 3 | PB-PULL | L1 · F · F, L2 · F · T | F | — | — |
 /// | 4 | PB-PULL | L1 · T · T, L2 · F · T | T | — | pull_l2 |
-/// | 5 | PB-MOM | M2 · F · T | — | entry bar low | freeze_entry_bar_low, mom_m2 |
-/// | 6 | PB-EVT | E2 · F · U | — | gap midpoint | freeze_gap_mid |
+/// | 5 | PB-MOM | M2 · F · T | — | entry bar low | freeze_entry_bar_low (freeze), mom_m2 (bar) |
+/// | 6 | PB-EVT | E2 · F · U | — | gap midpoint | freeze_gap_mid (freeze) |
 /// | 7 | PB-BRK, gate closed | B2 · F · T | — | — | — |
 #[test]
 fn the_conditions_follow_the_traced_subjects() {
     let catalogue = catalogue();
     let table = Table::<Invalid>::load(INVALID, &catalogue, &Spelled).expect("invalid");
-    let subjects = (0..8)
-        .map(|_| Subject {
-            state: InvalidState::Watching,
-            event: Some("bar".to_owned()),
-        })
-        .collect::<Vec<_>>();
+    let on = |event: &str| {
+        (0..8)
+            .map(|_| Subject {
+                state: InvalidState::Watching,
+                event: Some(event.to_owned()),
+            })
+            .collect::<Vec<_>>()
+    };
+    let subjects = on("bar");
     let columns = vec![
         ("playbook_lot", pattern("TTTTTTTT")),
         ("invalid_ready", pattern("TTTTTTTF")),
@@ -97,6 +100,7 @@ fn the_conditions_follow_the_traced_subjects() {
     };
     let atoms = AtomMatrix::build(&catalogue, &input, &table.predicates()).expect("atoms");
     let out = decide_batch(&table, &subjects, &atoms).expect("decided");
+    let frozen = decide_batch(&table, &on("freeze"), &atoms).expect("decided");
 
     let rows: Vec<Vec<String>> = out.iter().map(independent_rows).collect();
     assert_eq!(rows[0], ["brk_b2"]);
@@ -104,11 +108,22 @@ fn the_conditions_follow_the_traced_subjects() {
     assert_eq!(rows[2], ["ret_p2", "ret_p3"]);
     assert!(rows[3].is_empty(), "L2 with no leg open: {:?}", rows[3]);
     assert_eq!(rows[4], ["pull_l2"]);
-    assert_eq!(rows[5], ["freeze_entry_bar_low", "mom_m2"]);
-    assert_eq!(rows[6], ["freeze_gap_mid"]);
+    assert_eq!(rows[5], ["mom_m2"]);
+    assert!(rows[6].is_empty(), "E2 unknown: {:?}", rows[6]);
     assert!(rows[7].is_empty(), "gate closed: {:?}", rows[7]);
-    for decisions in &out {
+    for decisions in out.iter().chain(&frozen) {
         assert_eq!(chain_row(decisions), "default");
+    }
+    // The freeze event before the bar: the entry bar low and the gap midpoint, nothing else.
+    let freezes: Vec<Vec<String>> = frozen.iter().map(independent_rows).collect();
+    assert_eq!(freezes[5], ["freeze_entry_bar_low"]);
+    assert_eq!(freezes[6], ["freeze_gap_mid"]);
+    for (i, row) in freezes
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| ![5, 6].contains(i))
+    {
+        assert!(row.is_empty(), "{i}: {row:?}");
     }
 
     // The first hold raises, freezes the level it raised to and records the code; the kept
@@ -133,9 +148,9 @@ fn the_conditions_follow_the_traced_subjects() {
             "Record(PM_INVALID_RET_P2)"
         ]
     );
-    // PB-MOM's raise reads the entry bar low its own row freezes: no second freeze.
+    // PB-MOM's raise reads the entry bar low the freeze event froze: no second freeze.
     assert_eq!(
-        spelled(&out[5].independent[1].actions),
+        spelled(&out[5].independent[0].actions),
         ["RaiseStop(entry_bar_low)", "Record(PM_INVALID_MOM_M2)"]
     );
     // An unknown condition is skipped, not noted.
