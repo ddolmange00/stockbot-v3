@@ -12,7 +12,7 @@
 
 | 무엇 | 어디 | 이유 |
 |---|---|---|
-| 레지스트리 **명세**(`FeatureSpec` 확장) | `stock-data::feature_registry`(있음, 확장) | 패키지 컴파일러(stock-strategy)가 이미 이것으로 타입 검사 — 아래 crate 에 두어야 순환이 없다 |
+| 레지스트리 **명세**(`FeatureSpec` 확장) + **TOML 읽기·명세 수준 검사** | `stock-data::feature_registry`(있음, 확장) | 패키지 컴파일러(stock-strategy)가 지금처럼 읽힌 `FeatureRegistry` 를 받아 타입 검사한다 — 읽기를 아래 crate 에 두어야 순환이 없다(stock-strategy 는 stock-features 에 의존할 수 없음). 커널 **결합**(이름 → 함수)만 stock-features |
 | 커널(수식: 이동평균·ATR·스윙·존·띠·확인·셋업 판정) | `stock-data`(있음, 그대로) | 수식은 한 곳 — 특징 층은 커널을 **부른다**, 다시 쓰지 않는다 |
 | **엔진**(레인·열 저장, 증분 갱신, as-of, DAG, 질의, 술어 열 공급, U 원인 맵) | 새 crate **`stock-features`** → stock-domain · stock-data · stock-strategy(Lane) · stock-reasons | STAGE-BOUNDARIES §1 승인. stock-data 에 두면 Lane(stock-strategy) 때문에 순환, stock-analysis 는 lake·리포트를 러너 경로에 끌어옴 |
 | 술어 평가 | `stock_strategy::eval`(de, S1 6aae602ed·4f7b49e57) — `Program::compile_with` + `evaluate_columns` | 두 번째 평가기 금지. 특징 층은 자기 `Binder`(특징·매개변수 이름표)로 술어 정의식을 컴파일하고 `ColumnInput` 을 만든다 |
@@ -74,6 +74,7 @@ stale_after = "1 session"
 consumers = ["STRUCTURE.CONFLUENCE", "predicate:approach", "score:pullback_depth_atr"]   # 정보용, 검사함
 ```
 
+- **id 규칙 — 발행된 이름은 바꾸지 않는다.** 패키지·사실·점수표가 이미 부르는 이름(능력 `FEATURE.atr_14` 의 `atr_14`, `avg_volume_20`, SESSION.ACTIVITY `tick_rvol`·`session_volume`, STRUCTURE.CONFLUENCE `res<k>_lo` …, REGIME `rv20_annual_pct` …, 점수 행 키)은 **그대로 레지스트리 id** 다(대응표 첫 열 괄호의 키). `<tf>_<measure>` 새 이름은 지금 발행 키가 없는 내부 계산에만 붙는다. 그래서 패키지 toml·`deploy.toml`·`package_set_hash`·사실 키는 바뀌지 않고, 재생 비교가 같은 키로 맞물린다. 이름을 나누는 합침(§9 V16·V17·V18·V20·V21)도 **발행 키 쪽은 지금 뜻 그대로** 두고 새 뜻에만 새 id 를 준다(예 `rv20_annual_pct` = 로그 수익률 그대로, 예보의 단순 수익률 = 새 `rv21_simple_annual_pct`; CONFLUENCE `high_52w` = 마지막 봉 포함 그대로, 앞 252 = 새 `d1_high_52w_prior`). 술어 표의 특징 이름 중 발행 키와 같은 값은 발행 키로 읽는다: `d1_atr14` ≡ `atr_14`, `rvol_session` ≡ `tick_rvol`, `res1_lo/hi/strength` ≡ 그 키(술어 정의식은 결합기가 같은 열로 묶음 — de 표는 그대로 둬도 됨). 바뀌는 패키지 대상 이름: 없음.
 - **warmup 은 커널이 계산식에서 낸다** — 손으로 적은 숫자가 커널과 어긋나는 일(대응표 §D-1: `market_trend_vote` 200 vs 264, `market_rv20_pctile` 264 vs ≈ 272)이 구조적으로 사라진다. 파일의 숫자는 판 매개변수(A12)와 비교만.
 - 술어 열 중 커널 판정(F·커널)은 `kind = "bool"`, `anchor` 로 `SubjectAnchors` 값을 인자로 받는 항목으로 등록하고, de 술어 목록이 이름으로 참조한다.
 - 로드 검사: id 유일 · 커널·인자 이름 · inputs DAG 비순환 · kind/unit 일치(지금 `validate`) · `source` 가 inputs.toml 에 있음 · consumers 의 사실 키·술어·점수 행이 실재 · 같은 (kernel, params, inputs, basis) 두 항목 금지(**중복 구현을 레지스트리가 거부**).
@@ -84,18 +85,18 @@ consumers = ["STRUCTURE.CONFLUENCE", "predicate:approach", "score:pullback_depth
 
 | 기준 | DataFusion | Polars | 자체 커널(arrow-rs) |
 |---|---|---|---|
-| 평가기 하나(STAGE-BOUNDARIES §3) | ✗ SQL/식 평가기가 하나 더 — Kleene·U 원인·척도 맞춤이 de 의 Lane 과 다른 의미 | ✗ 같은 문제(식 엔진) | ✓ 스캔·술어는 de 의 `evaluate_columns` 하나 |
-| 정확 정수·반올림 이름 | ✗ f64/Decimal128, 반올림 규칙 다름 → 거의 전 특징이 UDF | ✗ 같음 | ✓ Fixed 정수·`round` 를 레지스트리가 지정 |
-| 증분(틱마다 새 봉 하나) | ✗ 배치 질의 — 창을 다시 계산 | △ 지연 프레임, 상태 재귀(EMA·Wilder) 는 다시 계산 | ✓ 재귀 상태(EMA·RMA·세션 누적)를 O(1) 갱신 |
+| **스캔·술어**: 평가기 하나(STAGE-BOUNDARIES §3) | ✗ SQL/식 평가기가 하나 더 — Kleene·U 원인·척도 맞춤이 de 의 Lane 과 다른 의미 | ✗ 같은 문제(식 엔진) | ✓ 스캔·술어는 de 의 `evaluate_columns` 하나 |
+| **계산**: 정확 정수·반올림 이름 | ✗ f64/Decimal128, 반올림 규칙 다름 → 거의 전 특징이 UDF(엔진은 껍데기만 남음) | ✗ 같음 | ✓ Fixed 정수·`round` 를 레지스트리가 지정 |
+| **계산**: 증분(틱마다 새 봉 하나) | ✗ 배치 질의 — 창을 다시 계산 | △ 지연 프레임, 상태 재귀(EMA·Wilder) 는 다시 계산 | ✓ 재귀 상태(EMA·RMA·세션 누적)를 O(1) 갱신 — 성능 쪽 근거(정민님 '성능 > 간편'과 같은 방향) |
 | Python 일치 골든(대응표 §C) | 재현 어려움 | 재현 어려움 | ✓ 지금 커널 그대로 부름 |
 | 무게(빌드·바이너리·상주 메모리) | 큼(수십 MB 바이너리, 컴파일 시간) | 큼 | 작음 — arrow 58 은 이미 workspace 의존 |
 | 열 배치의 이점 | ✓ | ✓ | ✓ 그대로: `PrimitiveArray<Int64>` + validity 비트맵(= U), lake Parquet·pyarrow 와 0 복사 |
 
-결정 근거는 성능이 아니라 **계약**(평가기 하나·정확 정수·골든 유지)이다 — 그래서 측정으로 뒤집을 대상이 아니고, 성능은 §10 에서 이 구조의 합격선으로 잰다. 산술이 단순한 곳(정수 더하기·비교)은 arrow compute 커널(정확)을 쓴다.
+스캔·술어 쪽은 **계약**(평가기 하나)으로, 계산 쪽은 **정확 정수 + 증분 재귀**(UDF 로 채우면 엔진이 껍데기만 남고, 배치 엔진은 틱마다 창을 다시 계산)로 고른다 — 간편해서가 아니다. 성능은 §10 에서 이 구조의 합격선으로 재고, 못 넘으면 커널 쪽(arrow compute·SIMD)을 고친다. 산술이 단순한 곳(정수 더하기·비교)은 arrow compute 커널(정확)을 쓴다.
 
 ### 5-2. 구조
 
-- **레인**: (종목, TF) 마다 완료 봉 링 버퍼 — 열 배열(시·고·저·종·거래량·거래대금·사건 시각·지식 시각·revision·품질). 용량 = 그 TF 를 읽는 특징 warmup 최대값(지금 `BarStore::from_capabilities` 와 같은 규칙, 레지스트리에서 계산). BarStore(SH:bars.rs:625) 의 저장·revision 규칙을 이 레인이 소유하고 BarStore 는 지운다(host 는 사건만 넘김).
+- **레인**: (종목, TF) 마다 완료 봉 링 버퍼 — 열 배열(시·고·저·종·거래량·거래대금·사건 시각·지식 시각·revision·품질). 용량 = 그 TF 를 읽는 특징 warmup 최대값(지금 `BarStore::from_capabilities` 와 같은 규칙, 레지스트리에서 계산). BarStore(SH:bars.rs:625) 의 규칙(revision 4갈래, 거부 세션, 구멍, W1 ISO 주 닫힘, 정규 거래량 레인)을 이 레인이 소유하고 BarStore 는 지운다 — 가장 위험한 이관이라 §11 의 따로 된 단위(규칙 옮김 + 시험 이식).
 - **롤업**: 커널 하나 `resample`(SD:resample.rs) — 버킷 기준 = 시장 세션 개장(축 §2), 부분 버킷 허용 여부는 특징의 `inputs` 에 표기(`m3.full_only`). 대응표 §B 의 9 경로가 이 하나로(V7).
 - **특징 열**: (특징, TF) 마다 종목 길이 열(`Option<Fixed>`/Kleene/코드) + 재귀 상태. 새 봉 사건 → DAG 위상 순서로 그 종목의 영향받는 특징만 갱신. 사실(STRUCTURE.* 등) 입력은 사실 레인.
 - **as-of 읽기**: 지금 시각의 열은 증분으로 유지, 과거 시각(재생·리포트 `as_of`)은 lake 에서 같은 커널로 다시 계산(결정적).
@@ -158,7 +159,9 @@ consumers = ["STRUCTURE.CONFLUENCE", "predicate:approach", "score:pullback_depth
 
 ## 11. 이행 (중간 빌드 없음 — 마지막 한 번)
 
-1. `stock-features` 뼈대: 레지스트리 로더(`registry.toml` + `FeatureSpec` 확장 + 로드 검사) · 레인·롤업·as-of · DAG · U 원인 맵 · `FeatureBinder` + de Lane 소비.
+1. `stock-features` 뼈대: 레지스트리(`strategies/features/registry.toml` — 읽기·명세 검사는 stock-data, 커널 결합은 stock-features) · 레인·롤업·as-of · DAG · U 원인 맵 · `FeatureBinder` + de Lane 소비.
+   - **런타임 데이터 파일로 싣기**: `registry.toml` 은 패키지처럼 릴리스 트리(`strategies/`)에 실리고, 러너는 런타임 설정의 경로로 읽는다(시험은 `include_bytes!`). 릴리스 매니페스트에 새 축 `schemas.feature_registry_sha256`(release_bundle.rs 의 `SEMANTIC_ABI`·`PACKAGE_SCHEMA` 와 같은 파일 다이제스트 축)을 더해 레지스트리가 바뀌면 다른 릴리스가 되게 하고, 결정 지문(표 해시 + 매개변수 표 해시 + 행렬 해시)에 레지스트리 다이제스트를 넣는다. 데이터 파일이 시험 입력이라는 함정(표 커밋이 시험을 깨뜨린 10-12 사례) — 레지스트리 로드 시험은 파일에서 기대값을 읽는다.
+1-b. **BarStore 이관(따로 된 단위)**: SH:bars.rs 의 규칙 — revision 4갈래(Superseded·Duplicate·RevisionConflict·교체), 거부 세션(`Refusals`, W1 주 표지 보존), 구멍(`Holes`), WeeklyLane ISO 주 닫힘, 정규 거래량 레인, 용량 = warmup 최대 — 을 stock-features 레인으로 옮기고, 그 시험(TH:bars.rs·bar_lanes.rs·lake_intraday.rs 와 runner/manage/counterfactual 의 레인 읽기)을 새 레인에 이식(기대값 그대로). 옮긴 규칙마다 대응표 줄을 닫은 뒤 BarStore 를 지운다.
 2. 가족 순서로 옮김 — 각 가족마다 ① 레지스트리 항목 ② 소비처를 엔진 질의로 ③ **같은 작업에서** 옛 계산 삭제(대응 없는 줄은 남김) ④ 대응표 행 닫음: 이동평균·변동성 → 거래량·활동 → VWAP·밴드 → 구조(스윙·존·CONFLUENCE·VP·돌파) → 셋업·스크린(질의로) → 점수(score_inputs·score_geometry 삭제) → 국면·섹터·시장 폭·팩터 → 수급 → 세션·달력.
 3. 술어 열 공급(술어 표 전부) → de 판단 층과 결합.
 4. 리포트 빌더 내용 단계 + G4·G15·G9·G7·G11(리드 10-14: 특징 층 설계 뒤 한 덩어리) — 밸류에이션·파생은 엔진 질의.
