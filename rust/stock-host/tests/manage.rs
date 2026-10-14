@@ -65,7 +65,7 @@ use stock_host::composition::manage::{
     AccountGates, CancelReason, CandidateMove, Cause, ENTRY_UNFILLED, EntryOpening, ExecutionFact,
     ForecastContext, HoldEvidence, HoldReason, InstrumentGates, LotSnapshot, ManageBatch,
     ManageError, ManageGates, ManageOutput, ManageRuntime, ManageSnapshot, ManagedLot, Mark,
-    ProtectRequest, QuoteState, ViState, ViUnknown,
+    PROTECT_WAITING_NS, ProtectRequest, QuoteState, ViState, ViUnknown,
 };
 use stock_host::composition::manage::{
     CORPORATE_ACTION_UNRESOLVED, CorporateFacts, CorporateWatch, LotActionRequest, SUSPECT_WAIT_NS,
@@ -2708,31 +2708,31 @@ fn a_breach_under_a_resting_take_profit_cancels_it_first_then_exits() {
     assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
 }
 
-/// Audit #5 HIGH-3 (lead 6e 10-15): a cancel whose answer was lost — execd's attempt went
-/// `UNKNOWN`, then the broker's order detail found the take-profit still resting — is asked
-/// again, as after a refusal; the protective sell held behind it waits `EXIT_WORKING` past the
-/// deadline, and `PROTECTION_OVERDUE_GRACE_MS` (10 s) past it escalates `PROTECTION_OVERDUE`,
-/// once, naming the take-profit and its cancel.
+/// Safety audit #6 HIGH-1 (lead 6e 10-15, inverting audit #5 HIGH-3): a cancel whose answer was
+/// lost — execd's attempt went `UNKNOWN`, then the broker's order detail found the person's
+/// resting sell still open — is not asked again by management: the runtime still holds that
+/// attempt (`CANCEL_REQUESTED`) and execd re-drives it itself, so a second ask would refuse the
+/// whole tick. The protective sell held behind it waits `EXIT_WORKING` past the deadline, and
+/// `PROTECTION_OVERDUE_GRACE_MS` (10 s) past it escalates `PROTECTION_OVERDUE` (`g17d`), once,
+/// naming the resting sell and its cancel.
 #[test]
-fn a_cancel_whose_answer_was_lost_is_asked_again_and_the_overdue_protection_escalates() {
+fn a_cancel_whose_answer_was_lost_is_not_asked_again_and_the_overdue_protection_escalates() {
     let (mut h, lot) = parity();
-    let tp1 = h.bar(0, 1, TP1_BAR);
-    let take_profit = intent_of(&only_plan(&tp1).1);
-    h.submit(&take_profit, h.at(0, "09:30:05"));
+    let (_, resting) = resting_reduce(&mut h, &lot, h.at(0, "09:30:00"));
 
     let breach_at = h.at(0, "10:00:00");
-    let breach = h.mark(INSTRUMENT, breach_at, 1_490);
+    let breach = h.mark(INSTRUMENT, breach_at, 1_385);
     assert_eq!(
         cancels(&breach),
-        vec![(take_profit.clone(), CancelReason::ProtectCancelFirst)]
+        vec![(resting.clone(), CancelReason::ProtectCancelFirst)]
     );
 
     // execd sends the attempt; its answer is lost.
     let t = breach_at + NS / 10;
     let facts = [
-        h.fact(&take_profit, OrderEvent::CancelRequested, t),
+        h.fact(&resting, OrderEvent::CancelRequested, t),
         h.fact(
-            &take_profit,
+            &resting,
             OrderEvent::Unknown {
                 reason: "TIMEOUT".to_owned(),
             },
@@ -2745,10 +2745,10 @@ fn a_cancel_whose_answer_was_lost_is_asked_again_and_the_overdue_protection_esca
         "no second attempt while the first is unresolved"
     );
 
-    // The broker's order detail: the take-profit still rests, untouched — the cancel is
-    // asked again.
+    // The broker's order detail: the sell still rests, untouched — the attempt execd holds is
+    // its to drive again, not asked a second time here.
     let answer = h.fact(
-        &take_profit,
+        &resting,
         OrderEvent::ReconcileResolved {
             observed: OrderState::Ack,
             order_id: None,
@@ -2760,11 +2760,13 @@ fn a_cancel_whose_answer_was_lost_is_asked_again_and_the_overdue_protection_esca
         breach_at + NS / 5,
     );
     let found = h.exec(&[answer]);
-    assert_eq!(
-        cancels(&found),
-        vec![(take_profit.clone(), CancelReason::ProtectCancelFirst)],
-        "the lost attempt is asked again"
+    assert!(
+        cancels(&found).is_empty(),
+        "the attempt the runtime holds is not asked again"
     );
+    let view = h.manage.order_cancel(&resting).expect("the order's record");
+    assert_eq!(view.wanted, Some(CancelReason::ProtectCancelFirst));
+    assert!(view.sent, "still the first attempt's");
 
     // The deadline (1 s) passes with that attempt unanswered: a plain wait, the attempt not
     // doubled.
@@ -2783,7 +2785,7 @@ fn a_cancel_whose_answer_was_lost_is_asked_again_and_the_overdue_protection_esca
         "at the grace's end, still the same wait"
     );
 
-    // Past the grace (10 s after the deadline): the hold escalates, names the take-profit and
+    // Past the grace (10 s after the deadline): the hold escalates, names the resting sell and
     // its cancel, and the attempt is not doubled.
     let overdue = h.clock(breach_at + 11 * NS + 1);
     assert!(plans(&overdue).is_empty() && cancels(&overdue).is_empty());
@@ -2805,9 +2807,7 @@ fn a_cancel_whose_answer_was_lost_is_asked_again_and_the_overdue_protection_esca
     assert_eq!(escalated[0].0, HoldReason::ProtectionOverdue);
     let detail = escalated[0].1.clone().unwrap_or_default();
     assert!(
-        detail.contains(&format!(
-            "{take_profit} ACK cancel PROTECT_CANCEL_FIRST sent"
-        )),
+        detail.contains(&format!("{resting} ACK cancel PROTECT_CANCEL_FIRST sent")),
         "{detail}"
     );
     assert!(
@@ -10320,6 +10320,227 @@ fn a_persons_tp_line_sets_moves_and_retires_their_take_profit() {
     assert!(
         matches!(&unknown, TpLineOutcome::Refused { code, .. } if code == "LOT_UNKNOWN"),
         "{unknown:?}"
+    );
+}
+
+/// The venue refusing the take-profit's touch order `intent` at its submission at `at` — no
+/// acknowledgement — with Toss's `OPPOSITE_ORDER_PENDING`, a refusal that clears by itself.
+fn touch_refused(h: &mut Harness, intent: &str, at: i64) {
+    let facts = [
+        h.fact(intent, OrderEvent::PreflightPassed, at),
+        h.fact(intent, Harness::submitted(intent), at),
+        h.fact(
+            intent,
+            OrderEvent::Rejected {
+                reason: r#"{"venue":"TOSS","class":"REJECTED","refusal":"OPPOSITE_ORDER_PENDING","code":"HTTP409","msg":"opposite order pending"}"#
+                    .to_owned(),
+            },
+            at,
+        ),
+    ];
+    h.exec(&facts);
+}
+
+/// The one take-profit `batch` plans, by its intent.
+fn one_touch(batch: &ManageBatch) -> String {
+    let placed = take_profits(batch);
+    assert_eq!(placed.len(), 1, "{placed:?}");
+    intent_of(&placed[0])
+}
+
+/// Safety audit #6 MED-1 (lead 6e 10-15): a take-profit's touch order states the lot's whole
+/// quantity, so a durable lot ledger behind the lot holds it (`g20r`) and escalates it
+/// `LEDGER_BEHIND` (`g20x`) — never a sell the ledger cannot back, never the lot frozen for it:
+/// once the ledger catches up the touch goes.
+#[test]
+fn a_take_profits_touch_waits_for_the_durable_ledger_and_never_freezes_the_lot() {
+    let mut h = Harness::new(&CANONICAL);
+    h.take_profit = Some(1_700);
+    let lot = h.open(&CANONICAL, Open::parity("TP_LEDGER"));
+    h.fill_entry(&lot);
+    h.pin_ledger(&lot, 60);
+    quote_at(&mut h, 1_700, 1_701);
+    let at = h.open_at(0, 60);
+    let behind = h.clock(at);
+    assert!(
+        take_profits(&behind).is_empty(),
+        "no sell the ledger cannot back"
+    );
+    assert!(
+        held(&behind).contains(&(
+            lot.position_id.clone(),
+            Cause::HumanTp,
+            HoldReason::LedgerBehind
+        )),
+        "{:?}",
+        behind.outputs
+    );
+
+    h.pin_ledger(&lot, 100);
+    let caught_up = take_profits(&h.clock(at + NS));
+    assert_eq!(caught_up.len(), 1, "the lot not frozen: {caught_up:?}");
+    assert_eq!(sell(&caught_up[0]), (Purpose::Reduce, 100, Some(1_700)));
+}
+
+/// Safety audit #6 MED-2 (lead 6e 10-15): a take-profit's touch order working while no usable bid
+/// is known — the quote unusable, or no book — is withdrawn fail-closed (`HUMAN_TP_UNQUOTED`), so
+/// the broker-side backup stop gets its shares back; nothing is sent while the bid is unknown, and
+/// the line is watched again once a bid is known.
+#[test]
+fn a_take_profits_touch_order_is_withdrawn_while_no_bid_is_known() {
+    let (mut h, lot, touch) = touching_take_profit("TP_UNQUOTED");
+    let at = h.at(0, "10:00:00");
+    h.instrument(INSTRUMENT).quote = QuoteState::Unusable;
+    assert_eq!(
+        cancels(&h.clock(at)),
+        vec![(touch.clone(), CancelReason::HumanTpUnquoted)]
+    );
+    take_profit_cancelled(&mut h, &touch, at + NS);
+    h.instrument(INSTRUMENT).book = None;
+    assert!(
+        take_profits(&h.clock(at + 2 * NS)).is_empty(),
+        "no bid: nothing sent"
+    );
+    quote_at(&mut h, 1_700, 1_701);
+    assert_ne!(
+        one_touch(&h.clock(at + 3 * NS)),
+        touch,
+        "the bid back at the line: a new touch order"
+    );
+    assert_eq!(h.lot(&lot).memory().human_tp(), Some(price(1_700)));
+}
+
+/// Safety audit #6 MED-3 (lead 6e 10-15): a person's add is held to every lot of its pair, as
+/// their entry is — at or under another lot's stop it is refused `BELOW_INVALIDATION` naming that
+/// lot, and beside another lot's armed breach `PROTECTION_DUE`; nothing is sent.
+#[test]
+fn a_persons_add_is_held_to_the_other_lots_of_its_pair() {
+    let mut h = Harness::new(&CANONICAL);
+    let a = h.open(&CANONICAL, Open::parity("PAIR_A"));
+    let b = h.open(&CANONICAL, Open::parity("PAIR_B"));
+    h.fill_entry(&a);
+    h.fill_entry(&b);
+    open_gates(&mut h, INSTRUMENT);
+    let at = h.at(0, "10:00:00");
+    h.mark(INSTRUMENT, at, 1_490);
+    let (_, raised) = h.stop_raise(&a, 1_480, at + NS);
+    assert!(
+        matches!(raised, StopRaiseOutcome::Raised { .. }),
+        "{raised:?}"
+    );
+
+    // 1,470: above B's own stop 1,400, not above A's 1,480.
+    let (batch, refused) = h.human_add(&person_add(&b, 50, 1_470), at + 2 * NS);
+    assert!(plans(&batch).is_empty(), "nothing sent");
+    let (code, detail) = refused_add(refused);
+    assert_eq!(code, "BELOW_INVALIDATION");
+    assert!(
+        detail.contains(&a.position_id) && detail.contains("1480"),
+        "{detail}"
+    );
+
+    // A's stop breached: its protection due, no buy of the pair beside it.
+    h.mark(INSTRUMENT, at + 3 * NS, 1_475);
+    assert!(h.state(&a).protection_due_ns().is_some());
+    let (batch, refused) = h.human_add(&person_add(&b, 50, 1_490), at + 4 * NS);
+    assert!(plans(&batch).is_empty(), "nothing bought");
+    let (code, detail) = refused_add(refused);
+    assert_eq!(code, "PROTECTION_DUE");
+    assert!(detail.contains(&a.position_id), "{detail}");
+}
+
+/// Safety audit #6 LOW-1 (lead 6e 10-15): a protective sell waiting behind a take-profit's touch
+/// order keeps the line from sending it again until the sell goes. A person's market `EXIT`
+/// cancels the touch order first; the cancel acknowledged, the next clock call — the bid still at
+/// the line, the clock before the command is presented again — sends no touch order, and the
+/// command presented again sells the lot. A command no longer presented holds the line at most
+/// `PROTECT_WAITING_NS`, never locks it.
+#[test]
+fn a_persons_exit_waiting_behind_a_take_profit_is_not_starved_by_the_line() {
+    let exit_of = |lot: &Lot, at: i64| ProtectRequest {
+        command_id: "cmd-exit".to_owned(),
+        position_id: lot.position_id.clone(),
+        quantity: shares(100),
+        expires_at_ns: at + MINUTE,
+        sell: None,
+    };
+    let (mut h, lot, touch) = touching_take_profit("TP_EXIT");
+    let at = h.at(0, "10:00:00");
+    let exit = exit_of(&lot, at);
+    let waiting = h.protect(&exit, at);
+    assert!(plans(&waiting).is_empty(), "no sell beside the resting one");
+    assert_eq!(
+        cancels(&waiting),
+        vec![(touch.clone(), CancelReason::ProtectCancelFirst)]
+    );
+    take_profit_cancelled(&mut h, &touch, at + NS);
+    assert!(
+        take_profits(&h.clock(at + 2 * NS)).is_empty(),
+        "the bid still at the line: the touch waits for the exit"
+    );
+    let (cause, plan) = only_plan(&h.protect(&exit, at + 2 * NS));
+    assert_eq!(cause, Cause::HumanProtect);
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+
+    let (mut h, lot, touch) = touching_take_profit("TP_EXIT_GONE");
+    h.protect(&exit_of(&lot, at), at);
+    take_profit_cancelled(&mut h, &touch, at + NS);
+    assert!(take_profits(&h.clock(at + PROTECT_WAITING_NS - 1)).is_empty());
+    assert_ne!(
+        one_touch(&h.clock(at + PROTECT_WAITING_NS)),
+        touch,
+        "the command gone: the line watched again"
+    );
+}
+
+/// Safety audit #6 LOW-3 (lead 6e 10-15): a take-profit's touch order is not sent while the
+/// account's venue takes no orders. Refused for what clears by itself (Toss's
+/// `OPPOSITE_ORDER_PENDING` at submission) it is sent again after the protective re-issue's
+/// doubling wait — 1 s, then 2 s — never on every touch and never locking the line; the venue
+/// taking one ends the count, so the next refusal waits 1 s again.
+#[test]
+fn a_take_profits_touch_order_backs_off_what_clears_by_itself() {
+    let mut h = Harness::new(&CANONICAL);
+    h.take_profit = Some(1_700);
+    let lot = h.open(&CANONICAL, Open::parity("TP_BACKOFF"));
+    h.fill_entry(&lot);
+    quote_at(&mut h, 1_700, 1_701);
+    let at = h.open_at(0, 60);
+    h.account().order_capable = false;
+    assert!(
+        take_profits(&h.clock(at)).is_empty(),
+        "the venue takes no orders"
+    );
+    h.account().order_capable = true;
+
+    let first = one_touch(&h.clock(at + NS));
+    touch_refused(&mut h, &first, at + 2 * NS);
+    assert!(
+        take_profits(&h.clock(at + 2 * NS + NS / 2)).is_empty(),
+        "inside the first wait (1 s)"
+    );
+    let second = one_touch(&h.clock(at + 3 * NS));
+    touch_refused(&mut h, &second, at + 4 * NS);
+    assert!(
+        take_profits(&h.clock(at + 5 * NS)).is_empty(),
+        "the wait doubled (2 s)"
+    );
+    let third = one_touch(&h.clock(at + 6 * NS));
+    h.submit(&third, at + 7 * NS);
+
+    quote_at(&mut h, 1_690, 1_691);
+    assert_eq!(
+        cancels(&h.clock(at + 8 * NS)),
+        vec![(third.clone(), CancelReason::HumanTpUntouched)]
+    );
+    take_profit_cancelled(&mut h, &third, at + 9 * NS);
+    quote_at(&mut h, 1_700, 1_701);
+    let fourth = one_touch(&h.clock(at + 10 * NS));
+    touch_refused(&mut h, &fourth, at + 11 * NS);
+    assert_eq!(
+        take_profits(&h.clock(at + 12 * NS)).len(),
+        1,
+        "acknowledged before: the count started again (1 s)"
     );
 }
 
