@@ -1988,6 +1988,12 @@ owner = "de"
 note = "next_support_v2 refuses (any refusal but CalendarUnknown)"
 
 [[predicate]]
+name = "trigger_bar_own"
+unknown = "skip"
+owner = "de"
+note = "the view's own trigger-lane bar is the lane's latest completed one (scan own_bar: the package binds OHLCV.<trigger_tf>, the same interval end and revision, its warmup held): a weakening reads each trigger bar once, never again on the views between two bars (lead 6e 10-14 ③); a lane the store cannot serve is unknown (F-7)"
+
+[[predicate]]
 name = "trigger_break_first"
 unknown = "skip"
 owner = "8f"

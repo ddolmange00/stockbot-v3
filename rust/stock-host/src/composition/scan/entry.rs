@@ -224,7 +224,7 @@ fn rule_of(package: &Package) -> Option<DiscoveryRule> {
 /// scenario's levels and instants, the setup context, the package's parameters. Never a refusal:
 /// what the package or the scenario lacks is left out and the kernel names it; the refusals are
 /// the guard slots', in the tag's order ([`kernel_slot`]).
-fn subject(
+pub(super) fn subject(
     package: &Package,
     record: &CandidateRecord,
     market: MarketId,
@@ -383,7 +383,11 @@ fn rvol_at_least(row: &FeatureRow<'_>, floor_ppm: Option<u32>) -> Option<bool> {
 /// cannot serve it); the session's activity; the market's sessions back to one at or before the
 /// earliest ready (`runner::feature_sessions`). No calendar: no sessions, no activity — the
 /// kernels say so (§7 F-11).
-fn candidate_sources(context: &Context<'_>, lanes: bool, subjects: &[Subject]) -> Sources {
+pub(super) fn candidate_sources(
+    context: &Context<'_>,
+    lanes: bool,
+    subjects: &[Subject],
+) -> Sources {
     let view = context.view;
     let market = view.market;
     let instrument = view.instrument.as_str();
@@ -750,9 +754,26 @@ pub(super) fn plan_decisions(
     } else {
         None
     };
+    // §4-1: an X-model candidate whose decision waits may be weakened — the scenario machine's
+    // (`super::scenario`, `s7` on `entry_wait`).
+    let waits: Vec<bool> = first
+        .iter()
+        .enumerate()
+        .map(|(index, first)| {
+            package.x_model && ends_in_wait(first, second.as_ref().map(|second| &second[index]))
+        })
+        .collect();
+    let waiting: Vec<(&CandidateRecord, Subject)> = records
+        .iter()
+        .zip(&waits)
+        .filter(|(_, wait)| **wait)
+        .map(|(record, _)| (*record, subject(package, record, market, instrument)))
+        .collect();
+    let mut weakened = super::scenario::weakened(judgment, package, waiting, context)?.into_iter();
     let mut plans = Vec::with_capacity(records.len());
     for (index, record) in records.iter().enumerate() {
         let notes = hold_notes(&judged, index, holds[index], rvol_min_ppm);
+        let weakened = waits[index] && weakened.next().unwrap_or(false);
         let plan = plan_one(
             package,
             guards,
@@ -764,6 +785,7 @@ pub(super) fn plan_decisions(
             evaluated[index].as_ref(),
             (&first[index], second.as_ref().map(|second| &second[index])),
             notes,
+            weakened,
         )?;
         plans.push((record.id().clone(), plan));
     }
@@ -777,6 +799,27 @@ fn numbers_refused(error: &EvalError) -> bool {
         EvalError::InGuard { error, .. } => numbers_refused(error),
         EvalError::ScaleOverflow { .. } => true,
         _ => false,
+    }
+}
+
+/// Whether a candidate's decision ends in a wait the scenario may weaken on: a guard undecided or
+/// false, a fire held back — after an arm, the second decision's — never the package's readiness
+/// nor the Family gate (they wait before the guards).
+fn ends_in_wait(first: &Decisions<Entry>, second: Option<&Decisions<Entry>>) -> bool {
+    let waits = |chain: &Outcome<Entry>| match chain {
+        Outcome::Unjudged { .. } => true,
+        Outcome::Decided(row) => {
+            let row = row.row.as_str();
+            HELD.contains(&row) || CHASED.contains(&row) || NOT_TRIGGERED.contains(&row)
+        }
+    };
+    match &first.chain {
+        Outcome::Unjudged { row, .. } if row == BLOCKED => false,
+        Outcome::Decided(row) if FAMILY.contains(&row.row.as_str()) => false,
+        Outcome::Decided(row) if row.row == ARM => {
+            second.is_some_and(|second| waits(&second.chain))
+        }
+        chain => waits(chain),
     }
 }
 
@@ -851,6 +894,7 @@ fn plan_one(
     evaluated: Option<&Evaluated>,
     (first, second): (&Decisions<Entry>, Option<&Decisions<Entry>>),
     notes: (bool, bool),
+    weakened: bool,
 ) -> Result<CandidatePlan, PlanFailure> {
     let now = context.at.decision_at_ns();
     let (Some(from), Some(scenario)) = (record.entry(), record.scenario()) else {
@@ -1001,10 +1045,14 @@ fn plan_one(
             }
         }
     };
-    // §4-1: a fall back under the trigger weakens; it never invalidates.
-    let weakened = match finish {
-        Finish::Wait { .. } => weakened_link(package, record, read, context, cursor)?.map(Box::new),
-        _ => None,
+    // §4-1: a fall back under the trigger weakens; it never invalidates (the scenario machine's
+    // `s7`, decided before).
+    let weakened = if weakened && matches!(finish, Finish::Wait { .. }) {
+        Some(Box::new(weakened_link(
+            package, record, read, context, cursor,
+        )?))
+    } else {
+        None
     };
     let preview = matches!(finish, Finish::Wait { .. })
         .then(|| Box::new(PreviewSource::of(package, read, context)));

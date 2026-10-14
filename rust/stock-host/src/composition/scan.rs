@@ -283,11 +283,14 @@
 //!
 //! Under the §4-1 invalidation model a breakout's fall back under its trigger
 //! is not an invalidation (the package declares no `entry.invalidate`) but a
-//! weakening: on the decision of a `WATCH`/`ARMED` candidate whose package
-//! pins the X/H factory, when the view's own trigger-lane bar is the first one
-//! since the touch whose close is under `T × 0.995`
-//! (`breakout_geometry::trigger_level_break`, the old guard's own rule) — the
-//! bar before it was not — the scan records `SCENARIO_WEAKENED`: a root
+//! weakening — the scenario machine's (`strategies/judge/scenario.toml` `s7` on
+//! `entry_wait`, [`scenario`]): on the decision of a `WATCH`/`ARMED` candidate
+//! whose package pins the X/H factory and that ended in a wait, when the
+//! view's own trigger-lane bar (`trigger_bar_own`) is the first one since the
+//! touch whose close is under `T × 0.995` (the feature layer's
+//! `trigger_break_first`: `breakout_geometry::trigger_level_break`, the old
+//! guard's own rule) — the bar before it was not — the scan records
+//! `SCENARIO_WEAKENED`: a root
 //! `CANDIDATE_TRANSITION` link `scenario-weakened:<candidate_id>@<decision_at_ns>`
 //! ([`ScanOutput::Weakened`]) over the read set. The candidate, its entry
 //! state and its scenario are unchanged; a later bar back over the trigger may
@@ -390,6 +393,7 @@ use super::{BarStore, BarsUnavailable, CompletedBar, TruthView, bar_timeframe, i
 
 pub(in crate::composition) mod candidate;
 pub(in crate::composition) mod entry;
+pub(in crate::composition) mod scenario;
 
 /// The why_not marker a package-refused view leaves on the candidates it
 /// could not decide, so the first row after recovery is written again. Not a
@@ -1940,75 +1944,16 @@ fn classify(
     })
 }
 
-/// §4-1 `SCENARIO_WEAKENED` (module doc, "Weakening"): the link, when the
-/// view's own trigger-lane bar is the first since the touch whose close is
-/// under the trigger's break line; `None` otherwise, for a package that is
-/// not an X-model one, and when the touch cannot be known.
+/// §4-1 `SCENARIO_WEAKENED` (module doc, "Weakening"): the link of a weakening the scenario
+/// machine decided ([`scenario`], `s7` on `entry_wait`) — a root `CANDIDATE_TRANSITION` over the
+/// read set.
 fn weakened_link(
     package: &Package,
     record: &CandidateRecord,
     read: &ReadSet,
     context: &Context<'_>,
     cursor: &mut u64,
-) -> Result<Option<TapeLink>, PlanFailure> {
-    if !package.x_model {
-        return Ok(None);
-    }
-    let (Some(scenario), Some(ready_at_ns)) = (record.scenario(), record.ready_at_ns()) else {
-        return Ok(None);
-    };
-    let timeframe = package.ir.entry.trigger_tf;
-    let capability = CapabilityId(format!("OHLCV.{}", timeframe.code()));
-    let Some(requirement) = package.requirements.get(&capability) else {
-        return Ok(None);
-    };
-    if own_bar(
-        &capability,
-        timeframe,
-        requirement,
-        context.view,
-        context.bars,
-    )?
-    .is_none()
-    {
-        return Ok(None);
-    }
-    let instrument = &context.view.instrument;
-    let held = context.bars.completed_len(instrument, timeframe);
-    let series = context
-        .bars
-        .bars(instrument, timeframe, held)
-        .map_err(|unfit| refused("BAR_STORE_UNFIT", unfit))?;
-    let trigger = scenario.coordinates().entry();
-    let broken = |bars: &[Bar]| -> Result<Option<bool>, PlanFailure> {
-        let Some(last) = bars.last() else {
-            return Ok(Some(false));
-        };
-        let touched = breakout_geometry::touched(
-            bars.iter()
-                .filter(|bar| bar.ts_ns() >= ready_at_ns)
-                .map(Bar::high),
-            trigger,
-        )
-        .map_err(geometry)?;
-        let covered = bars
-            .first()
-            .is_some_and(|oldest| oldest.ts_ns() <= ready_at_ns);
-        if !touched && !covered {
-            return Ok(None);
-        }
-        Ok(Some(
-            breakout_geometry::trigger_level_break(touched, last.close(), trigger)
-                .map_err(geometry)?,
-        ))
-    };
-    if broken(series)? != Some(true) {
-        return Ok(None);
-    }
-    let before = &series[..series.len().saturating_sub(1)];
-    if broken(before)? != Some(false) {
-        return Ok(None);
-    }
+) -> Result<TapeLink, PlanFailure> {
     let market_fact_ids = decision_facts(read)?;
     let id = format!(
         "scenario-weakened:{}@{}",
@@ -2023,7 +1968,7 @@ fn weakened_link(
         context.view.delivery_seq,
         cursor,
     )?;
-    Ok(Some(TapeLink::new(None, market_fact_ids, item)))
+    Ok(TapeLink::new(None, market_fact_ids, item))
 }
 
 /// A wait: the row only when `code` differs from the candidate's marker.

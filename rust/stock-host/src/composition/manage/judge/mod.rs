@@ -308,6 +308,20 @@ impl Judgment {
             let read = resolve::<lot::LotCtx<'static>>(catalogue, Scenario::ID, event, predicates)?;
             reads.insert((Scenario::ID, event), read);
         }
+        // A candidate's scenario on the entry's wait (`scan::scenario`).
+        let predicates = set
+            .scenario
+            .predicates_for(Some(crate::composition::scan::scenario::ENTRY_WAIT));
+        let read = resolve::<crate::composition::scan::scenario::WaitCtx>(
+            catalogue,
+            Scenario::ID,
+            crate::composition::scan::scenario::ENTRY_WAIT,
+            predicates,
+        )?;
+        reads.insert(
+            (Scenario::ID, crate::composition::scan::scenario::ENTRY_WAIT),
+            read,
+        );
         let predicates = set.gate.predicates_for(Some("request"));
         let read =
             resolve::<request::RequestCtx<'static>>(catalogue, Gate::ID, "request", predicates)?;
