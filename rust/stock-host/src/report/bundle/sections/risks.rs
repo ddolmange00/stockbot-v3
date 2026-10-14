@@ -133,10 +133,11 @@ pub(super) fn fill(b: &mut Builder, s: &Sources) {
                 .take(3)
                 .enumerate()
             {
-                b.text(
+                // The category goes beside the label as its code: the desk's glossary words it.
+                let finding = b.text(
                     format!("{id}-F{k}"),
                     "disclosures",
-                    format!("공시 사실 ({})", str_of(f, "category")),
+                    "공시 사실".to_owned(),
                     str_of(f, "text"),
                     Unit::Text,
                     Grade::A,
@@ -144,6 +145,9 @@ pub(super) fn fill(b: &mut Builder, s: &Sources) {
                     None,
                     when,
                 );
+                if let Some(finding) = finding {
+                    b.mark_finding(&finding, str_of(f, "category"));
+                }
             }
         }
         let digest = d

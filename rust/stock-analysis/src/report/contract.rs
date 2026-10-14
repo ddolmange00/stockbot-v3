@@ -117,6 +117,12 @@ pub struct Evidence {
     pub source_url: Option<String>,
     /// When the value became available (RFC 3339, UTC), at or before the bundle's `as_of`.
     pub available_at: String,
+    /// A filing finding's category code (`stockbot.analysis.filing_intelligence`:
+    /// `going_concern` …), on a finding's evidence only: a screen puts it in words through the
+    /// desk glossary's `filingFindingCategory`, the one table of those words (lead 6e
+    /// 2026-10-14) — the label says `공시 사실` alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finding_category: Option<String>,
 }
 
 impl Evidence {

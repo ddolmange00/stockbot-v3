@@ -196,6 +196,7 @@ impl Builder {
             grade: item.grade,
             source: item.source,
             source_url: None,
+            finding_category: None,
             available_at: rfc3339_ns(item.available_ns),
         });
         Some(item.id)
@@ -231,8 +232,20 @@ impl Builder {
             source,
             source_url: url,
             available_at: rfc3339_ns(available_ns),
+            finding_category: None,
         });
         Some(id)
+    }
+
+    /// Marks text evidence `id` as a filing finding of `category` (`Evidence::finding_category`).
+    pub fn mark_finding(&mut self, id: &str, category: &str) {
+        let category = category.trim();
+        if category.is_empty() {
+            return;
+        }
+        if let Some(evidence) = self.evidence.iter_mut().find(|e| e.id == id) {
+            evidence.finding_category = Some(category.to_owned());
+        }
     }
 
     /// A readable, never citable context item (grade L).
