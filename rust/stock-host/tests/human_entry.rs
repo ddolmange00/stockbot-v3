@@ -1,7 +1,10 @@
 //! A person's entry as the runner places it (`plan/impl/STAGE-BOUNDARIES.md` §9-3, lead 6e
 //! 2026-10-14): `composition::human` on the repository's `HUMAN_MANUAL@1.0.0` — the ids of a
-//! person's lot, a market buy's ceiling (X2), and the draft, plan and order link a `NEW_ENTRY`
-//! opens, with the person's book and actor; no runner.
+//! person's lot, a market buy's ceiling (X2), the draft, plan and order link a `NEW_ENTRY`
+//! opens, with the person's book and actor, and a playbook's `X` from the zone the runner
+//! states (X3); no runner.
+
+use std::collections::BTreeMap;
 
 use stock_data::cost::KrCostModel;
 use stock_domain::exec_mode::ExecutionMode;
@@ -9,15 +12,23 @@ use stock_domain::human::{ActionActor, EconomicBook};
 use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Price, Qty};
+use stock_domain::quality::Quality;
 use stock_execution::{AccountKey, FeeSchedule, TimeInForce};
+use stock_host::composition::TruthView;
 use stock_host::composition::human::{
-    self, EntryAsk, EntryTerms, HUMAN_ORDER_UNPLACEABLE, HUMAN_QUOTE_UNUSABLE, HumanEntry,
-    HumanRefusal, QUOTE_ABSENT,
+    self, EntryAsk, EntryTerms, HUMAN_ORDER_UNPLACEABLE, HUMAN_PLAYBOOK_X_NOT_ABOVE_STOP,
+    HUMAN_PLAYBOOK_ZONES_UNREAD, HUMAN_QUOTE_UNUSABLE, HumanEntry, HumanRefusal,
+    PLAYBOOK_X_NOT_BELOW_ENTRY, PlaybookBand, QUOTE_ABSENT,
 };
 use stock_position::Purpose;
+use stock_provider::orchestrator::registry::ProviderId;
 use stock_runtime::event::EventId;
+use stock_runtime::human::HumanPlaybook;
 use stock_runtime::tape::StepKind;
 use stock_strategy::ir::CompiledPackage;
+use stock_strategy::playbook::Playbook;
+use stock_strategy::registry::capability::{CapabilityId, RuntimeCapability};
+use stock_stream::facts::NormalizedFact;
 
 const T0: i64 = 1_760_000_000_000_000_000;
 const ACCOUNT: &str = "KR-SHADOW-1";
@@ -49,6 +60,7 @@ fn limit_buy(instrument: &InstrumentId) -> EntryAsk<'_> {
         limit: Some(won(70_000)),
         tif: TimeInForce::Day,
         stop_line: won(66_000),
+        playbook: None,
         confirm_high_value: false,
         expires_at_ns: T0 + 60_000_000_000,
     }
@@ -58,6 +70,16 @@ fn place(
     ask: &EntryAsk<'_>,
     mode: ExecutionMode,
     best_ask: Result<Price, &'static str>,
+) -> Result<HumanEntry, HumanRefusal> {
+    place_on(ask, mode, best_ask, None)
+}
+
+/// [`place`] with the zone the runner states of the instrument.
+fn place_on(
+    ask: &EntryAsk<'_>,
+    mode: ExecutionMode,
+    best_ask: Result<Price, &'static str>,
+    band: Option<&PlaybookBand>,
 ) -> Result<HumanEntry, HumanRefusal> {
     let package = human_manual();
     let account = AccountKey::new(ACCOUNT, MarketId::Kr).expect("account");
@@ -75,6 +97,7 @@ fn place(
             money_scale: 0,
             ask: best_ask,
             price_band: None,
+            band,
             fact_ids: &facts,
             read_digest: "digest",
             decided_at_ns: T0,
@@ -218,4 +241,189 @@ fn a_market_entry_goes_as_a_limit_at_its_ceiling_and_what_cannot_be_placed_is_re
     close.tif = TimeInForce::Cls;
     let refused = place(&close, ExecutionMode::Shadow, Err(QUOTE_ABSENT)).expect_err("CLS on KR");
     assert!(refused.cause.starts_with("TIF_NOT_FOR_MARKET"), "{refused}");
+}
+
+/// A KR zone whose low is `lo` at scale 2 (hundredths of a won), as the runner states it.
+fn zone(lo: i64) -> PlaybookBand {
+    PlaybookBand {
+        market: MarketId::Kr,
+        lo: Price::new(lo, 2).expect("lo"),
+        hi: Price::new(lo + 150_000, 2).expect("hi"),
+        holds_price: true,
+        observed_at_ns: T0,
+    }
+}
+
+/// X3 (lead 6e 2026-10-14): a playbook the person chose runs on the zone the runner states of the
+/// instrument — its `X` the zone's low floored onto the tick grid (67,050.50 → 67,000 on the
+/// 100-won grid), frozen on the scenario as its structure floor, the playbook the lot's. No zone
+/// is `HUMAN_PLAYBOOK_ZONES_UNREAD`; an `X` not above the stop line (66,050.50 floors onto the
+/// stop line 66,000) `HUMAN_PLAYBOOK_X_NOT_ABOVE_STOP`; one not below the entry `E` unplaceable,
+/// `PLAYBOOK_X_NOT_BELOW_ENTRY`. An entry without a playbook reads no zone.
+#[test]
+fn a_playbook_entry_draws_its_x_from_the_runners_zone() {
+    let instrument = instrument();
+    let mut pull = limit_buy(&instrument);
+    pull.playbook = Some(HumanPlaybook::Pull);
+    let entry = place_on(
+        &pull,
+        ExecutionMode::Shadow,
+        Err(QUOTE_ABSENT),
+        Some(&zone(6_705_050)),
+    )
+    .expect("placed");
+    assert_eq!(entry.playbook, Some(Playbook::Pull));
+    assert_eq!(
+        entry.draft.scenario.coordinates().structure_floor(),
+        Some(won(67_000))
+    );
+    assert_eq!(entry.draft.scenario.coordinates().entry(), won(70_000));
+    assert_eq!(entry.plan.intents[0].limit(), Some(won(70_000)));
+
+    let refused =
+        place_on(&pull, ExecutionMode::Shadow, Err(QUOTE_ABSENT), None).expect_err("no zone");
+    assert_eq!(refused.code, HUMAN_PLAYBOOK_ZONES_UNREAD);
+    assert!(refused.cause.starts_with("PB_PULL: "), "{refused}");
+
+    let refused = place_on(
+        &pull,
+        ExecutionMode::Shadow,
+        Err(QUOTE_ABSENT),
+        Some(&zone(6_605_050)),
+    )
+    .expect_err("X on the stop line");
+    assert_eq!(refused.code, HUMAN_PLAYBOOK_X_NOT_ABOVE_STOP);
+    assert!(
+        refused.cause.starts_with("PB_PULL: X 66000.00 "),
+        "{refused}"
+    );
+
+    let refused = place_on(
+        &pull,
+        ExecutionMode::Shadow,
+        Err(QUOTE_ABSENT),
+        Some(&zone(7_000_000)),
+    )
+    .expect_err("X at the entry");
+    assert_eq!(refused.code, HUMAN_ORDER_UNPLACEABLE);
+    assert!(
+        refused
+            .cause
+            .starts_with(&format!("{PLAYBOOK_X_NOT_BELOW_ENTRY}: PB_PULL: ")),
+        "{refused}"
+    );
+
+    let plain = place_on(
+        &limit_buy(&instrument),
+        ExecutionMode::Shadow,
+        Err(QUOTE_ABSENT),
+        Some(&zone(6_705_050)),
+    )
+    .expect("placed");
+    assert_eq!(plain.playbook, None);
+    assert_eq!(plain.draft.scenario.coordinates().structure_floor(), None);
+}
+
+/// X2 + X3: a PB-BRK market buy's `E` is its ceiling (70,000 → 72,100), and its `X` must sit
+/// below that, not below the ask it was raised from: a zone at 70,500 above the ask still places.
+#[test]
+fn a_breakout_market_buy_takes_its_x_below_the_ceiling() {
+    let instrument = instrument();
+    let mut brk = limit_buy(&instrument);
+    brk.limit = None;
+    brk.playbook = Some(HumanPlaybook::Brk);
+    let entry = place_on(
+        &brk,
+        ExecutionMode::Shadow,
+        Ok(won(70_000)),
+        Some(&zone(7_050_000)),
+    )
+    .expect("placed");
+    assert_eq!(entry.playbook, Some(Playbook::Brk));
+    assert_eq!(entry.ceiling, Some(won(72_100)));
+    assert_eq!(entry.draft.scenario.coordinates().entry(), won(72_100));
+    assert_eq!(
+        entry.draft.scenario.coordinates().structure_floor(),
+        Some(won(70_500))
+    );
+}
+
+/// A view of `KRX:005930` whose `STRUCTURE.CONFLUENCE` fact, of `quality`, states `bands`
+/// (`(prefix, lo, hi)` at scale 2).
+fn confluence_view(quality: Quality, bands: &[(&str, i64, i64)]) -> TruthView {
+    let id = CapabilityId("STRUCTURE.CONFLUENCE".to_owned());
+    let mut values = BTreeMap::new();
+    for (prefix, lo, hi) in bands {
+        values.insert(format!("{prefix}_lo"), Price::new(*lo, 2).expect("lo"));
+        values.insert(format!("{prefix}_hi"), Price::new(*hi, 2).expect("hi"));
+    }
+    let fact = NormalizedFact {
+        provider: ProviderId::new("KIS_WS").expect("provider"),
+        route: "kr-confluence".into(),
+        instrument: "KRX:005930".into(),
+        market: MarketId::Kr,
+        occurred_at_ns: T0,
+        available_at_ns: T0,
+        ingested_at_ns: T0,
+        revision: 0,
+        quality,
+        values,
+        codes: BTreeMap::new(),
+        flags: BTreeMap::new(),
+    };
+    TruthView {
+        market: MarketId::Kr,
+        instrument: "KRX:005930".into(),
+        delivery_seq: 9,
+        decision_at_ns: T0,
+        session: None,
+        calendar_revision: "calendar".into(),
+        session_revision: "session".into(),
+        semantic_config_hash: "config".into(),
+        clock_healthy: true,
+        tape: None,
+        capabilities: BTreeMap::from([(
+            id.clone(),
+            RuntimeCapability {
+                id: id.clone(),
+                quality,
+                observed_at_ns: T0,
+                revision: "0".to_owned(),
+                observations: 1,
+            },
+        )]),
+        facts: BTreeMap::from([(id, fact)]),
+    }
+}
+
+/// X3: the zone a person's playbook runs on is the `HEALTHY` confluence band holding the price
+/// (`in_*`), else the support below it (`sup1_*`); a fact below `HEALTHY`, or one stating
+/// neither, states no zone (the runner withdraws it); a view without the fact states nothing.
+#[test]
+fn a_playbooks_zone_is_the_band_holding_the_price_else_the_support_below() {
+    let both = [("in", 6_900_000, 7_100_000), ("sup1", 6_600_000, 6_700_000)];
+    let stated = |quality, bands: &[(&str, i64, i64)]| {
+        human::playbook_band(&confluence_view(quality, bands))
+    };
+    assert_eq!(
+        stated(Quality::Healthy, &both),
+        Some(Some(PlaybookBand {
+            market: MarketId::Kr,
+            lo: Price::new(6_900_000, 2).expect("lo"),
+            hi: Price::new(7_100_000, 2).expect("hi"),
+            holds_price: true,
+            observed_at_ns: T0,
+        }))
+    );
+    let support = stated(Quality::Healthy, &both[1..])
+        .flatten()
+        .expect("the support below");
+    assert!(!support.holds_price);
+    assert_eq!(support.lo, Price::new(6_600_000, 2).expect("lo"));
+    assert_eq!(stated(Quality::Healthy, &[]), Some(None));
+    assert_eq!(stated(Quality::Degraded, &both), Some(None));
+    let mut silent = confluence_view(Quality::Healthy, &both);
+    silent.facts.clear();
+    silent.capabilities.clear();
+    assert_eq!(human::playbook_band(&silent), None);
 }
