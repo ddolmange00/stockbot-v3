@@ -9417,8 +9417,8 @@
       },
       {
         "cause": {
-          "code": "RISK_FACTORS_NOT_PRODUCED",
-          "detail": "10-K Item 1A 발췌(N6) 생산 전"
+          "code": "RISK_FACTORS_NOT_FETCHED",
+          "detail": "위험 요인 원장(risk_factors.v1)에 이 종목이 없음 — 러너 관심 종목과 분석·리포트 요청 종목만 받으며(요청 뒤 다음 수집에서 채워짐), 550일 안 10-K 가 없는 종목(20-F·40-F 제출사 포함)은 행이 없음"
         },
         "id": "risk_factors",
         "status": "MISSING"
@@ -13976,8 +13976,8 @@
       },
       {
         "blank": {
-          "code": "RISK_FACTORS_NOT_PRODUCED",
-          "detail": "10-K Item 1A 발췌(N6) 생산 전"
+          "code": "RISK_FACTORS_NOT_FETCHED",
+          "detail": "위험 요인 원장(risk_factors.v1)에 이 종목이 없음 — 러너 관심 종목과 분석·리포트 요청 종목만 받으며(요청 뒤 다음 수집에서 채워짐), 550일 안 10-K 가 없는 종목(20-F·40-F 제출사 포함)은 행이 없음"
         },
         "columns": [
           {
@@ -14603,8 +14603,8 @@
         },
         {
           "cause": {
-            "code": "RISK_FACTORS_NOT_PRODUCED",
-            "detail": "10-K Item 1A 발췌(N6) 생산 전"
+            "code": "RISK_FACTORS_NOT_FETCHED",
+            "detail": "위험 요인 원장(risk_factors.v1)에 이 종목이 없음 — 러너 관심 종목과 분석·리포트 요청 종목만 받으며(요청 뒤 다음 수집에서 채워짐), 550일 안 10-K 가 없는 종목(20-F·40-F 제출사 포함)은 행이 없음"
           },
           "id": "risk_factors",
           "status": "MISSING"
