@@ -38,6 +38,9 @@ pub struct Row {
     pub status: String,
     /// What the operator reads.
     pub detail: String,
+    /// This row's own verdict — the report's `ok` is every row's (`stack_report`). A reader that
+    /// judges one row apart (the desk's stack health, the adopted live execd) reads it here.
+    pub ok: bool,
 }
 
 /// The whole verdict.
@@ -121,6 +124,7 @@ pub fn supervisor_row(
                         "{} does not exist: no supervisor has ever owned this directory",
                         lock::record_path(state_dir).display()
                     ),
+                    ok: false,
                 },
                 None,
                 false,
@@ -132,6 +136,7 @@ pub fn supervisor_row(
                     document: "stockctl.owner.json".to_string(),
                     status: "UNREADABLE".into(),
                     detail: format!("{}: {error}", lock::record_path(state_dir).display()),
+                    ok: false,
                 },
                 None,
                 false,
@@ -146,6 +151,7 @@ pub fn supervisor_row(
                     document: "stockctl.owner.json".to_string(),
                     status: "UNREADABLE".into(),
                     detail: format!("pid {} liveness: {error}", record.pid),
+                    ok: false,
                 },
                 None,
                 false,
@@ -163,6 +169,7 @@ pub fn supervisor_row(
                     record.pid,
                     if live { "is alive" } else { "is gone" }
                 ),
+                ok: false,
             },
             None,
             false,
@@ -223,6 +230,7 @@ pub fn supervisor_row(
             document: "stockctl.json".to_string(),
             status: status.to_string(),
             detail,
+            ok,
         },
         Some(body),
         ok,
@@ -257,6 +265,7 @@ pub fn child_row(state_dir: &Path, child: Child, now_ns: i64) -> (Row, Option<Va
                         "{} does not exist",
                         health::directory(state_dir).join(name).display()
                     ),
+                    ok: false,
                 },
                 None,
                 false,
@@ -268,6 +277,7 @@ pub fn child_row(state_dir: &Path, child: Child, now_ns: i64) -> (Row, Option<Va
                     document: name.to_string(),
                     status: "UNREADABLE".into(),
                     detail: error.to_string(),
+                    ok: false,
                 },
                 None,
                 false,
@@ -378,6 +388,7 @@ pub fn child_row(state_dir: &Path, child: Child, now_ns: i64) -> (Row, Option<Va
             document: name.to_string(),
             status,
             detail,
+            ok,
         },
         Some(body),
         ok,
