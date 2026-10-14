@@ -28,7 +28,9 @@
 use std::collections::BTreeMap;
 
 use chrono::{Datelike, Duration, NaiveDate};
+use stock_data::calendar::session::{local_datetime, market_tz};
 use stock_data::event_windows::{STATUTORY_ANNUAL_DAYS, STATUTORY_QUARTER_DAYS};
+use stock_domain::market::MarketId;
 
 use crate::staging::PeriodRow;
 use crate::time::date_of;
@@ -160,14 +162,11 @@ pub enum KrFiling {
 }
 
 /// The next periodic report of `periods` (every revision; those known by `as_of_ns`,
-/// [`PeriodRow::available_ns`]) as of `today` — the one computation the company report's calendar
-/// and the desk's KR earnings calendar share (module doc).
-pub fn next_kr_filing(
-    periods: &[PeriodRow],
-    fiscal_month: u32,
-    as_of_ns: i64,
-    today: NaiveDate,
-) -> KrFiling {
+/// [`PeriodRow::available_ns`]) as of the instant's Seoul date — a statutory deadline is a KRX
+/// calendar day, so 00–09 KST is already the next day — the one computation the company report's
+/// calendar and the desk's KR earnings calendar share (module doc).
+pub fn next_kr_filing(periods: &[PeriodRow], fiscal_month: u32, as_of_ns: i64) -> KrFiling {
+    let today = local_datetime(as_of_ns, market_tz(MarketId::Kr)).date_naive();
     let known: Vec<&PeriodRow> = periods
         .iter()
         .filter(|p| p.available_ns() <= as_of_ns)
@@ -352,9 +351,9 @@ mod tests {
     }
 
     /// The shared computation: a receipt counts from the UTC day after it (the 08-14 half-year
-    /// report is unknown at 08-14 12:00, so the half year is the target — due that day, not
-    /// overdue); known, the third quarter is next; with no third-quarter receipt by 11-20 it is
-    /// overdue; no receipt at all is none.
+    /// report is unknown at 08-14 12:00 UTC, so the half year is the target — due that day, not
+    /// overdue); known, the third quarter is next; its deadline 11-14 has passed at 11-14 16:00
+    /// UTC (01:00 KST the 15th) and by 11-20; no receipt at all is none.
     #[test]
     fn next_kr_filing_reads_the_receipts_known_by_the_instant() {
         let periods = [
@@ -363,23 +362,28 @@ mod tests {
             receipt(2026, Some(1), 2026, 5, 15),
             receipt(2026, Some(2), 2026, 8, 14),
         ];
-        let half = next_kr_filing(&periods, 12, utc_ns(2026, 8, 14, 12), day(2026, 8, 14));
+        let half = next_kr_filing(&periods, 12, utc_ns(2026, 8, 14, 12));
         assert!(
             matches!(half, KrFiling::Ahead(next) if next.period_end == day(2026, 6, 30) && next.deadline == day(2026, 8, 14)),
             "{half:?}"
         );
-        let q3 = next_kr_filing(&periods, 12, utc_ns(2026, 10, 14, 0), day(2026, 10, 14));
+        let q3 = next_kr_filing(&periods, 12, utc_ns(2026, 10, 14, 0));
         assert!(
             matches!(q3, KrFiling::Ahead(next) if next.period_end == day(2026, 9, 30) && next.on == day(2026, 11, 14)),
             "{q3:?}"
         );
-        let late = next_kr_filing(&periods, 12, utc_ns(2026, 11, 20, 0), day(2026, 11, 20));
+        let seoul_next_day = next_kr_filing(&periods, 12, utc_ns(2026, 11, 14, 16));
+        assert!(
+            matches!(seoul_next_day, KrFiling::Overdue(next) if next.deadline == day(2026, 11, 14)),
+            "{seoul_next_day:?}"
+        );
+        let late = next_kr_filing(&periods, 12, utc_ns(2026, 11, 20, 0));
         assert!(
             matches!(late, KrFiling::Overdue(next) if next.period_end == day(2026, 9, 30)),
             "{late:?}"
         );
         assert_eq!(
-            next_kr_filing(&periods, 12, utc_ns(2025, 11, 14, 12), day(2025, 11, 14)),
+            next_kr_filing(&periods, 12, utc_ns(2025, 11, 14, 12)),
             KrFiling::NoFilings
         );
     }

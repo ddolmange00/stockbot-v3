@@ -51,6 +51,16 @@ fn price_decimals(market: MarketId) -> u32 {
     }
 }
 
+/// The build instant's date in the market's own calendar (a deadline, a key date and a listed
+/// share count are the market's days — KST, New York).
+fn local_today(s: &Sources) -> chrono::NaiveDate {
+    stock_data::calendar::session::local_datetime(
+        s.as_of_ns,
+        stock_data::calendar::session::market_tz(s.market),
+    )
+    .date_naive()
+}
+
 /// The fiscal year's last month (1–12) the stored analysis states (`identity.fiscal_month`).
 fn fiscal_month(s: &Sources) -> Option<u32> {
     let doc = s.doc.as_ref().ok()?;
