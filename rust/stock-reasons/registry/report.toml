@@ -949,13 +949,16 @@ legacy = true
 
 [[reason]]
 code = "DILUTION_LEDGER_NOT_PRODUCED"
-ko = "희석 원장 생산 전"
+ko = "미장은 사채 희석 원장 대상이 아님"
+detail = "사채 희석 원장(전환사채 · 신주인수권부사채 회차)은 국장 공시로만 만든다 — 국장은 원장 자신의 원인(수집 전 · 판독 실패)을 쓴다"
 kind = "data_gap"
 severity = "info"
 measure = ["data_health"]
 family = "input_state"
-input_state = "NOT_PRODUCED"
-input = "governance"
+input_state = "UNSUPPORTED"
+input = "dilution"
+markets = ["US"]
+market_note = "국장은 사채 희석 원장(8f RPT-N4)의 원인을 쓴다"
 args = { detail = "text?" }
 legacy = true
 
@@ -2039,3 +2042,62 @@ markets = ["US"]
 market_note = "13F 는 미국 기관 투자자의 분기 보유 보고다"
 args = { detail = "text?" }
 name_exempt = "리포트 주주 절 칸 원인 어휘(8f stock-host report bundle shareholder.rs) — 형제 코드(SHARES_HISTORY_MISSING · TREASURY_SHARES_UNKNOWN)와 같은 철자"
+
+# 희석 절(RPT-N4, 8f) — 국장 사채 희석 원장(dilution.v1)의 빈 원인.
+
+[[reason]]
+code = "DILUTION_NOT_FETCHED"
+ko = "이 종목의 사채 희석 원장 수집 전"
+detail = "사채 희석 원장은 러너 관심 종목과 분석 · 리포트 요청 종목만 받는다 — 요청한 종목은 다음 수집에서 채워진다. 2015년 이후 사채 발행 결정이 없는 종목도 행이 없다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "dilution"
+markets = ["KR"]
+market_note = "미장은 사채 희석 원장 대상이 아니다"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(DILUTION_LEDGER_NOT_PRODUCED · OWNERSHIP_NOT_FETCHED)와 같은 철자(8f RPT-N4 e095d132d)"
+
+[[reason]]
+code = "DILUTION_UNREADABLE"
+ko = "사채 희석 원장을 읽지 못함"
+detail = "사채 희석 원장 판독 실패 — 세부에 오류"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+input = "dilution"
+markets = ["KR"]
+market_note = "미장은 사채 희석 원장 대상이 아니다"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(DILUTION_LEDGER_NOT_PRODUCED · OWNERSHIP_NOT_FETCHED)와 같은 철자(8f RPT-N4 e095d132d)"
+
+[[reason]]
+code = "DILUTION_BALANCE_INCONSISTENT"
+ko = "미전환 잔액이 발행 권면총액보다 큼 — 공시 누락 · 정정 의심"
+detail = "회차의 잔액 공시가 발행 금액을 넘는다 — 빠진 공시나 정정이 있을 수 있어 잔액 칸을 비운다"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "dilution"
+markets = ["KR"]
+market_note = "미장은 사채 희석 원장 대상이 아니다"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(DILUTION_LEDGER_NOT_PRODUCED · OWNERSHIP_NOT_FETCHED)와 같은 철자(8f RPT-N4 e095d132d)"
+
+[[reason]]
+code = "NONE_OUTSTANDING"
+ko = "살아 있는 전환사채 · 신주인수권부사채 회차 없음"
+detail = "만기가 지났거나 잔액이 0 이다 — 교환사채는 기존 주식과의 교환이라 신주 희석이 아니다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+markets = ["KR"]
+market_note = "미장은 사채 희석 원장 대상이 아니다"
+args = { detail = "text?" }
+name_exempt = "리포트 칸 원인 어휘 — 형제 코드(DILUTION_LEDGER_NOT_PRODUCED · OWNERSHIP_NOT_FETCHED)와 같은 철자(8f RPT-N4 e095d132d)"

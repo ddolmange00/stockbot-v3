@@ -2,7 +2,8 @@
  * 실거래 계좌(STAGE-BOUNDARIES §9-6 ③) — `ui.runtime_live_accounts.v1`(`/api/v1/runtime/live-accounts`).
  *
  * 배포가 선언한 실거래(토스) 계좌마다 실거래 집행이 상태 파일에 적은 것: 거래처 상태, 켜기(ON) 판독과 그 명령 · 시각, 켜기 전제
- * 조건 여섯(집행이 적은 차단 목록 그대로 — 러너가 실거래 켜기를 거부하는 목록과 같다), 신규 위험 가능, 증권사 현금 · 응답, 예비 손절.
+ * 조건(거래처를 여는 아홉 단계 — 집행이 여는 순서 그대로 — 다음 집행이 적은 켜기 차단 여섯: 러너가 실거래 켜기를 거부하는 목록과 같다),
+ * 신규 위험 가능, 증권사 현금 · 응답, 예비 손절과 그 최근 결과, 운영자에게 넘긴 주문, 운영자 알림, 증권사에 남은 매수, 강제 정지 기록.
  * 화면은 판정하지 않는다: 전제 조건의 충족 여부도, 켜짐 · 꺼짐도 서버가 집행 파일에서 옮긴 값이다.
  */
 import { boolOrNull, fail, has, list, obj, oneOf, oneOfOrNull, parseEnvelope, str, strOrNull, timeOrNull, type Envelope, type Obj } from '../../data/guard';
@@ -23,6 +24,34 @@ export interface Prerequisite {
   code: string;
   state: (typeof PREREQUISITE_STATES)[number];
   blank_reason: string | null;
+}
+
+/** 증권사에 남았을 수 있는 이 계좌의 매수 하나(집행 장부) — 정지가 이 취소를 기다린다. */
+export interface WorkingBuy {
+  intent_id: string;
+  /** 증권사 주문 id(`toss:<orderId>`) — 이름이 정해지기 전에는 null. */
+  order_id: string | null;
+  /** 집행 장부 상태(SUBMITTED · ACK · PARTIAL · PENDING_CANCEL · UNKNOWN_RECOVERY). */
+  state: string;
+  /** 취소가 나가 있음(집행 · 이 거래처의 종료 절차 · 끄기 · 같은 종목 매도). */
+  cancel_sent: boolean;
+}
+
+/** 예비 손절 쓰기 하나의 결과(집행 `BackupOutcome`, `outcome` 표지) — 가격은 서버가 10진 문자열로 옮긴다. */
+export interface BackupOutcome {
+  outcome: string;
+  symbol: string | null;
+  /** 결과마다 다른 칸(trigger · from · to · expire_date · conditional_id · order_id · reason) — 글자 그대로. */
+  detail: Readonly<Record<string, string>>;
+}
+
+/** 실거래 집행이 매수를 남긴 채 강제로 멈춘 기록 — 다음 기동이 한 번 알리고 치울 때까지. */
+export interface ForcedStop {
+  forced_by: string | null;
+  forced_at: string | null;
+  /** 남았을 수 있는 매수(계좌 id 포함) — 읽지 못했으면 null 이고 그 까닭이 unknown_reason. */
+  working_buys: { intent_id: string; account_id: string | null; order_id: string | null }[] | null;
+  unknown_reason: string | null;
 }
 
 export interface LiveAccount {
@@ -55,7 +84,12 @@ export interface LiveAccount {
   orders_listed_at: string | null;
   degraded: string[] | null;
   manual_intervention: string[] | null;
+  /** 아무것도 막지 않는 운영자 알림(`코드: 설명` 한 줄씩, 오래된 것부터). */
+  operator_notices: string[] | null;
+  working_buys: WorkingBuy[] | null;
   backup_stops: number | null;
+  /** 예비 손절의 최근 결과(오래된 것부터). */
+  backup_outcomes: BackupOutcome[] | null;
   broker_cash: BrokerCash | null;
   broker_cash_blank_reason: string | null;
   freshness: (typeof LIVE_FRESHNESS)[number];
@@ -68,8 +102,11 @@ export interface LiveAccount {
 export interface LiveAccountsData {
   status: (typeof LIVE_STATUSES)[number];
   blank_reason: string | null;
-  /** 켜기 전제 조건 코드 — 거래처를 여는 두 확인(격리 계정 · 설정 파일 권한) 다음 집행의 켜기 차단 여섯, 그 순서. */
+  /** 켜기 전제 조건 코드 — 거래처를 여는 아홉 단계(집행이 여는 순서) 다음 집행의 켜기 차단 여섯, 그 순서. */
   prerequisites: string[];
+  /** 강제 정지 기록 — 없으면 null 과 그 까닭(`reasons.forced_stop`). */
+  forced_stop: ForcedStop | null;
+  reasons: Readonly<Record<string, string>>;
   accounts: LiveAccount[];
   declaration_defects: string[];
   produced_at: string | null;
@@ -96,6 +133,48 @@ function bool(value: unknown, path: string): boolean {
   return b;
 }
 
+function parseWorkingBuy(value: unknown, path: string): WorkingBuy {
+  const o = obj(value, path);
+  return {
+    intent_id: str(has(o, 'intent_id', path), `${path}.intent_id`),
+    order_id: strOrNull(has(o, 'order_id', path), `${path}.order_id`),
+    state: str(has(o, 'state', path), `${path}.state`),
+    cancel_sent: bool(has(o, 'cancel_sent', path), `${path}.cancel_sent`),
+  };
+}
+
+function parseBackupOutcome(value: unknown, path: string): BackupOutcome {
+  const o = obj(value, path);
+  const detail: Record<string, string> = {};
+  for (const [key, v] of Object.entries(o)) {
+    if (key !== 'outcome' && key !== 'symbol' && typeof v === 'string') detail[key] = v;
+  }
+  return {
+    outcome: str(has(o, 'outcome', path), `${path}.outcome`),
+    symbol: Object.hasOwn(o, 'symbol') ? strOrNull(o.symbol, `${path}.symbol`) : null,
+    detail,
+  };
+}
+
+function parseForcedStop(value: unknown, path: string): ForcedStop | null {
+  if (value === null) return null;
+  const o = obj(value, path);
+  const buys = has(o, 'working_buys', path);
+  return {
+    forced_by: strOrNull(has(o, 'forced_by', path), `${path}.forced_by`),
+    forced_at: timeOrNull(has(o, 'forced_at', path), `${path}.forced_at`),
+    working_buys:
+      buys === null
+        ? null
+        : list(buys, `${path}.working_buys`, (b, p) => {
+            const bo = obj(b, p);
+            const opt = (k: string) => (Object.hasOwn(bo, k) ? strOrNull(bo[k], `${p}.${k}`) : null);
+            return { intent_id: str(has(bo, 'intent_id', p), `${p}.intent_id`), account_id: opt('account_id'), order_id: opt('order_id') };
+          }),
+    unknown_reason: strOrNull(has(o, 'unknown_reason', path), `${path}.unknown_reason`),
+  };
+}
+
 function parsePrerequisite(value: unknown, path: string): Prerequisite {
   const o = obj(value, path);
   return {
@@ -111,6 +190,8 @@ function parseLiveAccount(value: unknown, path: string): LiveAccount {
   const b = (k: string) => boolOrNull(has(o, k, path), `${path}.${k}`);
   const t = (k: string) => timeOrNull(has(o, k, path), `${path}.${k}`);
   const stops = has(o, 'backup_stops', path);
+  const buys = has(o, 'working_buys', path);
+  const outcomes = has(o, 'backup_outcomes', path);
   return {
     account_id: str(has(o, 'account_id', path), `${path}.account_id`),
     market: oneOf(has(o, 'market', path), `${path}.market`, ['KR', 'US'] as const),
@@ -137,6 +218,9 @@ function parseLiveAccount(value: unknown, path: string): LiveAccount {
     orders_listed_at: t('orders_listed_at'),
     degraded: strList(has(o, 'degraded', path), `${path}.degraded`),
     manual_intervention: strList(has(o, 'manual_intervention', path), `${path}.manual_intervention`),
+    operator_notices: strList(has(o, 'operator_notices', path), `${path}.operator_notices`),
+    working_buys: buys === null ? null : list(buys, `${path}.working_buys`, parseWorkingBuy),
+    backup_outcomes: outcomes === null ? null : list(outcomes, `${path}.backup_outcomes`, parseBackupOutcome),
     // 예비 손절은 개수만 화면에 — 항목의 모양은 집행 쪽 것(lot 키 · 가격)이라 여기서 다시 읽지 않는다.
     backup_stops: Array.isArray(stops) ? stops.length : null,
     broker_cash: parseBrokerCash(has(o, 'broker_cash', path), `${path}.broker_cash`),
@@ -154,6 +238,8 @@ function parseLiveAccountsData(value: unknown, path: string): LiveAccountsData {
     status: oneOf(has(o, 'status', path), `${path}.status`, LIVE_STATUSES),
     blank_reason: strOrNull(has(o, 'blank_reason', path), `${path}.blank_reason`),
     prerequisites: list(has(o, 'prerequisites', path), `${path}.prerequisites`, (v, p) => str(v, p)),
+    forced_stop: parseForcedStop(has(o, 'forced_stop', path), `${path}.forced_stop`),
+    reasons: reasonsOf(o),
     accounts: list(has(o, 'accounts', path), `${path}.accounts`, parseLiveAccount),
     declaration_defects: list(has(o, 'declaration_defects', path), `${path}.declaration_defects`, (v, p) => str(v, p)),
     produced_at: timeOrNull(has(o, 'produced_at', path), `${path}.produced_at`),
@@ -178,6 +264,52 @@ export function liveAccountsPath(): string {
 /** 계좌 하나의 켜기 판정 요약 — 서버 값 그대로 고른다(새 판정을 만들지 않는다): 켜짐 · 꺼짐 · 읽지 못함 · 집행 미보고. */
 export function approvalOf(a: LiveAccount): 'ON' | 'OFF' | 'UNREADABLE' | 'NOT_REPORTED' {
   return a.approval ?? 'NOT_REPORTED';
+}
+
+/** 집행 장부의 매수 상태 말(`WorkingBuy.state`). */
+export const WORKING_BUY_WORD: Readonly<Record<string, string>> = {
+  SUBMITTED: '보냄',
+  ACK: '증권사 접수',
+  PARTIAL: '일부 체결',
+  PENDING_CANCEL: '취소 요청 중',
+  UNKNOWN_RECOVERY: '결과 확인 중',
+};
+
+/** 예비 손절 결과 표지의 말(`BackupOutcome.outcome`) — 집행 코드의 뜻 그대로. */
+export const BACKUP_OUTCOME_WORD: Readonly<Record<string, string>> = {
+  PLACED: '걸음',
+  MOVED: '발동가 올림',
+  CANCELLED: '로트가 없어 취소',
+  ADOPTED: '응답을 잃은 주문을 목록에서 우리 것으로 확인',
+  CLEARED: '응답을 잃은 주문이 목록에 없어 기록 정리',
+  RENEWED: '만기가 가까워 갱신',
+  VANISHED: '증권사 목록에서 사라짐 — 운영자 확인',
+  FOREIGN: '우리가 걸지 않은 조건 주문 — 손대지 않음',
+  FIRED_AFTER_SALE_REFUSED: '우리 매도 뒤 발동해 거부됨(예상된 중복)',
+  SOLD_OUTSIDE_BOOK: '장부 밖에서 팔림 — 운영자 판단',
+  FAILED: '쓰기 실패',
+};
+
+/** 예비 손절 결과 한 줄 — 표지 말과 결과마다의 칸(가격 · 만기 · 실패 까닭). 모르는 표지는 그렇다고 말하고 원문은 툴팁. */
+export function backupOutcomeLine(o: BackupOutcome): { text: string; known: boolean } {
+  const word = BACKUP_OUTCOME_WORD[o.outcome];
+  const d = o.detail;
+  const extra =
+    o.outcome === 'PLACED' && d.trigger
+      ? ` · 발동가 ${d.trigger}`
+      : o.outcome === 'MOVED' && d.from && d.to
+        ? ` · ${d.from} → ${d.to}`
+        : o.outcome === 'RENEWED' && d.expire_date
+          ? ` · ${d.expire_date}까지`
+          : '';
+  const head = o.symbol ? `${o.symbol} ` : '';
+  return word ? { text: `${head}${word}${extra}`, known: true } : { text: `${head}집행이 새로 적은 결과 종류`, known: false };
+}
+
+/** `계좌 의도: 코드: 설명` 한 줄(운영자에게 넘김)을 의도와 나머지로. */
+export function escalationParts(line: string): { intent: string; rest: string } {
+  const at = line.indexOf(': ');
+  return at < 0 ? { intent: '', rest: line } : { intent: line.slice(0, at), rest: line.slice(at + 2) };
 }
 
 /** 집행이 차단으로 적은 전제 조건 — ON 패널이 막힌 까닭으로 맨 위에 둔다. */
