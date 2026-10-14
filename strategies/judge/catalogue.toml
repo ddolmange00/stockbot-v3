@@ -177,6 +177,27 @@ type = "bool"
 owner = "de"
 note = "the zone memory's touched flag: the watched band touched on an earlier bar"
 
+[[value]]
+name = "leg_trigger"
+kind = "state"
+type = "number"
+owner = "de"
+note = "the rung's trigger price (a ladder leg's planned price)"
+
+[[value]]
+name = "ladder_floor"
+kind = "state"
+type = "number"
+owner = "de"
+note = "ladder_step's floor (정민님 X10): max(X, stop) - X the structure line frozen at the entry, the stop without one"
+
+[[value]]
+name = "leg_arming_ceiling"
+kind = "state"
+type = "number"
+owner = "de"
+note = "the rung's trigger x (1 + LEG_ARMING_BAND_BP / 10^4), exact - the arming band (LEG_ARMING_BAND_BP = T4_BAND_BP, M10)"
+
 # ── exit ───────────────────────────────────────────────────────────────────────
 
 [[predicate]]
@@ -817,6 +838,225 @@ name = "invalid_evt_e2_taken"
 unknown = "skip"
 owner = "de"
 note = "the invalid machine recorded PM_INVALID_EVT_E2 for the lot (it acted already)"
+
+# ── ladder (design appendix D, map C.6-C.10) ──────────────────────────────────
+# The ladder machine's subject is one rung of a lot (a leg, the main entry, a pyramid add) or
+# the lot's own entry; lot facts are the same for each of its rungs. ladder.rearm is the lot's.
+
+[[predicate]]
+name = "rung_is_leg"
+unknown = "skip"
+owner = "de"
+note = "the subject is a ladder leg (RungKind::Ladder)"
+
+[[predicate]]
+name = "rung_is_main"
+unknown = "skip"
+owner = "de"
+note = "the subject is the main entry rung (RungKind::Main)"
+
+[[predicate]]
+name = "rung_is_pyramid"
+unknown = "skip"
+owner = "de"
+note = "the subject is a pyramid add rung (RungKind::Pyramid)"
+
+[[predicate]]
+name = "rung_is_entry"
+unknown = "skip"
+owner = "de"
+note = "the subject is the lot's own entry order (PositionState::entry)"
+
+[[predicate]]
+name = "lot_terminal"
+unknown = "skip"
+owner = "de"
+note = "the lot's phase is terminal"
+
+[[predicate]]
+name = "lot_exiting_or_terminal"
+unknown = "skip"
+owner = "de"
+note = "the lot's phase is Exiting or terminal (a sell owns its way out)"
+
+[[predicate]]
+name = "lot_open_or_reducing"
+unknown = "skip"
+owner = "de"
+note = "the lot's phase is Open or Reducing"
+
+[[predicate]]
+name = "lot_holds_shares"
+unknown = "skip"
+owner = "de"
+note = "the lot holds a share (qty > 0)"
+
+[[predicate]]
+name = "unknown_recovery"
+unknown = "skip"
+owner = "de"
+note = "the lot's phase is UnknownRecovery"
+
+[[predicate]]
+name = "contradicted"
+unknown = "skip"
+owner = "de"
+note = "the lot's books contradicted the venue (memory.contradicted)"
+
+[[predicate]]
+name = "mark_before_rebase"
+unknown = "skip"
+owner = "de"
+note = "the print is of the old basis (LIVE-12 before_rebase): read for nothing"
+
+[[predicate]]
+name = "x_exit_decided"
+unknown = "skip"
+owner = "de"
+note = "the exit machine holds a decided EXIT_BY_AVG (XBrokenLoss / XBrokenProfit): it owns the way out"
+
+[[predicate]]
+name = "ca_suspect_active"
+unknown = "skip"
+owner = "de"
+note = "this session's prices are suspected of a capital action the lot has not taken (LIVE-12 3b ca_suspect_since)"
+
+[[predicate]]
+name = "ladder_lot"
+unknown = "skip"
+owner = "de"
+note = "the lot has a ladder plan (a starter or ladder-profile lot: memory.ladder)"
+
+[[predicate]]
+name = "profile_lot"
+unknown = "skip"
+owner = "de"
+note = "a ladder-profile lot (STR-31: profile_leg_ttl_sessions)"
+
+[[predicate]]
+name = "held_entry_withdrawal"
+unknown = "skip"
+owner = "de"
+note = "a ladder-profile lot holding no share, its entry order open, the T4 entry hold pressing (withdraw_held_entry)"
+
+[[predicate]]
+name = "entry_is_live"
+unknown = "skip"
+owner = "de"
+note = "the lot's own entry order is Working or CancelPending (PositionState::entry_is_live)"
+
+[[predicate]]
+name = "x_model"
+unknown = "skip"
+owner = "de"
+note = "the package states an invalidation model (section 4-1, the X model)"
+
+[[predicate]]
+name = "leg_partially_filled"
+unknown = "skip"
+owner = "de"
+note = "the leg ended part-filled: Reaped, 0 < filled < planned (note_partial_legs)"
+
+[[predicate]]
+name = "leg_partial_noted"
+unknown = "skip"
+owner = "de"
+note = "the ladder machine recorded LADDER_LEG_PARTIAL for this rung"
+
+[[predicate]]
+name = "rearm_allowed"
+unknown = "skip"
+owner = "de"
+note = "no EXIT_BY_AVG decided, kill clear, the latest closing judgement not broken, no warn freeze, no unknown buy, ladder.rearm On (rearm_legs)"
+
+[[predicate]]
+name = "rung_rearmable"
+unknown = "skip"
+owner = "de"
+note = "nothing bought, the trigger over the stop, sent on an earlier trading day, its DAY order ended Cancelled at or after that day's session end with no cancel asked here, or withdrawn LEG_WINDOW_CLOSED (rearm_legs)"
+
+[[predicate]]
+name = "first_planned_leg"
+unknown = "skip"
+owner = "de"
+note = "the plan's first Planned ladder leg with its trigger over the stop and not traded through at or under the floor (mark <= trigger AND mark <= ladder_floor): ladder_step's leg after the under-stop and gap discards"
+
+[[predicate]]
+name = "warn_freeze"
+unknown = "skip"
+owner = "de"
+note = "a section 7-1c warn filing freezes the instrument's new legs (InstrumentGates::warn_freeze)"
+
+[[predicate]]
+name = "vi_held"
+unknown = "skip"
+owner = "de"
+note = "a VI call in force, its 60 s resume, or the VI state unknown (vi_hold)"
+
+[[predicate]]
+name = "vi_active"
+unknown = "skip"
+owner = "de"
+note = "a VI call in force (ViState::Active)"
+
+[[predicate]]
+name = "add_window_open"
+unknown = "skip"
+owner = "de"
+note = "the session is REGULAR now and 60 s later (add_window_open); an unknown session is not open"
+
+[[predicate]]
+name = "entry_unfilled_window_passed"
+unknown = "skip"
+owner = "de"
+note = "a trigger entry (the entry or the main) still unfilled ENTRY_UNFILLED_CANCEL_NS after it went out (WP8 trigger_entries)"
+
+[[predicate]]
+name = "kill_engaged"
+unknown = "skip"
+owner = "de"
+note = "the kill event engages (not a release)"
+
+[[predicate]]
+name = "scenario_invalidated"
+unknown = "skip"
+owner = "de"
+note = "the candidate_closed event says the scenario was invalidated"
+
+[[predicate]]
+name = "mark_le_avg"
+definition = "mark <= avg_price"
+unknown = "skip"
+owner = "8f"
+note = "withdraw_losing_add: the print at or under the lot's average"
+
+[[predicate]]
+name = "price_le_leg_level"
+definition = "mark <= leg_trigger"
+unknown = "hold"
+owner = "de"
+note = "the price traded at or through the leg"
+
+[[predicate]]
+name = "price_gt_ladder_floor"
+definition = "mark > ladder_floor"
+unknown = "hold"
+owner = "de"
+note = "the price over the floor: a traded-through leg is kept and sent marketable"
+
+[[predicate]]
+name = "within_arming_band"
+definition = "mark <= leg_arming_ceiling"
+unknown = "hold"
+owner = "de"
+note = "the price within the arming band above the leg"
+
+[[predicate]]
+name = "leg_trigger_le_stop"
+definition = "leg_trigger <= stop"
+unknown = "hold"
+owner = "de"
+note = "the stop rose to the leg after it was planned (LADDER_UNDER_STOP)"
 
 # ── level functions (design 7-2) ──────────────────────────────────────────────
 # A level a freeze action names reads its frozen value once frozen (the machine's memory);

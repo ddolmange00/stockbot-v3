@@ -8,7 +8,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::{
-    COMPOSE, EXIT, EXTENDED, Spelled, catalogue, chain_row, independent_rows, num, truths,
+    COMPOSE, EXIT, EXTENDED, Spelled, catalogue, chain_row, independent_rows, num, pattern, truths,
 };
 use stock_judge::{
     AtomMatrix, ComposeOrder, Machine, MatrixInput, Outcome, Subject, Table, decide_batch,
@@ -320,4 +320,68 @@ fn the_extended_table_sells_where_it_orders_and_judges_again_at_the_open_where_i
     }
     assert_eq!(chain_row(&out[2]), "e6");
     assert_eq!(chain_row(&out[3]), "default");
+}
+
+/// The starter's invalidation exit (map C7.3) and a kept EXIT_BY_AVG once a sell owns the way
+/// out (`retry_invalidation_exit`, `retry_x_exit`: Exiting or gone → nothing):
+///
+/// | # | state | event | invalidated | exiting | CA suspect | rows |
+/// |---|---|---|---|---|---|---|
+/// | 0 | Holding | candidate_closed | T | F | F | x6c → StarterExitWanted |
+/// | 1 | Holding | candidate_closed | F | F | F | — |
+/// | 2 | StarterExitWanted | mark | — | F | F | x6 |
+/// | 3 | StarterExitWanted | mark | — | F | T | — (the ladder reads nothing on the print) |
+/// | 4 | StarterExitWanted | mark | — | T | F | x6r → Holding |
+/// | 5 | XBrokenLoss | mark | — | T | F | — |
+#[test]
+fn the_starter_exit_is_wanted_until_a_sell_owns_the_way_out() {
+    let catalogue = catalogue();
+    let exit = Table::<Exit>::load(EXIT, &catalogue, &Spelled).expect("exit");
+    let subject = |state: ExitState, event: &str| -> Subject<Exit> {
+        Subject {
+            state,
+            event: Some(event.to_owned()),
+        }
+    };
+    let subjects = vec![
+        subject(ExitState::Holding, "candidate_closed"),
+        subject(ExitState::Holding, "candidate_closed"),
+        subject(ExitState::StarterExitWanted, "mark"),
+        subject(ExitState::StarterExitWanted, "mark"),
+        subject(ExitState::StarterExitWanted, "mark"),
+        subject(ExitState::XBrokenLoss, "mark"),
+    ];
+    let columns = ColumnInput::new(
+        6,
+        [
+            ("scenario_invalidated", pattern("TF----")),
+            ("ladder_lot", pattern("TTTTTT")),
+            ("lot_exiting_or_terminal", pattern("FFFFTT")),
+            ("ca_suspect_active", pattern("FFFTFF")),
+            ("mark_before_rebase", pattern("FFFFFF")),
+            ("held_entry_withdrawal", pattern("FFFFFF")),
+        ],
+    )
+    .expect("columns");
+    let input = MatrixInput {
+        columns,
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &exit.predicates()).expect("atoms");
+    let out = decide_batch(&exit, &subjects, &atoms).expect("decided");
+
+    assert_eq!(chain_row(&out[0]), "x6c");
+    if let Outcome::Decided(decision) = &out[0].chain {
+        assert_eq!(decision.next, ExitState::StarterExitWanted);
+        assert_eq!(decision.code.as_deref(), Some("THESIS_INVALIDATED"));
+    }
+    assert_eq!(chain_row(&out[1]), "default");
+    assert_eq!(independent_rows(&out[2]), ["x6"]);
+    assert!(independent_rows(&out[3]).is_empty());
+    assert_eq!(chain_row(&out[4]), "x6r");
+    assert!(independent_rows(&out[4]).is_empty());
+    if let Outcome::Decided(decision) = &out[4].chain {
+        assert_eq!(decision.next, ExitState::Holding);
+    }
+    assert_eq!(chain_row(&out[5]), "default");
 }
