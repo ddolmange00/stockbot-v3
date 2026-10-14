@@ -73,7 +73,7 @@ class LevelMapParams:
     """LevelMap 병합 파라미터(전부 문헌 prior·shadow forward 보정). 매직넘버 0.
 
     env 배선 판정(S0D 2026-07-07 소비 지점 전수조사): ``build_level_map`` 의 프로덕션 소비자는
-    스캐너 경로 단독(``trade_plan._scenario_target`` ← ``thesis_classifier.derive_scenario`` ←
+    스캐너 경로 단독(``trade_plan._scenario_target`` ← ``thesis_classifier.derive_scenario``(2026-10-14 삭제) ←
     ``candidate_writer``) — 그 프로세스(v3_discord 스캔)는 Settings 미전파(P0 scanner-경로 동일
     결정). 트레이더 경로 소비자 0(ladder 2종은 tranche 위임·level_map 무접촉·prefer_stop_source
     프로덕션 호출 0 = grep 전수) → **LEVELMAP_* env 로더는 dead config 라 미배선**(원칙 D). 이

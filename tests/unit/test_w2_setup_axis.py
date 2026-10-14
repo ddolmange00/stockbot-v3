@@ -32,7 +32,6 @@ from stockbot.scenario.scenario_queue import (
 from stockbot.scenario.scenario_template import (
     resolve_scenario_template,
 )
-from stockbot.scenario.thesis_classifier import derive_playbook_invalidation
 from stockbot.scenario.trade_plan import (
     BREAKOUT_BASE_MAX_ATR,
     FLOOR_SOURCE_BASE_LOW,
@@ -157,13 +156,6 @@ class TestSetupKeyedInvalidation:
             assert tokens, pb
             assert set(tokens) <= INVALIDATION_CONDITIONS, pb
             assert len(set(tokens)) == len(tokens), pb
-
-    def test_candidate_invalidation_comes_from_setup_not_thesis(self) -> None:
-        """9/4 병: thesis 키라 셋업이 달라도 어휘가 같았다 — 이제 셋업이 소유한다."""
-        setup = derive_setup_invalidation()
-        for pb in sorted(PLAYBOOKS):
-            _thesis, tokens = derive_playbook_invalidation(pb)
-            assert tokens == setup[pb], pb
 
     def test_no_setup_carries_the_legacy_flat_support_token(self) -> None:
         """구 어휘(thesis 키)의 ``support_break_intraday`` 는 어느 셋업도 쓰지 않는다."""

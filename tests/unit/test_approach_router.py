@@ -1,13 +1,12 @@
 """approach_router — 매물대 접근 돌파/유지 라우팅 (W3-5·A-6 후반).
 
 분기표(원칙 H): {재료 유/무/강약} x {4분류(BREAK/HOLD/NEUTRAL/CONFLICT)} x {재정렬 결과} +
-NEUTRAL byte-parity + CONFLICT 스탬프(evidence_conflict) + classify_thesis 통합 발화 영향.
+NEUTRAL byte-parity + CONFLICT 스탬프(evidence_conflict).
 """
 from __future__ import annotations
 
 import pytest
 
-from stockbot.scenario.thesis_classifier import classify_thesis
 from stockbot.shared.contracts.candidate_schema import (
     APPROACH_ROUTE_BREAK_LEAN,
     APPROACH_ROUTE_CONFLICT,
@@ -15,7 +14,6 @@ from stockbot.shared.contracts.candidate_schema import (
     APPROACH_ROUTE_NEUTRAL,
     ApproachFacts,
     CandidateSchemaError,
-    KeyLevels,
     parse_candidate_item,
 )
 from stockbot.strategies.ranking.approach_router import (
@@ -137,58 +135,6 @@ def test_reorder_stable_within_family():
         ("EVENT_CONTINUATION", "SWING_PULLBACK_BUY", "VALUE_PULLBACK_BUY"), APPROACH_ROUTE_HOLD_LEAN,
     )
     assert r == ("SWING_PULLBACK_BUY", "VALUE_PULLBACK_BUY", "EVENT_CONTINUATION")
-
-
-# ── classify_thesis 통합: 발화 영향(어떤 후보의 primary 가 바뀌나) ────────────────
-def _thesis(playbooks, votes=(), af=None, kl=None):
-    return classify_thesis(
-        (), playbooks, votes, kl or KeyLevels(), approach_facts=af,
-    )
-
-
-def test_break_route_flips_primary_to_breakout():
-    af = ApproachFacts(rvol=3.0, buy_strength_pct=70.0)
-    m = _thesis(("SWING_PULLBACK_BUY", "SWING_BREAKOUT"), votes=(_CLEAR, _BID), af=af)
-    assert m.approach_route == APPROACH_ROUTE_BREAK_LEAN
-    assert m.allowed_playbooks == ("SWING_BREAKOUT", "SWING_PULLBACK_BUY")
-    assert m.thesis_type == "breakout_momentum_long"  # 재정렬된 primary 를 따라감
-
-
-def test_hold_route_flips_primary_to_pullback():
-    af = ApproachFacts(rvol=0.5, buy_strength_pct=30.0)
-    m = _thesis(("SWING_BREAKOUT", "SWING_PULLBACK_BUY"), votes=(_HEAVY, _ASK), af=af)
-    assert m.approach_route == APPROACH_ROUTE_HOLD_LEAN
-    assert m.allowed_playbooks == ("SWING_PULLBACK_BUY", "SWING_BREAKOUT")
-    assert m.thesis_type == "pullback_to_support_long"
-
-
-def test_neutral_route_byte_identical_to_no_approach():
-    playbooks = ("SWING_BREAKOUT", "SWING_PULLBACK_BUY")
-    kl = KeyLevels(resistance=80000.0)
-    base = classify_thesis((), playbooks, (), kl)  # approach_facts 미주입
-    neutral = _thesis(playbooks, af=ApproachFacts(rvol=3.0), kl=kl)  # 단일축 → NEUTRAL
-    assert neutral.approach_route is None or neutral.approach_route == APPROACH_ROUTE_NEUTRAL
-    # 재정렬·thesis·시나리오 전부 base 와 동일(byte-parity)
-    assert neutral.allowed_playbooks == playbooks
-    assert base.allowed_playbooks == playbooks
-    assert neutral.thesis_type == base.thesis_type
-    assert neutral.scenario_entry == base.scenario_entry
-    assert neutral.scenario_stop == base.scenario_stop
-
-
-def test_conflict_stamps_evidence_conflict_gap():
-    af = ApproachFacts(rvol=3.0, buy_strength_pct=30.0)
-    m = _thesis(("SWING_BREAKOUT", "SWING_PULLBACK_BUY"), votes=(_HEAVY, _BID), af=af)
-    assert m.approach_route == APPROACH_ROUTE_CONFLICT
-    assert m.scenario_gap_reason == "evidence_conflict"
-    # CONFLICT 는 재정렬 안 함(원 순서 유지)
-    assert m.allowed_playbooks == ("SWING_BREAKOUT", "SWING_PULLBACK_BUY")
-
-
-def test_missing_approach_facts_is_neutral_default():
-    m = _thesis(("SWING_BREAKOUT",))  # af=None
-    assert m.approach_route is None or m.approach_route == APPROACH_ROUTE_NEUTRAL
-    assert m.allowed_playbooks == ("SWING_BREAKOUT",)
 
 
 # ── 스키마 라운드트립(approach_route provenance) ─────────────────────────────────

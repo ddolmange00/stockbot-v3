@@ -189,7 +189,7 @@ _SUBMITTED: frozenset[ScenarioState] = frozenset(
 _ORIGIN_DOMAIN: frozenset[str] = frozenset({"scan", "watchlist"})
 
 # W7-1b: 좌표 산출 provenance 도메인 — **entry/zone 좌표의 산출 주체**. "scan" = 스캔 시점 산출 ·
-# "intraday_rescue" = 장중 분봉 구조로 재산출(scenario_rescue). origin(심볼 출처)과 직교 — 측정 코호트가
+# "intraday_rescue" = 장중 분봉 구조로 재산출(scenario_rescue(2026-10-14 삭제)). origin(심볼 출처)과 직교 — 측정 코호트가
 # 재산출분을 분리 식별하는 축. 구 레코드 부재 → "scan"(하위호환).
 # ⚠️ 계약 정밀화(W7 검수 fix2): 이 라벨은 entry/zone 좌표만 추적한다. ``stop`` 은 레코드 수명 내
 # raise-only 필드라 enqueue 병합(max) 후 rescue/rewrite 가 올린 stop 이 coord_source="scan" 레코드에

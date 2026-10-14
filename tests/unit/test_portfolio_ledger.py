@@ -405,20 +405,6 @@ def test_capital_bucket_map_covers_every_sleeve():
     }
 
 
-def test_core_sleeve_passes_candidate_schema_vocabulary():
-    """CORE 는 어휘 한 곳(candidate_schema.SLEEVES)에서만 정의된다 — 스캐너는 emit 하지 않는다."""
-    from stockbot.scenario.thesis_classifier import _derive_eligible_sleeves
-    from stockbot.shared.contracts.candidate_schema import SLEEVES
-
-    assert "CORE" in SLEEVES
-    assert _target("005930", 0.05, sleeve="CORE").capital_bucket == pl.CAPITAL_BUCKET_CORE
-    emitted = set(_derive_eligible_sleeves(
-        ("SWING_BREAKOUT", "SWING_BREAKOUT", "EVENT_DRIVEN", "GAP_FOLLOW"),
-        ("BREAKOUT_RETEST", "ORB_BREAK"),
-    ))
-    assert emitted <= SLEEVES and "CORE" not in emitted
-
-
 def test_satellite_budget_is_overridable_and_bounded():
     default = pl.bucket_budget_fracs()
     assert default[pl.CAPITAL_BUCKET_SATELLITE] == pl.SATELLITE_DEFAULT_FRAC

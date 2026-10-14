@@ -156,7 +156,7 @@ DEPRECATED_STYLES = frozenset({"DAY"})
 # Multi-Sleeve Book (2026-06-23): the *sleeve* dimension — 자본 버킷 축.
 # ⚠️ NOT the same axis as STYLE. STYLE 은 셋업 지평(위), SLEEVE 는 원장 자본 버킷이다
 # (``portfolio_ledger.SLEEVE_CAPITAL_BUCKET`` 이 CORE vs SATELLITE 분리를 소유). 스캐너는
-# ``thesis_classifier._derive_eligible_sleeves`` 로 SWING 만 산출한다(단타 폐기 후 DAY 생산자 0 ·
+# ``thesis_classifier(2026-10-14 삭제)._derive_eligible_sleeves`` 로 SWING 만 산출한다(단타 폐기 후 DAY 생산자 0 ·
 # CORE 편입은 포트폴리오 원장 경로). ``DAY`` 는 원장·US 시드 어휘에 아직 남아 있고 지평 태그로의
 # 통합은 PLAN STR-2 소관이다(이 어휘를 지우는 것이 그 작업의 본체).
 SLEEVES = frozenset({"DAY", "SWING", "CORE"})
@@ -582,7 +582,7 @@ class CandidateItem:
     # 어디서 진입하고 무엇이면 무효인가"로 올리는 trade-inert 계약 메타. 전부 optional·하위호환
     # (구파일 byte-동일)·랭킹/사이징 무영향(원칙 G: 분류·계약이지 가중 아님). watch_zone은
     # key_levels.support_zone_*, trigger는 activation_required를 재활용하므로 새 필드는 thesis 의미·
-    # 무효화·추격캡·thesis 전달에 한정. 채우는 주체 = 슬라이스 1b thesis_classifier(결정론 도출).
+    # 무효화·추격캡·thesis 전달에 한정. 채우는 주체 = 슬라이스 1b thesis_classifier(2026-10-14 삭제)(결정론 도출).
     thesis_type: str | None = None           # THESIS_TYPES — 왜 이 종목인가(의미 분류)
     style: str | None = None                 # STYLES — SWING | ACCUMULATE (셋업 지평)
     # Multi-Sleeve Book (2026-06-23): 후보가 적격인 sleeve 집합. style과 별 축 —

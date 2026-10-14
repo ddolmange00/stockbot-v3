@@ -236,7 +236,7 @@ def test_derive_watcher_spec_equals_frozen_literal():
 
 
 def test_derive_scenario_geometry_equals_frozen_literal():
-    from stockbot.scenario.thesis_classifier import _SCENARIO_GEOMETRY
+    from stockbot.scenario.trade_plan import _SCENARIO_GEOMETRY
     from stockbot.strategies.strategy_spec import derive_scenario_geometry
 
     assert derive_scenario_geometry() == _FROZEN_SCENARIO_GEOMETRY
@@ -249,29 +249,6 @@ def test_derive_activation_by_playbook_equals_frozen_literal():
 
     assert derive_activation_by_playbook() == _FROZEN_ACTIVATION_BY_PLAYBOOK
     assert DEFAULT_ACTIVATION_POLICY.by_playbook == _FROZEN_ACTIVATION_BY_PLAYBOOK
-
-
-# ------------------------------------------------------------- R1-③ F9: thesis 매핑 파생 흡수 (동결 pin)
-# 치환 이전 HEAD `_PLAYBOOK_THESIS`(thesis_classifier.py:34-44) 리터럴 동결 복사 — 파생 결과를 pin
-# (값이 바뀌면 여기서 실패). 소비 모듈 dict 는 치환 후 파생 호출이라 FROZEN 과 왕복 anchor 비교.
-_FROZEN_PLAYBOOK_THESIS = {
-    "SWING_PULLBACK_BUY": "pullback_to_support_long",
-    "VALUE_PULLBACK_BUY": "oversold_reversion_long",  # S09 CRR (반전 논지 — reversion.py:22 정합)
-    "WYCKOFF_SPRING": "oversold_reversion_long",  # S10 배치2 (레인지 저점 반전 — S09 동일 계열)
-    "SWING_BREAKOUT": "breakout_momentum_long",
-    "SWING_TREND_FOLLOW": "trend_follow_long",
-    "EVENT_GAP_FILL": "gap_continuation_long",
-    "EVENT_CONTINUATION": "event_catalyst_long",
-}
-
-
-def test_derive_playbook_thesis_equals_frozen_literal():
-    from stockbot.scenario.thesis_classifier import _PLAYBOOK_THESIS
-    from stockbot.strategies.strategy_spec import derive_playbook_thesis
-
-    assert derive_playbook_thesis() == _FROZEN_PLAYBOOK_THESIS
-    # 소비 모듈(파생 치환 후) 왕복 anchor — 자기비교(tautology) 아닌 동결 리터럴 대조
-    assert _PLAYBOOK_THESIS == _FROZEN_PLAYBOOK_THESIS
 
 
 # ----------------------------------------------------------------- S04 manage prior (R1-② 첫 실값, 2026-07-05)

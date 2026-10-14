@@ -1,6 +1,6 @@
 """TradePlan — 진입 기하(진입 앵커·구조 스톱·목표·R:R)의 L1 단일 계산 지점 (flow/13 R3-S1).
 
-진입 기하는 스캐너(thesis_classifier.derive_scenario)와 트레이더(watcher+sizer)에서 이중 계산됐고,
+진입 기하는 스캐너(thesis_classifier(2026-10-14 삭제).derive_scenario)와 트레이더(watcher+sizer)에서 이중 계산됐고,
 D3 사다리가 착수되면 세 번째 계산 지점이 생긴다 — 계산을 이 모듈 한 곳으로 모은다(불변식 ⑤: 같은
 기하 계산은 한 곳). 순수·trade-inert·look-ahead-safe(레벨=ranker 산출·ATR=완료봉)·honest-None
 (레벨/ATR 부재·degenerate는 날조 대신 None, 원칙 A).
@@ -99,7 +99,7 @@ _K_STOP_MIN_ATR = 1.0   # P0-3 min-floor(SWING) = risk_sizer.DEFAULT_STOP_MIN_AT
 _K_TARGET_MIN_DIST_ATR = 0.25
 
 # W2-S2(2026-07-17): gross RR geometry 결격 floor. stop·target 이 전부 산출됐는데 gross RR < 이 값이면
-# 좌표는 유지하되 gap_reason=rr_below_floor 로 결격 강등(``scenario_matcher`` 가 그 가설을 REJECTED = honest-skip).
+# 좌표는 유지하되 gap_reason=rr_below_floor 로 결격 강등(``scenario_matcher(2026-10-14 삭제)`` 가 그 가설을 REJECTED = honest-skip).
 # **1.0 고정 = gross geometry 결격만**(RR<1 = 손익비 뒤집힌 binary 구조 결격·크립토 04_scenario §5.4).
 # ⚠️ 경계 lock: SWING 3.0 등 sleeve 최소 RR 임계는 **하류 risk_engine._chk_min_rr 소관(기존)**
 # 이며 시나리오 층에서 중복 구현하지 않는다(이중게이트 = §3-J latent coupling). 여기선 gross geometry
@@ -739,7 +739,7 @@ def _finish_plan(
 
     # W2-S2(2026-07-17): gross RR geometry 결격 강등. stop·target 이 전부 산출돼 rr 이 나왔는데 gross
     # RR < _RR_FLOOR(=1.0)이면 좌표는 그대로 두되 gap_reason=rr_below_floor 로 결격 스탬프한다 —
-    # ``scenario_matcher`` 가 이 사유로 그 가설을 REJECTED(honest-skip)로 둔다. trail(target None → rr None)은
+    # ``scenario_matcher(2026-10-14 삭제)`` 가 이 사유로 그 가설을 REJECTED(honest-skip)로 둔다. trail(target None → rr None)은
     # rr is None 이라 자연 면제(판정 자체 불성립). measured_move_capped/opposite_band/nearest 는 판정
     # 대상. style 임계는 하류 risk 소관(위 _RR_FLOOR 경계 lock 주석 참조).
     gap_reason = _coord_gap_reason(entry, stop, target)
@@ -1134,7 +1134,7 @@ class LadderPlacement:
 
 
 # ── enter2 / leg2 단일 resolver (W2-S3 · finding A-1: intake·ladder 이원 산출 통합, §7-8③) ──────────
-# leg2(2차 진입 / 사다리 깊은 leg) 소스 provenance 라벨. 두 산출 경로 — scenario_matcher._legs
+# leg2(2차 진입 / 사다리 깊은 leg) 소스 provenance 라벨. 두 산출 경로 — scenario_matcher(2026-10-14 삭제)._legs
 # (match-set leg2)·place_dynamic_ladder(shadow/trader 사다리) — 가 이 단일 순수 resolver 를
 # 공유해 데이터-소스 이원화(§7-8③ data-source fork)를 제거한다: precedence 를 한 곳에서 명문화한다.
 # 라벨 어휘는 LadderPlacement.leg{1,2}_source 와 동일(드리프트 0).
@@ -1224,7 +1224,7 @@ def place_dynamic_ladder(
     이 최종 게이트). ``min_gap_atr``(owner 2026-07-21 설계⑤) 미달(leg1-leg2 < min_gap_atr x ATR)도 None
     — 간격이 이 정도로 좁으면 2차는 1차의 복제일 뿐이라 사다리를 불성립시켜 호출부가 단일 진입(전체
     리스크 예산)으로 폴백하게 한다. tick 정렬은 하지 않는다 — 정렬은 **좌표를 확정하는 호출부**가
-    소유한다(``build_ladder_plan`` 계열 · match-set = ``scenario_matcher._legs``). ⚠️ 여기서 정렬하면
+    소유한다(``build_ladder_plan`` 계열 · match-set = ``scenario_matcher(2026-10-14 삭제)._legs``). ⚠️ 여기서 정렬하면
     위 ``has_minimum_leg_gap`` 판정 입력이 바뀌어 사다리 성립 여부가 달라진다(= 기하 변경)이라 정렬을
     이 층으로 올리지 않는다. W2-6 (2026-09-06): 스캔 경로는 조립 함수를 거치지 않고 이 raw 좌표를 후보
     파일에 그대로 각인했으므로(``candidate_writer``), 그 좌표를 **시나리오 좌표로 확정하던**

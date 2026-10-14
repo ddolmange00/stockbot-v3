@@ -110,7 +110,7 @@ if set(_HORIZON_SLEEVE) != HORIZONS or set(_HORIZON_SLEEVE.values()) - SLEEVES:
 # (베이스 저점)를 선언하고, floor 해석은 ``trade_plan.resolve_structure_stop_floor`` 가 담당한다.
 # ``intraday_swing_low`` = 진입 TF(분봉) 구조 스탑 레벨. STR-3(2026-09-15) 단타 폐기로 **이 값을
 # 자동 우선하던 S-U2 override 는 삭제**됐다(그 게이트가 ``eod_flatten`` 이었다) — 어휘로는 남겨
-# 두어 향후 셋업이 ``stop_source`` 로 명시 선언하면 boot 검증을 통과한다(``scenario_rescue`` 의
+# 두어 향후 셋업이 ``stop_source`` 로 명시 선언하면 boot 검증을 통과한다(``scenario_rescue(2026-10-14 삭제)`` 의
 # no_stop_level 경로가 그 선언을 기다리는 유일한 소비자다).
 _STOP_SOURCES = frozenset(
     {"orb_low", "support_zone_lo", "support", "vwap", "prior_high", "resistance",
@@ -134,8 +134,8 @@ class StrategySpec:
     playbooks: tuple[str, ...]           # 이 전략이 소유한 playbook (PLAYBOOKS ⊆ 강제)
     archetype: str                       # BREAKOUT/RECLAIM/PULLBACK (watcher 와 드리프트 가드)
     # R1-③/F9(flow/13 §10, 2026-07-05): playbook→thesis_type 을 레지스트리 파생으로 흡수
-    # (thesis_classifier._PLAYBOOK_THESIS 손편집 리터럴의 침묵 None 폴백 근본 해소). 이 값은
-    # **base 의미** — votes-override(thesis_classifier._derive_thesis_type)가 최종 thesis 를 바꿀
+    # (thesis_classifier(2026-10-14 삭제)._PLAYBOOK_THESIS 손편집 리터럴의 침묵 None 폴백 근본 해소). 이 값은
+    # **base 의미** — votes-override(thesis_classifier(2026-10-14 삭제)._derive_thesis_type)가 최종 thesis 를 바꿀
     # 수 있음(의도된 설계 §10.4). archetype 검증과 동형(THESIS_TYPES ∈ 강제·default 없음).
     thesis_type: str                     # THESIS_TYPES ∈ (base — votes override 가 최종을 바꿀 수 있음)
     # W2-S1: situation ∈ SITUATIONS (archetype 직교 성격 축 — TP·게이트 지배). 필수(default 없음) =
@@ -158,7 +158,7 @@ class StrategySpec:
     stop_structure: str | None = None
     # R2(flow/13, 2026-07-03): 분산 테이블 흡수 — 이 전략(primary playbook)이 트리거·activation 되는 축을
     # 여기 단일 선언한다. 파생 함수(derive_watcher_spec/derive_scenario_geometry/derive_activation_by_playbook)가
-    # watcher._PLAYBOOK_SPEC·thesis_classifier._SCENARIO_GEOMETRY·activation_policy.by_playbook 를 구축한다.
+    # watcher._PLAYBOOK_SPEC·thesis_classifier(2026-10-14 삭제)._SCENARIO_GEOMETRY·activation_policy.by_playbook 를 구축한다.
     # trigger_chain = watcher 가 트리거 레벨을 찾는 우선순위 소스 체인(첫 유한 양수 레벨 win). scanner scenario
     # geometry 는 라이브 ``snapshot.*`` 를 제거한 파생(스캐너에 시세 부재). archetype 이 이미 있으므로 여기엔
     # 소스 체인·activation 조건만 싣는다(값은 R2 이전 3테이블에서 verbatim 이식 — 행동 byte-identical).
@@ -166,7 +166,7 @@ class StrategySpec:
     activation_required: tuple[str, ...] = ()
     # W2-4(2026-09-05) **셋업별 무효화 분기표**(⊆ INVALIDATION_CONDITIONS). 이 셋업의 논지가 죽는
     # 조건을 셋업 자신이 선언한다 — 종전에는 thesis_type 키 테이블
-    # (``thesis_classifier._THESIS_INVALIDATION``)이 이 축을 소유해 셋업이 달라도 어휘가 같았다
+    # (``thesis_classifier(2026-10-14 삭제)._THESIS_INVALIDATION``)이 이 축을 소유해 셋업이 달라도 어휘가 같았다
     # (9/4 KR 큐 479건 중 361건이 동일 2토큰). 빈 tuple = 미선언(레지스트리 가드가 금지).
     invalidation: tuple[str, ...] = ()
     # STR-17(2026-09-15) **플레이북별 채점 규칙**. 이 셋업이 "좋은 후보"를 무엇으로 판단하는지를
@@ -655,7 +655,7 @@ def resolve_horizon(
     playbook 을 스윙으로 날조하지 않는다), ``ACCUMULATE``(§7-2)가 들어올 자리도 여기다.
 
     **왜 후보 ``style`` 이 아니라 이 함수인가**: 후보의 ``style`` 은
-    :func:`~stockbot.scenario.thesis_classifier._derive_style` 가 붙인 스캐너 라우팅 축이고, 시나리오
+    :func:`~stockbot.scenario.thesis_classifier(2026-10-14 삭제)._derive_style` 가 붙인 스캐너 라우팅 축이고, 시나리오
     1건의 지평은 **실제로 부착된 셋업(primary playbook → StrategySpec)** 이 정한다.
     """
     s = spec if spec is not None else (_BY_PLAYBOOK.get(playbook) if playbook else None)
@@ -687,7 +687,7 @@ def derive_watcher_spec() -> dict[str, tuple[str, tuple[str, ...]]]:
 
 
 def derive_scenario_geometry() -> dict[str, tuple[str, tuple[str, ...]]]:
-    """R2: playbook → (archetype 소문자 라벨, 진입 소스 체인). thesis_classifier._SCENARIO_GEOMETRY 파생.
+    """R2: playbook → (archetype 소문자 라벨, 진입 소스 체인). thesis_classifier(2026-10-14 삭제)._SCENARIO_GEOMETRY 파생.
 
     투영 규칙: watcher trigger_chain 에서 라이브 ``snapshot.*`` 소스 제거(스캐너에 시세 부재) + archetype
     소문자화(Archetype.value 규약과 정합)."""
@@ -701,23 +701,10 @@ def derive_scenario_geometry() -> dict[str, tuple[str, tuple[str, ...]]]:
     }
 
 
-def derive_playbook_thesis() -> dict[str, str]:
-    """R1-③/F9: playbook → thesis_type(base). thesis_classifier._PLAYBOOK_THESIS 파생 소스.
-
-    레지스트리가 전 playbook 을 커버(import 가드 ``_BY_PLAYBOOK == PLAYBOOKS``)하므로 신규 playbook
-    추가 시 손편집 리터럴 누락의 침묵 None 폴백이 근본 해소된다. 반환값은 **base** — 최종 thesis 는
-    thesis_classifier 의 votes-override 가 바꿀 수 있다(의도된 설계 §10.4)."""
-    return {
-        pb: spec.thesis_type
-        for spec in STRATEGY_REGISTRY
-        for pb in spec.playbooks
-    }
-
-
 def derive_setup_invalidation() -> dict[str, tuple[str, ...]]:
     """W2-4: playbook → 이 셋업의 무효화 조건(레지스트리 파생·손편집 리터럴 0).
 
-    ``thesis_classifier`` 가 이 값을 후보 계약의 ``invalidation`` 으로 스탬프하고, 큐 레코드도 같은
+    ``thesis_classifier``(2026-10-14 삭제) 가 이 값을 후보 계약의 ``invalidation`` 으로 스탬프하고, 큐 레코드도 같은
     값을 승계한다 — 후보 경로(``evaluate_candidate_invalidation``)와 시나리오 경로
     (``evaluate_scenario_invalidation``)가 **하나의 표**를 본다(이원화 0)."""
     return {
