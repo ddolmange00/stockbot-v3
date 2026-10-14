@@ -132,7 +132,33 @@ export const HANDOFF_READINGS = [
   'PROTECT_EXPIRED',
   'WAITING',
   'APPLIED',
+  'ORDER_ENDED',
+  'EXPIRED',
 ] as const;
+
+/**
+ * `ORDER_ENDED`(de 10-15 `HUMAN_ORDER_ENDED` — 취소 · 정정이 아무것도 하지 않음)의 원인 갈래. 원인 머리(`코드: …` 의 코드, 없으면
+ * 원인 전체)로만 나눈다: 이미 끝난 상태 · 다른 명령이 이미 취소 · 정정 중 · 러너가 모르는 주문 · 시스템이 거두는 중(그 취소 사유 코드).
+ */
+export type OrderEnded =
+  | { kind: 'STATE'; state: 'FILLED' | 'CANCELLED' | 'REJECTED' }
+  | { kind: 'PENDING' }
+  | { kind: 'UNKNOWN' }
+  | { kind: 'WITHDRAWN'; reason: string };
+
+export function orderEndedOf(cause: string): OrderEnded {
+  const head = (cause.split(': ')[0] ?? '').trim();
+  if (head === 'FILLED' || head === 'CANCELLED' || head === 'REJECTED') return { kind: 'STATE', state: head };
+  if (head === 'CANCEL_PENDING') return { kind: 'PENDING' };
+  if (head === 'ORDER_UNKNOWN') return { kind: 'UNKNOWN' };
+  return { kind: 'WITHDRAWN', reason: head };
+}
+
+/** `코드: 원인` 의 원인(첫 `: ` 뒤) — 정정의 새 주문이 기다리는 브레이크처럼 겹친 원인의 안쪽. 없으면 null. */
+export function innerCause(cause: string): string | null {
+  const at = cause.indexOf(': ');
+  return at < 0 ? null : cause.slice(at + 2).trim() || null;
+}
 
 /** 사람 주문 명령에 러너가 한 일(runtime gen 26 `human_handoff_resolutions`) — 원인이 주문이면 그 주문. */
 export interface ReceiptHandoff {

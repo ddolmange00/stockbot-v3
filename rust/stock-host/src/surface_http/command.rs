@@ -1709,7 +1709,8 @@ impl Gate {
                     .map(|r| {
                         let id = r.command().command_id().as_str();
                         let (asked, blank) = asked_of(&journal, id);
-                        let handoff = handoffs.handoff(id, market_buy(asked));
+                        let handoff =
+                            handoffs.handoff(id, market_buy(asked), protective(asked, Some(r)));
                         receipt_value(id, asked, blank, Some(r), None, false, None, handoff)
                     })
                     .collect();
@@ -2324,6 +2325,16 @@ fn asked_of<'j>(
 
 /// Whether the asked command is a market buy (`NEW_ENTRY` / `ADD` with `MARKET`): the runner
 /// sends it as a LIMIT at its ceiling (§9-3 H2 ②), which its order's limit then is.
+/// Whether the command is a protective sell (`REDUCE`, `EXIT` — the runtime's protective
+/// handoff), whose `FILL` · `RECONCILE` · `EXPIRY` are the protection's: the ledger's kind, else
+/// the asked one.
+fn protective(asked: Option<&Asked>, record: Option<&CommandRecord>) -> bool {
+    let kind = record
+        .map(|r| r.command().kind().code())
+        .or_else(|| asked.map(|a| a.kind.as_str()));
+    matches!(kind, Some("REDUCE" | "EXIT"))
+}
+
 fn market_buy(asked: Option<&Asked>) -> bool {
     asked.is_some_and(|a| {
         matches!(a.kind.as_str(), "NEW_ENTRY" | "ADD")
@@ -2486,7 +2497,11 @@ impl Gate {
         if asked.is_none() && record.is_none() && !in_flight && door_error.is_none() {
             return None;
         }
-        let handoff = HandoffReader::open(&setup.config.state_dir).handoff(id, market_buy(asked));
+        let handoff = HandoffReader::open(&setup.config.state_dir).handoff(
+            id,
+            market_buy(asked),
+            protective(asked, record.as_ref()),
+        );
         Some(receipt_value(
             id,
             asked,

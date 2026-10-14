@@ -1244,8 +1244,8 @@ name_exempt = "사람 주문 처리 철자(runtime gen 26 human_handoff_resoluti
 
 [[reason]]
 code = "HUMAN_ORDER_ENDED"
-ko = "취소 · 정정할 주문이 이미 끝남"
-detail = "러너가 처리하기 전에 대상 주문이 체결 · 취소 · 거부로 끝났다(최종 상태는 세부)"
+ko = "취소 · 정정할 주문이 이미 끝났거나 다른 쪽이 다루는 중 — 하지 않음"
+detail = "러너가 처리하기 전에 대상 주문이 체결 · 취소 · 거부로 끝났거나, 다른 사람 명령이 이미 취소 · 정정 중이거나, 러너 장부에 없는 주문이거나, 시스템이 거두는 중(킬 · 창 닫힘 · 변동성 완화 · 공시 동결 · 청산)이다 — 원인 칸이 그 까닭"
 kind = "refuse"
 severity = "info"
 measure = []
@@ -1694,3 +1694,42 @@ severity = "notice"
 measure = []
 args = { detail = "text?" }
 name_exempt = "사람 손절 올림을 적용하지 않은 원인 철자(composition::manage · de 38b23f63c U8) — 원인은 `코드: 설명`, 형제 LOT_UNKNOWN · LOT_NOT_OPEN"
+
+# 사람 취소 · 정정(de 10-15, ORDER_CANCEL · ORDER_MODIFY 철자 확정) — HUMAN_ORDER_ENDED 의 원인과 취소 요청의 사유.
+
+[[reason]]
+code = "CANCEL_PENDING"
+ko = "다른 명령이 이미 이 주문을 취소 · 정정하는 중 — 하지 않음"
+detail = "앞선 사람 명령의 취소가 아직 증권사의 답을 기다린다 — 설명이 그 명령 id"
+kind = "refuse"
+severity = "info"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 취소 · 정정이 하지 않은 원인 철자(de 10-15 ORDER_CANCEL · ORDER_MODIFY 설계 확정 — 러너 팔 커밋 전) — 원인은 `코드: 설명`, 형제 CANCEL_PENDING · ORDER_UNKNOWN"
+
+[[reason]]
+code = "ORDER_UNKNOWN"
+ko = "러너 장부에 그런 주문이 없음 — 하지 않음"
+detail = "명령이 가리킨 주문 id 의 집행 기록이 러너에 없다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 취소 · 정정이 하지 않은 원인 철자(de 10-15 ORDER_CANCEL · ORDER_MODIFY 설계 확정 — 러너 팔 커밋 전) — 원인은 `코드: 설명`, 형제 CANCEL_PENDING · ORDER_UNKNOWN"
+
+[[reason]]
+code = "HUMAN_CANCEL"
+ko = "사람의 취소 명령으로 주문을 취소함"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+name_exempt = "사람 명령이 낸 취소 요청의 사유 철자(CancelRequest.reason · de 10-15) — 형제 HUMAN_CANCEL · HUMAN_MODIFY"
+
+[[reason]]
+code = "HUMAN_MODIFY"
+ko = "사람의 정정 명령으로 원주문을 취소함 — 새 주문이 뒤따름"
+detail = "정정은 원주문 취소 뒤 새 주문이다 — 취소가 확인되면 새 전체 수량 · 지정가로 다시 낸다"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+name_exempt = "사람 명령이 낸 취소 요청의 사유 철자(CancelRequest.reason · de 10-15) — 형제 HUMAN_CANCEL · HUMAN_MODIFY"

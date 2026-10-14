@@ -3,7 +3,7 @@
    * §22 명령 영수증 한 건(ui.human_command_receipt.v1) — 명령 id · 무엇 · 대상 · 사유 · 원장 상태 · 판정 · 거부 사유 원문 ·
    * revision(화면이 본 값 → 원장이 본 값) · 시각. P-11 결과와 P-10 기록이 같이 쓴다. 값은 서버 영수증 그대로.
    */
-  import type { Receipt, ReceiptHandoff } from '../data/commands';
+  import { innerCause, orderEndedOf, type Receipt, type ReceiptHandoff } from '../data/commands';
   import { kstStamp } from '../format';
   import { reasonText } from '../blank';
   import { say } from '../glossary';
@@ -26,8 +26,9 @@
   function codeWord(code: string | null): string | null {
     if (!code) return null;
     // 초안 · 수수료 · 테이프 · 순번 거부는 같은 뜻으로 데스크 · 포지션 · 스캔 소유에 있다(de U5a 원인).
-    // 주문의 거부는 러너가 읽는 규칙 그대로(de refusal_code) — 증권사 거절 분류는 broker 소유.
-    const view = conditionView(code, ['exec', 'gate', 'desk', 'position', 'scan', 'broker', 'arbitration']);
+    // 주문의 거부는 러너가 읽는 규칙 그대로(de refusal_code) — 증권사 거절 분류는 broker 소유. 시스템이 주문을 거두는 취소 사유
+    // (킬 · 창 닫힘 · VI · 청산)는 사다리(ladder) 소유.
+    const view = conditionView(code, ['exec', 'gate', 'desk', 'position', 'scan', 'broker', 'arbitration', 'ladder']);
     return view.known ? view.text : null;
   }
 
@@ -39,17 +40,19 @@
     const price = o?.limit_price ? (o.ceiling ? `최대 체결가 ${o.limit_price}` : `지정가 ${o.limit_price}`) : '시장가';
     const why = codeWord(o?.refusal ?? null) ?? codeWord(h.cause);
     const tip = [h.code ? `코드 ${h.code}` : null, `원인 ${h.cause}`, o?.refusal ? `거부 ${o.refusal}` : null].filter((x) => x !== null).join(' · ');
+    // 정정이 낸 새 주문(MODIFY_REPLACED, 원인 = 새 주문 id) — 그 주문의 지금 상태 앞에 정정됐다는 말.
+    const replaced = h.code === 'MODIFY_REPLACED' ? '정정됨 · 새 ' : '';
     switch (h.reading) {
       case 'WORKING':
         return {
-          text: `주문 나감 — ${price} · ${o?.filled ?? '0'}/${o?.qty ?? '?'}주 체결, 남은 ${o?.remaining ?? '?'}주가 ${o?.limit_price ?? '그 가격'}에 걸려 있음(취소 · 정정 가능)`,
+          text: `${replaced}주문 나감 — ${price} · ${o?.filled ?? '0'}/${o?.qty ?? '?'}주 체결, 남은 ${o?.remaining ?? '?'}주가 ${o?.limit_price ?? '그 가격'}에 걸려 있음(취소 · 정정 가능)`,
           warn: false,
           tip,
         };
       case 'FILLED':
-        return { text: `체결 완료 — ${o?.filled ?? ''}주 · ${price}`, warn: false, tip };
+        return { text: `${replaced}${replaced ? '주문 ' : ''}체결 완료 — ${o?.filled ?? ''}주 · ${price}`, warn: false, tip };
       case 'CANCELLED':
-        return { text: `주문 취소됨${o ? ` — ${o.filled}/${o.qty}주 체결 뒤` : ''}`, warn: false, tip };
+        return { text: `${replaced}주문 취소됨${o ? ` — ${o.filled}/${o.qty}주 체결 뒤` : ''}`, warn: false, tip };
       case 'REJECTED':
         return { text: `주문이 거부됨${why ? ` — ${why}` : ''}`, warn: true, tip };
       case 'CANCEL_SENT':
@@ -78,7 +81,32 @@
         if (h.code === 'HUMAN_STOP_RAISED' && from && to) return { text: `적용됨 — 손절 ${from} → ${to}`, warn: false, tip };
         return { text: `적용됨 — ${codeWord(h.code) ?? '러너가 로트에 적용'}`, warn: false, tip };
       }
+      case 'ORDER_ENDED': {
+        // de 10-15 HUMAN_ORDER_ENDED: 취소 · 정정이 아무것도 하지 않음 — 원인 머리로 그 까닭.
+        const e = orderEndedOf(h.cause);
+        const why =
+          e.kind === 'STATE'
+            ? `주문이 이미 끝남(${say('orderState', e.state)})`
+            : e.kind === 'PENDING'
+              ? '다른 명령이 이미 이 주문을 취소 · 정정하는 중'
+              : e.kind === 'UNKNOWN'
+                ? '러너 장부에 그런 주문이 없음'
+                : `시스템이 이 주문을 거두는 중 — ${codeWord(e.reason) ?? '시스템 취소'}${receipt.kind === 'ORDER_MODIFY' ? ' · 정정은 거둔 주문을 다시 내지 않음' : ''}`;
+        return { text: `하지 않음 — ${why}`, warn: true, tip };
+      }
+      case 'EXPIRED':
+        // 기한(명령 유효 시간) 안에 러너가 손대지 못함 — 진입 · 추가는 나가지 않았고, 취소 · 정정은 요청되지 않았고, 손절은 그대로.
+        return { text: '기한 안에 러너가 처리하지 못해 만료 — 아무것도 바뀌지 않음', warn: true, tip };
       case 'WAITING':
+        if (h.code === 'MODIFY_REPLACE_REFUSED') {
+          // 정정의 새 주문이 스스로 풀리는 브레이크를 기다린다 — 원주문은 이미 취소됐다(de 10-15).
+          const brake = innerCause(h.cause);
+          return {
+            text: `정정 대기 — 원주문은 취소됐고 새 주문이 ${(brake ? codeWord(brake) : null) ?? codeWord(h.cause) ?? '브레이크'} 풀리기를 기다림 · 시한 안에 풀리지 않으면 이 주문은 없어짐`,
+            warn: true,
+            tip,
+          };
+        }
         // 러너가 이 주문을 붙잡고 스스로 풀리는 브레이크를 기다린다(de 930777669) — 시한 안에 풀리지 않으면 그 코드로 거부된다.
         return {
           text: `대기 — ${codeWord(h.cause) ?? '브레이크가 풀리기를 기다림'}${h.code ? ` · 시한 안에 풀리지 않으면 ${codeWord(h.code) ?? '거부'}` : ''}`,

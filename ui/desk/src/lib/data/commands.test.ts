@@ -15,7 +15,7 @@ import autoKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden
 import autoKrUnreadable from '../../../../../rust/stock-host/tests/fixtures/commands/golden/runtime_auto_kr_unreadable.json';
 import { controlLine } from '../pages/auto/view';
 import { parseRuntimeAuto } from './runtime';
-import { COMMAND_SCHEMA, newCommandId, parseCommands, parseReceipt, scopeOf } from './commands';
+import { COMMAND_SCHEMA, innerCause, newCommandId, orderEndedOf, parseCommands, parseReceipt, scopeOf } from './commands';
 
 function envelope(schema: string, golden: { data: unknown; files: unknown }): unknown {
   return {
@@ -178,5 +178,21 @@ describe('명령 id', () => {
     expect(id.length).toBeGreaterThanOrEqual(13);
     expect(id.length).toBeLessThanOrEqual(64);
     expect(/^[A-Za-z0-9_-]+$/.test(id)).toBe(true);
+  });
+});
+
+// de 10-15: 취소 · 정정이 아무것도 하지 않은 원인(HUMAN_ORDER_ENDED)과 정정의 새 주문이 기다리는 브레이크.
+describe('order ended causes', () => {
+  it('reads the cause head only', () => {
+    expect(orderEndedOf('FILLED')).toEqual({ kind: 'STATE', state: 'FILLED' });
+    expect(orderEndedOf('CANCELLED: the order ended before its cancel went')).toEqual({ kind: 'STATE', state: 'CANCELLED' });
+    expect(orderEndedOf('CANCEL_PENDING: desk-abc12345 is cancelling it')).toEqual({ kind: 'PENDING' });
+    expect(orderEndedOf('ORDER_UNKNOWN: no intent i-9')).toEqual({ kind: 'UNKNOWN' });
+    expect(orderEndedOf('KILL_RESTING_BUY: the system withdraws the order')).toEqual({ kind: 'WITHDRAWN', reason: 'KILL_RESTING_BUY' });
+  });
+
+  it('takes the inner cause of a nested one', () => {
+    expect(innerCause('HUMAN_ORDER_BLOCKED: NEW_RISK_NOT_READY: TRUTH_MISSING: broker truth')).toBe('NEW_RISK_NOT_READY: TRUTH_MISSING: broker truth');
+    expect(innerCause('QUOTE_ABSENT')).toBeNull();
   });
 });
