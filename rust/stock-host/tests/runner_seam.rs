@@ -28,8 +28,8 @@ use stock_execution::{AccountKey, LotId, OrderEvent};
 use stock_host::composition::scan::FamilyFact;
 use stock_host::execution::{
     AllocationCommit, CancelRequest, CandidateCommit, CapitalView, CrashPoint, ExecutionPlan,
-    HoldRecord, KillView, ObservedOrder, PositionCommit, RunLink, RunOpening, RunnerState,
-    StoredCandidate, TickCommit, TickReceipt,
+    HoldRecord, HumanResolution, HumanResolutionKind, KillView, ObservedOrder, PositionCommit,
+    RunLink, RunOpening, RunnerState, StoredCandidate, TickCommit, TickReceipt,
 };
 use stock_host::human::HumanStore;
 use stock_host::service::{HostError, Request};
@@ -3212,4 +3212,163 @@ fn management_holds_are_written_once_with_their_evidence() {
     // A tick without holds serializes as it did before generation 19.
     let bare = serde_json::to_value(TickCommit::default()).unwrap();
     assert!(bare.get("holds").is_none());
+}
+
+// ── §9-3 a person's order handoffs resolved with the tick ───────────────────
+
+/// A person's handoff of `kind` (`Entry`, `Add`, `Protect`, …) for command `id`, as the runtime's
+/// evaluate records one: its receipt and its handoff row (the tick reads only the kind).
+fn person_handoff(world: &World, id: &str, kind: &str) {
+    let db = world.db(K::Runtime);
+    db.execute(
+        "INSERT INTO human_runtime_receipts VALUES (?1, ?2, '{}', '{}')",
+        rusqlite::params![id, ACCOUNT_KR],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO human_execution_handoffs (command_id, account_id, handoff_json) \
+         VALUES (?1, ?2, ?3)",
+        rusqlite::params![id, ACCOUNT_KR, json!({"kind": kind}).to_string()],
+    )
+    .unwrap();
+}
+
+fn resolved(
+    command: &str,
+    resolution: HumanResolutionKind,
+    cause: &str,
+    code: Option<&str>,
+) -> HumanResolution {
+    HumanResolution {
+        command_id: command.to_owned(),
+        position_id: format!("{ACCOUNT_KR}:lot-{command}"),
+        resolution,
+        cause: cause.to_owned(),
+        code: code.map(str::to_owned),
+    }
+}
+
+/// §9-3 (lead 6e X5, 2026-10-14): a tick resolves a person's order handoffs in its own
+/// transaction — an `ISSUED` one beside the order it names, a `REFUSED` one with its code — so an
+/// issued order and its handoff's resolution are one fact. A resolution of no handoff, of a
+/// protective handoff (the host's), of one resolved already, twice in a tick, without its code, or
+/// `ISSUED` for an intent the tick neither issues nor holds refuses the whole tick: nothing written.
+#[test]
+fn a_tick_resolves_a_persons_order_handoffs_with_the_order_it_issues() {
+    let mut world = World::new();
+    world.initialize(&kr());
+    person_handoff(&world, "cmd-entry", "Entry");
+    person_handoff(&world, "cmd-refused", "Add");
+    person_handoff(&world, "cmd-protect", "Protect");
+    let rows = |world: &World| -> i64 {
+        world.count(K::Runtime, "SELECT count(*) FROM human_handoff_resolutions")
+    };
+    let tick = |world: &mut World, human: Vec<HumanResolution>| {
+        let plan = buy_plan(world, "i-human", "lot-human", 10, 1);
+        let mut tick = plans(world, vec![plan]);
+        tick.human = human;
+        tick
+    };
+    let issued = || {
+        resolved(
+            "cmd-entry",
+            HumanResolutionKind::Issued,
+            "i-human",
+            Some("HUMAN_ORDER_ISSUED"),
+        )
+    };
+    let refused = || {
+        resolved(
+            "cmd-refused",
+            HumanResolutionKind::Refused,
+            "KILL_ENGAGED",
+            Some("HUMAN_ORDER_BLOCKED"),
+        )
+    };
+
+    for (why, human) in [
+        (
+            "no handoff",
+            vec![resolved(
+                "cmd-nobody",
+                HumanResolutionKind::Expiry,
+                "cmd-nobody",
+                None,
+            )],
+        ),
+        (
+            "the host's",
+            vec![resolved(
+                "cmd-protect",
+                HumanResolutionKind::Expiry,
+                "cmd-protect",
+                None,
+            )],
+        ),
+        ("twice", vec![issued(), issued()]),
+        (
+            "no code",
+            vec![resolved(
+                "cmd-refused",
+                HumanResolutionKind::Refused,
+                "KILL_ENGAGED",
+                None,
+            )],
+        ),
+        (
+            "an intent the tick does not carry",
+            vec![resolved(
+                "cmd-entry",
+                HumanResolutionKind::Issued,
+                "i-elsewhere",
+                Some("HUMAN_ORDER_ISSUED"),
+            )],
+        ),
+    ] {
+        let attempt = tick(&mut world, human);
+        let refusal = commit(&mut world, attempt).expect_err(why);
+        assert!(
+            matches!(refusal, HostError::Contract(_)),
+            "{why}: {refusal:?}"
+        );
+        assert_eq!(rows(&world), 0, "{why}: nothing written");
+    }
+
+    let good = tick(&mut world, vec![issued(), refused()]);
+    commit(&mut world, good).expect("the tick and its resolutions");
+    assert_eq!(rows(&world), 2);
+    let issued_row: (String, String, Option<String>) = world
+        .db(K::Runtime)
+        .query_row(
+            "SELECT resolution, cause, code FROM human_handoff_resolutions \
+              WHERE command_id = 'cmd-entry'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        issued_row,
+        (
+            "ISSUED".to_owned(),
+            "i-human".to_owned(),
+            Some("HUMAN_ORDER_ISSUED".to_owned())
+        )
+    );
+    assert!(
+        world
+            .runtime()
+            .unresolved_order_handoffs()
+            .unwrap()
+            .is_empty(),
+        "both resolved; the protective one is the host's"
+    );
+
+    let again = TickCommit {
+        human: vec![refused()],
+        ..TickCommit::default()
+    };
+    assert!(
+        commit(&mut world, again).is_err(),
+        "a resolved handoff is resolved once"
+    );
 }

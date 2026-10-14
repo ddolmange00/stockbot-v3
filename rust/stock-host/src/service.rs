@@ -1933,6 +1933,12 @@ impl HostService {
         self.durable.unresolved_protect_handoffs()
     }
 
+    /// A person's order handoffs no tick has resolved yet (§9-3), read-only, in the order
+    /// they were accepted.
+    pub fn unresolved_order_handoffs(&self) -> Result<Vec<stock_runtime::human::HumanHandoff>> {
+        self.durable.unresolved_order_handoffs()
+    }
+
     /// Runtime: every human protective handoff whose own `expires_at_ns` has passed at
     /// `now` stops holding its lot — the durable `EXPIRY` resolution the account's next
     /// protective command would write — in one write transaction; how many it resolved.

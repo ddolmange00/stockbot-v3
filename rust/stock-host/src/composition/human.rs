@@ -47,7 +47,7 @@ use stock_strategy::registry::store;
 
 use super::plan::{entry_intent_id, entry_lot_id, fee_budget};
 use super::scan::{DraftSource, EntryIntentDraft, draft_from};
-use crate::execution::ExecutionPlan;
+use crate::execution::{CapitalView, ExecutionPlan, KillView};
 
 /// The package of every lot a person opens.
 pub const HUMAN_MANUAL: &str = "HUMAN_MANUAL";
@@ -89,6 +89,27 @@ pub const HUMAN_PACKAGE_NOT_ACTIVE: &str = "HUMAN_PACKAGE_NOT_ACTIVE";
 pub const QUOTE_ABSENT: &str = "QUOTE_ABSENT";
 /// A cause of [`HUMAN_QUOTE_UNUSABLE`]: a quote, stale or unhealthy.
 pub const QUOTE_UNUSABLE: &str = "QUOTE_UNUSABLE";
+
+/// A cause of [`HUMAN_ORDER_BLOCKED`]: the account's kill switch is engaged.
+pub const KILL_ENGAGED: &str = "KILL_ENGAGED";
+/// A cause of [`HUMAN_ORDER_BLOCKED`]: the account's kill switch cannot be read (treated as
+/// engaged).
+pub const KILL_UNREADABLE: &str = "KILL_UNREADABLE";
+/// A cause of [`HUMAN_ORDER_BLOCKED`]: the account's new risk is paused.
+pub const NEW_RISK_PAUSED: &str = "NEW_RISK_PAUSED";
+/// A cause of [`HUMAN_ORDER_BLOCKED`]: the host's clock health refuses new risk (OPS-17).
+pub const CLOCK_BLOCKS_NEW_RISK: &str = "CLOCK_BLOCKS_NEW_RISK";
+/// A cause of [`HUMAN_ORDER_BLOCKED`]: the host is draining.
+pub const DRAINING: &str = "DRAINING";
+/// A cause of [`HUMAN_ORDER_BLOCKED`]: an engaged scoped kill of `HUMAN_MANUAL` or of the
+/// instrument (`KILL_SCOPE_ENGAGED: <scope>`).
+pub const KILL_SCOPE_ENGAGED: &str = "KILL_SCOPE_ENGAGED";
+/// A cause of [`HUMAN_ORDER_BLOCKED`]: the account's new risk is not ready this tick (a paper
+/// account without usable broker cash or tradable list), `NEW_RISK_NOT_READY: <why>`.
+pub const NEW_RISK_NOT_READY: &str = "NEW_RISK_NOT_READY";
+/// A cause of [`HUMAN_ORDER_UNPLACEABLE`]: the account's free cash does not cover the order's
+/// reservation and fee (`CASH_SHORT: …`).
+pub const CASH_SHORT: &str = "CASH_SHORT";
 
 /// Why a person's order is not placed: the resolution's code and what caused it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,6 +186,67 @@ pub const fn person_book(mode: ExecutionMode) -> EconomicBook {
     } else {
         EconomicBook::Shadow
     }
+}
+
+/// What of `view`'s account refuses a person's new risk on `instrument` — its kill switch
+/// (engaged, or unreadable), its pause, its clock, its drain (the planner's gate 2), or an
+/// engaged scoped kill of [`HUMAN_MANUAL`] or of the instrument: [`HUMAN_ORDER_BLOCKED`] with the
+/// brake as its cause.
+pub fn account_block(view: &CapitalView, instrument: &str) -> Option<HumanRefusal> {
+    let cause = match view.kill {
+        KillView::Engaged => Some(KILL_ENGAGED.to_owned()),
+        KillView::Unreadable => Some(KILL_UNREADABLE.to_owned()),
+        KillView::Absent | KillView::Clear => None,
+    }
+    .or_else(|| view.paused.then(|| NEW_RISK_PAUSED.to_owned()))
+    .or_else(|| {
+        view.clock_blocks_new_risk
+            .then(|| CLOCK_BLOCKS_NEW_RISK.to_owned())
+    })
+    .or_else(|| view.draining.then(|| DRAINING.to_owned()))
+    .or_else(|| {
+        [
+            format!("STRATEGY:{HUMAN_MANUAL}"),
+            format!("INSTRUMENT:{instrument}"),
+        ]
+        .into_iter()
+        .find(|scope| view.kill_scopes.contains(scope))
+        .map(|scope| format!("{KILL_SCOPE_ENGAGED}: {scope}"))
+    })?;
+    Some(HumanRefusal::new(HUMAN_ORDER_BLOCKED, cause))
+}
+
+/// A person's time in force as the order carries it.
+pub const fn time_in_force(tif: stock_runtime::human::HumanTif) -> TimeInForce {
+    match tif {
+        stock_runtime::human::HumanTif::Day => TimeInForce::Day,
+        stock_runtime::human::HumanTif::Opg => TimeInForce::Opg,
+        stock_runtime::human::HumanTif::Cls => TimeInForce::Cls,
+    }
+}
+
+/// The lot a person's entry of `instrument` opens for `account` when decided at
+/// `decided_at_ns` (`<account>:lot:<candidate>@<ns>#<account>`) — what a resolution of its
+/// handoff names; `<account>:CMD-<command>` when the candidate cannot be named.
+pub fn entry_position(
+    account: &str,
+    instrument: &str,
+    version: &str,
+    command_id: &str,
+    decided_at_ns: i64,
+) -> String {
+    InstrumentId::new(instrument)
+        .ok()
+        .and_then(|instrument| candidate_id(&instrument, version, command_id).ok())
+        .map_or_else(
+            || format!("{account}:{}", command_scope(command_id)),
+            |candidate| {
+                format!(
+                    "{account}:{}#{account}",
+                    entry_lot_id(&candidate, decided_at_ns)
+                )
+            },
+        )
 }
 
 // ── a market buy's ceiling ───────────────────────────────────────────────────

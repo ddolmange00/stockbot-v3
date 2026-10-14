@@ -53,8 +53,9 @@ pub use shadow_adapter::{
 pub(crate) use storage::*;
 pub use storage::{BrokerAttempt, mask_digit_runs};
 pub use tick::{
-    AllocationCommit, CancelRequest, CandidateCommit, HoldRecord, OpenRun, PositionCommit, RunLink,
-    RunOpening, RunnerState, StoredCandidate, StoredPosition, TickCommit, TickReceipt,
+    AllocationCommit, CancelRequest, CandidateCommit, HoldRecord, HumanResolution,
+    HumanResolutionKind, OpenRun, PositionCommit, RunLink, RunOpening, RunnerState,
+    StoredCandidate, StoredPosition, TickCommit, TickReceipt,
 };
 pub use view::{
     BrokerTruthStamp, CapitalView, ExecutionEventRecord, KillView, LotAttribution, OpenLot,
