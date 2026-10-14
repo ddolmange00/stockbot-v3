@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use chrono::NaiveDate;
 use stock_data::bar::Bar;
+use stock_data::calendar::MarketCalendar;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, Price};
@@ -480,6 +481,97 @@ pub struct KrFlows {
     pub margin: MarginBalances,
 }
 
+/// How an instrument's sector picks its sector index (the host's
+/// `regime_basis::SectorIndexPick`, `RegimeBasisTable::sector_index_of`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SectorPick {
+    /// The table names it.
+    Index(String),
+    /// The market's table declares no sector index at all.
+    NotDeclared,
+    /// The owner has not approved the tables (`sector_indexes_approved`).
+    NotApproved,
+    /// The instrument's sector (or code) is one the table names no index for.
+    Unnamed(String),
+}
+
+/// One sector-context lane — a sector index or the basis it is measured against — as a decision
+/// may read it (the host's `regime_basis::LaneRead`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct IndexLane {
+    /// Its bars of the sessions before the instant's local date, each read after its generation
+    /// committed (the host's read lag), oldest first, one per session.
+    pub bars: Vec<Bar>,
+    /// The newest refused session of the window the decision could know, with why: a lane with
+    /// one is not read.
+    pub refused: Option<(NaiveDate, String)>,
+}
+
+/// Whether today's sector index partition was read (the host's `sector_index::SectorIndexState`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SectorIndexState {
+    /// Today's partition was read (it may hold no row yet).
+    Read,
+    /// The runner reads no such dataset.
+    NoSource,
+    /// The partition could not be read.
+    Unreadable,
+}
+
+/// One index's newest knowable row today, as the record rows read it
+/// (`stock_stream::sector_index::SectorIndexRow`; values verbatim).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SectorIndexRow {
+    /// The answer's receipt.
+    pub ts_ns: i64,
+    /// `KOSPI` or `KOSDAQ` (KR), `US` (an index ETF).
+    pub board: String,
+    /// `bstp_nmix_prdy_ctrt`: signed percent from the previous close.
+    pub day_change_pct: Option<String>,
+    /// `ascn_issu_cnt`: members up today.
+    pub advancers: Option<String>,
+    /// `down_issu_cnt`: members down today.
+    pub decliners: Option<String>,
+    /// `stnr_issu_cnt`: members unchanged.
+    pub unchanged: Option<String>,
+    /// `uplm_issu_cnt`: members at the upper limit.
+    pub limit_up: Option<String>,
+}
+
+/// The sector indexes knowable at the supply's instant (the host's `sector_index::SectorIndexBook`):
+/// per index id, its newest row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SectorIndexBook {
+    /// Whether the partition was read.
+    pub state: SectorIndexState,
+    /// Index id → its newest knowable row.
+    pub rows: BTreeMap<String, SectorIndexRow>,
+}
+
+/// A market's sector context inputs where the deployment has a basis table (shapes agreed with de
+/// 2026-10-15): the table's sector indexes with their lanes as the basis book holds them (an
+/// empty lane where it holds none; no index at all when it holds no lanes), the market basis's id
+/// and lane, and today's sector index rows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SectorIndexes {
+    /// The table's sector indexes of the market and their lanes.
+    pub indexes: Vec<(String, IndexLane)>,
+    /// The market basis's id and lane.
+    pub basis: (String, IndexLane),
+    /// Today's index rows.
+    pub book: SectorIndexBook,
+}
+
+/// A market calendar the supply reads against (the host's boot calendar).
+#[derive(Clone)]
+struct CalendarHandle(Arc<dyn MarketCalendar + Send + Sync>);
+
+impl core::fmt::Debug for CalendarHandle {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{}@{}", self.0.market(), self.0.revision())
+    }
+}
+
 /// The lanes and facts of one supply (module doc).
 #[derive(Clone, Debug, Default)]
 pub struct Sources {
@@ -503,6 +595,9 @@ pub struct Sources {
     kr_flows: HashMap<(MarketId, String), KrFlows>,
     tod_baselines: HashMap<(MarketId, String), TodBaseline>,
     rs: HashMap<(MarketId, String), RsInputs>,
+    sector_indexes: HashMap<MarketId, Arc<SectorIndexes>>,
+    sector_picks: HashMap<(MarketId, String), Option<SectorPick>>,
+    calendars: HashMap<MarketId, CalendarHandle>,
 }
 
 impl Sources {
@@ -676,6 +771,30 @@ impl Sources {
         self.rs.insert((market, instrument.to_owned()), rs);
     }
 
+    /// The market's sector context inputs — only where the deployment has a basis table (none:
+    /// no sector context, the rows read the members).
+    pub fn set_sector_indexes(&mut self, market: MarketId, indexes: SectorIndexes) {
+        self.sector_indexes.insert(market, Arc::new(indexes));
+    }
+
+    /// The table's pick for the instrument's sector key (KR its sector code, US its sector);
+    /// `None` = the instrument has no key.
+    pub fn set_sector_pick(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        pick: Option<SectorPick>,
+    ) {
+        self.sector_picks
+            .insert((market, instrument.to_owned()), pick);
+    }
+
+    /// The market's calendar (the host's boot calendar): the stale rule, today's session.
+    pub fn set_calendar(&mut self, calendar: Arc<dyn MarketCalendar + Send + Sync>) {
+        self.calendars
+            .insert(calendar.market(), CalendarHandle(calendar));
+    }
+
     /// The market's universe as sector heat reads it: each member's atlas sector, cap, change
     /// today, sector-return window and whether a fresh list names it (the host's rows,
     /// `score_inputs::SectorMember`).
@@ -742,6 +861,17 @@ impl Sources {
             kr_flows: one(&self.kr_flows, &key),
             tod_baselines: one(&self.tod_baselines, &key),
             rs: one(&self.rs, &key),
+            sector_indexes: self
+                .sector_indexes
+                .get(&market)
+                .map(|indexes| HashMap::from([(market, Arc::clone(indexes))]))
+                .unwrap_or_default(),
+            sector_picks: one(&self.sector_picks, &key),
+            calendars: self
+                .calendars
+                .get(&market)
+                .map(|calendar| HashMap::from([(market, calendar.clone())]))
+                .unwrap_or_default(),
         }
     }
 

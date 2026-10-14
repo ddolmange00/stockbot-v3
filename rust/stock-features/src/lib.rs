@@ -52,9 +52,11 @@ mod families;
 pub mod kr_flow;
 pub mod lanes;
 pub mod plan;
+pub mod regime_window;
 pub mod regular_sessions;
 pub mod score_geometry;
 pub mod score_inputs;
+pub mod sector_context;
 pub mod sources;
 pub mod supply;
 
@@ -68,9 +70,10 @@ pub use families::volume;
 pub use plan::plan;
 pub use sources::{
     BookDepth, BookFlow, DesignationSource, DisclosureFeed, DisclosureSource, ExtendedMinute,
-    ExtendedTape, FactSnapshot, FeatureAnswer, HeldBar, InvestorCell, InvestorFlow, KrFlows,
-    MarginBalances, MarginPoint, QuoteObservation, RankLine, RankState, RankUnknown, RankView,
-    RsInputs, SecReceipt, SectorPeers, SessionActivity, SessionFlow, Sources, TodBaseline,
+    ExtendedTape, FactSnapshot, FeatureAnswer, HeldBar, IndexLane, InvestorCell, InvestorFlow,
+    KrFlows, MarginBalances, MarginPoint, QuoteObservation, RankLine, RankState, RankUnknown,
+    RankView, RsInputs, SecReceipt, SectorIndexBook, SectorIndexRow, SectorIndexState,
+    SectorIndexes, SectorPeers, SectorPick, SessionActivity, SessionFlow, Sources, TodBaseline,
     TruthStamp, ViObservation, ViObserved, ViSource,
 };
 pub use supply::{
