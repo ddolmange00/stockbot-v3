@@ -48,11 +48,12 @@
 //!                        SEC facts the lake keeps, sec_facts.v1 (US) -> statements.v1, one partition
 //!                        per instrument bucket, replaced whole; no network)
 //!
-//! stock-analysis consensus --market US --data-root <data> [--as-of-ns N] [--mode dry-run|commit]
+//! stock-analysis consensus --market KR|US --data-root <data> [--as-of-ns N] [--mode dry-run|commit]
 //!                        [--json <file>] [--lake-root <analysis>]
 //!                        (RPT-N3: the analysts' consensus of the kept responses -> consensus.v1, one
 //!                        partition per instrument bucket, replaced whole; no network — US reads the
-//!                        Alpha Vantage estimates the open-data job keeps in events.v1)
+//!                        Alpha Vantage estimates the open-data job keeps in events.v1 and the
+//!                        Finnhub earnings reads, KR the KIS opinions kis-consensus keeps)
 //!
 //! `--lake-root <dir>` writes/reads another analysis lake than `<data>/lake/analysis` (a conversion
 //! rehearsal reads the real old files and writes an isolated lake).
@@ -1612,24 +1613,23 @@ fn macro_window(args: &Args) -> Result<(), (u8, String)> {
 /// `consensus` (module doc): the analysts' consensus of the kept responses (`consensus.v1`).
 fn consensus(args: &Args) -> Result<(), (u8, String)> {
     use stock_analysis::consensus;
-    if args.market != "US" {
-        return Err((
-            1,
-            format!(
-                "consensus --market {}: US now (KR follows the KIS consensus fetch)",
-                args.market
-            ),
-        ));
+    if args.market != "US" && args.market != "KR" {
+        return Err((1, format!("consensus --market {}: KR or US", args.market)));
     }
     let started = Instant::now();
     let lake = args.lake();
     let canonical = args.data_root.join(CANONICAL_LAKE);
     let now = args.as_of_ns.unwrap_or_else(now_ns);
     let commit = args.mode == "commit";
-    let run =
-        consensus::produce_us(&canonical, &lake, now, commit).map_err(|e| (2, e.to_string()))?;
+    let run = if args.market == "US" {
+        consensus::produce_us(&canonical, &lake, now, commit)
+    } else {
+        consensus::produce_kr(&lake, now, commit)
+    }
+    .map_err(|e| (2, e.to_string()))?;
     log(&format!(
-        "consensus US as_of_ns={now} mode={} rule={}",
+        "consensus {} as_of_ns={now} mode={} rule={}",
+        args.market,
         args.mode,
         consensus::RULE_VERSION
     ));
@@ -1644,7 +1644,7 @@ fn consensus(args: &Args) -> Result<(), (u8, String)> {
     ));
     if let Some(path) = &args.json_out {
         let doc = serde_json::json!({
-            "market": "US",
+            "market": args.market,
             "as_of_ns": now,
             "mode": args.mode,
             "rule_version": consensus::RULE_VERSION,

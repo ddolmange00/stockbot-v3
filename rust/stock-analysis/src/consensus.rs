@@ -20,6 +20,11 @@
 //!   finnhub-earnings` keeps in the provider cache (`source=finnhub`, `earnings_<ticker>_<day>`)
 //!   — each fiscal quarter's EPS as reported, the estimate it is measured against and the
 //!   surprise, observed on the read's day.
+//! * KR targets ([`kis`]): the union of KIS `FHKST663300C0` opinions `stock-filings
+//!   kis-consensus` keeps (`source=kis`, `opinions_<code>`) — each firm's opinion and target price
+//!   of the day it was issued, available from when this system first saw it. The KR fiscal-year
+//!   estimates (KIS `HHKST668300C0`, the open-data job's `kr_est` features) follow once one real
+//!   response has fixed which column is which year (install).
 //! * A value a source does not state is not written — never a 0.
 
 use std::collections::{BTreeMap, HashMap};
@@ -495,6 +500,115 @@ pub mod finnhub {
         }
         out
     }
+}
+
+pub mod kis {
+    //! KIS `FHKST663300C0` 종목투자의견 rows kept by `stock-filings kis-consensus` (module doc of
+    //! [`super`]): `stck_bsop_date` the opinion's day, `mbcr_name` the firm, `invt_opnn` its
+    //! opinion, `hts_goal_prc` its target price (0 or empty = none stated), `first_seen_at_ns`
+    //! when this system first saw it.
+
+    use serde_json::Value;
+
+    use super::{ConsensusRow, Kind, RULE_VERSION};
+    use crate::time::parse_date;
+
+    /// The source id of its rows.
+    pub const SOURCE: &str = "kis_invest_opinion";
+
+    /// The `TARGET` rows of one instrument's kept opinions (`record` = the cache entry's JSON).
+    pub fn rows(
+        record: &Value,
+        instrument: &str,
+        revision: &str,
+        computed_at_ns: i64,
+    ) -> Vec<ConsensusRow> {
+        let mut out = Vec::new();
+        for row in record["rows"].as_array().into_iter().flatten() {
+            let text = |name: &str| row[name].as_str().map(str::trim).filter(|t| !t.is_empty());
+            let Some(day) = text("stck_bsop_date")
+                .filter(|d| d.len() == 8)
+                .and_then(|d| parse_date(&format!("{}-{}-{}", &d[..4], &d[4..6], &d[6..])).ok())
+            else {
+                continue;
+            };
+            let (Some(firm), Some(seen)) = (text("mbcr_name"), row["first_seen_at_ns"].as_i64())
+            else {
+                continue;
+            };
+            let target = text("hts_goal_prc")
+                .and_then(|t| t.replace(',', "").parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v > 0.0);
+            let opinion = text("invt_opnn").map(str::to_owned);
+            if target.is_none() && opinion.is_none() {
+                continue;
+            }
+            out.push(ConsensusRow {
+                instrument_id: instrument.to_owned(),
+                market: "KR".to_owned(),
+                kind: Kind::Target,
+                period_kind: None,
+                period_end: None,
+                metric: "target_price".to_owned(),
+                stat: "VALUE".to_owned(),
+                firm: Some(firm.to_owned()),
+                value: target,
+                text: opinion,
+                observed_on: day,
+                available_at_ns: seen,
+                source_id: SOURCE.to_owned(),
+                source_revision: revision.to_owned(),
+                currency: target.map(|_| "KRW".to_owned()),
+                rule_version: RULE_VERSION.to_owned(),
+                computed_at_ns,
+            });
+        }
+        out
+    }
+}
+
+/// The KR run (module doc): the kept KIS opinions, each instrument's in its bucket, committed to
+/// the analysis lake `lake` one bucket at a time when `commit_rows`.
+///
+/// # Errors
+///
+/// A cache partition that cannot be read, or a commit the lake refused.
+pub fn produce_kr(lake: &Path, now_ns: i64, commit_rows: bool) -> Result<ConsensusRun> {
+    let mut run = ConsensusRun::default();
+    let mut by_bucket: BTreeMap<u32, Vec<ConsensusRow>> = BTreeMap::new();
+    for cache_bucket in 0..crate::provider_cache::buckets_of("opinions") {
+        let cache_partition = format!("source=kis/kind=opinions/bucket={cache_bucket:04}");
+        let (_, cached) = crate::docstore::read::<crate::provider_cache::CacheRow>(
+            lake,
+            &crate::provider_cache::CACHE_SPEC,
+            &cache_partition,
+        )?;
+        for entry in cached {
+            let Some(code) = entry.cache_key.strip_prefix("opinions_") else {
+                continue;
+            };
+            run.responses += 1;
+            let Ok(record) = serde_json::from_str::<Value>(&entry.record) else {
+                run.unreadable += 1;
+                continue;
+            };
+            let rows = kis::rows(&record, code, &entry.cache_key, now_ns);
+            if !rows.is_empty() {
+                run.instruments += 1;
+            }
+            by_bucket.entry(bucket_of(code)).or_default().extend(rows);
+        }
+    }
+    for bucket in 0..BUCKETS {
+        let Some(rows) = by_bucket.remove(&bucket) else {
+            continue;
+        };
+        run.rows += rows.len();
+        if commit_rows && !rows.is_empty() {
+            run.commits.push(commit(lake, "KR", bucket, rows)?);
+        }
+    }
+    Ok(run)
 }
 
 /// What [`produce_us`] did.

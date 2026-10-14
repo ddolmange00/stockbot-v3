@@ -214,3 +214,42 @@ fn a_finnhub_read_gives_its_surprises() {
     );
     assert_eq!(super::finnhub::key_parts("earnings_X_2026"), None);
 }
+
+/// A kept KIS opinion is one firm's target and opinion of its day, available from when it was
+/// first seen; a row without a firm, a day or anything stated is not read; a 0 target is none.
+#[test]
+fn kept_kis_opinions_give_targets() {
+    let record = json!({"rows": [
+        {"stck_bsop_date": "20261013", "mbcr_name": "A증권", "invt_opnn": "매수",
+         "hts_goal_prc": "95,000", "first_seen_at_ns": 20},
+        {"stck_bsop_date": "20261001", "mbcr_name": "B증권", "invt_opnn": "중립",
+         "hts_goal_prc": "0", "first_seen_at_ns": 10},
+        {"stck_bsop_date": "20261001", "mbcr_name": "", "invt_opnn": "매수", "first_seen_at_ns": 10},
+        {"stck_bsop_date": "2026", "mbcr_name": "C증권", "invt_opnn": "매수", "first_seen_at_ns": 10}
+    ]});
+    let rows = super::kis::rows(&record, "005930", "opinions_005930", 9);
+    let read: Vec<(i32, &str, Option<f64>, Option<&str>, i64)> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.observed_on,
+                row.firm.as_deref().expect("a firm"),
+                row.value,
+                row.text.as_deref(),
+                row.available_at_ns,
+            )
+        })
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (d("2026-10-13"), "A증권", Some(95_000.0), Some("매수"), 20),
+            (d("2026-10-01"), "B증권", None, Some("중립"), 10),
+        ]
+    );
+    assert!(
+        rows.iter()
+            .all(|row| row.kind == Kind::Target && row.market == "KR")
+    );
+    assert_eq!(rows[1].currency, None);
+}

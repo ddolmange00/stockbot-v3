@@ -20,6 +20,11 @@
 //!     (RPT-N3: Finnhub /stock/earnings of the US instruments never read or read a week ago ->
 //!      provider_cache source=finnhub earnings_<ticker>_<day>; a request a 1.1 s;
 //!      FINNHUB_API_KEY alone from the env file, never printed; --dry-run plans, no call)
+//! stock-filings kis-consensus --data-root <data> --env-file <env> --token-cache-dir <dir>
+//!     [--rest-rate N] [--max-calls 3000] [--dry-run]
+//!     (RPT-N3: KIS FHKST663300C0 of every KR instrument not read today, a year back, merged
+//!      into provider_cache source=kis opinions_<code>; the collector's quote client and token
+//!      cache, the second quote key when configured; after the close; --dry-run plans, no call)
 //! stock-filings sec-facts --data-root <data> --env-file <env> [--max-calls 6000] [--dry-run]
 //!     (RPT-N1: the SEC XBRL companyfacts of the US filers with a periodic report in the last
 //!      days' form index, never read, or stale -> analysis sec_facts.v1, one bucket commit at a
@@ -43,7 +48,9 @@ const USAGE: &str = "stock-filings treasury-yields --data-root <data> [--years 2
                      --data-root <data> --env-file <env> [--max-calls 2000] [--dry-run] | \
                      stock-filings sec-facts --data-root <data> --env-file <env> \
                      [--max-calls 6000] [--dry-run] | stock-filings finnhub-earnings \
-                     --data-root <data> --env-file <env> [--max-calls 600] [--dry-run]";
+                     --data-root <data> --env-file <env> [--max-calls 600] [--dry-run] | \
+                     stock-filings kis-consensus --data-root <data> --env-file <env> \
+                     --token-cache-dir <dir> [--rest-rate N] [--max-calls 3000] [--dry-run]";
 
 fn now_ns() -> i64 {
     std::time::SystemTime::now()
@@ -61,6 +68,7 @@ fn main() -> ExitCode {
         Some("dart-statements") => dart_statements(args),
         Some("sec-facts") => sec_facts(args),
         Some("finnhub-earnings") => finnhub_earnings(args),
+        Some("kis-consensus") => kis_consensus(args),
         Some(other) => {
             eprintln!("unknown command {other}; {USAGE}");
             ExitCode::from(1)
@@ -163,6 +171,133 @@ fn treasury_yields(mut args: impl Iterator<Item = String>) -> ExitCode {
             );
             ExitCode::from(3)
         }
+    }
+}
+
+/// `kis-consensus` (module doc, `stock_filings::kis_consensus`).
+fn kis_consensus(mut args: impl Iterator<Item = String>) -> ExitCode {
+    use stock_filings::kis_consensus::{held, plan, run};
+    use stock_stream::rest::{KisRest, RestConfig};
+
+    let mut rest = RestConfig::default();
+    let (mut data_root, mut env_file, mut max_calls, mut dry_run) =
+        (None::<PathBuf>, None::<PathBuf>, 3_000_usize, false);
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--data-root" => data_root = args.next().map(PathBuf::from),
+            "--env-file" => env_file = args.next().map(PathBuf::from),
+            "--token-cache-dir" => rest.token_cache_dir = args.next().map(PathBuf::from),
+            "--rest-rate" => match args.next().and_then(|v| v.parse::<u32>().ok()) {
+                Some(rate) if rate > 0 => rest.rate_per_sec = rate,
+                _ => {
+                    eprintln!("--rest-rate needs a positive rate; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--max-calls" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
+                Some(value) if value > 0 => max_calls = value,
+                _ => {
+                    eprintln!("--max-calls needs a positive count; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--dry-run" => dry_run = true,
+            other => {
+                eprintln!("unknown flag {other}; {USAGE}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let Some(data_root) = data_root else {
+        eprintln!("--data-root required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    let lake = data_root.join("lake").join("analysis");
+    let now = now_ns();
+    let lake_error = |why: String| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "kis-consensus", "lake_error": why})
+        );
+        ExitCode::from(3)
+    };
+    let codes: Vec<String> = match stock_analysis::statements::kr::corp_codes(&lake, now) {
+        Ok(codes) => codes.into_keys().collect(),
+        Err(e) => return lake_error(e.to_string()),
+    };
+    let held = match held(&lake) {
+        Ok(held) => held,
+        Err(why) => return lake_error(why),
+    };
+    let today = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(now)
+        .with_timezone(&chrono_tz::Asia::Seoul)
+        .date_naive();
+    let planned = plan(&codes, &held, today);
+    if dry_run || planned.is_empty() {
+        println!(
+            "{}",
+            serde_json::json!({
+                "producer": "kis-consensus", "instruments": codes.len(), "held": held.len(),
+                "planned": planned.len(), "dry_run": dry_run,
+            })
+        );
+        return ExitCode::SUCCESS;
+    }
+    let source_error = |why: &str| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "kis-consensus", "error": why})
+        );
+        ExitCode::from(2)
+    };
+    if rest.token_cache_dir.is_none() {
+        eprintln!("--token-cache-dir required (the collector's shared token cache); {USAGE}");
+        return ExitCode::from(1);
+    }
+    let Some(env_file) = env_file else {
+        eprintln!("--env-file required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    // The keys are read by name and go into the client only — no line carries them. The second
+    // quote key (SB-42) when configured, else the first: the data reads stay off the collector's.
+    let Ok(file) = stock_stream::config::EnvFile::read(&env_file) else {
+        return source_error("KIS_ENV_FILE_UNREADABLE");
+    };
+    let credentials = match stock_stream::config::StreamCredentials::all_from_env_file(&file) {
+        Ok(mut all) => match all.pop() {
+            Some(last) => last,
+            None => return source_error("KIS_QUOTE_KEY_MISSING"),
+        },
+        Err(e) => return source_error(e.code()),
+    };
+    let runtime = match runtime() {
+        Ok(runtime) => runtime,
+        Err(code) => return code,
+    };
+    let mut api = match KisRest::new(&credentials, &rest) {
+        Ok(api) => api,
+        Err(e) => return source_error(e.code()),
+    };
+    let outcome = runtime.block_on(run(&mut api, &lake, &held, &planned, max_calls, today));
+    match outcome {
+        Ok(done) => {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "producer": "kis-consensus", "instruments": codes.len(),
+                    "key": credentials.namespace().code(),
+                    "planned": done.planned, "calls": done.calls, "kept": done.kept,
+                    "added": done.added, "empty": done.empty, "failed": done.failed,
+                    "stopped": done.stopped, "left": done.left,
+                })
+            );
+            if done.stopped.is_none() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            }
+        }
+        Err(why) => lake_error(why),
     }
 }
 
