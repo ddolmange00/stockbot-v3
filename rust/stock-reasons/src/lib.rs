@@ -357,6 +357,18 @@ impl Registry {
     }
 }
 
+/// Strings the inventory holds that are not reasons (states, tags, modes) — `(string, why)`,
+/// `registry/_out_of_scope.toml` (design §6: every inventory string is a code, an alias or here).
+pub fn out_of_scope() -> &'static [(&'static str, &'static str)] {
+    &OUT_OF_SCOPE
+}
+
+/// The owner that resolves an owner-less code string in a read-model field
+/// (`registry/_fields.toml`, design §2-9) — `None` for a field not listed.
+pub fn field_owner(path: &str) -> Option<Owner> {
+    FIELDS.iter().find(|(p, _)| *p == path).map(|(_, o)| *o)
+}
+
 /// Schema of [`registry_document`].
 pub const DOCUMENT_SCHEMA: &str = "reasons.v1";
 
@@ -371,8 +383,19 @@ pub struct RegistryDocument {
     pub families: Vec<FamilyDoc>,
     /// Inputs.
     pub inputs: Vec<InputDoc>,
+    /// Read-model fields and the owner that resolves their code strings.
+    pub fields: Vec<FieldDoc>,
     /// Reasons.
     pub reasons: Vec<ReasonDoc>,
+}
+
+/// One read-model field in the document.
+#[derive(Clone, Debug, Serialize)]
+pub struct FieldDoc {
+    /// `<schema>/<path>`.
+    pub path: &'static str,
+    /// Owner id.
+    pub owner: &'static str,
 }
 
 /// One owner in the document.
@@ -478,6 +501,7 @@ pub fn registry_document() -> RegistryDocument {
         owners: Owner::ALL.iter().map(|o| OwnerDoc { id: o.id(), ko: o.ko() }).collect(),
         families: FAMILIES.iter().map(|f| FamilyDoc { id: f.id, ko: f.ko, detail: f.detail }).collect(),
         inputs: INPUTS.iter().map(|i| InputDoc { id: i.id, ko: i.ko, source: i.source.to_vec() }).collect(),
+        fields: FIELDS.iter().map(|(path, owner)| FieldDoc { path, owner: owner.id() }).collect(),
         reasons: ENTRIES
             .iter()
             .map(|e| ReasonDoc {

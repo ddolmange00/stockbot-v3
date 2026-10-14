@@ -5,8 +5,12 @@
 //! severity and owner.
 //!
 //! Files: `registry/_families.toml` (family list), `registry/_inputs.toml` (input names —
-//! the source-name dictionary G8 too), and one `registry/<owner id>.toml` per owning
-//! machine or stage (`[owner]` + `[[reason]]` rows, row order = registry order).
+//! the source-name dictionary G8 too), `registry/_out_of_scope.toml` (strings the inventory
+//! holds that are not reasons — states, tags, modes — each with why; design §6),
+//! `registry/_fields.toml` (read-model fields that carry an owner-less code string → the owner
+//! that resolves it; design §2-9), and one `registry/<owner id>.toml` per owning machine or
+//! stage (`[owner]` + `[[reason]]` rows, row order = registry order). Every other `_*.toml`
+//! is refused.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -117,6 +121,39 @@ struct Input {
     source: Vec<String>,
 }
 
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct OutOfScope {
+    #[serde(default)]
+    item: Vec<OutItem>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OutItem {
+    code: String,
+    why: String,
+    /// Where it lives (stage or crate), for the reader.
+    #[serde(default)]
+    site: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Fields {
+    #[serde(default)]
+    field: Vec<FieldRow>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FieldRow {
+    path: String,
+    owner: String,
+}
+
+const SPECIAL: [&str; 4] = ["_families.toml", "_inputs.toml", "_out_of_scope.toml", "_fields.toml"];
+
 fn main() {
     let dir = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("registry");
     println!("cargo:rerun-if-changed={}", dir.display());
@@ -133,6 +170,19 @@ fn main() {
     let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{} 읽기 실패: {e}", p.display()));
     let families: Families = toml::from_str(&read(&dir.join("_families.toml"))).unwrap_or_else(|e| panic!("_families.toml: {e}"));
     let inputs: Inputs = toml::from_str(&read(&dir.join("_inputs.toml"))).unwrap_or_else(|e| panic!("_inputs.toml: {e}"));
+    let optional = |name: &str| -> Option<String> { dir.join(name).exists().then(|| read(&dir.join(name))) };
+    let out_of_scope: OutOfScope = optional("_out_of_scope.toml").map_or_else(OutOfScope::default, |t| toml::from_str(&t).unwrap_or_else(|e| panic!("_out_of_scope.toml: {e}")));
+    let fields: Fields = optional("_fields.toml").map_or_else(Fields::default, |t| toml::from_str(&t).unwrap_or_else(|e| panic!("_fields.toml: {e}")));
+    for p in &paths {
+        let name = p.file_name().expect("name").to_string_lossy();
+        assert!(!name.starts_with('_') || SPECIAL.contains(&name.as_ref()), "registry/{name}: 모르는 특수 파일(허용 {SPECIAL:?})");
+    }
+    let mut out_codes = BTreeSet::new();
+    for item in &out_of_scope.item {
+        assert!(valid_code(&item.code) || item.code.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == ':' || c == '-'), "_out_of_scope.toml {}: 문자열 형식", item.code);
+        assert!(!item.why.trim().is_empty(), "_out_of_scope.toml {}: why 가 비어 있음", item.code);
+        assert!(out_codes.insert(item.code.as_str()), "_out_of_scope.toml {}: 중복", item.code);
+    }
     let family_ids: BTreeSet<&str> = families.family.iter().map(|f| f.id.as_str()).collect();
     let input_ids: BTreeSet<&str> = inputs.input.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(family_ids.len(), families.family.len(), "_families.toml: family id 중복");
@@ -154,6 +204,11 @@ fn main() {
         owners.push(file);
     }
     assert!(!owners.is_empty(), "registry: 소유 파일이 하나도 없음");
+    let mut field_paths = BTreeSet::new();
+    for f in &fields.field {
+        assert!(field_paths.insert(f.path.as_str()), "_fields.toml {}: 중복", f.path);
+        assert!(owners.iter().any(|o| o.owner.id == f.owner), "_fields.toml {}: owner {} 가 레지스트리에 없음", f.path, f.owner);
+    }
 
     // (owner, code) and alias checks, row by row.
     let mut all: BTreeMap<String, Vec<String>> = BTreeMap::new(); // code -> owners holding it
@@ -231,7 +286,18 @@ fn main() {
     }
 
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("generated.rs");
-    std::fs::write(&out, generate(&owners, &families, &inputs)).unwrap_or_else(|e| panic!("{}: {e}", out.display()));
+    let mut generated = generate(&owners, &families, &inputs);
+    let _ = writeln!(generated, "pub(crate) static OUT_OF_SCOPE: [(&str, &str); {}] = [", out_of_scope.item.len());
+    for item in &out_of_scope.item {
+        let _ = writeln!(generated, "    ({}, {}),", lit(&item.code), lit(&item.why));
+    }
+    let _ = writeln!(generated, "];\n");
+    let _ = writeln!(generated, "pub(crate) static FIELDS: [(&str, Owner); {}] = [", fields.field.len());
+    for f in &fields.field {
+        let _ = writeln!(generated, "    ({}, Owner::{}),", lit(&f.path), camel(&f.owner));
+    }
+    let _ = writeln!(generated, "];");
+    std::fs::write(&out, generated).unwrap_or_else(|e| panic!("{}: {e}", out.display()));
 }
 
 fn valid_owner(id: &str) -> bool {
