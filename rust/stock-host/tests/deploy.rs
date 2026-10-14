@@ -1709,6 +1709,11 @@ fn the_release_package_set_deploys_and_step_o_binds_what_deploy_init_binds() {
             .any(|(id, _)| id.starts_with("S11_INTRADAY_MOMENTUM@")),
         "{set:?}"
     );
+    // §9-3 (lead 6e X4): the package of a person's lots is in every release set, ACTIVE.
+    assert!(
+        set.iter().any(|(id, _)| id == "HUMAN_MANUAL@1.0.0"),
+        "{set:?}"
+    );
 
     // Every capability a package declares, the lanes deploy init binds whatever they declare, and
     // the intraday setups table the operator states (bound only when stated, 02 B v1).

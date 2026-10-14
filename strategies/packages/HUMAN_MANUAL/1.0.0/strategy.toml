@@ -1,0 +1,151 @@
+# HUMAN_MANUAL 1.0.0 — the package of every lot a person opens by an order (plan/impl/STAGE-BOUNDARIES.md
+# §9-3, lead 6e 2026-10-14 D1/X4). It never discovers: no discovery rule, so the scan plans nothing under it;
+# the runner opens its lots from a NEW_ENTRY command (candidate <instr>:HUMAN_MANUAL@1.0.0:CMD-<id>:DAYS:1,
+# its lot id always with the #account suffix, so no scan candidate moves) and manages them by SWING_PM_V4 —
+# the person's stop line is H, raised only; breakeven, trail and protective exits. A playbook the person
+# chose (PB_PULL / PB_BRK) runs that playbook's zone machine (the host's id-keyed grant). Kept ACTIVE in
+# every release set: a lot pinned to it holds its version in the set (packages.rs membership gates).
+
+[identity]
+strategy_id = "HUMAN_MANUAL"
+version = "1.0.0"
+
+[data_contract]
+forbidden = ["BROKER_ORDER_WRITE"]
+
+[[data_contract.required]]
+capability = "OHLCV.D1"              # management's daily lane: ATR14, the D1 higher lows, EMA20 (V4 ladder facts)
+timeframe = "D1"
+warmup_bars = 60                     # rule (W): the setup packages' depth (S04 1.6.2), so the lane's depth does not move
+max_staleness_ms = 35100000          # rule (S): regular session 390 min x 1.5
+authority = "REQUIRED"
+trigger = "SCHEDULED"
+
+[[data_contract.required]]
+capability = "OHLCV.M15"             # entry.trigger_tf: the bars management judges a held lot on
+timeframe = "M15"
+warmup_bars = 1                      # rule (W): one completed bar
+max_staleness_ms = 1350000           # rule (S): 15 min x 1.5
+authority = "REQUIRED"
+trigger = "EVENT"
+
+[[data_contract.optional]]
+capability = "OHLCV.M1"              # entry.price_tf: a playbook lot's zone machine and the trail's last print
+timeframe = "M1"
+warmup_bars = 1                      # rule (W): one completed bar
+max_staleness_ms = 90000             # rule (S): 1 min x 1.5
+authority = "REQUIRED"
+trigger = "EVENT"
+
+[[data_contract.optional]]
+capability = "OHLCV.M5"              # entry.confirm_tf: the zone machine's M5 close (M1 roll-up)
+timeframe = "M5"
+warmup_bars = 2                      # rule (W): the previous and the current bar
+max_staleness_ms = 450000            # rule (S): 5 min x 1.5
+authority = "REQUIRED"
+trigger = "EVENT"
+
+[[data_contract.optional]]
+capability = "STRUCTURE.CONFLUENCE"  # a playbook lot's bands (res1_*, atr_14) and its X at the entry (§9-3 X3)
+max_staleness_ms = 35100000          # rule (S): restated at every D1 close
+authority = "REQUIRED"
+trigger = "SCHEDULED"
+
+[[data_contract.optional]]
+capability = "SESSION.ACTIVITY"      # the session's RVOL a playbook lot's add reads
+max_staleness_ms = 1350000           # rule (S): M15 re-measure, 15 min x 1.5
+authority = "REQUIRED"
+trigger = "EVENT"
+
+[data_contract.unknown_policy]
+on_required_missing = "HOLD_NEW_ENTRY"
+on_optional_missing = "DEGRADE_GRADE"
+
+[discovery]
+discovery_axis = "STRUCTURAL"
+primary_tf = "D1"
+trigger_tf = ["M15"]
+# No policy_ref: no discovery rule, so no candidate is ever discovered or planned under this package.
+
+[scenario]
+horizon = "DAYS"
+policy_version = "1.0.0"
+# No scenario factory: the runner builds a person's scenario from the command (entry = the limit or the
+# market buy's ceiling, stop = the stop line).
+
+[scenario.coordinates]
+entry = "human_order_price"          # the person's limit, or a market buy's ceiling (reservation x (1 + chase cap))
+stop = "human_stop_line"             # the person's stop line: H, the protective exit's line
+target = "NONE"                      # no fixed take-profit in management; a person's tp_line is their resting sell (HUMAN_TP)
+wait_label = "HUMAN_ORDER"
+expiry = "human_command_ttl"         # the command's own TTL: an entry not issued by then never is
+
+[[scenario.invalidation]]
+kind = "PRICE_STOP"
+spec = "hard_stop_intraday_touch"    # the stop line touched intraday: the protective exit
+
+[[scenario.invalidation]]
+kind = "THESIS"
+spec = "adverse_disclosure_block"    # §7-1 (5): a block filing exits the lot, as any lot
+
+[entry]
+can_arm = "false"                    # never arms: a person's order opens the lot, no guard does
+can_trigger = "false"
+trigger_tf = "M15"
+price_tf = "M1"
+confirm_tf = "M5"
+
+[capital_policy]
+kind = "RISK_BASED"                                 # the frozen 1R of the lot: qty x (limit or ceiling - stop line)
+risk_budget_policy_ref = "NAV_RISK_0P5PCT_V1"
+tranche_policy_ref = "SWING_INVALIDATION_LADDER_V1"
+loss_definition_ref = "INVALIDATION_HARD_STOP_V1"
+
+[position_policy]
+version = "4.0.0"
+policy_ref = "SWING_PM_V4"           # the converted lots' management (lead 6e D3: playbook none)
+stop_rule = "RAISE_ONLY"
+reverse_signal_min_mfe_r = 0.5
+reverse_signal_min_axes = 2
+pyramid_max_adds = 3
+pyramid_size_ratio = 0.5
+pyramid_overheat_atr = 3.0
+focus_band_atr = 0.3
+anticipatory_observation_tf = "M15"
+anticipatory_confirm_bars = 3
+anticipatory_rvol_min = 1.5
+hard_stop_cushion_atr = 0.5
+invalidation_confirm_tf = "D1"
+invalidation_confirm_bars = 1
+invalidation_confirm_buffer_bps = 50
+stop_width_cap_pct = 8.0
+ladder_pivot_bars = 2
+ladder_cushion_atr = 0.3
+ladder_intraday_tf = "H1"
+ladder_breakeven_fallback_mfe_r = 1.5
+ladder_breakeven_cost_bps = 30
+
+[exit_policy]
+version = "2.0.0"
+policy_ref = "STRUCTURE_LADDER_V1"   # management's load() takes a V4 package with this priority only
+priority_order = [
+  "EXITED",
+  "DATA_BAD_HOLD",
+  "STOP_HIT",
+  "REVERSE_SIGNAL",
+  "STRUCT_TRAIL",
+  "BREAKEVEN_ARM",
+  "PYRAMID",
+  "RESCENARIO",
+]
+
+[execution_requirements]
+version = "1.0.0"
+order_types = ["RESTING_LIMIT"]      # a person's buy is a LIMIT, a market buy a marketable LIMIT at its ceiling
+chase_cap_pct = 3.0                  # a market buy's ceiling = reservation x (1 + cap), floored on the tick grid
+                                     # (lead 6e X2, 2026-10-14; composition::human::market_ceiling reads it)
+cancel_on_kill = "CANCEL_ALL_RESTING_BUYS"
+
+[validation_contract]
+version = "1.0.0"
+metric = "NET_R"
