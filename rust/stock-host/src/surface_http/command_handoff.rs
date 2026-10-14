@@ -21,6 +21,7 @@
 //! | `NOT_ISSUED` | any other `REFUSED`: no order went out |
 //! | `ISSUED` | issued, its order not read (the reason beside it) |
 //! | `PROTECT_FILLED` · `PROTECT_RECONCILED` · `PROTECT_EXPIRED` | a protective handoff's resolutions |
+//! | `WAITING` | not resolved: the runner holds the order back for a brake that clears by itself (`human_handoff_waits`, de 930777669 — a statement of now, gone in the transaction that resolves the handoff) — `cause` the brake, `code` what it resolves under if its time runs out still waiting, `since` / `updated_at` |
 //!
 //! A file before generation 26 has no `code` column: its rows read with `code` null (only
 //! protective handoffs then — no `ISSUED` or `REFUSED` row exists before it).
@@ -140,11 +141,10 @@ fn read_handoff(conn: &Connection, command_id: &str, ceiling: bool) -> rusqlite:
             params![command_id],
             |r| r.get(0),
         )?;
-        return Ok(if handed {
-            Found::Pending
-        } else {
-            Found::NoHandoff
-        });
+        if !handed {
+            return Ok(Found::NoHandoff);
+        }
+        return Ok(waiting(conn, command_id)?.map_or(Found::Pending, Found::Resolved));
     };
     let record: Option<String> = conn
         .query_row(
@@ -196,6 +196,47 @@ fn read_handoff(conn: &Connection, command_id: &str, ceiling: bool) -> rusqlite:
         fields.remove("order_blank_reason");
     }
     Ok(Found::Resolved(block))
+}
+
+/// The `WAITING` reading of a handed-off command the runner holds back (module doc): its brake
+/// (`cause`), the code it resolves under if its time runs out still waiting (`code`), since when
+/// and when the brake last changed. `None` without a row, or in a file before the table.
+fn waiting(conn: &Connection, command_id: &str) -> rusqlite::Result<Option<Value>> {
+    let table: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'human_handoff_waits')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !table {
+        return Ok(None);
+    }
+    let row: Option<(String, String, i64, i64)> = conn
+        .query_row(
+            "SELECT code, cause, since_ns, updated_at_ns FROM human_handoff_waits WHERE command_id = ?1",
+            params![command_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    Ok(row.map(|(code, cause, since_ns, updated_at_ns)| {
+        json!({
+            "resolution": null,
+            "resolution_blank_reason": blank::not_ready(
+                "아직 해소 전 — 러너가 이 주문을 붙잡고 브레이크가 풀리기를 기다림",
+                None,
+                None,
+                "",
+            ),
+            "code": code,
+            "cause": cause,
+            "resolved_at": null,
+            "resolved_at_blank_reason": blank::not_applicable("해소 전"),
+            "reading": "WAITING",
+            "since": rfc3339_micros(since_ns / 1_000),
+            "updated_at": rfc3339_micros(updated_at_ns / 1_000),
+            "order": null,
+            "order_blank_reason": blank::not_applicable("기다리는 중 — 아직 주문이 나가지 않음"),
+        })
+    }))
 }
 
 /// The last preflight denial or broker refusal recorded for `intent_id`, read as the runner reads
@@ -446,6 +487,14 @@ mod tests {
             [],
         )
         .unwrap();
+        conn.execute_batch(
+            "CREATE TABLE human_handoff_waits (command_id TEXT PRIMARY KEY, account_id TEXT, code TEXT, \
+             cause TEXT, since_ns INTEGER, updated_at_ns INTEGER);
+             INSERT INTO human_execution_handoffs (command_id) VALUES ('desk-w');
+             INSERT INTO human_handoff_waits VALUES ('desk-w', 'KR-LIVE-1', 'HUMAN_ORDER_BLOCKED', \
+             'CLOCK_BLOCKS_NEW_RISK', 1800000000000000000, 1800000000500000000);",
+        )
+        .unwrap();
         drop(conn);
 
         let reader = HandoffReader::open(&dir);
@@ -470,6 +519,11 @@ mod tests {
         );
         let (pending, why) = reader.handoff("desk-g", false);
         assert!(pending.is_null() && why.is_object());
+        let (wait, why) = reader.handoff("desk-w", false);
+        assert_eq!(wait["reading"], "WAITING", "{wait}");
+        assert_eq!(wait["cause"], "CLOCK_BLOCKS_NEW_RISK");
+        assert_eq!(wait["code"], "HUMAN_ORDER_BLOCKED");
+        assert!(wait["resolution"].is_null() && wait["since"].is_string() && why.is_null());
         let (none, why) = reader.handoff("desk-zz", false);
         assert!(none.is_null() && why.is_object());
         drop(reader);

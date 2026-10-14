@@ -27,7 +27,7 @@
     if (!code) return null;
     // 초안 · 수수료 · 테이프 · 순번 거부는 같은 뜻으로 데스크 · 포지션 · 스캔 소유에 있다(de U5a 원인).
     // 주문의 거부는 러너가 읽는 규칙 그대로(de refusal_code) — 증권사 거절 분류는 broker 소유.
-    const view = conditionView(code, ['exec', 'gate', 'desk', 'position', 'scan', 'broker']);
+    const view = conditionView(code, ['exec', 'gate', 'desk', 'position', 'scan', 'broker', 'arbitration']);
     return view.known ? view.text : null;
   }
 
@@ -70,6 +70,13 @@
         return { text: '증권사 대사로 보호 매도 확인 · 위임 종료', warn: false, tip };
       case 'PROTECT_EXPIRED':
         return { text: '보호 매도 위임이 기한 만료로 종료', warn: false, tip };
+      case 'WAITING':
+        // 러너가 이 주문을 붙잡고 스스로 풀리는 브레이크를 기다린다(de 930777669) — 시한 안에 풀리지 않으면 그 코드로 거부된다.
+        return {
+          text: `대기 — ${codeWord(h.cause) ?? '브레이크가 풀리기를 기다림'}${h.code ? ` · 시한 안에 풀리지 않으면 ${codeWord(h.code) ?? '거부'}` : ''}`,
+          warn: false,
+          tip,
+        };
     }
   }
 
@@ -107,7 +114,7 @@
   </p>
   {#if receipt.handoff}
     {@const h = handoffLine(receipt.handoff)}
-    <p class="line" class:refused={h.warn}><span use:tip={h.tip}>러너 — {h.text}</span>{#if receipt.handoff.resolved_at} · {kstStamp(receipt.handoff.resolved_at, now.ms)}{/if}</p>
+    <p class="line" class:refused={h.warn}><span use:tip={h.tip}>러너 — {h.text}</span>{#if receipt.handoff.resolved_at} · {kstStamp(receipt.handoff.resolved_at, now.ms)}{:else if receipt.handoff.since} · {kstStamp(receipt.handoff.since, now.ms)}부터{/if}</p>
   {/if}
   {#if receipt.door_error}<p class="line refused">전달 — {receipt.door_error}</p>{/if}
 </div>

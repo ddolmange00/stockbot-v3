@@ -129,17 +129,22 @@ export const HANDOFF_READINGS = [
   'PROTECT_FILLED',
   'PROTECT_RECONCILED',
   'PROTECT_EXPIRED',
+  'WAITING',
 ] as const;
 
 /** 사람 주문 명령에 러너가 한 일(runtime gen 26 `human_handoff_resolutions`) — 원인이 주문이면 그 주문. */
 export interface ReceiptHandoff {
-  resolution: string;
+  /** 해소 — 기다리는 중(`WAITING`)이면 null. */
+  resolution: string | null;
   /** 등록 코드(나감 · 거부 · 정정의 경우) — 보호 위임의 해소는 null. */
   code: string | null;
   /** 주문 id · 거부 원인 코드 · 체결 id. */
   cause: string;
   resolved_at: string | null;
   reading: (typeof HANDOFF_READINGS)[number];
+  /** 기다리는 중: 처음 기다린 시각 · 브레이크가 마지막으로 바뀐 시각(그 밖에는 null). */
+  since: string | null;
+  updated_at: string | null;
   order: {
     intent_id: string;
     side: string;
@@ -352,11 +357,13 @@ function parseHandoff(value: unknown, path: string): ReceiptHandoff | null {
   const o = obj(value, path);
   const order = has(o, 'order', path);
   return {
-    resolution: str(has(o, 'resolution', path), `${path}.resolution`),
+    resolution: strOrNull(has(o, 'resolution', path), `${path}.resolution`),
     code: strOrNull(has(o, 'code', path), `${path}.code`),
     cause: str(has(o, 'cause', path), `${path}.cause`),
     resolved_at: timeOrNull(has(o, 'resolved_at', path), `${path}.resolved_at`),
     reading: oneOf(has(o, 'reading', path), `${path}.reading`, HANDOFF_READINGS),
+    since: timeOrNull(opt(o, 'since') ?? null, `${path}.since`),
+    updated_at: timeOrNull(opt(o, 'updated_at') ?? null, `${path}.updated_at`),
     order:
       order === null
         ? null
