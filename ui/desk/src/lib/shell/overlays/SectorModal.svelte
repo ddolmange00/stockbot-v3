@@ -8,6 +8,8 @@
    * 구성 종목 상·하위 5 와 관련 이벤트 3 은 계약 공백(D9) — 상·하위는 전 종목 오늘 등락 생산자가 없고(§21 day_change), 사건 행에는
    * 섹터 귀속이 없다. 구성 종목 명단 자체는 [지도에서 보기](§21 업종 멤버).
    * 부제는 시장·섹터만 — 한 구획의 상태가 모달 전체의 상태처럼 보이지 않게 한다.
+   * 펀드 · ETF 분기 포지셔닝(N-PORT, plan/UI.md §26.5) = 흐름 지도 섹터 상세와 같은 칸 · 같은 응답 — 미장은 섹터 ETF 행의 서버 `atlas_sector`
+   * (선언 매핑 fund_sectors)로 그 섹터를 찾는다(화면이 ETF → 섹터를 짐작하지 않음). 국장은 생산 전 공백.
    */
   import type { Row, SectionState } from '../../data/briefing';
   import { demandTopics, desk, retryTopic } from '../../data/client.svelte';
@@ -25,6 +27,7 @@
   import ContractGap from '../../widgets/state/ContractGap.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import Unsupported from '../../widgets/state/Unsupported.svelte';
+  import SectorFundPanel from '../../pages/atlas/flow/SectorFundPanel.svelte';
   import Modal from '../Modal.svelte';
   import { overlays, type OverlayEntry } from '../overlay.svelte';
   import { tip } from '../tooltip.svelte';
@@ -184,7 +187,8 @@
         <h3 id="sm-{entry.id}-us">섹터 ETF{us ? ` · ${us.axis}` : ''}</h3>
         <StateLine state={data.us_sectors.state} missing="us_sectors 구획 상태 없음" date={us?.date ? `수신 ${kstStamp(us.date, now.ms)}` : null} />
         {#if us}
-          <ValueView value={us.row} />
+          <!-- 아틀라스 섹터(서버 atlas_sector)는 아래 펀드 포지셔닝 칸이 쓴다 — 원 행 표에는 다시 적지 않는다. -->
+          <ValueView value={Object.fromEntries(Object.entries(us.row).filter(([k]) => !k.startsWith('atlas_sector')))} />
         {:else}
           <p class="dim">
             us_sectors 실시간·일간 축에 이 심볼이 없습니다({sector}){data.us_sectors.live.blank_reason ? ` — 실시간: ${data.us_sectors.live.blank_reason}` : ''}{data
@@ -199,6 +203,20 @@
         <p><Unsupported market="미장" reason={data.us_flows_blank_reason ?? '미장 대체지표 계약 공백'} /></p>
       </section>
     {/if}
+
+    <section aria-label="펀드 · ETF 분기 포지셔닝">
+      {#if market === 'US'}
+        {@const atlas = us ? textField(us.row, 'atlas_sector') : null}
+        {#if atlas}
+          <SectorFundPanel market="US" sectorId={atlas} />
+        {:else}
+          <h3>펀드 · ETF 분기 포지셔닝</h3>
+          <p class="dim">{us ? (textField(us.row, 'atlas_sector_blank_reason') ?? '이 섹터 ETF 의 아틀라스 섹터를 서버가 적지 않음') : '이 섹터 ETF 행이 없어 아틀라스 섹터를 모름'}</p>
+        {/if}
+      {:else}
+        <SectorFundPanel market="KR" sectorId={sector} />
+      {/if}
+    </section>
 
     <section aria-labelledby="sm-{entry.id}-mv">
       <h3 id="sm-{entry.id}-mv">상승·하락 상위 5</h3>
