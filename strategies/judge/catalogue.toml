@@ -861,6 +861,12 @@ owner = "de"
 note = "a sell of the lot's account and instrument other than a person's take-profit works"
 
 [[predicate]]
+name = "protection_overdue"
+unknown = "skip"
+owner = "de"
+note = "the request's lot has its PM_PROTECTION deadline armed and past (deadline_passed, read for the gate's request): the reducer's own deadline, never unknown - read as false it escalates nothing and g17p holds as before (audit #5 HIGH-3)"
+
+[[predicate]]
 name = "zone_watching"
 unknown = "skip"
 under_not = "judgment state the host always has (the zone memory's watched band): never unknown"

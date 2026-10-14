@@ -2661,8 +2661,8 @@ fn a_breach_under_a_resting_take_profit_cancels_it_first_then_exits() {
         )]
     );
 
-    // The deadline passes before the broker answers: still waiting, and the
-    // attempt in flight is not doubled.
+    // The deadline passes before the broker answers: still waiting, the attempt in
+    // flight is not doubled, and the wait escalates (audit #5 HIGH-3, g17d).
     let waiting = h.clock(breach_at + 2 * NS);
     assert!(plans(&waiting).is_empty() && cancels(&waiting).is_empty());
     assert_eq!(
@@ -2670,7 +2670,7 @@ fn a_breach_under_a_resting_take_profit_cancels_it_first_then_exits() {
         vec![(
             lot.position_id.clone(),
             Cause::ProtectionDeadline,
-            HoldReason::ExitWorking
+            HoldReason::ProtectionOverdue
         )]
     );
 
@@ -2707,6 +2707,96 @@ fn a_breach_under_a_resting_take_profit_cancels_it_first_then_exits() {
     let (cause, plan) = only_plan(&replaced);
     assert_eq!(cause, Cause::ProtectionDeadline);
     assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+}
+
+/// Audit #5 HIGH-3 (lead 6e 10-15): a cancel whose answer was lost — execd's attempt went
+/// `UNKNOWN`, then the broker's order detail found the take-profit still resting — is asked
+/// again, as after a refusal; the protective sell held behind it past the deadline escalates
+/// `PROTECTION_OVERDUE`, once, naming the take-profit and its cancel.
+#[test]
+fn a_cancel_whose_answer_was_lost_is_asked_again_and_the_overdue_protection_escalates() {
+    let (mut h, lot) = parity();
+    let tp1 = h.bar(0, 1, TP1_BAR);
+    let take_profit = intent_of(&only_plan(&tp1).1);
+    h.submit(&take_profit, h.at(0, "09:30:05"));
+
+    let breach_at = h.at(0, "10:00:00");
+    let breach = h.mark(INSTRUMENT, breach_at, 1_490);
+    assert_eq!(
+        cancels(&breach),
+        vec![(take_profit.clone(), CancelReason::ProtectCancelFirst)]
+    );
+
+    // execd sends the attempt; its answer is lost.
+    let t = breach_at + NS / 10;
+    let facts = [
+        h.fact(&take_profit, OrderEvent::CancelRequested, t),
+        h.fact(
+            &take_profit,
+            OrderEvent::Unknown {
+                reason: "TIMEOUT".to_owned(),
+            },
+            t,
+        ),
+    ];
+    let lost = h.exec(&facts);
+    assert!(
+        cancels(&lost).is_empty(),
+        "no second attempt while the first is unresolved"
+    );
+
+    // The broker's order detail: the take-profit still rests, untouched — the cancel is
+    // asked again.
+    let answer = h.fact(
+        &take_profit,
+        OrderEvent::ReconcileResolved {
+            observed: OrderState::Ack,
+            order_id: None,
+            cumulative_filled: shares(0),
+            avg_fill_price: None,
+            observed_cancelled: Some(shares(0)),
+            counted_fill_ids: Some(Vec::new()),
+        },
+        breach_at + NS / 5,
+    );
+    let found = h.exec(&[answer]);
+    assert_eq!(
+        cancels(&found),
+        vec![(take_profit.clone(), CancelReason::ProtectCancelFirst)],
+        "the lost attempt is asked again"
+    );
+
+    // The deadline passes with that attempt unanswered: the hold escalates, names the
+    // take-profit and its cancel, and the attempt is not doubled.
+    let overdue = h.clock(breach_at + 2 * NS);
+    assert!(plans(&overdue).is_empty() && cancels(&overdue).is_empty());
+    let escalated: Vec<(HoldReason, Option<String>)> = overdue
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Held {
+                position_id,
+                cause: Cause::ProtectionDeadline,
+                reason,
+                detail,
+                ..
+            } if *position_id == lot.position_id => Some((*reason, detail.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(escalated.len(), 1, "{:?}", overdue.outputs);
+    assert_eq!(escalated[0].0, HoldReason::ProtectionOverdue);
+    let detail = escalated[0].1.clone().unwrap_or_default();
+    assert!(
+        detail.contains(&format!(
+            "{take_profit} ACK cancel PROTECT_CANCEL_FIRST sent"
+        )),
+        "{detail}"
+    );
+    assert!(
+        held(&h.clock(breach_at + 3 * NS)).is_empty(),
+        "escalated once"
+    );
 }
 
 // ── 16. one sequence ────────────────────────────────────────────────────────
