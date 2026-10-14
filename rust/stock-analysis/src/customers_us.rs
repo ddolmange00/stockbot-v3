@@ -34,12 +34,15 @@
 //!   and speak of a customer or supplier ([`statements`]). An anonymous party's tagged share that
 //!   they state — the same printed number, the fiscal year when the sentence names years — with
 //!   exactly one name (a defined term, `Walmart, Inc. (“Walmart”), accounted for 24.2%`, or the
-//!   subject right before the verb, never in a `respectively` sentence) is that name, both
-//!   sentences quoted; several names leave it anonymous with them listed. A group's tagged share
+//!   subject right before the verb when the sentence speaks of a customer or supplier or the name
+//!   is an SEC filer's — never a region's share that happens to equal it — and never in a
+//!   `respectively` sentence) is that name (`evidence` `NAMING_SENTENCE`), both sentences quoted;
+//!   several names leave it anonymous with them listed. A group's tagged share
 //!   that a sentence names as a list of exactly its count of parties (`three largest customers,
 //!   Walmart, Target, and Amazon, … accounted for approximately 42%`) is an edge to each, without
-//!   a weight — the group's share stays whole in `attrs.group`, never split. The filing's direct
-//!   claims come first.
+//!   a weight (`evidence` `GROUP_NAMING_SENTENCE`) — the group's share stays whole in
+//!   `attrs.group`, never split. The filing's direct claims (`evidence` `TABLE_ROW` · `MEMBER`)
+//!   come first.
 //! * One edge per filer instrument, kind, counterparty and period (`source_edge_id`
 //!   `<accession>:<instrument>:<kind>:<period>:<dst>`), every fact of it in `attrs.locators`.
 //! * Observation only (weight 0): no selection, sizing or score reads it.
@@ -748,6 +751,18 @@ const CUES: [&str; 10] = [
     "purchases from",
 ];
 
+/// Words that make a sentence's subject a party (not a region or a product line).
+const PARTY_CUES: [&str; 8] = [
+    "customer",
+    "client",
+    "supplier",
+    "vendor",
+    "manufacturer",
+    "distributor",
+    "sales to",
+    "purchases from",
+];
+
 /// The verbs that state a share.
 const VERBS: [&str; 4] = ["accounted for", "represented", "comprised", "amounted to"];
 
@@ -991,11 +1006,12 @@ fn is_named(name: &str) -> bool {
     !words.is_empty() && matches!(classify(&words), Party::Named(_))
 }
 
-/// The names `s` gives one party with the share `printed`: a defined term (`Walmart, Inc.
-/// (“Walmart”), accounted for 24.2%`), or a subject right before the verb (`Apple accounted for
-/// 22%`) — never in a `respectively` sentence, never two subjects joined by `and`.
-pub fn single_names(s: &str, printed: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+/// The names `s` gives one party with the share `printed`, each with whether a defined term gives
+/// it: a defined term (`Walmart, Inc. (“Walmart”), accounted for 24.2%`), or a subject right
+/// before the verb (`Apple accounted for 22%`) — never in a `respectively` sentence, never two
+/// subjects joined by `and`.
+pub fn single_names(s: &str, printed: &str) -> Vec<(String, bool)> {
+    let mut out: Vec<(String, bool)> = Vec::new();
     for d in DEFINED.captures_iter(s) {
         let Some(whole) = d.get(0) else {
             continue;
@@ -1010,7 +1026,7 @@ pub fn single_names(s: &str, printed: &str) -> Vec<String> {
             before
         };
         if is_named(&name) {
-            out.push(name);
+            out.push((name, true));
         }
     }
     let low = s.to_ascii_lowercase();
@@ -1033,9 +1049,9 @@ pub fn single_names(s: &str, printed: &str) -> Vec<String> {
                     .trim_end();
                 if is_named(&name)
                     && !head.to_ascii_lowercase().ends_with(" and")
-                    && !out.contains(&name)
+                    && !out.iter().any(|(n, _)| *n == name)
                 {
-                    out.push(name);
+                    out.push((name, false));
                 }
             }
         }
@@ -1112,12 +1128,19 @@ fn pool<'a>(statements: &'a [&'a str], printed: &str, period: &str) -> Vec<&'a s
         .collect()
 }
 
-/// The one party `statements` name with the share `printed` of `period` (module doc).
-fn name_one(statements: &[&str], printed: &str, period: &str) -> Naming {
+/// The one party `statements` name with the share `printed` of `period` (module doc): a defined
+/// term's name, or a subject's when the sentence speaks of a customer or supplier
+/// ([`PARTY_CUES`]) or the name is an SEC filer's — never a region's or product line's share
+/// that happens to equal it.
+fn name_one(statements: &[&str], printed: &str, period: &str, registry: &Registry) -> Naming {
     let mut names: Vec<(String, String)> = Vec::new();
     for s in pool(statements, printed, period) {
-        for name in single_names(s, printed) {
-            if !names.iter().any(|(n, _)| name_key(n) == name_key(&name)) {
+        let low = s.to_ascii_lowercase();
+        let party_sentence = PARTY_CUES.iter().any(|c| low.contains(c));
+        for (name, defined) in single_names(s, printed) {
+            let party =
+                defined || party_sentence || matches!(registry.resolve(&name), Resolved::Filer(..));
+            if party && !names.iter().any(|(n, _)| name_key(n) == name_key(&name)) {
                 names.push((name, s.to_owned()));
             }
         }
@@ -1429,7 +1452,7 @@ pub fn drafts(
         if matches!(found, Party::Anonymous(_))
             && let Some(printed) = weight_fact.and_then(|f| f["text"].as_str())
         {
-            match name_one(&statements, printed, &claim.period) {
+            match name_one(&statements, printed, &claim.period, registry) {
                 Naming::None => {}
                 Naming::One(name, sentence) => {
                     found = Party::Named(name);

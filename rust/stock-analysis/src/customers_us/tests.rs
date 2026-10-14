@@ -1,8 +1,9 @@
 use serde_json::{Value, json};
 
 use super::{
-    Filer, NAMED_BY, Party, Registry, Resolved, concentration_facts, decimal, drafts, group_names,
-    kind_of, member_words, name_key, party, percent, sentence, single_names, statements,
+    Filer, NAMED_BY, Naming, Party, Registry, Resolved, concentration_facts, decimal, drafts,
+    group_names, kind_of, member_words, name_key, name_one, party, percent, sentence, single_names,
+    statements,
 };
 
 /// `tests/fixtures/customers_us`: cuts of nine real 10-Ks (2025–26: Qorvo, Lumentum, Super
@@ -418,10 +419,10 @@ fn naming_sentences() {
             "For 2025, Walmart, Inc. (\u{201c}Walmart\u{201d}), accounted for 24.2% of revenue.",
             "24.2"
         ),
-        ["Walmart, Inc."]
+        [("Walmart, Inc.".to_owned(), true)]
     );
     let apple = "In 2025, Apple accounted for approximately 22% of net revenue.";
-    assert_eq!(single_names(apple, "22"), ["Apple"]);
+    assert_eq!(single_names(apple, "22"), [("Apple".to_owned(), false)]);
     assert!(single_names(apple, "2").is_empty());
     assert!(
         single_names(
@@ -533,4 +534,30 @@ fn a_group_is_named_without_splitting_its_share() {
             .as_str()
             .is_some_and(|q| q.contains("Walmart") && q.contains("42%"))
     );
+}
+
+/// A subject is a party only when its sentence speaks of a customer or supplier or it is an SEC
+/// filer: a region's share equal to an anonymous customer's names no one.
+#[test]
+fn a_subject_needs_a_party_word_or_a_filer() {
+    let europe = ["In 2025, Europe accounted for 22% of net revenue."];
+    assert!(matches!(
+        name_one(&europe, "22", "2025-12-31", &Registry::default()),
+        Naming::None
+    ));
+    let registry = Registry::new([("Europe Corp".to_owned(), 7, Some("US-000000040".to_owned()))]);
+    assert!(matches!(
+        name_one(&europe, "22", "2025-12-31", &registry),
+        Naming::One(ref name, _) if name == "Europe"
+    ));
+    let customer = ["In 2025, sales to our customer Acme accounted for 22% of net revenue."];
+    assert!(matches!(
+        name_one(&customer, "22", "2025-12-31", &Registry::default()),
+        Naming::One(ref name, _) if name == "Acme"
+    ));
+    // Another year's sentence is not this year's.
+    assert!(matches!(
+        name_one(&customer, "22", "2024-12-31", &Registry::default()),
+        Naming::None
+    ));
 }
