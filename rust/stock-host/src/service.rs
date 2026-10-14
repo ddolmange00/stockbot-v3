@@ -1033,14 +1033,17 @@ impl HostService {
         Some(stock_runtime::human::LiveOn {
             venue: declared.venue.clone(),
             declaration_sha256: declared.declaration_sha256.clone(),
+            // An ON already in force for this declaration first, then the live execd's status.
             refused: enable
                 .then(|| {
-                    crate::live_on::refusal(
-                        &crate::live_on::status_file(&self.directory),
-                        account,
-                        declared,
-                        now.unix_ns,
-                    )
+                    crate::live_on::already_on(&self.directory, account, declared).or_else(|| {
+                        crate::live_on::refusal(
+                            &crate::live_on::status_file(&self.directory),
+                            account,
+                            declared,
+                            now.unix_ns,
+                        )
+                    })
                 })
                 .flatten(),
         })
@@ -1599,6 +1602,12 @@ impl HostService {
             link.connection_open = false;
             link.fault = Some(reason);
         }
+    }
+
+    /// Runtime: the new risk of `account`'s live `BUY`s handed off on today's KST trade date
+    /// (`DurableExecution::live_new_risk_today`, the Toss venue's measure).
+    pub fn live_new_risk_today(&self, account: &str, money_scale: u8, now: Time) -> Result<i128> {
+        self.durable.live_new_risk_today(account, money_scale, now)
     }
 
     /// Frames the live link's outbox still admits (§9-5); `None` without one.

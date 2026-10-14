@@ -5815,6 +5815,8 @@ fn a_live_account_plans_the_trigger_and_hands_it_off_limited_live() {
                 RunnerLiveAccount {
                     key: live_key(),
                     fees: fees(),
+                    order_notional_cap: Money::new(OPENING, 0).unwrap(),
+                    daily_new_risk_cap: Money::new(OPENING, 0).unwrap(),
                 },
                 time(day(8, 55, 0)),
             )
@@ -5876,7 +5878,16 @@ fn a_live_account_is_refused_as_a_paper_account_is() {
     let runner = rig.runner.as_mut().expect("runner");
     let admit = |runner: &mut Runner, runtime: &HostService, key: AccountKey, fees: FeeSchedule| {
         runner
-            .admit_live(runtime, RunnerLiveAccount { key, fees }, at)
+            .admit_live(
+                runtime,
+                RunnerLiveAccount {
+                    key,
+                    fees,
+                    order_notional_cap: Money::new(OPENING, 0).unwrap(),
+                    daily_new_risk_cap: Money::new(OPENING, 0).unwrap(),
+                },
+                at,
+            )
             .expect_err("refused")
             .to_string()
     };
