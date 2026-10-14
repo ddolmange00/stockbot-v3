@@ -345,6 +345,7 @@ fn publish_health(world: &mut World, observed_ns: i64, runtime_running: bool) {
             unrecognised_output: 0,
             exit_code: if running { None } else { Some(3) },
             fault: None,
+            adopted: None,
         },
         snapshot,
     };

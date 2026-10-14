@@ -295,6 +295,7 @@ impl Fixture {
                 unrecognised_output: 0,
                 exit_code: if runtime_running { None } else { Some(3) },
                 fault: None,
+                adopted: None,
             },
             snapshot: Some(snapshot),
         };

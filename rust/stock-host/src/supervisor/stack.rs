@@ -329,11 +329,26 @@ pub fn child_row(state_dir: &Path, child: Child, now_ns: i64) -> (Row, Option<Va
         ),
         None => detail,
     };
+    // A child the supervisor adopted (the live execd, `supervisor::adopt`):
+    // up while its control pipe is; not up, it is UNAVAILABLE with its code.
+    let adopted = body.pointer("/supervisor/adopted");
+    let detail = match adopted {
+        Some(adopted) => format!(
+            "{detail} adopted task={} control_connected={} status_file_age={}ms",
+            adopted["task"].as_str().unwrap_or("?"),
+            adopted["control_connected"] == Value::Bool(true),
+            adopted["status_file_age_ms"]
+                .as_i64()
+                .map_or_else(|| "?".to_string(), |age| age.to_string()),
+        ),
+        None => detail,
+    };
     let serving = stall.is_none()
         && body
             .get("snapshot")
             .is_some_and(|snapshot| health::child_serving(child, snapshot));
     let status: String = match declared {
+        _ if adopted.is_some() && !running => "UNAVAILABLE".to_string(),
         None if lifecycle.is_none() => "NO_SNAPSHOT".to_string(),
         None => "UNKNOWN_STATE".to_string(),
         Some(_) if !running => "EXITED".to_string(),
@@ -421,5 +436,61 @@ pub fn stack_report(
         observed_at_ns: now_ns,
         rows,
         documents,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An adopted live execd whose control pipe is not connected is
+    /// UNAVAILABLE — never green, never a missing row — and names its task
+    /// and its code.
+    #[test]
+    fn an_adopted_live_execd_that_is_not_up_is_unavailable() {
+        let dir = std::env::temp_dir().join(format!("stack-adopted-{}", std::process::id()));
+        let meta = health::ChildMeta {
+            observed_at_ns: 10,
+            running: false,
+            fault: Some(
+                "LIVE_EXECD_TASK_RUN_FAILED: schtasks /Run /TN STOCK-Live-execd exit \
+                 Some(1)"
+                    .to_string(),
+            ),
+            adopted: Some(health::AdoptedMeta {
+                task: "STOCK-Live-execd".to_string(),
+                control_connected: false,
+                status_file_age_ms: None,
+            }),
+            ..health::ChildMeta::default()
+        };
+        let document = health::ChildHealth {
+            service: Child::LiveExecd.code().to_string(),
+            supervisor: meta,
+            snapshot: None,
+        };
+        health::publish(
+            &dir,
+            Child::LiveExecd.file_name(),
+            &serde_json::to_vec(&document).unwrap(),
+        )
+        .unwrap();
+        let (row, _, ok) = child_row(&dir, Child::LiveExecd, 20);
+        assert_eq!(row.status, "UNAVAILABLE");
+        assert!(!ok);
+        assert!(
+            row.detail.contains("LIVE_EXECD_TASK_RUN_FAILED"),
+            "{}",
+            row.detail
+        );
+        assert!(
+            row.detail.contains("control_connected=false"),
+            "{}",
+            row.detail
+        );
+        // Every other child's document carries no `adopted` key at all.
+        let plain = serde_json::to_value(health::ChildMeta::default()).unwrap();
+        assert!(plain.get("adopted").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

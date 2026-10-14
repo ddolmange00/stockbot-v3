@@ -157,6 +157,22 @@ pub struct ChildMeta {
     pub exit_code: Option<i32>,
     /// Why the supervisor considers this child failed.
     pub fault: Option<String>,
+    /// A child the supervisor adopted rather than spawned (the live execd,
+    /// `supervisor::adopt`); absent for every other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adopted: Option<AdoptedMeta>,
+}
+
+/// What the supervisor knows of a child it adopted (`supervisor::adopt`): it
+/// started the child's task, not the process.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct AdoptedMeta {
+    /// The scheduled task that starts it.
+    pub task: String,
+    /// Its control pipe is connected now.
+    pub control_connected: bool,
+    /// Age of its own status file, ms; `None` when it cannot be read.
+    pub status_file_age_ms: Option<i64>,
 }
 
 /// `<state-dir>/health/<service>.json`.

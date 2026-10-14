@@ -160,6 +160,7 @@ fn a_disabled_venue_states_the_ledgers_on() {
         approved_at_ns: 7,
     });
     assert_eq!(on.approval, "ON");
+    assert_eq!(on.approval_code, None);
     assert_eq!(on.approval_command_id.as_deref(), Some("CMD-ON"));
     assert_eq!(on.approval_since_ns, Some(7));
     assert_eq!(on.state, LIVE_VENUE_DISABLED, "still disabled");
@@ -167,5 +168,21 @@ fn a_disabled_venue_states_the_ledgers_on() {
         reason: "locked".to_string(),
     });
     assert_eq!(unreadable.approval, "UNREADABLE");
+    assert_eq!(
+        unreadable.approval_code,
+        Some(super::super::live_approval::LIVE_APPROVAL_UNREADABLE)
+    );
     assert_eq!(unreadable.approval_command_id, None);
+    // An ON for another declaration reads OFF, and says why.
+    let changed = LiveVenueStatus::disabled("KR-LIVE-1", "LIVE_CLIENT_ABSENT", "no client")
+        .with_approval(&LiveApprovalRead::Off {
+            command_id: Some("CMD-ON".to_string()),
+            revoked_at_ns: None,
+            code: Some(crate::live_config::LIVE_APPROVAL_DECLARATION_CHANGED),
+        });
+    assert_eq!(changed.approval, "OFF");
+    assert_eq!(
+        changed.approval_code,
+        Some(crate::live_config::LIVE_APPROVAL_DECLARATION_CHANGED)
+    );
 }

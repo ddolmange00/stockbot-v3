@@ -11,6 +11,13 @@
 //! The runtime reaches it over a second pipe (`--live-pipe NAMESPACE
 //! --live-execd-sid SID`): its own durable session (`EXECUTION_LIVE`), the live
 //! accounts' frames alone; without the option nothing of it exists.
+//!
+//! The live execd runs as its own principal, so its scheduled task starts it
+//! (`--stockctl-config <stockctl.toml>`, `live_config::adopted_argv`) and
+//! stockctl adopts it: its requests and health travel the control pipe — the
+//! telemetry endpoint of its pipe namespace, served to the runtime's principal
+//! alone ([`control_pipe`]) — instead of stdin/stdout, and its stderr goes to
+//! rotated files in its own state directory (`logs/live-execd.log`).
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -110,7 +117,7 @@ enum DataCommand {
     Data { input: RuntimeInput },
 }
 
-const USAGE: &str = "usage: <service> <state-directory> --deployment MANIFEST [--authority-root PATH] [--session ID] [--pipe NAMESPACE --runtime-sid SID --execd-sid SID] [--shadow-config PATH --shadow-config-sha256 HASH] [--execd-role SHADOW|LIVE --shared-state PATH] [--live-pipe NAMESPACE --live-execd-sid SID]";
+const USAGE: &str = "usage: <service> <state-directory> --deployment MANIFEST [--authority-root PATH] [--session ID] [--pipe NAMESPACE --runtime-sid SID --execd-sid SID] [--shadow-config PATH --shadow-config-sha256 HASH] [--execd-role SHADOW|LIVE --shared-state PATH] [--live-pipe NAMESPACE --live-execd-sid SID] | stock-execd-live --stockctl-config <stockctl.toml>";
 
 struct Options {
     directory: PathBuf,
@@ -136,6 +143,9 @@ struct Options {
     /// The runtime's second pipe, to the live execd (`--live-pipe`,
     /// `--live-execd-sid`, with the runtime's own `--runtime-sid`).
     live_pipe: Option<PipeOptions>,
+    /// Started by its scheduled task (`--stockctl-config`): the live execd
+    /// stockctl adopts — control pipe, stderr to its own files.
+    adopted: bool,
 }
 struct PipeOptions {
     namespace: String,
@@ -144,7 +154,14 @@ struct PipeOptions {
 }
 
 fn options() -> Result<Options> {
-    let mut args = std::env::args().skip(1);
+    let (argv, adopted) = crate::live_config::adopted_argv(std::env::args().skip(1).collect())
+        .inspect_err(|error| {
+            eprintln!(
+                "{}",
+                serde_json::json!({"event": "LIVE_EXECD_TASK_REFUSED", "detail": error.to_string()})
+            );
+        })?;
+    let mut args = argv.into_iter();
     let directory = PathBuf::from(args.next().ok_or(HostError::Contract(USAGE))?);
     let mut session = DEFAULT_SESSION_ID.to_string();
     let mut namespace = None;
@@ -325,6 +342,11 @@ fn options() -> Result<Options> {
              --pipe, --runtime-sid and --execd-sid are required",
         ));
     }
+    if adopted && execd_role != ExecdRole::Live {
+        return Err(HostError::Contract(
+            "--stockctl-config starts the live execd role only",
+        ));
+    }
     Ok(Options {
         authority_root: authority_root.map_or_else(|| directory.clone(), PathBuf::from),
         directory,
@@ -338,6 +360,7 @@ fn options() -> Result<Options> {
         execd_role,
         shared_state,
         live_pipe,
+        adopted,
     })
 }
 
@@ -689,6 +712,27 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     if kind == ServiceKind::Surface {
         return surface(options).await;
     }
+    // A live execd its task started has no console: its stderr goes to
+    // rotated files in its own state directory before anything is said.
+    #[cfg(windows)]
+    let _stderr = if options.adopted {
+        Some(crate::supervisor::log_capture::install(
+            &crate::supervisor::config::LogConfig {
+                dir: options.directory.join("logs"),
+                stem: "live-execd".to_owned(),
+                max_bytes: 64 * 1024 * 1024,
+                keep: 14,
+            },
+        )?)
+    } else {
+        None
+    };
+    // A task starts at below-normal CPU, I/O and memory priority (a loop so
+    // started stalled before, `supervisor::scheduling`): raised to normal, as
+    // stockctl raises its own before its children inherit it.
+    if options.adopted {
+        eprintln!("{}", crate::supervisor::scheduling::normalize());
+    }
     // The live role is execd's, under the live image alone — and that image
     // runs nothing else: the cold-boot inventory tells the two execds apart by
     // image name (`safety::AuthorityRole::LiveExecd`).
@@ -744,6 +788,22 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         .as_ref()
         .filter(|_| live_role)
         .map(|pipe| pipe.execd_sid.clone());
+    // An adopted live execd's control channel: its own pipe's principals on
+    // the telemetry endpoint of its namespace.
+    let control = options
+        .pipe
+        .as_ref()
+        .filter(|_| live_role && options.adopted)
+        .map(|pipe| PipeOptions {
+            namespace: pipe.namespace.clone(),
+            runtime_sid: pipe.runtime_sid.clone(),
+            execd_sid: pipe.execd_sid.clone(),
+        });
+    if options.adopted && control.is_none() {
+        return Err(HostError::Contract(
+            "an adopted live execd needs its pipe for its control channel",
+        ));
+    }
     // Validate ACL/endpoints before creating state or claiming ownership. The
     // live execd's pipe serves the runtime's principal alone, by the OS's
     // word for the connected peer, not the ACL alone (HIGH-1).
@@ -849,7 +909,15 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     let _ = observe(&mut host, &deployment, now);
     let mut observed_connected = host.snapshot().execution_connected;
     let resample_ns = (deployment.max_age_ns() / 4).max(TICK.as_nanos() as i64);
-    let mut input = commands();
+    // An adopted live execd's requests and health travel its control pipe;
+    // every other process keeps stdin/stdout.
+    let (mut input, control_output) = match &control {
+        Some(control) => {
+            let (input, output) = control_pipe(control)?;
+            (input, Some(output))
+        }
+        None => (commands(), None),
+    };
     // The runtime's declared paper accounts (`shadow_config::RunnerPaper`),
     // stepped before each runner tick; `None` for a Shadow-only deployment.
     let mut runner_paper: Option<crate::shadow_config::RunnerPaper> = None;
@@ -1223,7 +1291,10 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     let mut last_ping = now.monotonic_ns;
     let mut transport_visit = Instant::now();
     let mut previous = String::new();
-    let output = health_output();
+    let output = match control_output {
+        Some(output) => output,
+        None => health_output(),
+    };
     // OPS-15: only the runtime writer owns telemetry. Every process boot is its own
     // sample series (`session:boot`): the soak reducer requires one boot with
     // sequence numbers from zero, monotonic time restarts with the process, and a
@@ -2027,10 +2098,22 @@ fn observe(host: &mut HostService, deployment: &Deployment, now: Time) -> Result
 
 // An absent/slow/broken health consumer cannot backpressure the execution loop.
 // Only observational snapshots may be dropped; IPC/outbox never uses this sink.
-struct HealthOutput(std::sync::mpsc::SyncSender<String>);
+enum HealthOutput {
+    /// stdout, the spawning supervisor's pipe.
+    Stdout(std::sync::mpsc::SyncSender<String>),
+    /// The adopted live execd's control pipe ([`control_pipe`]).
+    Control(mpsc::Sender<String>),
+}
 impl HealthOutput {
     fn publish(&self, value: String) {
-        let _ = self.0.try_send(value);
+        match self {
+            HealthOutput::Stdout(sink) => {
+                let _ = sink.try_send(value);
+            }
+            HealthOutput::Control(sink) => {
+                let _ = sink.try_send(value);
+            }
+        }
     }
 }
 fn health_output() -> HealthOutput {
@@ -2062,7 +2145,136 @@ fn health_output() -> HealthOutput {
             }
         }
     });
-    HealthOutput(send)
+    HealthOutput::Stdout(send)
+}
+
+/// The adopted live execd's control channel (module doc): the telemetry
+/// endpoint of its pipe namespace, under the two principals of its execution
+/// pipe, carrying the stdin/stdout line protocol one line per frame — a
+/// supervisor request in, a health snapshot out. The client must run as the
+/// runtime's principal (stockctl's), read by impersonation once it has
+/// written (HIGH-1): nothing it sent is taken, and nothing is answered,
+/// before. A snapshot too large for a frame is dropped (the sink is
+/// observational, as stdout's is); a broken connection is served again.
+#[cfg(windows)]
+fn control_pipe(options: &PipeOptions) -> Result<(mpsc::Receiver<Command>, HealthOutput)> {
+    use stock_ipc::{
+        Channel, DecodeEvent, Frame, Telemetry,
+        windows::{Endpoint, PipeIdentities},
+    };
+    let endpoint = Endpoint::<Telemetry>::new(&options.namespace)?;
+    let identities = PipeIdentities::from_sids(&options.runtime_sid, &options.execd_sid)?;
+    let expected = options.runtime_sid.clone();
+    let (commands, input) = mpsc::channel(16);
+    let (output, mut snapshots) = mpsc::channel::<String>(1);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    std::thread::Builder::new()
+        .name("control-pipe".into())
+        .spawn(move || {
+            runtime.block_on(async move {
+                let write_deadline = Duration::from_nanos(IPC_TIMEOUT_NS as u64);
+                let mut sequence = 0_u64;
+                let mut refused_named = false;
+                while !commands.is_closed() {
+                    let Ok(mut pipe) = endpoint.bind(&identities, IPC_TIMEOUT_NS) else {
+                        tokio::time::sleep(TICK).await;
+                        continue;
+                    };
+                    if pipe.connect().await.is_err() {
+                        tokio::time::sleep(TICK).await;
+                        continue;
+                    }
+                    let mut verified = false;
+                    loop {
+                        tokio::select! {
+                            decoded = pipe.read() => {
+                                let Ok(decoded) = decoded else { break; };
+                                if !verified {
+                                    let principal = pipe
+                                        .raw_handle()
+                                        .ok_or_else(|| {
+                                            std::io::Error::from(std::io::ErrorKind::NotConnected)
+                                        })
+                                        .and_then(stock_ipc::windows::pipe_client_user_sid);
+                                    if !principal.is_ok_and(|sid| sid == expected) {
+                                        if !refused_named {
+                                            refused_named = true;
+                                            eprintln!(
+                                                "{}",
+                                                serde_json::json!({
+                                                    "event": "CONTROL_PEER_REFUSED",
+                                                    "detail": "the control pipe's client does not \
+                                                               run as the runtime's principal; \
+                                                               not served",
+                                                })
+                                            );
+                                        }
+                                        break;
+                                    }
+                                    verified = true;
+                                    refused_named = false;
+                                }
+                                let mut rejected = false;
+                                for event in decoded {
+                                    match event {
+                                        DecodeEvent::Frame(frame) => {
+                                            match serde_json::from_slice::<Command>(frame.payload()) {
+                                                Ok(command) => {
+                                                    if commands.send(command).await.is_err() {
+                                                        return;
+                                                    }
+                                                }
+                                                Err(_) => eprintln!(
+                                                    "{}",
+                                                    serde_json::json!({
+                                                        "event": "CONTROL_REQUEST_REFUSED",
+                                                    })
+                                                ),
+                                            }
+                                        }
+                                        DecodeEvent::Reject(_) => {
+                                            rejected = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if rejected {
+                                    break;
+                                }
+                            }
+                            snapshot = snapshots.recv() => {
+                                let Some(snapshot) = snapshot else { return; };
+                                if !verified {
+                                    continue;
+                                }
+                                sequence = sequence.saturating_add(1);
+                                let Ok(frame) =
+                                    Frame::new(Channel::Telemetry, sequence, snapshot.as_bytes())
+                                else {
+                                    continue;
+                                };
+                                let written =
+                                    tokio::time::timeout(write_deadline, pipe.write_frame(&frame))
+                                        .await;
+                                if !matches!(written, Ok(Ok(()))) {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        })?;
+    Ok((input, HealthOutput::Control(output)))
+}
+
+#[cfg(not(windows))]
+fn control_pipe(_: &PipeOptions) -> Result<(mpsc::Receiver<Command>, HealthOutput)> {
+    Err(HostError::Contract(
+        "the live execd's control pipe requires Windows",
+    ))
 }
 
 enum PipeEvent {

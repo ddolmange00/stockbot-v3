@@ -2643,6 +2643,37 @@ fn the_live_tables_need_the_isolated_identity_and_turn_nothing_on() {
         "{live_execd:?}"
     );
     assert!(live_execd.state_dir.ends_with(deploy::LIVE_EXECD_STATE_DIR));
+    // Adopted, not spawned: its task, its control pipe's namespace and the
+    // principal that must own it.
+    assert_eq!(live_execd.task, deploy::LIVE_EXECD_TASK);
+    assert_eq!(live_execd.sid, sid);
+    // Its task definition: UTF-16 with its BOM, the live principal, the
+    // runtime's principal read+execute only, one fixed action.
+    let task = std::fs::read(world.out().join(deploy::LIVE_EXECD_TASK_FILE)).expect("task xml");
+    assert_eq!(&task[..2], &[0xFF, 0xFE], "UTF-16 LE with its BOM");
+    let units: Vec<u16> = task[2..]
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    let task = String::from_utf16(&units).expect("utf-16");
+    assert!(task.contains(&format!("<UserId>{sid}</UserId>")), "{task}");
+    assert!(task.contains("<LogonType>Password</LogonType>"), "{task}");
+    assert!(task.contains("<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>"));
+    assert!(task.contains("(A;;FRFX;;;S-1-"), "{task}");
+    assert!(
+        !task.contains("FW"),
+        "nobody but Administrators/SYSTEM may change it"
+    );
+    assert!(task.contains("stock-execd-live.exe</Command>"), "{task}");
+    assert!(
+        task.contains("<Arguments>--stockctl-config &quot;"),
+        "the one fixed argument: {task}"
+    );
+    assert!(task.contains(deploy::STOCKCTL_FILE), "{task}");
+    assert!(
+        !task.contains("--shadow-config-sha256"),
+        "nothing that moves with a release"
+    );
     let live_args = args(&live_execd.args);
     let pair = |args: &[&str], flag: &str| {
         args.windows(2)
@@ -2672,6 +2703,11 @@ fn the_live_tables_need_the_isolated_identity_and_turn_nothing_on() {
         pair(&runtime_args, "--live-pipe"),
         pair(&live_args, "--pipe"),
         "the runtime opens the pipe the live execd serves"
+    );
+    assert_eq!(
+        pair(&live_args, "--pipe").as_deref(),
+        Some(live_execd.pipe_namespace.as_str()),
+        "stockctl's control pipe is the live execd's own namespace"
     );
     let first = Config::parse(
         &std::fs::read_to_string(world.out().join(deploy::FIRST_BOOT_FILE)).expect("first boot"),

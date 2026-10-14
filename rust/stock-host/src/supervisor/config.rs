@@ -217,13 +217,19 @@ pub struct BrokerViewConfig {
 /// `[live_execd]`: the live accounts' execd (`stock-execd-live.exe`, the
 /// execd image under its own name, run with `--execd-role live`).
 ///
-/// It owns execution state — its own `execution.sqlite` in its own state
-/// directory — so it is parented like execd: started right after execd and
-/// held to the same execution-handshake gate (its link to the runtime's live
-/// pipe), told `DRAIN` with execd and `STOP` with it once settled — a working
-/// protective sell is left working, as execd's are — and a restart budget it
-/// spends takes the platform down like execd's would. Its arguments pass
-/// through unparsed after its own state directory.
+/// It runs as its own Windows principal (`sid`, safety audit HIGH-1), which
+/// `stockctl` — running as the runtime's — cannot start a process as. So it
+/// is **adopted**, not spawned: its scheduled task (`task`, registered at
+/// install with that account's credentials, typed by the owner) starts it as
+/// `stock-execd-live.exe --stockctl-config <this file>`, and it reads its
+/// state directory and arguments from this table. `stockctl` runs and ends the
+/// task through Task Scheduler, speaks to the process over the control pipe of
+/// `pipe_namespace` (requests in, health out — its stdin/stdout protocol, one
+/// line per frame), never opens or terminates the process, and never lets it
+/// block or fail the platform: not up, it is a red health row with its reason
+/// and the live accounts stay unavailable (`crate::supervisor`, "The live
+/// execd"). `exe` and `args` are what the task's process reads; the
+/// supervisor passes neither.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LiveExecdConfig {
@@ -233,9 +239,17 @@ pub struct LiveExecdConfig {
     /// Its own state directory (absolute) — never the supervisor's: two
     /// execds never share an execution file or a process lock.
     pub state_dir: PathBuf,
-    /// Arguments appended after its state directory.
+    /// Arguments after its state directory, as the task's process reads them.
     #[serde(default)]
     pub args: Vec<String>,
+    /// Its scheduled task's full path (`\STOCK\STOCK Live execd`).
+    pub task: String,
+    /// Its pipe namespace (`<identities.pipe_namespace>-live`): the control
+    /// channel is that namespace's telemetry endpoint.
+    pub pipe_namespace: String,
+    /// Its own principal (`identities.live_execd_sid`): the control pipe is
+    /// served only by a process running as it (the pipe object's owner).
+    pub sid: String,
 }
 
 /// `[collector]`: the `stock-stream.exe` child.
@@ -338,10 +352,22 @@ impl Config {
                 return Err("[log] keep must be at least 1".to_string());
             }
         }
-        if let Some(live) = &self.live_execd
-            && !live.state_dir.is_absolute()
-        {
-            return Err("[live_execd] state_dir must be an absolute path".to_string());
+        if let Some(live) = &self.live_execd {
+            if !live.state_dir.is_absolute() {
+                return Err("[live_execd] state_dir must be an absolute path".to_string());
+            }
+            if !live.task.starts_with('\\') || live.task.trim() != live.task {
+                return Err(
+                    "[live_execd] task must be the scheduled task's full path (`\\Folder\\Name`)"
+                        .to_string(),
+                );
+            }
+            if live.pipe_namespace.trim().is_empty() {
+                return Err("[live_execd] pipe_namespace must not be blank".to_string());
+            }
+            if !live.sid.starts_with("S-1-") {
+                return Err("[live_execd] sid must be a numeric Windows SID".to_string());
+            }
         }
         if self.legacy_markers.iter().any(|m| m.trim().is_empty()) {
             return Err("legacy_markers must not contain a blank fragment".to_string());

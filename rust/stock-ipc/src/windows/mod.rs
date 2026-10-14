@@ -182,6 +182,12 @@ impl<C: ChannelKind> Client<C> {
     /// Verify the server as well: an attacker cannot squat on a missing pipe
     /// and manufacture successful application receipts for the human writer.
     pub fn peer_user_sid(&self) -> io::Result<String> {
+        process_user_sid(Some(self.peer_process_id()?))
+    }
+
+    /// The connected server's process id, as the OS reports it — for display
+    /// (a process of another account may not be opened by this one).
+    pub fn peer_process_id(&self) -> io::Result<u32> {
         use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
         let handle = self
             .raw_handle()
@@ -191,7 +197,7 @@ impl<C: ChannelKind> Client<C> {
         if unsafe { GetNamedPipeServerProcessId(handle, &mut pid) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        process_user_sid(Some(pid))
+        Ok(pid)
     }
 }
 
