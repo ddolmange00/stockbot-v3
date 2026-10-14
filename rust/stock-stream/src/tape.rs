@@ -1696,7 +1696,8 @@ impl Tape {
             open_ns
         };
         // Where paging may stop: that reach for a first contact, the newest row
-        // held for a live lane (one page, unless it was away longer).
+        // held for a live lane (one page, unless it was away longer; past the
+        // page cap it pages on toward the open as a first contact, below).
         let floor = match lane.state {
             LaneState::Backfilling => reach_ns,
             LaneState::Live => lane.rows.keys().next_back().copied().unwrap_or(open_ns),
@@ -1809,8 +1810,21 @@ impl Tape {
                 }
             }
         }
+        // A live lane away longer than the page cap (US: 6 pages, 720 minutes) did not page back
+        // to the newest minute it held: the minutes between were not received, and writing the
+        // newer ones would make their bars — and a coverage statement — claim them (a bar proves
+        // every minute before it, `crate::rest_coverage`). It pages on toward the open from this
+        // page's oldest as a first contact does, writing nothing until it has.
+        let reached_floor = rows
+            .iter()
+            .map(|row| row.start_ns)
+            .min()
+            .is_some_and(|oldest| oldest <= floor);
         let session = self.session.clone();
         let lane = self.lanes.entry(instrument.clone()).or_default();
+        if lane.state == LaneState::Live && !reached_open && !reached_floor {
+            lane.state = LaneState::Backfilling;
+        }
         let mut ext_rows = 0_usize;
         for row in rows {
             // Every session's minute is held (the KR turnover chain runs
