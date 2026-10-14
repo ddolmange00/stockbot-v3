@@ -10526,3 +10526,24 @@ fn a_persons_add_below_the_average_is_not_withdrawn_out_of_profit() {
         under.outputs
     );
 }
+
+/// Lead 6e 10-15: a person's add is none of the system's adds — out of the 3-add cap and of the
+/// x0.5's previous leg (`PyramidBook`). 50 at 1,450 filled on 100 at 1,500: the book still counts
+/// no add and no last add, the base the entry's 100.
+#[test]
+fn a_persons_filled_add_is_out_of_the_systems_add_count() {
+    let (mut h, lot) = parity();
+    open_gates(&mut h, INSTRUMENT);
+    let at = h.at(0, "10:00:00");
+    h.mark(INSTRUMENT, at, 1_450);
+    let (_, outcome) = h.human_add(&person_add(&lot, 50, 1_450), at + NS);
+    let add = sent_add(outcome);
+    h.submit(&add, at + 2 * NS);
+    h.fill(&add, "fill-person-add", 50, 1_450, at + 3 * NS);
+    assert_eq!(h.state(&lot).qty(), shares(150));
+    let book = h.state(&lot).pyramid_book().expect("the book");
+    assert_eq!(
+        (book.adds_taken, book.last_add_qty, book.base_qty),
+        (0, None, 100)
+    );
+}
