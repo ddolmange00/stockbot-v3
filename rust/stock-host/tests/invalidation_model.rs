@@ -57,7 +57,6 @@ use stock_domain::scenario::{
 };
 use stock_domain::time::{OrderingKey, Pit4};
 use stock_execution::{AccountKey, FeeSchedule, OrderEvent, PreflightQuote};
-use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::manage::{
     AccountGates, CancelReason, CandidateMove, Cause, EntryOpening, ExecutionFact, ForecastContext,
     HoldReason, InstrumentGates, ManageBatch, ManageGates, ManageOutput, ManageRuntime, Mark,
@@ -280,9 +279,6 @@ fn facts(at: i64, quote: Option<PreflightQuote>) -> InstrumentFacts {
         sector: None,
         family: Some(Family::F02BreakoutContinuation),
         hidden_gem_grade: None,
-        disclosure: DisclosureGate::Clear {
-            source: "KR/2026-09-18/1/fixture".into(),
-        },
         designation: DesignationGate::Clear { observed_ns: 0 },
         sizing: SizingContext::default(),
         macro_window: MacroDial::Inactive,
@@ -312,8 +308,6 @@ fn account() -> PlanAccount {
         paused: false,
         clock_blocks_new_risk: false,
         draining: false,
-        fresh_instruments: BTreeSet::from([INSTRUMENT.to_owned()]),
-        broker_truth: Default::default(),
         occupied_instruments: BTreeSet::new(),
         registered_intents: BTreeSet::new(),
         capital_base_evidence: Vec::new(),
@@ -618,7 +612,7 @@ fn trigger_plan(stop: i64, target: Option<i64>) -> PlanBatch {
         &market,
         policy.quote_max_age_ns,
         at,
-        &entry_gate::Raw::default(),
+        &entry_gate::raw_of(&market, at),
     );
     plan(
         &PlanInput {

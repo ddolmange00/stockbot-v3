@@ -13,16 +13,18 @@
 | `NOT_READY` | 정본이 값·조건·입력을 정의하지 않았거나 생산자/원천이 없어 구현하지 않았다 — 사유와 결정 주체를 적음 |
 | `DIFFERENT` | Rust 가 정본과 다르게 동작하고, 이 작업에서 바꾸지 않았다 — 차이와 유지 이유를 적음 |
 | `N/A` | Shadow 러너에 해당 없음(LIVE 전용 등) 또는 대상 패키지 없음 |
+| `RETIRED` | 정본이 폐지한 규칙 — 판단 표가 발화하지 않는다. 폐지 근거와 커밋을 적음(코드의 사유 철자는 옛 행 읽기용으로만 남는다) |
 
 ## 집계
 
 | 상태 | 건수 |
 |---|---|
 | PRESENT | 58 |
-| IMPLEMENTED | 38 (+ 측정 분류 1건 부분, 11.1) |
+| IMPLEMENTED | 37 (+ 측정 분류 1건 부분, 11.1) |
 | NOT_READY | 7 |
 | DIFFERENT (유지) | 5 |
 | N/A | 6 |
+| RETIRED | 1 (7.26, 2026-10-15) |
 | 합계 | 115 행 |
 
 > 2026-10-06 갱신(STR-28, `a690c3d7`, 정본 §7 보유 시간·고정 익절 폐지): §7 구조 손절선 사다리 절(7.40~7.49)을 더했다 — IMPLEMENTED 8 · NOT_READY 2(7.46 과열 조임 = 측정에서 이득 없음, 7.48 익절 귀속). 7.28·7.29 는 ACC 경로 폐지로 N/A. 1.0.0~1.3.0 lot 은 7.1~7.32 그대로.
@@ -167,7 +169,7 @@
 | 7.23 | attended 게이트(실자본 첫 ADD·news 청산·time-stop 관측) | §7-1 | — | N/A | 실자본(LIVE) 전용 |
 | 7.24 | 세션 창 KR 09:00~15:40 / US REGULAR, 장외 합성 청산 금지 | §7-1 | `manage.rs:2903` `manage_window` · `:2916` `matching_window` | PRESENT | |
 | 7.25 | US 관리: 같은 격자, 피라미딩·승격·재시나리오 off | §7-1 | `manage.rs:5493` (⑥.5 KR 만) | PRESENT | |
-| 7.26 | US 고유 단: 계획 target 도달 → 잔량 전량 | §7-1 | `manage.rs:5499-5530` bar_step "§7-1 US 관리" 블록(격자 평가 직후, ③ stop 다음·나머지 앞) · `early_exit` (`TARGET_REACHED`, `ExitRequested{TAKE_PROFIT}`) | IMPLEMENTED | 원본 13dc15eb `execution/us_shadow_book.py:2213-2257` (stop → target → 위임 격자 → 세션 time-stop). 레거시는 target 가격 체결로 기록했고 러너는 재량 `MARKET` 전량. **현재 활성 S04 팩토리는 `target = NONE` 이라 운영에선 발화 대상이 없다**(target 을 선언한 시나리오에서만). 골든: `tests/manage.rs` `a_kr_close_over_the_target_takes_neither_the_us_rung_nor_a_take_profit`(KR 은 target 위 종가에서도 아무것도 팔지 않음). US target 골든 `a_us_close_at_the_planned_target_sells_the_whole_lot_before_the_grid` · `the_us_target_exit_waits_for_fresh_truth_and_never_preempts_the_stop` 은 삭제됨 — `TARGET_REACHED` 폐기(고정 익절, 정민님 10-06; de 63912c25f: 판단 표가 발화하지 않고 `Cause::TargetReached` 는 옛 행 읽기용), TP sweep 2026-10-15 |
+| 7.26 | US 고유 단: 계획 target 도달 → 잔량 전량 | §7-1 | `manage.rs:5499-5530` bar_step "§7-1 US 관리" 블록(격자 평가 직후, ③ stop 다음·나머지 앞) · `early_exit` (`TARGET_REACHED`, `ExitRequested{TAKE_PROFIT}`) | RETIRED | **폐지(de 63912c25f, 리드 6e 10-15): 고정 익절 — 정민님 10-06 "시간·고정 익절 청산 없음, 구조로 관리"** · 원본 13dc15eb `execution/us_shadow_book.py:2213-2257` (stop → target → 위임 격자 → 세션 time-stop). 레거시는 target 가격 체결로 기록했고 러너는 재량 `MARKET` 전량. **현재 활성 S04 팩토리는 `target = NONE` 이라 운영에선 발화 대상이 없다**(target 을 선언한 시나리오에서만). 골든: `tests/manage.rs` `a_kr_close_over_the_target_takes_neither_the_us_rung_nor_a_take_profit`(KR 은 target 위 종가에서도 아무것도 팔지 않음). US target 골든 `a_us_close_at_the_planned_target_sells_the_whole_lot_before_the_grid` · `the_us_target_exit_waits_for_fresh_truth_and_never_preempts_the_stop` 은 삭제됨 — `TARGET_REACHED` 폐기(고정 익절, 정민님 10-06; de 63912c25f: 판단 표가 발화하지 않고 `Cause::TargetReached` 는 옛 행 읽기용), TP sweep 2026-10-15 |
 | 7.27 | US 고유 단: 보유 **세션** 수 time-stop | §7-1 | `bars_held` = 세션 수(양 시장 공통) | PRESENT | |
 | 7.31 | §4-1 J 피라미딩 파라미터 = 패키지 키(새 정책 버전·새 패키지 버전, 기존 lot 핀 유지, 리듀서 최대 3회 = 안전 상한) | §4-1 · §7-1 | 문법 `stock-strategy/src/policy_params.rs` `PositionGrammar::SwingV2`(`pyramid_arm_mfe_r`·`pyramid_max_adds` 1..=3·`pyramid_size_ratio` 0<v<1·`pyramid_conviction_min` 0<v≤3) · 정의 `registry/policy.rs` `SWING_PM_V2@1.0.0` · 패키지 `strategies/packages/S04_SWING_BREAKOUT/1.2.0`(position_policy 2.0.0) · 러너 `manage.rs` `swing_params`·`swing_watch`(conviction = forecast `add_thr`, ⑥ defer 도 같은 문턱 — Python `add_thr` 와 같음) | IMPLEMENTED | 값 = §7-1 리터럴 그대로라 거동 불변. 골든: `stock-strategy/tests/golden_pm_v2.rs`(1.0.0·1.1.0 package hash·fingerprint 고정, 1.2.0 = 1.1.0 + position_policy 만, 범위 경계, V1 본문의 V2 키 거부, 값 변경 = 새 fingerprint) · `stock-host/tests/manage.rs` `the_package_pyramid_values_reach_the_lattice` · `a_lot_far_from_every_level_decides_what_the_v1_lot_decides`. `the_declared_conviction_threshold_gates_the_add`(1.2/1.5 추가, 1.6 무추가)는 삭제됨 — K3 로 V1~V3 격자 불타기가 은퇴했고 구조 불타기(V4)는 lean 을 읽지 않음, TP sweep 2026-10-15 |
 | 7.32 | §4-1 K 집중관찰 구간: 레벨(H·X·leg·TP rung·트리거·존 경계) ± 근접폭 진입 시 `FOCUS_ENTER`, 문제 없으면 `FOCUS_EXIT` 만, ① 은 X 구간 안에서만 | §4-1 | 커널 `stock-position/src/policies/focus.rs` · 러너 `manage.rs` "Focus"(`focus_levels`·`observe_focus`·`in_invalidation_zone`, mark_step·bar_step) · 출력 `ManageOutput::Focus` → `TickReport::focus` · sidecar `focus`(빈 값 미기록) | IMPLEMENTED(부분) | 근접폭 = `focus_band_atr` × 진입 동결 D1 ATR(0.3 [U]), 양쪽 대칭·올림. 체결 틱은 진입만, 닫힌 트리거 봉 종가가 진입·이탈(경계 깜빡임 방지). 레벨: H = 현재 stop, X = 진입 동결 구조 레벨(S04 = 베이스 존 하단, STR-27 X 모델이 생산자를 대체할 자리), leg = PLANNED/WORKING 사다리, TP = 남은 다음 rung, 트리거 = 스타터 lot 의 계획 본진입. **NOT_READY 잔여**: 존 경계 레벨 생산자 없음(종류 자리만), leg·TP·트리거 근처의 "종류별 판단(상위 TF 조회)" 은 §4-1 이 규칙을 정의하지 않아 기록만(행동 없음), `FOCUS_ENTER/EXIT` 는 틱 리포트·sidecar 에만 있고 결정 테이프·내구 원장 행이 아니다(Shadow 측정 "집중관찰 진입 대비 행동률" 은 내구 기록 필요 — STR-27). ATR 없는 lot = 구간 없음. ③ 은 구간과 무관하게 매 체결 틱. 골든: `golden_focus.rs` 7 · `manage.rs` `a_print_enters_the_stop_zone_and_only_a_close_outside_leaves_it`(재시작 보존·V1 sidecar 불변) · `the_protective_stop_fires_on_a_mark_in_either_focus_state` · 7.17 골든 |

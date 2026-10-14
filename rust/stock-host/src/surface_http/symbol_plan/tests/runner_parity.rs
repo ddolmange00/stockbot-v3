@@ -45,7 +45,6 @@ use stock_strategy::registry::store::{ActiveMember, ActiveSet};
 use stock_strategy::{compile_and_lower, load_spkg};
 
 use super::*;
-use crate::composition::disclosure::DisclosureGate;
 use crate::composition::manage::ViState;
 use crate::composition::plan::{
     DesignationGate, InstrumentFacts, MacroDial, PlanAccount, PlanMarket, PlanPolicy, SetupCapital,
@@ -227,9 +226,6 @@ fn runner_plan(source: &str, version: &str, data: &Value, nav: i64) -> StarterBa
                 sector: None,
                 family: Some(Family::F02BreakoutContinuation),
                 hidden_gem_grade: None,
-                disclosure: DisclosureGate::Clear {
-                    source: "KR/2026-09-18/1/fixture".into(),
-                },
                 designation: DesignationGate::Clear { observed_ns: 0 },
                 sizing: SizingContext::default(),
                 macro_window: MacroDial::Inactive,
@@ -259,8 +255,6 @@ fn runner_plan(source: &str, version: &str, data: &Value, nav: i64) -> StarterBa
         paused: false,
         clock_blocks_new_risk: false,
         draining: false,
-        fresh_instruments: BTreeSet::from([INSTRUMENT.to_owned()]),
-        broker_truth: Default::default(),
         occupied_instruments: BTreeSet::new(),
         registered_intents: BTreeSet::new(),
         capital_base_evidence: Vec::new(),
