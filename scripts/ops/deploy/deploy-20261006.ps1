@@ -55,7 +55,9 @@
                   and its inherited entries and is held to SYSTEM, Administrators, the runtime and the principal that
                   uses it (item B); every explicit write entry for Everyone, Authenticated Users, Users or Interactive
                   anywhere under C:\stock is removed and logged (its read+execute put back where the object inherits
-                  nothing), a named non-broad writer (CodexSandboxUsers in a venv) only warned (item C); then the
+                  nothing), a named non-broad writer (CodexSandboxUsers in a venv) only warned (item C); the live
+                  account read+execute on exactly the canonical lake root shadow_config.json names (outside
+                  C:\stock: its capital-action ledger and tape bars), no other entry there changed (item E); then the
                   whole tree read back - an explicit write grant to
                   Everyone, Authenticated Users, Users, Interactive or the live account outside its own directories,
                   or a writer of bin / deploy / state other than SYSTEM, Administrators, TrustedInstaller and the
@@ -2390,6 +2392,69 @@ function Protect-SecretFolder($Folder, [string]$Runtime, [string[]]$Keep) {
     }
 }
 
+# Item E (lead 6e 2026-10-14): the live execd reads the canonical lake the shadow config names (shadow_config.json
+# lake_root, what local.rs passes to host.enable_share_actions): its capital-action ledger - unreadable, every live
+# account reports CA_LEDGER_UNREADABLE and its pyramid adds are blocked - and its tape venues' bars (ShadowConfig::venue,
+# the same root). The lake lies outside C:\stock. Its account gets read+execute on exactly that root, inherited by
+# everything below it, and nothing else: icacls /grant:r replaces that account's own explicit grant there and no other
+# entry; inheritance is left as it is. Every entry for another principal, inherited ones included, as one sorted
+# signature (Get-OtherAces) - the read-back holds the root to the signature it had before the grant.
+function Get-OtherAces([string]$Path, [string]$Sid) {
+    $acl = [System.IO.Directory]::GetAccessControl($Path, [System.Security.AccessControl.AccessControlSections]::Access)
+    $sig = foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+        if ($rule.IdentityReference.Value -eq $Sid) { continue }
+        '{0}|{1}|{2}|{3}|{4}|{5}' -f $rule.IdentityReference.Value, $rule.AccessControlType, [int]$rule.FileSystemRights,
+            $rule.InheritanceFlags, $rule.PropagationFlags, $rule.IsInherited
+    }
+    return ((@($sig) | Sort-Object) -join "`n") + "`nprotected=$($acl.AreAccessRulesProtected)"
+}
+
+# Item E: the lake root's read for $Sid ((OI)(CI)RX, /grant:r), the other entries' signature taken first.
+function Grant-LakeRead([string]$Sid, [string]$Root, [string]$Who) {
+    Assert ([System.IO.Directory]::Exists($Root)) "the lake root $Root (shadow_config.json lake_root) does not exist"
+    if (-not [System.IO.Directory]::Exists($Root)) { return $null }
+    $before = Get-OtherAces $Root $Sid
+    Log "  $Who reads the lake root $Root (read+execute, inherited below; no other entry there changes - propagating to every file below may take minutes)"
+    Invoke-Icacls $Root @('/grant:r', "*${Sid}:(OI)(CI)RX")
+    return $before
+}
+
+# Item E: the read-back of one lake grant - $Sid's own explicit entry is read+execute, inherited by files and folders and
+# applying to the root, and writes nothing; every other entry is what it was before the grant ($Before, when this run
+# granted it); a folder one or two levels below that inherits nothing must grant $Sid read itself.
+function Test-LakeRead([string]$Sid, [string]$Root, [string]$Before, [string]$Who) {
+    $out = @()
+    if (-not [System.IO.Directory]::Exists($Root)) { return @("${Root}: the lake root $Who reads does not exist") }
+    $acl = [System.IO.Directory]::GetAccessControl($Root, [System.Security.AccessControl.AccessControlSections]::Access)
+    $own = @($acl.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]) |
+             Where-Object { $_.IdentityReference.Value -eq $Sid -and $_.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow })
+    $both = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+    $reads = @($own | Where-Object { (([long]([int]$_.FileSystemRights)) -band 0x1200A9) -eq 0x1200A9 -and $_.InheritanceFlags -eq $both -and
+                                     ($_.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -eq 0 })
+    if ($reads.Count -eq 0) { $out += "${Root}: $Who has no explicit inherited read+execute on the lake root" }
+    foreach ($r in $own) {
+        if ((([long]([int]$r.FileSystemRights)) -band $AclWriteMask) -ne 0) { $out += "${Root}: $Who may write the lake root ($($r.FileSystemRights)); read only was granted" }
+    }
+    if ($Before -and (Get-OtherAces $Root $Sid) -ne $Before) { $out += "${Root}: an entry for another principal changed beside $Who's grant" }
+    $dirs = New-Object System.Collections.ArrayList
+    try { $top = @([System.IO.Directory]::GetDirectories($Root)) } catch { return $out + @("security does not read: ${Root}: $($_.Exception.Message)") }
+    foreach ($t in $top) {
+        [void]$dirs.Add($t)
+        try { foreach ($c in [System.IO.Directory]::GetDirectories($t)) { [void]$dirs.Add($c) } }
+        catch { $out += "${t}: cannot be listed ($($_.Exception.Message))" }
+    }
+    foreach ($dir in $dirs) {
+        try {
+            $d = [System.IO.Directory]::GetAccessControl($dir, [System.Security.AccessControl.AccessControlSections]::Access)
+            if (-not $d.AreAccessRulesProtected) { continue }
+            $granted = @($d.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]) |
+                         Where-Object { $_.IdentityReference.Value -eq $Sid -and ((([long]([int]$_.FileSystemRights)) -band 0x1) -ne 0) })
+            if ($granted.Count -eq 0) { $out += "${dir}: inherits nothing from the lake root and grants $Who no read" }
+        } catch { $out += "security does not read: ${dir}: $($_.Exception.Message)" }
+    }
+    return $out
+}
+
 function Set-StockAcl($Ctx) {
     $LiveSid = $Ctx.LiveSid
     $Runtime = $Ctx.Runtime
@@ -2425,6 +2490,8 @@ function Set-StockAcl($Ctx) {
             if (Test-Path -LiteralPath $dir) { Invoke-Icacls $dir @('/grant:r', "*${PaperSid}:(OI)(CI)M") }
         }
     }
+    # Item E: the live account reads the canonical lake the shadow config names.
+    $Ctx.LakeBefore = Grant-LakeRead $LiveSid $Ctx.LakeRoot 'the live account'
     # Item C: the broad explicit write entries anywhere under C:\stock removed; item B: the secret folders, by what the
     # deployment names and what a name scan of C:\stock finds. One walk of the tree serves both.
     Log "scanning $StockRoot for broad write entries and secret folders (file names only) ..."
@@ -2487,6 +2554,8 @@ function Assert-StockAcl($Ctx) {
             }
         }
     }
+    # Item E: the live account's read of the canonical lake.
+    foreach ($p in @(Test-LakeRead $LiveSid $Ctx.LakeRoot $Ctx.LakeBefore 'the live account')) { [void]$problems.Add($p) }
     # Item B: the secret folders.
     $secrets = @(Get-SecretFolders $Ctx $scan.Secrets)
     foreach ($f in $secrets) {
@@ -2571,6 +2640,8 @@ function Step-P-LiveTask {
         LiveSid = $sid; Runtime = $runtime; TokenCaches = $caches; PaperSid = $paperSid
         PaperCaches = @(& $declaredPaths $shadow.paper 'token_cache_dir'); PaperEnvs = @(& $declaredPaths $shadow.paper 'env_file')
         LiveEnvs = @(& $declaredPaths $shadow.live 'env_file'); Secrets = @()
+        # Item E: the canonical lake the live execd reads (shadow_config.json lake_root), and its other entries before.
+        LakeRoot = [System.IO.Path]::GetFullPath(([string]$shadow.lake_root).Replace('/', '\')).TrimEnd('\'); LakeBefore = $null
     }
     # Its own state directory - the task's working directory (Task Scheduler refuses a task whose directory does not
     # exist) and where it writes execution.sqlite, its status file and logs\. Before re-audit 1a every account could
