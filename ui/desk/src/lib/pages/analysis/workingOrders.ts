@@ -95,6 +95,7 @@ export function modifyFieldsOf(
   o: WorkingOrder,
   qtyText: string,
   limitText: string,
+  band: { upper: string; lower: string } | null = null,
 ): { ok: true; fields: OrderFields; cut: boolean } | { ok: false; why: string } {
   const qty = qtyText.trim();
   const limit = limitText.trim();
@@ -109,6 +110,9 @@ export function modifyFieldsOf(
   if (limit !== '' && !(o.limit_price !== null && /^\d+(\.\d+)?$/.test(limit) && same(limit, o.limit_price))) {
     if (o.order_kind !== 'LIMIT') return { ok: false, why: '시장가 주문은 가격을 정정하지 않음' };
     if (!/^\d+(\.\d+)?$/.test(limit) || Number(limit) <= 0) return { ok: false, why: '새 지정가 — 0보다 큰 수' };
+    // 오늘 가격 제한폭 밖이면 새 주문이 거부돼 원주문만 사라진다 — 보내기 전에.
+    if (band && Number(limit) > Number(band.upper)) return { ok: false, why: `새 지정가가 오늘 상한가(${band.upper}) 위 — 새 주문이 거부돼 원주문만 사라진다` };
+    if (band && Number(limit) < Number(band.lower)) return { ok: false, why: `새 지정가가 오늘 하한가(${band.lower}) 아래 — 새 주문이 거부돼 원주문만 사라진다` };
     fields.limit_price = limit;
   }
   if (fields.qty === undefined && fields.limit_price === undefined) {

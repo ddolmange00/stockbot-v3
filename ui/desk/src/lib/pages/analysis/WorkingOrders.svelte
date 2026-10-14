@@ -8,6 +8,8 @@
    * - 정정은 원주문 취소 뒤 새 주문: 확정 전에 대기 순서를 잃는다는 것과 새 주문이 거부되면 주문이 없어진다는 것을 먼저 말한다.
    *   꺼진 실거래 계좌에서는 새 주문이 나가지 못해 원주문만 사라지므로 정정을 잠근다(취소는 켜짐과 무관).
    * - 확정: Shadow · 모의 = 버튼, 실거래 = 밀어서 확정. 결과는 영수증(서버 phase · 러너의 처리 말)만 따른다 — 취소됐다고 미리 지우지 않는다.
+   * - 정정의 금액 재확인(D7, 리드 10-15): 원래 금액을 확인한 것이지 새 금액이 아니다 — 실거래에서 새 금액이 1억 원 이상이거나 화면이
+   *   원화 금액을 정하지 못하면 한 번 더(`confirm_high_value`). 새 지정가가 오늘 제한폭 밖이면 보내기 전에 막는다.
    */
   import { onDestroy } from 'svelte';
   import { reasonText } from '../../blank';
@@ -17,12 +19,15 @@
   import CommandReceipt from '../../shell/CommandReceipt.svelte';
   import { CommandSend } from '../../shell/commandSend.svelte';
   import SlideConfirm from '../../shell/SlideConfirm.svelte';
+  import { modifyNeedsAmountConfirm, type Market } from './orderTicket';
   import { modifyFieldsOf, offerOf, remainingOf, type WorkingOrder } from './workingOrders';
 
   let {
     orders,
     acct,
     liveOn,
+    market,
+    band,
     loaded,
   }: {
     /** 고른 계좌의 이 종목 미체결(장부 행 그대로의 순서). */
@@ -30,6 +35,9 @@
     acct: OrderAccount | null;
     /** 실거래 계좌가 켜져 있나(실거래 집행의 상태 그대로). */
     liveOn: boolean;
+    market: Market;
+    /** 오늘 가격 제한폭(서버 미리보기 — 국장, 알 때만). */
+    band: { upper: string; lower: string } | null;
     /** 계좌 장부를 한 번이라도 읽었나 — 아니면 "읽는 중". */
     loaded: boolean;
   } = $props();
@@ -50,7 +58,15 @@
   const last = $derived(sends[0]?.send ?? null);
 
   const picked = $derived(pick ? (orders.find((o) => o.intent_id === pick?.intent) ?? null) : null);
-  const mod = $derived(picked && pick?.action === 'ORDER_MODIFY' ? modifyFieldsOf(picked, qty, limit) : null);
+  const mod = $derived(picked && pick?.action === 'ORDER_MODIFY' ? modifyFieldsOf(picked, qty, limit, band) : null);
+  /** 정정의 새 금액 재확인이 필요한가(실거래 · 1억 원 이상 · 정하지 못하는 금액). */
+  const amountNeeded = $derived(!!(picked && acct && mod?.ok && modifyNeedsAmountConfirm(acct.lane, market, picked, mod.fields)));
+  let amountOk = $state(false);
+  $effect(() => {
+    // 칸 · 고른 주문이 바뀌면 금액 확인을 다시 받는다.
+    void [qty, limit, pick?.intent, pick?.action];
+    amountOk = false;
+  });
 
   function choose(o: WorkingOrder, action: Action): void {
     if (pick?.intent === o.intent_id && pick.action === action) {
@@ -83,6 +99,7 @@
     }
     if (acct.revision === null) return { ok: false, why: `현재 revision 값 없음 — ${reasonText(acct.revision_blank_reason)}` };
     if (mod && !mod.ok) return { ok: false, why: mod.why };
+    if (amountNeeded && !amountOk) return { ok: false, why: '새 금액을 한 번 더 확인한다' };
     if (reason.trim() === '') return { ok: false, why: '사유를 적는다(원장 옆 사유 기록에 남는다)' };
     if (!cmd.csrf_token) return { ok: false, why: reasonText(cmd.blank_reason) };
     return { ok: true, why: null };
@@ -100,7 +117,9 @@
       expected_revision: acct.revision,
       reason: reason.trim(),
       account: acct.account_id,
-      ...(pick.action === 'ORDER_MODIFY' && mod?.ok ? { payload: mod.fields } : {}),
+      ...(pick.action === 'ORDER_MODIFY' && mod?.ok
+        ? { payload: { ...mod.fields, ...(amountNeeded && amountOk ? { confirm_high_value: true as const } : {}) } }
+        : {}),
     });
   }
 
@@ -157,6 +176,9 @@
         <p class="sub">체결된 {picked.filled ?? '?'}주를 포함한 전체 수량 — 체결보다 많아야 한다</p>
       {/if}
       <label class="fld">사유<input bind:value={reason} maxlength={cmd?.limits.reason_max_chars ?? 500} placeholder={pick.action === 'ORDER_CANCEL' ? '왜 취소하는가' : '왜 정정하는가'} /></label>
+      {#if amountNeeded && mod?.ok}
+        <label class="check warn"><input type="checkbox" bind:checked={amountOk} /> 새 금액 확인 — {market === 'KR' ? `${mod.fields.qty ?? picked.qty}주 × ${mod.fields.limit_price ?? picked.limit_price}원 (1억 원 이상 · 또는 금액을 정하지 못함)` : '미장 주문은 원화 금액을 화면이 정하지 못해 한 번 더 확인'}</label>
+      {/if}
       {#if acct?.lane === 'LIVE'}
         {#key slideGen}
           <SlideConfirm label={`실거래 ${pick.action === 'ORDER_CANCEL' ? '취소' : '정정'} · ${acct.account_id}`} enabled={gate.ok || !!last?.fired} server={last?.server ?? null} onfire={fire} />
@@ -279,6 +301,12 @@
 
   .warn {
     color: var(--warn);
+  }
+
+  .check {
+    display: flex;
+    gap: 6px;
+    align-items: baseline;
   }
 
   .row2 {

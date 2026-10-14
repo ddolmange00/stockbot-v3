@@ -48,6 +48,7 @@
     TIF_WORD,
     VENUE_WORD,
     addRuleWhy,
+    bandWhy,
     fieldsOf,
     needsAmountConfirm,
     requiredStopOf,
@@ -273,6 +274,8 @@
     if (orderDraft.side === 'BUY' && !adding && acct.revision === null) return { ok: false, why: `현재 revision 값 없음 — ${reasonText(acct.revision_blank_reason)}` };
     const addWhy = addRuleWhy(draft, lot);
     if (addWhy) return { ok: false, why: addWhy };
+    const outside = bandWhy(orderDraft.type, orderDraft.limit, pv?.band ?? null);
+    if (outside) return { ok: false, why: outside };
     if (amountConfirmNeeded && !amountOk) return { ok: false, why: '금액을 한 번 더 확인한다' };
     if (reason.trim() === '') return { ok: false, why: '사유를 적는다(원장 옆 사유 기록에 남는다)' };
     if (!cmd.csrf_token) return { ok: false, why: reasonText(cmd.blank_reason) };
@@ -453,7 +456,7 @@
           {#if pv && orderDraft.side === 'BUY' && orderDraft.type === 'MARKET'}
             {@const mc = pv.market_ceiling}
             <!-- §9-3 H2 ②: 시장가 매수는 최대 체결가가 있는 지정가로 나간다 — 서버가 러너와 같은 함수로 낸 추정. -->
-            <p class="pr"><span>주문 방식</span><b>{mc ? `시장가 (최대 체결가 ≈ ${mc.ceiling}, +${mc.cap_pct}%)` : `시장가 — ${reasonText(pv.market_ceiling_blank_reason)}`}</b></p>
+            <p class="pr"><span>주문 방식</span><b>{mc ? `시장가 (최대 체결가 ≈ ${mc.ceiling}, +${mc.cap_pct}%${mc.at_upper ? ' · 상한가에서 멈춤' : ''})` : `시장가 — ${reasonText(pv.market_ceiling_blank_reason)}`}</b></p>
             {#if mc}<p class="sub">매도 1호가 {mc.basis.ask}{#if mc.basis.observed_at} · {kstStamp(mc.basis.observed_at, now.ms)}{/if} 기준 추정 — 러너가 주문을 낼 때 그때의 매도 1호가로 다시 정하고, 넘는 수량은 그 가격에 걸려 남는다(취소 · 정정 가능)</p>{/if}
           {/if}
           {#if pv && orderDraft.side === 'BUY' && !adding && orderDraft.playbook !== 'none'}
@@ -527,7 +530,7 @@
           </div>
         {/each}
 
-        <WorkingOrders orders={working} {acct} {liveOn} loaded={book !== null} />
+        <WorkingOrders orders={working} {acct} {liveOn} {market} band={pv?.band ?? null} loaded={book !== null} />
       </div>
     </section>
   {/if}

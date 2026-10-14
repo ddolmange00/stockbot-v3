@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { addRuleWhy, fieldsOf, linesOf, needsAmountConfirm, priceString, requiredStopOf, tifChoices, type Draft } from './orderTicket';
+import {
+  addRuleWhy,
+  bandWhy,
+  fieldsOf,
+  linesOf,
+  modifyNeedsAmountConfirm,
+  needsAmountConfirm,
+  priceString,
+  requiredStopOf,
+  tifChoices,
+  type Draft,
+} from './orderTicket';
 
 const buy: Draft = { market: 'KR', side: 'BUY', type: 'LIMIT', qty: '10', limit: '71200', stop: '68000', tp: '80000', tif: 'DAY', sellAll: false, playbook: 'none' };
 
@@ -82,5 +93,24 @@ describe('추가 매수(ADD, §9-3)', () => {
     expect(requiredStopOf(us, 'US')).toBe('123.45');
     expect(requiredStopOf('ADD_REFUSED: RISK_BUDGET: the stop - must rise to - or above first - x', 'KR')).toBeNull();
     expect(requiredStopOf('ADD_REFUSED: PLAN_LIVE: x', 'KR')).toBeNull();
+  });
+});
+
+describe('가격 제한폭 · 정정 금액 재확인(리드 10-15)', () => {
+  const band = { upper: '91000', lower: '49000' };
+  it('지정가가 오늘 제한폭 밖이면 보내기 전에 그 까닭', () => {
+    expect(bandWhy('LIMIT', '91100', band)).toContain('상한가(91000) 위');
+    expect(bandWhy('LIMIT', '48900', band)).toContain('하한가(49000) 아래');
+    expect(bandWhy('LIMIT', '70000', band)).toBeNull();
+    expect(bandWhy('MARKET', '99999', band)).toBeNull();
+    expect(bandWhy('LIMIT', '99999', null)).toBeNull();
+  });
+  it('정정은 새 금액으로 다시 확인 — 실거래 1억 원 이상 · 미장 · 값 없음', () => {
+    const order = { qty: '1000', limit_price: '70000' };
+    expect(modifyNeedsAmountConfirm('PAPER', 'KR', order, { qty: '5000' })).toBe(false);
+    expect(modifyNeedsAmountConfirm('LIVE', 'KR', order, { limit_price: '69000' })).toBe(false);
+    expect(modifyNeedsAmountConfirm('LIVE', 'KR', order, { qty: '1500' })).toBe(true);
+    expect(modifyNeedsAmountConfirm('LIVE', 'US', order, { qty: '2' })).toBe(true);
+    expect(modifyNeedsAmountConfirm('LIVE', 'KR', { qty: '10', limit_price: null }, { qty: '12' })).toBe(true);
   });
 });

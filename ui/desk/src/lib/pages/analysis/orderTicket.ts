@@ -190,3 +190,34 @@ export function requiredStopOf(cause: string, market: Market): string | null {
   const m = /^ADD_REFUSED: RISK_BUDGET: the stop \S+ must rise to (\d+) or above first\b/.exec(cause);
   return m ? rawDecimal(m[1], market === 'KR' ? 0 : 4) : null;
 }
+
+/**
+ * 지정가가 오늘 가격 제한폭 밖이면 그 한 줄 — 러너 · 사전 검사가 거부한다(de `LIMIT_ABOVE_UPPER_LIMIT` · `LIMIT_BELOW_LOWER_LIMIT`).
+ * 제한폭을 모르면(미장 · 기준가 미정 — 미리보기 `band` 없음) 말하지 않는다.
+ */
+export function bandWhy(type: OrderType, limitText: string, band: { upper: string; lower: string } | null): string | null {
+  if (type !== 'LIMIT' || !band) return null;
+  const limit = positive(limitText);
+  if (limit === null) return null;
+  if (limit > Number(band.upper)) return `지정가가 오늘 상한가(${band.upper}) 위 — 러너가 거부`;
+  if (limit < Number(band.lower)) return `지정가가 오늘 하한가(${band.lower}) 아래 — 러너가 거부`;
+  return null;
+}
+
+/**
+ * 정정의 금액 재확인(D7, 리드 10-15) — 원래 금액을 확인한 것이지 새 금액이 아니다: 실거래 계좌에서 새 전체 수량 × 새(또는 그대로인)
+ * 지정가가 1억 원 이상이거나, 화면이 원화 금액을 정하지 못하면(미장 · 값 없음) 한 번 더.
+ */
+export function modifyNeedsAmountConfirm(
+  lane: OrderAccount['lane'],
+  market: Market,
+  order: { qty: string | null; limit_price: string | null },
+  fields: { qty?: string; limit_price?: string },
+): boolean {
+  if (lane !== 'LIVE') return false;
+  if (market !== 'KR') return true;
+  const qty = Number(fields.qty ?? order.qty);
+  const price = Number(fields.limit_price ?? order.limit_price);
+  if (!(qty > 0) || !(price > 0)) return true;
+  return qty * price >= HIGH_VALUE_KRW;
+}

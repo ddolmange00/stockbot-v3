@@ -1733,3 +1733,46 @@ kind = "decision"
 severity = "info"
 measure = ["pm_events"]
 name_exempt = "사람 명령이 낸 취소 요청의 사유 철자(CancelRequest.reason · de 10-15) — 형제 HUMAN_CANCEL · HUMAN_MODIFY"
+
+# 사람 주문을 낼 수 없는 원인(de 감사 4 · 리드 10-15): 시장가 매수의 최대 체결가가 상한가에서 멈춤(682a4d5fa) · 손절 이탈로 보호 청산이 걸린 로트의
+# 추가 매수(c5561e508 · 574d33254) · 오늘 가격 제한폭 밖 지정가(de 다음 단위).
+
+[[reason]]
+code = "ASK_ABOVE_UPPER_LIMIT"
+ko = "매도 1호가가 오늘 상한가 위 — 시장가 매수를 내지 않음"
+detail = "이 가격으로는 살 수 없다 — 최대 체결가는 상한가에서 멈춘다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문을 낼 수 없는 원인 철자(de 감사 4 · 리드 10-15) — 원인은 `코드: 설명`, 형제 HUMAN_ORDER_UNPLACEABLE 의 원인들"
+
+[[reason]]
+code = "PROTECTION_DUE"
+ko = "손절을 이미 이탈해 보호 청산이 걸린 로트 — 추가 매수하지 않음"
+detail = "새 매수 1호가가 손절 이하이거나 앞서 이탈했다 — 보호 청산이 먼저"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문을 낼 수 없는 원인 철자(de 감사 4 · 리드 10-15) — 원인은 `코드: 설명`, 형제 HUMAN_ORDER_UNPLACEABLE 의 원인들"
+
+[[reason]]
+code = "LIMIT_ABOVE_UPPER_LIMIT"
+ko = "지정가가 오늘 상한가 위 — 주문을 내지 않음"
+detail = "가격 제한폭 밖 지정가는 사전 검사가 거부한다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문을 낼 수 없는 원인 철자(de 감사 4 · 리드 10-15) — 원인은 `코드: 설명`, 형제 HUMAN_ORDER_UNPLACEABLE 의 원인들"
+
+[[reason]]
+code = "LIMIT_BELOW_LOWER_LIMIT"
+ko = "지정가가 오늘 하한가 아래 — 주문을 내지 않음"
+detail = "가격 제한폭 밖 지정가는 사전 검사가 거부한다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문을 낼 수 없는 원인 철자(de 감사 4 · 리드 10-15) — 원인은 `코드: 설명`, 형제 HUMAN_ORDER_UNPLACEABLE 의 원인들"
