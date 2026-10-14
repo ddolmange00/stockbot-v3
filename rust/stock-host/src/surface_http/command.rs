@@ -1368,10 +1368,12 @@ impl Gate {
     /// may be sent). The account must be a `LIVE` order account the pipe
     /// serves. The OFF is a brake: nothing the runtime's health or rows say
     /// holds it back. The ON is a risk increase: offered only on what
-    /// [`release_block`] confirms, and then only while the live execd's status
-    /// file refuses nothing — read through the runtime's own reader
-    /// ([`crate::live_on::refusal`], deny-only), whose `CODE: detail` is this
-    /// block's reason, the same sentence the runtime refuses the ON with.
+    /// [`release_block`] confirms, then only while it is not already ON for
+    /// this declaration ([`crate::live_on::already_on`] — a second ON would
+    /// restart its "since") and the live execd's status file refuses nothing
+    /// ([`crate::live_on::refusal`], deny-only): the runtime's own readers in
+    /// the runtime's order, so this block's `CODE: detail` is the sentence the
+    /// runtime refuses the ON with.
     fn live_block(&self, kind: HumanCommandKind, account: &str, now: &Now) -> Option<Block> {
         if let Some(off) = self.off() {
             return Some(Block::NotAllowed(off));
@@ -1403,13 +1405,19 @@ impl Gate {
                 ));
             }
         };
-        crate::live_on::refusal(
-            &crate::live_on::status_file(&setup.config.state_dir),
-            account,
-            terms,
-            now.at_ns,
-        )
-        .map(Block::NotAllowed)
+        // The runtime's order: an ON already in force for this declaration
+        // (execd's own approval reader), then the live execd's status file.
+        let state_dir = &setup.config.state_dir;
+        crate::live_on::already_on(state_dir, account, terms)
+            .or_else(|| {
+                crate::live_on::refusal(
+                    &crate::live_on::status_file(state_dir),
+                    account,
+                    terms,
+                    now.at_ns,
+                )
+            })
+            .map(Block::NotAllowed)
     }
 
     /// The ON / OFF rows of the live order account `account` (§9-2).
