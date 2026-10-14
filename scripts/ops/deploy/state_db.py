@@ -3,12 +3,13 @@
 
     C:\\stock\\venv-desk\\Scripts\\python.exe scripts\\ops\\deploy\\state_db.py <command> ...
 
-    backup   --state-dir D --out-dir O --db NAME[=GEN] ... [--quick-check] [--copy-extra]
+    backup   --state-dir D --out-dir O --db [DIR/]NAME[=GEN] ... [--quick-check] [--copy-extra]
     verify   --manifest O\\backup_manifest.json
     restore  --manifest O\\backup_manifest.json --state-dir D --keep-current K
     generation --db PATH ...            (read-only open; prints {path: user_version})
     warm     --db PATH ...              (sequential read of each file; prints MB/s)
     count    --db PATH=TABLE[,TABLE] ... (read-only open; prints {path: {table: rows}})
+    checkpoint --db PATH                (read-write open of a STOPPED database: wal_checkpoint(TRUNCATE))
 
 ``backup`` uses SQLite's online backup API (``sqlite3.Connection.backup``) from a read-only
 source connection, so a reader beside it (the desk) is harmless and the copy is one consistent
@@ -21,13 +22,25 @@ the file change counter), so the live file's digest is recorded beside it as
 ``source_sha256`` (and a non-empty ``-wal``'s as ``source_wal_sha256``), read before and after
 the copy - a source that moved in between is refused - for a resumed deploy to show the live
 files unchanged since the backup.
-An existing backup file is never overwritten.
+An existing backup file is never overwritten. ``DIR/NAME`` backs up ``NAME`` from the subdirectory
+``DIR`` of the state directory (execd's own, ``paper-execd``, item A): the copy and the manifest's
+``name`` stay ``NAME`` (every reader keys the manifest by file name) and the entry records ``dir``,
+where ``restore`` puts the file back.
 
-``restore`` puts each backup file back byte for byte. The files it replaces (the main file with
-its ``-wal``/``-shm``, i.e. the post-deploy state) are moved into ``--keep-current`` (same volume,
-a rename) and kept as evidence, never deleted; the copy goes through a sibling temporary file and
-``os.replace``. A process that still holds the database open makes the move fail (Windows sharing
-violation): stop it first; nothing is forced.
+``restore`` puts each backup file back byte for byte, where it was backed up from (its entry's
+``dir`` under the state directory, else the state directory itself). The files it replaces (the
+main file with its ``-wal``/``-shm``, i.e. the post-deploy state) are moved into
+``--keep-current`` (same volume, a rename) and kept as evidence, never deleted; the copy goes
+through a sibling temporary file and ``os.replace``. A process that still holds the database open
+makes the move fail (Windows sharing violation): stop it first; nothing is forced.
+
+``checkpoint`` (item A, the deploy's move of execd's ``execution.sqlite`` into its own directory)
+opens one database read-write while nothing else may hold it, runs ``PRAGMA
+wal_checkpoint(TRUNCATE)`` and closes it: every committed frame of its ``-wal`` is in the main
+file, so that file alone is the database and one rename moves it whole. Refused when the
+checkpoint reports the database busy (a reader or writer is open) or a frame left uncopied.
+It prints the main file's and the ``-wal``'s SHA-256 before, the main file's after, and whether a
+``-wal`` / ``-shm`` is left (empty) beside it.
 
 Exit: 0 ok · 1 usage/precondition refused · 2 a check failed · 3 an I/O step failed.
 Prints one JSON document on stdout. Reads no env file and no credential.
@@ -97,8 +110,13 @@ def cmd_backup(args: argparse.Namespace) -> int:
     state = Path(args.state_dir)
     out = Path(args.out_dir)
     wanted: list[tuple[str, int | None]] = []
+    folders: dict[str, str] = {}
     for item in args.db:
-        name, _, gen = item.partition("=")
+        spec, _, gen = item.partition("=")
+        folder, _, name = spec.replace("\\", "/").rpartition("/")
+        if name in folders:
+            return emit({"refused": f"{name} named twice"}, 1)
+        folders[name] = folder
         wanted.append((name, int(gen) if gen else None))
     out.mkdir(parents=True, exist_ok=True)
     manifest_path = out / MANIFEST
@@ -107,12 +125,12 @@ def cmd_backup(args: argparse.Namespace) -> int:
     for name, _ in wanted:
         if (out / name).exists():
             return emit({"refused": f"{out / name} exists; a backup is never overwritten"}, 1)
-        if not (state / name).is_file():
-            return emit({"refused": f"{state / name} is missing"}, 1)
+        if not (state / folders[name] / name).is_file():
+            return emit({"refused": f"{state / folders[name] / name} is missing"}, 1)
     # Generation guard before any byte is copied.
     generations = {}
     for name, expected in wanted:
-        found = user_version(state / name, immutable=False)
+        found = user_version(state / folders[name] / name, immutable=False)
         generations[name] = found
         if expected is not None and found != expected:
             return emit(
@@ -125,7 +143,7 @@ def cmd_backup(args: argparse.Namespace) -> int:
             )
     entries = []
     for name, _ in wanted:
-        source = state / name
+        source = state / folders[name] / name
         target = out / name
         source_digests = live_digests(source)
         started = time.monotonic()
@@ -150,6 +168,8 @@ def cmd_backup(args: argparse.Namespace) -> int:
             "user_version": user_version(target, immutable=True),
             "backup_seconds": round(backup_s, 1),
         }
+        if folders[name]:
+            entry["dir"] = folders[name]
         if entry["user_version"] != generations[name]:
             return emit({"failed": f"{name}: backup generation differs from source", "entry": entry}, 2)
         if args.quick_check:
@@ -216,9 +236,10 @@ def cmd_restore(args: argparse.Namespace) -> int:
             return emit({"failed": f"{backup} is missing or no longer matches its manifest digest"}, 2)
     for entry in manifest["databases"]:
         name = entry["name"]
-        target = state / name
+        home = state / entry["dir"] if entry.get("dir") else state
+        target = home / name
         backup = Path(entry["backup"])
-        wal = state / f"{name}-wal"
+        wal = home / f"{name}-wal"
         if (
             target.is_file()
             and target.stat().st_size == entry["size"]
@@ -227,13 +248,14 @@ def cmd_restore(args: argparse.Namespace) -> int:
         ):
             results.append({"name": name, "restored": False, "reason": "already identical"})
             continue
-        temporary = state / f".{name}.restore-tmp"
+        temporary = home / f".{name}.restore-tmp"
         try:
             # The files being replaced are the post-deploy state: moved aside whole (main file and
             # its -wal/-shm together, on the same volume, so nothing is copied), never deleted.
             keep.mkdir(parents=True, exist_ok=True)
+            home.mkdir(parents=True, exist_ok=True)
             for suffix in ("", "-wal", "-shm"):
-                current = state / f"{name}{suffix}"
+                current = home / f"{name}{suffix}"
                 if current.exists():
                     os.replace(current, keep / current.name)
             shutil.copyfile(backup, temporary)
@@ -308,13 +330,49 @@ def cmd_count(args: argparse.Namespace) -> int:
     return emit({"rows": found}, 0)
 
 
+def cmd_checkpoint(args: argparse.Namespace) -> int:
+    path = Path(args.db)
+    if not path.is_file():
+        return emit({"refused": f"{path} is missing"}, 1)
+    wal = path.with_name(path.name + "-wal")
+    shm = path.with_name(path.name + "-shm")
+    before_sha, before_wal = live_digests(path)
+    started = time.monotonic()
+    connection = sqlite3.connect(str(path), timeout=0, isolation_level=None)
+    try:
+        busy, log_frames, copied = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        journal = connection.execute("PRAGMA journal_mode").fetchone()[0]
+    finally:
+        connection.close()
+    document = {
+        "path": str(path),
+        "journal_mode": journal,
+        "busy": busy,
+        "wal_frames": log_frames,
+        "checkpointed": copied,
+        "seconds": round(time.monotonic() - started, 1),
+        "before_sha256": before_sha,
+        "before_wal_sha256": before_wal,
+        "after_sha256": sha256_of(path),
+        "wal_left_bytes": wal.stat().st_size if wal.exists() else None,
+        "shm_left": shm.exists(),
+    }
+    if busy != 0 or (log_frames not in (-1, 0) and copied != log_frames):
+        return emit({"failed": "the checkpoint did not complete (busy, or frames left)", **document}, 2)
+    if document["wal_left_bytes"]:
+        return emit({"failed": "a non-empty -wal is left beside the database", **document}, 2)
+    return emit(document, 0)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="state_db.py", description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     backup = sub.add_parser("backup")
     backup.add_argument("--state-dir", required=True)
     backup.add_argument("--out-dir", required=True)
-    backup.add_argument("--db", action="append", required=True, help="NAME or NAME=GENERATION")
+    backup.add_argument(
+        "--db", action="append", required=True, help="[DIR/]NAME or [DIR/]NAME=GENERATION"
+    )
     backup.add_argument("--quick-check", action="store_true")
     backup.add_argument("--copy-extra", action="store_true", help="also copy the small non-SQLite files")
     verify = sub.add_parser("verify")
@@ -333,6 +391,8 @@ def main(argv: list[str] | None = None) -> int:
     warm.add_argument("--db", action="append", required=True)
     count = sub.add_parser("count")
     count.add_argument("--db", action="append", required=True, help="PATH=TABLE[,TABLE...]")
+    checkpoint = sub.add_parser("checkpoint")
+    checkpoint.add_argument("--db", required=True)
     args = parser.parse_args(argv)
     try:
         return {
@@ -342,6 +402,7 @@ def main(argv: list[str] | None = None) -> int:
             "generation": cmd_generation,
             "warm": cmd_warm,
             "count": cmd_count,
+            "checkpoint": cmd_checkpoint,
         }[args.command](args)
     except (OSError, sqlite3.Error, ValueError) as exc:
         return emit({"error": f"{type(exc).__name__}: {exc}"}, 3)

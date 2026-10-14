@@ -142,10 +142,16 @@ impl DbFile {
     }
 }
 
-/// Opens `path` read-only (never creating it) and checks its generation.
-/// `Some(conn)` only for an `OK` file.
+/// Opens `db` of the state directory `dir` read-only (never creating it) and
+/// checks its generation. `Some(conn)` only for an `OK` file. `execution.sqlite`
+/// is execd's, in its own directory once deploy moved it there
+/// (`crate::deploy::execd_state_dir`, item A).
 pub fn open_checked(dir: &Path, db: &'static str, expected: i64) -> (DbFile, Option<Connection>) {
-    let path = dir.join(db);
+    let path = if db == EXECUTION_DB {
+        crate::deploy::execd_state_dir(dir).join(db)
+    } else {
+        dir.join(db)
+    };
     if !path.is_file() {
         return (
             DbFile::failed(

@@ -45,7 +45,11 @@
                   and the exported calendar against what exists - a conflict stops f with nothing changed
     g  warm       sequential read of runtime.sqlite and execution.sqlite; row counts of the tables the first start
                   rewrites
-    p  live-task  with [[live]] in deploy.toml: C:\stock under explicit ACEs (re-audit 1a: inheritance from C:\ off -
+    p  live-task  always: execd's files out of state into its own state\paper-execd (item A, Move-ExecdState: with the
+                  platform and the desk stopped, idempotent; execution.sqlite checkpointed, then one rename; its emptied
+                  -wal / -shm and paper_venue_status.json after it; a book in both places stops the step) - this
+                  release's execd runs there and refuses to start beside an unmoved file, and o / h check it first.
+                  With [[live]] in deploy.toml: C:\stock under explicit ACEs (re-audit 1a: inheritance from C:\ off -
                   Authenticated Users had modify on the whole tree): SYSTEM and Administrators full, the runtime's
                   principal (every \STOCK\ task's) modify, Users read+execute; the live execd's account read+execute
                   on bin and deploy, read on the files of state (runtime.sqlite, human.sqlite, their -wal/-shm,
@@ -129,7 +133,9 @@
   Rollback (-Rollback): REFUSED while a paper account holds a position or a working order, or while that cannot
   be read (paper-holding.ps1, SB-48 D1 2026-10-13; the restored databases would lose the lot) -> watchdog off ->
   desk_sections and desk_collect off -> desk stop -> stockctl stop (audited human
-  pipe, re-issued every 15 s while a stack process lives) -> DB restore from this run's backup -> the files of
+  pipe, re-issued every 15 s while a stack process lives) -> DB restore from this run's backup, each file where it was
+  backed up from (a backup taken before step p's move restores execution.sqlite into state, and execd's own
+  state\paper-execd goes aside with the post-deploy files) -> the files of
   -RollbackArchive (default archive-20261005: the 09-29 release as it served until 2026-10-04 - the generations
   this run's backup holds) -> its tasks as it holds them, re-registered from its XML (surface_refresh back,
   desk_sections and desk_collect absent) -> m and n
@@ -334,6 +340,10 @@ $LiveDeclared = (Test-Path -LiteralPath $OperatorToml) -and
                 [regex]::IsMatch((Get-Content -Raw -LiteralPath $OperatorToml), '(?m)^\s*\[\[live\]\]\s*$')
 if ($LiveDeclared) { $Exes += 'stock-execd-live' }
 $LiveExecdState = Join-Path $State 'live-execd'
+# Item A (lead 6e 2026-10-14): execd's own state directory (deploy.rs PAPER_EXECD_STATE_DIR) - its execution.sqlite,
+# process lock and paper_venue_status.json. stockctl.toml execd_state_dir starts it there; step p moves an install's
+# files in (Move-ExecdState); execd refuses to start while execution.sqlite still lies in state (EXECD_STATE_NOT_MOVED).
+$PaperExecdState = Join-Path $State 'paper-execd'
 # Re-audit 4: how long Stop-LiveTask waits for a live BUY whose cancel is in flight before it ends the task (stockctl's
 # own wait is live_config::LIVE_BUY_CANCEL_GRACE, the same minute).
 $LiveBuyCancelGraceSeconds = 60
@@ -574,14 +584,28 @@ function Get-HealthRows {
     return $result.Text
 }
 
+# Item A: where a state database is, relative to state - execution.sqlite in execd's own directory once step p moved
+# it there (deploy.rs execd_state_dir, the readers' rule), else in state (an install not moved yet); every other
+# directly in state.
+function Get-StateDbRel([string]$Name) {
+    if ($Name -eq 'execution.sqlite' -and (Test-Path -LiteralPath (Join-Path $PaperExecdState $Name) -PathType Leaf)) {
+        return "paper-execd\$Name"
+    }
+    return $Name
+}
+
+function Get-StateDbPath([string]$Name) {
+    return (Join-Path $State (Get-StateDbRel $Name))
+}
+
 function Get-Generations {
     $dbArgs = @($StateDbPy, 'generation')
-    foreach ($name in $StateDbs.Keys) { $dbArgs += @('--db', (Join-Path $State $name)) }
+    foreach ($name in $StateDbs.Keys) { $dbArgs += @('--db', (Get-StateDbPath $name)) }
     $result = Invoke-Native $VenvPy $dbArgs
     Assert ($result.ExitCode -eq 0) "generation read failed: $($result.Text)"
     $doc = $result.Text | ConvertFrom-Json
     $out = @{}
-    foreach ($name in $StateDbs.Keys) { $out[$name] = $doc.generations.(Join-Path $State $name) }
+    foreach ($name in $StateDbs.Keys) { $out[$name] = $doc.generations.(Get-StateDbPath $name) }
     return $out
 }
 
@@ -1623,9 +1647,18 @@ function Step-D-Backup {
             # sha256 is the copy's: the backup API writes the copy's own header (the file change counter), so it
             # never equals the source. source_sha256 / source_wal_sha256 are the live files as the backup read them.
             Assert ($null -ne $db.source_sha256) "$manifest has no source_sha256 (written before state_db.py recorded the live files): it cannot show $($db.name) unchanged - move that backup aside and run d again"
-            $live = Get-Sha (Join-Path $State $db.name)
-            $wal = (Join-Path $State $db.name) + '-wal'
+            $path = Get-StateDbPath $db.name
+            $live = Get-Sha $path
+            $wal = $path + '-wal'
             $liveWal = if ((Test-Path -LiteralPath $wal -PathType Leaf) -and (Get-Item -LiteralPath $wal).Length -gt 0) { Get-Sha $wal } else { $null }
+            # Item A: step p moved execution.sqlite into execd's own directory after this backup, its -wal checkpointed
+            # into it first - the same database, other bytes. Its move record says what it found and what it left.
+            $moved = (Get-DeployState).execd_state_moved
+            $sameMoved = $db.name -eq 'execution.sqlite' -and -not $db.dir -and $moved -and
+                         [string]$moved.source_sha256 -eq [string]$db.source_sha256 -and
+                         [string]$moved.source_wal_sha256 -eq [string]$db.source_wal_sha256 -and
+                         [string]$moved.moved_sha256 -eq $live -and $null -eq $liveWal
+            if ($sameMoved) { Log "  $($db.name): moved into $PaperExecdState by step p since the backup (checkpointed; the move record matches)"; continue }
             Assert ($live -eq $db.source_sha256 -and $liveWal -eq $db.source_wal_sha256) "$($db.name) changed since the backup in $BackupDir (move that backup aside and run d again)"
         }
         $v = Invoke-Native $VenvPy @($StateDbPy, 'verify', '--manifest', $manifest)
@@ -1644,13 +1677,15 @@ function Step-D-Backup {
         Log ("  {0}: generation {1} -> release {2}" -f $name, $found, $release[$name])
     }
     $need = 0
-    foreach ($name in $StateDbs.Keys) { $need += (Get-Item (Join-Path $State $name)).Length }
+    foreach ($name in $StateDbs.Keys) { $need += (Get-Item (Get-StateDbPath $name)).Length }
     $free = (Get-PSDrive -Name ($StockRoot.Substring(0, 1))).Free
     Assert ($free -gt (2 * $need + 5GB)) ("free {0:n1} GB < 2 x {1:n1} GB + 5 GB" -f ($free / 1GB), ($need / 1GB))
     $started = Get-Date
     $dbArgs = @($StateDbPy, 'backup', '--state-dir', $State, '--out-dir', $BackupDir, '--quick-check', '--copy-extra')
-    # The generation each file has now: state_db.py refuses the copy if it moved before the copy began.
-    foreach ($name in $StateDbs.Keys) { $dbArgs += @('--db', "$name=$($now[$name])") }
+    # The generation each file has now: state_db.py refuses the copy if it moved before the copy began. Item A: a file
+    # in execd's own directory is named by its folder too (paper-execd/execution.sqlite) - the manifest keeps the name
+    # and records the folder, where a restore puts it back.
+    foreach ($name in $StateDbs.Keys) { $dbArgs += @('--db', ("{0}={1}" -f (Get-StateDbRel $name).Replace('\', '/'), $now[$name])) }
     $dbArgs += @('--db', 'human.sqlite')
     # The desk live-view cache: v1 until the collector writes live_view.v2.sqlite (10-level KR book, b7 2026-10-08);
     # back up whichever exists - a fresh install has no v2 yet, an upgraded one keeps the old v1 next to it.
@@ -1953,7 +1988,7 @@ function Step-F-Install {
 function Step-G-Warm {
     $started = Get-Date
     $dbArgs = @($StateDbPy, 'warm')
-    foreach ($name in $StateDbs.Keys) { $dbArgs += @('--db', (Join-Path $State $name)) }
+    foreach ($name in $StateDbs.Keys) { $dbArgs += @('--db', (Get-StateDbPath $name)) }
     $r = Invoke-Native $VenvPy $dbArgs
     Assert ($r.ExitCode -eq 0) "warm failed: $($r.Text)"
     foreach ($w in ($r.Text | ConvertFrom-Json).warmed) { Log ("  warmed {0} {1:n0} MB in {2} s" -f $w.path, ($w.bytes / 1MB), $w.seconds) }
@@ -1962,7 +1997,7 @@ function Step-G-Warm {
     # execution_would_submits; runtime 15 -> 16: runtime_heartbeat): their rows bound step h's migration, which
     # deploy init's rehearsal (a scratch directory) never timed. Reported, not fatal.
     $countArgs = @($StateDbPy, 'count',
-                   '--db', ((Join-Path $State 'execution.sqlite') + '=orders,execution_would_submits'),
+                   '--db', ((Get-StateDbPath 'execution.sqlite') + '=orders,execution_would_submits'),
                    '--db', ((Join-Path $State 'runtime.sqlite') + '=runtime_heartbeat'))
     $c = Invoke-Native $VenvPy $countArgs
     Log ("  rows the first start rewrites: {0}" -f $(if ($c.ExitCode -eq 0) { ($c.Text -replace '\s+', ' ').Trim() } else { "unavailable ($($c.Text))" }))
@@ -2066,6 +2101,7 @@ function Stop-FirstBoot([string]$Config) {
 function Invoke-FirstBoot {
     $want = Get-ReleaseGenerations
     Assert (Test-Path -LiteralPath $FirstBootCfg) "missing $FirstBootCfg (deploy init writes it, step f)"
+    Assert-ExecdStateMoved
     # This stockctl runs as this script does: its runtime's cutover inventory sees what this check sees.
     Assert-NoLegacyInterpreters 'first boot (step o)'
     $cfg = $FirstBootCfg.Replace('\', '/')
@@ -2257,10 +2293,11 @@ function Invoke-Icacls([string]$Path, [string[]]$Arguments) {
 # their -wal / -shm (SQLite opens a WAL file read-only through a read-only -shm while the runtime holds it; write on -shm
 # is not granted: a writer could corrupt the runtime's WAL index, and with the runtime down the read fails closed), and
 # hot_demand - modify on state\live-execd and on each [[live]] token cache directory. With
-# isolated_service_identity = true and identities.execd_sid an account (S-1-5-21-...), that account gets read+execute on
-# bin and deploy and modify on each [[paper]] token cache directory; its execution.sqlite stays in state, which stockctl
-# writes as the runtime's principal (the account is never granted write there: the live execd refuses a writer of state
-# other than SYSTEM, Administrators, TrustedInstaller and the runtime).
+# isolated_service_identity = true and identities.execd_sid an account (S-1-5-21-...), that account (the paper execd's)
+# gets read+execute on bin and deploy, read on the files of state as the live account has, modify on state\paper-execd -
+# execd's own state directory since item A, where its execution.sqlite lies - and on each [[paper]] token cache
+# directory, and read+execute on the canonical lake and each contest lake. It is never granted write on state itself:
+# the live execd refuses a writer of state other than SYSTEM, Administrators, TrustedInstaller and the runtime.
 #
 # Item B (lead 6e 2026-10-14): Users keep read+execute on the tree and the live account is a member of Users, so it
 # could read the paper broker's token (state\kis-paper\kis_token.paper.*.json) - paper and live credentials in one
@@ -2484,10 +2521,25 @@ function Set-StockAcl($Ctx) {
     if ($PaperSid) {
         Invoke-Icacls $Bin @('/grant:r', "*${PaperSid}:(OI)(CI)RX")
         Invoke-Icacls $DeployDir @('/grant:r', "*${PaperSid}:(OI)(CI)RX")
+        # Item A: an isolated paper execd writes in its own state directory alone - modify there (and on its token
+        # caches, Protect-SecretFolder) - and reads the files directly in state the way the live account does (the
+        # runtime's kill rows in runtime.sqlite and its -wal / -shm, hot_demand); never write on state itself, which the
+        # live execd holds to the runtime's writers (LIVE_INPUT_WRITABLE).
+        if (-not (Test-Path -LiteralPath $PaperExecdState)) {
+            Invoke-Change "create $PaperExecdState" { New-Item -ItemType Directory -Force -Path $PaperExecdState | Out-Null }
+        }
+        Invoke-Icacls $PaperExecdState @('/grant:r', "*${PaperSid}:(OI)(CI)M")
+        Invoke-Icacls $State @('/grant:r', "*${PaperSid}:(OI)(NP)R")
         # A [[paper]] token cache outside C:\stock: the paper account's modify, nothing else changed there (inside,
         # Protect-SecretFolder).
         foreach ($dir in @($Ctx.PaperCaches | Where-Object { -not (Test-PathUnder $_ @($StockRoot)) })) {
             if (Test-Path -LiteralPath $dir) { Invoke-Icacls $dir @('/grant:r', "*${PaperSid}:(OI)(CI)M") }
+        }
+        # It reads the canonical lake (capital actions, its tapes) and each paper contest's lake, as the live account
+        # does (item E's grant, the same rule).
+        $Ctx.PaperLakeBefore = @{}
+        foreach ($root in @(@($Ctx.LakeRoot) + @($Ctx.PaperLakes) | Select-Object -Unique)) {
+            $Ctx.PaperLakeBefore[$root] = Grant-LakeRead $PaperSid $root 'the paper account'
         }
     }
     # Item E: the live account reads the canonical lake the shadow config names.
@@ -2519,6 +2571,7 @@ function Assert-StockAcl($Ctx) {
     Log "reading back every ACL under $StockRoot ..."
     $scan = Get-TreeWriteGrants $StockRoot
     $liveOwn = @($LiveExecdState) + @($TokenCaches | Where-Object { Test-PathUnder $_ @($StockRoot) })
+    $paperOwn = @($PaperExecdState) + @($Ctx.PaperCaches | Where-Object { Test-PathUnder $_ @($StockRoot) })
     $inputs = @($Bin, $DeployDir, $State)
     $named = @{}
     foreach ($g in $scan.Grants) {
@@ -2526,6 +2579,9 @@ function Assert-StockAcl($Ctx) {
             [void]$problems.Add("$($g.Path): $($g.Sid) may write ($($g.Rights))")
         } elseif ($g.Sid -eq $LiveSid -and -not (Test-PathUnder $g.Path $liveOwn)) {
             [void]$problems.Add("$($g.Path): the live account may write outside its own directories ($($g.Rights))")
+        } elseif ($Ctx.PaperSid -and $g.Sid -eq $Ctx.PaperSid -and -not (Test-PathUnder $g.Path $paperOwn)) {
+            # Item A: the isolated paper account writes its own state directory and its token caches alone.
+            [void]$problems.Add("$($g.Path): the paper account may write outside its own directories ($($g.Rights))")
         } elseif (($AclTrustedSids + @($Runtime, $LiveSid)) -notcontains $g.Sid -and
                   ($inputs -contains $g.Path -or
                    (-not $g.IsDirectory -and $inputs -contains [System.IO.Path]::GetDirectoryName($g.Path)))) {
@@ -2556,6 +2612,20 @@ function Assert-StockAcl($Ctx) {
     }
     # Item E: the live account's read of the canonical lake.
     foreach ($p in @(Test-LakeRead $LiveSid $Ctx.LakeRoot $Ctx.LakeBefore 'the live account')) { [void]$problems.Add($p) }
+    if ($Ctx.PaperSid) {
+        # Item A: the isolated paper account - modify on its own state directory, read on the lakes it reads; its env
+        # files must be readable by it (outside C:\stock nothing is changed: a WARNING names what the owner must grant).
+        $own = if (Test-Path -LiteralPath $PaperExecdState) { @((Get-AclAllows $PaperExecdState $AclWriteMask).Allows | Where-Object { $_.Sid -eq $Ctx.PaperSid }) } else { @() }
+        if ($own.Count -eq 0) { [void]$problems.Add("${PaperExecdState}: the paper account may not write its own state directory") }
+        foreach ($root in @(@($Ctx.LakeRoot) + @($Ctx.PaperLakes) | Select-Object -Unique)) {
+            $before = if ($Ctx.PaperLakeBefore) { $Ctx.PaperLakeBefore[$root] } else { $null }
+            foreach ($p in @(Test-LakeRead $Ctx.PaperSid $root $before 'the paper account')) { [void]$problems.Add($p) }
+        }
+        foreach ($env in @($Ctx.PaperEnvs)) {
+            $reads = if (Test-Path -LiteralPath $env) { @((Get-AclAllows $env $AclReadMask).Allows | Where-Object { $_.Sid -eq $Ctx.PaperSid }) } else { @() }
+            if ($reads.Count -eq 0) { Log "  WARNING: ${env}: no entry lets the paper account ($($Ctx.PaperSid)) read its env file - an isolated paper execd reads it as that account (PAPER_ENV_MISSING otherwise)" }
+        }
+    }
     # Item B: the secret folders.
     $secrets = @(Get-SecretFolders $Ctx $scan.Secrets)
     foreach ($f in $secrets) {
@@ -2608,7 +2678,85 @@ function Assert-StockAcl($Ctx) {
     }
 }
 
+# Item A (lead 6e 2026-10-14): execd's files out of state into its own directory, $PaperExecdState - with the platform
+# and the desk stopped, idempotent, every run of step p (with [[live]] or without). execution.sqlite is checkpointed
+# first (state_db.py checkpoint: PRAGMA wal_checkpoint(TRUNCATE) on a database nothing holds), so the main file alone is
+# the database and ONE rename on one volume moves it whole. Moving it with its -wal and -shm would be three renames,
+# not atomic: a crash between them parts committed WAL frames from their database (lost, or replayed into the wrong
+# file). The emptied -wal and the derived -shm, when SQLite leaves them, follow it; a run interrupted after the rename
+# leaves only those, and the next run moves them (execd refuses to start while any lies in state). Then
+# paper_venue_status.json; the process lock STOCK_EXECD.lock stays (no process holds it, the new execd keeps its own).
+# What it found and left is recorded (deploy-state.json execd_state_moved): step d's resume check reads it - the bytes
+# differ after a checkpoint, the database does not. An execution.sqlite in both places stops the step: nothing is
+# chosen between two books. -WhatIf says what it would do and moves nothing.
+# Rollback: Invoke-Rollback restores the pre-deploy backup where it was taken (state for a backup taken before this
+# move) and moves $PaperExecdState aside with the post-deploy files.
+function Move-ExecdState {
+    $main = Join-Path $State 'execution.sqlite'
+    $target = Join-Path $PaperExecdState 'execution.sqlite'
+    $hasMain = Test-Path -LiteralPath $main -PathType Leaf
+    $hasTarget = Test-Path -LiteralPath $target -PathType Leaf
+    $companions = @('execution.sqlite-wal', 'execution.sqlite-shm' | Where-Object { Test-Path -LiteralPath (Join-Path $State $_) })
+    if (-not $hasMain -and $companions.Count -eq 0) {
+        if ($hasTarget) { Log "execd's execution.sqlite is in $PaperExecdState" }
+        else { Log "no execution.sqlite in $State or $PaperExecdState (no execd has run): nothing to move" }
+    } else {
+        Assert (-not ($hasMain -and $hasTarget)) "both $main and $target exist - one of them is not execd's book; resolve by hand (nothing is chosen)"
+        Assert ($hasMain -or $hasTarget) "$($companions -join ', ') in $State without their database, and none in $PaperExecdState - resolve by hand"
+        Assert (@(Get-StackProcesses).Count -eq 0) "a stack process is up: execd's files move only while the platform is stopped (step c)"
+        Assert (@(Get-DeskServeProcesses).Count -eq 0) 'the desk serve process is up and reads execution.sqlite - stop it (-StopDesk, step c) first'
+        if ($hasMain) {
+            $mainSha = Get-Sha $main
+            $wal = "$main-wal"
+            $walSha = if ((Test-Path -LiteralPath $wal -PathType Leaf) -and (Get-Item -LiteralPath $wal).Length -gt 0) { Get-Sha $wal } else { $null }
+            Log ("execd's execution.sqlite ({0:n0} bytes; -wal {1}): checkpoint, then one rename into {2}" -f
+                 (Get-Item -LiteralPath $main).Length, $(if ($walSha) { 'with frames' } else { 'empty or absent' }), $PaperExecdState)
+            Invoke-Change "checkpoint $main (state_db.py checkpoint) and move it to $target" {
+                $r = Invoke-Native $VenvPy @($StateDbPy, 'checkpoint', '--db', $main) (Join-Path $Work 'execd-checkpoint.json')
+                Assert ($r.ExitCode -eq 0) "checkpoint of $main failed (exit $($r.ExitCode)): $($r.Text)"
+                $doc = $r.Text | ConvertFrom-Json
+                Log ("  checkpointed in {0} s: busy {1}, wal frames {2}, copied {3}; -wal left {4} bytes, -shm left {5}" -f
+                     $doc.seconds, $doc.busy, $doc.wal_frames, $doc.checkpointed, $doc.wal_left_bytes, $doc.shm_left)
+                if (-not (Test-Path -LiteralPath $PaperExecdState)) { New-Item -ItemType Directory -Force -Path $PaperExecdState | Out-Null }
+                Move-Item -LiteralPath $main -Destination $target
+                Set-DeployState 'execd_state_moved' ([pscustomobject]@{
+                    from = $main; to = $target; source_sha256 = $mainSha; source_wal_sha256 = $walSha
+                    moved_sha256 = [string]$doc.after_sha256; at = (Get-Date).ToString('s') })
+                Log "  moved: $target (sha256 $($doc.after_sha256))"
+            }
+        }
+        if (-not $WhatIfPreference) {
+            foreach ($name in @('execution.sqlite-wal', 'execution.sqlite-shm')) {
+                $from = Join-Path $State $name
+                if (-not (Test-Path -LiteralPath $from)) { continue }
+                $to = Join-Path $PaperExecdState $name
+                if ($name -like '*-wal') {
+                    Assert ((Get-Item -LiteralPath $from).Length -eq 0) "$from holds frames while its database is in $PaperExecdState - resolve by hand"
+                }
+                Assert (-not (Test-Path -LiteralPath $to)) "$to exists beside $from - resolve by hand"
+                Invoke-Change "move $from to $to (emptied by the checkpoint / derived)" { Move-Item -LiteralPath $from -Destination $to }
+            }
+        }
+    }
+    $status = Join-Path $State 'paper_venue_status.json'
+    if ((Test-Path -LiteralPath $status) -and (Test-Path -LiteralPath $target -PathType Leaf)) {
+        $to = Join-Path $PaperExecdState 'paper_venue_status.json'
+        if (Test-Path -LiteralPath $to) { Log "  $status left: execd's own $to exists" }
+        else { Invoke-Change "move $status to $to" { Move-Item -LiteralPath $status -Destination $to } }
+    }
+    if (Test-Path -LiteralPath (Join-Path $State 'STOCK_EXECD.lock')) { Log "  $(Join-Path $State 'STOCK_EXECD.lock') left as it is (a process lock no process holds)" }
+}
+
+# Item A: this release's execd runs in $PaperExecdState and refuses to start while its execution file lies in state
+# (EXECD_STATE_NOT_MOVED) - say so before a start rather than after it.
+function Assert-ExecdStateMoved {
+    $left = @(@('execution.sqlite', 'execution.sqlite-wal', 'execution.sqlite-shm') | Where-Object { Test-Path -LiteralPath (Join-Path $State $_) })
+    Assert ($left.Count -eq 0) "$($left -join ', ') still in ${State}: this release's execd runs in $PaperExecdState and refuses to start beside them (EXECD_STATE_NOT_MOVED) - run step p first, which moves them"
+}
+
 function Step-P-LiveTask {
+    # Item A: execd's own state directory, whatever the deployment declares.
+    Move-ExecdState
     if (-not $LiveDeclared) { Log 'deploy.toml declares no [[live]]: no live execd task'; return }
     Assert (Test-Path -LiteralPath $LiveTaskXml) "$LiveTaskXml is missing: deploy init (step f) writes it while [[live]] is declared"
     $want = [xml](Get-Content -Raw -LiteralPath $LiveTaskXml -Encoding Unicode)
@@ -2642,6 +2790,8 @@ function Step-P-LiveTask {
         LiveEnvs = @(& $declaredPaths $shadow.live 'env_file'); Secrets = @()
         # Item E: the canonical lake the live execd reads (shadow_config.json lake_root), and its other entries before.
         LakeRoot = [System.IO.Path]::GetFullPath(([string]$shadow.lake_root).Replace('/', '\')).TrimEnd('\'); LakeBefore = $null
+        # Item A: the paper contests' lakes an isolated paper execd reads beside it, and their other entries before.
+        PaperLakes = @(& $declaredPaths $shadow.paper 'contest_lake_root'); PaperLakeBefore = $null
     }
     # Its own state directory - the task's working directory (Task Scheduler refuses a task whose directory does not
     # exist) and where it writes execution.sqlite, its status file and logs\. Before re-audit 1a every account could
@@ -2750,6 +2900,7 @@ function Step-O-Packages {
 
 function Step-H-Start {
     Assert (@(Get-StackProcesses).Count -eq 0) 'a runner/desk process is already up'
+    Assert-ExecdStateMoved
     $hd = Read-Json (Join-Path $DeployDir 'host_deployment.json')
     $st = Get-DeployState
     if ($st.bundle) { Assert (([string]$hd.release_bundle).Replace('\', '/') -eq [string]$st.bundle) 'host_deployment.json does not name the bundle step f wrote' }
@@ -3139,6 +3290,17 @@ function Invoke-Rollback {
         $r = Invoke-Native $VenvPy @($StateDbPy, 'restore', '--manifest', $backupManifest, '--state-dir', $State, '--keep-current', $keep)
         Log "restore: $($r.Text)"
         Assert ($r.ExitCode -eq 0) 'database restore failed'
+    }
+    # Item A: a backup taken before step p moved execd's files holds execution.sqlite where the release rolled back to
+    # reads it - in state, where the restore just put it. Execd's own directory, with this release's book in it, goes
+    # aside with the other post-deploy files (evidence, never deleted). A backup taken after the move restored the file
+    # into that directory (its entry's dir), which then stays.
+    $execEntry = @((Read-Json $backupManifest).databases | Where-Object { $_.name -eq 'execution.sqlite' }) | Select-Object -First 1
+    if ($execEntry -and -not $execEntry.dir -and (Test-Path -LiteralPath $PaperExecdState)) {
+        Invoke-Change "move execd's own state $PaperExecdState aside into $keep (the restored execution.sqlite is in $State)" {
+            New-Item -ItemType Directory -Force -Path $keep | Out-Null
+            Move-Item -LiteralPath $PaperExecdState -Destination (Join-Path $keep 'paper-execd')
+        }
     }
     if (Test-Path -LiteralPath $LiveExecdState) {
         Invoke-Change "move the live execd's state $LiveExecdState aside into $keep (its book is empty, step 0b)" {

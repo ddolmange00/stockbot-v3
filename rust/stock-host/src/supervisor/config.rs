@@ -94,6 +94,12 @@ pub struct Config {
     /// model. Same pass-through rule as the other two.
     #[serde(default)]
     pub surface_args: Vec<String>,
+    /// Execd's own state directory (absolute; `deploy::PAPER_EXECD_STATE_DIR`
+    /// under the supervisor's): execd is started with it as its state directory
+    /// and working directory, never the supervisor's (item A). Absent = the
+    /// supervisor's, as before.
+    #[serde(default)]
+    pub execd_state_dir: Option<PathBuf>,
     /// Supervisor loop period.
     #[serde(default = "default_tick_ms")]
     pub tick_ms: u64,
@@ -280,6 +286,7 @@ impl Default for Config {
             runtime_args: Vec::new(),
             execd_args: Vec::new(),
             surface_args: Vec::new(),
+            execd_state_dir: None,
             tick_ms: default_tick_ms(),
             health_interval_ms: default_health_interval_ms(),
             health_stale_after_ms: default_health_stale_after_ms(),
@@ -352,6 +359,22 @@ impl Config {
                 return Err("[log] keep must be at least 1".to_string());
             }
         }
+        if let Some(dir) = &self.execd_state_dir {
+            if !dir.is_absolute() {
+                return Err("execd_state_dir must be an absolute path".to_string());
+            }
+            if self
+                .live_execd
+                .as_ref()
+                .is_some_and(|live| live.state_dir == *dir)
+            {
+                return Err(
+                    "execd_state_dir is [live_execd]'s state_dir: two execds never share one \
+                     directory"
+                        .to_string(),
+                );
+            }
+        }
         if let Some(live) = &self.live_execd {
             if !live.state_dir.is_absolute() {
                 return Err("[live_execd] state_dir must be an absolute path".to_string());
@@ -380,5 +403,34 @@ impl Config {
             return Err("legacy_process_images must not contain a blank prefix".to_string());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Item A: execd's own state directory is read as written, must be
+    /// absolute, and is never the live execd's.
+    #[test]
+    fn execd_state_dir_is_absolute_and_never_the_live_execds() {
+        let dir = std::env::temp_dir()
+            .join("stock")
+            .join("state")
+            .join("paper-execd");
+        let parsed = Config::parse(&format!("execd_state_dir = '{}'\n", dir.display()))
+            .expect("an absolute directory");
+        assert_eq!(parsed.execd_state_dir.as_deref(), Some(dir.as_path()));
+        assert!(Config::parse("").expect("absent").execd_state_dir.is_none());
+        let error = Config::parse("execd_state_dir = 'state/paper-execd'\n")
+            .expect_err("a relative directory");
+        assert!(error.contains("absolute"), "{error}");
+        let error = Config::parse(&format!(
+            "execd_state_dir = '{dir}'\n\n[live_execd]\nstate_dir = '{dir}'\ntask = '\\STOCK\\STOCK Live execd'\n\
+             pipe_namespace = 'ns-live'\nsid = 'S-1-5-21-1-2-3-4444'\n",
+            dir = dir.display()
+        ))
+        .expect_err("the live execd's directory");
+        assert!(error.contains("never share"), "{error}");
     }
 }

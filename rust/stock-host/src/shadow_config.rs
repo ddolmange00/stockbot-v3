@@ -1020,6 +1020,60 @@ pub const PAPER_ORDER_FEATURE_ABSENT: &str = "PAPER_ORDER_FEATURE_ABSENT";
 /// execd needs, and 대표님's paper identity exemption (`CredentialOwnership`):
 /// not opened, its env file not read.
 pub const PAPER_ISOLATION_REQUIRED: &str = "PAPER_ISOLATION_REQUIRED";
+/// The deployment declares the isolated service identity and this execd does
+/// not run as its own declared principal (`--execd-sid`, `identities.execd_sid`)
+/// — or runs as the runtime's, or that cannot be read: not opened, its env file
+/// not read. Declared is not held (item A, lead 6e 2026-10-14; the live
+/// execd's `live_config::LIVE_IDENTITY_MISMATCH`). Today stockctl spawns execd
+/// as the runtime's own user, so with the isolation declared every paper venue
+/// is `DISABLED` with this code until execd is started as that principal.
+pub const PAPER_IDENTITY_MISMATCH: &str = "PAPER_IDENTITY_MISMATCH";
+
+/// The principal this execd runs as, when the isolated service identity the
+/// deployment declares is held ([`PAPER_IDENTITY_MISMATCH`]): the process token
+/// is `execd_sid` (its pipe's `--execd-sid`, rendered from
+/// `identities.execd_sid`) and that is not `runtime_sid` (`--runtime-sid`) —
+/// OS evidence, never the declaration. Why not, otherwise.
+///
+/// # Errors
+///
+/// No principal declared, the two the same, the token unreadable, another
+/// principal, or a platform without one.
+pub fn paper_identity(
+    execd_sid: Option<&str>,
+    runtime_sid: Option<&str>,
+) -> std::result::Result<String, String> {
+    let (Some(execd_sid), Some(runtime_sid)) = (execd_sid, runtime_sid) else {
+        return Err(
+            "execd's own principal is not declared (--pipe, --runtime-sid, --execd-sid): the \
+             isolated service identity cannot be held"
+                .to_string(),
+        );
+    };
+    if execd_sid == runtime_sid {
+        return Err(format!(
+            "--execd-sid is the runtime's principal ({runtime_sid}): nothing is isolated"
+        ));
+    }
+    #[cfg(windows)]
+    {
+        let running = stock_ipc::windows::process_user_sid(None)
+            .map_err(|error| format!("this process's principal cannot be read: {error}"))?;
+        if running == execd_sid {
+            Ok(running)
+        } else {
+            Err(format!(
+                "this process runs as {running}, not as execd's declared principal \
+                 ({execd_sid}): the isolated service identity is declared, not held - stockctl \
+                 starts execd as its own user"
+            ))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Err("execd's principal is verified on Windows only".to_string())
+    }
+}
 /// The env file could not be read (absent, unreadable).
 pub const PAPER_ENV_MISSING: &str = "PAPER_ENV_MISSING";
 /// The env file holds a key this process must not load (another KIS

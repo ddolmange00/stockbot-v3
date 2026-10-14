@@ -275,6 +275,14 @@ impl Deployment {
         self.kind == ServiceKind::Execd && self.credentials_with(true).is_ok()
     }
 
+    /// Whether execd must hold the isolated service identity it declares before a
+    /// paper venue opens: the deployment declares `isolated_service_identity` (item A,
+    /// `shadow_config::paper_identity`). An exempted deployment
+    /// (`PaperIdentityExemption`, isolation `false`) holds execd to nothing more.
+    pub fn paper_identity_required(&self) -> bool {
+        self.kind == ServiceKind::Execd && self.manifest.credentials.isolated_service_identity
+    }
+
     /// The ownership this process is held to, measured (see `credentials`), refused when
     /// violated. The read model calls it once at boot: it has no host sample that would.
     pub fn verify_credentials(&self) -> Result<()> {
@@ -1110,7 +1118,10 @@ fn observed_record(
             let observed = Compatibility {
                 release_identity: release.identity().as_str().into(),
                 runtime_schema: user_version(&state_directory.join("runtime.sqlite"))?,
-                execution_schema: user_version(&state_directory.join("execution.sqlite"))?,
+                // Execd's file, in its own directory once deploy moved it (item A).
+                execution_schema: user_version(
+                    &crate::deploy::execd_state_dir(state_directory).join("execution.sqlite"),
+                )?,
                 protocol: stock_ipc::PROTOCOL_VERSION,
             };
             if source.reference != observed.release_identity {
@@ -1196,7 +1207,9 @@ fn observed_record(
             })
         }
         RollbackSourceKind::ExecutionReconcileObservation => {
-            let connection = open_state_database(&state_directory.join("execution.sqlite"))?;
+            let connection = open_state_database(
+                &crate::deploy::execd_state_dir(state_directory).join("execution.sqlite"),
+            )?;
             let row: (String, String, Option<String>, String, i64, Option<i64>) = connection
                 .query_row(
                     "SELECT account_id,instrument_id,order_id,state,opened_at_ns,resolved_at_ns \
