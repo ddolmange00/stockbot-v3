@@ -21,6 +21,12 @@
 //! in this crate (AGENTS §2). The env file it reads must hold exactly the two
 //! Toss keys (AGENTS §4). The desk depends on this crate without the `net`
 //! feature: it gets the store reader and nothing that can reach a network.
+//!
+//! The OAuth token is the Toss client id's **one** token, shared with the live
+//! execd through `stock-broker-toss` (lead decision 2026-10-14; Toss keeps one
+//! valid token per client and an issuance revokes the previous one): its cache
+//! file and issuance lock, linked with `net` only — never `order-submit`
+//! ([`client`] module doc).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

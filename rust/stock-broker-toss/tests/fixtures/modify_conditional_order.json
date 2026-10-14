@@ -1,0 +1,77 @@
+{
+ "source": "docs/research/2026-10-14-toss-openapi/openapi.json (OpenAPI 3.1.0, info.version 1.2.24)",
+ "operation": "modifyConditionalOrder",
+ "method": "POST",
+ "path": "/api/v1/conditional-orders/{conditionalOrderId}/modify",
+ "requests": {
+  "example": {
+   "pointer": "#/paths/~1api~1v1~1conditional-orders~1{conditionalOrderId}~1modify/post/requestBody/content/application~1json/example",
+   "body": {
+    "type": "OCO",
+    "quantity": "100",
+    "orderType": "LIMIT",
+    "expireDate": "2026-09-10",
+    "first": {
+     "orderSide": "SELL",
+     "triggerPrice": "310",
+     "orderPrice": "310"
+    },
+    "second": {
+     "orderSide": "SELL",
+     "triggerPrice": "290",
+     "orderPrice": "290"
+    }
+   }
+  }
+ },
+ "responses": {
+  "200": {
+   "example": {
+    "pointer": "#/paths/~1api~1v1~1conditional-orders~1{conditionalOrderId}~1modify/post/responses/200/content/application~1json/example",
+    "body": {
+     "result": {
+      "conditionalOrderId": "2lEct1uiAwlDtVA5KmgNcA"
+     }
+    }
+   }
+  },
+  "400": {
+   "invalidTickSize": {
+    "pointer": "#/paths/~1api~1v1~1conditional-orders~1{conditionalOrderId}~1modify/post/responses/400/content/application~1json/examples/invalidTickSize/value",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "invalid-request",
+      "message": "주문 가격이 호가 단위에 맞지 않습니다.",
+      "data": {
+       "field": "first.orderPrice",
+       "tickSize": "50",
+       "nearestPrices": [
+        "24500",
+        "24550"
+       ]
+      }
+     }
+    }
+   }
+  },
+  "404": {
+   "example": {
+    "pointer": "#/paths/~1api~1v1~1conditional-orders~1{conditionalOrderId}~1modify/post/responses/404/content/application~1json/example",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "conditional-order-not-found",
+      "message": "조건주문을 찾을 수 없습니다."
+     }
+    }
+   }
+  },
+  "422": {
+   "(no example)": {
+    "pointer": "#/paths/~1api~1v1~1conditional-orders~1{conditionalOrderId}~1modify/post/responses/422",
+    "body": null
+   }
+  }
+ }
+}

@@ -2,12 +2,16 @@
 //!
 //! ```text
 //! stock-broker-view <state-dir> --repo-root <repo> --env-file <toss.env> --salt-file <toss.salt>
-//!                   [--account-seq 1] [--timeout 10]
+//!                   [--account-seq 1] [--timeout 10] [--token-cache-dir <dir>]
 //!     supervised (stockctl `[broker_view]`): a cycle at once, then every 90 s
 //!     inside a KR/US window and every 300 s outside, or at once on a marker in
 //!     data/state/toss_refresh_requests/. stdin {"request":"HEALTH"|"DRAIN"|"STOP"},
 //!     stdout one JSON health snapshot per change and per HEALTH; the cycle log
 //!     goes to stderr.
+//!
+//!     The OAuth token is the Toss client id's one shared token (stock-broker-toss):
+//!     the cache file and issuance lock in --token-cache-dir, by default
+//!     <repo>/data/state/toss_token — the directory the live execd uses too.
 //!
 //! stock-broker-view --once --repo-root <repo> --env-file … --salt-file … [--account-seq 1]
 //!     one cycle, its report on stdout (exit 0 = SUCCEEDED).
@@ -60,6 +64,7 @@ struct Options {
     recompute_capital: bool,
     apply: bool,
     db: Option<PathBuf>,
+    token_cache_dir: Option<PathBuf>,
 }
 
 fn parse(argv: &[String]) -> Result<Options, String> {
@@ -76,6 +81,7 @@ fn parse(argv: &[String]) -> Result<Options, String> {
         recompute_capital: false,
         apply: false,
         db: None,
+        token_cache_dir: None,
     };
     let mut args = argv.iter().skip(1).peekable();
     if let Some(first) = args.peek() {
@@ -115,6 +121,7 @@ fn parse(argv: &[String]) -> Result<Options, String> {
                 options.timeout = Duration::from_secs_f64(seconds);
             }
             "--db" => options.db = Some(PathBuf::from(value()?)),
+            "--token-cache-dir" => options.token_cache_dir = Some(PathBuf::from(value()?)),
             "--once" => options.once = true,
             "--contract-check" => options.contract_check = true,
             "--apply" => options.apply = true,
@@ -149,12 +156,19 @@ fn build(options: &Options) -> Result<LiveService, String> {
     let store = Store::open(&paths.store()).map_err(|e| e.to_string())?;
     let toss = ReqwestTransport::new(options.timeout, None)?;
     let yahoo = ReqwestTransport::new(Duration::from_millis(2_500), Some("Mozilla/5.0"))?;
+    // The one shared token of the client id (lead decision 2026-10-14).
+    let token_cache_dir = options.token_cache_dir.clone().unwrap_or_else(|| {
+        options
+            .repo_root
+            .join(stock_broker_toss::auth::TOKEN_CACHE_REL)
+    });
     let client = TossClient::new(
         toss,
         BASE_URL,
         credentials.client_id.clone(),
         credentials.client_secret.clone(),
-    );
+    )
+    .with_token_cache_dir(&token_cache_dir);
     Ok(Service::new(
         store,
         client,

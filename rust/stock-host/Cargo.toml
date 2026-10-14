@@ -18,6 +18,11 @@ default = []
 # Every other bin (stock-runtime, stock-surface, stockctl, stock-human, …) comes
 # from the first, default build and holds no order-sending code.
 kis-paper-order = ["stock-broker-kis/order"]
+# Links the Toss live order writes (stock-broker-toss `order-submit`): the one
+# build in which a live execd can send to Toss (STAGE-BOUNDARIES §9-4) — its own
+# invocation, like `kis-paper-order`; sending still needs the account's
+# LIVE_ENABLE approval (§9-2). No adapter uses it yet.
+toss-live-order = ["stock-broker-toss/order-submit"]
 
 [[bin]]
 name = "stock-runtime"
@@ -122,6 +127,10 @@ stock-broker-view = { path = "../stock-broker-view", default-features = false }
 # sender, and its paper venue refuses every send before anything leaves
 # (`PaperService::order_capable`, stated in the venue's status).
 stock-broker-kis = { path = "../stock-broker-kis", features = ["net"] }
+# The Toss live venue's client (STAGE-BOUNDARIES §9-4): `net` is the read side
+# and the client id's one shared token; the order writes are stock-broker-toss's
+# `order-submit`, which only `toss-live-order` above turns on (default off).
+stock-broker-toss = { path = "../stock-broker-toss", features = ["net"] }
 # The contest's tradable list is a `relations.v1` partition read straight from
 # the lake (`kis_venue::load_contest_universe`); already in the graph through
 # stock-lake.

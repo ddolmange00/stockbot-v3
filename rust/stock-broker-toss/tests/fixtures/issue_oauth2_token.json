@@ -1,0 +1,97 @@
+{
+ "source": "docs/research/2026-10-14-toss-openapi/openapi.json (OpenAPI 3.1.0, info.version 1.2.24)",
+ "operation": "issueOAuth2Token",
+ "method": "POST",
+ "path": "/oauth2/token",
+ "requests": {
+  "example": {
+   "pointer": "#/paths/~1oauth2~1token/post/requestBody/content/application~1x-www-form-urlencoded/example",
+   "body": {
+    "grant_type": "client_credentials",
+    "client_id": "tsck_live_example-client-id",
+    "client_secret": "s_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   }
+  }
+ },
+ "responses": {
+  "200": {
+   "example": {
+    "pointer": "#/paths/~1oauth2~1token/post/responses/200/content/application~1json/example",
+    "body": {
+     "access_token": "eyJraWQiOiIyMDI2LTA0LTAxLWtleSIsImFsZyI6IlJTMjU2In0.eyJzdWIiOiJjXzAxSFhZWiJ9...",
+     "token_type": "Bearer",
+     "expires_in": 86400
+    }
+   }
+  },
+  "400": {
+   "missingClientSecret": {
+    "pointer": "#/paths/~1oauth2~1token/post/responses/400/content/application~1json/examples/missingClientSecret/value",
+    "body": {
+     "error": "invalid_request",
+     "error_description": "OAuth 2.0 Parameter: client_secret"
+    }
+   },
+   "missingGrantType": {
+    "pointer": "#/paths/~1oauth2~1token/post/responses/400/content/application~1json/examples/missingGrantType/value",
+    "body": {
+     "error": "invalid_request",
+     "error_description": "OAuth 2.0 Parameter: grant_type"
+    }
+   },
+   "malformedCredentials": {
+    "pointer": "#/paths/~1oauth2~1token/post/responses/400/content/application~1json/examples/malformedCredentials/value",
+    "body": {
+     "error": "invalid_request",
+     "error_description": "Malformed client authentication: check Authorization header or client_id/client_secret/code_verifier parameters"
+    }
+   },
+   "unsupportedGrantType": {
+    "pointer": "#/paths/~1oauth2~1token/post/responses/400/content/application~1json/examples/unsupportedGrantType/value",
+    "body": {
+     "error": "unsupported_grant_type",
+     "error_description": "OAuth 2.0 Parameter: grant_type"
+    }
+   }
+  },
+  "401": {
+   "example": {
+    "pointer": "#/paths/~1oauth2~1token/post/responses/401/content/application~1json/example",
+    "body": {
+     "error": "invalid_client",
+     "error_description": "Client authentication failed."
+    },
+    "headers": {
+     "WWW-Authenticate": "Basic realm=\"openapi\""
+    }
+   }
+  },
+  "403": {
+   "example": {
+    "pointer": "#/paths/~1oauth2~1token/post/responses/403/content/application~1json/example",
+    "body": {
+     "error": "access_denied",
+     "error_description": "IP address not allowed"
+    }
+   }
+  },
+  "429": {
+   "example": {
+    "pointer": "#/components/responses/RateLimitExceeded/content/application~1json/example",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "rate-limit-exceeded",
+      "message": "요청 한도를 초과했습니다. 잠시 후 다시 시도해 주세요."
+     }
+    },
+    "headers": {
+     "X-RateLimit-Limit": "10",
+     "X-RateLimit-Remaining": "0",
+     "X-RateLimit-Reset": "1",
+     "Retry-After": "1"
+    }
+   }
+  }
+ }
+}

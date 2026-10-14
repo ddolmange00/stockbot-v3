@@ -19,11 +19,6 @@ use std::path::Path;
 pub struct Secret(String);
 
 impl Secret {
-    /// Wraps a value received at run time (the OAuth token).
-    pub(crate) fn from_value(value: &str) -> Secret {
-        Secret(value.to_string())
-    }
-
     /// The value, for the one request that sends it.
     pub fn expose(&self) -> &str {
         &self.0

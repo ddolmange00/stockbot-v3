@@ -1,0 +1,237 @@
+{
+ "source": "docs/research/2026-10-14-toss-openapi/openapi.json (OpenAPI 3.1.0, info.version 1.2.24)",
+ "operation": "getOrders",
+ "method": "GET",
+ "path": "/api/v1/orders",
+ "requests": {},
+ "responses": {
+  "200": {
+   "pendingMixed": {
+    "pointer": "#/paths/~1api~1v1~1orders/get/responses/200/content/application~1json/examples/pendingMixed/value",
+    "body": {
+     "result": {
+      "orders": [
+       {
+        "orderId": "bAGzNvMOOTa5Uy0xVzYNbxDJ3Qpobwau4jDF3hyZZGWbpHm7wha8CFZc7aXVOWAl",
+        "symbol": "005930",
+        "side": "BUY",
+        "orderType": "LIMIT",
+        "timeInForce": "DAY",
+        "status": "PENDING",
+        "price": "70000",
+        "quantity": "10",
+        "orderAmount": null,
+        "currency": "KRW",
+        "orderedAt": "2026-03-29T09:30:00+09:00",
+        "canceledAt": null,
+        "execution": {
+         "filledQuantity": "0",
+         "averageFilledPrice": null,
+         "filledAmount": null,
+         "commission": null,
+         "tax": null,
+         "filledAt": null,
+         "settlementDate": null
+        }
+       },
+       {
+        "orderId": "RpP3_wtsiKe9btBvdendaHoBqOIY_Zb_xPkRfYaqCIvf2FXtMDv_mo7VnD7KB-ia",
+        "symbol": "AAPL",
+        "side": "SELL",
+        "orderType": "LIMIT",
+        "timeInForce": "DAY",
+        "status": "PARTIAL_FILLED",
+        "price": "185.5",
+        "quantity": "5",
+        "orderAmount": null,
+        "currency": "USD",
+        "orderedAt": "2026-03-29T10:00:00+09:00",
+        "canceledAt": null,
+        "execution": {
+         "filledQuantity": "2",
+         "averageFilledPrice": "185.25",
+         "filledAmount": "370.5",
+         "commission": "0.66",
+         "tax": "0",
+         "filledAt": "2026-03-29T10:00:05+09:00",
+         "settlementDate": null
+        }
+       }
+      ],
+      "nextCursor": null,
+      "hasNext": false
+     }
+    }
+   },
+   "completedWithNextPage": {
+    "pointer": "#/paths/~1api~1v1~1orders/get/responses/200/content/application~1json/examples/completedWithNextPage/value",
+    "body": {
+     "result": {
+      "orders": [
+       {
+        "orderId": "0d5QIHjmtksbsmM-hBRAgP-ExI8iodGm9fAR5txelPfnMM8XQ_swoJdwL5RpGWMo",
+        "symbol": "005930",
+        "side": "BUY",
+        "orderType": "LIMIT",
+        "timeInForce": "DAY",
+        "status": "FILLED",
+        "price": "70000",
+        "quantity": "10",
+        "orderAmount": null,
+        "currency": "KRW",
+        "orderedAt": "2026-03-28T09:30:00+09:00",
+        "canceledAt": null,
+        "execution": {
+         "filledQuantity": "10",
+         "averageFilledPrice": "70000",
+         "filledAmount": "700000",
+         "commission": "1400",
+         "tax": "0",
+         "filledAt": "2026-03-28T09:31:15+09:00",
+         "settlementDate": "2026-03-30"
+        }
+       }
+      ],
+      "nextCursor": "eyJvcmRlcmVkQXQiOiIyMDI2LTAzLTI4VDA5OjMwOjAwKzA5OjAwIiwib3JkZXJJZCI6Ik9SRDIwMjYwMzI4MDAxIn0=",
+      "hasNext": true
+     }
+    }
+   },
+   "empty": {
+    "pointer": "#/paths/~1api~1v1~1orders/get/responses/200/content/application~1json/examples/empty/value",
+    "body": {
+     "result": {
+      "orders": [],
+      "nextCursor": null,
+      "hasNext": false
+     }
+    }
+   }
+  },
+  "400": {
+   "invalidStatus": {
+    "pointer": "#/paths/~1api~1v1~1orders/get/responses/400/content/application~1json/examples/invalidStatus/value",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "invalid-request",
+      "message": "유효하지 않은 주문 상태 필터입니다. OPEN 또는 CLOSED 만 허용됩니다.",
+      "data": {
+       "field": "status",
+       "allowedValues": [
+        "OPEN",
+        "CLOSED"
+       ]
+      }
+     }
+    }
+   },
+   "accountHeaderRequired": {
+    "pointer": "#/paths/~1api~1v1~1orders/get/responses/400/content/application~1json/examples/accountHeaderRequired/value",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "account-header-required",
+      "message": "x-tossinvest-account 헤더가 필요합니다."
+     }
+    }
+   }
+  },
+  "401": {
+   "invalidToken": {
+    "pointer": "#/components/responses/Unauthorized/content/application~1json/examples/invalidToken/value",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "invalid-token",
+      "message": "유효하지 않은 토큰입니다."
+     }
+    },
+    "headers": {
+     "WWW-Authenticate": "Bearer realm=\"openapi\", error=\"invalid_token\", error_description=\"Token has expired\""
+    }
+   },
+   "expiredToken": {
+    "pointer": "#/components/responses/Unauthorized/content/application~1json/examples/expiredToken/value",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "expired-token",
+      "message": "토큰이 만료되었습니다."
+     }
+    },
+    "headers": {
+     "WWW-Authenticate": "Bearer realm=\"openapi\", error=\"invalid_token\", error_description=\"Token has expired\""
+    }
+   },
+   "tokenRevoked": {
+    "pointer": "#/components/responses/Unauthorized/content/application~1json/examples/tokenRevoked/value",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "token-revoked",
+      "message": "새로 발급된 토큰으로 대체되어 더 이상 유효하지 않은 토큰입니다. 최신 토큰으로 다시 시도해 주세요."
+     }
+    },
+    "headers": {
+     "WWW-Authenticate": "Bearer realm=\"openapi\", error=\"invalid_token\", error_description=\"Token has expired\""
+    }
+   },
+   "loginUserNotFound": {
+    "pointer": "#/components/responses/Unauthorized/content/application~1json/examples/loginUserNotFound/value",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "login-user-not-found",
+      "message": "로그인 정보를 찾을 수 없습니다."
+     }
+    },
+    "headers": {
+     "WWW-Authenticate": "Bearer realm=\"openapi\", error=\"invalid_token\", error_description=\"Token has expired\""
+    }
+   }
+  },
+  "404": {
+   "example": {
+    "pointer": "#/components/responses/NotFound/content/application~1json/example",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "stock-not-found",
+      "message": "종목을 찾을 수 없습니다."
+     }
+    }
+   }
+  },
+  "429": {
+   "example": {
+    "pointer": "#/components/responses/RateLimitExceeded/content/application~1json/example",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "rate-limit-exceeded",
+      "message": "요청 한도를 초과했습니다. 잠시 후 다시 시도해 주세요."
+     }
+    },
+    "headers": {
+     "X-RateLimit-Limit": "10",
+     "X-RateLimit-Remaining": "0",
+     "X-RateLimit-Reset": "1",
+     "Retry-After": "1"
+    }
+   }
+  },
+  "500": {
+   "example": {
+    "pointer": "#/components/responses/InternalErrorOrderHistory/content/application~1json/example",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "internal-error",
+      "message": "처리 중 문제가 생겼어요. 잠시 후 다시 시도해주세요."
+     }
+    }
+   }
+  }
+ }
+}

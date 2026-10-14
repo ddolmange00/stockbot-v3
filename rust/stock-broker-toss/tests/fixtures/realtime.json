@@ -1,0 +1,182 @@
+{
+ "source": "docs/research/2026-10-14-toss-openapi/asyncapi.json (AsyncAPI 3.0.0, info.version 1.2.2)",
+ "frames": {
+  "connection.subscriptionsAck": {
+   "pointer": "#/channels/connection/messages/subscriptionsAck/examples/0/payload",
+   "payload": {
+    "type": "subscriptions",
+    "id": "req-1",
+    "subscribed": [
+     "trade:us:AAPL",
+     "trade:us:TSLA",
+     "orderbook:kr:005930",
+     "personal:order:3"
+    ],
+    "rejected": []
+   }
+  },
+  "connection.subscriptionsAckPartialReject": {
+   "pointer": "#/channels/connection/messages/subscriptionsAck/examples/1/payload",
+   "payload": {
+    "type": "subscriptions",
+    "id": "req-2",
+    "subscribed": [
+     "trade:kr:005930"
+    ],
+    "rejected": [
+     {
+      "target": "trade:kr:999999",
+      "code": "stock-not-found",
+      "message": "해당 종목을 찾을 수 없습니다."
+     }
+    ]
+   }
+  },
+  "connection.errorFrame": {
+   "pointer": "#/channels/connection/messages/errorFrame/examples/0/payload",
+   "payload": {
+    "type": "error",
+    "error": {
+     "code": "no-codes",
+     "message": "codes must be a non-empty array of strings"
+    },
+    "id": "req-1"
+   }
+  },
+  "connection.serverShutdown": {
+   "pointer": "#/channels/connection/messages/errorFrame/examples/1/payload",
+   "payload": {
+    "type": "error",
+    "error": {
+     "code": "server-shutdown",
+     "message": "서버가 재시작됩니다. 재연결해주세요."
+    }
+   }
+  },
+  "connection.ping": {
+   "pointer": "#/channels/connection/messages/ping/examples/0/payload",
+   "payload": "PING"
+  },
+  "connection.pong": {
+   "pointer": "#/channels/connection/messages/pong/examples/0/payload",
+   "payload": {
+    "type": "pong"
+   }
+  },
+  "realtime-trade.tradeMessage": {
+   "pointer": "#/channels/realtime-trade/messages/tradeStream/examples/0/payload",
+   "payload": {
+    "type": "message",
+    "topic": "trade:us:AAPL",
+    "data": {
+     "price": "243.26",
+     "volume": "8",
+     "timestamp": "2026-06-18T23:30:00.000+09:00",
+     "currency": "USD"
+    }
+   }
+  },
+  "realtime-orderbook.orderbookMessage": {
+   "pointer": "#/channels/realtime-orderbook/messages/orderbookStream/examples/0/payload",
+   "payload": {
+    "type": "message",
+    "topic": "orderbook:kr:005930",
+    "data": {
+     "timestamp": "2026-06-18T23:30:00.000+09:00",
+     "currency": "KRW",
+     "asks": [
+      {
+       "price": "71500",
+       "volume": "5"
+      }
+     ],
+     "bids": [
+      {
+       "price": "71400",
+       "volume": "10"
+      }
+     ]
+    }
+   }
+  },
+  "realtime-order.orderMessage": {
+   "pointer": "#/channels/realtime-order/messages/orderStream/examples/0/payload",
+   "payload": {
+    "type": "message",
+    "topic": "personal:order:3",
+    "data": {
+     "event": "FILL",
+     "accountSeq": "3",
+     "order": {
+      "orderId": "bAGzNvMOOTa5Uy0xVzYNbxDJ3Qpobwau4jDF3hyZZGWbpHm7wha8CFZc7aXVOWAl",
+      "symbol": "AAPL",
+      "side": "BUY",
+      "orderType": "LIMIT",
+      "timeInForce": "DAY",
+      "status": "FILLED",
+      "price": "100.5",
+      "quantity": "10",
+      "orderAmount": null,
+      "currency": "USD",
+      "orderedAt": "2026-06-23T09:30:00.000+09:00",
+      "canceledAt": null,
+      "execution": {
+       "filledQuantity": "10",
+       "averageFilledPrice": "100",
+       "filledAmount": "1000",
+       "commission": "1.23",
+       "tax": "0",
+       "settlementDate": "2026-06-25"
+      }
+     }
+    }
+   }
+  }
+ },
+ "declarations": {
+  "realtime-trade.tradeDeclare": {
+   "pointer": "#/channels/realtime-trade/messages/declare/examples/0/payload",
+   "payload": [
+    {
+     "id": "req-1"
+    },
+    {
+     "type": "trade:us",
+     "codes": [
+      "AAPL",
+      "TSLA"
+     ]
+    },
+    {
+     "type": "trade:kr",
+     "codes": [
+      "005930"
+     ]
+    }
+   ]
+  },
+  "realtime-orderbook.orderbookDeclare": {
+   "pointer": "#/channels/realtime-orderbook/messages/declare/examples/0/payload",
+   "payload": [
+    {
+     "type": "orderbook:kr",
+     "codes": [
+      "005930",
+      "035420"
+     ]
+    }
+   ]
+  },
+  "realtime-order.orderDeclare": {
+   "pointer": "#/channels/realtime-order/messages/declare/examples/0/payload",
+   "payload": [
+    {
+     "type": "personal:order",
+     "codes": [
+      "3"
+     ]
+    }
+   ]
+  }
+ }
+}

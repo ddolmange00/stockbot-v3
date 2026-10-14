@@ -1,0 +1,159 @@
+{
+ "source": "docs/research/2026-10-14-toss-openapi/openapi.json (OpenAPI 3.1.0, info.version 1.2.24)",
+ "operation": "createConditionalOrder",
+ "method": "POST",
+ "path": "/api/v1/conditional-orders",
+ "requests": {
+  "single": {
+   "pointer": "#/paths/~1api~1v1~1conditional-orders/post/requestBody/content/application~1json/examples/single/value",
+   "body": {
+    "symbol": "005930",
+    "type": "SINGLE",
+    "quantity": "100",
+    "orderType": "LIMIT",
+    "clientOrderId": "my-order-001",
+    "expireDate": "2026-09-10",
+    "first": {
+     "orderSide": "SELL",
+     "triggerPrice": "295",
+     "orderPrice": "295"
+    }
+   }
+  },
+  "singleMarket": {
+   "pointer": "#/paths/~1api~1v1~1conditional-orders/post/requestBody/content/application~1json/examples/singleMarket/value",
+   "body": {
+    "symbol": "005930",
+    "type": "SINGLE",
+    "quantity": "100",
+    "orderType": "MARKET",
+    "clientOrderId": "my-order-002",
+    "expireDate": "2026-09-10",
+    "first": {
+     "orderSide": "SELL",
+     "triggerPrice": "295"
+    }
+   }
+  },
+  "oco": {
+   "pointer": "#/paths/~1api~1v1~1conditional-orders/post/requestBody/content/application~1json/examples/oco/value",
+   "body": {
+    "symbol": "005930",
+    "type": "OCO",
+    "quantity": "100",
+    "orderType": "LIMIT",
+    "clientOrderId": "my-order-003",
+    "expireDate": "2026-09-10",
+    "first": {
+     "orderSide": "SELL",
+     "triggerPrice": "305",
+     "orderPrice": "305"
+    },
+    "second": {
+     "orderSide": "SELL",
+     "triggerPrice": "295",
+     "orderPrice": "294.5"
+    }
+   }
+  },
+  "oto": {
+   "pointer": "#/paths/~1api~1v1~1conditional-orders/post/requestBody/content/application~1json/examples/oto/value",
+   "body": {
+    "symbol": "005930",
+    "type": "OTO",
+    "quantity": "100",
+    "orderType": "LIMIT",
+    "clientOrderId": "my-order-004",
+    "expireDate": "2026-09-10",
+    "first": {
+     "orderSide": "BUY",
+     "triggerPrice": "290",
+     "orderPrice": "290"
+    },
+    "second": {
+     "orderSide": "SELL",
+     "triggerPrice": "320",
+     "orderPrice": "320"
+    }
+   }
+  }
+ },
+ "responses": {
+  "200": {
+   "example": {
+    "pointer": "#/paths/~1api~1v1~1conditional-orders/post/responses/200/content/application~1json/example",
+    "body": {
+     "result": {
+      "conditionalOrderId": "gaZIG-dYMWil8AAXyPmlRg",
+      "clientOrderId": "my-order-001"
+     }
+    }
+   }
+  },
+  "400": {
+   "invalidOrderSide": {
+    "pointer": "#/paths/~1api~1v1~1conditional-orders/post/responses/400/content/application~1json/examples/invalidOrderSide/value",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "invalid-request",
+      "message": "매매 유형이 올바르지 않습니다. (BUY 또는 SELL)",
+      "data": {
+       "field": "first.orderSide"
+      }
+     }
+    }
+   },
+   "invalidTriggerPrice": {
+    "pointer": "#/paths/~1api~1v1~1conditional-orders/post/responses/400/content/application~1json/examples/invalidTriggerPrice/value",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "invalid-request",
+      "message": "감시 가격이 유효한 숫자가 아닙니다.",
+      "data": {
+       "field": "first.triggerPrice",
+       "format": "decimal"
+      }
+     }
+    }
+   },
+   "invalidTickSize": {
+    "pointer": "#/paths/~1api~1v1~1conditional-orders/post/responses/400/content/application~1json/examples/invalidTickSize/value",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "invalid-request",
+      "message": "주문 가격이 호가 단위에 맞지 않습니다.",
+      "data": {
+       "field": "first.orderPrice",
+       "tickSize": "50",
+       "nearestPrices": [
+        "24500",
+        "24550"
+       ]
+      }
+     }
+    }
+   }
+  },
+  "404": {
+   "example": {
+    "pointer": "#/paths/~1api~1v1~1conditional-orders/post/responses/404/content/application~1json/example",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "stock-not-found",
+      "message": "종목을 찾을 수 없습니다."
+     }
+    }
+   }
+  },
+  "422": {
+   "(no example)": {
+    "pointer": "#/paths/~1api~1v1~1conditional-orders/post/responses/422",
+    "body": null
+   }
+  }
+ }
+}
