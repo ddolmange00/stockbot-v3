@@ -53,7 +53,8 @@
 //!                        (RPT-N3: the analysts' consensus of the kept responses -> consensus.v1, one
 //!                        partition per instrument bucket, replaced whole; no network — US reads the
 //!                        Alpha Vantage estimates the open-data job keeps in events.v1 and the
-//!                        Finnhub earnings reads, KR the KIS opinions kis-consensus keeps)
+//!                        Finnhub earnings reads, KR the KIS opinions kis-consensus keeps and the
+//!                        KIS estimate snapshots of the features set kr_est)
 //!
 //! `--lake-root <dir>` writes/reads another analysis lake than `<data>/lake/analysis` (a conversion
 //! rehearsal reads the real old files and writes an isolated lake).
@@ -1624,7 +1625,8 @@ fn consensus(args: &Args) -> Result<(), (u8, String)> {
     let run = if args.market == "US" {
         consensus::produce_us(&canonical, &lake, now, commit)
     } else {
-        consensus::produce_kr(&lake, now, commit)
+        let features = args.data_root.join("lake").join("features");
+        consensus::produce_kr(&canonical, &features, &lake, now, commit)
     }
     .map_err(|e| (2, e.to_string()))?;
     log(&format!(
