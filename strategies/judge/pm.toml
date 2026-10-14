@@ -7,6 +7,10 @@
 # nothing on a tick whose raise moved the stop; a playbook lot's add rows are decided again on
 # the raised stop - bar_step S30).
 #
+# An ACCUMULATE lot has no stop and no lattice: the bar's scheduler holds it NO_STOP_ACCUMULATE
+# and judges nothing (bar_step S7). PB-MOM's first-session low is offered only on a lot whose
+# risk is defined (playbook_stop returns before every offer without it).
+#
 # The V1-V3 grid rungs (giveback, TP1/TP2, runner trail, holding limit, time stop, the grid's
 # pyramid) are not here: retired with S04_SWING_BREAKOUT 1.0.0-1.3.0 (K3, lead 6e 2026-10-14).
 #
@@ -19,13 +23,6 @@ machine = "pm"
 version = "pm.2026-10-14.1"
 params = ["rvol_min"]
 events = ["bar"]
-
-[[row]]
-id = "a1"
-event = "bar"
-when = "accumulate_lot"
-do = ["hold(NO_STOP_ACCUMULATE)"]
-code = "NO_STOP_ACCUMULATE"
 
 # ── the V4 ladder (walk_ladder) ────────────────────────────────────────────────
 
@@ -92,7 +89,7 @@ code = "STRUCTURE_BREAKEVEN"
 id = "b4"
 independent = true
 event = "bar"
-when = "playbook_lot AND mom_after_first_session AND mom_day_low_known"
+when = "playbook_lot AND pb_risk_defined AND mom_after_first_session AND mom_day_low_known"
 do = ["raise_stop(mom_day_low)", "emit(pm_reason)"]
 code = "STRUCTURE_BREAKEVEN"
 

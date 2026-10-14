@@ -16,14 +16,14 @@ use stock_judge::{
 };
 use stock_strategy::eval::{Column, ColumnInput};
 
-/// | atom | 0 V4 | 1 V4 | 2 V4 | 3 PULL | 4 ACC |
+/// | atom | 0 V4 | 1 V4 | 2 V4 | 3 PULL | 4 V4 (no ⑥.5) |
 /// |---|---|---|---|---|---|
 /// | playbook_lot | F | F | F | T | F |
-/// | accumulate_lot | F | F | F | F | T |
 /// | reverse_signal_fires | T | F | F | F | F |
 /// | structure_raise_ready | T | T | F | F | F |
 /// | breakeven_raise_ready | F | T | F | F | F |
-/// | pyramid_enabled, sleeve_swing | T | T | T | T | T |
+/// | pyramid_enabled | T | T | T | T | F |
+/// | sleeve_swing | T | T | T | T | T |
 /// | adds_lt_max | T | T | T | T | T |
 /// | stop_ge_avg | T | T | F | T | T |
 /// | new_high_close_and_mark, overheat_known, add_qty_ge_1, projected_stop_lt_mark | T | T | T | T | T |
@@ -44,11 +44,10 @@ fn tick() -> (Vec<Subject<Pm>>, MatrixInput) {
         5,
         [
             ("playbook_lot", pattern("FFFTF")),
-            ("accumulate_lot", pattern("FFFFT")),
             ("reverse_signal_fires", pattern("TFFFF")),
             ("structure_raise_ready", pattern("TTFFF")),
             ("breakeven_raise_ready", pattern("FTFFF")),
-            ("pyramid_enabled", pattern(all)),
+            ("pyramid_enabled", pattern("TTTTF")),
             ("sleeve_swing", pattern(all)),
             ("adds_lt_max", pattern(all)),
             ("stop_ge_avg", pattern("TTFTT")),
@@ -121,8 +120,10 @@ fn the_pm_table_follows_the_traced_subjects() {
     // nothing is recorded refused for them.
     assert_eq!(independent_rows(&out[3]), ["b1", "b5_pull"]);
     assert!(out[3].refusals.is_empty());
-    // 4: ACCUMULATE - held.
-    assert_eq!(chain_row(&out[4]), "a1");
+    // 4: a V4 lot whose market does not pyramid, nothing else true: nothing (an ACCUMULATE lot
+    //    is the bar scheduler's hold, not a pm row).
+    assert!(independent_rows(&out[4]).is_empty());
+    assert_eq!(chain_row(&out[4]), "default");
 }
 
 fn price(raw: i64) -> Price {
