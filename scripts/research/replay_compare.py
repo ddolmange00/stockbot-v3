@@ -673,7 +673,6 @@ KEEP: dict[str, dict[str, str]] = {
         "human_handoff_resolutions": "operator command audit chain",
         "kill_switch": "operator kill state of the account",
         "kill_scopes": "operator kill scopes of the account",
-        "runtime_valuation": "display valuation, republished by the runner",
     },
     EXECUTION_DB: {},
 }
