@@ -10,9 +10,7 @@
 use stock_analysis::report::contract::{Cause, Row, Unit};
 use stock_analysis::staging::PeriodRow;
 
-use super::{
-    amount, annual, computed_cell, currency, period_available_ns, period_cell, period_label,
-};
+use super::{amount, annual, computed_cell, currency, period_cell, period_label};
 use crate::report::bundle::sources::Sources;
 use crate::report::bundle::{Builder, Num, cause, row, table};
 
@@ -72,7 +70,7 @@ pub(super) fn fill(b: &mut Builder, s: &Sources, periods: &[PeriodRow]) {
                     decimals: 0,
                     grade: stock_analysis::report::contract::Grade::A,
                     source: "공시 재무에서 코드 계산".into(),
-                    available_ns: period_available_ns(p),
+                    available_ns: p.available_ns(),
                 })
                 .ok_or_else(|| cause("NOT_COMPUTABLE", label.to_owned()))
             })

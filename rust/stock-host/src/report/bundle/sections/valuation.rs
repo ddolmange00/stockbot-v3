@@ -18,10 +18,7 @@ use stock_analysis::valuation::{
     dcf, gap_pct, percentile_rank, quantile, s_rim, scenario_range, wacc,
 };
 
-use super::{
-    Quote, amount, annual, b_id, currency, fiscal_month, period_available_ns, period_label,
-    price_decimals,
-};
+use super::{Quote, amount, annual, b_id, currency, fiscal_month, period_label, price_decimals};
 use crate::report::bundle::sources::{PEERS_MAX, Sources};
 use crate::report::bundle::{Builder, Num, cause, row, table};
 use crate::report::config::ReportConfig;
@@ -315,9 +312,8 @@ pub(super) fn fill(
                 } else {
                     amount(p, field)
                 }?;
-                let day =
-                    chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(period_available_ns(p))
-                        .date_naive();
+                let day = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(p.available_ns())
+                    .date_naive();
                 Some((day, value))
             })
             .collect();

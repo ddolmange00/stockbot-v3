@@ -148,6 +148,37 @@ pub struct NextFiling {
     pub basis: Basis,
 }
 
+/// A KR instrument's next periodic report as of an instant ([`next_kr_filing`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KrFiling {
+    /// Its day is ahead: the pattern's, or the deadline.
+    Ahead(NextFiling),
+    /// Its deadline passed with no receipt known by the instant.
+    Overdue(NextFiling),
+    /// No periodic report received by the instant (or no fiscal month 1–12).
+    NoFilings,
+}
+
+/// The next periodic report of `periods` (every revision; those known by `as_of_ns`,
+/// [`PeriodRow::available_ns`]) as of `today` — the one computation the company report's calendar
+/// and the desk's KR earnings calendar share (module doc).
+pub fn next_kr_filing(
+    periods: &[PeriodRow],
+    fiscal_month: u32,
+    as_of_ns: i64,
+    today: NaiveDate,
+) -> KrFiling {
+    let known: Vec<&PeriodRow> = periods
+        .iter()
+        .filter(|p| p.available_ns() <= as_of_ns)
+        .collect();
+    match next_filing(&filings(&known, fiscal_month), fiscal_month, today) {
+        None => KrFiling::NoFilings,
+        Some(next) if next.deadline < today => KrFiling::Overdue(next),
+        Some(next) => KrFiling::Ahead(next),
+    }
+}
+
 /// The next filing after the `filings` as of `today` (module doc); none without a filing or a
 /// fiscal month (1–12).
 pub fn next_filing(filings: &[Filing], fiscal_month: u32, today: NaiveDate) -> Option<NextFiling> {
@@ -279,6 +310,78 @@ mod tests {
         assert_eq!((annual.period_end, annual.quarter), (day(2027, 3, 31), 0));
         assert_eq!(annual.deadline, day(2027, 6, 29));
         assert_eq!((annual.on, annual.samples), (day(2027, 6, 19), 2));
+    }
+
+    fn receipt(fy: i32, quarter: Option<i32>, y: i32, m: u32, d: u32) -> PeriodRow {
+        PeriodRow {
+            instrument_id: "005930".into(),
+            market: "KR".into(),
+            period: String::new(),
+            period_type: if quarter.is_none() {
+                "ANNUAL"
+            } else {
+                "QUARTERLY"
+            }
+            .into(),
+            fiscal_year: fy,
+            fiscal_quarter: quarter,
+            statement_scope: "CONSOLIDATED".into(),
+            currency: "KRW".into(),
+            unit: 1,
+            income_basis: None,
+            cash_flow_basis: None,
+            flow_receipt: None,
+            cash_flow_derivation: None,
+            coverage: 1.0,
+            proxy_fields: Vec::new(),
+            numbers: Vec::new(),
+            source_id: "opendart_full_financial".into(),
+            source_revision: "r".into(),
+            available_date: Some(crate::time::date32(day(y, m, d))),
+            ingested_at_ns: 0,
+            quality: "HEALTHY".into(),
+            revision: 0,
+        }
+    }
+
+    fn utc_ns(y: i32, m: u32, d: u32, hour: u32) -> i64 {
+        day(y, m, d)
+            .and_hms_opt(hour, 0, 0)
+            .and_then(|t| t.and_utc().timestamp_nanos_opt())
+            .expect("instant")
+    }
+
+    /// The shared computation: a receipt counts from the UTC day after it (the 08-14 half-year
+    /// report is unknown at 08-14 12:00, so the half year is the target — due that day, not
+    /// overdue); known, the third quarter is next; with no third-quarter receipt by 11-20 it is
+    /// overdue; no receipt at all is none.
+    #[test]
+    fn next_kr_filing_reads_the_receipts_known_by_the_instant() {
+        let periods = [
+            receipt(2025, Some(3), 2025, 11, 14),
+            receipt(2025, None, 2026, 3, 17),
+            receipt(2026, Some(1), 2026, 5, 15),
+            receipt(2026, Some(2), 2026, 8, 14),
+        ];
+        let half = next_kr_filing(&periods, 12, utc_ns(2026, 8, 14, 12), day(2026, 8, 14));
+        assert!(
+            matches!(half, KrFiling::Ahead(next) if next.period_end == day(2026, 6, 30) && next.deadline == day(2026, 8, 14)),
+            "{half:?}"
+        );
+        let q3 = next_kr_filing(&periods, 12, utc_ns(2026, 10, 14, 0), day(2026, 10, 14));
+        assert!(
+            matches!(q3, KrFiling::Ahead(next) if next.period_end == day(2026, 9, 30) && next.on == day(2026, 11, 14)),
+            "{q3:?}"
+        );
+        let late = next_kr_filing(&periods, 12, utc_ns(2026, 11, 20, 0), day(2026, 11, 20));
+        assert!(
+            matches!(late, KrFiling::Overdue(next) if next.period_end == day(2026, 9, 30)),
+            "{late:?}"
+        );
+        assert_eq!(
+            next_kr_filing(&periods, 12, utc_ns(2025, 11, 14, 12), day(2025, 11, 14)),
+            KrFiling::NoFilings
+        );
     }
 
     /// One sample is no pattern; a pattern day already past and a late filer's are the deadline;
