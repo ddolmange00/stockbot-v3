@@ -54,12 +54,12 @@ use super::super::{
     HumanSell, InstrumentGates, IssueContext, LADDER_LEG_PARTIAL, LAST_MINUTE, ManageError,
     ManageGates, ManageOutput, ManagedLot, ShortLeg, Work, absorb, absorb_noting, arms,
     backoff_holds, cancel_first, emit_add, emit_exit, escalate, exit_backed_off, feed_price, hold,
-    hold_with, human_backed_off, observation, pm_link, reduce, vi_add_hold, withdrawable,
+    hold_with, human_backed_off, observation, pm_link, reduce, withdrawable,
 };
 use super::request::{
     AddRequest, RaiseRequest, Request, RequestCtx, SellClass, SellOrigin, SellRequest,
 };
-use super::{Judgment, LotLanes, lot_sources, matrix};
+use super::{Judged, Judgment, LotLanes, lot_sources, matrix};
 
 /// How a request's price reaches the reducer (module doc).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -563,12 +563,13 @@ pub(super) fn note_partial(lot: &mut ManagedLot, indexes: &[usize]) -> Result<()
 
 /// The details the gate's add rows hold with, by row (`add_gate`'s texts): the unknown buys
 /// (g4), the add window's last minute while the session matches (g5a), the account's new-risk
-/// block (g8b), the lot's kill latch (g9l), the instrument's add blocks (g13*: the block named,
-/// the account the runner wrote of it), the VI hold (g16a, g16u).
+/// block (g8b), the lot's kill latch (g9l), the instrument's host blocks (g13w the warn freeze,
+/// g13p the paper list, g13k a capital action: the block named, the account the runner wrote of
+/// it). A11, A16 and VI (g13a–g13d, g16a, g16u) are worded by the matrix that decided them
+/// (`layer_details`).
 pub(super) fn add_details(
     lot: &ManagedLot,
     account: &AccountGates,
-    instrument: &InstrumentGates,
     under: &Under<'_>,
 ) -> Vec<(&'static str, String)> {
     let mut details = Vec::new();
@@ -589,13 +590,60 @@ pub(super) fn add_details(
     }
     details.push(("g9l", "the lot's kill latch is engaged".to_owned()));
     if let Some(why) = account.add_blocks.get(lot.instrument()) {
-        for row in ["g13a", "g13b", "g13c", "g13d", "g13w", "g13p", "g13k"] {
+        for row in ["g13w", "g13p", "g13k"] {
             details.push((row, why.clone()));
         }
     }
-    if let Some((_, Some(why))) = vi_add_hold(instrument.vi, under.now) {
-        details.push(("g16a", why.clone()));
-        details.push(("g16u", why));
+    details
+}
+
+/// The details of the gate's add rows the feature layer's state columns decide (lead 6e 10-15,
+/// the plan gate's rule on the held lot's gate), in the words of `judged` — the matrix that
+/// decided them: A11 (`g13a`, `g13b`) the blocking filing and where it was read, or why the
+/// window cannot be read; A16 (`g13c`, `g13d`) the blocking designation fields, or why they
+/// cannot be read; X-3 (`g16a`, `g16u`) a VI in force, its resume hold from the clear run's start,
+/// or why the state cannot show the instrument clear (`vi.rs` `ViHold::condition`).
+fn layer_details(judged: &Judged, now: i64) -> Vec<(&'static str, String)> {
+    use crate::composition::vi::{ViHold, ViUnknown};
+    let explained = judged.explanation(0);
+    let mut details = Vec::new();
+    if let Some(disclosure) = explained.and_then(|explained| explained.disclosure.as_ref()) {
+        if let Some((source, hit)) = &disclosure.blocked {
+            details.push((
+                "g13a",
+                format!("DISCLOSURE_BLOCK: {} in {source} (A11)", hit.describe()),
+            ));
+        }
+        if let Some(why) = &disclosure.unknown {
+            details.push(("g13b", format!("DISCLOSURE_UNKNOWN: {why} (A11)")));
+        }
+    }
+    if let Some(designation) = explained.and_then(|explained| explained.designation.as_ref()) {
+        if !designation.blocks.is_empty() {
+            details.push((
+                "g13c",
+                format!("DESIGNATION_BLOCK: {} (A16)", designation.blocks.join(",")),
+            ));
+        }
+        if let Some(why) = &designation.unknown {
+            details.push(("g13d", format!("DESIGNATION_UNKNOWN: {why} (A16)")));
+        }
+    }
+    let vi = match judged.row(0).code("vi_state") {
+        Some("ACTIVE") => Some(("g16a", ViHold::Active)),
+        Some("RESUMING") => explained.and_then(|explained| explained.vi).map(|run| {
+            (
+                "g16a",
+                ViHold::Resuming {
+                    ended_ns: run.clear_since_ns,
+                },
+            )
+        }),
+        Some(state) => ViUnknown::of_state(state).map(|why| ("g16u", ViHold::Unknown(why))),
+        None => None,
+    };
+    if let Some((row, hold)) = vi {
+        details.push((row, hold.condition(now)));
     }
     details
 }
@@ -656,7 +704,7 @@ fn gate(
         state: GateState::Requested,
         event: Some("request".to_owned()),
     };
-    let (decisions, unknowns) = {
+    let (decisions, unknowns, layer) = {
         let ctx = RequestCtx {
             lot,
             account: under.account,
@@ -721,7 +769,7 @@ fn gate(
             }
         }
         let decisions = decide_batch(gate, std::slice::from_ref(&subject), &judged.atoms)?;
-        (decisions, unknowns)
+        (decisions, unknowns, layer_details(&judged, under.now))
     };
     let decided = decisions
         .into_iter()
@@ -825,6 +873,7 @@ fn gate(
             } else {
                 details
                     .iter()
+                    .chain(&layer)
                     .find(|(row, _)| *row == decision.row)
                     .map(|(_, detail)| detail.clone())
             },
