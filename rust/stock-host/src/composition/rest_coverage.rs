@@ -6,27 +6,28 @@
 //! # What is read
 //!
 //! The coverage dataset's bucket partitions of each market's local date and its previous trading
-//! session (`bars_rest_coverage/market=<M>/tf=M1/date=<D>/bucket=<NN>`: before an instrument's
-//! first statement of the day its receipt is the previous session's), refreshed on every tick as the
+//! session (`bars_rest_coverage/market=<M>/tf=M1/date=<D>/bucket=<NN>`: the sessions the M1 lane
+//! holds), refreshed on every tick as the
 //! extended tape is (`extended_tape.rs`, F-6): each bucket's `CURRENT` once, in name order, the
 //! bucket read again only when it moved; a new set of held instruments reads every bucket again.
 //! A generation is the session's snapshot of every statement, so a bucket keeps the held
 //! instruments' statements of every revision, and the earliest receipt of any statement it holds.
 //!
-//! # Received through
+//! # Received through, by session (lead 6e 2026-10-14)
 //!
-//! At decision time `t` an instrument's lane was received through the later of its newest M1 bar
-//! end — the regular tape's (the bar store's `M1` lane) or the extended session's
-//! (`bars_rest_ext`) — and its newest statement, each received by `t`
-//! (`stock_stream::rest_coverage::{rows_as_of, received_through}`; a date's statements are
-//! numbered by their own revisions, so each date's newest is taken apart, then the later of
-//! them). The collector states only a zero-volume tail: a bar proves its minute and every one
-//! before it received.
+//! At decision time `t` an instrument's lane of one session date was received through the later
+//! of its newest M1 bar of that date — the regular tape's (the bar store's `M1` lane) or the
+//! extended session's (`bars_rest_ext`) — and its newest statement of that date, each received by
+//! `t` (`stock_stream::rest_coverage::{rows_as_of, received_through}`; a date's statements are
+//! numbered by their own revisions). The collector states only a zero-volume tail: a bar proves
+//! its minute and every one before it received. One receipt per session: a session received only
+//! in part (the collector down an hour) never lends a later session's receipt to its missing
+//! minutes — the false low V7 keeps out.
 //!
-//! The rule is read only once the market's coverage read holds a statement received by `t` (any
-//! instrument's): before the collector wrote coverage — the replay of a day the tag traded — no
-//! receipt is stated, and the feature layer rolls its minutes by the tag's rule (`rolled_m1`: a
-//! bucket missing a minute is left out), never a receipt from the bars alone, which would read
+//! A date's receipt is stated only once its coverage holds a statement received by `t` (any
+//! instrument's): a session before the collector wrote coverage — the replay of a day the tag
+//! traded — states none, and the feature layer rolls its minutes by the tag's rule (`rolled_m1`:
+//! a bucket missing a minute is left out), never a receipt from the bars alone, which would read
 //! every quiet minute after the last trade as not received.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -161,38 +162,32 @@ impl RestCoverageBook {
         }
     }
 
-    /// What `instrument`'s M1 lane on `market` was received through at `now_ns`, its newest M1
-    /// bar received by then ending at `newest_bar_end_ns` (module doc); `None` = no receipt
-    /// stated.
+    /// What `instrument`'s M1 lane of `market`'s session `date` was received through at
+    /// `now_ns`, its newest M1 bar of that date received by then ending at `newest_bar_end_ns`
+    /// (module doc); `None` = no receipt stated for the session.
     pub fn received_through(
         &self,
         market: MarketId,
+        date: NaiveDate,
         instrument: &str,
         newest_bar_end_ns: Option<i64>,
         now_ns: i64,
     ) -> Option<i64> {
         let code = market.code();
         let mut stated = false;
-        let mut by_date: BTreeMap<NaiveDate, Vec<RestCoverageRow>> = BTreeMap::new();
-        for ((held, date, _), bucket) in &self.buckets {
-            if *held != code {
+        let mut rows: Vec<RestCoverageRow> = Vec::new();
+        for ((held, day, _), bucket) in &self.buckets {
+            if *held != code || *day != date {
                 continue;
             }
             stated |= bucket.first_receipt_ns.is_some_and(|first| first <= now_ns);
-            if let Some(rows) = bucket.rows.get(instrument) {
-                by_date
-                    .entry(*date)
-                    .or_default()
-                    .extend(rows.iter().cloned());
+            if let Some(statements) = bucket.rows.get(instrument) {
+                rows.extend(statements.iter().cloned());
             }
         }
         if !stated {
             return None;
         }
-        let newest = by_date
-            .values()
-            .filter_map(|rows| rows_as_of(rows, now_ns).remove(instrument))
-            .max_by_key(|row| row.through_end_ns);
-        received_through(newest_bar_end_ns, newest.as_ref())
+        received_through(newest_bar_end_ns, rows_as_of(&rows, now_ns).get(instrument))
     }
 }

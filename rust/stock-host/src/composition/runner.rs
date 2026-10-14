@@ -11827,10 +11827,10 @@ impl Runner {
     ) -> Result<ManageGates> {
         let mut accounts = BTreeMap::new();
         let mut draining = false;
-        // The M1 receipt of every account's held instruments (`rest_coverage.rs`): each market's
-        // date and its previous session. A bucket it could not read leaves its instruments'
-        // receipt to their bars and older statements — a quiet minute reads not received yet,
-        // never no trade.
+        // The M1 receipt of every account's held instruments, by session (`rest_coverage.rs`):
+        // each market's date and its previous session. A bucket it could not read leaves its
+        // instruments' receipt to their bars and older statements — a quiet minute reads not
+        // received yet, never no trade.
         let receipt_days: Vec<(MarketId, NaiveDate)> = [MarketId::Kr, MarketId::Us]
             .into_iter()
             .flat_map(|market| {
@@ -11880,16 +11880,28 @@ impl Runner {
                 if let Some(at_ns) = self.market_events.get(&instrument) {
                     sources.set_market_event(market, &instrument, *at_ns);
                 }
-                let newest_bar_end = self
-                    .bars
-                    .latest_completed(&instrument, Timeframe::M1)
-                    .map(|bar| bar.provenance.occurred_at_ns)
-                    .max(self.extended.newest_minute_end(market, &instrument, now_ns));
-                if let Some(through) =
-                    self.rest_coverage
-                        .received_through(market, &instrument, newest_bar_end, now_ns)
-                {
-                    sources.set_m1_received_through(market, &instrument, through);
+                for &(_, day) in receipt_days.iter().filter(|(of, _)| *of == market) {
+                    let newest_bar_end = self
+                        .bars
+                        .completed(&instrument, Timeframe::M1)
+                        .filter(|bar| {
+                            local_datetime(bar.bar.ts_ns(), market_tz(market)).date_naive() == day
+                        })
+                        .map(|bar| bar.provenance.occurred_at_ns)
+                        .max()
+                        .max(
+                            self.extended
+                                .newest_minute_end(market, day, &instrument, now_ns),
+                        );
+                    if let Some(through) = self.rest_coverage.received_through(
+                        market,
+                        day,
+                        &instrument,
+                        newest_bar_end,
+                        now_ns,
+                    ) {
+                        sources.set_m1_received_through(market, &instrument, day, through);
+                    }
                 }
                 if market == MarketId::Kr {
                     sources.set_vi(

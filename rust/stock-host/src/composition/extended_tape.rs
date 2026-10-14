@@ -230,19 +230,20 @@ impl ExtendedTapeBook {
         }
     }
 
-    /// The end of `instrument`'s newest `bars_rest_ext` minute on `market` received by `now_ns`,
-    /// of the dates read: the M1 receipt's extended side (`rest_coverage.rs` — a bar of the lane
-    /// proves every minute before it received; NXT's tape is another venue's, not the lane).
+    /// The end of `instrument`'s newest `bars_rest_ext` minute of `market`'s session `date`
+    /// received by `now_ns`: the M1 receipt's extended side (`rest_coverage.rs` — a bar of the
+    /// lane proves every minute before it received; NXT's tape is another venue's, not the lane).
     pub fn newest_minute_end(
         &self,
         market: MarketId,
+        date: NaiveDate,
         instrument: &str,
         now_ns: i64,
     ) -> Option<i64> {
         self.buckets
             .iter()
-            .filter(|((dataset, code, _, _), _)| {
-                *dataset == TAPE_EXT_DATASET && *code == market.code()
+            .filter(|((dataset, code, day, _), _)| {
+                *dataset == TAPE_EXT_DATASET && *code == market.code() && *day == date
             })
             .filter_map(|(_, bucket)| bucket.minutes.get(instrument))
             .flatten()
