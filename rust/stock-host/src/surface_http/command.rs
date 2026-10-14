@@ -324,8 +324,10 @@ impl CommandConfig {
 
     /// The accounts a desk POST of `kind` may name — the `SYSTEM` target's id,
     /// or a lot's or an order's `account`: a live account's ON / OFF its `LIVE`
-    /// order accounts; a lot's or an order's kind ([`ON_ORDER_ACCOUNTS`]) every
-    /// order account (§9-6); the brakes and the releases
+    /// order accounts, and the markets' (whose ON / OFF the gate then refuses
+    /// with the sentence that a market's account is no live account,
+    /// [`Gate::live_block`]); a lot's or an order's kind ([`ON_ORDER_ACCOUNTS`])
+    /// every order account (§9-6); the brakes and the releases
     /// [`Self::desk_targets`] alone (a `[[paper]]` account's are `stockctl`'s).
     fn addressable(&self, kind: HumanCommandKind) -> Vec<String> {
         let order_accounts = |live_only: bool| {
@@ -336,7 +338,13 @@ impl CommandConfig {
                 .collect::<Vec<_>>()
         };
         if LIVE_SWITCHES.contains(&kind) {
-            order_accounts(true)
+            let mut accounts = self.desk_targets();
+            for live in order_accounts(true) {
+                if !accounts.contains(&live) {
+                    accounts.push(live);
+                }
+            }
+            accounts
         } else if ON_ORDER_ACCOUNTS.contains(&kind) {
             order_accounts(false)
         } else {
@@ -2619,7 +2627,9 @@ fn check_body(bytes: &[u8], config: &CommandConfig) -> Result<(Asked, HumanComma
     if !target_ok {
         return Err(unprocessable(
             "TARGET_REFUSED",
-            if system {
+            if served.is_empty() {
+                format!("{} 명령을 받을 계좌가 배포에 없음", asked.kind)
+            } else if system {
                 format!(
                     "{} 명령의 대상은 러너 명령 통로 계좌 SYSTEM:{} 뿐",
                     asked.kind,
@@ -3373,8 +3383,8 @@ mod tests {
     }
 
     /// Each kind names its own accounts: the brakes and releases the markets'
-    /// (a paper account's are `stockctl`'s), a live ON / OFF the live
-    /// accounts, a held lot's stop raise every order account.
+    /// (a paper account's are `stockctl`'s), a live ON / OFF the live accounts
+    /// and the markets', a held lot's stop raise every order account.
     #[test]
     fn each_kind_names_its_own_accounts() {
         let order = |lane: &'static str, venue: &'static str, id: &str| OrderAccount {
@@ -3406,8 +3416,16 @@ mod tests {
         let names = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
         assert_eq!(config.addressable(KILL_ACTIVATE), names(&["KR-SHADOW-1"]));
         assert_eq!(config.addressable(KILL_RELEASE), names(&["KR-SHADOW-1"]));
-        assert_eq!(config.addressable(LIVE_ENABLE), names(&["KR-LIVE-1"]));
-        assert_eq!(config.addressable(LIVE_DISABLE), names(&["KR-LIVE-1"]));
+        // A market's account is nameable: the gate refuses its ON / OFF with its
+        // own sentence (409), never as a malformed target.
+        assert_eq!(
+            config.addressable(LIVE_ENABLE),
+            names(&["KR-SHADOW-1", "KR-LIVE-1"])
+        );
+        assert_eq!(
+            config.addressable(LIVE_DISABLE),
+            names(&["KR-SHADOW-1", "KR-LIVE-1"])
+        );
         assert_eq!(
             config.addressable(STOP_RAISE),
             names(&["KR-SHADOW-1", "KR-PAPER-1", "KR-LIVE-1"])
