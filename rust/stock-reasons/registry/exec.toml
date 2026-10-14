@@ -1130,6 +1130,16 @@ measure = ["ops_alert"]
 args = { detail = "text?" }
 name_exempt = "실거래 집행 쪽 철자(실거래 안전 재감사 wk/6e-livex → cd4a7d8c8) — 형제 VENUE_* · BACKUP_STOP_* · LIVE_* 와 같은 이름 규칙"
 
+[[reason]]
+code = "PROTECTIVE_SELL_BLOCKED"
+ko = "보호 매도가 10초 넘게 같은 종목의 매수 취소를 기다리는데 그 매수가 증권사에서 아직 살아 있음 — 운영자가 증권사에서 그 매수를 취소"
+detail = "보호 매도는 같은 종목의 매수가 끝나야 나간다. 거래처는 그 매수의 취소가 받아들여지지 않으면(거절 · 미전송 · 응답 유실) 1초에서 시작해 두 배씩, 최대 30초 간격으로 다시 요청하고, 보호 매도가 처음 막힌 뒤 10초가 지나도 매수가 살아 있으면 매수마다 한 번 운영자에게 넘긴다. 다시 요청은 그동안에도 계속된다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(안전 감사 7차 후속 wk/6e-livex) — 형제 PROTECTIVE_SELL_WITHHELD 와 같은 이름 규칙"
+
 # 안전 감사 6차(리드 10-15): 사람의 매수를 지키는 매도 거부 · 익절 주문 임대 만료 · 종료 절차가 익절 주문과 예비 손절 복원을 기다림.
 
 [[reason]]

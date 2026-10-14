@@ -55,6 +55,9 @@ struct Script {
     creates: Vec<TossNewOrder>,
     create_answers: Vec<TossSend<String>>,
     cancels: Vec<String>,
+    /// What each order cancel answers, in order, before the default (accepted
+    /// under a new id).
+    cancel_answers: std::collections::VecDeque<TossSend<String>>,
     conditional_creates: Vec<TossBackupStop>,
     conditional_modifies: Vec<(String, TossBackupStop)>,
     conditional_cancels: Vec<String>,
@@ -140,6 +143,9 @@ impl TossBrokerIo for ScriptIo {
             // Toss answers each cancel with a new order id.
             let before = s.cancels.iter().filter(|sent| *sent == order_id).count();
             s.cancels.push(order_id.to_string());
+            if let Some(answer) = s.cancel_answers.pop_front() {
+                return answer;
+            }
             TossSend::Accepted(if before == 0 {
                 format!("{order_id}-cancel")
             } else {
@@ -2795,6 +2801,297 @@ fn a_take_profit_touch_order_never_cancels_a_buy() {
     assert!(why.contains("t-buy-beside-tp"), "{why}");
     assert!(io.with(|s| s.cancels.is_empty()), "nothing cancelled");
     assert_eq!(io.with(|s| s.creates.len()), sent, "nothing sent");
+}
+
+/// Toss's refusal of a cancel under `code` (`status`).
+fn cancel_refused(status: u16, code: &str) -> TossSend<String> {
+    TossSend::Refused {
+        status,
+        code: code.to_string(),
+        message: "-".to_string(),
+    }
+}
+
+/// The system's protective exit `protect` sent at `at`, which waits behind
+/// the account's BUY (`Withdrawn`); the cancels sent so far.
+fn exit_waits(
+    venue: &mut TossLiveVenue,
+    io: &ScriptIo,
+    protect: &stock_execution::OrderIntent,
+    at: i64,
+) -> usize {
+    assert!(
+        matches!(
+            venue.submit(protect, at),
+            BrokerSubmitOutcome::Withdrawn { .. }
+        ),
+        "the exit waits for the BUY"
+    );
+    io.with(|s| s.cancels.len())
+}
+
+/// Safety audit #7 follow-up 1 (AGENTS §2): when Toss refuses the venue's
+/// cancel of a BUY the system's protective exit waits on, the BUY is asked
+/// again — after a pause that doubles from 1 s, never on every send — for as
+/// long as the exit waits; once a cancel is taken nothing more is sent, and
+/// the exit goes when the BUY's row says it ended.
+#[test]
+fn a_refused_buy_cancel_is_asked_again_with_a_doubling_backoff_while_a_protective_exit_waits() {
+    use stock_host::execution::toss_venue::{BUY_CANCEL_RETRY_BASE_NS, OrderOrigin};
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    working_buy(
+        &mut venue,
+        &io,
+        "t-buy-held",
+        "ord-1",
+        OrderOrigin::Auto,
+        80,
+    );
+    io.with(|s| {
+        s.cancel_answers = vec![
+            cancel_refused(422, "cancel-restricted"),
+            cancel_refused(409, "already-processing"),
+        ]
+        .into()
+    });
+    let protect = exit_order("t-protect-held", 5, 81);
+    let base = BUY_CANCEL_RETRY_BASE_NS;
+    let t0 = WALL_NS + 1;
+    assert_eq!(exit_waits(&mut venue, &io, &protect, t0), 1, "first try");
+    assert_eq!(
+        exit_waits(&mut venue, &io, &protect, t0 + base / 2),
+        1,
+        "inside the first pause: nothing sent"
+    );
+    assert_eq!(
+        exit_waits(&mut venue, &io, &protect, t0 + base),
+        2,
+        "after 1 s: asked again"
+    );
+    assert_eq!(
+        exit_waits(&mut venue, &io, &protect, t0 + base + 2 * base - 1),
+        2,
+        "the pause doubled to 2 s"
+    );
+    assert_eq!(
+        exit_waits(&mut venue, &io, &protect, t0 + 3 * base),
+        3,
+        "asked again, and taken"
+    );
+    assert_eq!(
+        exit_waits(&mut venue, &io, &protect, t0 + 60 * base),
+        3,
+        "a cancel taken is never sent again"
+    );
+    // The BUY's row says it ended: the exit goes.
+    let ended = t0 + 61 * base;
+    io.with(|s| {
+        s.rows
+            .push(row("ord-1", TossOrderStatus::Canceled, 0, ended, false));
+        s.create_answers = vec![TossSend::Accepted("ord-exit".to_string())];
+    });
+    venue.poll(&[], ended);
+    assert!(matches!(
+        venue.submit(&protect, ended + 1),
+        BrokerSubmitOutcome::Accepted { .. }
+    ));
+    assert_eq!(io.with(|s| s.cancels.len()), 3);
+}
+
+/// Safety audit #7 follow-up 1: a cancel Toss took and then refused (its
+/// `CANCEL_REJECTED` row) leaves the BUY working — it is asked again after
+/// the backoff, never left behind the refusal.
+#[test]
+fn a_buy_cancel_toss_took_and_then_refused_is_asked_again_after_the_backoff() {
+    use stock_host::execution::toss_venue::{BUY_CANCEL_RETRY_BASE_NS, OrderOrigin};
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    working_buy(
+        &mut venue,
+        &io,
+        "t-buy-refused",
+        "ord-1",
+        OrderOrigin::Auto,
+        82,
+    );
+    let protect = exit_order("t-protect-refused", 5, 83);
+    let t0 = WALL_NS + 1;
+    assert_eq!(exit_waits(&mut venue, &io, &protect, t0), 1, "taken");
+    io.with(|s| {
+        s.rows.push(row(
+            "ord-1-cancel",
+            TossOrderStatus::CancelRejected,
+            0,
+            t0 + 1,
+            false,
+        ))
+    });
+    venue.poll(&[], t0 + 1);
+    assert_eq!(
+        exit_waits(&mut venue, &io, &protect, t0 + 2),
+        1,
+        "the refusal starts the pause"
+    );
+    assert_eq!(
+        exit_waits(&mut venue, &io, &protect, t0 + 2 + BUY_CANCEL_RETRY_BASE_NS),
+        2,
+        "asked again after it"
+    );
+    assert_eq!(
+        io.with(|s| s.cancels.clone()),
+        ["ord-1".to_string(), "ord-1".to_string()]
+    );
+}
+
+/// Safety audit #7 follow-up 1: a refusal Toss marks final (`already-filled`,
+/// `already-canceled`, …) is not asked again — the order's row settles it,
+/// and the exit goes once that row says the BUY ended. A row read after the
+/// refusal that still shows the BUY working resumes the tries.
+#[test]
+fn a_final_buy_cancel_refusal_settles_from_the_rows() {
+    use stock_host::execution::toss_venue::OrderOrigin;
+    let protect = exit_order("t-protect-final", 5, 85);
+    let t0 = WALL_NS + 1;
+    // Filled: never asked again; its row lets the exit go.
+    {
+        let io = ScriptIo::new();
+        let mut venue = venue(&io, 10_000_000);
+        working_buy(
+            &mut venue,
+            &io,
+            "t-buy-final",
+            "ord-1",
+            OrderOrigin::Auto,
+            84,
+        );
+        io.with(|s| s.cancel_answers = vec![cancel_refused(409, "already-filled")].into());
+        assert_eq!(exit_waits(&mut venue, &io, &protect, t0), 1);
+        assert_eq!(
+            exit_waits(&mut venue, &io, &protect, t0 + 60_000_000_000),
+            1,
+            "a final refusal is not asked again"
+        );
+        assert!(io.with(|s| s.orders_asked.contains(&"ord-1".to_string())));
+        let filled = t0 + 61_000_000_000;
+        io.with(|s| {
+            s.rows
+                .push(row("ord-1", TossOrderStatus::Filled, 5, filled, false));
+            s.create_answers = vec![TossSend::Accepted("ord-exit".to_string())];
+        });
+        venue.poll(&[], filled);
+        assert!(matches!(
+            venue.submit(&protect, filled + 1),
+            BrokerSubmitOutcome::Accepted { .. }
+        ));
+        assert_eq!(io.with(|s| s.cancels.len()), 1);
+    }
+    // Final in name only: a row read after it still shows the BUY working.
+    {
+        let io = ScriptIo::new();
+        let mut venue = venue(&io, 10_000_000);
+        working_buy(
+            &mut venue,
+            &io,
+            "t-buy-final",
+            "ord-1",
+            OrderOrigin::Auto,
+            84,
+        );
+        io.with(|s| s.cancel_answers = vec![cancel_refused(409, "already-canceled")].into());
+        assert_eq!(exit_waits(&mut venue, &io, &protect, t0), 1);
+        assert_eq!(
+            exit_waits(&mut venue, &io, &protect, t0 + 1),
+            1,
+            "no row since the refusal: nothing sent"
+        );
+        io.with(|s| {
+            s.rows
+                .push(row("ord-1", TossOrderStatus::Pending, 0, t0 + 2, false))
+        });
+        venue.poll(&[], t0 + 2);
+        assert_eq!(
+            exit_waits(&mut venue, &io, &protect, t0 + 3),
+            2,
+            "the row says it works on: asked again"
+        );
+    }
+}
+
+/// Safety audit #7 follow-up 1 (AGENTS §2): the system's protective exit
+/// still waiting behind a working BUY `PROTECTIVE_BUY_CANCEL_OVERDUE_NS`
+/// after it was first withheld is put to an operator — once, naming the BUY —
+/// while the tries go on. A person's SELL waiting behind a system BUY is not
+/// escalated this way.
+#[test]
+fn a_protective_exit_stuck_behind_a_buy_is_escalated_once() {
+    use stock_host::execution::toss_venue::{
+        OrderOrigin, PROTECTIVE_BUY_CANCEL_OVERDUE_NS, PROTECTIVE_SELL_BLOCKED,
+    };
+    let blocked = |venue: &TossLiveVenue, at: i64| -> Vec<String> {
+        venue
+            .status(&[], at)
+            .manual_intervention
+            .into_iter()
+            .filter(|line| line.contains(PROTECTIVE_SELL_BLOCKED))
+            .collect()
+    };
+    let t0 = WALL_NS + 1;
+    let due = t0 + PROTECTIVE_BUY_CANCEL_OVERDUE_NS;
+    {
+        let io = ScriptIo::new();
+        let mut venue = venue(&io, 10_000_000);
+        working_buy(
+            &mut venue,
+            &io,
+            "t-buy-stuck",
+            "ord-1",
+            OrderOrigin::Auto,
+            86,
+        );
+        io.with(|s| {
+            s.cancel_answers = std::iter::repeat_with(|| cancel_refused(422, "cancel-restricted"))
+                .take(64)
+                .collect()
+        });
+        let protect = exit_order("t-protect-stuck", 5, 87);
+        exit_waits(&mut venue, &io, &protect, t0);
+        venue.poll(&[], due - 1);
+        assert!(blocked(&venue, due - 1).is_empty(), "not before its time");
+        venue.poll(&[], due);
+        let lines = blocked(&venue, due);
+        assert!(
+            matches!(&lines[..], [line]
+                if line.starts_with("t-buy-stuck:") && line.contains("ord-1")),
+            "{lines:?}"
+        );
+        exit_waits(&mut venue, &io, &protect, due + 5_000_000_000);
+        venue.poll(&[], due + 5_000_000_000);
+        assert_eq!(blocked(&venue, due + 5_000_000_000).len(), 1, "once");
+        assert!(
+            io.with(|s| s.cancels.len()) > 1,
+            "the tries go on meanwhile"
+        );
+    }
+    // A person's SELL waiting behind a system BUY: no such escalation.
+    {
+        let io = ScriptIo::new();
+        let mut venue = venue(&io, 10_000_000);
+        working_buy(
+            &mut venue,
+            &io,
+            "t-buy-beside-person",
+            "ord-1",
+            OrderOrigin::Auto,
+            88,
+        );
+        io.with(|s| s.cancel_answers = vec![cancel_refused(422, "cancel-restricted")].into());
+        let person = person_sell("t-person-waits", "lot-1", 5, 89);
+        venue.note_origin(person.intent_id(), OrderOrigin::Human);
+        exit_waits(&mut venue, &io, &person, t0);
+        venue.poll(&[], due + 1);
+        assert!(blocked(&venue, due + 1).is_empty());
+    }
 }
 
 /// Execd's record of `plan`'s order as the live venue sent it: `ACK` under
