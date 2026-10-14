@@ -251,6 +251,7 @@ pub(in crate::composition::manage) fn mark_tick(
         reason,
         feed,
         early,
+        clock: cause == Cause::ProtectionDeadline,
         price: Some(price),
         structure_low: None,
         facts,
@@ -265,5 +266,5 @@ pub(in crate::composition::manage) fn mark_tick(
         now,
         context: judge.context(),
     };
-    effect::sell(work, lot, judgment, &sell, &under)
+    effect::sell(work, lot, judgment, &sell, &under).map(|_| ())
 }

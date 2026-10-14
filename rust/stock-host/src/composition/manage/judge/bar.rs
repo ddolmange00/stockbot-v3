@@ -180,6 +180,7 @@ fn bar_sell(
         reason,
         feed: if deadline { Feed::None } else { Feed::Always },
         early: matches!(cause, Cause::FailedBreakout | Cause::AnticipatoryStop),
+        clock: deadline,
         price: Some(price),
         structure_low: swing_low,
         facts: if deadline {
@@ -722,7 +723,7 @@ pub(in crate::composition::manage) fn bar_tick(
     // ── the sell ──
     if let Some(planned) = &settled.sell {
         let sell = bar_sell(lot, planned, price, swing_low, &read, view.delivery_seq)?;
-        return effect::sell(work, lot, judgment, &sell, &under);
+        return effect::sell(work, lot, judgment, &sell, &under).map(|_| ());
     }
 
     // ── the raise ──

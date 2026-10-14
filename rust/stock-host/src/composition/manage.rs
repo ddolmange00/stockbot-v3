@@ -3792,7 +3792,7 @@ impl ManageRuntime {
                     &mut lot,
                     Cause::ProtectionDeadline,
                     &what,
-                    |work, lot| clock_step(work, lot, gates, session, now, calendar),
+                    |work, lot| judge::clock_tick(work, lot, gates, session, now, calendar),
                 );
                 work.put(lot);
                 result?;
@@ -7440,29 +7440,7 @@ fn backoff_wait_ns(refusals: u32) -> i64 {
     i64::try_from(wait.min(cap).saturating_mul(1_000_000)).unwrap_or(i64::MAX)
 }
 
-/// The `PM_PROTECTION` fallback of a lot whose deadline has passed: the clock
-/// is fed and the reducer's protective exit becomes a plan — unless nothing
-/// matches now, the lot's truth is unknown, a sell is still working, a
-/// re-issue backoff runs or the durable ledger holds nothing to sell, which
-/// keep it waiting with the deadline still pending.
-fn fallback(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    judge: &Judge,
-    account: &AccountGates,
-    now: i64,
-) -> Result<(), ManageError> {
-    let facts = lot.memory.breach_facts.clone();
-    fallback_in(
-        work,
-        lot,
-        account,
-        now,
-        (Cause::ProtectionDeadline, judge.context(), facts),
-    )
-}
-
-/// [`fallback`] under `cause`, in `context` (its session, its matching) and naming `facts`: the
+/// The `PM_PROTECTION` fallback under `cause`, in `context` (its session, its matching) and naming `facts`: the
 /// regular fallback's own, or an extended session's breach that finds the deadline passed
 /// ([`ext_step`]).
 fn fallback_in(
@@ -7517,104 +7495,6 @@ fn fallback_in(
         account,
         context,
     };
-    absorb(work, lot, &decision, &transition)
-}
-
-/// The engine clock for one lot whose deadline has passed.
-fn clock_step(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    gates: &ManageGates,
-    session: Option<SessionState>,
-    now: i64,
-    calendar: &dyn MarketCalendar,
-) -> Result<(), ManageError> {
-    if !deadline_passed(lot, now) && lot.memory.reissue.is_some() {
-        return reissue_step(work, lot, gates, session, now, calendar);
-    }
-    let account = gates_of(gates, lot)?;
-    let judge = Judge::new(gates, account, lot, session, now, calendar);
-    fallback(work, lot, &judge, account, now)
-}
-
-/// A whole protective sell refused `STALE_POSITION_REVISION`, issued again
-/// (module doc, "Re-issue backoff"): `ExitRequested{PROTECTIVE}` under the
-/// refused sell's cause and the protective gates — or the hold that keeps it
-/// waiting. A lot already leaving or closed has nothing left to re-issue.
-fn reissue_step(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    gates: &ManageGates,
-    session: Option<SessionState>,
-    now: i64,
-    calendar: &dyn MarketCalendar,
-) -> Result<(), ManageError> {
-    let Some(reissue) = lot.memory.reissue.clone() else {
-        return Ok(());
-    };
-    if matches!(
-        lot.state.phase(),
-        PositionPhase::Closed | PositionPhase::Exiting
-    ) || lot.state.qty().raw() <= 0
-    {
-        lot.memory.reissue = None;
-        return Ok(());
-    }
-    let account = gates_of(gates, lot)?;
-    let judge = Judge::new(gates, account, lot, session, now, calendar);
-    let cause = reissue.cause;
-    if lot.memory.contradicted {
-        hold(work, lot, cause, HoldReason::LotContradiction);
-        return Ok(());
-    }
-    if !judge.matching_ok {
-        hold(work, lot, cause, HoldReason::SessionClosed);
-        return Ok(());
-    }
-    if lot.state.phase() == PositionPhase::UnknownRecovery {
-        hold(work, lot, cause, HoldReason::UnknownRecovery);
-        return Ok(());
-    }
-    if work.sell_working(lot) {
-        cancel_first(work, lot)?;
-        hold(work, lot, cause, HoldReason::ExitWorking);
-        return Ok(());
-    }
-    let context = judge.context();
-    if let Some(refusal) = backoff_holds(lot, &context, now) {
-        hold_with(work, lot, cause, HoldReason::ReissueBackoff, Some(refusal));
-        return Ok(());
-    }
-    if ledger_check(work, lot, account, cause) <= 0 {
-        return Ok(());
-    }
-    lot.memory.last_hold = None;
-    lot.memory.reissue = None;
-    let fact = EventId::new(format!("refused:{}", reissue.refused)).map_err(tape_error)?;
-    let decision = Decision {
-        cause,
-        actor: ActionActor::Auto,
-        facts: vec![fact],
-        class: PriorityClass::Position,
-        source_seq: 0,
-        at_ns: now,
-        account,
-        context,
-    };
-    let ordering = work.key(
-        PriorityClass::Position,
-        0,
-        format!("reissue:{}", reissue.refused),
-    )?;
-    let transition = reduce(
-        lot,
-        &PositionEvent::ExitRequested {
-            ordering,
-            reason: ExitReason::Protective,
-        },
-        Quality::Healthy,
-        &HoldPolicy,
-    )?;
     absorb(work, lot, &decision, &transition)
 }
 

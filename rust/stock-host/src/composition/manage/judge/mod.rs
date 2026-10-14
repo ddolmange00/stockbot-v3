@@ -29,6 +29,7 @@
 //! name no arm supplies refuses the boot: the coverage check is the boot itself.
 
 mod bar;
+mod clock;
 mod effect;
 mod levels;
 mod lot;
@@ -51,10 +52,12 @@ use super::{BarStore, ManageError, ManagedLot, TruthView, readable_bars, session
 use crate::composition::derive::{SESSION_TURNOVER, SESSION_VOLUME, TICK_RVOL};
 
 pub(super) use bar::bar_tick;
+pub(super) use clock::clock_tick;
 pub(super) use mark::mark_tick;
 
-/// The events of the exit table the host judges on so far (S6 slices: a print, a bar).
-const EXIT_EVENTS: [&str; 2] = ["mark", "bar"];
+/// The events of the exit table the host judges on so far (S6 slices: a print, a bar, the
+/// clock).
+const EXIT_EVENTS: [&str; 3] = ["mark", "bar", "clock"];
 
 /// A host column of one subject: its value, or why it is blank.
 pub(super) type Truth<C> = fn(&C, &FeatureRow<'_>) -> Cell<bool>;

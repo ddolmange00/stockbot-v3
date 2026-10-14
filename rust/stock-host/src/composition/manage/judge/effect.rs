@@ -67,6 +67,9 @@ pub(super) struct Sell {
     pub(super) feed: Feed,
     /// An early exit: a lot holding nothing withdraws its buys under the session alone.
     pub(super) early: bool,
+    /// The deadline's sell: the reducer's own fallback on the clock (`fallback_in`), not an
+    /// exit request.
+    pub(super) clock: bool,
     /// The price it read.
     pub(super) price: Option<DecisionPrice>,
     /// The confirmed structural low fed with the price (a bar's `STRUCTURE.SWINGS`).
@@ -173,18 +176,18 @@ pub(super) fn sell(
     judgment: &Judgment,
     sell: &Sell,
     under: &Under<'_>,
-) -> Result<(), ManageError> {
+) -> Result<bool, ManageError> {
     let cause = sell.request.cause;
     let matching = matching_window(lot.market(), under.session, under.now, under.calendar);
     if sell.early && lot.state.qty().raw() <= 0 {
         if !withdrawable(lot) {
-            return Ok(());
+            return Ok(false);
         }
         if !matching {
             hold(work, lot, cause, HoldReason::SessionClosed);
-            return Ok(());
+            return Ok(false);
         }
-        return exit(work, lot, sell, under);
+        return exit(work, lot, sell, under).map(|()| true);
     }
     let armed = lot.state.protection_due_ns().is_some();
     let backoff = if sell.request.class == SellClass::Protective {
@@ -214,20 +217,20 @@ pub(super) fn sell(
             if fed_when_held(sell.feed, sell.price, matching, armed, Some(reason)) {
                 feed(work, lot, sell.price, sell.structure_low, sell, under.now)?;
             }
-            Ok(())
+            Ok(false)
         }
         Gated::Wait => {
             if fed_when_held(sell.feed, sell.price, matching, armed, None) {
                 feed(work, lot, sell.price, sell.structure_low, sell, under.now)?;
             }
-            Ok(())
+            Ok(false)
         }
         Gated::Pass => {
             record_unknowns(work, lot, cause, &unknowns);
             if sell.feed != Feed::None {
                 feed(work, lot, sell.price, sell.structure_low, sell, under.now)?;
             }
-            exit(work, lot, sell, under)
+            exit(work, lot, sell, under).map(|()| true)
         }
     }
 }
@@ -569,7 +572,7 @@ fn exit(
         context: under.context,
     };
     let now = under.now;
-    let event = if cause == Cause::ProtectionDeadline {
+    let event = if sell.clock {
         PositionEvent::Clock {
             ordering: work.key(PriorityClass::Position, 0, format!("clock:{now}"))?,
             now_ns: now,
