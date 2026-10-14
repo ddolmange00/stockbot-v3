@@ -214,6 +214,38 @@ pub const MAX_ORDER_AMOUNT_EXCEEDED: &str = "MAX_ORDER_AMOUNT_EXCEEDED";
 /// venue holds no time limit of its own, so it says so.
 pub const PROTECTIVE_SELL_WITHHELD: &str = "PROTECTIVE_SELL_WITHHELD";
 
+/// How long a person's take-profit touch order may keep working while the
+/// runtime's link is down before this venue cancels it itself (safety audit #6
+/// MED-2). The touch order (`HUMAN_TP`, `STAGE-BOUNDARIES.md` §9-3: the lot's
+/// whole quantity as one `LIMIT` `DAY` reduce at the person's line, intent
+/// `pm:<lot>:HUMAN_TP:<ns>`) is meant to rest only while management watches
+/// the line — management cancels it once the bid leaves the line — and while it
+/// works the broker-side backup stop is reduced by it (`backup`: `min(lots,
+/// broker)` less our working `SELL`s, nothing at all for a whole lot). With the
+/// runtime gone nobody watches the line, and the order would rest, the lot
+/// without its broker-side protection, until the session ends. A retreat
+/// cancel held in a full live outbox is the same case: the outbox stays full
+/// only while this execd does not acknowledge, that is while the link is down;
+/// one that drains while the link holds sends the cancel itself.
+///
+/// Thirty seconds: fifteen times the link's own silence limit (`local.rs`
+/// `IPC_TIMEOUT_NS`, 2 s, pings every 0.5 s), so a reconnect of the pipe or a
+/// quick restart of the runtime never fires it and the order keeps its place
+/// in the queue; many of management's mark and clock calls, so a runtime that
+/// has not answered that long is not watching the line; and the chain's own
+/// settle horizon (`service::durable::BROKER_RESEND_WINDOW_NS`,
+/// `backup::BACKUP_SETTLE_NS`). The lot is then short of its backup for at
+/// most the lease, a row refresh ([`ROW_REFRESH_NS`]) and a sync — never for
+/// the rest of the session. Firing costs the order its queue place and one
+/// send at the next touch once the link is back, nothing more: the lease errs
+/// short.
+pub const TP_LEASE_NS: i64 = 30 * 1_000_000_000;
+
+/// The prefix of the operator notice of a take-profit touch order this venue
+/// cancelled when its lease ran out ([`TP_LEASE_NS`], safety audit #6 MED-2).
+/// It blocks nothing.
+pub const TP_LEASE_EXPIRED: &str = "TP_LEASE_EXPIRED";
+
 /// The fault a cash observation execd refused raises.
 pub const FAULT_CASH: &str = "cash";
 /// The fault an account answer the venue could not state raises.
@@ -1713,6 +1745,19 @@ pub struct TossLiveVenue {
     backup_superseded: BTreeMap<String, Vec<Superseded>>,
     /// When a cancel of each duplicate of ours was last tried, by id.
     backup_duplicate_tried: BTreeMap<String, i64>,
+    /// Since when the runtime's link has been down, as the driver last stated
+    /// it ([`TossLiveVenue::note_runtime_link`]); `None` while it is up, and
+    /// before anything was stated — what a take-profit touch order's lease is
+    /// judged on ([`TP_LEASE_NS`], safety audit #6 MED-2).
+    runtime_link_down_since: Option<i64>,
+    /// Take-profit touch orders this venue cancelled when their lease ran out,
+    /// by intent: the cancel's new order id. Sent once each; Toss's row of the
+    /// order then restates it in execd's book (`check_working`, a row that
+    /// ended the order unasked).
+    tp_leased: BTreeMap<String, String>,
+    /// When a lease cancel of each was last tried and not accepted — tried
+    /// again no sooner than [`RESEND_PACE_NS`].
+    tp_lease_tried: BTreeMap<String, i64>,
 }
 
 impl std::fmt::Debug for TossLiveVenue {
@@ -1810,6 +1855,9 @@ impl TossLiveVenue {
             backup_vanished: BTreeSet::new(),
             backup_superseded: BTreeMap::new(),
             backup_duplicate_tried: BTreeMap::new(),
+            runtime_link_down_since: None,
+            tp_leased: BTreeMap::new(),
+            tp_lease_tried: BTreeMap::new(),
         })
     }
 
@@ -2122,6 +2170,22 @@ impl TossLiveVenue {
         }
     }
 
+    /// States the runtime's link as execd holds it at `now_ns` (safety audit
+    /// #6 MED-2): the live execd's one peer is the runtime, and the link is
+    /// down — never connected since this process started, dropped, or silent
+    /// past the peer timeout (`HostService::tick`) — while execd's
+    /// `Snapshot::execution_connected` is false. The driver states it before
+    /// every [`TossLiveVenue::poll`], which cancels a take-profit touch order
+    /// once the link has been down longer than [`TP_LEASE_NS`]. A link back up
+    /// ends the episode: what was not yet cancelled is not cancelled for it.
+    pub fn note_runtime_link(&mut self, connected: bool, now_ns: i64) {
+        if connected {
+            self.runtime_link_down_since = None;
+        } else if self.runtime_link_down_since.is_none() {
+            self.runtime_link_down_since = Some(now_ns);
+        }
+    }
+
     /// Marks `intent` as needing its broker row (execd refused a restatement).
     pub fn require_row(&mut self, intent: &str) {
         self.row_needs.remove(intent);
@@ -2286,6 +2350,7 @@ impl TossLiveVenue {
         }
         self.note_withheld_sells(now_ns);
         self.prune_sell_holds(book, now_ns);
+        self.expire_tp_leases(book, now_ns);
         if self.draining {
             let withdrawn = self.withdraw_new_risk(now_ns);
             if withdrawn > 0 {
@@ -3680,6 +3745,118 @@ impl TossLiveVenue {
                 now_ns.saturating_sub(since) / 1_000_000_000,
                 window / 1_000_000_000
             ));
+        }
+    }
+
+    /// Safety audit #6 MED-2: a person's take-profit touch order is leased to
+    /// the runtime's link ([`TP_LEASE_NS`]). Once the link has been down longer
+    /// than the lease, each touch order of the account still working at Toss
+    /// is cancelled here — once; a cancel that does not take is tried again
+    /// every [`RESEND_PACE_NS`] — and an operator is told
+    /// ([`TP_LEASE_EXPIRED`]). Its row then restates it in execd's book
+    /// (`check_working`, a row that ended the order unasked), the backup stop
+    /// takes its shares back at the next sync, and once the link is back
+    /// management watches the line again and sends it again on the next touch.
+    ///
+    /// A touch order is a `SELL` whose intent is the decision's own spelling
+    /// `pm:<lot>:HUMAN_TP:<ns>` (`composition::manage::is_take_profit_intent`)
+    /// of a person's plan ([`OrderOrigin::Human`]), working under a known Toss
+    /// order id with no cancel of execd's or ours in flight. No other `SELL` is
+    /// ever cancelled here — not a protective one, not a person's `REDUCE` /
+    /// `EXIT`. Execd's `book` of the account has the last word on an order it
+    /// holds: one in `PENDING_CANCEL` (the runtime's own cancel, execd's to
+    /// send), one sealed, or one whose plan is not a reduce is left alone.
+    fn expire_tp_leases(&mut self, book: &[BookedOrder], now_ns: i64) {
+        // A lease cancel whose order ended is done; one Toss refused (the
+        // order filled first, or works on) may be tried again, paced.
+        let (rows, orders) = (&self.rows, &self.orders);
+        let ended = |intent: &str| {
+            orders
+                .get(intent)
+                .and_then(|live| live.order_id.as_ref())
+                .and_then(|id| rows.get(id))
+                .is_some_and(|row| row.status.is_working() == Some(false))
+        };
+        self.tp_leased.retain(|intent, cancel_order_id| {
+            let refused = rows
+                .get(cancel_order_id.as_str())
+                .is_some_and(|row| row.status == TossOrderStatus::CancelRejected);
+            !ended(intent.as_str()) && !refused
+        });
+        self.tp_lease_tried
+            .retain(|intent, _| !ended(intent.as_str()));
+        let Some(since) = self.runtime_link_down_since else {
+            return;
+        };
+        let down_ns = now_ns.saturating_sub(since);
+        if down_ns <= TP_LEASE_NS || self.io.order_capable().is_err() {
+            return;
+        }
+        let booked: BTreeMap<&str, &BookedOrder> = book
+            .iter()
+            .filter(|booked| booked.handoff.order.account_id() == self.config.account_id)
+            .map(|booked| (booked.handoff.order.intent_id(), booked))
+            .collect();
+        let due: Vec<(String, String, String)> = self
+            .orders
+            .iter()
+            .filter(|(intent, live)| {
+                live.side == Some(Side::Sell)
+                    && crate::composition::manage::is_take_profit_intent(intent)
+                    && self.origins.get(*intent) == Some(&OrderOrigin::Human)
+                    && !self.tp_leased.contains_key(*intent)
+                    && !self.cancels.contains_key(*intent)
+                    && !self.cancel_unproven.contains_key(*intent)
+                    && booked.get(intent.as_str()).is_none_or(|booked| {
+                        booked.handoff.plan.purpose == Purpose::Reduce
+                            && matches!(
+                                booked.record.state(),
+                                OrderState::Submitted | OrderState::Ack | OrderState::Partial
+                            )
+                    })
+            })
+            .filter_map(|(intent, live)| {
+                let order_id = live.order_id.as_ref()?;
+                let works = self
+                    .rows
+                    .get(order_id)
+                    .is_none_or(|row| row.status.is_working() != Some(false));
+                works.then(|| {
+                    (
+                        intent.clone(),
+                        order_id.clone(),
+                        live.instrument.as_str().to_string(),
+                    )
+                })
+            })
+            .collect();
+        for (intent, order_id, instrument) in due {
+            let paced = self
+                .tp_lease_tried
+                .get(&intent)
+                .is_some_and(|at| now_ns.saturating_sub(*at) < RESEND_PACE_NS);
+            if paced {
+                self.ask_order(&order_id, now_ns);
+                continue;
+            }
+            self.tp_lease_tried.insert(intent.clone(), now_ns);
+            if let TossSend::Accepted(cancel_order_id) =
+                self.io.cancel(&order_id, self.config.submit_wait)
+            {
+                self.by_order_id
+                    .insert(cancel_order_id.clone(), intent.clone());
+                self.tp_leased.insert(intent.clone(), cancel_order_id);
+                self.notice(format!(
+                    "{TP_LEASE_EXPIRED}: the take-profit touch order {intent} (toss:{order_id}) \
+                     on {instrument} was cancelled - the runtime's link has been down {} s, \
+                     past its {} s lease, so nobody watches its line; the backup stop takes its \
+                     shares back at the next sync, and management sends it again on the next \
+                     touch once the link is back",
+                    down_ns / 1_000_000_000,
+                    TP_LEASE_NS / 1_000_000_000
+                ));
+            }
+            self.ask_order(&order_id, now_ns);
         }
     }
 

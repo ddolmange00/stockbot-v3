@@ -2781,6 +2781,13 @@ impl ExecdDriver {
             for booked in &book {
                 self.register(&account, booked.handoff.order.instrument_id().clone());
             }
+            // Safety audit #6 MED-2: the runtime's link as this execd holds it
+            // (the live execd's one peer is the runtime) — what the venue's
+            // poll judges a take-profit touch order's lease on.
+            let connected = host.snapshot().execution_connected;
+            self.lives[live]
+                .venue
+                .note_runtime_link(connected, now.unix_ns);
             let poll = self.lives[live].venue.poll(&book, now.unix_ns);
             tick.orphans += poll.orphans;
             tick.anomalies.extend(poll.anomalies);
