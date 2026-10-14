@@ -233,7 +233,14 @@
   function up(): void {
     grab = null;
   }
-  const where = $derived(orderDraft.pos ? `left:${orderDraft.pos.x}px;top:${orderDraft.pos.y}px` : 'left:24px;bottom:24px');
+  // 기억한 자리(D6 B) — 그 뒤 창을 줄였으면 머리가 화면 밖에 남지 않게 안으로 당긴다(저장값은 그대로, 다음 끌기에 바뀐다).
+  const where = $derived.by(() => {
+    const p = orderDraft.pos;
+    if (!p) return 'left:24px;bottom:24px';
+    const x = Math.max(0, Math.min(p.x, window.innerWidth - 160));
+    const y = Math.max(0, Math.min(p.y, window.innerHeight - 48));
+    return `left:${x}px;top:${y}px`;
+  });
   const verb = $derived(orderDraft.side === 'BUY' ? '매수' : orderDraft.sellAll ? '청산' : '매도');
 </script>
 
