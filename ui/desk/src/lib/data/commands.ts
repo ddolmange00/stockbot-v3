@@ -149,7 +149,8 @@ export type OrderEnded =
 export function orderEndedOf(cause: string): OrderEnded {
   const head = (cause.split(': ')[0] ?? '').trim();
   if (head === 'FILLED' || head === 'CANCELLED' || head === 'REJECTED') return { kind: 'STATE', state: head };
-  if (head === 'CANCEL_PENDING') return { kind: 'PENDING' };
+  // 다른 사람 명령의 취소가 진행 중(de 10-15: 러너는 CANCEL_PENDING 으로 답하지만, 취소 요청의 사유가 머리에 올 때도 같은 뜻).
+  if (head === 'CANCEL_PENDING' || head === 'HUMAN_CANCEL' || head === 'HUMAN_MODIFY') return { kind: 'PENDING' };
   if (head === 'ORDER_UNKNOWN') return { kind: 'UNKNOWN' };
   return { kind: 'WITHDRAWN', reason: head };
 }

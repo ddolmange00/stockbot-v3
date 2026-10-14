@@ -66,6 +66,10 @@
       case 'NOT_ISSUED':
         // 손절 올림(STOP_RAISE)의 거부는 주문이 아니라 로트 적용의 거부 — cause = `코드: 설명`(STOP_NOT_ABOVE 등).
         if (h.code === 'HUMAN_STOP_REFUSED') return { text: `손절 올림이 거부됨 — ${codeWord(h.cause) ?? '거부'}`, warn: true, tip };
+        // 취소 · 정정을 관리가 처리하지 못함(쓰기 펜스 · 순번 소진 등 — de 10-15, 드묾): 주문이 아니라 그 명령이 안 됨.
+        if (receipt.kind === 'ORDER_CANCEL' || receipt.kind === 'ORDER_MODIFY') {
+          return { text: `러너가 ${receipt.kind === 'ORDER_CANCEL' ? '취소' : '정정'}를 하지 못함 — ${codeWord(h.cause) ?? codeWord(h.code) ?? '거부'} · 주문은 그대로`, warn: true, tip };
+        }
         return { text: `러너가 주문을 내지 않음 — ${codeWord(h.code) ?? '거부'}${codeWord(h.cause) ? ` · ${codeWord(h.cause)}` : ''}`, warn: true, tip };
       case 'ISSUED':
         return { text: '주문 나감 — 주문 기록은 아직 읽지 못함', warn: false, tip };
