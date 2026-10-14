@@ -26741,8 +26741,8 @@
     {
       "owner": "judge",
       "code": "UNKNOWN_PASSED",
-      "ko": "판단 못 한 조건을 지나 매도 통과",
-      "detail": "보호 매도 요청의 관문에서 어떤 조건의 참·거짓이 정해지지 않았지만(U), 그 조건의 태그가 막지 않던 자리라 통과시켰다는 기록 — 세부 = gate: <조건>=<원인>+<원인>,…",
+      "ko": "{cause} — 판단 못 한 조건을 지나 매도 통과",
+      "detail": "보호 매도 요청의 관문에서 이 조건의 참·거짓이 정해지지 않았지만(U), 그 조건의 태그가 막지 않던 자리라 통과시켰다는 기록 — 원인 라벨은 그 원인 코드의 라벨에 입력 이름을 넣어 만든다",
       "kind": "record",
       "severity": "notice",
       "family": null,
@@ -26754,8 +26754,20 @@
       "evidence": [],
       "args": [
         {
-          "name": "detail",
-          "type": "text?"
+          "name": "atom",
+          "type": "atom"
+        },
+        {
+          "name": "cause",
+          "type": "reason"
+        },
+        {
+          "name": "input",
+          "type": "input?"
+        },
+        {
+          "name": "row",
+          "type": "row"
         }
       ],
       "aliases": [],

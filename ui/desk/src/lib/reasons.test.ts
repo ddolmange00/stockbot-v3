@@ -34,6 +34,12 @@ describe('사유 사전(rust/stock-reasons 생성본)', () => {
     expect(partial.detail).toContain('필요 5');
     // 품질로만 판정한 일부(수 없음)도 완전한 문장.
     expect(reasonTerm({ owner: 'feature', code: 'INPUT_PARTIAL', args: { input: 'kr_flow' } })).toMatchObject({ text: `${inputName('kr_flow')} 일부만`, complete: true });
+    // 코드만 온 원인 인자는 같은 사유의 형제 인자(input)로 자리를 채운다 — 판단 층 기록 UNKNOWN_PASSED{row,atom,cause,input}.
+    const passed = reasonTerm({ owner: 'judge', code: 'UNKNOWN_PASSED', args: { row: 'g20', atom: 'after_h_breach', cause: 'INPUT_MISSING', input: 'bars_m1' } });
+    expect(passed.text).toBe(`${inputName('bars_m1')} 없음 — 판단 못 한 조건을 지나 매도 통과`);
+    expect(passed.complete).toBe(true);
+    // 자기 자신을 원인으로 가리켜도 되풀이하지 않는다.
+    expect(reasonTerm({ owner: 'judge', code: 'UNKNOWN_PASSED', args: { row: 'g20', atom: 'x', cause: 'UNKNOWN_PASSED' } }).complete).toBe(false);
     const unjudged = reasonTerm({
       owner: 'judge',
       code: 'UNJUDGED',

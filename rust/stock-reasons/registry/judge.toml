@@ -245,13 +245,14 @@ measure = ["ops_alert"]
 args = { detail = "text" }
 legacy = true
 
-# 관문이 참·거짓을 정하지 못한 조건을 지나 매도를 통과시킨 기록(de 성질 12, c87656eeb) — 러너가 manage_hold_record 행(reason = 코드, detail = 세부)으로 쓴다. 보류가 아니다.
+# 관문이 참·거짓을 정하지 못한 조건을 지나 매도를 통과시킨 기록(de 성질 12) — 러너가 manage_hold_record 행으로, 조건·원인마다 한 줄
+# UNKNOWN_PASSED{row,atom,cause,input?}(텍스트 형식) 을 쓴다. cause = 그 조건의 원인 코드(feature), input = 그 원인의 입력. 보류가 아니다.
 [[reason]]
 code = "UNKNOWN_PASSED"
-ko = "판단 못 한 조건을 지나 매도 통과"
-detail = "보호 매도 요청의 관문에서 어떤 조건의 참·거짓이 정해지지 않았지만(U), 그 조건의 태그가 막지 않던 자리라 통과시켰다는 기록 — 세부 = gate: <조건>=<원인>+<원인>,…"
+ko = "{cause} — 판단 못 한 조건을 지나 매도 통과"
+detail = "보호 매도 요청의 관문에서 이 조건의 참·거짓이 정해지지 않았지만(U), 그 조건의 태그가 막지 않던 자리라 통과시켰다는 기록 — 원인 라벨은 그 원인 코드의 라벨에 입력 이름을 넣어 만든다"
 kind = "record"
 severity = "notice"
 measure = ["exit_attribution"]
-args = { detail = "text?" }
+args = { row = "row", atom = "atom", cause = "reason", input = "input?" }
 name_exempt = "판단 층 기록 — de 철자 그대로(stock-host composition/manage/judge/effect.rs UNKNOWN_PASSED)"

@@ -194,12 +194,16 @@ function nsToIso(ns: number): string {
   return new Date(ns / 1e6).toISOString();
 }
 
-/** 인자 한 개를 타입대로 사람 말로 — [text, 번역했나]. 타입 단어는 레지스트리 어휘(u64 · ts · input · reason …, `[t]` 목록, 끝 `?`). */
-function argText(type: string, value: unknown): [string, boolean] {
+/**
+ * 인자 한 개를 타입대로 사람 말로 — [text, 번역했나]. 타입 단어는 레지스트리 어휘(u64 · ts · input · reason …, `[t]` 목록, 끝 `?`).
+ * `siblings` = 같은 사유의 인자 — 코드만 온 `reason` 인자(텍스트 형식 `CODE{…,cause=INPUT_MISSING,input=bars_m1}`)는 그 원인의 자리를
+ * 형제 인자로 채운다("1분봉 없음").
+ */
+function argText(type: string, value: unknown, siblings: Readonly<Record<string, unknown>> = {}): [string, boolean] {
   const base = type.replace(/\?$/, '');
   if (base.startsWith('[') && base.endsWith(']')) {
     const items = Array.isArray(value) ? value : [value];
-    const parts = items.map((v) => argText(base.slice(1, -1), v));
+    const parts = items.map((v) => argText(base.slice(1, -1), v, siblings));
     return [parts.map((p) => p[0]).join(' · '), parts.every((p) => p[1])];
   }
   switch (base) {
@@ -217,7 +221,7 @@ function argText(type: string, value: unknown): [string, boolean] {
     }
     case 'reason': {
       if (typeof value === 'string') {
-        const t = reasonTerm({ code: value });
+        const t = reasonTerm({ code: value, args: siblings });
         return [t.text, t.known && t.complete];
       }
       if (value !== null && typeof value === 'object' && typeof (value as ReasonRefLike).code === 'string') {
@@ -277,7 +281,9 @@ export function reasonTerm(ref: ReasonRefLike, owners: readonly string[] = []): 
       complete = false;
       return '(인자 없음)';
     }
-    const [t, ok] = argText(types.get(name) ?? 'text', args[name]);
+    // The nested reason gets its siblings without this argument itself (no reason renders inside its own cause).
+    const siblings = Object.fromEntries(Object.entries(args).filter(([key]) => key !== name));
+    const [t, ok] = argText(types.get(name) ?? 'text', args[name], siblings);
     if (!ok) complete = false;
     return t;
   });

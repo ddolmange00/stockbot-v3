@@ -40,6 +40,17 @@ fn the_feature_causes_read_and_write_back() {
     );
 }
 
+/// The judgment layer's record of a sell that went through an undecided condition, one per
+/// atom and cause (lead 6e 10-14): the cause is a plain code, its input beside it.
+#[test]
+fn the_judge_record_reads_back() {
+    let judge = Owner::from_id("judge").expect("the judge owner");
+    let text = "UNKNOWN_PASSED{row=g20,atom=after_h_breach,cause=INPUT_MISSING,input=bars_m1}";
+    let parsed = ReasonRef::parse_text(judge, text).expect("registered");
+    assert_eq!(parsed.to_string(), text);
+    assert!(ReasonRef::parse_text(judge, "UNKNOWN_PASSED{row=g20,atom=x}").is_none());
+}
+
 #[test]
 fn not_the_row_is_refused() {
     for text in [
