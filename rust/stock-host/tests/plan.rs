@@ -744,6 +744,7 @@ fn release(id: &CandidateId, reason: NoTradeReason) -> CandidateDirective {
     CandidateDirective::ReleaseTrigger {
         candidate: id.clone(),
         reason,
+        marker: None,
     }
 }
 
@@ -765,12 +766,40 @@ fn intents(batch: &PlanBatch) -> Vec<String> {
 /// A refusal before arbitration: one policy row with `reason`, a release,
 /// no plan, no link, the cursor untouched.
 fn assert_refused(case: &Case, id: &CandidateId, reason: NoTradeReason) -> NoTradeRecord {
+    assert_refused_by(case, id, release(id, reason))
+}
+
+/// A score refusal (the gate table's `g19c*`): [`assert_refused`]'s
+/// `CAPITAL_DENY` row, its trigger released `WATCH_BELOW_THRESHOLD` — the
+/// card stays on the watch list (정민님 §19 ④).
+fn assert_refused_watching(case: &Case, id: &CandidateId) -> NoTradeRecord {
+    assert_refused_by(
+        case,
+        id,
+        CandidateDirective::ReleaseTrigger {
+            candidate: id.clone(),
+            reason: NoTradeReason::CapitalDeny,
+            marker: Some("WATCH_BELOW_THRESHOLD".to_owned()),
+        },
+    )
+}
+
+/// [`assert_refused`] released by `directive`.
+fn assert_refused_by(
+    case: &Case,
+    id: &CandidateId,
+    directive: CandidateDirective,
+) -> NoTradeRecord {
+    let CandidateDirective::ReleaseTrigger { reason, .. } = &directive else {
+        panic!("a refusal releases its trigger");
+    };
+    let reason = *reason;
     let (batch, seq) = case.run().expect("the batch plans");
     assert!(batch.plans.is_empty(), "no plan");
     assert!(batch.links.is_empty(), "no capital link before arbitration");
     assert!(batch.allocation.is_none(), "nothing reached arbitration");
     assert_eq!(seq, case.seq, "no sequence value issued");
-    assert_eq!(batch.directives, vec![release(id, reason)]);
+    assert_eq!(batch.directives, vec![directive]);
     let row = row_of(&batch, id).clone();
     assert_eq!(row.reasons(), [reason]);
     assert_eq!(row.counterfactual(), Counterfactual::Policy);
@@ -4268,7 +4297,7 @@ fn a_playbook_grade_steps_the_risk_once() {
             BASE_GEOMETRY,
         );
         case.facts("KRX:005930").score_inputs = inputs.to_vec();
-        let row = assert_refused(&case, &id, NoTradeReason::CapitalDeny);
+        let row = assert_refused_watching(&case, &id);
         row.missing_condition().unwrap_or_default().to_owned()
     };
     let condition = refused_with(&[]);
@@ -4315,7 +4344,7 @@ fn a_playbook_grade_steps_the_risk_once() {
         BASE_GEOMETRY,
     );
     case.facts("KRX:005930").score_inputs = worst.clone();
-    let row = assert_refused(&case, &id, NoTradeReason::CapitalDeny);
+    let row = assert_refused_watching(&case, &id);
     let condition = row.missing_condition().unwrap_or_default().to_owned();
     assert!(
         condition.starts_with(
@@ -4458,7 +4487,7 @@ fn a_watched_card_that_clears_its_rescore_says_so() {
 
     // Refused again (no score known): its policy row, no capital link to say it on.
     let (case, id) = watched(&[]);
-    let row = assert_refused(&case, &id, NoTradeReason::CapitalDeny);
+    let row = assert_refused_watching(&case, &id);
     assert!(
         row.missing_condition()
             .unwrap_or_default()
@@ -4590,7 +4619,7 @@ fn the_entry_threshold_is_a_score_of_point_three_five() {
         BASE_GEOMETRY,
     );
     case.facts("KRX:005930").score_inputs = thirty;
-    let row = assert_refused(&case, &id, NoTradeReason::CapitalDeny);
+    let row = assert_refused_watching(&case, &id);
     let condition = row.missing_condition().unwrap_or_default().to_owned();
     assert!(
         condition.contains("score_ppm 312500 under 350000"),
