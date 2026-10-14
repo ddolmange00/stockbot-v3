@@ -397,7 +397,7 @@
 //!
 //! | rule | when | fires | legacy |
 //! |---|---|---|---|
-//! | US 계획 target 도달 (`TARGET_REACHED`) | on a US bar decision whose lattice did not hit the stop (③ first), before everything else it decides | the decidable close ≥ the target; a scenario without one (the S04 factory's `target = NONE`) never | `UsShadowBook._manage_one` step 2 (`last >= target`, filled there at the target; a `MARKET` sell here) |
+//! | US 계획 target 도달 (`TARGET_REACHED`) — **retired** (정민님 10-06 고정 익절 폐지, lead 6e 10-15: no judgment table emits it; the code stays readable on old tape rows) | on a US bar decision whose lattice did not hit the stop (③ first), before everything else it decides | the decidable close ≥ the target; a scenario without one (the S04 factory's `target = NONE`) never | `UsShadowBook._manage_one` step 2 (`last >= target`, filled there at the target; a `MARKET` sell here) |
 //! | ① 선제손절 (`ANTICIPATORY_STOP`) | on a bar decision whose lattice sent nothing but a raise or an add | the decision's own close is the [`ANTICIPATORY_CONFIRM_POLLS`]th or later in a row under the level (`below_streak`, counted as above) ∧ the session's `tick_rvol` — decidable — ≥ [`ANTICIPATORY_RVOL_MIN`]; an unknown RVOL holds | `anticipatory_exit.evaluate_anticipatory_exit` (`AnticipatoryParams` 3 · 1.5) |
 //! | ③ 종가확정 이탈 (`CLOSE_CONFIRM_BREAK`; a `SWING_PM_V3` lot's is the `X` confirmation, "Invalidation model") | every tick of the KR closing-auction window — the dated closing call auction up to its completion, 15:20–15:30 on a regular day, while orders match — on the instrument's latest print of the same trading day ([`ManageRuntime::on_close_confirm`]) | `print < level × (1 − 0.5 %)`, the legacy `decide_support_lost` in `f64` | `close_confirm_break.close_confirm_window_due` + `decide_support_lost(…, CloseConfirmParams.break_buffer_pct)` |
 //!
@@ -669,6 +669,15 @@ pub const PM_PROTECTION_MS: u32 = 1_000;
 /// the deadline is stuck. The hold is the same before and after — the sell goes the moment the
 /// cancel is acknowledged.
 pub const PROTECTION_OVERDUE_GRACE_MS: u32 = 10_000;
+
+/// How long after a protective sell was last held behind a working sell a take-profit touch
+/// order of its account and instrument is not sent (safety audit #6 LOW-1, lead 6e 10-15): a
+/// person's protective command and a filing's sell are presented again on every call, so the
+/// wait is refreshed while they wait and the touch order cannot take the shares back between
+/// a cancel-first's acknowledgement and the protective sell. `[U]` prior: thirty seconds — many
+/// ticks, so one slow tick does not lift it; an episode that ended without a sell (its command
+/// expired) delays the line at most this long, never locks it.
+pub const PROTECT_WAITING_NS: i64 = 30_000_000_000;
 
 /// First wait before a protective sell refused at preflight or by the broker
 /// is issued again, in milliseconds; each further refusal doubles it up to
@@ -945,9 +954,9 @@ pub enum HoldReason {
     /// Audit #5 HIGH-3 (lead 6e 10-15, gate `g17d`): the protective sell is still held behind a
     /// working sell of its account and instrument [`PROTECTION_OVERDUE_GRACE_MS`] past its
     /// protection deadline — the wait `EXIT_WORKING` is until then, escalated: recorded once,
-    /// the working sells and their cancels as detail. The resting take-profits are asked to cancel first as at
-    /// `g17p`, and an attempt whose answer was lost is asked again once the broker's order
-    /// detail finds the order open (`OrderTrack::cancel_sent`).
+    /// the working sells and their cancels as detail. The resting sells are asked to cancel
+    /// first as at `g17p`; an attempt whose answer was lost is execd's to drive again, never
+    /// asked a second time here (safety audit #6 HIGH-1).
     #[serde(rename = "PROTECTION_OVERDUE")]
     ProtectionOverdue,
     /// The judgment layer could not decide: a row of a machine or of the gate stopped at an
@@ -962,11 +971,17 @@ pub enum HoldReason {
     /// buy holds (gate `g17h`); a person's waits, its TTL permitting.
     #[serde(rename = "HUMAN_SELL_RESTING")]
     HumanSellResting,
+    /// The judgment layer's shape cannot carry the lot's memory (lead 6e 10-15, the containment):
+    /// its sidecar is written in the older document, which still reads, and this is escalated
+    /// once — the call, the snapshot and the tick go on, every other lot's protection with them.
+    /// The refusal as detail.
+    #[serde(rename = "SIDECAR_UNREPRESENTABLE")]
+    SidecarUnrepresentable,
 }
 
 impl HoldReason {
     /// Every reason, in declaration order.
-    pub const ALL: [HoldReason; 36] = [
+    pub const ALL: [HoldReason; 37] = [
         HoldReason::DataNotActionable,
         HoldReason::TruthNotFresh,
         HoldReason::ExitWorking,
@@ -1003,6 +1018,7 @@ impl HoldReason {
         HoldReason::ProtectionOverdue,
         HoldReason::Unjudged,
         HoldReason::HumanSellResting,
+        HoldReason::SidecarUnrepresentable,
     ];
 
     /// Stable contract string.
@@ -1044,6 +1060,7 @@ impl HoldReason {
             HoldReason::ProtectionOverdue => "PROTECTION_OVERDUE",
             HoldReason::Unjudged => "UNJUDGED",
             HoldReason::HumanSellResting => "HUMAN_SELL_RESTING",
+            HoldReason::SidecarUnrepresentable => "SIDECAR_UNREPRESENTABLE",
         }
     }
 }
@@ -1267,6 +1284,10 @@ pub struct HoldEvidence {
     pub intent_id: Option<String>,
     /// Named amounts (`needed`, `free`) at the account's money scale.
     pub amounts: Vec<(&'static str, Money)>,
+    /// The registered code of the error that refused it (gate `g19r`'s `error` argument, lead 6e
+    /// 10-14: `NUMERIC_OVERFLOW`, `SCALE_MISMATCH`, `STOP_OFF_TICK_GRID`, a live cap's) — the
+    /// desk words it from the registry; the hold's sentence is the log's.
+    pub error: Option<&'static str>,
 }
 
 /// Why a cancel is asked for.
@@ -1369,6 +1390,12 @@ pub enum CancelReason {
     /// bid touches the line.
     #[serde(rename = "HUMAN_TP_UNTOUCHED")]
     HumanTpUntouched,
+    /// The bid under a person's take-profit line is unknown while its touch order works — no
+    /// usable quote or book (§9-3, safety audit #6 MED-2): the order is withdrawn fail-closed,
+    /// so the broker-side backup stop gets its shares back, and the line is watched again once
+    /// a bid is known.
+    #[serde(rename = "HUMAN_TP_UNQUOTED")]
+    HumanTpUnquoted,
     /// A person moved their take-profit's line (`TP_LINE`, or `ORDER_MODIFY` of its touch
     /// order): the touch order at the old line is withdrawn; the new line is watched.
     #[serde(rename = "HUMAN_TP_MOVED")]
@@ -1381,7 +1408,7 @@ pub enum CancelReason {
 
 impl CancelReason {
     /// Every reason, for the code a table row names.
-    pub const ALL: [CancelReason; 21] = [
+    pub const ALL: [CancelReason; 22] = [
         CancelReason::KillRestingBuy,
         CancelReason::DrainRestingBuy,
         CancelReason::ExitWithdrawsBuy,
@@ -1401,6 +1428,7 @@ impl CancelReason {
         CancelReason::HumanCancel,
         CancelReason::HumanModify,
         CancelReason::HumanTpUntouched,
+        CancelReason::HumanTpUnquoted,
         CancelReason::HumanTpMoved,
         CancelReason::HumanTpRetired,
     ];
@@ -1427,6 +1455,7 @@ impl CancelReason {
             CancelReason::HumanCancel => "HUMAN_CANCEL",
             CancelReason::HumanModify => "HUMAN_MODIFY",
             CancelReason::HumanTpUntouched => "HUMAN_TP_UNTOUCHED",
+            CancelReason::HumanTpUnquoted => "HUMAN_TP_UNQUOTED",
             CancelReason::HumanTpMoved => "HUMAN_TP_MOVED",
             CancelReason::HumanTpRetired => "HUMAN_TP_RETIRED",
         }
@@ -2375,6 +2404,10 @@ pub enum ManageError {
         /// Why.
         reason: &'static str,
     },
+    /// The market's tick grid refuses a price the decision computed (an add's projected stop the
+    /// grid has no tick for at its scale): that decision's alone (`STOP_OFF_TICK_GRID`).
+    #[error("manage: tick grid: {0}")]
+    TickGrid(String),
     /// An internal contract broke — a defect of this module.
     #[error("manage: internal contract broken: {0}")]
     Internal(&'static str),
@@ -2416,6 +2449,7 @@ impl ManageError {
             Self::Snapshot(_) => "SNAPSHOT_INVALID",
             Self::OrphanLot { .. } => "ORPHAN_LOT",
             Self::ContractViolated { .. } => "CONTRACT_VIOLATED",
+            Self::TickGrid(_) => "STOP_OFF_TICK_GRID",
             Self::Internal(_) => "INTERNAL",
             Self::Judge(_) => "JUDGE_REFUSED",
             Self::Judgment(_) => "JUDGMENT_REFUSED",
@@ -2761,8 +2795,8 @@ struct OrderTrack {
     /// A cancel is wanted, and why.
     cancel_wanted: Option<CancelReason>,
     /// A cancel attempt is in flight — sent here or seen by execd — and the
-    /// venue has not refused it, nor has the broker's order detail found the
-    /// order open with no cancel pending since (its answer lost, audit #5 HIGH-3).
+    /// venue has not refused it. An attempt whose answer was lost stays in
+    /// flight: execd re-drives it (safety audit #6 HIGH-1).
     cancel_sent: bool,
     /// The fills the order's latest reconciliation counted in its cumulative:
     /// the named `Fill`s execd replays right after it restate shares already
@@ -3265,6 +3299,16 @@ pub struct ManageMemory {
     /// shape: `manage/sidecar.rs` writes it beside `judge`.
     #[serde(skip)]
     legacy: Option<serde_json::Value>,
+    /// The judgment layer's shape could not carry this memory and it was written in the older
+    /// document — escalated once (`SIDECAR_UNREPRESENTABLE`, the containment, lead 6e 10-15);
+    /// cleared once a write splits again. Absent while false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    sidecar_contained: bool,
+    /// When a protective sell of this lot was last held behind a working sell (`EXIT_WORKING`,
+    /// `PROTECTION_OVERDUE`; safety audit #6 LOW-1): a take-profit touch order of the pair waits
+    /// [`PROTECT_WAITING_NS`] from it; cleared when a protective sell goes. Absent while none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    protect_waiting_ns: Option<i64>,
 }
 
 /// Who opened a lot (`plan/impl/STAGE-BOUNDARIES.md` §9-3: "lot 에 origin HUMAN|AUTO", lead 6e):
@@ -3310,6 +3354,16 @@ struct HumanTp {
     /// refusal on the day's limits holds all day); a refusal that clears by itself locks nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     refused_on: Option<NaiveDate>,
+    /// Refusals of its touch order in a row for what clears by itself (safety audit #6 LOW-3,
+    /// lead 6e 10-15): the venue's own (`OPPOSITE_ORDER_PENDING`, `NOT_SENT`, a throttle …);
+    /// ended when the venue takes one. Absent while none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    refusals: u32,
+    /// No touch order goes before this instant: the protective re-issue's doubling wait after
+    /// the last of [`HumanTp::refusals`] ([`backoff_wait_ns`], at most
+    /// [`REISSUE_BACKOFF_CAP_MS`]) — the line is never locked by it. Absent while none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retry_at_ns: Option<i64>,
 }
 
 /// What a playbook lot's core invalidation keeps (§19 ⑨, [`invalid_step`]): the scenario's `E`
@@ -4074,37 +4128,13 @@ impl ManageRuntime {
         instrument: &str,
         price: Price,
     ) -> Option<(&'static str, String)> {
-        let held = self.book.lots.values().filter(|lot| {
-            lot.account == *account
-                && lot.instrument() == instrument
-                && !lot.state.phase().is_terminal()
-                && lot.state.qty().raw() > 0
-        });
-        for lot in held {
-            if let Some(due) = lot.state.protection_due_ns() {
-                return Some((
-                    "PROTECTION_DUE",
-                    format!(
-                        "{}'s stop was breached: its protection is due at {due}, no buy beside it",
-                        lot.position_id
-                    ),
-                ));
-            }
-            if let Some(stop) = lot.state.stop()
-                && price.raw() <= stop.raw()
-            {
-                return Some((
-                    "BELOW_INVALIDATION",
-                    format!(
-                        "the price {} is not above {}'s stop {} - the line that invalidates it",
-                        price.raw(),
-                        lot.position_id,
-                        stop.raw()
-                    ),
-                ));
-            }
-        }
-        None
+        pair_buy_refusal_of(
+            self.book
+                .lots
+                .values()
+                .filter(|lot| lot.account == *account && lot.instrument() == instrument),
+            price,
+        )
     }
 
     /// Why the lot `position_id` is leaving (audit #5 MED-1): `LOT_CLOSED`, `LOT_EXITING`,
@@ -5322,6 +5352,29 @@ impl ManageRuntime {
             .filter(|(id, lot)| self.book.lots.get(*id) != Some(*lot))
             .map(|(id, _)| id.clone())
             .collect();
+        // The containment (lead 6e 10-15): a changed lot the judgment layer's shape cannot carry
+        // is written in the older document — escalated once an episode, never refusing the call.
+        for id in &batch.changed {
+            let Some(lot) = book.lots.get_mut(id) else {
+                continue;
+            };
+            match sidecar::split_refusal(&lot.memory) {
+                Some(why) if !lot.memory.sidecar_contained => {
+                    lot.memory.sidecar_contained = true;
+                    batch.outputs.push(ManageOutput::Held {
+                        position_id: id.clone(),
+                        cause: Cause::Lattice,
+                        reason: HoldReason::SidecarUnrepresentable,
+                        detail: Some(format!(
+                            "{why} - the sidecar is written in the older document"
+                        )),
+                        evidence: HoldEvidence::default(),
+                    });
+                }
+                Some(_) => {}
+                None => lot.memory.sidecar_contained = false,
+            }
+        }
         if cursor != *seq {
             book.issued_seq = cursor;
         }
@@ -5479,6 +5532,40 @@ impl<'p> Work<'p> {
             .flat_map(|each| each.memory.exits.iter())
             .find(|(_, ticket)| ticket.order.working() && persons_sell(ticket.cause))
             .map(|(intent, _)| intent.clone())
+    }
+
+    /// What a person's add of `lot` at `price` meets of the other lots of its account and
+    /// instrument (safety audit #6 MED-3, [`pair_buy_refusal_of`]); `lot`'s own stop and breach
+    /// are its add's own checks.
+    fn pair_buy_refusal(&self, lot: &ManagedLot, price: Price) -> Option<(&'static str, String)> {
+        pair_buy_refusal_of(
+            self.book.lots.values().filter(|other| {
+                other.position_id != lot.position_id
+                    && other.account == lot.account
+                    && other.instrument() == lot.instrument()
+            }),
+            price,
+        )
+    }
+
+    /// Whether a protective decision of `lot`'s account and instrument — `lot` itself (out of
+    /// the book) and every other lot — waits now (safety audit #6 LOW-1): a lot's protection due,
+    /// or a protective sell held behind a working one within [`PROTECT_WAITING_NS`] of `now`
+    /// (`ManageMemory::protect_waiting_ns`, a person's command or a filing's sell presented again
+    /// on every call). A take-profit touch order is not sent beside it.
+    fn protection_waiting(&self, lot: &ManagedLot, now: i64) -> bool {
+        let others = self.book.lots.values().filter(|other| {
+            other.position_id != lot.position_id
+                && other.account == lot.account
+                && other.instrument() == lot.instrument()
+        });
+        std::iter::once(lot).chain(others).any(|each| {
+            each.state.protection_due_ns().is_some()
+                || each
+                    .memory
+                    .protect_waiting_ns
+                    .is_some_and(|at| now.saturating_sub(at) < PROTECT_WAITING_NS)
+        })
     }
 
     /// The working sells of `lot`'s account and instrument — `lot` itself (out of the book)
@@ -7790,6 +7877,8 @@ fn open_lot(
         mom_day_low: None,
         // A lot opened in the judgment layer's shape has no older document (design §12-1 C).
         legacy: None,
+        sidecar_contained: false,
+        protect_waiting_ns: None,
         unjudged: BTreeMap::new(),
         origin: if provenance.actor == ActionActor::Human {
             LotOrigin::Human
@@ -7799,6 +7888,8 @@ fn open_lot(
         human_tp: opening.take_profit.map(|line| HumanTp {
             line,
             refused_on: None,
+            refusals: 0,
+            retry_at_ns: None,
         }),
     };
     work.book.intents.insert(intent_id, position_id.clone());
@@ -7909,18 +8000,31 @@ fn fact_step(
             if let Some(counted) = counted_fill_ids {
                 track.reconciled_fills = counted.iter().cloned().collect();
             }
-            // Audit #5 HIGH-3 (lead 6e 10-15): the order detail found the order open at the
-            // venue, no cancel pending — an attempt sent before was lost with its answer
-            // (`UNKNOWN`, then this resolution). A cancel still wanted is asked again at the
-            // end of the call, as after a refusal; the sell it stands in front of would
-            // otherwise wait on an attempt no venue holds.
-            if matches!(fact.state, OrderState::Ack | OrderState::Partial) {
-                track.cancel_sent = false;
-            }
+            // A resolution that finds the order open again leaves `cancel_sent` as it was
+            // (safety audit #6 HIGH-1, lead 6e 10-15): a cancel whose answer was lost keeps its
+            // attempt open in the runtime, and execd re-drives it itself (`PENDING_CANCEL`,
+            // `chain.rs` `CANCEL_REDRIVE_INTERVAL_NS`). Asking again here would be refused for
+            // the whole tick while that attempt is in flight. A protective sell it stands in
+            // front of is the gate's `g17d` (`PROTECTION_OVERDUE`) once its deadline passes.
         }
         _ => {}
     }
     lot.applied_cursor = fact.causal_seq;
+    // The venue took a take-profit touch order: its refusals in a row end (safety audit #6
+    // LOW-3).
+    if matches!(
+        fact.state,
+        OrderState::Ack | OrderState::Partial | OrderState::Filled
+    ) && lot
+        .memory
+        .exits
+        .get(&fact.intent_id)
+        .is_some_and(|ticket| ticket.cause == Cause::HumanTp)
+        && let Some(tp) = lot.memory.human_tp.as_mut()
+    {
+        tp.refusals = 0;
+        tp.retry_at_ns = None;
+    }
     // §4-1 재무장 tells a `DAY` expiry from a cancel by when the leg ended.
     if fact.state == OrderState::Cancelled
         && let Some(ladder) = lot.memory.ladder.as_mut()
@@ -8447,7 +8551,7 @@ fn reconcile(
             Quality::Healthy,
             &HoldPolicy,
         )?;
-        note_fills(lot, fact)?;
+        note_fills(lot, fact);
     }
     // An answer the books cannot state is escalated whether or not the lot is
     // frozen: an SB-50 lot whose buy is unknown stays open (its sells still
@@ -8546,9 +8650,10 @@ fn restate_reconcile(
 
 /// What the reducer's own order records now say the lot has traded, whether a
 /// fill event or a reconciliation said it: the entry's first bought share
-/// starts the bar high-water window, and a take-profit that sold shares moves
-/// the lot up the ladder — once, whichever way its fills arrived.
-fn note_fills(lot: &mut ManagedLot, fact: &ExecutionFact) -> Result<(), ManageError> {
+/// starts the bar high-water window. (The TP lattice's stage move is retired with
+/// it, K3: no judgment table takes a profit by `TAKE_PROFIT_1` / `_2`, and `stage`
+/// stays `INITIAL_RISK` — what the judgment layer's shape holds.)
+fn note_fills(lot: &mut ManagedLot, fact: &ExecutionFact) {
     let bought = lot
         .state
         .entry()
@@ -8556,27 +8661,6 @@ fn note_fills(lot: &mut ManagedLot, fact: &ExecutionFact) -> Result<(), ManageEr
     if bought && lot.memory.first_fill_ns.is_none() {
         lot.memory.first_fill_ns = Some(fact.occurred_at_ns);
     }
-    let order_id = OrderId::new(fact.intent_id.clone())?;
-    let sold = lot
-        .state
-        .exit_orders()
-        .get(&order_id)
-        .is_some_and(|exit| exit.filled().raw() > 0);
-    if sold {
-        let cause = lot
-            .memory
-            .exits
-            .get(&fact.intent_id)
-            .map(|ticket| ticket.cause);
-        lot.memory.stage = match (cause, lot.memory.stage) {
-            (Some(Cause::Rule(Rule::TakeProfit1)), LadderStage::InitialRisk) => {
-                LadderStage::Tp1Locked
-            }
-            (Some(Cause::Rule(Rule::TakeProfit2)), LadderStage::Tp1Locked) => LadderStage::Runner,
-            (_, stage) => stage,
-        };
-    }
-    Ok(())
 }
 
 /// A sell the broker, or preflight before it, will not work any further: the
@@ -8636,10 +8720,18 @@ fn exit_cancelled(
             .is_some_and(|ticket| ticket.cause == Cause::HumanTp);
         if take_profit {
             let date = local_datetime(fact.occurred_at_ns, market_tz(lot.market())).date_naive();
-            if refusal_repeats(reason)
-                && let Some(tp) = lot.memory.human_tp.as_mut()
-            {
-                tp.refused_on = Some(date);
+            if let Some(tp) = lot.memory.human_tp.as_mut() {
+                if refusal_repeats(reason) {
+                    tp.refused_on = Some(date);
+                } else {
+                    // Safety audit #6 LOW-3: what clears by itself is tried again after the
+                    // protective re-issue's doubling wait, never on every touch.
+                    tp.refusals = tp.refusals.saturating_add(1);
+                    tp.retry_at_ns = Some(
+                        fact.occurred_at_ns
+                            .saturating_add(backoff_wait_ns(tp.refusals)),
+                    );
+                }
             }
         } else {
             back_off(work, lot, &fact.intent_id, reason, fact.occurred_at_ns);
@@ -8712,7 +8804,7 @@ fn apply_fill(
     // A fill of this lot: the venue works its orders again, so whatever a
     // re-issue backoff was waiting out is over.
     lot.memory.backoff = None;
-    note_fills(lot, fact)?;
+    note_fills(lot, fact);
     fill_links(work, lot, fact, fill_id, qty, price)
 }
 
@@ -10093,8 +10185,14 @@ enum LiveRoom {
     /// The add goes for these shares, held to the cap named (`live_cap_order`,
     /// `live_cap_daily`, `live_cap_ladder`).
     Clip { shares: i64, binding: &'static str },
-    /// Less than one share: `LIVE_ORDER_NOTIONAL_CAP` / `LIVE_DAILY_NEW_RISK_CAP: …`.
-    Short(String),
+    /// Less than one share: the cap's code (`LIVE_ORDER_NOTIONAL_CAP`, `LIVE_DAILY_NEW_RISK_CAP`)
+    /// and what exactly (`<CODE>: …`).
+    Short {
+        /// The cap's code.
+        code: &'static str,
+        /// What exactly.
+        detail: String,
+    },
 }
 
 /// What a live account's declared caps ([`AccountGates::live_caps`], `STAGE-BOUNDARIES.md`
@@ -10131,11 +10229,14 @@ fn live_add_room(
         } else {
             ("LIVE_DAILY_NEW_RISK_CAP", "daily new-risk cap", room)
         };
-        return Ok(LiveRoom::Short(format!(
-            "{code}: the account's {what} leaves {left} (raw, money scale {scale}), below one share \
-             at {}",
-            limit.raw()
-        )));
+        return Ok(LiveRoom::Short {
+            code,
+            detail: format!(
+                "{code}: the account's {what} leaves {left} (raw, money scale {scale}), below one \
+                 share at {}",
+                limit.raw()
+            ),
+        });
     }
     let ladder = lot.state.ladder();
     let by_ladder = planned
@@ -10339,6 +10440,7 @@ fn emit_add(
                 leg: Some(rung.to_string()),
                 intent_id: Some(intent_id),
                 amounts: Vec::new(),
+                error: None,
             },
         ));
     }
@@ -10354,7 +10456,7 @@ fn emit_add(
     let (transition, qty, limit, rung, evidence) =
         match live_add_room(account, lot, planned_index, live_spent, qty, limit)? {
             LiveRoom::Fits => (transition, qty, limit, rung, evidence),
-            LiveRoom::Short(detail) => {
+            LiveRoom::Short { code, detail } => {
                 return Ok(Added::Held(
                     HoldReason::AddRefused,
                     Some(detail),
@@ -10362,6 +10464,7 @@ fn emit_add(
                         leg: Some(rung.to_string()),
                         intent_id: Some(intent_id),
                         amounts: Vec::new(),
+                        error: Some(code),
                     },
                 ));
             }
@@ -10376,6 +10479,7 @@ fn emit_add(
                         leg: Some(rung.to_string()),
                         intent_id: Some(intent_id),
                         amounts: Vec::new(),
+                        error: None,
                     },
                 ));
             }
@@ -10406,6 +10510,7 @@ fn emit_add(
                                 leg: Some(rung.to_string()),
                                 intent_id: Some(intent_id),
                                 amounts: Vec::new(),
+                                error: None,
                             },
                         ));
                     }
@@ -10541,6 +10646,7 @@ fn emit_add(
                     ("needed", money_of(amount, account.money_scale)?),
                     ("free", money_of(free, account.money_scale)?),
                 ],
+                error: None,
             },
         ));
     }
@@ -10903,7 +11009,9 @@ fn pyramid_size(
         )?;
         required = i128::from(
             stock_data::tick::round_to_market_tick(lot.market(), exact, RoundMode::Up)
-                .map_err(|_| ManageError::Internal("a stop the tick grid refuses"))?
+                .map_err(|error| {
+                    ManageError::TickGrid(format!("the stop {} for the add: {error}", exact.raw()))
+                })?
                 .raw(),
         );
     }
@@ -10972,6 +11080,17 @@ fn cash_short(
             ..HoldEvidence::default()
         },
     )))
+}
+
+/// The registered code of the error an add's sizing refused its arithmetic with (gate `g19r`'s
+/// `error` argument, lead 6e 10-14): an overflow `NUMERIC_OVERFLOW`, a scale `SCALE_MISMATCH`, a
+/// stop the tick grid refuses `STOP_OFF_TICK_GRID`, anything else its own code.
+fn sizing_error_code(error: &ManageError) -> &'static str {
+    match error {
+        ManageError::Domain(DomainError::NumericOverflow) => "NUMERIC_OVERFLOW",
+        ManageError::ScaleMismatch(_) | ManageError::LotScaleMismatch { .. } => "SCALE_MISMATCH",
+        other => other.code(),
+    }
 }
 
 /// An amount the cash checks computed in `i128`, as money at `scale`.
@@ -11113,6 +11232,8 @@ fn human_tp_line(
     lot.memory.human_tp = Some(HumanTp {
         line,
         refused_on: None,
+        refusals: 0,
+        retry_at_ns: None,
     });
     if let Some(intent) = touching {
         want_cancel(work, lot, &intent, CancelReason::HumanTpMoved)?;
@@ -11278,6 +11399,42 @@ fn human_stop_raise(
     Ok(StopRaiseOutcome::Raised { from })
 }
 
+/// What a person's buy at `price` meets of `pair` — lots of one account and instrument
+/// ([`ManageRuntime::pair_buy_refusal`]): `PROTECTION_DUE` while a held lot's breach arms its
+/// protection, `BELOW_INVALIDATION` at or under a held lot's stop; `None` when none holds a share
+/// or the price is above every held lot's stop.
+fn pair_buy_refusal_of<'a>(
+    pair: impl Iterator<Item = &'a ManagedLot>,
+    price: Price,
+) -> Option<(&'static str, String)> {
+    let held = pair.filter(|lot| !lot.state.phase().is_terminal() && lot.state.qty().raw() > 0);
+    for lot in held {
+        if let Some(due) = lot.state.protection_due_ns() {
+            return Some((
+                "PROTECTION_DUE",
+                format!(
+                    "{}'s stop was breached: its protection is due at {due}, no buy beside it",
+                    lot.position_id
+                ),
+            ));
+        }
+        if let Some(stop) = lot.state.stop()
+            && price.raw() <= stop.raw()
+        {
+            return Some((
+                "BELOW_INVALIDATION",
+                format!(
+                    "the price {} is not above {}'s stop {} - the line that invalidates it",
+                    price.raw(),
+                    lot.position_id,
+                    stop.raw()
+                ),
+            ));
+        }
+    }
+    None
+}
+
 /// [`ManageRuntime::on_human_add`] on its lot.
 fn human_add(
     work: &mut Work<'_>,
@@ -11371,6 +11528,12 @@ fn human_add(
             format!("{lot_id}'s stop was breached: its protection is due at {due}, no add"),
         );
     }
+    // The pair's other lots (safety audit #6 MED-3, lead 6e 10-15): an add buys above each one's
+    // stop and never into one's armed breach, as a person's entry is held to them — the lot's own
+    // stop and breach are judged on its fed bid below.
+    if let Some((code, detail)) = work.pair_buy_refusal(lot, request.limit) {
+        return refused(code, detail);
+    }
     // Audit #4 MED-1 (10-15): in profit on the market's price now (`AGENTS.md` §2) — the fresh
     // bid the runner read is the lot's mark before the add is judged, as the machine's pyramid
     // feeds its bar first.
@@ -11431,13 +11594,7 @@ fn human_add(
         .unwrap_or(0);
     match live_add_room(account, lot, None, spent, request.quantity, request.limit)? {
         LiveRoom::Fits => {}
-        LiveRoom::Short(detail) => {
-            let code = detail
-                .split_once(": ")
-                .map_or("LIVE_ORDER_NOTIONAL_CAP", |(code, _)| code)
-                .to_owned();
-            return refused(&code, detail);
-        }
+        LiveRoom::Short { code, detail } => return refused(code, detail),
         LiveRoom::Clip { shares, binding } => {
             let code = if binding == "live_cap_daily" {
                 "LIVE_DAILY_NEW_RISK_CAP"

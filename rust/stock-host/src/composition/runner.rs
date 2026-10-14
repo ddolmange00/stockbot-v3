@@ -14760,6 +14760,9 @@ impl Runner {
         if let Some(intent_id) = &evidence.intent_id {
             detail.insert("intent_id".to_owned(), intent_id.as_str().into());
         }
+        if let Some(error) = evidence.error {
+            detail.insert("error".to_owned(), error.into());
+        }
         if !evidence.amounts.is_empty() {
             let market = lot.account().market();
             detail.insert("currency".to_owned(), currency_of(market).into());

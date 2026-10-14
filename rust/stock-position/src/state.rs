@@ -1885,7 +1885,10 @@ pub struct PyramidBook {
     pub base_qty: i64,
     /// Adds that are live or bought something (`STRATEGY.md` §7-1 "최대 3회").
     pub adds_taken: u32,
-    /// Shares the latest add that bought anything bought.
+    /// Shares the latest add of the system's own that bought anything bought — the next
+    /// add's "previous leg" (§7-1 x0.5). A person's add (a rung carrying
+    /// [`LadderRung::human_risk`]) sizes nothing of the system's (lead 6e 10-15): their own
+    /// price and size, within the 1R they raised.
     pub last_add_qty: Option<i64>,
     /// An add is still live (planned, working or cancel-pending): the
     /// idempotent marker — no second add while one is out.
@@ -2835,6 +2838,7 @@ impl PositionState {
                     }
                     if let Some(order) = rung.order()
                         && rung.filled_qty() > 0
+                        && rung.human_risk().is_none()
                     {
                         last_add_qty = Some(current(order.order_id(), rung.filled_qty()));
                     }

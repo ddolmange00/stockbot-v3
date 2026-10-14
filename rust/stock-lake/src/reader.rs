@@ -142,6 +142,7 @@ pub fn read_partition_where(
     only: StringEq<'_>,
 ) -> Result<ReadOutcome, LakeError> {
     let partition_dir = layout::partition_dir(root, dataset, partition)?;
+    crate::retire::refuse_if_retired(&partition_dir)?;
     let generation =
         layout::read_current(&partition_dir)?.ok_or_else(|| LakeError::NotCommitted {
             dataset: dataset.to_string(),
@@ -162,7 +163,8 @@ pub fn read_partition_where(
 /// Errors (as opposed to quarantines) are reserved for "the lake itself does not
 /// make sense": no `CURRENT`, an unparsable `CURRENT`, a missing or invalid
 /// manifest for the committed generation, a manifest belonging to a different
-/// partition, or a `schema_version` this build does not know.
+/// partition, or a `schema_version` this build does not know — and for a
+/// retired partition ([`LakeError::Retired`], [`crate::retire`]).
 pub fn read_partition(
     root: &Path,
     dataset: &str,
@@ -170,6 +172,7 @@ pub fn read_partition(
     verify: Verify,
 ) -> Result<ReadOutcome, LakeError> {
     let partition_dir = layout::partition_dir(root, dataset, partition)?;
+    crate::retire::refuse_if_retired(&partition_dir)?;
     let generation =
         layout::read_current(&partition_dir)?.ok_or_else(|| LakeError::NotCommitted {
             dataset: dataset.to_string(),
@@ -192,6 +195,7 @@ pub fn read_generation(
     verify: Verify,
 ) -> Result<ReadOutcome, LakeError> {
     let partition_dir = layout::partition_dir(root, dataset, partition)?;
+    crate::retire::refuse_if_retired(&partition_dir)?;
     read_at(&partition_dir, dataset, partition, generation, verify)
 }
 
@@ -269,6 +273,139 @@ fn read_filtered_at(
     })
 }
 
+/// Rows per batch [`visit_partition`] hands its visitor.
+pub const VISIT_BATCH_ROWS: usize = 8192;
+
+/// What [`visit_partition`] read.
+#[derive(Clone, Debug)]
+pub struct VisitOutcome {
+    /// Generation that was read.
+    pub generation: u64,
+    /// Rows handed to the visitor.
+    pub rows: u64,
+    /// Files that did not verify ([`ReadOutcome::quarantined`]).
+    pub quarantined: Vec<Quarantine>,
+}
+
+/// Why [`visit_partition`] stopped.
+#[derive(Debug)]
+pub enum VisitError<E> {
+    /// The lake refused, as [`read_partition`] refuses.
+    Lake(LakeError),
+    /// The visitor refused a batch; nothing after it was read.
+    Visitor(E),
+}
+
+impl<E> From<LakeError> for VisitError<E> {
+    fn from(err: LakeError) -> Self {
+        VisitError::Lake(err)
+    }
+}
+
+/// [`read_partition`], one batch of at most [`VISIT_BATCH_ROWS`] rows at a time
+/// (2026-10-15, lead 6e — the sec_nport quarter migration reads 1.75M-row
+/// partitions it must not hold whole): the committed generation's files in
+/// manifest order, each checked exactly as [`read_partition`] checks it before
+/// any of its rows is handed over — the sha256 of the whole file (with
+/// [`Verify::Sha256`]), the schema, and the row count the file's footer
+/// declares against the manifest's. A file that fails a check is quarantined
+/// as [`read_partition`] quarantines it and none of its rows reach the visitor.
+///
+/// One case differs, and only in what was already handed over: a file whose
+/// digest and footer verified but whose pages fail to decode part-way is
+/// quarantined (`Unreadable`) after the batches before the failure were
+/// visited. A caller that needs all or nothing treats any quarantine as a
+/// failure of the whole read.
+///
+/// # Errors
+///
+/// [`VisitError::Lake`] where [`read_partition`] errors (a retired partition
+/// included); [`VisitError::Visitor`] with the visitor's own error, at once.
+pub fn visit_partition<E>(
+    root: &Path,
+    dataset: &str,
+    partition: &str,
+    verify: Verify,
+    mut visit: impl FnMut(RecordBatch) -> Result<(), E>,
+) -> Result<VisitOutcome, VisitError<E>> {
+    let partition_dir = layout::partition_dir(root, dataset, partition)?;
+    crate::retire::refuse_if_retired(&partition_dir)?;
+    let generation =
+        layout::read_current(&partition_dir)?.ok_or_else(|| LakeError::NotCommitted {
+            dataset: dataset.to_string(),
+            partition: partition.to_string(),
+        })?;
+    let manifest = read_committed_manifest(&partition_dir, dataset, partition, generation)?;
+    let contract = schema::expected_schema(manifest.dataset(), manifest.schema_version())?;
+    let generation_dir = layout::generation_dir(&partition_dir, generation);
+    let mut outcome = VisitOutcome {
+        generation,
+        rows: 0,
+        quarantined: Vec::new(),
+    };
+    for entry in manifest.files() {
+        let path = generation_dir.join(entry.path());
+        let relative = format!(
+            "{}/{}",
+            layout::generation_dir_name(generation),
+            entry.path()
+        );
+        let mut quarantine = |reason| {
+            outcome.quarantined.push(Quarantine {
+                path: relative.clone(),
+                reason,
+            });
+        };
+        let builder = match open_verified(&path, entry.sha256(), verify, &contract) {
+            Ok(builder) => builder,
+            Err(reason) => {
+                quarantine(reason);
+                continue;
+            }
+        };
+        let declared =
+            u64::try_from(builder.metadata().file_metadata().num_rows()).unwrap_or(u64::MAX);
+        if declared != entry.rows() {
+            quarantine(QuarantineReason::RowCountMismatch {
+                expected: entry.rows(),
+                actual: declared,
+            });
+            continue;
+        }
+        let reader = match builder.with_batch_size(VISIT_BATCH_ROWS).build() {
+            Ok(reader) => reader,
+            Err(err) => {
+                quarantine(QuarantineReason::Unreadable(err.to_string()));
+                continue;
+            }
+        };
+        let mut rows: u64 = 0;
+        let mut failed = None;
+        for batch in reader {
+            match batch {
+                Ok(batch) => {
+                    rows += batch.num_rows() as u64;
+                    outcome.rows += batch.num_rows() as u64;
+                    visit(batch).map_err(VisitError::Visitor)?;
+                }
+                Err(err) => {
+                    failed = Some(QuarantineReason::Unreadable(err.to_string()));
+                    break;
+                }
+            }
+        }
+        if let Some(reason) = failed {
+            quarantine(reason);
+        } else if rows != entry.rows() {
+            quarantine(QuarantineReason::RowCountMismatch {
+                expected: entry.rows(),
+                actual: rows,
+            });
+        }
+    }
+    Ok(outcome)
+}
+
 /// Reads and validates the manifest of a specific generation.
 pub fn read_manifest_at(
     root: &Path,
@@ -328,6 +465,40 @@ fn read_verified_file(
     contract: &Schema,
     only: Option<StringEq<'_>>,
 ) -> Result<Vec<RecordBatch>, QuarantineReason> {
+    let builder = open_verified(path, expected_sha256, verify, contract)?;
+    if let Some(only) = only {
+        return read_matching(builder, expected_rows, only);
+    }
+    let reader = builder
+        .build()
+        .map_err(|err| QuarantineReason::Unreadable(err.to_string()))?;
+
+    let mut batches = Vec::new();
+    let mut rows: u64 = 0;
+    for batch in reader {
+        let batch = batch.map_err(|err| QuarantineReason::Unreadable(err.to_string()))?;
+        rows += batch.num_rows() as u64;
+        batches.push(batch);
+    }
+    if rows != expected_rows {
+        return Err(QuarantineReason::RowCountMismatch {
+            expected: expected_rows,
+            actual: rows,
+        });
+    }
+    Ok(batches)
+}
+
+/// The opening half of [`read_verified_file`], shared with [`visit_partition`]:
+/// the file opened, its sha256 streamed and compared (with [`Verify::Sha256`]),
+/// the handle rewound, the Parquet footer read and its schema compared with the
+/// contract. Nothing is decoded yet.
+fn open_verified(
+    path: &Path,
+    expected_sha256: &str,
+    verify: Verify,
+    contract: &Schema,
+) -> Result<ParquetRecordBatchReaderBuilder<File>, QuarantineReason> {
     let mut file = match File::open(path) {
         Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -354,27 +525,7 @@ fn read_verified_file(
     let found = builder.schema().clone();
     schema::compare_fields(contract, &found, &path.display().to_string())
         .map_err(|err| QuarantineReason::SchemaMismatch(err.to_string()))?;
-    if let Some(only) = only {
-        return read_matching(builder, expected_rows, only);
-    }
-    let reader = builder
-        .build()
-        .map_err(|err| QuarantineReason::Unreadable(err.to_string()))?;
-
-    let mut batches = Vec::new();
-    let mut rows: u64 = 0;
-    for batch in reader {
-        let batch = batch.map_err(|err| QuarantineReason::Unreadable(err.to_string()))?;
-        rows += batch.num_rows() as u64;
-        batches.push(batch);
-    }
-    if rows != expected_rows {
-        return Err(QuarantineReason::RowCountMismatch {
-            expected: expected_rows,
-            actual: rows,
-        });
-    }
-    Ok(batches)
+    Ok(builder)
 }
 
 /// The rows of a verified file's open reader where `only` holds: the row

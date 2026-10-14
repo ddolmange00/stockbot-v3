@@ -14,6 +14,7 @@
 //! | `mom_day_low` · `breakout` | `pm` | frozen (`mom_day_low`, `breakout_bar`) |
 //! | `x_exit` · `ladder.exit_wanted` | `exit` | state: `EXIT_BY_AVG_STOP_LOSS` → XBrokenLoss, `EXIT_BY_AVG_TAKE_PROFIT` → XBrokenProfit, exit wanted → StarterExitWanted, else Holding |
 //! | `x_confirm` · `x_not_ready` | `exit` | values |
+//! | `ext_unorderable` | `extended` | state BreachedUnorderable when true; absent = Quiet (the machine is held only while a breach waits, de 10-15) |
 //! | `zone.{watch, touched}` | `zone.resist` | state Touched / Watching / Idle, args `watch` |
 //! | `zone.{broken, retested}` | `zone.support` | state Retested / Broken / None, args `broken` |
 //! | `zone.{pending_add, adds_at_pending}` | `zone.add` | state PendingBreakout / PendingRetest / None, args `adds_at_pending` |
@@ -209,6 +210,22 @@ pub fn from_manage_memory(old: &Value) -> Result<(JudgeMemory, Value), MigrateEr
         }
     }
     machines.insert("exit".to_owned(), exit);
+
+    // The extended machine (D6): held only while a breach the account could not order in
+    // waits for the regular open; Quiet is its absence.
+    match rest.remove("ext_unorderable") {
+        None | Some(Value::Bool(false)) => {}
+        Some(Value::Bool(true)) => {
+            machines.insert(
+                "extended".to_owned(),
+                MachineMemory {
+                    state: "BreachedUnorderable".to_owned(),
+                    ..MachineMemory::default()
+                },
+            );
+        }
+        Some(other) => return Err(MigrateError::Shape(format!("ext_unorderable {other}"))),
+    }
 
     if let Some(zone) = rest.remove("zone") {
         let zone = zone
@@ -454,6 +471,13 @@ pub fn to_manage_memory(memory: &JudgeMemory, rest: &Value) -> Result<Value, Mig
         }
         "Holding" | "StarterExitWanted" => {}
         other => return Err(MigrateError::Shape(format!("exit state {other}"))),
+    }
+    match machine("extended").map(|extended| extended.state.as_str()) {
+        Some("BreachedUnorderable") => {
+            old.insert("ext_unorderable".to_owned(), Value::Bool(true));
+        }
+        None | Some("Quiet") => {}
+        Some(other) => return Err(MigrateError::Shape(format!("extended state {other}"))),
     }
     for (key, value) in &exit.values {
         if key == "exit_wanted" {

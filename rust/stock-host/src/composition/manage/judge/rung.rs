@@ -324,6 +324,11 @@ impl Family for RungCtx<'_> {
             "rung_is_leg" => truth(|c, _| Ok(c.kind == Some(RungKind::Ladder))),
             "rung_is_main" => truth(|c, _| Ok(c.kind == Some(RungKind::Main))),
             "rung_is_pyramid" => truth(|c, _| Ok(c.kind == Some(RungKind::Pyramid))),
+            // A person's add: the pyramid rung carrying their 1R raise (owner-decision 9).
+            "rung_is_persons_add" => truth(|c, _| {
+                Ok(c.plan_rung()
+                    .is_some_and(|rung| rung.human_risk().is_some()))
+            }),
             "rung_is_entry" => truth(|c, _| Ok(c.rung == RungRef::Entry)),
             // WP8: a trigger entry (the entry, the main) still unfilled its window after it went
             // out.

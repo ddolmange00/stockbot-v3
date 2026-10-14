@@ -265,6 +265,9 @@ fn run_commit(
     trace: &mut CommitTrace,
 ) -> Result<GenerationManifest, LakeError> {
     let contract = validate_request(request)?;
+    // A retired partition's rows live in its successors; it takes no new
+    // generation (`crate::retire`).
+    crate::retire::refuse_if_retired(partition_dir)?;
     // A retry that re-sends a row it already sent states the same fact twice,
     // not a conflict; collapsing it here is what makes the commit idempotent at
     // row grain. Rows that share the key but differ in any column are a real
@@ -976,12 +979,16 @@ fn verify_supersedes_history(
 
 /// Every partition below `dataset_dir` with a committed generation, as the
 /// dataset-relative path `read_partition` takes — the directories that hold a
-/// `CURRENT`, never the layout's own (`_manifests`, `_tmp`, …, `gen-*`).
+/// `CURRENT`, never the layout's own (`_manifests`, `_tmp`, …, `gen-*`), and
+/// never a retired one (its rows are in its successors, which are listed).
 fn committed_partitions(dataset_dir: &Path) -> Result<Vec<String>, LakeError> {
     let mut found = Vec::new();
     let mut pending = vec![(dataset_dir.to_path_buf(), Vec::<String>::new())];
     while let Some((dir, segments)) = pending.pop() {
-        if !segments.is_empty() && layout::current_path(&dir).is_file() {
+        if !segments.is_empty()
+            && layout::current_path(&dir).is_file()
+            && !crate::retire::is_retired(&dir)
+        {
             found.push(segments.join("/"));
         }
         if segments.len() >= MAX_PARTITION_DEPTH {

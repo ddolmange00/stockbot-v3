@@ -1436,7 +1436,7 @@
         "EXACT",
         "NEXT_SESSION"
       ],
-      "partition": "lake/canonical/relations/source={source_id}/period={period YYYY}",
+      "partition": "lake/canonical/relations/source={source_id}/period={period YYYY} · sec_nport: period={filing quarter YYYYqN}",
       "schema_version": "relations.v1",
       "notes": "원천이 공개한 기업 관계 주장 한 건 = 한 행(공시 고객·공급사 · 10-K 문서 유사도 경쟁 · 수직 관련 가능성 · 펀드 보유). relation_kind = 프로필 계약 6종(src→dst 방향), 원천 표기는 source_relation_kind 에 그대로. 노드 = 원천 자신의 식별자에 이름공간(gvkey: · cik: · nport_series: · name:), *_instrument_id = symbol master 가 판정한 영구 id 일 때만(미판정 노드도 간선은 남긴다). 수치 = weight_raw+weight_scale 정확 십진(부동소수 없음), 나머지 원천 칸 = attrs_json(정규 JSON 객체)·attrs_sha256. 가용 시각 = 원천(릴리스) 공개 시각, 관계 시작 시각이 아니다. 논리 키 = (source_id, source_edge_id, relation_kind), 재진술 = revision+1·supersedes. 파티션 = source·기간 해 — 원천마다 릴리스 시계가 달라 서로의 해를 다시 쓰지 않게. 관측 전용(판단 가중 0, U14 승격 전). 생성자·행 검증·골든 = rust/stock-domain/src/arrow_schema.rs · src/canonical.rs · src/lake.rs · tests/golden_relations.rs · tests/golden_arrow_lake.rs, dataset 등록 = rust/stock-lake src/schema.rs."
     },

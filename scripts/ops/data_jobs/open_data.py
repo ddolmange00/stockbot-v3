@@ -16,7 +16,7 @@
 | ``us_cboe`` | ``cboe`` index history + P/C archive, last 10 days | — | Tue-Sat 07:50 KST |
 | ``us_av_est`` | ``av_estimates`` holdings → the runner's US interest → watchlist → US universe, minus symbols fetched within ``--fresh-days`` | ``ALPHA_VANTAGE_API_KEY`` * | daily 09:40 KST (after the 00:00 UTC budget reset) |
 | ``us_fsds`` | ``sec_fsds`` latest quarter on the SEC list + not-yet-received earlier ones (ledger), or ``--period`` | ``SEC_USER_AGENT`` * | 10th of each month 03:30 KST |
-| ``us_nport`` | ``sec_nport`` latest quarter on the SEC list + not-yet-received earlier ones (ledger), or ``--period`` | ``SEC_USER_AGENT`` * | 12th of each month 03:30 KST |
+| ``us_nport`` | ``stock-filings sec-nport`` (Rust): latest quarter on the SEC list + not-yet-received earlier ones (ledger), or ``--period`` | ``SEC_USER_AGENT`` * | 12th of each month 03:30 KST |
 | ``us_relations`` | ``sampoq_sc`` then ``hp_tnic3`` then ``hp_vtnic10`` | ``SEC_USER_AGENT`` (for a ``--gvkey-map`` with CIKs) | 5th of each month 04:00 KST |
 | ``kr_kofia`` | ``kofia`` credit + market funds, last 7 days | ``DATA_GO_KR_API_KEY`` or ``CUSTOMS_API_KEY`` * (same portal key, separate 15094809 application) | weekdays 08:05 KST |
 | ``kr_ksd_slb`` | ``ksd_slb`` rank (5 days) + per-ISIN history | ``DATA_GO_KR_API_KEY`` or ``CUSTOMS_API_KEY`` * (15157426 application) · ``KRX_OPENAPI_KEY`` | weekdays 19:50 KST |
@@ -39,6 +39,13 @@ free tier 25/day, the same file and lock as the legacy news/put-call cycle). Thi
 so a second run that UTC day calls nothing), and the progress file (``<state>/open_data/av_estimates/progress.json``)
 lets the next run continue with the symbols not fetched within ``--fresh-days``.
 
+N-PORT (lead 6e 2026-10-15): ``us_nport`` runs the Rust producer ``stock-filings sec-nport`` (``--filings-bin``,
+default ``C:\\stock\\bin\\stock-filings.exe``) as a child process over ``--data-root`` (its ``lake/canonical`` and
+``state``) — the Python provider held every holding as an object (6.4 GB on 2026-10-11). The child gets this process's
+environment with ``SEC_USER_AGENT`` set to the loaded value (never on its command line); its JSON line goes to the log;
+its exit code is the phase's. Edges go to ``relations source=sec_nport/period=<filing quarter>``; the producer refuses
+until ``stock-filings nport-quarters migrate`` moved the year partitions.
+
 SEC quarters (DAT-24d): the 2026-10-03 run handed ``--period 2026q3`` (the quarter before today) three days after the
 quarter ended and both zips were HTTP 404 — not yet published (SEC posted 2025q4/2026q1/2026q2 1-7 weeks after the quarter
 end). Without ``--period`` the collector now reads the SEC data-set page, takes the newest listed quarter plus the earlier
@@ -57,6 +64,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -66,6 +74,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _common import (
     EXIT_OK,
+    EXIT_PROVIDER,
     EXIT_USAGE,
     JobLog,
     add_common_arguments,
@@ -106,6 +115,9 @@ REQUIRED: dict[str, tuple[tuple[str, ...], ...]] = {
 }
 LOCK_WAIT_S = 900.0
 DEFAULT_AV_CAP = 20
+#: us_nport's producer (Rust) and how long a run may take (up to 5 quarters of ~460 MB zips).
+DEFAULT_FILINGS_BIN = r"C:\stock\bin\stock-filings.exe"
+NPORT_TIMEOUT_S = 7200.0
 
 
 def load_names(
@@ -232,6 +244,41 @@ def collector_argv(
     return argv
 
 
+def nport_argv(args: argparse.Namespace) -> list[str]:
+    """``stock-filings sec-nport`` for this run — the quarter rule is the producer's (no ``--period`` = the SEC list
+    and the received-quarter ledger)."""
+    argv = [args.filings_bin, "sec-nport", "--data-root", args.data_root]
+    if args.period:
+        argv += ["--period", args.period]
+    if args.backfill_quarters is not None:
+        argv += ["--backfill-quarters", str(args.backfill_quarters)]
+    if args.max_quarters is not None:
+        argv += ["--max-quarters", str(args.max_quarters)]
+    if args.dry_run:
+        argv.append("--dry-run")
+    return argv
+
+
+def run_binary(argv: list[str], env: Mapping[str, str], timeout_s: float) -> tuple[int, str]:
+    """One child process: (exit code, its output). A timeout or a start failure = (-1, why)."""
+    try:
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=dict(env),
+            timeout=timeout_s,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return -1, f"timed out after {timeout_s:.0f}s"
+    except OSError as exc:
+        return -1, f"could not start: {exc}"
+    return proc.returncode, proc.stdout + proc.stderr
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=f"data_jobs/{JOB}.py", description=__doc__.split("\n")[0])
     add_common_arguments(parser)
@@ -278,6 +325,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="us_av_est: skip symbols fetched within this many days (collector default 7)",
     )
+    parser.add_argument(
+        "--data-root", default="data", help="us_nport: the producer's data root (lake/canonical, state)"
+    )
+    parser.add_argument(
+        "--filings-bin", default=DEFAULT_FILINGS_BIN, help="us_nport: the stock-filings executable"
+    )
     parser.add_argument("--dry-run", action="store_true", help="collector dry-run (no commit)")
     return parser
 
@@ -286,6 +339,7 @@ def main(
     argv: list[str] | None = None,
     *,
     collector=None,
+    binary=None,
     process_env: Mapping[str, str] | None = None,
 ) -> int:
     args = build_parser().parse_args(argv)
@@ -327,6 +381,8 @@ def main(
                 "(neither --env-file nor the process environment has it)"
             )
             return EXIT_USAGE
+        if args.phase == "us_nport":
+            return run_nport(log, environ)
         run = collector
         if run is None:
             from stockbot_io.jobs.ingest_open_data import main as run
@@ -352,6 +408,21 @@ def main(
             )
             worst = max(worst, code)
         return worst
+
+    def run_nport(log: JobLog, environ: dict[str, str]) -> int:
+        prefix = f"[{JOB}] {args.phase}/sec_nport:"
+        if binary is None and not Path(args.filings_bin).is_file():
+            log(f"{prefix} executable not found — {args.filings_bin} (not installed: nothing read)")
+            return EXIT_PROVIDER
+        child = dict(process)
+        child.update(environ)
+        argv = nport_argv(args)
+        code, output = (binary or run_binary)(argv, child, NPORT_TIMEOUT_S)
+        for line in output.splitlines():
+            if line.strip():
+                log(f"{prefix} {line}")
+        log(f"{prefix} {Path(argv[0]).name} {argv[1]} exit={code}")
+        return code if code >= 0 else EXIT_PROVIDER
 
     return run_job(JOB, state_dir, body, lock_name=lock, lock_wait_s=LOCK_WAIT_S)
 

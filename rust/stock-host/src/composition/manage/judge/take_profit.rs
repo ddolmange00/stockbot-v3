@@ -11,10 +11,19 @@
 //! (`HUMAN_TP_UNTOUCHED`) and the line is watched again: it rests while the bid touches the line,
 //! never a session. A protective sell cancels it first as any working reduce (gate `g17p`).
 //!
-//! Not asked: a lot not holding shares or neither open nor reducing, leaving on a decided exit,
-//! its protection due, a sell of the lot working, a buy of the pair working (Toss refuses a sell
-//! beside one), its touch order refused this session, the line outside the session's daily
-//! limits. Without a usable bid nothing is decided — a touch order working stays as it is.
+//! A touch order working while no usable bid is known is withdrawn too, fail-closed
+//! (`HUMAN_TP_UNQUOTED`, safety audit #6 MED-2): the broker-side backup stop gets its shares back,
+//! and the line is watched again once a bid is known. The touch order asks the lot's whole
+//! quantity, so a durable lot ledger behind the lot holds it (`g20r`) and is escalated
+//! (`g20x`, `LEDGER_BEHIND`) as any reduce (audit #6 MED-1).
+//!
+//! Not asked: an account whose venue takes no orders now, a lot not holding shares or neither
+//! open nor reducing, leaving on a decided exit, a protective decision of the pair waiting — a
+//! lot's protection due, or a protective sell held behind a working one (a person's command, a
+//! filing's sell; audit #6 LOW-1, `PROTECT_WAITING_NS`) — a sell of the lot working, a buy of
+//! the pair working (Toss refuses a sell beside one), its touch order refused this session for
+//! what would refuse it again, or refused for what clears by itself within its doubling wait
+//! (audit #6 LOW-3, the protective re-issue's), the line outside the session's daily limits.
 
 use stock_data::calendar::{MarketCalendar, SessionState};
 use stock_position::{ExitReason, PositionPhase};
@@ -46,8 +55,8 @@ pub(in crate::composition::manage) fn tp_watch_tick(
         .copied()
         .unwrap_or(InstrumentGates::UNKNOWN);
     let bid = match (instrument.quote, instrument.book) {
-        (QuoteState::Usable, Some(book)) if book.bid().scale() == line.scale() => book.bid(),
-        _ => return Ok(()),
+        (QuoteState::Usable, Some(book)) if book.bid().scale() == line.scale() => Some(book.bid()),
+        _ => None,
     };
     let touching = lot
         .memory
@@ -56,15 +65,29 @@ pub(in crate::composition::manage) fn tp_watch_tick(
         .find(|(_, ticket)| ticket.cause == Cause::HumanTp && ticket.order.working())
         .map(|(intent, _)| intent.clone());
     if let Some(intent) = touching {
-        if bid.raw() < line.raw() {
-            want_cancel(work, lot, &intent, CancelReason::HumanTpUntouched)?;
+        match bid {
+            None => want_cancel(work, lot, &intent, CancelReason::HumanTpUnquoted)?,
+            Some(bid) if bid.raw() < line.raw() => {
+                want_cancel(work, lot, &intent, CancelReason::HumanTpUntouched)?;
+            }
+            Some(_) => {}
         }
         return Ok(());
     }
-    if bid.raw() < line.raw()
+    let Some(bid) = bid else {
+        return Ok(());
+    };
+    if !account.order_capable
+        || bid.raw() < line.raw()
         || lot.memory.contradicted
         || lot.memory.x_exit.is_some()
-        || lot.state.protection_due_ns().is_some()
+        || work.protection_waiting(lot, now)
+        || lot
+            .memory
+            .human_tp
+            .as_ref()
+            .and_then(|tp| tp.retry_at_ns)
+            .is_some_and(|at| now < at)
         || lot.state.qty().raw() <= 0
         || !matches!(
             lot.state.phase(),
@@ -111,7 +134,9 @@ pub(in crate::composition::manage) fn tp_watch_tick(
             cause: Cause::HumanTp,
             class: SellClass::Reduce,
             human: false,
-            qty: None,
+            // The whole lot, stated: a durable ledger behind it waits at `g20r` and escalates at
+            // `g20x` instead of reaching the sell (safety audit #6 MED-1).
+            qty: Some(lot.state.qty()),
             origin: SellOrigin::Decided,
         },
         reason: ExitReason::TakeProfit,
