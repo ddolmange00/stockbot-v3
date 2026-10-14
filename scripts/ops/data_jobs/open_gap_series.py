@@ -7,7 +7,7 @@
 배경: 시가 갭 예측 계약(`stockbot/analysis/open_gap_forecast.py` · `open_gap_forecast.v1`)은 입력
 ``KORU · NQ · SPX · USD_KRW · SMSN · HYNX`` 의 개장 전 수익률로 다음 코스피 시가 갭을 내고, 학습 표본
 ``n_train < 60`` 이면 ``INSUFFICIENT_SAMPLE`` 이다. 저장소에 **검증된 모델은 없다**(데스크 사유
-"60개 이상 완료 세션으로 검증된 시가 갭 모델이 없습니다" — `refresh_desk_market_data.refresh_open_gap_forecast`).
+"60개 이상 완료 세션으로 검증된 시가 갭 모델이 없습니다" — Rust `desk_collect::market_data::open_gap_forecast`).
 그 표본을 만들 원장도 없었다(개장 전 입력을 그 시각에 남긴 기록이 없으면 과거로 소급할 수 없다 —
 사후 값으로 채우면 미래 정보가 섞인다).
 

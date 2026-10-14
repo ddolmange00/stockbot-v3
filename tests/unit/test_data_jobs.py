@@ -29,7 +29,6 @@ _JOB_IMPORTS = {
     "desk_sections": (
         "stockbot.surface.desk_sections.build",
         "stockbot.analysis.refresh_desk_market_data",
-        "stockbot.markets.kr.sources.kr_earnings_calendar",
     ),
     "desk_sections_seed": ("stockbot.surface.desk_sections.seed",),
     "probe_price_limits": ("stockbot.markets.kr.sources.kis_quote_feed", "stockbot.shared.paths"),
@@ -1394,6 +1393,20 @@ def test_desk_sections_publishes_under_rust_authority_without_the_legacy_export(
     assert not (tmp_path / "data" / "state" / "market_briefs").exists()
     log = next((tmp_path / "data" / "state" / "logs" / "desk_sections").glob("*.log"))
     assert "done exit=0" in log.read_text(encoding="utf-8")
+
+
+def test_desk_sections_candidate_symbols_are_the_latest_file_deduplicated(tmp_path):
+    module = _load("desk_sections")
+    (tmp_path / "KR_PREMARKET_2026-07-16.json").write_text(
+        json.dumps({"candidates": [{"symbol": "OLD"}]}), encoding="utf-8"
+    )
+    (tmp_path / "KR_PREMARKET_2026-07-17.json").write_text(
+        json.dumps({"candidates": [{"symbol": "005930"}, {"symbol": "000660"}, {"symbol": "005930"}]}),
+        encoding="utf-8",
+    )
+    assert module.symbols_from_latest_candidates(tmp_path) == ["005930", "000660"]
+    assert module.symbols_from_latest_candidates(tmp_path, cap=1) == ["005930"]
+    assert module.symbols_from_latest_candidates(tmp_path / "absent") == []
 
 
 @pytest.mark.parametrize(

@@ -6,8 +6,14 @@ session and a runner-owned session publish the same market-data meaning.  Every 
 one provider failure is recorded in the receipt and cannot suppress the remaining axes or the
 subsequent surface export.
 
+Six market-data axes are Rust's (``stock-surface desk-collect``, lead 6e 2026-10-14):
+``us_market_brief``, ``kr_market_news``, ``kr_earnings``, ``public_figures``, ``open_gap_forecast``
+and ``linked_ideas`` -- the Rust process claims and records them in the same lease table
+(``desk_source_health.sqlite3``).  This coordinator runs the rest.
+
 Order capability is structurally absent.  Dependencies are public/read-only market clients already
-used by the project: Finnhub/FRED, DART, and the KIS quote-only index source.
+used by the project: the official macro sources, Naver News and Finnhub (watchlist news), Yahoo,
+and the KIS quote-only index and stock-status sources.
 """
 from __future__ import annotations
 
@@ -16,7 +22,7 @@ import json
 import logging
 import re
 import threading
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
@@ -29,7 +35,6 @@ from stockbot.analysis.holding_events import (
     read_held_kr_symbols,
     refresh_holding_events,
 )
-from stockbot.analysis.linked_ideas import build_linked_ideas
 from stockbot.analysis.public_figure_digest import (
     REACTION_ELIGIBLE_DAYS,
     PostReactionConfig,
@@ -37,15 +42,11 @@ from stockbot.analysis.public_figure_digest import (
     digest_cache_dir,
     watch_axis_plan,
 )
-from stockbot.analysis.public_figure_feed import (
-    fetch_public_figure_posts,
-    interpret_public_figure_post,
-)
+from stockbot.analysis.public_figure_feed import interpret_public_figure_post
 from stockbot.analysis.public_figure_store import (
     PUBLIC_FIGURE_STORE_FILENAME,
     PublicFigureStore,
 )
-from stockbot.analysis.us_market_brief import refresh_us_market_brief
 from stockbot.market_data.macro_release_store import (
     MACRO_RELEASE_STORE_FILENAME,
     MacroReleaseStore,
@@ -60,7 +61,6 @@ from stockbot.markets.kr.sources.desk_collectors import (
     build_krx_regime_bar_source,
     build_shared_quote_client_or_none,
 )
-from stockbot.markets.kr.sources.kr_earnings_calendar import refresh_kr_earnings_calendar
 from stockbot.markets.kr.sources.kr_macro_calendar import (
     KR_MACRO_CALENDAR_ENABLED_ENV,
     refresh_kr_macro_calendar,
@@ -74,7 +74,6 @@ from stockbot.markets.us.sources.macro_reaction_collector import (
 from stockbot.markets.us.sources.official_macro_releases import (
     MacroSourceConfig,
     collect_macro_releases,
-    filter_rows_by_country,
 )
 from stockbot.markets.us.sources.polymarket_macro import (
     DEFAULT_POLYGON_RPC_URL,
@@ -128,11 +127,8 @@ _context_clients: dict[str, object | None] = {}
 #: on every run, so the index bars were fetched and the fallback context rebuilt on 441 of 442 runs
 #: on 2026-10-13 instead of once per cursor (lead 46 #5, the memory inventory).
 _CONTEXT_GATE_FILENAME = "desk_market_context_gate.json"
-_SOURCE_HEALTH_FILENAME = "desk_source_health.json"
 _SOURCE_HEALTH_STORE_FILENAME = "desk_source_health.sqlite3"
 _MACRO_STORE_FILENAME = MACRO_RELEASE_STORE_FILENAME
-#: ``schedule_source`` of the FOMC rows (`stockbot_io.providers.us.fed_fomc_calendar.SCHEDULE_SOURCE`).
-_FOMC_SCHEDULE_SOURCE = "FED_FOMC_CALENDAR"
 _MACRO_REACTION_ATTEMPTS_FILENAME = "macro_reaction_attempts.json"
 _POLYMARKET_MACRO_REGISTRY_FILENAME = "polymarket_macro_markets.json"
 _POLYMARKET_ONCHAIN_CURSOR_FILENAME = "polymarket_onchain_cursor.json"
@@ -148,11 +144,8 @@ _SOURCE_CADENCE_SECONDS = {
     "macro_predictions": 60 * 60,
     # 발표 후 +30분 창이 닫힌 이벤트만 골라 4축 반응을 1회 관측한다.  대상이 없으면 콜 0.
     "macro_reactions": 15 * 60,
-    "us_market_brief": 5 * 60,
-    "kr_market_news": 5 * 60,
     # 관심종목 뉴스는 종목당 기사 회전이라 시장 피드보다 느려도 된다(콜 예산 보호).
     "watchlist_news": 15 * 60,
-    "kr_earnings": 5 * 60,
     # STR-9 보유 종목 이벤트 — 수집 축(KIS 종목상태, 보유 KR 종목당 1콜). 보유는 Rust 러너 장부라
     # 장중에 바뀐다: 새 보유가 다음 날까지 '미수집'으로 남지 않게 1시간마다 다시 묻는다.
     "holding_events": 60 * 60,
@@ -160,11 +153,8 @@ _SOURCE_CADENCE_SECONDS = {
     "kr_macro_calendar": 24 * 60 * 60,
     "kr_market_context": 60,
     "stock_ownership": 15 * 60,
-    "public_figures": 10 * 60,
     # 레이더 확인 자산 반응(발표 후 +5/+30분 · KR 다음 정규장) — 대상 없으면 콜 0.
     "public_figure_reactions": 15 * 60,
-    "open_gap_forecast": 5 * 60,
-    "linked_ideas": 5 * 60,
 }
 #: 보조 캘린더(ForexFactory weekly export)에서 **원장에 보존할** 국가.  US 외 통화는 국장·미장
 #: 브리핑의 배경 사실(무슨 나라가 무슨 지표를 언제 내나)로만 쓰이며, 추적 kind 승격·숫자 컨센서스·
@@ -174,34 +164,6 @@ _SOURCE_CADENCE_SECONDS = {
 _SUPPLEMENTAL_COUNTRIES = frozenset({"USD", "US", "EUR", "JPY", "CNY", "KRW"})
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _PUBLIC_FIGURE_STORE_FILENAME = PUBLIC_FIGURE_STORE_FILENAME  # SSOT = stockbot.analysis.public_figure_store
-_OPEN_GAP_FORECAST_FILENAME = "open_gap_forecast.json"
-_LINKED_IDEAS_FILENAME = "linked_ideas.json"
-_KR_MARKET_NEWS_FILENAME = "kr_market_news.json"
-# 국장을 움직이는 축. 각 항목 = (topic, 검색 질의, 제목 별칭).  별칭은 그 토픽의 **표준 동의어**
-# 뿐이며(코스피=KOSPI, 환율=원달러 …) 새 의미를 만들지 않는다 — 아래 제목 매칭이 질의어 정확
-# 일치만 요구하면 같은 사건을 다른 표기로 쓴 기사가 통째로 버려지기 때문이다(실패 사례: 질의
-# "코스피"인데 제목이 "KOSPI 2,600 회복"·"증시 급락"). 질의어 자신은 항상 첫 별칭이다.
-#
-# 예산(2026-08-23): 토픽 10 × display 15 = 사이클당 최대 150행(구 5×30 과 동일) → dedupe 후
-# 상한 80행도 그대로. 콜은 사이클당 10회이고 cadence 300초라 하루 최대 10×288=2,880콜이며,
-# 관심종목 뉴스(사이클당 ≤10콜 · cadence 900초 → 하루 ≤960콜)와 스캔의 종목별 news velocity 가
-# 같은 Naver 검색 무료 한도 25,000콜/일(근거 = stockbot/markets/kr/sources/naver_news.py 헤더 probe
-# 기록)을 공유한다. 이 두 데스크 축의 합이 ≤3,840콜/일이라 스캔 몫을 잠식하지 않는다.
-_KR_MARKET_NEWS_TOPICS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
-    ("MARKET", "증시", ("증시", "주식시장", "증권시장")),
-    ("KOSPI", "코스피", ("코스피", "KOSPI")),
-    ("KOSDAQ", "코스닥", ("코스닥", "KOSDAQ")),
-    ("FX", "환율", ("환율", "원달러", "원·달러", "달러화", "외환")),
-    ("RATES", "금리", ("금리", "국채", "채권", "한은", "금통위")),
-    ("FED", "연준", ("연준", "FOMC", "파월")),
-    ("OIL", "유가", ("유가", "원유", "WTI", "브렌트", "OPEC")),
-    # "통상"은 부사("통상적으로")로도 흔해 별칭에서 뺀다 — 별칭은 오탐이 없는 표기만 넣는다.
-    ("TRADE", "관세", ("관세", "무역수지", "수출입")),
-    ("SEMICONDUCTOR", "반도체", ("반도체", "파운드리", "HBM", "D램")),
-    ("BATTERY", "2차전지", ("2차전지", "이차전지", "배터리", "전기차")),
-)
-_KR_MARKET_NEWS_DISPLAY = 15
-_KR_MARKET_NEWS_MAX_ROWS = 80
 # 관심종목 뉴스: 사이클(15분)당 조회할 심볼 수와 심볼당 보존 기사 수.  관심종목이 이보다 많으면
 # 가장 오래 조회하지 못한 심볼부터 라운드로빈으로 돈다(전수 조회 = 콜 폭증).  이 예산은 KR(Naver)
 # 과 US(Finnhub) 가 **합산으로** 나눠 쓴다 — 축이 늘었다고 예산을 늘리지 않는다.
@@ -228,11 +190,6 @@ _SECRET_TEXT = re.compile(
 )
 
 
-def _normalized_headline(text: str) -> str:
-    """Whitespace-insensitive, case-insensitive form used for deterministic headline matching."""
-    return re.sub(r"\s+", "", text).casefold()
-
-
 def _redacted_error(exc: Exception) -> str:
     text = f"{type(exc).__name__}: {exc}"[:300]
     return _SECRET_TEXT.sub(lambda match: f"{match.group(1)} [REDACTED]", text)
@@ -256,14 +213,14 @@ def refresh_official_macro(
         include_model_nowcast=settings.get_bool("PUBLIC_MACRO_NOWCAST_ENABLED", True),
         # W11-A: BEA 공식 발표 **시각**(GDP·PCE) — owner 승인으로 기본 ON.  FRED releases 는 날짜만
         # 주므로 이 축이 없으면 GDP/PCE 발표일이 이벤트 임박 게이트에 잡히지 않는다.  켜면
-        # ``us_market_brief.read_us_event_soon`` 이 그 날을 이벤트일로 판정해 US 신규 진입이
+        # 브리핑 ``econ_calendar``(Rust ``desk_collect::us_market_brief``)가 그 날을 이벤트일로 실어 US 신규 진입이
         # 보류되고 KR 피라미딩 ADD 가 거부된다 — **보수화 방향의 거래 동작 변경**이며 그것이
         # 승인된 내용이다(취소 스위치 = env ``PUBLIC_MACRO_BEA_SCHEDULE_ENABLED=false``).
         include_bea_schedule=settings.get_bool("PUBLIC_MACRO_BEA_SCHEDULE_ENABLED", True),
         # W11-A: 보조 캘린더의 **다통화 보존**.  비-US 행은 제목 슬러그만 갖고 추적 kind·숫자
         # 컨센서스로 승격되지 않으므로(``_foreign_kind``) 미국 서프라이즈 산식에 섞이지 않고,
-        # US 전용 소비자(브리핑 econ_calendar → 이벤트 게이트)는 :func:`_brief_macro_rows` 의
-        # ``filter_rows_by_country`` 를 반드시 통과한다.  이 두 가드가 같은 커밋에 있어야 한다.
+        # US 전용 소비자(브리핑 econ_calendar → 이벤트 게이트)는 Rust 브리핑의 US 행 필터
+        # (``desk_collect::us_market_brief::official_macro_rows``)를 반드시 통과한다.
         supplemental_countries=_SUPPLEMENTAL_COUNTRIES,
     )
     rows, receipts = collect_macro_releases(now, config)
@@ -506,100 +463,6 @@ def refresh_stock_ownership(
     }
 
 
-def refresh_kr_market_news(
-    settings: Settings,
-    state_dir: str | Path,
-    *,
-    now: datetime,
-) -> dict[str, object]:
-    """Collect a bounded KR market-impact feed using the existing Naver News contract.
-
-    This is deliberately separate from per-symbol news velocity (``refresh_watchlist_news``): the
-    Desk needs the axes that move the whole board — broad market, index, FX, rates, the Fed, oil,
-    trade policy and the two leading sectors — even when no current scan candidate mentions them.
-    Topic membership is decided by the standard-synonym alias table above, so the same event is
-    kept regardless of spelling.  Missing credentials keep the last durable cache and are surfaced
-    as unavailable; partial topic failure never erases successful rows.
-    """
-    path = Path(state_dir) / _KR_MARKET_NEWS_FILENAME
-    existing = None
-    with suppress(OSError, ValueError, TypeError):
-        existing = json.loads(path.read_text(encoding="utf-8"))
-    client_id = settings.get("NAVER_CLIENT_ID", "").strip()
-    client_secret = settings.get("NAVER_CLIENT_SECRET", "").strip()
-    if not client_id or not client_secret:
-        return {
-            "status": "UNAVAILABLE_NO_CREDENTIALS",
-            "row_count": len((existing or {}).get("rows") or []),
-        }
-
-    rows: list[dict[str, object]] = []
-    failed_topics: list[str] = []
-    for topic, query, aliases in _KR_MARKET_NEWS_TOPICS:
-        try:
-            articles = fetch_naver_news(
-                query,
-                client_id=client_id,
-                client_secret=client_secret,
-                display=_KR_MARKET_NEWS_DISPLAY,
-            )
-        except Exception:
-            failed_topics.append(topic)
-            continue
-        normalized_aliases = tuple(_normalized_headline(alias) for alias in aliases)
-        for article in articles:
-            title = re.sub(r"<[^>]+>", "", unescape(article.title or "")).strip()
-            if not title:
-                continue
-            # The per-symbol provider permits a financially worded description-only match.  That
-            # is useful for company velocity but too noisy for broad terms (for example a crypto
-            # headline whose body merely mentions rates).  Market topics must still occur in the
-            # title — the alias list only widens *how the same topic is spelled* (코스피/KOSPI,
-            # 환율/원달러), so the description-only noise defence is unchanged.
-            normalized_title = _normalized_headline(title)
-            if not any(alias in normalized_title for alias in normalized_aliases):
-                continue
-            rows.append({
-                "market": "KR",
-                "topic": topic,
-                "title": title[:300],
-                "url": article.url if isinstance(article.url, str) else "",
-                "published_at": article.pub_date.isoformat(),
-                "source": "Naver News Search",
-            })
-    if not rows and failed_topics:
-        raise RuntimeError(
-            f"KR market news fetch failed for {len(failed_topics)}/{len(_KR_MARKET_NEWS_TOPICS)} topics"
-        )
-
-    rows.sort(key=lambda row: str(row.get("published_at") or ""), reverse=True)
-    deduped: list[dict[str, object]] = []
-    seen: set[str] = set()
-    for row in rows:
-        key = str(row.get("url") or row.get("title") or "").strip().lower()
-        if not key or key in seen:
-            continue
-        seen.add(key)
-        deduped.append(row)
-        if len(deduped) >= _KR_MARKET_NEWS_MAX_ROWS:
-            break
-    payload = {
-        "schema": "kr_market_news.v1",
-        "status": "PARTIAL" if failed_topics else ("OK" if deduped else "EMPTY"),
-        "generated_at_utc": now.isoformat(),
-        "source": "Naver News Search API",
-        "topics": [topic for topic, _query, _aliases in _KR_MARKET_NEWS_TOPICS],
-        "failed_topics": failed_topics,
-        "rows": deduped,
-    }
-    write_json(path, payload)
-    return {
-        "status": payload["status"],
-        "row_count": len(deduped),
-        "last_success_at": now.isoformat(),
-    }
-
-
 def _is_kr_symbol(symbol: str) -> bool:
     """KR 상장코드 판정(KRX 6자 단축코드, 숫자·영문 대문자) — ``analyze_symbol_jobs`` 와 같은 규약."""
     return re.fullmatch(r"[0-9A-Z]{6}", symbol) is not None
@@ -757,7 +620,7 @@ def refresh_watchlist_news(
 ) -> dict[str, object]:
     """관심종목별 최신 기사 캐시(``watchlist_news.v1``) — 화면이 종목 옆에 붙일 헤드라인 원천.
 
-    시장 전체 피드(:func:`refresh_kr_market_news`)와 축이 다르다: 이쪽은 **대표님이 실제로 보고
+    시장 전체 피드(``kr_market_news`` — Rust ``desk_collect::kr_market_news``)와 축이 다르다: 이쪽은 **대표님이 실제로 보고
     있는 종목**의 기사만 모은다.  스캔의 news velocity 와도 다르다 — velocity 는 스캔 후보에만
     붙고 캔들 신호로 소비되며 화면에 남지 않는다.
 
@@ -962,44 +825,6 @@ def refresh_watchlist_news(
     }
 
 
-def refresh_public_figures(
-    _settings: Settings,
-    state_dir: str | Path,
-    *,
-    now: datetime,
-) -> dict[str, object]:
-    registry = json.loads(
-        (_PROJECT_ROOT / "config" / "public_figure_sources.json").read_text(encoding="utf-8")
-    )
-    if registry.get("schema") != "public_figure_sources.v1":
-        raise ValueError("public figure source registry schema mismatch")
-    receipt = fetch_public_figure_posts(
-        registry.get("sources") or [],
-        since=(now - timedelta(days=7)).isoformat(),
-        collected_at_utc=now.isoformat(),
-    )
-    # ``capture`` 는 **이미 저장된 원문이 발행처에서 수정돼 다시 도착한 건**의 영수증을 돌려준다
-    # (원본은 불변으로 두고 개정을 별도 테이블에 적재). 그 반환을 버리면 "원문이 바뀌었다"는 사실이
-    # 어디에도 남지 않는다 — health 스키마에는 note 칼럼이 없으므로 결과 dict + 로그로 드러낸다.
-    revisions = PublicFigureStore(
-        Path(state_dir) / _PUBLIC_FIGURE_STORE_FILENAME
-    ).capture(receipt.posts)
-    if revisions:
-        log.warning(
-            "public figure source revised %d post(s): %s",
-            len(revisions),
-            ", ".join(sorted(str(row.get("post_id") or "") for row in revisions)[:5]),
-        )
-    return {
-        "status": "PARTIAL" if receipt.errors else "OK",
-        "row_count": len(receipt.posts),
-        "last_success_at": now.isoformat(),
-        "errors": [error.code for error in receipt.errors],
-        "revised_count": len(revisions),
-        "revised_post_ids": sorted(str(row.get("post_id") or "") for row in revisions)[:20],
-    }
-
-
 def refresh_public_figure_reactions(
     _settings: Settings,
     state_dir: str | Path,
@@ -1054,54 +879,6 @@ def refresh_public_figure_reactions(
     }
 
 
-def refresh_open_gap_forecast(
-    _settings: Settings,
-    state_dir: str | Path,
-    *,
-    now: datetime,
-) -> dict[str, object]:
-    """Materialize an honest blank until a 60-session model receipt is available."""
-    path = Path(state_dir) / _OPEN_GAP_FORECAST_FILENAME
-    existing = None
-    with suppress(OSError, ValueError, TypeError):
-        existing = json.loads(path.read_text(encoding="utf-8"))
-    if isinstance(existing, dict) and existing.get("schema") == "open_gap_forecast.v1":
-        return {
-            "status": str(existing.get("status") or "UNAVAILABLE"),
-            "row_count": 1 if existing.get("forecast_pct") is not None else 0,
-        }
-    payload = {
-        "schema": "open_gap_forecast.v1",
-        "status": "UNAVAILABLE_NO_APPROVED_MODEL",
-        "as_of": now.isoformat(),
-        "authority": "OBSERVE_ONLY",
-        "forecast_pct": None,
-        "interval_low": None,
-        "interval_high": None,
-        "prob_gap_up": None,
-        "inputs_used": {},
-        "excluded_inputs": {},
-        "blank_reason": "60개 이상 완료 세션으로 검증된 시가 갭 모델이 없습니다.",
-    }
-    write_json(path, payload)
-    return {"status": payload["status"], "row_count": 0}
-
-
-def refresh_linked_ideas(
-    _settings: Settings,
-    state_dir: str | Path,
-    *,
-    now: datetime,
-) -> dict[str, object]:
-    registry = json.loads(
-        (_PROJECT_ROOT / "config" / "linked_asset_registry.json").read_text(encoding="utf-8")
-    )
-    payload = build_linked_ideas(registry, series={})
-    payload["as_of"] = now.isoformat()
-    write_json(Path(state_dir) / _LINKED_IDEAS_FILENAME, payload)
-    return {"status": payload["status"], "row_count": len(payload["rows"])}
-
-
 def refresh_vix_term_structure(settings: Settings, *, now: datetime) -> dict[str, object]:
     """W4-P0a VIX 기간구조 일 관측 수집(무키 Yahoo caret 8종 — provider 가 6회/일·30분 간격 예의를
     강제). durable 파일 = ``vix_term_structure_path(observe_dir)``, 소비자 = 트레이더 사실시트 시장
@@ -1120,71 +897,6 @@ def refresh_vix_term_structure(settings: Settings, *, now: datetime) -> dict[str
         "last_success_at": now.isoformat() if available else None,
         **({"error": payload["error"]} if payload.get("error") else {}),
     }
-
-
-def _macro_rows(state_dir: Path) -> list[dict[str, object]]:
-    """US 브리핑(econ_calendar → ``read_us_event_soon``)에 먹이는 행 — **US 행만**.
-
-    공용 ``macro_releases.sqlite3`` 에는 KR 발표 일정(``country="KR"``, W4-P0b)도 적재된다.
-    country 필터 없이 넘기면 KR CPI 발표일이 US shadow 진입 보수화 게이트를 발화시킨다.
-    Polymarket 등 구 행은 ``country`` 키가 없고 같은 event_id 로 US 행에 fold 되므로 기본값 US.
-    """
-    path = state_dir / _MACRO_STORE_FILENAME
-    if not path.exists():
-        return []
-    # FOMC 일정(`stockbot_io.jobs.collect_fomc_schedule`, Rust §9 매크로 창 입력)은 이 폴백에서 뺀다 —
-    # 정상 회차의 econ_calendar(= 공식 수집기 회차 행)에는 FOMC 가 없으므로, 폴백에만 실리면 수집 실패한 날에만
-    # FOMC 전날·당일 US 신규 진입 보류가 켜진다. 레거시 게이트에 FOMC 를 넣는 것은 owner 판정 사항이다.
-    rows = [
-        row for row in MacroReleaseStore(path).latest(None, None)
-        if not (isinstance(row, Mapping) and row.get("schedule_source") == _FOMC_SCHEDULE_SOURCE)
-    ]
-    return _us_only(rows)
-
-
-def _us_only(rows: list) -> list[dict[str, object]]:
-    """국가 판정 SSOT(:func:`filter_rows_by_country`)로 **US 행만** 남긴다(원본 dict 보존).
-
-    ``country`` 키가 없는 구 행(Polymarket 등 US 축 생산자)은 US 로 본다 — 그 폴백이 없으면
-    구 원장 행이 통째로 사라져 이벤트 게이트가 조용히 꺼진다.  "US"/"USD" 두 표기의 동치 판정은
-    provider 가 소유하므로 여기서 문자열 비교를 다시 쓰지 않는다(W11-A: 원장이 다통화가 된 뒤로는
-    이 필터가 미장 캘린더의 유일한 방어선이다).
-    """
-    normalized = [
-        {**row, "country": str(row.get("country") or "US"), "__row_index": index}
-        for index, row in enumerate(rows)
-        if isinstance(row, Mapping)
-    ]
-    kept = {int(row["__row_index"]) for row in filter_rows_by_country(normalized)}
-    return [row for index, row in enumerate(rows) if index in kept]
-
-
-def _brief_macro_rows(
-    official_result: object, state_dir: Path
-) -> list[dict[str, object]] | None:
-    """Rows for the US brief, or ``None`` when this refresh did not establish a calendar.
-
-    The brief distinguishes ``None`` (not supplied — keep the cached calendar) from ``[]``
-    (verified empty calendar).  A failed or fully dropped collection must therefore never be
-    handed down as ``[]``: that would blank ``econ_calendar`` and silently disarm the
-    event-day gate that reads it.
-    """
-    if isinstance(official_result, dict) and isinstance(official_result.get("rows"), list):
-        # W11-A: 원장은 다통화를 보존하지만 이 소비자는 **US 축 전용**이다(econ_calendar →
-        # ``read_us_event_soon`` 이벤트 게이트).  국가 판정은 provider 의 SSOT 한 곳에서만 한다 —
-        # 여기서 문자열 비교를 다시 쓰면 "USD" 와 "US" 두 표기가 곧 갈라진다.  필터가 없으면
-        # 유로존·일본 지표가 미장 캘린더 카드에 국가 표기 없이 섞인다(게이트는 SUPPLEMENTAL
-        # quality 제외 규칙 덕에 안전하지만 화면은 거짓말을 한다).
-        rows = _us_only(official_result["rows"])
-        if rows or str(official_result.get("status") or "").upper() == "OK":
-            return rows
-    return _macro_rows(state_dir) or None
-
-
-def _write_source_health(
-    state_dir: Path, *, cutoff: datetime, store: DeskSourceHealthStore
-) -> None:
-    write_json(state_dir / _SOURCE_HEALTH_FILENAME, store.snapshot(now=cutoff))
 
 
 def _latest_completed_anchor(state_dir: Path, cutoff: datetime) -> str | None:
@@ -1332,7 +1044,8 @@ def refresh_desk_market_data(
 
     ``runtime_deployments`` = the Rust Shadow runner's ``(state dir, shadow configs)``: the held KR
     symbols are read from it (read-only, at most once per call and only when an axis that needs
-    them is due) as the collection targets of ``holding_events`` and the head of ``kr_earnings``.
+    them is due) as the collection targets of ``holding_events``.  ``earnings_symbols`` (the latest
+    candidates) are the ``stock_ownership`` population.
     """
     cutoff = now or utc_now()
     root = Path(state_dir)
@@ -1396,7 +1109,7 @@ def refresh_desk_market_data(
             log.warning("desk market refresh %s result not recorded: lease token lost", name)
         return result
 
-    official_result = isolate(
+    isolate(
         "official_macro",
         lambda: refresh_official_macro(settings, root, now=cutoff),
     )
@@ -1412,37 +1125,13 @@ def refresh_desk_market_data(
         "macro_reactions",
         lambda: refresh_macro_reactions(settings, root, now=cutoff),
     )
-    official_rows = _brief_macro_rows(official_result, root)
-    isolate(
-        "us_market_brief",
-        lambda: refresh_us_market_brief(
-            settings.get("FINNHUB_API_KEY", "") or None,
-            root,
-            fred_api_key=settings.get("FRED_API_KEY", "") or None,
-            now=cutoff,
-            official_macro_rows=official_rows,
-        ),
-    )
-    isolate(
-        "kr_market_news",
-        lambda: refresh_kr_market_news(settings, root, now=cutoff),
-    )
     isolate(
         "watchlist_news",
         lambda: refresh_watchlist_news(settings, root, now=cutoff),
     )
-    isolate(
-        "kr_earnings",
-        lambda: refresh_kr_earnings_calendar(
-            settings.get("DART_API_KEY", "") or None,
-            # The runner's holdings first: the holding-event join needs their dates.
-            _unique_symbols([*held_targets().symbols, *symbols]),
-            root,
-            now=cutoff,
-        ),
-    )
     # W4-P0b: KR 경제지표 발표 캘린더(mods.go.kr) — KOGL 유형 owner 확인 전 기본 OFF(fail-closed).
-    # PIT 원장 적재는 `_macro_rows`/surface 의 country 필터가 선행돼 있어 US 게이트를 오염하지 않는다.
+    # PIT 원장 적재는 Rust 브리핑(`desk_collect::us_market_brief`)/surface 의 country 필터가 선행돼 있어
+    # US 게이트를 오염하지 않는다.
     isolate(
         "holding_events",
         lambda: refresh_holding_events(
@@ -1472,36 +1161,19 @@ def refresh_desk_market_data(
         ),
     )
     isolate(
-        "public_figures",
-        lambda: refresh_public_figures(settings, root, now=cutoff),
-    )
-    isolate(
         "public_figure_reactions",
         lambda: refresh_public_figure_reactions(settings, root, now=cutoff),
     )
-    isolate(
-        "open_gap_forecast",
-        lambda: refresh_open_gap_forecast(settings, root, now=cutoff),
-    )
-    isolate(
-        "linked_ideas",
-        lambda: refresh_linked_ideas(settings, root, now=cutoff),
-    )
-    _write_source_health(root, cutoff=cutoff, store=health_store)
     return MarketDataRefreshReceipt(tuple(attempted), failures)
 
 
 __all__ = [
     "MarketDataRefreshReceipt",
     "refresh_desk_market_data",
-    "refresh_kr_market_news",
-    "refresh_linked_ideas",
     "refresh_macro_predictions",
     "refresh_macro_reactions",
     "refresh_official_macro",
-    "refresh_open_gap_forecast",
     "refresh_public_figure_reactions",
-    "refresh_public_figures",
     "refresh_stock_ownership",
     "refresh_watchlist_news",
 ]

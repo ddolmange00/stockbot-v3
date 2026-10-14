@@ -17,8 +17,8 @@
 |---|---|
 | KIS ``inquire-price`` 종목상태(관리종목·거래정지 지정 사유) | ``kr_holding_status.v1.json`` |
 
-실적 예정일은 ``kr_earnings`` 축(``kr_earnings_calendar.json``)이 모으고, 수집 대상 앞에 보유 KR
-종목을 둔다(:func:`read_held_kr_symbols` → ``refresh_desk_market_data``).
+실적 예정일은 ``kr_earnings`` 축(``kr_earnings_calendar.json`` — Rust ``stock-surface desk-collect``)이
+모으고, 수집 대상 앞에 보유 KR 종목을 둔다(같은 러너 ``runtime.sqlite`` 판독).
 
 **수집 대상 판독.** 어떤 종목을 KIS 에 물을지만 정한다: 러너 ``runtime.sqlite`` 를 ``mode=ro`` +
 ``query_only`` 로 열어(쓰기 잠금 없음 · WAL 일관성 유지 · 파일 생성 없음) ``open_positions`` 의 KR 종목

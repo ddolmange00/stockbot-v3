@@ -7,7 +7,6 @@ https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm
 from __future__ import annotations
 
 import hashlib
-import importlib
 import json
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -175,29 +174,3 @@ def test_job_reports_a_fetch_failure_without_writing(tmp_path: Path, capsys) -> 
         )
     assert code == job.EXIT_SOURCE and not ledger.exists()
     assert "HTTP 403" in json.loads(capsys.readouterr().out)["error"]
-
-
-def test_legacy_brief_fallback_leaves_fomc_rows_out(tmp_path: Path, capsys) -> None:
-    """The desk's US entry hold reads the ledger only when the official collection failed; FOMC rows there
-    would switch that hold on for FOMC days on failure days only (owner decision, not this change)."""
-    ledger = tmp_path / "macro_releases.sqlite3"
-    assert job.main(["--ledger", str(ledger), "--from-file", str(FIXTURE), "--commit"],
-                    now_ns=lambda: FETCHED_NS) == 0  # fmt: skip
-    capsys.readouterr()
-    bls = {
-        "schema": "macro_release.v1", "event_id": "US:BLS:CPI:2026-10-14", "kind": "CPI", "country": "US",
-        "scheduled_at_utc": "2026-10-14T12:30:00Z", "source_type": "FACT", "schedule_source": "BLS",
-        "quality": "OFFICIAL_SCHEDULE", "received_at_utc": "2026-10-04T12:21:00Z",
-    }  # fmt: skip
-    MacroReleaseStore(ledger).capture(
-        [bls],
-        [
-            {
-                "event_id": bls["event_id"],
-                "captured_at_utc": "2026-10-04T12:21:00Z",
-                "raw_sha256": "1" * 64,
-            }
-        ],
-    )
-    subject = importlib.import_module("stockbot.analysis.refresh_desk_market_data")
-    assert [r["event_id"] for r in subject._macro_rows(tmp_path)] == ["US:BLS:CPI:2026-10-14"]
