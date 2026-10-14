@@ -254,6 +254,36 @@ fn flows(b: &mut Builder, s: &Sources) {
     ));
 }
 
+/// The foreign limit used (RPT-N7): KIS's current-price `hts_frgn_ehrt` as last observed
+/// (`kr_status`), by its name the HTS foreign exhaustion rate.
+fn foreign_limit_cell(b: &mut Builder, s: &Sources) -> Result<String, Cause> {
+    let foreign = s.foreign.as_ref().map_err(Clone::clone)?;
+    let value = foreign.exhaustion_pct.ok_or_else(|| {
+        cause(
+            "FOREIGN_FIELD_MISSING",
+            format!(
+                "외국인 한도 소진율 — {} 관측에 이 칸이 비어 있음",
+                foreign.day
+            ),
+        )
+    })?;
+    b.number(Num {
+        id: "MKT-FOREIGN-LIMIT".into(),
+        input: "shorting",
+        label: format!(
+            "외국인 한도 소진율 ({} 관측 · KIS 현재가 hts_frgn_ehrt — 뜻은 칸 이름 기준, 실응답 대조 전)",
+            foreign.day
+        ),
+        value,
+        unit: Unit::Pct,
+        decimals: 2,
+        grade: Grade::B,
+        source: "KIS 현재가 (features kr_status)".into(),
+        available_ns: foreign.available_ns,
+    })
+    .ok_or_else(|| cause("NOT_COMPUTABLE", "외국인 한도 소진율"))
+}
+
 /// The last row of `doc`'s `path` array.
 fn last<'a>(doc: &'a serde_json::Map<String, Value>, path: &[&str]) -> Option<&'a Value> {
     doc_array(doc, path).into_iter().last()
@@ -271,7 +301,8 @@ fn positioning(b: &mut Builder, s: &Sources) {
     let at = doc_at(s);
     let interest = doc.get("short_interest").filter(|v| v.is_object());
     let interest_day = interest.map(|v| str_of(v, "data_date")).unwrap_or_default();
-    let mut known = 0;
+    let foreign_limit = foreign_limit_cell(b, s);
+    let mut known = usize::from(foreign_limit.is_ok());
     let mut number = |b: &mut Builder,
                       id: &str,
                       label: String,
@@ -306,10 +337,7 @@ fn positioning(b: &mut Builder, s: &Sources) {
         rows.push(row(
             "foreign_limit_used",
             "외국인 한도 소진율",
-            vec![Err(cause(
-                "FOREIGN_LIMIT_NOT_PRODUCED",
-                "외국인 한도 소진율 — KIS 현재가 응답 필드(N7)를 아직 싣지 않음",
-            ))],
+            vec![foreign_limit],
         ));
         rows.push(row(
             "short_balance",
