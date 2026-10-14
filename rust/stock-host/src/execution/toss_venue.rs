@@ -1458,7 +1458,8 @@ pub struct LiveVenueStatus {
     pub approval: &'static str,
     /// Why it does not read ON, when a code says so
     /// (`LiveApprovalRead::reason_code`: `LIVE_APPROVAL_DECLARATION_CHANGED`,
-    /// `LIVE_CREDENTIAL_CHANGED` (re-audit 6c), `LIVE_APPROVAL_UNREADABLE`);
+    /// `LIVE_CREDENTIAL_CHANGED` (re-audit 6c), `LIVE_CREDENTIAL_BINDING_LOST`
+    /// (safety audit 3 LOW-2), `LIVE_APPROVAL_UNREADABLE`);
     /// `None` when ON and for a plain OFF. The desk reads it as
     /// `approval_reason_code`.
     pub approval_code: Option<&'static str>,
@@ -2994,6 +2995,13 @@ impl TossLiveVenue {
                     "{code}: the ON of command {command} was first used under another Toss \
                      credential than the one this execd opened - OFF until the owner turns the \
                      account OFF and ON again (re-audit 6c)"
+                )
+            } else if *code == crate::live_config::LIVE_CREDENTIAL_BINDING_LOST {
+                format!(
+                    "{code}: the ON of command {command} has no credential binding in the live \
+                     execd's state directory and was given before this execd opened its \
+                     credential - OFF until the owner turns the account OFF and ON again (safety \
+                     audit 3 LOW-2)"
                 )
             } else {
                 format!(
