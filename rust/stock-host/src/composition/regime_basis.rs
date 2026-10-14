@@ -99,9 +99,9 @@ use stock_runtime::config::digest;
 use stock_stream::pipeline::{BARS_DATASET, read_committed_bars};
 
 use super::bars::HeldBar;
-use super::forecast_inputs::{REGIME_WINDOW_DAYS, WindowRefusal, basis_regime_of};
 use super::lake_daily::daily_fact;
 use super::plan::{BasisEvidence, BasisNotReady, BasisSector, Statistic};
+use stock_features::regime_window::{REGIME_WINDOW_DAYS, WindowRefusal, basis_regime_of};
 
 /// Schema id of the table file.
 pub const REGIME_BASIS_SCHEMA: &str = "stockbot_regime_basis.v1";

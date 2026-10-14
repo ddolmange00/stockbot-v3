@@ -318,11 +318,11 @@ def main(argv: list[str] | None = None) -> int:
             max_analysis_age_days=args.analysis_max_age_days,
             daily_cap=args.trigger_daily_cap,
         )
-        catalog = CompanyAnalysisStore(args.observe_dir).load_all()
+        # The current analyses' identities only (a bucket at a time in the lake's reader) — not
+        # every document of both markets parsed (memory inventory §2 #1·#2).
         analysis_pit = {
-            analysis.identity.symbol: analysis.pit_cutoff
-            for analysis in catalog.analyses
-            if analysis.identity.market == _MARKET
+            str(row["symbol"]): str(row["pit_cutoff"])
+            for row in CompanyAnalysisStore(args.observe_dir).index(_MARKET)
         }
         job_store = AnalyzeSymbolJobStore(args.state_dir)
         plans = plan_analysis_triggers(

@@ -167,7 +167,7 @@ def _chart_reference_roots(data_root: Path) -> tuple[Path, ...]:
     ``data/us`` 는 제외한다: US EOD 스캔의 bar_revision 은 ``us-eod-yf-<hex>`` 라는 **다른 식별자
     네임스페이스**여서 by_id 파일을 가리키지 않는다(us_trade/observe/us_scan.py::_bar_revision).
     **종목분석**(KR·US)의 pin 은 파일이 아니라 분석 lake(``data/lake/analysis/analysis_deep``)의 문서에 산다 —
-    :func:`_analysis_lake_documents` 가 저장된 모든 revision 을 따로 읽는다.
+    :func:`_analysis_lake_references` 가 저장된 모든 revision 을 버킷 하나씩 따로 읽는다.
     """
     observe_root = data_root / Path(DATA_OBSERVE_DIR).name
     return (
@@ -180,23 +180,29 @@ def _chart_reference_roots(data_root: Path) -> tuple[Path, ...]:
     )
 
 
-def _analysis_lake_documents(data_root: Path) -> tuple[list[str], list[Path]]:
+def _analysis_lake_references(data_root: Path) -> tuple[set[str], list[Path], int]:
     """분석 lake 에 저장된 종목분석 문서 전부(현재 분석만이 아니라 모든 revision — 옛 revision 도 id 로 다시
-    읽히므로 그 pin 도 참조다). 반환=(문서 원문들, 읽지 못한 시장 파티션). 바인딩이 없거나 lake 를 읽지 못하면
-    그 시장을 판독불가로 돌려 스윕을 멈추게 한다(모름이면 보존)."""
-    from stockbot.shared.analysis_lake import ANALYSIS_MARKETS, deep_texts
+    읽히므로 그 pin 도 참조다)의 bar_set_id. 버킷 하나씩 읽고 그 자리에서 id 만 남긴다(두 시장 전 판본을 한
+    번에 들면 US 만 1.2 GB — 메모리 인벤토리 §2 #1·#2). 반환=(참조 id 소문자 집합, 읽지 못한 시장 파티션,
+    읽은 문서 수). 바인딩이 없거나 lake 를 읽지 못하면 그 시장을 판독불가로 돌려 스윕을 멈추게 한다(모름이면
+    보존 — 앞 버킷에서 이미 모은 id 도 그대로 보존 쪽)."""
+    from stockbot.shared.analysis_lake import ANALYSIS_MARKETS, deep_buckets, deep_texts
     from stockbot.shared.paths import analysis_lake_dir
 
     observe_root = data_root / Path(DATA_OBSERVE_DIR).name
     lake = analysis_lake_dir(observe_root)
-    texts: list[str] = []
+    referenced: set[str] = set()
     unreadable: list[Path] = []
+    scanned = 0
     for market in ANALYSIS_MARKETS:
         try:
-            texts.extend(text for _symbol, text in deep_texts(lake, market, all_revisions=True))
+            for bucket in range(deep_buckets()):
+                for _symbol, text in deep_texts(lake, market, all_revisions=True, bucket=bucket):
+                    scanned += 1
+                    referenced.update(match.group(0).lower() for match in _BAR_SET_ID_RE.finditer(text))
         except (RuntimeError, ValueError):
             unreadable.append(lake / "analysis_deep" / f"market={market}")
-    return texts, unreadable
+    return referenced, unreadable, scanned
 
 
 def _collect_chart_revision_refs(
@@ -231,11 +237,10 @@ def _collect_chart_revision_refs(
                 unreadable.append(path)  # 손상 = pin 전량을 봤다는 보장 없음 → 모름(보존)
                 continue
             referenced.update(match.group(0).lower() for match in _BAR_SET_ID_RE.finditer(text))
-    documents, lake_unreadable = _analysis_lake_documents(data_root)
+    lake_referenced, lake_unreadable, lake_scanned = _analysis_lake_references(data_root)
+    referenced.update(lake_referenced)
     unreadable.extend(lake_unreadable)
-    for text in documents:
-        scanned += 1
-        referenced.update(match.group(0).lower() for match in _BAR_SET_ID_RE.finditer(text))
+    scanned += lake_scanned
     return referenced, unreadable, scanned
 
 

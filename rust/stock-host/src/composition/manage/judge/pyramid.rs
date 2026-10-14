@@ -144,7 +144,7 @@ pub(in crate::composition::manage) fn pyramid_add(
         sizing_refused: refusal.is_some(),
         cash_short: cash.is_some(),
     };
-    let mut details = add_details(lot, account, under.instrument, under);
+    let mut details = add_details(lot, account, under);
     details.push((
         "g15p",
         "no top of book to judge the add's quote by".to_owned(),

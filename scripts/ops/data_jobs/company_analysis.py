@@ -225,30 +225,27 @@ def non_sec_fundamentals_symbols(observe_dir: Path, market: str, before: str) ->
     companies fell back to Finnhub ratios and the desk showed no revenue / operating income / net
     income. A stored analysis keeps its old financials until it is produced again; this names them.
     """
-    import json
-
-    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+    from stockbot.shared import analysis_lake
+    from stockbot.shared.paths import analysis_lake_dir
 
     found: list[tuple[str, str]] = []
-    for symbol, text in CompanyAnalysisStore(observe_dir).texts(market):
-        try:
-            raw = json.loads(text)
-        except ValueError:
+    # The analyses' sections only — the documents stay in the lake's reader (memory inventory
+    # §2 #1·#2: every current US document is 564 MB of text).
+    for row in analysis_lake.deep_states(analysis_lake_dir(observe_dir), market):
+        sections = row.get("sections")
+        if sections is None:
             continue
-        if not isinstance(raw, dict):
-            continue
-        sections = (raw.get("evidence") or {}).get("sections") or []
         sources = {
             section.get("source")
             for section in sections
-            if isinstance(section, dict) and section.get("section") == "fundamentals"
+            if section.get("section") == "fundamentals"
         }
         if SEC_FUNDAMENTALS_SOURCE in sources:
             continue
-        cutoff = _parse_iso(raw.get("pit_cutoff"))
+        cutoff = _parse_iso(row.get("pit_cutoff"))
         if cutoff is not None and cutoff.astimezone(UTC).date().isoformat() >= before:
             continue  # produced by the fixed parser: a remaining gap is real, not a re-run
-        found.append((str(raw.get("pit_cutoff") or ""), symbol))
+        found.append((str(row.get("pit_cutoff") or ""), str(row["symbol"])))
     return [symbol for _cutoff, symbol in sorted(found)]
 
 
@@ -292,10 +289,14 @@ def refresh_runs_today(state_dir: Path, market: str, trading_date: str) -> int:
 
 
 def stored_analysis_states(observe_dir: Path, market: str):
-    from stockbot.analysis.analysis_refresh_universe import stored_states
-    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+    """The refresh state of every stored analysis of ``market`` — read from the analyses'
+    sections in the lake's reader, never the documents (the US plan held 564 MB of text twice,
+    its 1.1 GB peak, memory inventory §2 #1·#2)."""
+    from stockbot.analysis.analysis_refresh_universe import stored_states_of
+    from stockbot.shared import analysis_lake
+    from stockbot.shared.paths import analysis_lake_dir
 
-    return stored_states(CompanyAnalysisStore(observe_dir).texts(market))
+    return stored_states_of(analysis_lake.deep_states(analysis_lake_dir(observe_dir), market))
 
 
 def refresh_sources(

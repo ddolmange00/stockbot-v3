@@ -9792,6 +9792,368 @@ impl Runner {
         }
     }
 
+    /// The feature layer's score inputs every supply of `market` reads (FEAT-SCORE-READINGS,
+    /// feature-layer design §11 ①, de 2026-10-15), each with its own as-of: the boot calendar, the
+    /// tick's ranking lists, the universe's members as sector heat reads them, the KR day-list
+    /// receipts, and — only where the deployment has a basis table — the table's sector indexes
+    /// with the lanes the basis book holds (an empty lane where it holds none; no index at all
+    /// when it holds no lanes) and today's index rows. Once per account `Sources` on a tick that
+    /// drafts anything; [`Runner::score_sources`] fills each instrument's part.
+    fn score_market_sources(&self, sources: &mut Sources, market: MarketId, now_ns: i64) {
+        use super::score_sources::{index_lane, list_receipts, rank_view, sector_index_book};
+        sources.set_calendar(self.composition.boot.calendar_handle(market));
+        let ranks = match market {
+            MarketId::Kr => &self.rank_book,
+            MarketId::Us => &self.us_rank_book,
+        };
+        sources.set_ranks(market, rank_view(ranks));
+        sources.set_sector_members(market, self.sector_members(market, ranks, now_ns));
+        if market == MarketId::Kr {
+            sources.set_kr_list_receipts(list_receipts(self.lake_inputs.kr_list_receipts(now_ns)));
+        }
+        if let Some(table) = self.regime_basis.table() {
+            let lanes = self.regime_basis.sector_lanes(market, now_ns);
+            let lane = |id: &str| {
+                lanes
+                    .as_deref()
+                    .and_then(|lanes| lanes.get(id))
+                    .map(index_lane)
+                    .unwrap_or_default()
+            };
+            let indexes = if lanes.is_some() {
+                table
+                    .sector_indexes(market)
+                    .into_iter()
+                    .map(|id| (id.to_owned(), lane(id)))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let basis = table.market_basis(market);
+            let book = match market {
+                MarketId::Kr => &self.sector_index_book,
+                MarketId::Us => &self.us_sector_index_book,
+            };
+            sources.set_sector_indexes(
+                market,
+                stock_features::SectorIndexes {
+                    indexes,
+                    basis: (basis.to_owned(), lane(basis)),
+                    book: sector_index_book(book),
+                },
+            );
+        }
+    }
+
+    /// The universe of `market` as sector heat reads it
+    /// (`stock_features::score_inputs::SectorMember`): each member's atlas sector and cap as of
+    /// `now_ns`, its change today — in the session the ranking line's, else its HOT M1 over its
+    /// previous close; outside it the latest session's — its 20-session return (%) and whether a
+    /// fresh list names it.
+    fn sector_members(
+        &self,
+        market: MarketId,
+        ranks: &super::ranks::RankBook,
+        now_ns: i64,
+    ) -> Vec<stock_features::score_inputs::SectorMember> {
+        use stock_data::bar::to_f64;
+        let bounds = stock_features::sector_context::today_bounds(
+            self.composition.boot.calendar(market),
+            market,
+            now_ns,
+        );
+        let open_ns = bounds.map(|(open, _)| open);
+        let in_session = bounds.is_some_and(|(open, close)| open <= now_ns && now_ns < close);
+        let refs = self.grades.references();
+        universe_of(
+            &self.sources,
+            &self.markets,
+            self.derivation.as_ref(),
+            market,
+        )
+        .into_iter()
+        .map(|id| {
+            let len = self.bars.completed_len(id, Timeframe::D1);
+            let d1 = self.bars.bars(id, Timeframe::D1, len).unwrap_or(&[]);
+            let listing = ranks.members.get(id);
+            let today_pct = if in_session {
+                let open = open_ns.unwrap_or(now_ns);
+                let previous = d1
+                    .iter()
+                    .rev()
+                    .find(|bar| bar.ts_ns() < open)
+                    .map(|bar| to_f64(bar.close()));
+                listing
+                    .into_iter()
+                    .flatten()
+                    .find_map(|line| line.change_rate.as_deref()?.parse::<f64>().ok())
+                    .or_else(|| {
+                        let last = self.bars.latest_completed(id, Timeframe::M1)?;
+                        let close = previous.filter(|close| *close > 0.0)?;
+                        (last.bar.ts_ns() >= open)
+                            .then(|| (to_f64(last.bar.close()) / close - 1.0) * 100.0)
+                    })
+            } else {
+                match d1 {
+                    [.., before, last] if to_f64(before.close()) > 0.0 => {
+                        Some((to_f64(last.close()) / to_f64(before.close()) - 1.0) * 100.0)
+                    }
+                    _ => None,
+                }
+            };
+            stock_features::score_inputs::SectorMember {
+                instrument: id.to_owned(),
+                sector: super::derive_grade::sector_of(refs, market, id, now_ns),
+                cap: super::derive_grade::market_cap_of(refs, market, id, now_ns),
+                today_pct: today_pct.filter(|change| change.is_finite()),
+                return_pct: stock_features::score_inputs::sector_return(d1).map(|ret| ret * 100.0),
+                listed: listing.is_some(),
+            }
+        })
+        .collect()
+    }
+
+    /// The feature layer's score inputs of `instrument` (FEAT-SCORE-READINGS, feature-layer design
+    /// §11 ①, de 2026-10-15) beside its `D1` lane and its gate inputs (`gate_sources`), each with
+    /// its own as-of: its `M5` and `M1` lanes; the view's `REGIME.COMPOSITE`, `BREADTH.INTERNALS`,
+    /// `STRUCTURE.TIERS`, `STRUCTURE.CONFLUENCE` and `SESSION.ACTIVITY` facts; its book and flow
+    /// (`book_flow`, read by the caller's quote reader); its ask (`quote`'s); its KR flows; the
+    /// time-of-day baseline at the instant its activity states ([`Runner::tod_baseline`]); its
+    /// 3-month RS inputs ([`Runner::rs_inputs`]); and — where the market has sector indexes — its
+    /// sector pick, `None` included (a pick not handed reads as no key).
+    #[allow(clippy::too_many_arguments)]
+    fn score_sources(
+        &self,
+        sources: &mut Sources,
+        view: &TruthView,
+        instrument: &str,
+        scale: u8,
+        quote: Option<PreflightQuote>,
+        book_flow: stock_features::BookFlow,
+        now_ns: i64,
+    ) {
+        use stock_features::score_inputs::{
+            BREADTH_FACT, REGIME_FACT, SESSION_ACTIVITY_FACT, TIERS_FACT,
+        };
+        let market = view.market;
+        for timeframe in [Timeframe::M5, Timeframe::M1] {
+            sources.set_bars(
+                market,
+                instrument,
+                timeframe,
+                readable_bars(&self.bars, instrument, timeframe, scale, now_ns),
+            );
+        }
+        super::score_sources::set_view_facts(
+            sources,
+            view,
+            &[
+                REGIME_FACT,
+                BREADTH_FACT,
+                TIERS_FACT,
+                "STRUCTURE.CONFLUENCE",
+                SESSION_ACTIVITY_FACT,
+            ],
+        );
+        sources.set_book_flow(market, instrument, book_flow);
+        if let Some(quote) = quote {
+            sources.set_quote_ask(market, instrument, quote.ask());
+        }
+        if market == MarketId::Kr {
+            sources.set_kr_flows(
+                market,
+                instrument,
+                self.kr_flow.flows(instrument, &self.lake_inputs, now_ns),
+            );
+        }
+        if let Some(baseline) = self.tod_baseline(view, instrument, now_ns) {
+            sources.set_tod_baseline(market, instrument, baseline);
+        }
+        sources.set_rs(
+            market,
+            instrument,
+            self.rs_inputs(market, instrument, now_ns),
+        );
+        if let Some(table) = self.regime_basis.table() {
+            let refs = self.grades.references();
+            let key = match market {
+                MarketId::Kr => {
+                    super::derive_grade::sector_code_of(refs, market, instrument, now_ns)
+                }
+                MarketId::Us => super::derive_grade::sector_of(refs, market, instrument, now_ns),
+            };
+            sources.set_sector_pick(
+                market,
+                instrument,
+                key.map(|key| {
+                    super::score_sources::sector_pick(table.sector_index_of(market, &key))
+                }),
+            );
+        }
+    }
+
+    /// The time-of-day baseline `instrument`'s `rvol_tod` reads at `now_ns`
+    /// (`stock_features::TodBaseline`; the layer's `score_inputs::rvol_tod`): asked at the
+    /// session, cutoff (its regular open) and offset the view's healthy `SESSION.ACTIVITY` of
+    /// today states, on the session's share count — the ledger knowable at the cutoff; one that
+    /// cannot be read is the answer `RVOL_TOD_SHARE_ACTIONS_UNREADABLE`. `None` where the reading
+    /// stops before its baseline (no healthy activity of today with its volume and start, no
+    /// cutoff).
+    fn tod_baseline(
+        &self,
+        view: &TruthView,
+        instrument: &str,
+        now_ns: i64,
+    ) -> Option<stock_features::TodBaseline> {
+        use super::derive::{SESSION_ACTIVITY, SESSION_START_NS, SESSION_VOLUME};
+        let id = CapabilityId(SESSION_ACTIVITY.to_owned());
+        if view.capabilities.get(&id).map(|state| state.quality) != Some(Quality::Healthy) {
+            return None;
+        }
+        let fact = view.facts.get(&id)?;
+        fact.values.get(SESSION_VOLUME)?;
+        let start = fact.values.get(SESSION_START_NS)?.raw();
+        let market = view.market;
+        let tz = market_tz(market);
+        let date = local_datetime(start, tz).date_naive();
+        if date != local_datetime(now_ns, tz).date_naive() {
+            return None;
+        }
+        let calendar = self.composition.boot.calendar(market);
+        let cutoff = liquidity_floor::session_cutoff(calendar, date)?;
+        let elapsed = now_ns.saturating_sub(start);
+        let past = match self.price_basis().share_actions(market, instrument, cutoff) {
+            Some(Err(why)) => Err((
+                "RVOL_TOD_SHARE_ACTIONS_UNREADABLE",
+                1,
+                format!("the share actions of {instrument} cannot be read: {why}"),
+            )),
+            actions => {
+                let actions = actions.and_then(std::result::Result::ok);
+                self.regular.tod_baseline_on(
+                    market,
+                    calendar,
+                    instrument,
+                    date,
+                    cutoff,
+                    elapsed,
+                    actions.as_ref(),
+                )
+            }
+        };
+        Some(stock_features::TodBaseline {
+            session: date,
+            cutoff_ns: cutoff,
+            elapsed_ns: elapsed,
+            past,
+        })
+    }
+
+    /// `instrument`'s 3-month RS inputs at `now_ns` (`stock_features::RsInputs`; the layer's
+    /// `score_inputs::rs_readings`): its continuous adjusted `D1` as of the instant, the index its
+    /// market RS reads ([`Runner::rs_index`]) with that index's `D1`, and its atlas sector's peers
+    /// over its own RS window — each peer with a cap, its return on its adjusted series (cached per
+    /// window and basis generation) — or why there are none.
+    fn rs_inputs(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        now_ns: i64,
+    ) -> stock_features::RsInputs {
+        use stock_features::score_geometry::{rs_window, window_return_pct};
+        use stock_features::score_inputs::Missing;
+        let calendar = self.composition.boot.calendar(market);
+        let lane = |id: &str| -> Vec<stock_data::bar::Bar> {
+            let len = self.bars.completed_len(id, Timeframe::D1);
+            self.bars
+                .bars(id, Timeframe::D1, len)
+                .map(<[_]>::to_vec)
+                .unwrap_or_default()
+        };
+        let basis = self.price_basis();
+        let own_lane = lane(instrument);
+        let own_series = basis.series(market, instrument, &own_lane, Some(calendar), now_ns);
+        let own = own_series.last_segment();
+        let index = self
+            .rs_index(market, instrument, now_ns)
+            .map(|index| {
+                let bars = lane(&index);
+                (index, bars)
+            })
+            .map_err(|missing| Missing {
+                code: missing.code,
+                value: missing.value,
+                detail: missing.detail,
+            });
+        let sector_peers = (|| {
+            let (start, end) = rs_window(own, |_| true)?.ok_or_else(|| Missing {
+                code: "D1_HISTORY_SHORT",
+                value: 0,
+                detail: "no window end".to_owned(),
+            })?;
+            let refs = self.grades.references();
+            let sector = super::derive_grade::sector_of(refs, market, instrument, now_ns)
+                .ok_or_else(|| Missing {
+                    code: "SECTOR_UNMAPPED",
+                    value: 1,
+                    detail: format!("{instrument}: no atlas sector as of the decision"),
+                })?;
+            let generation = basis.generation();
+            let mut peers = Vec::new();
+            for peer in universe_of(
+                &self.sources,
+                &self.markets,
+                self.derivation.as_ref(),
+                market,
+            ) {
+                if peer == instrument
+                    || super::derive_grade::sector_of(refs, market, peer, now_ns).as_deref()
+                        != Some(sector.as_str())
+                {
+                    continue;
+                }
+                let Some(cap) = super::derive_grade::market_cap_of(refs, market, peer, now_ns)
+                else {
+                    continue;
+                };
+                let key = (peer.to_owned(), start, end, generation);
+                let cached = self
+                    .rs_member_returns
+                    .lock()
+                    .ok()
+                    .and_then(|cache| cache.get(&key).copied());
+                let ret = match cached {
+                    Some(ret) => ret,
+                    None => {
+                        let peer_lane = lane(peer);
+                        let series = basis.series(market, peer, &peer_lane, Some(calendar), now_ns);
+                        let ret = window_return_pct(series.last_segment(), start, end);
+                        if let Ok(mut cache) = self.rs_member_returns.lock() {
+                            // One trading day's windows at a time, bounded.
+                            if cache.len() > 50_000 {
+                                cache.clear();
+                            }
+                            cache.insert(key, ret);
+                        }
+                        ret
+                    }
+                };
+                if let Some(ret) = ret {
+                    peers.push((cap, ret));
+                }
+            }
+            Ok(stock_features::SectorPeers {
+                window: (start, end),
+                peers,
+            })
+        })();
+        stock_features::RsInputs {
+            own_adjusted_d1: own.to_vec(),
+            index,
+            sector_peers,
+        }
+    }
+
     /// The instrument's completed D1 bars held, oldest first.
     fn d1_held(&self, instrument: &str) -> &[stock_data::bar::Bar] {
         let len = self.bars.completed_len(instrument, Timeframe::D1);
@@ -12083,6 +12445,22 @@ impl Runner {
                     Timeframe::D1,
                     readable_bars(&self.bars, instrument, Timeframe::D1, scale, now_ns),
                 );
+                // The score's inputs (FEAT-SCORE-READINGS, design §11 ①).
+                let book_flow = super::score_sources::book_flow(
+                    self.quotes.as_mut(),
+                    market,
+                    instrument,
+                    now_ns,
+                );
+                self.score_sources(
+                    &mut sources,
+                    view,
+                    instrument,
+                    scale,
+                    instrument_facts.quote,
+                    book_flow,
+                    now_ns,
+                );
                 facts
                     .instruments
                     .insert(instrument.to_owned(), instrument_facts);
@@ -12101,6 +12479,8 @@ impl Runner {
             if mine.is_empty() && starters.is_empty() {
                 continue;
             }
+            // The market's part every score supply reads (FEAT-SCORE-READINGS, design §11 ①).
+            self.score_market_sources(&mut sources, market, now_ns);
             let candidates = match entries.triggered {
                 Some(triggered) if !shadow => triggered,
                 _ => self.scan.candidates(),
@@ -12674,6 +13054,19 @@ impl Runner {
             Timeframe::D1,
             readable_bars(&self.bars, instrument, Timeframe::D1, scale, now_ns),
         );
+        // The score's inputs (FEAT-SCORE-READINGS, design §11 ①), read as its facts were.
+        let book_flow =
+            super::score_sources::book_flow(&mut *run.quotes, market, instrument, now_ns);
+        self.score_sources(
+            &mut sources,
+            truth,
+            instrument,
+            scale,
+            quote,
+            book_flow,
+            now_ns,
+        );
+        self.score_market_sources(&mut sources, market, now_ns);
         let drafted = draft_for(
             record,
             scenario,
@@ -13311,6 +13704,18 @@ impl Runner {
                 instrument,
                 Timeframe::D1,
                 readable_bars(&self.bars, instrument, Timeframe::D1, scale, now_ns),
+            );
+            // The score's inputs (FEAT-SCORE-READINGS, design §11 ①).
+            let book_flow =
+                super::score_sources::book_flow(self.quotes.as_mut(), market, instrument, now_ns);
+            self.score_sources(
+                sources,
+                view,
+                instrument,
+                scale,
+                instrument_facts.quote,
+                book_flow,
+                now_ns,
             );
             facts
                 .instruments

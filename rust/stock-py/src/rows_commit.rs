@@ -66,7 +66,7 @@ enum IdKind {
     DailyValue,
     /// `src:market:instrument:session:revision` (investor flows, regular-session values).
     SourceMarketInstrumentSession,
-    /// `market:instrument:session:r<revision>`.
+    /// `market:instrument:session:r<revision>` (volume profiles, break verdicts).
     VolumeProfile,
     /// `src:fact:<sha256 of the identity json>`.
     Fundamentals,
@@ -235,6 +235,36 @@ fn spec_of(dataset: &str) -> PyResult<Spec> {
             id_column: "row_id",
             sort: &["instrument_id", "session_date", "revision"],
         },
+        // `commit_break_verdicts.merge`: a verdict checked again with the same reading is not
+        // written again, a different reading is the next revision. The content is every column but
+        // the key and the lineage (`verdict_id`, `source_revision`, `ingested_at_ns`, `revision`,
+        // `supersedes`). The key's session names the partition, so this per-partition merge is the
+        // job's cross-partition one.
+        "break_verdicts" => Spec {
+            logical: &["market", "instrument_id", "session_date"],
+            order: Order::Arrival,
+            compare: Compare::Columns(&[
+                "ticker",
+                "id_resolved_at",
+                "verdict",
+                "evidence_url",
+                "evidence_kind",
+                "evidence_summary",
+                "confidence",
+                "checker",
+                "notes",
+                "source_id",
+                "checked_at_ns",
+                "available_at_ns",
+            ]),
+            reset_new: false,
+            held: None,
+            coarser: false,
+            refuse_restatement: false,
+            id: IdKind::VolumeProfile,
+            id_column: "verdict_id",
+            sort: &["session_date", "instrument_id", "revision"],
+        },
         "sec_fetch_receipts" | "dart_list_receipts" => Spec {
             logical: &["receipt_id"],
             order: Order::Arrival,
@@ -250,8 +280,8 @@ fn spec_of(dataset: &str) -> PyResult<Spec> {
         other => {
             return Err(PyValueError::new_err(format!(
                 "rows_snapshot_commit 은 {other} 의 병합 규칙을 갖지 않는다 (relations|fundamentals|\
-                 daily_values|investor_flows|volume_profiles|regular_session_values|sec_fetch_receipts|\
-                 dart_list_receipts)"
+                 daily_values|investor_flows|volume_profiles|regular_session_values|break_verdicts|\
+                 sec_fetch_receipts|dart_list_receipts)"
             )));
         }
     };
@@ -275,13 +305,13 @@ fn investor_flow_values() -> Vec<String> {
     out
 }
 
-fn column<'a>(batch: &'a RecordBatch, name: &str) -> PyResult<&'a ArrayRef> {
+pub(crate) fn column<'a>(batch: &'a RecordBatch, name: &str) -> PyResult<&'a ArrayRef> {
     batch
         .column_by_name(name)
         .ok_or_else(|| PyRuntimeError::new_err(format!("열 {name} 이 없다")))
 }
 
-fn as_i64(batch: &RecordBatch, name: &str) -> PyResult<Int64Array> {
+pub(crate) fn as_i64(batch: &RecordBatch, name: &str) -> PyResult<Int64Array> {
     let array = cast(column(batch, name)?, &DataType::Int64).map_err(arrow_err)?;
     Ok(array
         .as_any()
@@ -290,7 +320,7 @@ fn as_i64(batch: &RecordBatch, name: &str) -> PyResult<Int64Array> {
         .clone())
 }
 
-fn as_utf8(batch: &RecordBatch, name: &str) -> PyResult<StringArray> {
+pub(crate) fn as_utf8(batch: &RecordBatch, name: &str) -> PyResult<StringArray> {
     let array = cast(column(batch, name)?, &DataType::Utf8).map_err(arrow_err)?;
     Ok(array
         .as_any()
@@ -299,12 +329,12 @@ fn as_utf8(batch: &RecordBatch, name: &str) -> PyResult<StringArray> {
         .clone())
 }
 
-fn arrow_err(err: arrow::error::ArrowError) -> PyErr {
+pub(crate) fn arrow_err(err: arrow::error::ArrowError) -> PyErr {
     PyRuntimeError::new_err(err.to_string())
 }
 
 /// Arrow's row format of `names` over both batches (one converter, so the bytes compare).
-fn rows_of(
+pub(crate) fn rows_of(
     schema: &Schema,
     names: &[String],
     a: &RecordBatch,
@@ -369,7 +399,7 @@ fn rank_of(source: &str) -> PyResult<u8> {
 }
 
 /// `str(value)` of a dict cell (Python's f-string formatting of a str/int/date).
-fn text(row: &Bound<'_, PyDict>, key: &str) -> PyResult<String> {
+pub(crate) fn text(row: &Bound<'_, PyDict>, key: &str) -> PyResult<String> {
     match row.get_item(key)? {
         Some(value) => Ok(value.str()?.to_string()),
         None => Err(PyValueError::new_err(format!("{key} 키 누락"))),

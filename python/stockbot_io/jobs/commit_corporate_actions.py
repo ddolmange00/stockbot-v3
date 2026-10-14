@@ -16,6 +16,9 @@ massive_ca|tiingo_actions>/period=*`` — DAT-24c 원천 계열 배치, 13F 같�
   행을 고치거나 지우지 않는다 — 이번에 다시 만들지 않은 행 수는 manifest 에 남긴다.
 * 파티션 = 효력일(ex_date → effective_at_ns) 없으면 알게 된 날(available_date · available_at_ns)의 해 — 계약
   (`stock_domain::canonical::validate_partition`)과 같은 순서(`normalize.corporate_actions.partition_date`). 기준일은 쓰지 않는다.
+* 병합·커밋 = `stockcore.corporate_actions_snapshot_commit`(`merge_actions` 와 같은 규칙을 Rust 가 원장 전부에 — 원장 파티션은
+  Arrow 로만 읽고 dict 로 만들지 않는다, 메모리 인벤토리 §2 #20). 바뀐 파티션의 다음 generation 은 전부 행 규칙으로 판정한 뒤에
+  쓴다(dry-run 도 판정한다). events 읽기는 정규화의 입력이라 그대로 Python 이다.
 
 PIT: 원장 행의 공개 시각은 원천 이벤트의 것 그대로다(DART 접수일·예탁원 첫 수신·Massive 공표/수신·Tiingo 수신). 효력일과 알 수 있게
 된 날은 다른 칸이다.
@@ -52,7 +55,6 @@ from ..manifest import (
 from ..normalize.corporate_actions import (
     EVENT_SOURCES,
     NORMALIZER_VERSION,
-    merge_actions,
     partition_date,
     raw_actions_from_events,
     split_filing_crosscheck,
@@ -83,21 +85,14 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def committed_partitions(lake_root: Path, dataset: str, market: str) -> list[str]:
-    """``<dataset>/market=<M>/period=*`` 중 커밋된 generation 이 있는 파티션(오름차순) — 원장(corporate_actions).
-
-    events 는 원천 계열 배치라 `events_layout.committed_partitions` 를 쓴다.
-    """
-    base = lake_root / dataset / f"market={market}"
-    if not base.is_dir():
-        return []
-    out = []
-    for child in sorted(base.iterdir()):
-        if child.is_dir() and child.name.startswith("period="):
-            partition = f"market={market}/{child.name}"
-            if stockcore.lake_current_generation(str(lake_root), dataset, partition) is not None:
-                out.append(partition)
-    return out
+def planned_partition(row: dict[str, Any], market: str) -> str | None:
+    """원장 행의 계약 파티션(`partition_date` 의 해), 날짜가 하나도 없으면 ``None`` — 바인딩은 그 행을 둬야 할 때만
+    `partition_date` 의 말로 거부한다(`merge_actions` 가 `partition_of` 를 부르던 순서 그대로)."""
+    try:
+        day = partition_date(row)
+    except ValueError:
+        return None
+    return stockcore.canonical_partition(DATASET, day, market=market)
 
 
 def read_committed(lake_root: Path, dataset: str, partition: str) -> dict[str, Any]:
@@ -179,9 +174,6 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
             outcome = read_committed(lake_root, EVENTS, partition)
             events.extend(outcome["rows"])
             lineage.append(f"events:{partition}:gen{outcome['generation']}")
-        existing: dict[str, list[dict[str, Any]]] = {}
-        for partition in committed_partitions(lake_root, DATASET, market):
-            existing[partition] = read_committed(lake_root, DATASET, partition)["rows"]
     except (RuntimeError, ValueError, OSError) as exc:
         return emit(EXIT_LAKE, [], error=f"{type(exc).__name__}: {exc}")
 
@@ -199,32 +191,41 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
             "행을 만들지 않은 이벤트(사유별): "
             + json.dumps(dict(sorted(normalized.skipped.items())), ensure_ascii=False)
         )
+    # The ledger is merged and committed in Rust over every committed partition of the market (`merge_actions`' rule;
+    # the ledger is not read into dicts — memory inventory §2 #20). Every changed partition's next generation is judged
+    # by the commit's row rule before any is written: a refusal (or a fact twice, or a row with no date) is exit 2 with
+    # nothing written. `--commit` writes them in partition order (CAS on the generation read); a commit that fails stops
+    # the rest (`failed`), the ones before it are reported below.
     try:
-        merged = merge_actions(
-            existing,
+        partitions = [planned_partition(row, market) for row in normalized.rows]
+        merged = stockcore.corporate_actions_snapshot_commit(
+            str(lake_root),
+            market,
             normalized.rows,
-            partition_of=lambda row: stockcore.canonical_partition(
-                DATASET, partition_date(row), market=market
-            ),
+            partitions,
+            sorted(set(lineage)),
+            writer_id=WRITER,
+            write=not args.dry_run,
         )
     except ValueError as exc:
         return emit(EXIT_NORMALIZE, [], error=f"ValueError: {exc}")
-    notes.append(f"이미 같은 원장 행 {merged.unchanged}건")
-    if merged.revised:
-        notes.append(f"정규화기 판 변경으로 다음 revision {len(merged.revised)}건")
-    if merged.not_reproduced:
+    except (RuntimeError, OSError) as exc:
+        return emit(EXIT_LAKE, [], error=f"{type(exc).__name__}: {exc}")
+    notes.append(f"이미 같은 원장 행 {merged['unchanged']}건")
+    if merged["revised"]:
+        notes.append(f"정규화기 판 변경으로 다음 revision {len(merged['revised'])}건")
+    if merged["not_reproduced"]:
         notes.append(
-            f"커밋돼 있으나 이번 정규화가 만들지 않은 원장 행 {merged.not_reproduced}건 — 지우지 않음"
+            f"커밋돼 있으나 이번 정규화가 만들지 않은 원장 행 {merged['not_reproduced']}건 — 지우지 않음"
         )
-    if merged.held_by_fact_check:
+    if merged["held_by_fact_check"]:
         notes.append(
-            f"팩트체크 정정이 최신이라 원천 판으로 되돌리지 않은 행 {len(merged.held_by_fact_check)}건: "
-            + "; ".join(merged.held_by_fact_check[:MAX_LISTED])
+            f"팩트체크 정정이 최신이라 원천 판으로 되돌리지 않은 행 {len(merged['held_by_fact_check'])}건: "
+            + "; ".join(merged["held_by_fact_check"][:MAX_LISTED])
         )
     if market == "KR":
-        all_actions = [row for rows in existing.values() for row in rows]
-        all_actions += [row for rows in merged.added.values() for row in rows]
-        check = split_filing_crosscheck(events, all_actions)
+        # The ledger's 예탁원 split / reverse-split rows (committed + appended) — all the cross-check reads of it.
+        check = split_filing_crosscheck(events, merged["ksd_splits"])
         notes.append(
             f"주식분할·병합 교차(DART 거래소공시 ↔ 예탁원 액면교체): 둘 다 {len(check.matched)} · "
             f"DART 만 {len(check.dart_only)} · 예탁원만 {len(check.ksd_only)}"
@@ -234,38 +235,14 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
         if check.ksd_only:
             notes.append("예탁원만: " + "; ".join(check.ksd_only[:MAX_LISTED]))
 
-    if not merged.added:
+    added_by: dict[str, list[dict[str, Any]]] = merged["added"]
+    if not added_by:
         return emit(EXIT_OK, [])
     if args.dry_run:
-        return max(
-            emit(EXIT_OK, rows, partition) for partition, rows in sorted(merged.added.items())
-        )
-    for partition, added in sorted(merged.added.items()):
-        snapshot = merged.snapshots[partition]
-        try:
-            # The committed generation's lineage from its manifest only — its rows were read (and their files
-            # verified) above, and the commit's CAS on expected_prev refuses a generation that moved since
-            # (lead 46 2026-10-13 memory inventory #3: no second read of the partition into dicts).
-            held = stockcore.lake_generation_lineage(str(lake_root), DATASET, partition)
-            current = None if held is None else int(held["generation"])
-            committed_lineage: list[str] = [] if held is None else list(held["source_revisions"])
-            result = stockcore.lake_commit_rows(
-                str(lake_root),
-                DATASET,
-                partition,
-                snapshot,
-                writer_id=WRITER,
-                source_revisions=sorted(set(lineage) | set(committed_lineage)),
-                expected_prev=current or 0,
-            )
-            generation = int(result["generation"])
-        except (ValueError, RuntimeError, OSError) as exc:
-            return emit(
-                EXIT_LAKE,
-                [],
-                partition,
-                error=f"{type(exc).__name__}: {exc} (넣으려던 행 {len(added)})",
-            )
+        return max(emit(EXIT_OK, rows, partition) for partition, rows in sorted(added_by.items()))
+    for partition, summary in sorted(merged["commits"].items()):
+        added = added_by[partition]
+        generation = int(summary["generation"])
         gc_report = (
             None
             if args.no_gc
@@ -285,6 +262,14 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
         code = emit(EXIT_OK, added, partition, generation=generation, gc=gc_report)
         if code:
             return code
+    failed = merged["failed"]
+    if failed:
+        return emit(
+            EXIT_LAKE,
+            [],
+            failed["partition"],
+            error=f"{failed['error']} (넣으려던 행 {len(added_by[failed['partition']])})",
+        )
     return EXIT_OK
 
 

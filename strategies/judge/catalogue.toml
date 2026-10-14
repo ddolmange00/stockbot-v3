@@ -849,6 +849,12 @@ unknown = "skip"
 owner = "de"
 
 [[predicate]]
+name = "human_buy_working"
+unknown = "skip"
+owner = "de"
+note = "a person's buy of the lot's account and instrument is live at the broker - their ADD, their NEW_ENTRY, a part-filled one's remainder (lead decision 10, safety audit #7 F6): judgment state the host always has, never unknown"
+
+[[predicate]]
 name = "human_sell_resting"
 unknown = "skip"
 owner = "de"

@@ -44,6 +44,7 @@ pub mod runner_inputs;
 pub mod scan;
 pub mod score_geometry;
 pub mod score_inputs;
+pub mod score_sources;
 pub mod sector_index;
 pub mod setup_priority;
 mod source;

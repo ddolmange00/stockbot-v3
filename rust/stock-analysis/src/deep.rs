@@ -604,6 +604,160 @@ pub fn latest_written_since(
     Ok(out)
 }
 
+/// The identity of an instrument's current analysis, without its document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeepIdentity {
+    /// The instrument.
+    pub symbol: String,
+    /// The current analysis.
+    pub analysis_id: String,
+    /// Its producer revision.
+    pub revision: String,
+    /// Its `pit_cutoff`, verbatim.
+    pub pit_cutoff: String,
+    /// The same instant, UTC ns.
+    pub pit_cutoff_ns: i64,
+    /// [`DeepRow::written_at_ns`].
+    pub written_at_ns: i64,
+    /// [`DeepRow::source_path`].
+    pub source_path: String,
+}
+
+/// The identity of every instrument's current analysis of a market, by instrument — a bucket at a
+/// time, the documents dropped with their bucket ([`latest`] would hold every current document,
+/// 564 MB of US text, only to strip them).
+///
+/// # Errors
+///
+/// A bucket that cannot be read.
+pub fn index(lake: &Path, market: &str) -> Result<Vec<DeepIdentity>> {
+    check_market(market)?;
+    let mut out = Vec::new();
+    for bucket in 0..DEEP_BUCKETS {
+        for (symbol, row) in latest_in_bucket(lake, market, bucket)? {
+            out.push(DeepIdentity {
+                written_at_ns: row.written_at_ns(),
+                symbol,
+                analysis_id: row.analysis_id,
+                revision: row.revision,
+                pit_cutoff: row.pit_cutoff,
+                pit_cutoff_ns: row.pit_cutoff_ns,
+                source_path: row.source_path,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+    Ok(out)
+}
+
+/// One `evidence.sections[]` statement of a stored analysis: the section, its source and its blank
+/// reason, as the document states them (a non-string value as its JSON text).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SectionState {
+    /// `section`.
+    pub section: Option<String>,
+    /// `source`.
+    pub source: Option<String>,
+    /// `blank_reason`.
+    pub blank_reason: Option<String>,
+}
+
+/// What a refresh plan reads of an instrument's current analysis — never the document (memory
+/// inventory §2 #1·#2: the US plan held every current document, 564 MB of text, twice).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeepState {
+    /// The instrument.
+    pub symbol: String,
+    /// The current analysis.
+    pub analysis_id: String,
+    /// Its `pit_cutoff`, verbatim.
+    pub pit_cutoff: String,
+    /// The same instant, UTC ns.
+    pub pit_cutoff_ns: i64,
+    /// [`DeepRow::written_at_ns`].
+    pub written_at_ns: i64,
+    /// Its `evidence.sections[]`; `None` when the document does not read as an object of that
+    /// shape (a reader treats it as missing).
+    pub sections: Option<Vec<SectionState>>,
+}
+
+#[derive(serde::Deserialize)]
+struct StateDoc {
+    #[serde(default)]
+    evidence: Option<StateEvidence>,
+}
+
+#[derive(serde::Deserialize)]
+struct StateEvidence {
+    #[serde(default)]
+    sections: Option<Vec<StateSection>>,
+}
+
+#[derive(serde::Deserialize)]
+struct StateSection {
+    #[serde(default)]
+    section: Option<Value>,
+    #[serde(default)]
+    source: Option<Value>,
+    #[serde(default)]
+    blank_reason: Option<Value>,
+}
+
+fn state_text(value: Option<Value>) -> Option<String> {
+    match value? {
+        Value::Null => None,
+        Value::String(text) => Some(text),
+        other => Some(other.to_string()),
+    }
+}
+
+/// The sections a document states ([`DeepState::sections`]): only `evidence.sections[]` is
+/// decoded, the rest of the document skipped.
+pub fn section_states(document: &str) -> Option<Vec<SectionState>> {
+    if !document.trim_start().starts_with('{') {
+        return None;
+    }
+    let doc: StateDoc = serde_json::from_str(document).ok()?;
+    Some(
+        doc.evidence
+            .and_then(|evidence| evidence.sections)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| SectionState {
+                section: state_text(s.section),
+                source: state_text(s.source),
+                blank_reason: state_text(s.blank_reason),
+            })
+            .collect(),
+    )
+}
+
+/// The state of every instrument's current analysis of a market, by instrument — a bucket at a
+/// time, each document decoded only for its sections and dropped, so at most one bucket's
+/// revisions are held ([`latest_in_bucket`]) and no document leaves this function.
+///
+/// # Errors
+///
+/// A bucket that cannot be read.
+pub fn states(lake: &Path, market: &str) -> Result<Vec<DeepState>> {
+    check_market(market)?;
+    let mut out = Vec::new();
+    for bucket in 0..DEEP_BUCKETS {
+        for (symbol, row) in latest_in_bucket(lake, market, bucket)? {
+            out.push(DeepState {
+                sections: section_states(&row.document),
+                written_at_ns: row.written_at_ns(),
+                symbol,
+                analysis_id: row.analysis_id,
+                pit_cutoff: row.pit_cutoff,
+                pit_cutoff_ns: row.pit_cutoff_ns,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+    Ok(out)
+}
+
 /// `bucket` is one of the `0..DEEP_BUCKETS` partitions.
 pub fn check_bucket(bucket: u32) -> Result<()> {
     if bucket < DEEP_BUCKETS {

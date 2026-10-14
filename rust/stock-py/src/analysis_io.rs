@@ -270,14 +270,16 @@ fn analysis_merged(
 #[pyfunction]
 fn analysis_deep_index(py: Python<'_>, lake_root: &str, market: &str) -> PyResult<Py<PyList>> {
     let lake = Path::new(lake_root);
-    let latest = py
-        .detach(|| deep::latest(lake, market))
+    // A bucket at a time, the documents dropped with their bucket (deep::latest would hold every
+    // current document only to strip them here).
+    let index = py
+        .detach(|| deep::index(lake, market))
         .map_err(analysis_err)?;
     let out = PyList::empty(py);
-    for (symbol, row) in latest {
+    for row in index {
         let item = PyDict::new(py);
-        item.set_item("symbol", symbol)?;
-        item.set_item("written_at_ns", row.written_at_ns())?;
+        item.set_item("symbol", row.symbol)?;
+        item.set_item("written_at_ns", row.written_at_ns)?;
         item.set_item("analysis_id", row.analysis_id)?;
         item.set_item("revision", row.revision)?;
         item.set_item("pit_cutoff", row.pit_cutoff)?;
@@ -286,6 +288,81 @@ fn analysis_deep_index(py: Python<'_>, lake_root: &str, market: &str) -> PyResul
         out.append(item)?;
     }
     Ok(out.unbind())
+}
+
+/// `market` 모든 종목의 현재 분석에서 갱신 계획이 읽는 것만, 종목 순 — `[{"symbol", "analysis_id",
+/// "pit_cutoff", "pit_cutoff_ns", "written_at_ns", "sections"}]`, `sections` = `[{"section",
+/// "source", "blank_reason"}]`(문서가 그 모양의 객체로 읽히지 않으면 `None`). 문서는 버킷 하나씩
+/// Rust 안에서 구획만 읽고 버린다 — 문서 전문이 Python 으로 넘어오지 않는다(메모리 인벤토리 §2
+/// #1·#2: US 계획이 현재 문서 564 MB 를 통째로 받았다).
+#[pyfunction]
+fn analysis_deep_states(py: Python<'_>, lake_root: &str, market: &str) -> PyResult<Py<PyList>> {
+    let lake = Path::new(lake_root);
+    let states = py
+        .detach(|| deep::states(lake, market))
+        .map_err(analysis_err)?;
+    let out = PyList::empty(py);
+    for state in states {
+        let item = PyDict::new(py);
+        item.set_item("symbol", state.symbol)?;
+        item.set_item("analysis_id", state.analysis_id)?;
+        item.set_item("pit_cutoff", state.pit_cutoff)?;
+        item.set_item("pit_cutoff_ns", state.pit_cutoff_ns)?;
+        item.set_item("written_at_ns", state.written_at_ns)?;
+        match state.sections {
+            Some(sections) => {
+                let list = PyList::empty(py);
+                for section in sections {
+                    let entry = PyDict::new(py);
+                    entry.set_item("section", section.section)?;
+                    entry.set_item("source", section.source)?;
+                    entry.set_item("blank_reason", section.blank_reason)?;
+                    list.append(entry)?;
+                }
+                item.set_item("sections", list)?;
+            }
+            None => item.set_item("sections", py.None())?,
+        }
+        out.append(item)?;
+    }
+    Ok(out.unbind())
+}
+
+/// 미장 `ticker` 의 N-PORT 펀드 보유(`stock_analysis::nport_models::load_stock_holders`, 등록 펀드·ETF
+/// 마다 자기 직전 보고 대비)를 `as_of_ns` 시점으로 — `ui.nport_stock_holders.v1` JSON 문자열, 앞 `limit`
+/// 펀드(요약은 전부). 심볼 마스터가 그 시각의 티커를 모르면 `None`. `canonical_root` = `…/lake/canonical`
+/// (nport_contributions · 심볼 마스터), `analysis_root` = 분석 lake(발행주식수).
+#[pyfunction]
+#[pyo3(signature = (canonical_root, analysis_root, ticker, as_of_ns, limit))]
+fn nport_stock_holders(
+    py: Python<'_>,
+    canonical_root: &str,
+    analysis_root: &str,
+    ticker: &str,
+    as_of_ns: i64,
+    limit: usize,
+) -> PyResult<Option<String>> {
+    use stock_analysis::nport_models::{Lakes, load_stock_holders_by_ticker};
+
+    let (canonical, analysis) = (Path::new(canonical_root), Path::new(analysis_root));
+    let holders = py
+        .detach(|| {
+            load_stock_holders_by_ticker(
+                Lakes {
+                    canonical,
+                    analysis,
+                },
+                ticker,
+                as_of_ns,
+                limit,
+            )
+        })
+        .map_err(analysis_err)?;
+    holders
+        .map(|holders| {
+            serde_json::to_string(&holders).map_err(|e| PyRuntimeError::new_err(e.to_string()))
+        })
+        .transpose()
 }
 
 // ── filing documents · digests (`stock_analysis::filings`) ─────────────────
@@ -839,6 +916,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(provider_cache_put, m)?)?;
     m.add_function(wrap_pyfunction!(provider_cache_get, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_deep_index, m)?)?;
+    m.add_function(wrap_pyfunction!(analysis_deep_states, m)?)?;
+    m.add_function(wrap_pyfunction!(nport_stock_holders, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_stage1_key, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_merged, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_deep_put, m)?)?;

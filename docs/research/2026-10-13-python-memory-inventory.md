@@ -10,7 +10,7 @@
 | §2 | §3 | 항목 | 상태 | 닫은 커밋 · 담당 |
 |---|---|---|---|---|
 | #1 | #1 | company_analysis KR 의 M1 하루 파티션 전체 읽기 | **닫힘** | 8ad9c1630 (`stockcore.lake_read_bars_instrument`) |
-| #1·#2 | #6 | company_analysis 생산자 → Rust 리포트 작업(US 1,055 MB 피크 원인 포함), analysis_requests 상주 Python 제거 | 열림 | 8f — 1단계 = US 피크 원인 실측(읽기 전용) |
+| #1·#2 | #6 | company_analysis 생산자 → Rust 리포트 작업(US 1,055 MB 피크 원인 포함), analysis_requests 상주 Python 제거 | 피크 원인 **닫힘**, 생산자 이관 열림 | 8f: 원인 = 계획 단계의 현재 문서 전문 읽기(아래 §4) → `deep::states`·`stockcore.analysis_deep_states`(이 커밋) · 생산자 이관 열림 |
 | #3 | #5 | desk_sections → Rust 데스크 수집 축 | **닫힘** | 63997f0dd · 31640db38 (Python 삭제) |
 | #4·#5·#9 | #2 | bars 커밋(M1 US·KR, US D1 경로) | **닫힘** | 50d6aac18 (`bars_snapshot_commit`) · 3e3441ada (남은 호출자 전부) |
 | #6·#12·#14 | #3 | features/rows 읽기·병합·커밋 한 번에 | **닫힘** | 68164c09d (features) · 2ab69f657 (rows) · 39d6d7527 (kernel-merged rows) |
@@ -22,10 +22,10 @@
 | #13 | #8c | backfill_kr_values 키 집합 | **닫힘** | 55b808da1 (`lake_rows_key_set`) |
 | #15 | (같이 정리) | owner_requests → 데스크 서버 | **닫힘** | c456e4d8e (84) |
 | #16 | (같이 정리) | collector_standalone ×2 → Rust 감독자 | **닫힘** | adafd52f7 (`stock-standalone.exe`) |
-| #17 | #9 | open_data us_nport → Rust N-PORT 파서 | 열림 | 8f — 1단계 = 피크 실측(읽기 전용, 사본·표본) |
+| #17 | #9 | open_data us_nport → Rust N-PORT 파서 | **닫힘** | 8f: 8fdf21802 (파서·간선·분기 커밋) · fdcb632dc (실행·분기 이관·퇴역·래퍼 전환·Python 제공자 삭제) · 59106c580 · a674e07cb (기여·PIT 리더·백필) |
 | #18 | — | data_completeness | **닫힘** | ce2e4913f |
 | #19 | — | open_data us_fsds 외 | 열림(담당 없음) | 병합은 Rust, DictReader 스트리밍 — 실익 작음 |
-| #20 | — | 작은 파티션 전체 읽기 잔여 | 열림 | 8f(큰 두 건 뒤): `commit_corporate_actions.py:104` · `commit_break_verdicts.py:281` · `backfill_us_values.py:248` · `migrate_events_layout.py:87` · `_open_commit.py:561` · 수동 `backfill_us_history.py:249`·`restate_tiingo_float32.py:141`(맨 뒤, 몇 줄일 때만) |
+| #20 | — | 작은 파티션 전체 읽기 잔여 | **닫힘**(수동 2건 제외) | 84: 3988d27a0 (`_open_commit` 도달 불가 Python 병합 경로 삭제 · `backfill_us_values` → `lake_rows_key_set`) · ba14a295a (`commit_break_verdicts` → `rows_snapshot_commit` `break_verdicts`) · 469d8107e (`migrate_events_layout` → `merge_snapshot_commit` `events_relayout` — `immutable_events` 는 키가 달라 r1 을 충돌로 거부해서 쓰지 않음) · 3286c24c2 (`commit_corporate_actions`·`commit_fact_check_actions` → `corporate_actions_snapshot_commit`, 원장 전 파티션 Arrow). 남은 dict 읽기 = 입력 자체: `commit_corporate_actions` 의 events 읽기(정규화기 입력) · `migrate_events_layout` 의 옛 파티션 읽기(이관 원본). 수동 `backfill_us_history.py:249`·`restate_tiingo_float32.py:141` 은 건너뜀(리드 6e 동의) — 각각 (종목, ts) 최신 revision 종가·price_scale>4 행을 고르는 새 필터 리더가 필요해 '몇 줄' 조건 밖, 둘 다 수동 일회성 |
 
 8f 순서(리드 6e 10-15): 측정한 피크 순 — company_analysis US 와 N-PORT 의 피크를 먼저 재고 큰 쪽부터, 다음 7B(SEC16-B 산출물을 읽지 않으면 SEC16-B 앞), 다음 §2 #20.
 
@@ -130,7 +130,7 @@
 
 ## 4. 남은 불확실성
 - 야간 배치(#4–#7·#9·#17)의 피크는 코드와 단가(2.3 KB/행)로 낸 **추정**이다. 실측하려면 해당 시각에 같은 표본기(Win32_Process PeakWorkingSet 폴링)를 돌리면 된다. 이번 조사에서는 작업을 실행하지 않았다.
-- company_analysis US 1,055 MB 피크의 원인은 가려내지 못했다.
+- ~~company_analysis US 1,055 MB 피크의 원인은 가려내지 못했다.~~ **가려냄(8f, 10-15)**: 10-14 20:40 실행(100종목, 46분)의 표본 1,281개 — 피크(WS 1,121 MB · private 1,670 MB)는 시작 90초 뒤 **한 번**, 로그의 `US plan` 줄(20:41:43) 직전 7초뿐이고 나머지 46분은 WS 200–380 MB. 그 순간은 갱신 계획의 `stored_analysis_states` → `deep_texts(US)`: 현재 US 분석 문서 1,086건 = **564 MB 텍스트**(중앙값 568 KB, 운영 lake 실측)를 Rust `deep::latest` 가 맵에 쥐고 바인딩이 같은 양을 Python 문자열로 다시 만든 뒤 하나씩 `json.loads` — 계획이 쓰는 것은 종목별 `pit_cutoff` 와 '미설정' 구획 이름뿐. 처치: `deep::states`(버킷 하나씩, 문서는 구획만 디코드하고 버림) + `stockcore.analysis_deep_states`, `stored_analysis_states`·`non_sec_fundamentals_symbols` 가 그것을 읽음, `analysis_universe.py` US 재무 수확은 버킷 단위 `deep_texts`. 같은 양을 쥐던 다른 경로도 같은 릴리스에서 버킷 단위로(리드 6e (2)): `deep::index`(`analysis_deep_index` 가 `deep::latest` 로 현재 문서 전부를 쥔 뒤 버리던 것) · `run_retention.py` 참조 수집(두 시장 전 판본, US 만 1.2 GB → 버킷마다 id 만 남김) · `refill_company_technicals` 두 수동 모드(버킷마다 읽고 버킷마다 게시, 결과는 종목 순) · `run_core_screen_deep.py`(두 시장 문서 전부를 파싱해 KR pit_cutoff 만 쓰던 것 → 식별 색인). `analysis_scores.stored_analyses` 는 시험만 부름.
 - features·investor_flows 행의 dict 단가는 bars(14열) 기준을 썼다. 92열인 investor_flows는 더 클 수 있다.
 - `bars_snapshot_commit`은 `wk/af-intraday` 브랜치 코드만 확인했다(빌드·시험·설치는 확인하지 않음).
 
