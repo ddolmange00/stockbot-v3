@@ -12,6 +12,8 @@
 - `S` = 판단 층 상태·메모리(de) · `P` = 축 매개변수(패키지·플레이북·시장·세션·계좌) · `L` = 수준 함수(이름 붙은 Rust 함수, 판단 층).
 - 정의식은 가드 언어(비교는 거기 한 곳, `Fixed::normalize_to` 로 척도 맞춤). 열 폭 평가는 de 의 Lane(T/F 비트열 · `Vec<Option<Fixed>>` · U 원인 희소 맵) 하나만 쓴다.
 
+**이름 = 발행 키**: 특징 이름이 이미 발행된 키와 같은 값이면 그 키를 쓴다(`tick_rvol` = SESSION.ACTIVITY, `atr_14` = FEATURE.atr_14, `res1_*` = CONFLUENCE) — 특징 층 설계 §4 id 규칙.
+
 **`SubjectAnchors`(host → 특징 층, 개체마다)**: `first_fill_ns` · `entry_date` · `stop` · `avg_price` · `entry_e` · `x` · `h` · `ready_ns` · `pivot` · `breakout_bar{low, end_ns}` · `broken_band{lo, hi, at_ns}` · `last_judged_m15_end_ns` · `scenario_atr`(시나리오 쿠션에서 고정된 ATR) · `rule`(셋업 규칙) · `confirm_tf` · `trigger_tf`. 모두 판단 층이 이미 가진 값의 복사본이다(새 상태 없음).
 
 **지식 시각(사건 시각 × 지식 시각)**
@@ -32,11 +34,13 @@
 |---|---|---|---|---|---|---|---|---|
 | `price_le_stop` | `mark <= stop` | `mark` Fixed(가격) · `stop` S | 체결 | — | 받은 시각 | U 없음(보호). 실행 불가는 `mark_actionable`(F 불) = F 인 별도 보호 행 → `arm_deadline`(de §6) | F + S | M:11026 · protective.rs:24 · reducer.rs:742 |
 | `mark_actionable` | 열 직접(가격 품질 실행 가능 ∧ 같은 척도 ∧ 세션 일치) | Bool | 체결 | — | 받은 시각 | U 없음(F 가 곧 '모름') | F | M:10999–11040 |
+| `mark_raw` (특징) | 열 직접: 품질과 상관없는 마지막 체결가(받은 시각 ≤ now) — `price_le_stop_raw := mark_raw <= stop` 으로 '실행 불가 체결가에서 이탈'을 보고 보호 시한을 무장(지금 `mark_step`) | Fixed(가격) | 체결 | — | 받은 시각 | U = 체결 자체가 없음 `INPUT_MISSING{prints}` | F | M:10819–10833 |
+| `close_window_print_actionable` | 열 직접: 종가 창 체결이 있고 실행 가능 품질 | Bool | KR 종가 동시호가(+VI 2분) · US 15:55 ET 이후 | — | 받은 시각 | U 없음(F 가 곧 '없음·실행 불가') | F | M:13546·13581 |
 | `m15_close_gt_band_hi` | `m15_close > band_hi` | Fixed · `band_hi` S(감시 띠) | M15 최신 완료 봉 | 1 봉 | 완료 봉 | hold · `INPUT_MISSING{lake_m15}` (지금 조용히 무사건) | F + S | M:5692 |
 | `m15_close_lt_band_lo_less_buffer` | `m15_close < band_lo_less_buffer` · L `band_lo_less_buffer = ⌈band_lo·(10⁴−buffer_bps)/10⁴⌉`(엄격 `<` 와 함께 지금의 정확식 `close·10⁴ < lo·(10⁴−b)` 과 같음) | Fixed | M15 | 1 | 완료 봉 | hold · 위와 같음 | F + L | M:5704 (INV:166 은 내림 — §5 V1) |
 | `m15_high_ge_band_lo` | `m15_high_since_judged >= band_lo` | Fixed | M15, 닻 `last_judged_m15_end_ns` 이후 봉들의 최고가 | 1 | 완료 봉 | hold | F·닻 + S | M:5837 |
 | `touched_now` | `trigger_close >= band_lo OR m15_high_ge_band_lo` | Fixed | 트리거 TF 최신 완료 봉 | 1 | 완료 봉 | hold | F + S | M:5838 |
-| `approach` | `trigger_close >= band_lo_less_approach` · L = `band_lo − ⌊d1_atr14·approach_ppm/10⁶⌋`(approach 300000) | Fixed | 트리거 TF · D1 ATR14 | ATR 15 봉 | 완료 봉 | hold · `FEATURE_WARMUP{d1_atr14}` | F + L | M:5691·5661·5230 |
+| `approach` | `trigger_close >= band_lo_less_approach` · L = `band_lo − ⌊atr_14·approach_ppm/10⁶⌋`(approach 300000) | Fixed | 트리거 TF · D1 ATR14 | ATR 15 봉 | 완료 봉 | hold · `FEATURE_WARMUP{atr_14}` | F + L | M:5691·5661·5230 |
 | `band_present` | `res1_ready AND res1_occurred_ns > first_fill_ns` | Bool · Fixed(ns) | STRUCTURE.CONFLUENCE res1 | — | 사실 available_at | skip(없으면 존 기계 쉼) | F + S | M:5635–5664 |
 | `band_strength_ge_tp_min` | `band_strength >= tp_min_strength`(4.159 = 6 ln 2, P) | Fixed(scale 3) · `band_strength` S(감시 띠 복사) | — | — | 띠를 잡을 때의 사실 | skip(없으면 약한 띠) | S + P (원천 `res1_strength` F) | M:5939 |
 | `m5_reclaim_band` | 열 직접 = `confirm::reclaim`(M5, 넘은 띠 `broken_band`, approach, buffer) 이 **최신 봉에서** Confirmed | Bool | M5 = M1 롤업(세션 개장 기준 격자) | 닻 이후 2 봉 | 완료 봉 | skip+note · `ZONE_RETEST:M1_LANE_EMPTY`(A11) = `INPUT_MISSING{lake_m1}` | F·커널 | M:6238–6256 · CF:96 |
@@ -48,7 +52,7 @@
 | `brk_pb_reclaim` | 열 직접 = BRK-PB 되찾기(관리 쪽: pivot ± ⌊ATR/2⌋, 최신 M5 확정) | Bool | M5 · D1 ATR14 | ATR 15 · 2 봉 | 완료 봉 | skip | F·커널 | M:5147–5167·6154 (진입 쪽 PE:227 은 정의가 다름 — §5 V3) |
 | `ext_low_lt_stop_less_buffer` (열 키 = (술어, 연장 세션) — D7: KRX 시간외·NXT 애프터가 16:00 부터 겹쳐 세션마다 따로 판정) | `ext_low_session < ext_breach_line` · L = `stop − ⌈atr_at_entry·300000/10⁶⌉` | Fixed | 연장 세션(NXT·US 프리/애프터) 거래량>0 분봉의 누적 최저가 | — | 받은 시각 | skip+note(보호 — `protective_skip_basis` 같음, 없으면 이탈 아님) · 원인 `INPUT_MISSING{ext_minute}` / `INPUT_NOT_PRODUCED{nxt_minute}` | F + L | M:10787 · ET:372 |
 | `ext_low_present` | 열 직접(`ext_low_session` 있음) | Bool | 위와 같음 | — | — | skip | F | ET:372–393 |
-| `rvol_session_ge_min` | `rvol_session >= rvol_min`(1.5, P) | Fixed(scale 4) | SESSION.ACTIVITY `tick_rvol`(= 누적 거래량 / 20세션 평균 / 경과 비율) — **지금 세션 ∧ 품질 실행 가능 ∧ available ≤ now** 인 사실만 | 기준 20 세션 | 사실 available_at | hold (de 부록 A) · 기준 미완 `FEATURE_WARMUP{rvol_baseline}` | F + P | M:10219·9629 / S:3375 (§5 V4) |
+| `rvol_session_ge_min` | `tick_rvol >= rvol_min`(1.5, P) | Fixed(scale 4) | SESSION.ACTIVITY `tick_rvol`(= 누적 거래량 / 20세션 평균 / 경과 비율) — **지금 세션 ∧ 품질 실행 가능 ∧ available ≤ now** 인 사실만 | 기준 20 세션 | 사실 available_at | hold (de 부록 A) · 기준 미완 `FEATURE_WARMUP{rvol_baseline}` | F + P | M:10219·9629 / S:3375 (§5 V4) |
 | `close_gt_avg` | `trigger_close > avg_price` | Fixed | 트리거 TF | 1 | 완료 봉 | hold | F + S | M:5946·5907 |
 | `mfe_r_ge` | `high_since_fill >= mfe_line` · L = `avg + ⌊r_ppm·risk/10⁶⌋`, risk = avg − 처음 손절 | Fixed | 체결 이후 봉 최고가 | — | 완료 봉 | skip(risk ≤ 0 → 거짓, 지금과 같음) | F·닻 + L | PM:453 (불타기·giveback 은 `mark` 기준 — §5 V5) |
 | `session_structure_low_m3` (수준 특징, A10) | 첫 세션(닻 = 첫 체결의 날)의 M1 → M3 롤업 최신 확정 프랙털 저점(k = `pivot_bars`), 없으면 그 세션 M3 최저 | Fixed | M3(M1 롤업), 첫 세션 | M3 1 봉 | 완료 봉 · 첫 세션이 끝난 뒤 | skip+note · `MOM_DAY_LOW:M1_LANE_EMPTY`(A11) | F·닻 — 고정 `freeze(mom_day_low)` 은 판단 층 | M:5201·5230 |
@@ -75,7 +79,7 @@
 | 술어 | 정의 | 값 타입 | TF·창 | warmup | 지식 시각 | U 의미 · 원인 | 제공 | 지금 위치 |
 |---|---|---|---|---|---|---|---|---|
 | `setup_arm` · `setup_fire` | 열 직접 = `PE::decide`(V2 판) / `SE::arm_fire`(나머지)의 arm·fire | Bool | 가격 = 능력 TF 완료 레인 · 확인 = `confirm_tf`(기본 M5, max(개장, ready) 이후) · D1 · 세션 | 판(패키지) 축 매개변수 — A12: 1.1.1 계열 D1 60 · W1 12(러너 `derived_lane_floors` W1 저장 하한 20) + 그 TF 최신 봉 | 완료 봉 | hold · 레인별 `INPUT_MISSING{lake_<tf>}` / `FEATURE_WARMUP` | F·커널 | S:2818–2987 · PE:137–281 · SE:170–208 |
-| `setup_hold` | 열 직접 = `SE::hold_pressure`(T4) ∧ `rvol_session >= anticipatory_rvol_min` | Bool | 확인 TF · SESSION.ACTIVITY | `confirm_bars`(3) | 완료 봉 | skip(RVOL 없음 → 거짓 + `unjudged`, 지금과 같음) | F·커널 + P | S:2949·3292–3357 · SE:355 |
+| `setup_hold` | 열 직접 = `SE::hold_pressure`(T4) ∧ `tick_rvol >= anticipatory_rvol_min` | Bool | 확인 TF · SESSION.ACTIVITY | `confirm_bars`(3) | 완료 봉 | skip(RVOL 없음 → 거짓 + `unjudged`, 지금과 같음) | F·커널 + P | S:2949·3292–3357 · SE:355 |
 | `setup_x_broken` | 열 직접 = `SE::x_broken`: ready 이후 D1 종가·10⁴ < X·(10⁴−b) ∨ 트리거 TF 저가 ≤ H | Bool | D1 + ready 이후 레인 | — | 완료 봉 | hold · 레인이 ready 를 못 덮음 `INPUT_PARTIAL{lake_d1}` | F·커널 | SE:213–235 · S:3423 |
 | `mom_fire` | 열 직접 = `PE` MOM: 닻(관측 − TF 폭) 이후 봉 종가 ≥ E | Bool | 능력 TF | 1 | 완료 봉 | hold | F·커널 | S:2997–3120 · PE:271 |
 | `chase_ok` | `trigger_close <= chase_line` · L `chase_line = ⌊chase_anchor·(10⁴+chase_bp)/10⁴⌋`, L `chase_anchor` = E, PB-BRK-PB 는 `E + ⌊scenario_atr/2⌋`(D8 — 계획 `chase_anchor` P:4445 와 커널 `chase_gate` 가 같은 앵커)(chase_bp = P 규칙 원형 300/150/100, T4 0) — 시장성 규칙만 | Fixed | 트리거 TF | 1 | 완료 봉 | hold | F + L + P | PE:299–328 (`chase_limit` OP:114 와 같은 앵커·상한 — de M13) |
@@ -91,7 +95,7 @@
 | 술어 | 정의 | 제공 | 메모 |
 |---|---|---|---|
 | `close_unexplained_by_basis` | `holding_qty_mismatch OR print_outside_daily_limit OR print_split_shape` | S(`holding_qty_mismatch`: 이번 세션 브로커 보유 ≠ lot 수량, 비율 항 ≤ 1000) + F(`print_outside_daily_limit` KR: 직전 세션 종가 대비 제한폭 밖 · `print_split_shape` US: 체결/직전 종가가 분할 모양 ±2 % ∧ \|비−1\| ≥ 0.2) | 첫 체결이 이번 세션이면 판단 안 함(S). US 보유 대기 30 s 는 S. M:9603–9720 · PLM:135(f64 — §5 V6) |
-| `forecast_lean_exit` · `forecast_lean_add` · `forecast_axes_ge` | 판단 층 수준 함수 `exit_forecast`(stock-position FC:418) 의 결과 | **판단 층(L)**, 입력 F 열: `day_range_pos`(트리거 TF 당일 봉) · `rsi14_d1`(오늘 전 D1, 80 일) · `rvol_session` · `vwap_turnover_session`(Healthy 만) · `regime_score` · `sector_score` | 상태 입력(avg·risk·hw·X·below_streak)이 섞여 F 가 아니다. 축이 없으면 세지 않음(지금과 같음) → U 없음 |
+| `forecast_lean_exit` · `forecast_lean_add` · `forecast_axes_ge` | 판단 층 수준 함수 `exit_forecast`(stock-position FC:418) 의 결과 | **판단 층(L)**, 입력 F 열: `day_range_pos`(트리거 TF 당일 봉) · `rsi14_d1`(오늘 전 D1, 80 일) · `tick_rvol` · `vwap_turnover_session`(Healthy 만) · `regime_score` · `sector_score` | 상태 입력(avg·risk·hw·X·below_streak)이 섞여 F 가 아니다. 축이 없으면 세지 않음(지금과 같음) → U 없음 |
 | `detection_live` | 열 직접: 발견 사실 HEALTHY ∧ `breakout_detected` ∧ level > 0 ∧ 알려진 탐지기 ∧ 0 < detected_at ≤ occurred | F | U = 사실 읽기 실패 → hold(`BREAKOUT_UNREADABLE`·`SETUPS_UNREADABLE` 별칭). D:760–968 |
 | `candidate_open_for_identity` | 후보 원장의 최신 epoch 상태 | **S(de 로 옮김 제안)** | 후보 기록(런타임 상태)을 읽는다 — 특징이 아님. D:1069–1096 |
 | `adverse_disclosure` | 열 직접 = `disclosure::exit_trigger_polled`(진입일 이후 ∪ 진입 뒤 폴링, 청산 범주 6 — 합병 원인 3분할 반영) | F·커널 + S(`entry_date`) | U = 공시 원천 모름(`ExitTrigger::Unknown`) — 지금은 조용히 발화 안 함 → skip+note(보호 — `protective_skip_basis` 같음) `INPUT_STALE{disclosures}`. SD:391–447·792 · HD:364 |
@@ -101,7 +105,7 @@
 | id | 무엇 | 지금 갈래 | 정본 제안 | 차이 |
 |---|---|---|---|---|
 | V1 | X·띠 버퍼선 `·(10⁴−b)` | 정확 i128 비교(M:5704·13452, SE:213) vs 내림 후 비교(INV:166 `ret_p3`, M:5882 `x_band`) | 수준 함수 하나: 엄격 `<` 와 짝이면 올림(정확식과 같음), `max(X, …)` 처럼 수준값이면 내림 — 쓰임마다 방향을 이름에 박음 | INV:166 경계에서 1 raw 단위 |
-| V2 | "0.5·ATR" | 관리 = 가장 가까운 반올림 ATR 의 내림(M:5154) · 진입 = 쿠션 역산 ATR 의 ⌊/2⌋(PE:239) · 팩토리 올림(V2F:443) · INV 올림(INV:100) | ATR 원천은 둘로 이름을 나눔: `d1_atr14`(F, 살아 있는 값) / `scenario_atr`(S, 시나리오 쿠션에 고정). 반올림은 쓰임마다 방향을 수준 함수 이름에 | 원천이 다른 것은 뜻이 다름(합치지 않음), 같은 원천 안의 내림/올림 차이는 경계 1 raw |
+| V2 | "0.5·ATR" | 관리 = 가장 가까운 반올림 ATR 의 내림(M:5154) · 진입 = 쿠션 역산 ATR 의 ⌊/2⌋(PE:239) · 팩토리 올림(V2F:443) · INV 올림(INV:100) | ATR 원천은 둘로 이름을 나눔: `atr_14`(F, 살아 있는 값) / `scenario_atr`(S, 시나리오 쿠션에 고정). 반올림은 쓰임마다 방향을 수준 함수 이름에 | 원천이 다른 것은 뜻이 다름(합치지 않음), 같은 원천 안의 내림/올림 차이는 경계 1 raw |
 | V3 | BRK-PB 되찾기 | 관리(pivot±⌊ATR/2⌋, 최신 M5) vs 진입(E 위 D1 종가 뒤, 띠 = E+⌊atr/2⌋, 바닥 = X, 아무 봉) | 두 술어로 이름을 나눔: `brk_pb_reclaim`(관리, F·커널) / 진입 쪽은 `setup_fire`(Rule::BrkPb) 안 | 뜻이 다름 — 합치지 않음 |
 | V4 | 세션 RVOL | 관리 = 지금 세션·품질·available 거름, f64 비교 · 스캔 = 거름 없음, 정수 비교 | 관리 쪽 거름 + 정수(가드 언어 `normalize_to`) | 스캔이 장 초반 직전 세션 값을 읽던 경우만 달라짐 |
 | V5 | MFE R | PM = 체결 뒤 최고가(hw) 기준 ⌊⌋ ≥ · 불타기 = mark 기준 at_or_above · giveback = mark 기준 strictly_above · FC = f64 | 두 특징: `high_since_fill` / `mark` — 술어도 둘(`mfe_r_ge` hw, `mark_r_ge` mark) | 뜻이 다름(합치지 않음) |
@@ -110,7 +114,7 @@
 | V8 | 스윙 저점 | 프랙탈 k=2(M:4960·5062, MS:371; H1 은 `end > fill`, M15·M3 은 `start ≥ fill`) vs ATR 지그재그(IM:410, MOM X) | 두 특징으로 이름을 나눔(`swing_low_fractal`, `swing_low_zigzag`); 프랙탈의 닻 비교는 하나(`start ≥ fill`)로 — H1 은 차이 기록 | H1 닻 경계 봉 하나 |
 | V9 | VWAP | HLC/3 가중(IM:196·IL:125·daily.rs:744 f64, level_engine.rs:770 i128) vs 거래대금/거래량(M:6132·9708 f64) | 두 특징: `vwap_hlc3_session`(정수 반올림 하나 — level_engine 식) / `vwap_turnover_session` | HLC/3 의 f64 세 곳 → 정수 하나: 마지막 자리 차이 |
 | V10 | 세션 창 | 하드코딩 분(ET:276–322, 조기 폐장 무시) · 달력 기반 다수 · SESSION.ACTIVITY 현재 세션 판정 두 벌(S:2559·M:9779) | 달력 세션 API 하나 + 현재 세션 판정 하나(M:9779 식) | 조기 폐장일에만 연장 세션 경계가 달라짐 |
-| V11 | SMA·EMA·ATR 커널 | SMA 5 벌(IND:360·pyf.rs:111·setups.rs:695·regime.rs:643·SG:180), EMA 2(IND:428·setups.rs:703), ATR 커널 4(IND:139·pyf.rs:138·setups.rs:719·IM:385 래퍼) + 가격 변환 9 곳 | 커널 하나씩(IND), 가격 변환은 특징 열 하나(`d1_atr14` 등)에서 한 번 | pyf 의 Python 식 합(`py_sum`)은 스크린 골든·Python 일치 시험이 핀 — 그 시험 유지가 조건(합칠 때 그 시험으로 같음 확인) |
+| V11 | SMA·EMA·ATR 커널 | SMA 5 벌(IND:360·pyf.rs:111·setups.rs:695·regime.rs:643·SG:180), EMA 2(IND:428·setups.rs:703), ATR 커널 4(IND:139·pyf.rs:138·setups.rs:719·IM:385 래퍼) + 가격 변환 9 곳 | 커널 하나씩(IND), 가격 변환은 특징 열 하나(`atr_14` 등)에서 한 번 | pyf 의 Python 식 합(`py_sum`)은 스크린 골든·Python 일치 시험이 핀 — 그 시험 유지가 조건(합칠 때 그 시험으로 같음 확인) |
 
 ## 6. 정한 것 (de 19631e6c6·628f2563e, 리드 2026-10-14)
 
