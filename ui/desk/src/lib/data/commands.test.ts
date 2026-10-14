@@ -189,6 +189,9 @@ describe('order ended causes', () => {
     expect(orderEndedOf('CANCEL_PENDING: desk-abc12345 is cancelling it')).toEqual({ kind: 'PENDING' });
     expect(orderEndedOf('ORDER_UNKNOWN: no intent i-9')).toEqual({ kind: 'UNKNOWN' });
     expect(orderEndedOf('KILL_RESTING_BUY: the system withdraws the order')).toEqual({ kind: 'WITHDRAWN', reason: 'KILL_RESTING_BUY' });
+    // execd 의 자체 취소(시스템 관리가 묻지 않은 취소)도 시스템이 거두는 쪽, 사람의 취소 사유는 다른 명령이 진행 중.
+    expect(orderEndedOf('CANCEL_IN_FLIGHT: the system withdraws the order')).toEqual({ kind: 'WITHDRAWN', reason: 'CANCEL_IN_FLIGHT' });
+    expect(orderEndedOf('HUMAN_CANCEL: desk-abc12345')).toEqual({ kind: 'PENDING' });
   });
 
   it('takes the inner cause of a nested one', () => {

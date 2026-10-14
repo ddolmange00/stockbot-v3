@@ -19,8 +19,8 @@
 //!   recorded), actor binding and the runtime's own refusal are the
 //!   `stock-surface` kernel's and the runtime's — this module re-implements
 //!   none of them and reports what the ledger wrote.
-//! * **Brakes, their two manual releases, a live account's ON / OFF and a held
-//!   lot's stop raise only.**
+//! * **Brakes, their two manual releases, a live account's ON / OFF, a held
+//!   lot's stop raise and a person's cancel / correction of their order only.**
 //!   [`OFFERED`] is five risk-reducing kinds (engage the kill switch, pause new
 //!   risk, request a reconcile, drain, stop), the two risk-increasing manual
 //!   releases `STRATEGY.md` §8 asks for (`KILL_RELEASE`, `RESUME_NEW_RISK`),
@@ -40,7 +40,12 @@
 //!   lot, addressed to the order account that holds it ([`ON_ORDER_ACCOUNTS`]):
 //!   its new stop alone, at the market's price scale — raise-only is the
 //!   runner's to judge, and a moved revision passes it as it passes every brake.
-//!   No order, no other position command (`ADD`, `REDUCE`, `EXIT`), no
+//!   `ORDER_CANCEL` and `ORDER_MODIFY` (§9-3 U8, de 78079c97a) name a person's
+//!   working order (`ORDER:<intent>`) and the order account that holds it; both
+//!   are risk increases — all five axes, the account's control revision the
+//!   operator saw, offered only while the runtime is confirmed running
+//!   ([`release_block`]). The runtime takes only a person's working order.
+//!   No new order, no other position command (`ADD`, `REDUCE`, `EXIT`), no
 //!   `NEW_ENTRY`, no mode, env or configuration change can be expressed in a
 //!   request body.
 //! * **Browser safety.** Every request already names a loopback `Host`
@@ -123,7 +128,7 @@ pub const HISTORY: usize = 20;
 /// [`OFFERED`] with the runtime's arms for them). A live account's ON and OFF
 /// ([`Gate::live_rows`]) and a held lot's stop raise ([`Gate::order_rows`]) are
 /// on its row already.
-const ORDERS_NOT_OFFERED: &str = "주문 명령은 아직 받지 않음 — 러너가 사람 주문(신규 진입 · 추가 · 줄이기 · 청산 · 정정 · 취소)을 처리하게 된 뒤 열림";
+const ORDERS_NOT_OFFERED: &str = "주문 명령은 아직 받지 않음 — 러너가 사람 주문(신규 진입 · 추가 · 줄이기 · 청산)을 처리하게 된 뒤 열림";
 /// The id prefix of a desk command (stockctl's are `stockctl-…`).
 pub const ID_PREFIX: &str = "desk-";
 /// How long one `stock-human` run may take before it is stopped.
@@ -145,11 +150,16 @@ const RESUME_NEW_RISK: HumanCommandKind =
 const LIVE_ENABLE: HumanCommandKind = HumanCommandKind::RiskIncreasing(RiskIncreasing::LiveEnable);
 const LIVE_DISABLE: HumanCommandKind = HumanCommandKind::RiskReducing(RiskReducing::LiveDisable);
 const STOP_RAISE: HumanCommandKind = HumanCommandKind::RiskReducing(RiskReducing::StopRaise);
+const ORDER_CANCEL: HumanCommandKind =
+    HumanCommandKind::RiskIncreasing(RiskIncreasing::OrderCancel);
+const ORDER_MODIFY: HumanCommandKind =
+    HumanCommandKind::RiskIncreasing(RiskIncreasing::OrderModify);
 
 /// The only kinds a POST may name: five brakes, the two manual releases, a
-/// live account's ON / OFF and a held lot's stop raise (IMP-60 §4 — the risk
-/// increases with every axis, the brakes with an actor).
-pub const OFFERED: [HumanCommandKind; 10] = [
+/// live account's ON / OFF, a held lot's stop raise and a person's cancel /
+/// correction of their order (IMP-60 §4 — the risk increases with every axis,
+/// the brakes with an actor).
+pub const OFFERED: [HumanCommandKind; 12] = [
     KILL_ACTIVATE,
     PAUSE_NEW_RISK,
     REQUEST_RECONCILE,
@@ -160,6 +170,8 @@ pub const OFFERED: [HumanCommandKind; 10] = [
     LIVE_ENABLE,
     LIVE_DISABLE,
     STOP_RAISE,
+    ORDER_CANCEL,
+    ORDER_MODIFY,
 ];
 
 /// The two manual releases [`OFFERED`] holds.
@@ -167,7 +179,13 @@ const RELEASES: [HumanCommandKind; 2] = [KILL_RELEASE, RESUME_NEW_RISK];
 
 /// Every risk-increasing kind [`OFFERED`] holds — sent only against the
 /// revision the operator saw, with all five axes.
-const INCREASES: [HumanCommandKind; 3] = [KILL_RELEASE, RESUME_NEW_RISK, LIVE_ENABLE];
+const INCREASES: [HumanCommandKind; 5] = [
+    KILL_RELEASE,
+    RESUME_NEW_RISK,
+    LIVE_ENABLE,
+    ORDER_CANCEL,
+    ORDER_MODIFY,
+];
 
 /// A live account's ON and OFF (§9-2): addressed to a `LIVE` order account,
 /// never a market's.
@@ -176,8 +194,9 @@ const LIVE_SWITCHES: [HumanCommandKind; 2] = [LIVE_ENABLE, LIVE_DISABLE];
 /// The kinds [`OFFERED`] holds that act on a held lot or an order rather than
 /// on an account (§9-6): addressed to the order account that holds it (never a
 /// `SYSTEM` target) and judged on that account ([`Gate::order_block`]), never
-/// on its market's. Today the stop raise, a brake (§9-3).
-const ON_ORDER_ACCOUNTS: [HumanCommandKind; 1] = [STOP_RAISE];
+/// on its market's: the stop raise, a brake, and a person's cancel and
+/// correction of their order, risk increases (§9-3).
+const ON_ORDER_ACCOUNTS: [HumanCommandKind; 3] = [STOP_RAISE, ORDER_CANCEL, ORDER_MODIFY];
 
 // ── configuration ────────────────────────────────────────────────────────────
 
@@ -1198,7 +1217,8 @@ fn runtime_notice(now: &Now) -> Option<String> {
 }
 
 /// The block of a risk increase — a manual release (`KILL_RELEASE`,
-/// `RESUME_NEW_RISK`) or a live account's ON (`LIVE_ENABLE`) — on `account`.
+/// `RESUME_NEW_RISK`), a live account's ON (`LIVE_ENABLE`) or a person's cancel
+/// / correction of their order (`ORDER_CANCEL`, `ORDER_MODIFY`) — on `account`.
 /// It adds risk, so — unlike a brake — it is offered only on what this read
 /// can confirm: the runtime's rows read now and readable, the runtime running
 /// and not shutting down, and, for a release, the state the runtime itself
@@ -1206,10 +1226,11 @@ fn runtime_notice(now: &Now) -> Option<String> {
 /// engaged kill; a resume only under a pause with the kill off — a kill
 /// release keeps the pause the kill carried).
 fn release_block(kind: HumanCommandKind, account: &str, now: &Now) -> Option<Block> {
-    let what = if kind == LIVE_ENABLE {
-        "실거래 켜기"
-    } else {
-        "해제·재개"
+    let what = match kind {
+        LIVE_ENABLE => "실거래 켜기",
+        ORDER_CANCEL => "주문 취소",
+        ORDER_MODIFY => "주문 정정",
+        _ => "해제·재개",
     };
     let view = match (now.control(account), &now.db_reason) {
         (Some(view), None) => view,
@@ -1498,10 +1519,13 @@ impl Gate {
 
     /// The block of a lot's or an order's kind ([`ON_ORDER_ACCOUNTS`]) on the
     /// order account `account` (`None` = it may be sent), judged on that
-    /// account itself (§9-6), never on its market's. Today the stop raise, a
-    /// brake on one lot (§9-3): neither the runtime's health nor a kill, a
-    /// pause or an OFF live account holds it back — only control rows the
-    /// runtime cannot read, which it refuses every command against.
+    /// account itself (§9-6), never on its market's. The stop raise is a brake
+    /// on one lot (§9-3): neither the runtime's health nor a kill, a pause or an
+    /// OFF live account holds it back — only control rows the runtime cannot
+    /// read, which it refuses every command against. A person's cancel or
+    /// correction is a risk increase: offered only on what [`release_block`]
+    /// confirms — the rows read now and readable, the runtime running and not
+    /// shutting down — and sent only against the revision the operator saw.
     fn order_block(&self, kind: HumanCommandKind, account: &str, now: &Now) -> Option<Block> {
         if let Some(off) = self.off() {
             return Some(Block::NotAllowed(off));
@@ -1518,6 +1542,9 @@ impl Gate {
                 "계좌 {account} 는 배포가 선언한 주문 계좌가 아님 — 보유 로트 · 주문 명령은 주문 계좌에만"
             )));
         }
+        if INCREASES.contains(&kind) {
+            return release_block(kind, account, now);
+        }
         match now.control(account) {
             Some(ControlView::Unreadable(why)) => Some(Block::NotAllowed(format!(
                 "{UNREADABLE_SAYS} — 이 명령도 러너가 거부함: {why}"
@@ -1526,15 +1553,21 @@ impl Gate {
         }
     }
 
-    /// The lot rows of the order account `account` (§9-6): today a held lot's
-    /// stop raise, a brake, with the runtime's health notice.
+    /// The lot and order rows of the order account `account` (§9-6): a held
+    /// lot's stop raise, a brake, with the runtime's health notice; a person's
+    /// cancel and correction, risk increases offered only on a runtime
+    /// confirmed running, so no notice.
     fn order_rows(&self, account: &str, now: &Now) -> Vec<Value> {
         let health = runtime_notice(now);
         ON_ORDER_ACCOUNTS
             .iter()
             .map(|kind| {
                 let block = self.order_block(*kind, account, now);
-                let notice = health.clone().filter(|_| block.is_none());
+                let notice = if INCREASES.contains(kind) {
+                    None
+                } else {
+                    health.clone().filter(|_| block.is_none())
+                };
                 command_row_value(*kind, block.as_ref(), notice)
             })
             .collect()
@@ -1806,6 +1839,9 @@ fn command_row_value(
         ),
         _ if kind == LIVE_ENABLE => blank::not_applicable(
             "실거래 켜기에는 러너 상태 주의를 붙이지 않음 — 켜기는 러너 가동이 확인될 때만 열림",
+        ),
+        _ if INCREASES.contains(&kind) => blank::not_applicable(
+            "위험을 늘리는 명령에는 러너 상태 주의를 붙이지 않음 — 러너 가동이 확인될 때만 열림",
         ),
         _ => blank::not_applicable("러너 상태 주의 없음 — 러너가 정상 가동으로 읽힘"),
     });
@@ -3460,10 +3496,13 @@ mod tests {
             config.addressable(LIVE_DISABLE),
             names(&["KR-SHADOW-1", "KR-LIVE-1"])
         );
-        assert_eq!(
-            config.addressable(STOP_RAISE),
-            names(&["KR-SHADOW-1", "KR-PAPER-1", "KR-LIVE-1"])
-        );
+        for kind in ON_ORDER_ACCOUNTS {
+            assert_eq!(
+                config.addressable(kind),
+                names(&["KR-SHADOW-1", "KR-PAPER-1", "KR-LIVE-1"]),
+                "{kind}"
+            );
+        }
     }
 
     #[test]
@@ -3487,6 +3526,15 @@ mod tests {
         // A held lot's stop raise is a brake on that lot, addressed to the order
         // account that holds it.
         assert!(STOP_RAISE.fail_safe_when_stale());
+        // A person's cancel and correction (§9-3 U8): risk increases on the order
+        // account that holds the order.
+        for kind in [ORDER_CANCEL, ORDER_MODIFY] {
+            assert!(
+                INCREASES.contains(&kind) && !kind.fail_safe_when_stale(),
+                "{kind}"
+            );
+            assert_eq!(target_kind_of(kind.code()), EntityKind::Order, "{kind}");
+        }
         for kind in ON_ORDER_ACCOUNTS {
             assert!(OFFERED.contains(&kind), "{kind}");
             assert_ne!(target_kind_of(kind.code()), EntityKind::System, "{kind}");

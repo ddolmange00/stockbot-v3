@@ -6,7 +6,8 @@
    * - 취소 = `ORDER_CANCEL`(대상 ORDER), 정정 = `ORDER_MODIFY {qty?, limit_price?}` — 둘 다 위험 증가 갈래: 다섯 축, 화면이 본 계좌
    *   revision 이 낡으면 서버가 거절한다. 보낼 수 있나는 서버 계좌 줄의 그 명령 칸만 본다(서버가 내놓기 전에는 그 까닭으로 잠김).
    * - 정정은 원주문 취소 뒤 새 주문: 확정 전에 대기 순서를 잃는다는 것과 새 주문이 거부되면 주문이 없어진다는 것을 먼저 말한다.
-   *   꺼진 실거래 계좌에서는 새 주문이 나가지 못해 원주문만 사라지므로 정정을 잠근다(취소는 켜짐과 무관).
+   *   꺼진 실거래 계좌에서 매수 정정은 새 매수가 나가지 못해(러너는 꺼진 계좌에 새 위험을 내지 않는다) 원주문만 사라지므로 잠근다.
+   *   매도 정정은 관리(보호 매도)로 다시 나가 켜짐과 무관하고, 취소도 켜짐과 무관(de 78079c97a).
    * - 확정: Shadow · 모의 = 버튼, 실거래 = 밀어서 확정. 결과는 영수증(서버 phase · 러너의 처리 말)만 따른다 — 취소됐다고 미리 지우지 않는다.
    * - 정정의 금액 재확인(D7, 리드 10-15): 원래 금액을 확인한 것이지 새 금액이 아니다 — 실거래에서 새 금액이 1억 원 이상이거나 화면이
    *   원화 금액을 정하지 못하면 한 번 더(`confirm_high_value`). 새 지정가가 오늘 제한폭 밖이면 보내기 전에 막는다.
@@ -94,8 +95,8 @@
     const row = acct.commands.find((c) => c.kind === pick?.action);
     if (!row) return { ok: false, why: acct.commands_blank_reason ?? '이 명령을 지금 내놓지 않음' };
     if (!row.allowed) return { ok: false, why: reasonText(row.blank_reason) };
-    if (pick.action === 'ORDER_MODIFY' && acct.lane === 'LIVE' && !liveOn) {
-      return { ok: false, why: '실거래 꺼짐 — 정정의 새 주문이 나갈 수 없어 원주문만 취소된다: 자동매매 페이지에서 켠 뒤' };
+    if (pick.action === 'ORDER_MODIFY' && picked.side === 'BUY' && acct.lane === 'LIVE' && !liveOn) {
+      return { ok: false, why: '실거래 꺼짐 — 매수 정정의 새 주문이 나갈 수 없어 원주문만 취소된다: 자동매매 페이지에서 켠 뒤' };
     }
     if (acct.revision === null) return { ok: false, why: `현재 revision 값 없음 — ${reasonText(acct.revision_blank_reason)}` };
     if (mod && !mod.ok) return { ok: false, why: mod.why };

@@ -1854,6 +1854,132 @@ async fn a_lots_stop_raise_goes_to_its_order_account_with_its_new_stop_alone() {
     running.stop().await.unwrap();
 }
 
+/// §9-3 U8 (de 78079c97a, lead 10-15): a person's cancel and correction are
+/// offered on the order account's row as risk increases — only on a runtime
+/// confirmed running (the stop raise beside them, a brake, is offered either
+/// way), sent only against the account's control revision the operator saw,
+/// with no runtime health notice; a correction names what it changes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_cancel_and_correction_are_risk_increases_on_their_order_account() {
+    let terms = LiveDeclared {
+        venue: "TOSS".into(),
+        declaration_sha256: "b".repeat(64),
+        cash_validity_ns: 60_000_000_000,
+    };
+    let order = |id: &str, kind: &str, revision: u64, payload: Option<Value>| {
+        let mut body = json!({
+            "command_id": id,
+            "kind": kind,
+            "target": {"kind": "ORDER", "id": "buy:CMD-1"},
+            "expected_revision": revision,
+            "reason": "주문 고침",
+            "account": LIVE_ACCOUNT,
+        });
+        if let Some(payload) = payload {
+            body["payload"] = payload;
+        }
+        body
+    };
+
+    // A runtime not confirmed running: the cancel and the correction are held
+    // back, nothing is sent; the stop raise is not.
+    let idle = fixture("order-idle", false);
+    let running = serve_with(&idle, live_config(&idle, &terms), Ok(PRINCIPAL)).await;
+    let addr = running.addr;
+    let envelope = availability(addr).await;
+    let token = token(&envelope);
+    for kind in ["ORDER_CANCEL", "ORDER_MODIFY"] {
+        let row = live_row(&envelope, kind);
+        assert_eq!(
+            (&row["allowed"], &row["block"], &row["risk_class"]),
+            (
+                &json!(false),
+                &json!("NOT_RUNNING"),
+                &json!("RISK_INCREASING")
+            ),
+            "{row}"
+        );
+    }
+    assert_eq!(live_row(&envelope, "STOP_RAISE")["allowed"], true);
+    let held = post(
+        addr,
+        &token,
+        &order("desk-ord-00000001", "ORDER_CANCEL", 0, None),
+    )
+    .await;
+    assert_eq!((held.status, held.code().as_str()), (503, "NOT_RUNNING"));
+    assert_eq!(idle.door.calls.load(Ordering::SeqCst), 0);
+    running.stop().await.unwrap();
+
+    // Running: offered without a notice; a moved revision and a correction that
+    // changes nothing are refused before the pipe; the current revision goes.
+    let fx = fixture("order-run", true);
+    let running = serve_with(&fx, live_config(&fx, &terms), Ok(PRINCIPAL)).await;
+    let addr = running.addr;
+    let envelope = availability(addr).await;
+    let token = token(&envelope);
+    for kind in ["ORDER_CANCEL", "ORDER_MODIFY"] {
+        let row = live_row(&envelope, kind);
+        assert_eq!(row["allowed"], true, "{row}");
+        assert!(row["notice"].is_null(), "{row}");
+    }
+    let revision = envelope["data"]["order_accounts"][0]["revision"]
+        .as_u64()
+        .unwrap();
+    let stale = post(
+        addr,
+        &token,
+        &order("desk-ord-00000002", "ORDER_CANCEL", revision + 7, None),
+    )
+    .await;
+    assert_eq!(
+        (stale.status, stale.code().as_str()),
+        (409, "STALE_REVISION")
+    );
+    let flag_only = post(
+        addr,
+        &token,
+        &order(
+            "desk-ord-00000003",
+            "ORDER_MODIFY",
+            revision,
+            Some(json!({"confirm_high_value": true})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        (flag_only.status, flag_only.code().as_str()),
+        (422, "DESK_ORDER_FIELD_MISSING")
+    );
+    let with_payload = post(
+        addr,
+        &token,
+        &order(
+            "desk-ord-00000004",
+            "ORDER_CANCEL",
+            revision,
+            Some(json!({"qty": "1"})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        (with_payload.status, with_payload.code().as_str()),
+        (422, "DESK_PAYLOAD_NOT_ACCEPTED")
+    );
+    assert_eq!(fx.door.calls.load(Ordering::SeqCst), 0, "nothing sent yet");
+    let sent = post(
+        addr,
+        &token,
+        &order("desk-ord-00000005", "ORDER_CANCEL", revision, None),
+    )
+    .await;
+    assert_eq!(sent.status, 202, "{}", String::from_utf8_lossy(&sent.body));
+    let receipt = settled(addr, "desk-ord-00000005").await;
+    assert_eq!(receipt["kind"], "ORDER_CANCEL", "{receipt}");
+    assert_eq!(fx.door.calls.load(Ordering::SeqCst), 1, "{receipt}");
+    running.stop().await.unwrap();
+}
+
 fn approval_rows(state: &Path) -> i64 {
     Connection::open(state.join("human.sqlite"))
         .unwrap()

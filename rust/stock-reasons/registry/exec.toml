@@ -1798,3 +1798,25 @@ severity = "critical"
 measure = ["ops_alert"]
 args = { detail = "text?" }
 name_exempt = "배포 설정 신원 고정 철자(cutover · 감사 4 격리 수정 wk/6e-livex) — 형제 PAPER_IDENTITY_MISMATCH · LIVE_IDENTITY_MISMATCH 와 같은 이름 규칙"
+
+# 사람 취소 · 정정 U8(de 78079c97a) — 시스템이 묻지 않은 취소(execd 자체 쓸기)가 이미 진행 중 · 정정한 매도의 새 주문을 관리가 붙잡음(대기).
+
+[[reason]]
+code = "CANCEL_IN_FLIGHT"
+ko = "집행이 스스로 이 주문을 취소하는 중 — 정정하지 않음"
+detail = "러너 관리가 요청하지 않은 취소(집행의 자체 정리)가 이미 진행 중이다 — 시스템이 거두는 주문은 다시 내지 않는다"
+kind = "refuse"
+severity = "info"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 취소 · 정정의 원인 철자(de 78079c97a U8 · 리드 10-15) — 원인은 `코드: 설명`, 형제 CANCEL_PENDING · ORDER_UNKNOWN"
+
+[[reason]]
+code = "SELL_HELD"
+ko = "정정한 매도의 새 주문을 러너 관리가 붙잡고 있음"
+detail = "보유분의 보류 사유가 그 까닭이다 — 풀리면 나가고, 정정의 시한 안에 풀리지 않으면 주문이 없어진다"
+kind = "wait"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 취소 · 정정의 원인 철자(de 78079c97a U8 · 리드 10-15) — 원인은 `코드: 설명`, 형제 CANCEL_PENDING · ORDER_UNKNOWN"
