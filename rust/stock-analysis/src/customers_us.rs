@@ -24,11 +24,13 @@
 //!   benchmark only (revenue for a customer, purchases for a supplier); a share of receivables
 //!   stays in the locators. Among a counterparty's facts of one period, one without other
 //!   dimensions (a segment, a related party) is preferred.
-//! * Resolution ([`Registry`]): a named counterparty whose normalized name ([`name_key`]) is
-//!   exactly one SEC filer's in the `sec_company_tickers` reference is `sec:<cik>`, its instrument
-//!   when the filer has exactly one; two filers = ambiguous, none = `name:<as written>`. An
-//!   anonymous party is `anonymous:<filer cik>/<member>`. The filer itself is not its own
-//!   counterparty.
+//! * Resolution ([`Registry`]): a named counterparty whose name key ([`name_key`]: legal forms
+//!   dropped) is exactly one SEC filer's in the `sec_company_tickers` reference is `sec:<cik>`
+//!   (`resolved_by` `EXACT`), its instrument when the filer has exactly one; two filers =
+//!   ambiguous. With none, the normalized key ([`loose_key`]: also `COM`, `HOLDINGS`, `GROUP` —
+//!   `Amazon` = `AMAZON COM INC`) of exactly one filer resolves it (`NORMALIZED_UNIQUE`); two or
+//!   more, or none, leave `name:<as written>` with the count (`candidates`). An anonymous party
+//!   is `anonymous:<filer cik>/<member>`. The filer itself is not its own counterparty.
 //! * Naming (`named_by` = [`NAMED_BY`], lead 2026-10-15 — it links two statements of the same
 //!   filing, it invents nothing): the fetcher also keeps the filing's sentences that state a share
 //!   and speak of a customer or supplier ([`statements`]). An anonymous party's tagged share that
@@ -535,10 +537,33 @@ pub fn decimal(raw: i64, scale: u8) -> String {
     format!("{}{whole}.{fraction}", if raw < 0 { "-" } else { "" })
 }
 
-/// A company name's comparison key: upper case, a trailing `and (its) affiliates / subsidiaries`
-/// and corporate suffix (`Inc`, `Corp`, `Co`, `Ltd` …) dropped, letters and digits only
-/// (`Walmart Inc. and Affiliates` → `WALMART`, `AMAZON COM INC` → `AMAZONCOM`).
-pub fn name_key(name: &str) -> String {
+/// Legal forms a name key drops at its end ([`name_key`]).
+const LEGAL_TAILS: [&str; 15] = [
+    "INC",
+    "INCORPORATED",
+    "CORP",
+    "CORPORATION",
+    "CO",
+    "COMPANY",
+    "LTD",
+    "LIMITED",
+    "LLC",
+    "PLC",
+    "LP",
+    "NV",
+    "SA",
+    "AG",
+    "SE",
+];
+
+/// What the normalized key ([`loose_key`]) also drops at its end: domain and holding words
+/// (lead 2026-10-15).
+const LOOSE_TAILS: [&str; 4] = ["COM", "HOLDINGS", "HOLDING", "GROUP"];
+
+/// A name's words for a key: upper case, `&` as `AND`, a trailing `and (its) affiliates /
+/// subsidiaries` dropped, then trailing words of `tails` while more than one is left, then a
+/// leading `THE`; letters and digits only.
+fn key_words(name: &str, tails: &[&str]) -> String {
     let upper = name.to_ascii_uppercase().replace('&', " AND ");
     let mut words: Vec<&str> = upper
         .split(|c: char| !c.is_ascii_alphanumeric())
@@ -561,26 +586,7 @@ pub fn name_key(name: &str) -> String {
     {
         words.truncate(at);
     }
-    while words.len() > 1
-        && matches!(
-            *words.last().unwrap_or(&""),
-            "INC"
-                | "INCORPORATED"
-                | "CORP"
-                | "CORPORATION"
-                | "CO"
-                | "COMPANY"
-                | "LTD"
-                | "LIMITED"
-                | "LLC"
-                | "PLC"
-                | "LP"
-                | "NV"
-                | "SA"
-                | "AG"
-                | "SE"
-        )
-    {
+    while words.len() > 1 && tails.contains(words.last().unwrap_or(&"")) {
         words.pop();
     }
     if words.first() == Some(&"THE") && words.len() > 1 {
@@ -589,23 +595,45 @@ pub fn name_key(name: &str) -> String {
     words.concat()
 }
 
-/// The SEC filers by name key ([`name_key`]), and each filer's instruments and tickers.
+/// A company name's comparison key: upper case, a trailing `and (its) affiliates / subsidiaries`
+/// and legal form (`Inc`, `Corp`, `Co`, `Ltd` …) dropped, letters and digits only
+/// (`Walmart Inc. and Affiliates` → `WALMART`, `AMAZON COM INC` → `AMAZONCOM`).
+pub fn name_key(name: &str) -> String {
+    key_words(name, &LEGAL_TAILS)
+}
+
+/// The normalized key, looser: also domain and holding words (`COM`, `HOLDINGS`, `GROUP`) at
+/// the end (`AMAZON COM INC` → `AMAZON`, `Amazon` → `AMAZON`).
+pub fn loose_key(name: &str) -> String {
+    let tails: Vec<&str> = LEGAL_TAILS.iter().chain(&LOOSE_TAILS).copied().collect();
+    key_words(name, &tails)
+}
+
+/// The SEC filers by name key ([`name_key`]) and by normalized key ([`loose_key`]), and each
+/// filer's instruments and tickers.
 #[derive(Clone, Debug, Default)]
 pub struct Registry {
     by_key: HashMap<String, Vec<i64>>,
+    by_loose: HashMap<String, Vec<i64>>,
     instruments: HashMap<i64, Vec<String>>,
     tickers: HashMap<i64, Vec<String>>,
 }
 
+/// The `resolved_by` of a name whose key is one filer's.
+pub const RESOLVED_EXACT: &str = "EXACT";
+/// The `resolved_by` of a name whose normalized key alone is one filer's.
+pub const RESOLVED_NORMALIZED: &str = "NORMALIZED_UNIQUE";
+
 /// How a named counterparty resolved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Resolved {
-    /// One filer: its CIK and instruments.
-    Filer(i64, Vec<String>),
-    /// Several filers share the name.
-    Ambiguous,
-    /// No filer of the name.
-    Unknown,
+    /// One filer: its CIK, instruments, and how ([`RESOLVED_EXACT`], [`RESOLVED_NORMALIZED`]).
+    Filer(i64, Vec<String>, &'static str),
+    /// Several filers share the name's key: how many.
+    Ambiguous(usize),
+    /// No filer has the key; how many share the normalized key (0, or 2 and more — never
+    /// chosen).
+    Unknown(usize),
 }
 
 impl Registry {
@@ -630,11 +658,15 @@ impl Registry {
                     held.push(ticker);
                 }
             }
-            let key = name_key(&name);
-            if !key.is_empty() {
-                let ciks = registry.by_key.entry(key).or_default();
-                if !ciks.contains(&cik) {
-                    ciks.push(cik);
+            for (key, map) in [
+                (name_key(&name), &mut registry.by_key),
+                (loose_key(&name), &mut registry.by_loose),
+            ] {
+                if !key.is_empty() {
+                    let ciks = map.entry(key).or_default();
+                    if !ciks.contains(&cik) {
+                        ciks.push(cik);
+                    }
                 }
             }
             let held = registry.instruments.entry(cik).or_default();
@@ -655,14 +687,23 @@ impl Registry {
             .unwrap_or_default()
     }
 
-    /// `name`'s filer (module doc).
+    /// `name`'s filer (module doc): its key one filer's, else its normalized key one filer's.
     pub fn resolve(&self, name: &str) -> Resolved {
+        let filer = |cik: &i64, by: &'static str| {
+            Resolved::Filer(
+                *cik,
+                self.instruments.get(cik).cloned().unwrap_or_default(),
+                by,
+            )
+        };
         match self.by_key.get(&name_key(name)).map(Vec::as_slice) {
-            Some([cik]) => {
-                Resolved::Filer(*cik, self.instruments.get(cik).cloned().unwrap_or_default())
-            }
-            Some([_, _, ..]) => Resolved::Ambiguous,
-            _ => Resolved::Unknown,
+            Some([cik]) => filer(cik, RESOLVED_EXACT),
+            Some(ciks) if ciks.len() > 1 => Resolved::Ambiguous(ciks.len()),
+            _ => match self.by_loose.get(&loose_key(name)).map(Vec::as_slice) {
+                Some([cik]) => filer(cik, RESOLVED_NORMALIZED),
+                Some(ciks) => Resolved::Unknown(ciks.len()),
+                None => Resolved::Unknown(0),
+            },
         }
     }
 }
@@ -1237,41 +1278,63 @@ fn push_edge(
         Party::Anonymous(name) => (name.clone(), true),
         Party::Group => return Pushed::Taken,
     };
-    let (dst_node, dst_cik, dst_instruments, status, reason) = if anonymous {
+    // (dst node, cik, instruments, status, resolved by, candidates, reason)
+    let (dst_node, dst_cik, dst_instruments, status, resolved_by, candidates, reason) = if anonymous
+    {
         (
             format!("anonymous:{}/{member_local}", filer.cik),
             None,
             Vec::new(),
             "ANONYMOUS",
+            None,
+            None,
             Some("공시가 이름을 밝히지 않았다".to_owned()),
         )
     } else {
         match registry.resolve(&as_written) {
-            Resolved::Filer(cik, _) if cik == filer.cik => return Pushed::Own,
-            Resolved::Filer(cik, instruments) => {
+            Resolved::Filer(cik, ..) if cik == filer.cik => return Pushed::Own,
+            Resolved::Filer(cik, instruments, by) => {
                 let status = match instruments.len() {
                     0 => "FILER_UNLISTED",
                     1 => "LISTED",
                     _ => "LISTED_SHARE_CLASSES",
                 };
-                (format!("sec:{cik}"), Some(cik), instruments, status, None)
+                (
+                    format!("sec:{cik}"),
+                    Some(cik),
+                    instruments,
+                    status,
+                    Some(by),
+                    None,
+                    None,
+                )
             }
-            Resolved::Ambiguous => (
+            Resolved::Ambiguous(n) => (
                 format!("name:{as_written}"),
                 None,
                 Vec::new(),
                 "AMBIGUOUS",
-                Some("같은 정규화 이름의 SEC 제출사가 둘 이상 — 고르지 않는다".to_owned()),
+                None,
+                Some(n),
+                Some(format!(
+                    "같은 정규화 이름의 SEC 제출사가 {n}곳 — 고르지 않는다"
+                )),
             ),
-            Resolved::Unknown => (
+            Resolved::Unknown(n) => (
                 format!("name:{as_written}"),
                 None,
                 Vec::new(),
                 "NOT_IN_REGISTRY",
-                Some(
-                    "SEC 종목 목록에 정확히 같은 이름이 없다(미국 비상장·해외·표기 차이)"
-                        .to_owned(),
-                ),
+                None,
+                Some(n),
+                Some(if n > 1 {
+                    format!(
+                        "SEC 종목 목록에 같은 이름이 없고, 법인·도메인 꼬리를 뗀 이름이 같은 제출사가 {n}곳 — 고르지 않는다"
+                    )
+                } else {
+                    "SEC 종목 목록에 같은 이름도, 법인·도메인 꼬리를 뗀 같은 이름도 없다(미국 비상장·해외·표기 차이)"
+                        .to_owned()
+                }),
             ),
         }
     };
@@ -1296,6 +1359,8 @@ fn push_edge(
             "status": status,
             "cik": dst_cik,
             "tickers": dst_cik.map(|cik| registry.tickers(cik)),
+            "resolved_by": resolved_by,
+            "candidates": candidates,
             "reason": reason,
         },
         "weight_unit": edge.weight.map(|_| "PERCENT"),

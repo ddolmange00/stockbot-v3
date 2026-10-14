@@ -216,17 +216,18 @@ fn shares_and_names() {
     ]);
     assert_eq!(
         registry.resolve("Apple"),
-        Resolved::Filer(320_193, vec!["US-000000010".to_owned()])
+        Resolved::Filer(320_193, vec!["US-000000010".to_owned()], "EXACT")
     );
     assert_eq!(
         registry.resolve("Alphabet Inc"),
         Resolved::Filer(
             1_652_044,
-            vec!["US-000000020".to_owned(), "US-000000021".to_owned()]
+            vec!["US-000000020".to_owned(), "US-000000021".to_owned()],
+            "EXACT"
         )
     );
-    assert_eq!(registry.resolve("Twin"), Resolved::Ambiguous);
-    assert_eq!(registry.resolve("Samsung"), Resolved::Unknown);
+    assert_eq!(registry.resolve("Twin"), Resolved::Ambiguous(2));
+    assert_eq!(registry.resolve("Samsung"), Resolved::Unknown(0));
 }
 
 /// The record a fixture's facts make (Qorvo's 10-K for FY2026).
@@ -503,7 +504,28 @@ fn a_group_is_named_without_splitting_its_share() {
         cik: 63_276,
         instruments: vec!["US-000000006".to_owned()],
     };
-    let (edges, skipped) = drafts(&named_record("MAT"), &filer, &Registry::default(), 7);
+    // SEC's titles as company_tickers spells them.
+    let registry = Registry::with_tickers([
+        (
+            "WALMART INC.".to_owned(),
+            104_169,
+            Some("US-000000030".to_owned()),
+            Some("WMT".to_owned()),
+        ),
+        (
+            "TARGET CORP".to_owned(),
+            27_419,
+            Some("US-000000031".to_owned()),
+            Some("TGT".to_owned()),
+        ),
+        (
+            "AMAZON COM INC".to_owned(),
+            1_018_724,
+            Some("US-000000032".to_owned()),
+            Some("AMZN".to_owned()),
+        ),
+    ]);
+    let (edges, skipped) = drafts(&named_record("MAT"), &filer, &registry, 7);
     assert_eq!(skipped.get("GROUP"), Some(&3));
     let of = |period: &str| {
         edges
@@ -512,15 +534,12 @@ fn a_group_is_named_without_splitting_its_share() {
             .map(|e| e.dst_node.as_str())
             .collect::<Vec<_>>()
     };
-    assert_eq!(
-        of("2025-12-31"),
-        ["name:Walmart", "name:Target", "name:Amazon"]
-    );
+    assert_eq!(of("2025-12-31"), ["sec:104169", "sec:27419", "sec:1018724"]);
     assert_eq!(of("2024-12-31").len(), 3);
     assert!(of("2023-12-31").is_empty());
     let walmart = edges
         .iter()
-        .find(|e| e.period == "2025-12-31" && e.dst_node == "name:Walmart")
+        .find(|e| e.period == "2025-12-31" && e.dst_node == "sec:104169")
         .expect("walmart");
     assert_eq!(walmart.weight, None);
     let attrs: Value = serde_json::from_str(&walmart.attrs_json).expect("attrs");
@@ -560,4 +579,80 @@ fn a_subject_needs_a_party_word_or_a_filer() {
         name_one(&customer, "22", "2024-12-31", &Registry::default()),
         Naming::None
     ));
+}
+
+/// Mattel's "Amazon" is no SEC title's key (`AMAZON COM INC` keys to `AMAZONCOM`), but its
+/// normalized key is exactly one filer's: AMZN, resolved by `NORMALIZED_UNIQUE`; Walmart's key is
+/// SEC's own (`EXACT`).
+#[test]
+fn a_normalized_name_resolves_when_unique() {
+    let filer = Filer {
+        cik: 63_276,
+        instruments: vec!["US-000000006".to_owned()],
+    };
+    let registry = Registry::with_tickers([
+        (
+            "WALMART INC.".to_owned(),
+            104_169,
+            Some("US-000000030".to_owned()),
+            Some("WMT".to_owned()),
+        ),
+        (
+            "AMAZON COM INC".to_owned(),
+            1_018_724,
+            Some("US-000000032".to_owned()),
+            Some("AMZN".to_owned()),
+        ),
+    ]);
+    let (edges, _) = drafts(&named_record("MAT"), &filer, &registry, 7);
+    let resolution = |dst: &str| {
+        let edge = edges
+            .iter()
+            .find(|e| e.period == "2025-12-31" && e.dst_node == dst)
+            .unwrap_or_else(|| panic!("{dst}"));
+        let attrs: Value = serde_json::from_str(&edge.attrs_json).expect("attrs");
+        attrs["resolution"].clone()
+    };
+    let amazon = resolution("sec:1018724");
+    assert_eq!(amazon["resolved_by"], "NORMALIZED_UNIQUE");
+    assert_eq!(amazon["tickers"], json!(["AMZN"]));
+    assert_eq!(amazon["status"], "LISTED");
+    assert_eq!(resolution("sec:104169")["resolved_by"], "EXACT");
+    // Target is no filer here: its name only, none sharing the normalized key.
+    let target = resolution("name:Target");
+    assert_eq!(
+        (target["status"].as_str(), target["candidates"].as_u64()),
+        (Some("NOT_IN_REGISTRY"), Some(0))
+    );
+}
+
+/// Two filers whose names differ but whose normalized keys meet leave the name unresolved, with
+/// the count.
+#[test]
+fn a_normalized_collision_stays_unresolved() {
+    let registry = Registry::new([
+        (
+            "ACME HOLDINGS INC".to_owned(),
+            1,
+            Some("US-000000041".to_owned()),
+        ),
+        (
+            "Acme Group Corp".to_owned(),
+            2,
+            Some("US-000000042".to_owned()),
+        ),
+        (
+            "Acme Holdings, Inc.".to_owned(),
+            1,
+            Some("US-000000041".to_owned()),
+        ),
+    ]);
+    assert_eq!(registry.resolve("Acme"), Resolved::Unknown(2));
+    assert_eq!(
+        registry.resolve("Acme Holdings"),
+        Resolved::Filer(1, vec!["US-000000041".to_owned()], "EXACT")
+    );
+    assert_eq!(super::loose_key("AMAZON COM INC"), "AMAZON");
+    assert_eq!(super::loose_key("Amazon.com, Inc."), "AMAZON");
+    assert_eq!(name_key("AMAZON COM INC"), "AMAZONCOM");
 }
