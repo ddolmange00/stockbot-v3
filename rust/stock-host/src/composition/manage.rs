@@ -1437,6 +1437,10 @@ pub struct AccountGates {
     /// execd's outbox takes no frame — every request that would send one is held
     /// ([`HoldReason::LiveOutboxFull`]); `None` = its frames go.
     pub frames_held: Option<String>,
+    /// A live account's declared order caps as the tick found them
+    /// ([`super::plan::LiveCaps`]): every add is held to them ([`live_add_room`]); `None` for
+    /// every other account.
+    pub live_caps: Option<super::plan::LiveCaps>,
     /// Instruments whose new risk is refused now, and why — the A11
     /// disclosure gate (`disclosure::entry_gate`) blocked or unknown. Read by
     /// a planned add only.
@@ -3467,6 +3471,8 @@ pub struct ManageRuntime {
 struct TickCash {
     at_ns: i64,
     spent: BTreeMap<String, i64>,
+    /// [`Work::live_spent`], carried from call to call of one instant.
+    live_spent: BTreeMap<String, i128>,
 }
 
 impl ManageRuntime {
@@ -4511,6 +4517,10 @@ impl ManageRuntime {
                 (Some(at), Some(tick)) if tick.at_ns == at => tick.spent.clone(),
                 _ => BTreeMap::new(),
             },
+            live_spent: match (at_ns, &self.tick_cash) {
+                (Some(at), Some(tick)) if tick.at_ns == at => tick.live_spent.clone(),
+                _ => BTreeMap::new(),
+            },
             held: BTreeSet::new(),
         };
         call(&mut work)?;
@@ -4520,12 +4530,14 @@ impl ManageRuntime {
             cursor,
             mut batch,
             cash_spent,
+            live_spent,
             ..
         } = work;
         if let Some(at_ns) = at_ns {
             self.tick_cash = Some(TickCash {
                 at_ns,
                 spent: cash_spent,
+                live_spent,
             });
         }
         batch.changed = book
@@ -4567,6 +4579,10 @@ struct Work<'p> {
     /// Cash each account's planned adds of this call reserve, notional plus
     /// fee budget: what durable admission deducts before the next buy.
     cash_spent: BTreeMap<String, i64>,
+    /// The new-risk notional each live account's adds of this instant took of the day's room
+    /// ([`AccountGates::live_caps`], `execution::live_caps`'s measure): the next add is held
+    /// to what they left.
+    live_spent: BTreeMap<String, i128>,
     /// Lots that held in the current step, recorded or not: a step that
     /// evaluated a lot and left it out ends its hold episode
     /// ([`contained`]).
@@ -9205,6 +9221,93 @@ enum AddPrefix<'d> {
 
 /// Which add [`emit_add`] sends.
 #[derive(Clone, Debug)]
+/// What a live account's declared caps leave an add ([`live_add_room`]).
+enum LiveRoom {
+    /// No caps, or the add fits them.
+    Fits,
+    /// The add goes for these shares, held to the cap named (`live_cap_order`,
+    /// `live_cap_daily`, `live_cap_ladder`).
+    Clip { shares: i64, binding: &'static str },
+    /// Less than one share: `LIVE_ORDER_NOTIONAL_CAP` / `LIVE_DAILY_NEW_RISK_CAP: …`.
+    Short(String),
+}
+
+/// What a live account's declared caps ([`AccountGates::live_caps`], `STAGE-BOUNDARIES.md`
+/// §9-1, lead 6e 10-14) leave an add of `qty` at `limit` — the venue's measure
+/// (`execution::live_caps::notional`), so no add is burned on the venue's refusal: its shares
+/// floored to the per-order cap and to the day's room the instant's earlier adds left
+/// (`spent`). A planned ladder leg of a `NON_INCREASING` plan is held, besides, to the
+/// smallest order an earlier leg of its generation was sent for: a leg a cap clipped clips
+/// the legs after it rather than letting a deeper leg buy more. Any other account's add
+/// fits.
+fn live_add_room(
+    account: &AccountGates,
+    lot: &ManagedLot,
+    planned: Option<usize>,
+    spent: i128,
+    qty: Qty,
+    limit: Price,
+) -> Result<LiveRoom, ManageError> {
+    let Some(caps) = &account.live_caps else {
+        return Ok(LiveRoom::Fits);
+    };
+    let scale = account.money_scale;
+    let per_share = crate::execution::live_caps::notional(limit, Qty::new(1, 0)?, scale)
+        .filter(|per_share| *per_share > 0)
+        .ok_or(ManageError::Internal("a live add's limit has no notional"))?;
+    let per_order = i128::from(caps.per_order.raw());
+    let room = i128::from(caps.daily_left.raw())
+        .saturating_sub(spent)
+        .max(0);
+    let (by_order, by_day) = (per_order.max(0) / per_share, room / per_share);
+    if by_order.min(by_day) < 1 {
+        let (code, what, left) = if by_order < 1 {
+            ("LIVE_ORDER_NOTIONAL_CAP", "per-order cap", per_order)
+        } else {
+            ("LIVE_DAILY_NEW_RISK_CAP", "daily new-risk cap", room)
+        };
+        return Ok(LiveRoom::Short(format!(
+            "{code}: the account's {what} leaves {left} (raw, money scale {scale}), below one share \
+             at {}",
+            limit.raw()
+        )));
+    }
+    let ladder = lot.state.ladder();
+    let by_ladder = planned
+        .and_then(|index| {
+            let rung = ladder.rung(index)?;
+            if rung.kind() != RungKind::Ladder
+                || ladder.quantities() != LadderQuantities::NonIncreasing
+            {
+                return None;
+            }
+            ladder.rungs()[..index]
+                .iter()
+                .filter(|earlier| {
+                    earlier.kind() == RungKind::Ladder && earlier.generation() == rung.generation()
+                })
+                .filter_map(|earlier| earlier.order())
+                .map(|order| i128::from(order.submitted_qty().raw()))
+                .min()
+        })
+        .unwrap_or(i128::MAX);
+    let fits = by_order.min(by_day).min(by_ladder);
+    if fits >= i128::from(qty.raw()) {
+        return Ok(LiveRoom::Fits);
+    }
+    let binding = if by_ladder < by_order.min(by_day) {
+        "live_cap_ladder"
+    } else if by_order <= by_day {
+        "live_cap_order"
+    } else {
+        "live_cap_daily"
+    };
+    Ok(LiveRoom::Clip {
+        shares: i64::try_from(fits).map_err(|_| DomainError::NumericOverflow)?,
+        binding,
+    })
+}
+
 enum AddRequest {
     /// A planned rung, by its index in the frozen plan (`AddRequested`): the
     /// reducer sizes it against what the 1R has left.
@@ -9351,6 +9454,82 @@ fn emit_add(
             },
         ));
     }
+    // §9-1 (lead 6e 10-14): a live account's add held to its declared caps ([`live_add_room`]).
+    // A clip goes for fewer shares through the reducer's own ceiling (`max_qty`; a pyramid's
+    // shares were held to them when it was sized, `pyramid_add`), recorded; under one share
+    // the add is held `ADD_REFUSED` with the cap's code and the lot is not touched.
+    let live_spent = work
+        .live_spent
+        .get(lot.account.account_id())
+        .copied()
+        .unwrap_or(0);
+    let (transition, qty, limit, rung, evidence) =
+        match live_add_room(account, lot, planned_index, live_spent, qty, limit)? {
+            LiveRoom::Fits => (transition, qty, limit, rung, evidence),
+            LiveRoom::Short(detail) => {
+                return Ok(Added::Held(
+                    HoldReason::AddRefused,
+                    Some(detail),
+                    HoldEvidence {
+                        leg: Some(rung.to_string()),
+                        intent_id: Some(intent_id),
+                        amounts: Vec::new(),
+                    },
+                ));
+            }
+            LiveRoom::Clip { shares, binding } => {
+                let capped = Qty::new(shares, 0)?;
+                let event = match planned_index {
+                    Some(index) => PositionEvent::AddRequested {
+                        ordering: retry.0.clone(),
+                        tranche_idx: index,
+                        order_id: retry.1.clone(),
+                        max_qty: Some(capped),
+                    },
+                    None => PositionEvent::PyramidRequested {
+                        ordering: retry.0.clone(),
+                        rung_id: rung.clone(),
+                        limit,
+                        qty: capped,
+                        order_id: retry.1.clone(),
+                    },
+                };
+                let next = match reduce_position(&lot.state, &event, &context, &HoldPolicy) {
+                    Ok(next) => next,
+                    Err(error) => {
+                        return Ok(Added::Held(
+                            HoldReason::AddRefused,
+                            Some(error.to_string()),
+                            HoldEvidence {
+                                leg: Some(rung.to_string()),
+                                intent_id: Some(intent_id),
+                                amounts: Vec::new(),
+                            },
+                        ));
+                    }
+                };
+                let Some((sent, sent_limit, sent_rung)) =
+                    next.intents.iter().find_map(|intent| match intent {
+                        PositionIntent::OrderIntent {
+                            side: Side::Buy,
+                            qty,
+                            limit: Some(limit),
+                            purpose: Purpose::Add,
+                            rung: Some(rung),
+                        } => Some((*qty, *limit, rung.clone())),
+                        _ => None,
+                    })
+                else {
+                    return Err(ManageError::Internal(
+                        "a live-capped add emitted no LIMIT BUY",
+                    ));
+                };
+                let mut evidence = evidence;
+                evidence.push(observation("live_cap_clipped_from_qty", qty)?);
+                evidence.push(observation(binding, Fixed::new(1, 0)?)?);
+                (next, sent, sent_limit, sent_rung, evidence)
+            }
+        };
     let notional = i128::from(qty.raw()) * i128::from(limit.raw());
     let fee = buy_fee_budget(notional, i128::from(qty.raw()), rate);
     let amount = notional + fee;
@@ -9375,7 +9554,7 @@ fn emit_add(
         }
         _ => None,
     };
-    let (transition, qty, limit, rung, _notional, fee, amount, evidence) = match capped {
+    let (transition, qty, limit, rung, notional, fee, amount, evidence) = match capped {
         Some((index, shares)) => {
             let event = PositionEvent::AddRequested {
                 ordering: retry.0,
@@ -9582,6 +9761,14 @@ fn emit_add(
         .cash_spent
         .entry(lot.account.account_id().to_owned())
         .or_insert(0) += amount;
+    if account.live_caps.is_some() {
+        let live = crate::execution::live_caps::notional(limit, qty, account.money_scale)
+            .unwrap_or(notional);
+        *work
+            .live_spent
+            .entry(lot.account.account_id().to_owned())
+            .or_insert(0) += live;
+    }
     if let Some(pm) = pm {
         work.link(&lot.account, pm);
     }
@@ -9745,6 +9932,7 @@ fn pyramid_size(
     account: &AccountGates,
     add: &PyramidBar<'_>,
     cap_ppm: Option<u32>,
+    live_shares: Option<i64>,
 ) -> Result<Sized, ManageError> {
     let limit = i128::from(add.limit.raw());
     let mut qty = i128::from(add.qty.raw());
@@ -9775,6 +9963,10 @@ fn pyramid_size(
         .get(lot.instrument())
         .map_or(0, |money| i128::from(money.raw()));
     qty = qty.min((cap - held).max(0) / limit);
+    // §9-1: a live account's caps (`live_add_room`, at least one share here).
+    if let Some(shares) = live_shares {
+        qty = qty.min(i128::from(shares));
+    }
     if qty < 1 {
         return Ok(Err((
             HoldReason::NotionalCap,

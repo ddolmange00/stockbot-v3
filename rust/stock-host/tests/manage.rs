@@ -481,6 +481,7 @@ impl Harness {
                         order_capable: true,
                         extended_orders: true,
                         frames_held: None,
+                        live_caps: None,
                     },
                 )]),
             },
@@ -8586,5 +8587,58 @@ fn a_full_live_outbox_never_holds_another_accounts_sell() {
             Cause::Rule(Rule::ProtectiveStop),
             HoldReason::LiveOutboxFull
         )]
+    );
+}
+
+/// §9-1 (lead 6e 10-14): a live account's pyramid is held to its declared caps before it is
+/// sized (`pyramid_add`): the per-order cap 46,260 (30 shares at 1,542) takes the structural add
+/// of 50 down to 30, recorded on its PM link (`live_cap_shares`, `live_cap_order`); a cap under
+/// one share refuses its sizing (g19r, `ADD_REFUSED`) and nothing is sent or withdrawn.
+#[test]
+fn a_live_accounts_pyramid_is_held_to_its_declared_caps() {
+    let caps = |per_order: i64| {
+        Some(stock_host::composition::plan::LiveCaps {
+            per_order: Money::new(per_order, 0).expect("cap"),
+            daily_left: Money::new(10_000_000, 0).expect("room"),
+        })
+    };
+    let (mut h, _) = ladder_lot("LADDER_LIVE_ADD");
+    open_gates(&mut h, INSTRUMENT);
+    add_geometry(&mut h);
+    h.account().live_caps = caps(46_260);
+    h.bar(7, 1, [1_538, 1_542, 1_536, 1_540]);
+    let add = h.bar(7, 2, [1_540, 1_544, 1_539, 1_542]);
+    let (cause, plan) = only_plan(&add);
+    assert_eq!(cause, Cause::Rule(Rule::Pyramid));
+    assert_eq!(order_of(&plan), (Side::Buy, 30, Some(1_542), Purpose::Add));
+    let pm = add
+        .links
+        .iter()
+        .find(|link| link.item.kind() == StepKind::EntryPmIntent)
+        .expect("the add's PM link");
+    assert_eq!(link_number(pm, "live_cap_shares"), Some(30));
+    assert_eq!(link_number(pm, "live_cap_order"), Some(1));
+
+    let (mut h, lot) = ladder_lot("LADDER_LIVE_NOADD");
+    open_gates(&mut h, INSTRUMENT);
+    add_geometry(&mut h);
+    h.account().live_caps = caps(1_000);
+    h.bar(7, 1, [1_538, 1_542, 1_536, 1_540]);
+    let refused = h.bar(7, 2, [1_540, 1_544, 1_539, 1_542]);
+    assert!(plans(&refused).is_empty(), "{:?}", refused.outputs);
+    assert_eq!(
+        held(&refused),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Rule(Rule::Pyramid),
+            HoldReason::AddRefused
+        )]
+    );
+    assert!(
+        details(&refused)
+            .iter()
+            .any(|(_, detail)| detail.contains("LIVE_ORDER_NOTIONAL_CAP")),
+        "{:?}",
+        details(&refused)
     );
 }

@@ -29,10 +29,10 @@ use stock_runtime::queue::PriorityClass;
 use stock_runtime::tape::NumericObservation;
 
 use super::super::{
-    AddPrefix, Added, BP, Cause, Decision, HoldEvidence, HoldReason, Judge, ManageError,
+    AddPrefix, Added, BP, Cause, Decision, HoldEvidence, HoldReason, Judge, LiveRoom, ManageError,
     ManagedLot, PyramidBar, SizedAdd, Work, actionable, cash_short, discard_rungs, emit_add,
-    feed_price, fixed_statistic, hold_evidenced, observation, pyramid_size, recaused, tape_error,
-    want_cancel,
+    feed_price, fixed_statistic, hold_evidenced, live_add_room, observation, pyramid_size,
+    recaused, tape_error, want_cancel,
 };
 use super::effect::{self, AddGated, Under, add_details};
 use super::lanes_unread;
@@ -95,10 +95,30 @@ pub(in crate::composition::manage) fn pyramid_add(
     let off_scale = add.limit.scale() != account.money_scale;
     let cap_ppm = instrument_cap_ppm(work.package(lot)?, lot, account);
     let mut refusal = None;
-    let sizing = if off_scale {
+    // §9-1 (lead 6e 10-14): a live account's caps hold the add's shares before it is sized
+    // (`live_add_room`, its projected stop then the clipped add's); under one share its sizing
+    // is refused (g19r, `ADD_REFUSED`) and nothing is withdrawn.
+    let mut live_shares = None;
+    let mut live_note = None;
+    if !off_scale {
+        let spent = work
+            .live_spent
+            .get(lot.account.account_id())
+            .copied()
+            .unwrap_or(0);
+        match live_add_room(account, lot, None, spent, add.qty, add.limit)? {
+            LiveRoom::Fits => {}
+            LiveRoom::Clip { shares, binding } => {
+                live_shares = Some(shares);
+                live_note = Some((shares, binding));
+            }
+            LiveRoom::Short(detail) => refusal = Some(detail),
+        }
+    }
+    let sizing = if off_scale || refusal.is_some() {
         None
     } else {
-        match pyramid_size(lot, judge, account, add, cap_ppm) {
+        match pyramid_size(lot, judge, account, add, cap_ppm, live_shares) {
             Ok(sizing) => Some(sizing),
             Err(error) => {
                 refusal = Some(error.to_string());
@@ -273,6 +293,10 @@ pub(in crate::composition::manage) fn pyramid_add(
             None => observation("adv_absent", Fixed::new(1, 0)?)?,
         },
     ];
+    if let Some((shares, binding)) = live_note {
+        evidence.push(observation("live_cap_shares", Fixed::new(shares, 0)?)?);
+        evidence.push(observation(binding, Fixed::new(1, 0)?)?);
+    }
     if let Some(code) = add.trigger.as_deref() {
         evidence.push(
             NumericObservation::new(
