@@ -352,6 +352,9 @@ def test_compute_valuation_derives_per_and_leaves_pbr_missing() -> None:
     assert round(val.per, 4) == round(70100.0 / 5500.0, 4)  # PER = 완료 종가 / 최근 연간 EPS
     assert val.eps == 5500.0
     assert val.pbr is None and val.bps is None  # 상장주식수 미배선 — 지어내지 않고 None
+    # 빈 지표마다 기준의 원인이 그대로 실린다(데스크가 다시 추리하지 않음).
+    gaps = {metric: code for metric, code, _detail in val.basis_gaps}
+    assert gaps == {"pbr": "SHARES_MISSING", "bps": "SHARES_MISSING"}
     assert val.price_revision == "krx:005930:2026-07-29"  # 완료 일봉 시계열 provenance
     assert val.as_of == "2026-07-29T06:30:00+00:00"       # 그 종가가 확정된 시각
     assert val.fundamentals_revision == "kis:005930:202512"
@@ -1653,13 +1656,32 @@ def test_su4_kr_005930_and_005380_economic_metrics_do_not_regress() -> None:
 
 
 def test_valuation_cross_check_fields_travel_together():
+    base = {
+        "as_of": "2026-07-30T00:00:00+00:00", "price": 70_100.0,
+        "price_revision": "krx:005930:2026-07-29", "fundamentals_revision": "kis:005930:202512",
+    }
+    # 참고 값은 혼자 선다(이 PBR 이 비어도).
+    assert ValuationSnapshot(**base, kis_reference_pbr=1.0).kis_reference_pbr == 1.0
     with pytest.raises(CompanyAnalysisContractError):
-        ValuationSnapshot(
-            as_of="2026-07-30T00:00:00+00:00", price=70_100.0,
-            price_revision="krx:005930:2026-07-29",
-            fundamentals_revision="kis:005930:202512",
-            kis_reference_pbr=1.0,      # 판정(mismatch)과 근거(deviation)가 없다
-        )
+        ValuationSnapshot(**base, pbr=0.9, kis_reference_pbr=1.0,
+                          pbr_reference_deviation_pct=-10.0)   # 판정이 없다
+    with pytest.raises(CompanyAnalysisContractError):
+        ValuationSnapshot(**base, kis_reference_pbr=1.0, pbr_reference_deviation_pct=-10.0,
+                          pbr_reference_mismatch=False)       # 이 PBR 없이 괴리
+    with pytest.raises(CompanyAnalysisContractError):
+        ValuationSnapshot(**base, per=10.0, basis_gaps=(("per", "X", "값과 원인이 함께"),))
+
+
+def test_kis_reference_pbr_travels_without_this_pbr():
+    analysis = _analysis()
+    valuation = compute_valuation(
+        _completed(_market_with_shares(listed_shares=None, shares_basis=None, reference_pbr=1.3)),
+        analysis.financial_periods,
+    )
+    assert valuation.pbr is None and valuation.kis_reference_pbr == pytest.approx(1.3)
+    assert valuation.pbr_reference_deviation_pct is None
+    assert {m: c for m, c, _ in valuation.basis_gaps}["pbr"] == "SHARES_MISSING"
+    assert parse_company_analysis(replace(analysis, valuation=valuation).to_dict()).valuation == valuation
 
 
 def test_valuation_bps_requires_shares():

@@ -916,7 +916,11 @@ def produce_us_company_analysis(
             and fin.pb_annual is not None
             and financial_periods[0].source_revision.startswith("finnhub_")
         ):
-            return replace(base, pbr=fin.pb_annual, pbr_source="finnhub")
+            # The stamp stands in for the basis's PBR, so its gap goes (a value and a gap never both).
+            return replace(
+                base, pbr=fin.pb_annual, pbr_source="finnhub",
+                basis_gaps=tuple(gap for gap in base.basis_gaps if gap[0] != "pbr"),
+            )
         return base
 
     def short_loader(inner: CompanyAnalysisRequest):

@@ -2588,6 +2588,9 @@ class ValuationSnapshot:
     pbr_source: str | None = None
     bps_source: str | None = None
     input_receipt: ValuationInputReceipt | None = None
+    # 기준이 비운 지표마다 (지표, 원인 코드, 원인 문장) — Rust ``valuation::basis`` 의 Gap 그대로
+    # (G4 · 84 데스크가 칸 원인으로 옮김, 다시 추리하지 않음). 구 저장본은 비어 있다.
+    basis_gaps: tuple[tuple[str, str, str], ...] = ()
 
     def __post_init__(self) -> None:
         _iso(self.as_of, "valuation as_of")
@@ -2624,16 +2627,30 @@ class ValuationSnapshot:
             raise CompanyAnalysisContractError(
                 "valuation pbr_reference_mismatch must be boolean"
             )
-        # 교차검증 3필드는 한 덩어리다 — 판정만 있고 근거(이탈률)가 없으면 화면이 사유를 말할 수 없다.
-        cross_check = (
-            self.kis_reference_pbr, self.pbr_reference_deviation_pct, self.pbr_reference_mismatch,
-        )
-        if any(value is not None for value in cross_check) and any(
-            value is None for value in cross_check
+        # KIS 참고 PBR 은 혼자 설 수 있다(이 PBR 이 비어도 참고 값은 사실이다). 괴리와 판정은 한 덩어리 —
+        # 판정만 있고 근거(괴리율)가 없으면 화면이 사유를 말할 수 없다 — 이고, 참고 값과 이 PBR 이 있을 때만.
+        if (self.pbr_reference_deviation_pct is None) != (self.pbr_reference_mismatch is None):
+            raise CompanyAnalysisContractError(
+                "valuation PBR deviation and mismatch must be both present or absent"
+            )
+        if self.pbr_reference_deviation_pct is not None and (
+            self.kis_reference_pbr is None or self.pbr is None
         ):
             raise CompanyAnalysisContractError(
-                "valuation PBR cross-check fields must be all present or absent"
+                "valuation PBR deviation requires the KIS reference and this PBR"
             )
+        if not isinstance(self.basis_gaps, tuple):
+            raise CompanyAnalysisContractError("valuation basis gaps must be immutable")
+        seen: set[str] = set()
+        for gap in self.basis_gaps:
+            if (not isinstance(gap, tuple) or len(gap) != 3
+                    or gap[0] not in ("eps", "per", "pbr", "bps") or gap[0] in seen):
+                raise CompanyAnalysisContractError("valuation basis gap must name one figure once")
+            _text(gap[1], "valuation basis gap code")
+            _text(gap[2], "valuation basis gap detail")
+            if getattr(self, gap[0]) is not None:
+                raise CompanyAnalysisContractError(f"valuation {gap[0]} has a value and a gap")
+            seen.add(gap[0])
         for name in ("pbr_source", "bps_source"):
             value = getattr(self, name)
             if value is not None and value not in _VALUATION_SOURCES:
@@ -2686,6 +2703,9 @@ class ValuationSnapshot:
             "pbr_source": self.pbr_source,
             "bps_source": self.bps_source,
             **({"input_receipt": self.input_receipt.to_dict()} if self.input_receipt is not None else {}),
+            **({"basis_gaps": {metric: {"code": code, "detail": detail}
+                               for metric, code, detail in self.basis_gaps}}
+               if self.basis_gaps else {}),
         }
 
     @classmethod
@@ -2710,6 +2730,11 @@ class ValuationSnapshot:
             bps_source=raw.get("bps_source"),
             input_receipt=(ValuationInputReceipt.from_dict(raw["input_receipt"])
                            if raw.get("input_receipt") is not None else None),
+            basis_gaps=tuple(
+                (str(metric), cast('str', gap.get("code")), cast('str', gap.get("detail")))
+                for metric, gap in cast('dict[str, Any]', raw.get("basis_gaps") or {}).items()
+                if isinstance(gap, dict)
+            ),
         )
 
 
@@ -2789,7 +2814,9 @@ def compute_valuation(
         financial_periods[figure["period"]] if figure is not None
         else latest if latest is not None else financial_periods[0]
     )
+    # KIS 참고 PBR 은 이 PBR 과 무관하게 싣는다(1단 PBR 과의 괴리를 병합이 낸다); 괴리는 둘이 있을 때만.
     reference = market_snapshot.reference_pbr
+    reference = reference if reference is not None and reference > 0 else None
     check = (
         stockcore.valuation_reference_deviation(pbr, reference)
         if pbr is not None and reference is not None else None
@@ -2807,13 +2834,17 @@ def compute_valuation(
         bps=bps,
         shares_outstanding=count if bps is not None else None,
         shares_basis=count_basis if bps is not None else None,
-        kis_reference_pbr=reference if check is not None else None,
+        kis_reference_pbr=reference,
         pbr_reference_deviation_pct=check[0] if check is not None else None,
         pbr_reference_mismatch=check[1] if check is not None else None,
         net_debt=net_debt,
         interest_coverage=interest_coverage,
         pbr_source="self" if pbr is not None else None,
         bps_source="self" if bps is not None else None,
+        basis_gaps=tuple(
+            (key, out[key]["gap"]["code"], out[key]["gap"]["detail"])
+            for key in ("eps", "per", "pbr", "bps") if "gap" in out[key]
+        ),
     )
 
 
