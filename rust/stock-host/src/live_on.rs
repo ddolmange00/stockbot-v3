@@ -16,6 +16,10 @@
 //! stays: this read only spares an ON row execd would not honour.
 //!
 //! A `LIVE_DISABLE` never reads the file: a brake.
+//!
+//! A `LIVE_ENABLE` for an account already ON for its current declaration is refused
+//! `LIVE_ALREADY_ON` ([`already_on`]): no second row restarts the ON's "since". An ON for a
+//! changed declaration — which execd reads as not approved — is a re-approval and is taken.
 
 use std::path::Path;
 
@@ -33,6 +37,36 @@ pub const LIVE_STATUS_STALE: &str = "LIVE_STATUS_STALE";
 pub const LIVE_VENUE_UNDECLARED: &str = "LIVE_VENUE_UNDECLARED";
 /// The account's venue is not opened and the file names no code for it.
 pub const LIVE_VENUE_DISABLED: &str = "LIVE_VENUE_DISABLED";
+/// The account's ON is in force for this very declaration already: a second `LIVE_ENABLE` would
+/// append a row and restart its "since" — the desk's ON time and the first hour's check (lead 6e
+/// 10-14).
+pub const LIVE_ALREADY_ON: &str = "LIVE_ALREADY_ON";
+
+/// `LIVE_ALREADY_ON: …` when `account`'s latest approval row in `state_dir`'s `human.sqlite` is an
+/// ON given for `declared`'s declaration — read by execd's own reader
+/// (`execution::live_approval::HumanApprovalReader`), so the runtime and execd never disagree on
+/// what is ON. `None` otherwise: OFF, no row, an ON given for another declaration (a
+/// re-approval — how the owner accepts a changed declaration or credential), or a ledger that
+/// does not read (never a refusal on a guess).
+pub fn already_on(state_dir: &Path, account: &str, declared: &LiveDeclared) -> Option<String> {
+    use crate::execution::live_approval::{
+        HumanApprovalReader, LiveApprovalRead, LiveApprovalSource,
+    };
+    let read = HumanApprovalReader::in_state_dir(state_dir)
+        .with_declarations([(account.to_owned(), declared.declaration_sha256.clone())])
+        .approval(account, stock_execution::BrokerVenue::Toss);
+    match read {
+        LiveApprovalRead::On {
+            command_id,
+            approved_at_ns,
+            ..
+        } => Some(format!(
+            "{LIVE_ALREADY_ON}: {account} is ON for this declaration since {approved_at_ns} \
+             ({command_id}); a second ON would restart it"
+        )),
+        LiveApprovalRead::Off { .. } | LiveApprovalRead::Unreadable { .. } => None,
+    }
+}
 
 /// What the runtime knows of one declared live account (`[[live]]`) when it evaluates its ON.
 #[derive(Clone, Debug, PartialEq, Eq)]

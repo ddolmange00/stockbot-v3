@@ -1033,14 +1033,17 @@ impl HostService {
         Some(stock_runtime::human::LiveOn {
             venue: declared.venue.clone(),
             declaration_sha256: declared.declaration_sha256.clone(),
+            // An ON already in force for this declaration first, then the live execd's status.
             refused: enable
                 .then(|| {
-                    crate::live_on::refusal(
-                        &crate::live_on::status_file(&self.directory),
-                        account,
-                        declared,
-                        now.unix_ns,
-                    )
+                    crate::live_on::already_on(&self.directory, account, declared).or_else(|| {
+                        crate::live_on::refusal(
+                            &crate::live_on::status_file(&self.directory),
+                            account,
+                            declared,
+                            now.unix_ns,
+                        )
+                    })
                 })
                 .flatten(),
         })
