@@ -12870,6 +12870,7 @@ impl Runner {
             plans,
             cancels: std::mem::take(&mut gathered.cancels),
             holds: std::mem::take(&mut gathered.holds),
+            human: Vec::new(),
         })
     }
 

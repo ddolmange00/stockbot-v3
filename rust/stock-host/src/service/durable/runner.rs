@@ -391,6 +391,27 @@ impl DurableExecution {
         Ok(expired.len())
     }
 
+    /// A person's order handoffs (`plan/impl/STAGE-BOUNDARIES.md` §9-3: `Entry`, `Add`,
+    /// `Cancel`, `Modify`) no tick has resolved yet, in the order they were accepted — what
+    /// the runner places, refuses or lets expire, resolving each in its tick
+    /// ([`crate::execution::HumanResolution`]).
+    pub fn unresolved_order_handoffs(&self) -> Result<Vec<HumanHandoff>> {
+        self.runtime_seam()?;
+        Ok(self.writer.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT h.handoff_json FROM human_execution_handoffs h \
+                 LEFT JOIN human_handoff_resolutions r ON r.command_id=h.command_id \
+                 WHERE r.command_id IS NULL \
+                   AND json_extract(h.handoff_json, '$.kind') IN ('Entry','Add','Cancel','Modify') \
+                 ORDER BY h.rowid",
+            )?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            rows.iter().map(|row| parse::<HumanHandoff>(row)).collect()
+        })?)
+    }
+
     /// Everything a restarted runner continues from ([`RunnerState`]): the
     /// engine sequence, every candidate record with its row version, the
     /// latest Family per instrument, every position state with its cursor and

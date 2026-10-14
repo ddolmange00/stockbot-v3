@@ -205,6 +205,62 @@ pub struct TickCommit {
     /// authored before generation 19 keeps its bytes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub holds: Vec<HoldRecord>,
+    /// How the tick resolves a person's order handoffs ([`HumanResolution`],
+    /// generation 26). Absent while empty, so every tick authored before keeps
+    /// its bytes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub human: Vec<HumanResolution>,
+}
+
+/// What resolved one of a person's order handoffs (`human_handoff_resolutions.resolution`,
+/// runtime.sqlite generation 26, `plan/impl/STAGE-BOUNDARIES.md` §9-3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum HumanResolutionKind {
+    /// The order it asked for went out with this tick (or was registered already).
+    #[serde(rename = "ISSUED")]
+    Issued,
+    /// Refused before any order of it went out, or a correction not carried through.
+    #[serde(rename = "REFUSED")]
+    Refused,
+    /// Its TTL passed before the runner acted on it.
+    #[serde(rename = "EXPIRY")]
+    Expiry,
+    /// Fills ended it (a correction's order filled before its replacement).
+    #[serde(rename = "FILL")]
+    Fill,
+}
+
+impl HumanResolutionKind {
+    /// The stored spelling.
+    pub const fn code(self) -> &'static str {
+        match self {
+            HumanResolutionKind::Issued => "ISSUED",
+            HumanResolutionKind::Refused => "REFUSED",
+            HumanResolutionKind::Expiry => "EXPIRY",
+            HumanResolutionKind::Fill => "FILL",
+        }
+    }
+}
+
+/// How a tick resolves one of a person's order handoffs (`NEW_ENTRY`, `ADD`, `ORDER_CANCEL`,
+/// `ORDER_MODIFY`; §9-3): written in the tick's transaction, so an issued order and its
+/// handoff's resolution are one fact and a restarted runner never issues it again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct HumanResolution {
+    /// The command whose handoff it resolves.
+    pub command_id: String,
+    /// The lot it concerns (`<account>:<lot>`): the lot an entry opens, an add's, a cancelled
+    /// or corrected order's.
+    pub position_id: String,
+    /// What resolved it.
+    pub resolution: HumanResolutionKind,
+    /// What it names: the intent issued, what refused, the command whose TTL passed, the order
+    /// its fills ended.
+    pub cause: String,
+    /// The registered code of the case (`composition::human`): required for an `ISSUED` or
+    /// `REFUSED` one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
 }
 
 /// What one committed tick wrote.
