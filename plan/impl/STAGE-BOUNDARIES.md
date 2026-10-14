@@ -26,7 +26,7 @@ stock-host     → 위 전부 (스케줄러·입출력·영속만)
 | 발견 | (특징 층 쿼리) | — | 특징 층: 검색식·셋업 = 텐서 위 쿼리 → 발견 사건 |
 | 후보 | `candidate` | Discovered · Observing · ScenarioReady · Closed(이유) | judge |
 | 시나리오 | `scenario` | Own(rev) · BrkPb · Support(depth) · Closed — 머무는 Refused 없음(S7-7: 거절 → 같은 사건에서 지지 개정 1회 → 없으면 Closed `SCENARIO_REVISION_REFUSED:<사유>`) | judge — **시나리오를 쓰는 자는 이 기계 하나**(다른 기계는 결과만 내고 compose 가 개정을 유도) |
-| 진입 | `entry` · `gate` · `arbitration` | Watch…Active / Requested·Sized·Refused·Held(truth/quote 30 s)·Refused(오늘: 같은 세션 재진입 금지) / (순서 행렬) | judge — 한 종목 한 틱 한 요청, 등급→점수→진입 키 |
+| 진입 | `entry` · `gate` · `arbitration` | Watch…Active / gate = Requested · HeldTruth · HeldQuote(30 s) · RefusedToday(거래소가 lot 자신의 진입 주문을 거절한 경우만 — 계획 거절은 머물지 않고 기록 + 해제 → 다음 트리거 재판정) / (순서 행렬: INSTRUMENT_TAKEN = 한 틱 한 종목) | judge — 한 종목 한 틱 한 요청, 등급→점수→진입 키 |
 | 포지션 원장 | `position` | reducer(기존) | stock-position — `LadderRevised` 사건 하나만 추가(§6-1) |
 | 관리·청산 | `pm` · `zone` · `invalid` · `exit` · `extended` · `ladder` | de §3 | judge → compose → 효과기 하나 → reducer 사건·테이프 링크·사이드카·no-trade |
 
