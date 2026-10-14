@@ -8845,6 +8845,39 @@ impl Runner {
             decided_at_ns: now_ns,
             delivery_seq: decided.map_or(0, |view| view.delivery_seq),
         };
+        // §9-3 U9's buy rule: the pair's resting take-profits stand down first, under the
+        // command's claim until its TTL; the entry waits for the acknowledgement.
+        let mut seq = self.seq;
+        match self.manage.on_new_buy(
+            &read.key,
+            instrument_id,
+            &format!("cmd:{command_id}"),
+            *expires_at_ns,
+            &mut seq,
+            at,
+        ) {
+            Ok((batch, yielded)) => {
+                self.seq = seq;
+                self.absorb(batch, &account, at, gathered, report);
+                let held = match yielded {
+                    super::manage::TpYield::Clear => None,
+                    super::manage::TpYield::Yielding => Some("HUMAN_TP_YIELDING"),
+                    super::manage::TpYield::Holds => Some("HUMAN_TP_HOLDS"),
+                };
+                if let Some(code) = held {
+                    return Ok(Placing::Waits(HumanRefusal::new(
+                        super::human::HUMAN_ORDER_BLOCKED,
+                        format!(
+                            "{code}: a person's take-profit of {instrument_id} stands down \
+                             first"
+                        ),
+                    )));
+                }
+            }
+            Err(error) => {
+                return Ok(refused(unplaceable(format!("{}: {error}", error.code()))));
+            }
+        }
         let (entry, cursor) = match human::entry(&ask_of, &terms, self.seq) {
             Ok(entry) => entry,
             Err(refusal) => return Ok(refused(refusal)),
@@ -9120,6 +9153,7 @@ impl Runner {
             quantity,
             order,
             confirm_high_value,
+            expires_at_ns,
             ..
         } = handoff
         else {
@@ -9256,6 +9290,7 @@ impl Runner {
             limit,
             tif,
             confirm_high_value: *confirm_high_value,
+            expires_at_ns: *expires_at_ns,
             mark: quote.bid(),
             evidence,
         };
@@ -9293,6 +9328,11 @@ impl Runner {
             HumanAddOutcome::Refused { code, detail } => {
                 refused(unplaceable(format!("{code}: {detail}")))
             }
+            // §9-3 U9's buy rule: a take-profit of the pair stands down first.
+            HumanAddOutcome::Waits { code, detail } => Placing::Waits(HumanRefusal::new(
+                super::human::HUMAN_ORDER_BLOCKED,
+                format!("{code}: {detail}"),
+            )),
         })
     }
 

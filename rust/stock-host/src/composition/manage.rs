@@ -932,11 +932,20 @@ pub enum HoldReason {
     /// detail (`<machine>.<row>: <atom>=<cause>,…`).
     #[serde(rename = "UNJUDGED")]
     Unjudged,
+    /// A buy waits while a person's resting take-profit of its account and instrument stands
+    /// down: its cancel is asked, the buy goes once it is acknowledged (§9-3 U9's buy rule).
+    #[serde(rename = "HUMAN_TP_YIELDING")]
+    HumanTpYielding,
+    /// A buy waits behind a person's take-profit that stood down
+    /// [`HUMAN_TP_YIELDS_PER_SESSION`] times this session already: the take-profit holds
+    /// (lead 6e 10-15, the flicker cap).
+    #[serde(rename = "HUMAN_TP_HOLDS")]
+    HumanTpHolds,
 }
 
 impl HoldReason {
     /// Every reason, in declaration order.
-    pub const ALL: [HoldReason; 34] = [
+    pub const ALL: [HoldReason; 36] = [
         HoldReason::DataNotActionable,
         HoldReason::TruthNotFresh,
         HoldReason::ExitWorking,
@@ -971,6 +980,8 @@ impl HoldReason {
         HoldReason::ProtectiveSellGateBreach,
         HoldReason::LiveOutboxFull,
         HoldReason::Unjudged,
+        HoldReason::HumanTpYielding,
+        HoldReason::HumanTpHolds,
     ];
 
     /// Stable contract string.
@@ -1010,6 +1021,8 @@ impl HoldReason {
             HoldReason::ProtectiveSellGateBreach => "PROTECTIVE_SELL_GATE_BREACH",
             HoldReason::LiveOutboxFull => "LIVE_OUTBOX_FULL",
             HoldReason::Unjudged => "UNJUDGED",
+            HoldReason::HumanTpYielding => "HUMAN_TP_YIELDING",
+            HoldReason::HumanTpHolds => "HUMAN_TP_HOLDS",
         }
     }
 }
@@ -1329,11 +1342,15 @@ pub enum CancelReason {
     /// acknowledged. A refused one is not asked again — the order stands.
     #[serde(rename = "HUMAN_MODIFY")]
     HumanModify,
+    /// A person's resting take-profit stands down for a buy of its account and instrument
+    /// (§9-3 U9's buy rule; [`HoldReason::HumanTpYielding`]).
+    #[serde(rename = "HUMAN_TP_YIELDS")]
+    HumanTpYields,
 }
 
 impl CancelReason {
     /// Every reason, for the code a table row names.
-    pub const ALL: [CancelReason; 18] = [
+    pub const ALL: [CancelReason; 19] = [
         CancelReason::KillRestingBuy,
         CancelReason::DrainRestingBuy,
         CancelReason::ExitWithdrawsBuy,
@@ -1352,6 +1369,7 @@ impl CancelReason {
         CancelReason::KillScopeRestingBuy,
         CancelReason::HumanCancel,
         CancelReason::HumanModify,
+        CancelReason::HumanTpYields,
     ];
 
     /// Stable contract string: the `CancelRequest::reason` the runner sends.
@@ -1375,6 +1393,7 @@ impl CancelReason {
             CancelReason::KillScopeRestingBuy => "KILL_SCOPE_RESTING_BUY",
             CancelReason::HumanCancel => "HUMAN_CANCEL",
             CancelReason::HumanModify => "HUMAN_MODIFY",
+            CancelReason::HumanTpYields => "HUMAN_TP_YIELDS",
         }
     }
 }
@@ -1756,6 +1775,9 @@ pub struct HumanAddRequest {
     pub tif: TimeInForce,
     /// The popup's second amount confirmation, carried on the intent.
     pub confirm_high_value: bool,
+    /// The command's expiry: how long its claim stands a take-profit of the pair down (§9-3
+    /// U9's buy rule).
+    pub expires_at_ns: i64,
     /// The instrument's fresh bid at the tick, at the lot's price scale (audit #4 MED-1,
     /// 10-15): fed to the lot as its mark before the add is judged, so "in profit" (no 물타기,
     /// `AGENTS.md` §2) is the market's price now — what the lot would sell at — never a mark an
@@ -1776,6 +1798,16 @@ pub enum HumanAddOutcome {
     /// hold reason's (`ADD_REFUSED` — the reducer's pyramid rules —, `CASH_SHORT`) — and what
     /// exactly.
     Refused {
+        /// The code.
+        code: String,
+        /// What exactly.
+        detail: String,
+    },
+    /// Not sent yet, by what clears by itself (§9-3 U9's buy rule): a take-profit of the pair
+    /// stands down (`HUMAN_TP_YIELDING`, its cancel asked) or holds past its session's cap
+    /// (`HUMAN_TP_HOLDS`) — and what exactly. The runner holds the add back, its TTL
+    /// permitting.
+    Waits {
         /// The code.
         code: String,
         /// What exactly.
@@ -3124,6 +3156,42 @@ struct HumanTp {
     /// again before the next (a refusal on the day's limits holds all day).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     refused_on: Option<NaiveDate>,
+    /// The buys of its account and instrument it stands down for (the buy rule): claimant
+    /// (`lot:<position>` — a machine's add, leg or main entry; `cmd:<command>` — a person's add
+    /// or entry) → when the claim lapses. Not placed again while one stands.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    yields: BTreeMap<String, YieldClaim>,
+    /// The session it stood down in and how often (the flicker cap,
+    /// [`HUMAN_TP_YIELDS_PER_SESSION`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stood_down: Option<(NaiveDate, u32)>,
+}
+
+/// A buy's claim on a person's take-profit (§9-3 U9's buy rule; lead 6e 10-15): it lapses at
+/// `until_ns` — a machine's at the end of its lot's next decision bar, a person's at their
+/// command's TTL — and with its session, whichever comes first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct YieldClaim {
+    until_ns: i64,
+    on: NaiveDate,
+}
+
+/// The flicker cap (lead 6e 10-15, `[U]`): how many times a session a person's take-profit
+/// stands down for buys of its account and instrument; past it the take-profit holds and the
+/// buy waits.
+pub const HUMAN_TP_YIELDS_PER_SESSION: u32 = 6;
+
+/// What a buy of an account and instrument meets of a person's take-profits
+/// ([`ManageRuntime::on_new_buy`], the buy rule of §9-3 U9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TpYield {
+    /// None rests: the buy goes.
+    Clear,
+    /// One rests and stands down: its cancel is asked, the buy waits for the acknowledgement.
+    Yielding,
+    /// One rests and stood down its session's cap already: it holds, the buy waits.
+    Holds,
 }
 
 /// What a playbook lot's core invalidation keeps (§19 ⑨, [`invalid_step`]): the scenario's `E`
@@ -4442,6 +4510,30 @@ impl ManageRuntime {
         Ok((batch, outcome))
     }
 
+    /// §9-3 U9's buy rule for a person's new lot of `instrument` on `account` (the runner's
+    /// `place_entry`): every take-profit of the pair stands down first ([`yield_take_profits`],
+    /// `claimant`'s claim until `until_ns`) — [`TpYield::Clear`] when none rests, and the buy
+    /// goes.
+    pub fn on_new_buy(
+        &mut self,
+        account: &AccountKey,
+        instrument: &str,
+        claimant: &str,
+        until_ns: i64,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<(ManageBatch, TpYield), ManageError> {
+        let now = at.decision_at_ns();
+        let today = local_datetime(now, market_tz(account.market())).date_naive();
+        let mut yielded = TpYield::Clear;
+        let batch = self.run(seq, Some(now), |work| {
+            yielded =
+                yield_take_profits(work, None, account, instrument, claimant, until_ns, today)?;
+            Ok(())
+        })?;
+        Ok((batch, yielded))
+    }
+
     /// A person's `STOP_RAISE` ([`StopRaiseRequest`], `plan/impl/STAGE-BOUNDARIES.md` §9-3, U8;
     /// lead 6e 10-15): the lot's stop moved up to theirs (`StopUpdateRequested`), recorded on the
     /// lot's PM link under [`Cause::HumanStopRaise`], actor `HUMAN`. Raise-only and strictly up:
@@ -5129,6 +5221,29 @@ impl<'p> Work<'p> {
         })
     }
 
+    /// Which sells of `lot`'s account and instrument are still working — `lot` itself (out of
+    /// the book) and every other lot: a person's take-profit (§9-3 U9), any other.
+    fn sells_working(&self, lot: &ManagedLot) -> (bool, bool) {
+        let others = self.book.lots.values().filter(|other| {
+            other.position_id != lot.position_id
+                && other.account == lot.account
+                && other.instrument() == lot.instrument()
+        });
+        let mut working = (false, false);
+        for ticket in std::iter::once(lot)
+            .chain(others)
+            .flat_map(|each| each.memory.exits.values())
+            .filter(|ticket| ticket.order.working())
+        {
+            if ticket.cause == Cause::HumanTp {
+                working.0 = true;
+            } else {
+                working.1 = true;
+            }
+        }
+        working
+    }
+
     /// Whether a sell of `lot`'s account and instrument is still working —
     /// `lot` itself (out of the book) and every other lot.
     fn sell_working(&self, lot: &ManagedLot) -> bool {
@@ -5218,6 +5333,11 @@ fn matching_window(
         }
         _ => false,
     }
+}
+
+/// The market-local date of `now` on `market`: the session a claim or a refusal is of.
+fn context_date(now: i64, market: MarketId) -> NaiveDate {
+    local_datetime(now, market_tz(market)).date_naive()
 }
 
 fn deadline_passed(lot: &ManagedLot, now: i64) -> bool {
@@ -7699,6 +7819,8 @@ fn open_lot(
         human_tp: opening.take_profit.map(|line| HumanTp {
             line,
             refused_on: None,
+            yields: BTreeMap::new(),
+            stood_down: None,
         }),
     };
     work.book.intents.insert(intent_id, position_id.clone());
@@ -10120,6 +10242,54 @@ fn emit_add(
     if work.book.intents.contains_key(&intent_id) {
         return Err(ManageError::Internal("an add's intent id repeats"));
     }
+    // §9-3 U9's buy rule: never beside a person's resting take-profit of the pair. The claim
+    // lapses at the end of the lot's next decision bar (its management timeframe), or with the
+    // session; a person's add stood the take-profits down already (`human_add`).
+    if !matches!(request, AddRequest::Human { .. }) {
+        let now = decision.at_ns;
+        let today = context_date(now, lot.market());
+        let until = next_decision_bar_end(work, lot, now)?;
+        let claimant = format!("lot:{}", lot.position_id);
+        let pair = (lot.account.clone(), lot.instrument().to_owned());
+        let yielded = yield_take_profits(
+            work,
+            Some(&mut *lot),
+            &pair.0,
+            &pair.1,
+            &claimant,
+            until,
+            today,
+        )?;
+        if yielded != TpYield::Clear {
+            let (reason, why) = if yielded == TpYield::Holds {
+                (
+                    HoldReason::HumanTpHolds,
+                    format!(
+                        "a person's take-profit of {} stood down {HUMAN_TP_YIELDS_PER_SESSION} \
+                         times this session: it holds, the buy waits",
+                        pair.1
+                    ),
+                )
+            } else {
+                (
+                    HoldReason::HumanTpYielding,
+                    format!(
+                        "a person's take-profit of {} stands down first: the buy goes once \
+                         its cancel is acknowledged",
+                        pair.1
+                    ),
+                )
+            };
+            return Ok(Added::Held(
+                reason,
+                Some(why),
+                HoldEvidence {
+                    intent_id: Some(intent_id),
+                    ..HoldEvidence::default()
+                },
+            ));
+        }
+    }
     let account = decision.account;
     let (Some(cash), Some(rate)) = (account.cash_available, account.buy_commission) else {
         return Ok(Added::Held(
@@ -10937,7 +11107,9 @@ fn pyramided(state: &PositionState) -> i64 {
 /// A person's take-profit (`HUMAN_TP`, `plan/impl/STAGE-BOUNDARIES.md` §9-3 U9; lead 6e 10-14,
 /// 10-15), kept on every clock call ([`ManageRuntime::on_clock`]): one resting `LIMIT` `DAY`
 /// `REDUCE` of the lot's whole quantity at the person's line, actor `HUMAN`, under
-/// [`Cause::HumanTp`]. It is placed when the lot is open and holds shares, nothing sells it, no
+/// [`Cause::HumanTp`]. It is placed when the lot is open and holds shares, its stop is not
+/// breached (protection due), nothing sells it, no buy or sell held for it stands a claim
+/// ([`yield_take_profits`]), no
 /// buy of its account and instrument may still work (Toss refuses a sell beside a working buy and
 /// the venue then cancels the buy — CRIT-4: the rule is the pair's), the sell's own gates pass
 /// (`Action::Reduce`: the session, the truth, the quote, a drain), the line is inside the
@@ -10958,6 +11130,7 @@ fn human_tp_tick(
     };
     if lot.memory.contradicted
         || lot.memory.x_exit.is_some()
+        || lot.state.protection_due_ns().is_some()
         || lot.state.qty().raw() <= 0
         || !matches!(
             lot.state.phase(),
@@ -10985,6 +11158,14 @@ fn human_tp_tick(
     }
     let judge = Judge::new(gates, account, lot, session, now, calendar);
     let context = judge.context();
+    // A buy of the pair it stood down for has not gone or lapsed yet (the buy rule).
+    if let Some(kept) = lot.memory.human_tp.as_mut() {
+        kept.yields
+            .retain(|_, claim| claim.on == context.date && claim.until_ns > now);
+        if !kept.yields.is_empty() {
+            return Ok(());
+        }
+    }
     if tp.refused_on == Some(context.date) || judge.hold(Action::Reduce, true).is_some() {
         return Ok(());
     }
@@ -11017,6 +11198,126 @@ fn human_tp_tick(
             tif: TimeInForce::Day,
         },
     )
+}
+
+/// §9-3 U9's buy rule (lead 6e 10-15): a buy of `account` and `instrument` — `buyer`, out of the
+/// book, the lot that buys; `None` for a new lot — never goes beside a person's resting
+/// take-profit (Toss refuses a buy while a sell of the symbol works). Every lot of the pair keeping
+/// one is asked ([`yield_take_profit`]); the answer is the strongest of theirs.
+fn yield_take_profits(
+    work: &mut Work<'_>,
+    buyer: Option<&mut ManagedLot>,
+    account: &AccountKey,
+    instrument: &str,
+    claimant: &str,
+    until_ns: i64,
+    today: NaiveDate,
+) -> Result<TpYield, ManageError> {
+    let others: Vec<String> = work
+        .book
+        .lots
+        .values()
+        .filter(|lot| {
+            &lot.account == account
+                && lot.instrument() == instrument
+                && lot.memory.human_tp.is_some()
+        })
+        .map(|lot| lot.position_id.clone())
+        .collect();
+    let mut answer = TpYield::Clear;
+    if let Some(lot) = buyer {
+        answer = answer.max(yield_take_profit(work, lot, claimant, until_ns, today)?);
+    }
+    for id in others {
+        let mut lot = work.take(&id)?;
+        let result = yield_take_profit(work, &mut lot, claimant, until_ns, today);
+        work.put(lot);
+        answer = answer.max(result?);
+    }
+    Ok(answer)
+}
+
+/// The end of `lot`'s next decision bar from `now` on its management timeframe (`trigger_tf`):
+/// when a claim on a person's take-profit lapses (§9-3 U9, lead 6e 10-15). A timeframe without a
+/// fixed width lapses with the session.
+fn next_decision_bar_end(work: &Work<'_>, lot: &ManagedLot, now: i64) -> Result<i64, ManageError> {
+    Ok(
+        stock_data::resample::fixed_width_ns(work.package(lot)?.trigger_tf)
+            .filter(|width| *width > 0)
+            .map_or(i64::MAX, |width| {
+                now.div_euclid(width)
+                    .saturating_add(2)
+                    .saturating_mul(width)
+            }),
+    )
+}
+
+/// A sell held for the working reduce limits of its pair to cancel first (gate `g17p`, `g17t`):
+/// the person's take-profits among them stay down under the lot's `exit:` claim until its next
+/// decision bar ends ([`yield_take_profits`]; the cancel is already asked, so it counts against
+/// no cap) — the clock does not place one again before the sell went, and the sell does not
+/// cancel it again every bar (§9-3 U9).
+fn claim_for_exit(work: &mut Work<'_>, lot: &mut ManagedLot, now: i64) -> Result<(), ManageError> {
+    let until = next_decision_bar_end(work, lot, now)?;
+    let today = context_date(now, lot.market());
+    let claimant = format!("exit:{}", lot.position_id);
+    let pair = (lot.account.clone(), lot.instrument().to_owned());
+    yield_take_profits(work, Some(lot), &pair.0, &pair.1, &claimant, until, today)?;
+    Ok(())
+}
+
+/// One lot's take-profit under the buy rule ([`yield_take_profits`]): none working, `claimant`'s
+/// claim is dropped (its buy goes) — [`TpYield::Clear`]; working, it stands down — its cancel
+/// wanted under [`CancelReason::HumanTpYields`] (once: a cancel already asked counts no second
+/// time) and the claim recorded until `until_ns` in `today`'s session — [`TpYield::Yielding`];
+/// working and stood down [`HUMAN_TP_YIELDS_PER_SESSION`] times this session, it holds —
+/// [`TpYield::Holds`].
+fn yield_take_profit(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    claimant: &str,
+    until_ns: i64,
+    today: NaiveDate,
+) -> Result<TpYield, ManageError> {
+    if lot.memory.human_tp.is_none() {
+        return Ok(TpYield::Clear);
+    }
+    let working = lot
+        .memory
+        .exits
+        .iter()
+        .find(|(_, ticket)| ticket.cause == Cause::HumanTp && ticket.order.working())
+        .map(|(intent, ticket)| (intent.clone(), ticket.order.cancel_wanted.is_some()));
+    let tp = lot
+        .memory
+        .human_tp
+        .as_mut()
+        .ok_or(ManageError::Internal("a take-profit vanished"))?;
+    let Some((intent, cancelling)) = working else {
+        tp.yields.remove(claimant);
+        return Ok(TpYield::Clear);
+    };
+    if !cancelling {
+        let stood = match tp.stood_down {
+            Some((date, count)) if date == today => count,
+            _ => 0,
+        };
+        if stood >= HUMAN_TP_YIELDS_PER_SESSION {
+            return Ok(TpYield::Holds);
+        }
+        tp.stood_down = Some((today, stood + 1));
+    }
+    tp.yields.insert(
+        claimant.to_owned(),
+        YieldClaim {
+            until_ns,
+            on: today,
+        },
+    );
+    if !cancelling {
+        want_cancel(work, lot, &intent, CancelReason::HumanTpYields)?;
+    }
+    Ok(TpYield::Yielding)
 }
 
 /// [`ManageRuntime::on_human_cancel`] on the lot that sent the order.
@@ -11227,11 +11528,12 @@ fn human_add(
             format!("an add of {lot_id} still works: one add at a time"),
         );
     }
+    // A person's take-profit stands down for the add instead (the buy rule, below).
     if let Some(intent) = lot
         .memory
         .exits
         .iter()
-        .find(|(_, ticket)| ticket.order.working())
+        .find(|(_, ticket)| ticket.order.working() && ticket.cause != Cause::HumanTp)
         .map(|(intent, _)| intent.clone())
     {
         return refused(
@@ -11352,6 +11654,41 @@ fn human_add(
             .count()
             + 1
     ))?;
+    // §9-3 U9's buy rule: the pair's take-profits stand down first, under the command's claim
+    // until its TTL; the add waits for the acknowledgement.
+    let today = context_date(now, lot.market());
+    let pair = (lot.account.clone(), lot.instrument().to_owned());
+    match yield_take_profits(
+        work,
+        Some(&mut *lot),
+        &pair.0,
+        &pair.1,
+        &format!("cmd:{}", request.command_id),
+        request.expires_at_ns,
+        today,
+    )? {
+        TpYield::Clear => {}
+        TpYield::Yielding => {
+            return Ok(HumanAddOutcome::Waits {
+                code: HoldReason::HumanTpYielding.code().to_owned(),
+                detail: format!(
+                    "a person's take-profit of {} stands down first: the add goes once its \
+                     cancel is acknowledged",
+                    pair.1
+                ),
+            });
+        }
+        TpYield::Holds => {
+            return Ok(HumanAddOutcome::Waits {
+                code: HoldReason::HumanTpHolds.code().to_owned(),
+                detail: format!(
+                    "a person's take-profit of {} stood down {HUMAN_TP_YIELDS_PER_SESSION} times \
+                     this session: it holds",
+                    pair.1
+                ),
+            });
+        }
+    }
     let intent_id = decision.id(lot);
     let mut evidence = request.evidence.clone();
     evidence.push(observation("human_add_qty", request.quantity)?);
