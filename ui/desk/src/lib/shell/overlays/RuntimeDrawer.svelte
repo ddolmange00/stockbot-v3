@@ -31,6 +31,7 @@
   import { bpText, rText } from '../../data/valuation';
   import { bandText, decimalText, distanceCell, markCell, raiseCell, scenarioCell, untilText } from '../../pages/auto/view';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
+  import Condition from '../../widgets/Condition.svelte';
   import Term from '../../widgets/Term.svelte';
   import Drawer from '../Drawer.svelte';
   import DecisionEvidence from './DecisionEvidence.svelte';
@@ -214,7 +215,7 @@
     {#if candidate.no_trades.length === 0}<p class="dim">없음</p>{/if}
     <ul class="rows">
       {#each candidate.no_trades as r, i (i)}
-        <li>{stamp(r.decided_at)} · {#each r.reasons as reason, j (reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={reason} />{/each} · <Term domain="counterfactual" code={r.counterfactual} /> · 데이터 <Term domain="dataQuality" code={r.data_quality} />{#if r.missing_condition} · 빠진 조건 <span class="mono">{r.missing_condition}</span>{/if}</li>
+        <li>{stamp(r.decided_at)} · {#each r.reasons as reason, j (reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={reason} />{/each} · <Term domain="counterfactual" code={r.counterfactual} /> · 데이터 <Term domain="dataQuality" code={r.data_quality} />{#if r.missing_condition} · 빠진 조건 <Condition text={r.missing_condition} />{/if}</li>
       {/each}
     </ul>
     <h3>결정 근거 {candidate.decision_evidence.link_count}</h3>
@@ -356,7 +357,7 @@
       {#each noTradeRows as r, i (i)}
         <li>
           <button type="button" class="link" onclick={(e) => openCandidate(r.candidate_id, e)}>{nameOf(r)}</button>
-          <span class="dim">{stamp(r.decided_at)} · {#each r.reasons as reason, j (reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={reason} />{/each} · 데이터 <Term domain="dataQuality" code={r.data_quality} />{#if r.missing_condition} · 빠진 조건 <span class="mono">{r.missing_condition}</span>{/if}{#if r.outcome} · 사후 {rText(r.outcome.r_multiple_bp) ?? '—'} (수수료 전){/if}</span>
+          <span class="dim">{stamp(r.decided_at)} · {#each r.reasons as reason, j (reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={reason} />{/each} · 데이터 <Term domain="dataQuality" code={r.data_quality} />{#if r.missing_condition} · 빠진 조건 <Condition text={r.missing_condition} />{/if}{#if r.outcome} · 사후 {rText(r.outcome.r_multiple_bp) ?? '—'} (수수료 전){/if}</span>
         </li>
       {/each}
     </ul>

@@ -120,6 +120,11 @@ export interface ReportEvidence {
   available_at: string;
   /** 묶음 입력 id(`financials_annual`). */
   input: string;
+  /**
+   * 공시 문장 발견의 분류 코드(8f 5435fed67 — 발견 근거에만, 라벨은 "공시 사실" 하나). 화면은 `findingCategoryTerm` 말로 라벨 뒤에 붙인다.
+   * 없으면 null(옛 문서 · 다른 근거).
+   */
+  finding_category?: string | null;
 }
 
 /** 표 칸 — 근거 id 하나, 또는 빈칸과 그 원인(둘 중 하나만 null 이 아니다). */
@@ -404,6 +409,7 @@ function evidence(ctx: Ctx, value: unknown, path: string): ReportEvidence {
     source_url: strOrNull(has(o, 'source_url', path), `${path}.source_url`),
     available_at: time(has(o, 'available_at', path), `${path}.available_at`),
     input: str(has(o, 'input', path), `${path}.input`),
+    finding_category: strOrNull(opt(o, 'finding_category'), `${path}.finding_category`),
   };
 }
 

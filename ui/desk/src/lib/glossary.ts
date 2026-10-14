@@ -24,6 +24,7 @@ export type Domain =
   | 'risk'
   | 'disclosureCategory'
   | 'disclosureEffect'
+  | 'filingFindingCategory'
   | 'calendarKind'
   | 'confirmation'
   | 'reaction'
@@ -464,6 +465,39 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     WARNS: '경고(기록)',
     NONE: '규칙 효과 없음',
     EXCLUDED: '규칙 제외',
+  },
+  // 공시 문장 발견의 분류(8f 5435fed67 리포트 근거 `finding_category` — stockbot.analysis.filing_intelligence 의 규칙 범주 ·
+  // 회사 문서 개정 · SEC 8-K 항목). `<범주>_resolved` 는 findingCategoryTerm 이 "— 해소 · 부정 문장"을 붙인다. 이 말의 표는 여기 하나.
+  filingFindingCategory: {
+    going_concern: '계속기업 불확실성',
+    financial_restatement: '재무제표 재작성',
+    internal_control: '내부통제 취약',
+    auditor: '감사인',
+    listing: '상장 유지',
+    trading_status: '거래 정지 · 재개',
+    dilution: '지분 희석',
+    microcap_financing: '소형주 자금 조달',
+    liquidity: '유동성',
+    debt: '부채 · 약정',
+    litigation: '소송',
+    regulatory: '규제 · 인허가',
+    clinical: '임상',
+    contract: '계약',
+    customer_concentration: '고객 집중',
+    related_party: '특수관계자 거래',
+    stock_compensation: '주식 보상',
+    export_control: '수출 통제',
+    patent: '특허',
+    capacity: '생산 능력',
+    backlog: '수주 잔고',
+    inventory: '재고',
+    operating_metrics: '영업 지표',
+    credit_quality: '여신 건전성',
+    capital_adequacy: '자본 적정성',
+    reserves: '매장량 · 생산',
+    corporate_document_restatement: '정관 · 회사 문서 개정',
+    sec_8k_item: '8-K 공시 항목',
+    sec_8k_unknown_item: '분류 표에 없는 8-K 항목',
   },
   calendarKind: {
     MACRO: '경제지표',
@@ -3006,6 +3040,17 @@ const REGISTRY_OWNER: Partial<Record<Domain, readonly string[]>> = {
   runnerObsCode: ['gate', 'universe', 'pm'],
   setupEligibility: ['desk', 'feature'],
 };
+
+/**
+ * 공시 문장 발견의 분류 코드 → 말(`filingFindingCategory`). 해소 · 부정된 문장은 생산자가 `<범주>_resolved` 로 적으므로 범주의 말 뒤에
+ * "해소 · 부정 문장"을 붙인다. 모르는 코드는 원문 그대로 `known: false`.
+ */
+export function findingCategoryTerm(code: string): Term {
+  const resolved = code.endsWith('_resolved');
+  const base = term('filingFindingCategory', resolved ? code.slice(0, -'_resolved'.length) : code);
+  if (base === null || !base.known) return { text: code, code, known: false };
+  return { text: resolved ? `${base.text} — 해소 · 부정 문장` : base.text, code, known: true };
+}
 
 export function term(domain: Domain, code: string | null | undefined): Term | null {
   if (code === null || code === undefined || code === '') return null;

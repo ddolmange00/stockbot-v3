@@ -7,7 +7,7 @@
  * - 사전에 없는 코드는 원문 그대로 `known: false` — 화면은 흐린 고정폭 원문 + "용어집에 아직 없는 코드" 툴팁(glossary.ts 와 같은 규칙,
  *   숨기지 않는다). 이유 코드 레지스트리가 생기면 이 사전은 그 생성물로 바뀐다 — glossary.ts 와 섞지 않는다(셋업 코드만 그쪽을 읽는다).
  */
-import { term, type Domain } from './glossary';
+import { findingCategoryTerm, term, type Domain, type Term } from './glossary';
 import { reasonByCode, reasonTerm } from './reasons.svelte';
 
 export type ReportVocab =
@@ -32,7 +32,6 @@ export type ReportVocab =
   | 'inputStatus'
   | 'section'
   | 'scenario'
-  | 'category'
   | 'value'
   | 'model'
   | 'cause';
@@ -151,6 +150,7 @@ const DICT: Record<ReportVocab, Readonly<Record<string, string>>> = {
     days: '일수',
     text: '글',
     date: '날짜',
+    disclosure_category: '공시 분류',
   },
   answer: {
     CREATED: '새 요청',
@@ -205,27 +205,6 @@ const DICT: Record<ReportVocab, Readonly<Record<string, string>>> = {
     bull: '강세',
   },
   /** 공시 커널 범주(stock-strategy `disclosure::CATEGORIES` 15개 + 합병·상장 판별 4개) — `risk_disclosures` 분류 칸. */
-  category: {
-    audit_rejection: '감사의견 거절·부적정',
-    embezzlement: '횡령·배임',
-    delisting: '상장폐지·관리종목',
-    bankruptcy: '부도·회생',
-    trading_halt: '거래정지',
-    capital_reduction: '감자·주식병합',
-    unfaithful_disclosure: '불성실공시',
-    rights_issue: '유상증자',
-    dilutive_bond: '전환사채·신주인수권부사채 발행',
-    ownership_change: '대량보유·최대주주 변경',
-    inquiry: '조회공시',
-    litigation: '소송·가처분',
-    major_contract: '단일판매·공급계약',
-    treasury_acquire: '자기주식 취득',
-    free_share: '무상증자',
-    listing_notice_unjudged: '상장 통지(상폐·이전 미판별)',
-    delisting_merger: '현금 합병에 따른 상장폐지',
-    corporate_action_unfollowed: '주식 전환 합병(추적 불가)',
-    merger_halt: '합병 심사 중 거래정지',
-  },
   /** 글 칸(셋업·봉 단위 등)에 섞여 오는 짧은 코드. */
   value: {
     D1: '일봉',
@@ -290,6 +269,13 @@ export function reasonParts(text: string): { code: string | null; detail: string
   return m ? { code: m[1], detail: m[2] } : { code: null, detail: text };
 }
 
+/** 근거의 라벨 — 공시 사실 근거는 라벨 뒤에 발견 분류의 말(`finding_category`, 모르면 원문 · `known: false`). */
+export function evidenceLabel(e: { label: string; finding_category?: string | null }): { text: string; category: Term | null } {
+  if (!e.finding_category) return { text: e.label, category: null };
+  const category = findingCategoryTerm(e.finding_category);
+  return { text: `${e.label} · ${category.text}`, category };
+}
+
 /** 원인 한 개의 화면 모양 — 글자 · 툴팁 · 사전에 있었나. */
 export interface CauseView {
   text: string;
@@ -330,8 +316,12 @@ const WHOLE_CODE = /^[A-Z][A-Z0-9_]*[A-Z0-9]$/;
 /** 셋업 칸(`chart.*.setup`)에 오는 러너 셋업·타이밍·플레이북 코드 — 데스크 공용 사전(glossary.ts)에 이미 있다. */
 const SETUP_DOMAINS: readonly Domain[] = ['setup', 'setupTiming', 'setupArchetype', 'setupPlaybook', 'playbook'];
 
+/** `category` = 공시 커널 범주 칸(배치 칸 종류 `disclosure_category`) — 그 말은 데스크 공용 사전 `disclosureCategory` 하나뿐이다. */
 function lookup(code: string, kind: 'category' | 'value'): string | null {
-  if (kind === 'category' && Object.hasOwn(DICT.category, code)) return DICT.category[code];
+  if (kind === 'category') {
+    const t = term('disclosureCategory', code);
+    if (t?.known) return t.text;
+  }
   if (Object.hasOwn(DICT.value, code)) return DICT.value[code];
   const cause = reportSay('cause', code);
   if (cause.known) return cause.text;
