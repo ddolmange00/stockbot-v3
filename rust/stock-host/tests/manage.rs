@@ -3803,6 +3803,9 @@ const VENUE_PAYLOAD_DENIED: &str = r#"{"check":"VENUE_CAPABILITY","reason":"VENU
 /// What execd records for an exit over Toss's per-order maximum (`422 max-order-amount-exceeded`,
 /// ₩30억): a permanent reject under the venue's own code.
 const TOSS_MAX_AMOUNT: &str = r#"{"venue":"TOSS","class":"PERMANENT_REJECT","refusal":"PERMANENT_REJECT","code":"MAX_ORDER_AMOUNT_EXCEEDED","msg":"maximum order amount exceeded"}"#;
+/// What execd records for a person's sell the venue did not send beside a `BUY` a person placed
+/// (safety audit #6 LOW-2, `toss_venue`: only the system's protective exit cancels that `BUY`).
+const TOSS_BUY_KEPT: &str = r#"{"venue":"TOSS","class":"MARKET_STATE","refusal":"OPPOSITE_ORDER_PENDING","code":"OPPOSITE_BUY_KEPT","msg":"a person's SELL never cancels a BUY a person placed"}"#;
 /// The same refusal as a restart records it from the attempt's row.
 const RECORDED_MAX_AMOUNT: &str = r#"{"venue":"TOSS","class":"RECORDED","refusal":"RECORDED","code":"MAX_ORDER_AMOUNT_EXCEEDED","msg":"[PERMANENT_REJECT] maximum order amount exceeded"}"#;
 
@@ -10399,4 +10402,183 @@ fn the_effector_states_each_machines_last_decision_and_what_its_rows_wait_for() 
         Some(("x3".to_owned(), at)),
         "nothing chosen since: the last decision stays"
     );
+}
+
+/// Lead 6e 10-15 S1: no refusal of a person's command holds the system's protective stop. A
+/// person's market `EXIT` refused `OPPOSITE_BUY_KEPT` (a `BUY` a person placed works on the pair,
+/// which only the system's protective exit cancels — `toss_venue`) waits on its own: presented
+/// again inside its wait it sells nothing (`REISSUE_BACKOFF`); the lot's protection is not backed
+/// off, so a stop breach the same second sells the lot protectively at once, held by nothing.
+#[test]
+fn a_persons_refused_exit_never_holds_the_systems_protective_stop() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let exit = ProtectRequest {
+        command_id: "cmd-kept".to_owned(),
+        position_id: lot.position_id.clone(),
+        quantity: shares(100),
+        expires_at_ns: at + MINUTE,
+        sell: None,
+    };
+    let first = intent_of(&only_plan(&h.protect(&exit, at)).1);
+    reject_as(&mut h, &first, TOSS_BUY_KEPT, at + 1);
+    assert_eq!(
+        h.state(&lot).phase(),
+        PositionPhase::Open,
+        "the shares are back"
+    );
+    assert_eq!(
+        h.lot(&lot).memory().reissue_after_ns(),
+        None,
+        "the lot's protection is not backed off"
+    );
+    assert_eq!(
+        h.manage.protect_refusal(&lot.position_id, "cmd-kept"),
+        Some((first.as_str(), TOSS_BUY_KEPT))
+    );
+    let again = h.protect(&exit, at + NS / 2);
+    assert!(
+        plans(&again).is_empty(),
+        "inside its own wait: {:?}",
+        again.outputs
+    );
+    assert_eq!(
+        held(&again),
+        vec![(
+            lot.position_id.clone(),
+            Cause::HumanProtect,
+            HoldReason::ReissueBackoff
+        )]
+    );
+
+    let breach = h.mark(INSTRUMENT, at + NS / 2 + 1, 1_390);
+    let (cause, plan) = only_plan(&breach);
+    assert_eq!(cause, Cause::Rule(Rule::ProtectiveStop));
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+    assert!(
+        held(&breach)
+            .iter()
+            .all(|(_, _, reason)| *reason != HoldReason::ReissueBackoff),
+        "{:?}",
+        breach.outputs
+    );
+}
+
+/// Lead 6e 10-15 L1: a person's priced sell the venue refused for what clears by itself is acted on
+/// again after its command's own doubling wait, never on every presentation. Refused
+/// `OPPOSITE_BUY_KEPT`, the command presented again inside the first second issues nothing
+/// (`REISSUE_BACKOFF`); after it, the same sell at its limit, a new intent; refused again, the
+/// repeat is escalated once and the wait doubles (2 s); the venue taking the next ends the count.
+#[test]
+fn a_persons_refused_priced_sell_waits_out_its_own_doubling_wait() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let request = ProtectRequest {
+        command_id: "cmd-priced".to_owned(),
+        position_id: lot.position_id.clone(),
+        quantity: shares(30),
+        expires_at_ns: at + MINUTE,
+        sell: Some(HumanSell {
+            limit: Some(price(1_600)),
+            tif: TimeInForce::Day,
+        }),
+    };
+    let first = intent_of(&only_plan(&h.protect(&request, at)).1);
+    reject_as(&mut h, &first, TOSS_BUY_KEPT, at + 1);
+    assert_eq!(
+        h.state(&lot).phase(),
+        PositionPhase::Open,
+        "the shares are back"
+    );
+    let inside = h.protect(&request, at + NS / 2);
+    assert!(
+        plans(&inside).is_empty(),
+        "inside the first second: {:?}",
+        inside.outputs
+    );
+    assert_eq!(
+        held(&inside),
+        vec![(
+            lot.position_id.clone(),
+            Cause::HumanReduce,
+            HoldReason::ReissueBackoff
+        )]
+    );
+    let (cause, plan) = only_plan(&h.protect(&request, at + 1 + NS));
+    assert_eq!(cause, Cause::HumanReduce);
+    assert_eq!(sell(&plan), (Purpose::Reduce, 30, Some(1_600)));
+    let second = intent_of(&plan);
+    assert_ne!(second, first, "a new sell");
+
+    let refused = reject_as(&mut h, &second, TOSS_BUY_KEPT, at + 2 * NS);
+    assert_escalated(&refused, "OPPOSITE_ORDER_PENDING", 2);
+    assert!(
+        plans(&h.protect(&request, at + 3 * NS)).is_empty(),
+        "the wait doubled (2 s)"
+    );
+    let third = intent_of(&only_plan(&h.protect(&request, at + 4 * NS)).1);
+    h.submit(&third, at + 5 * NS);
+    assert_eq!(
+        h.manage.protect_refusal(&lot.position_id, "cmd-priced"),
+        None,
+        "the venue took it: the count ended"
+    );
+}
+
+/// Lead 6e 10-15 L2: a refusal the same exit would meet again parks a person's command on its own,
+/// and presented again it lifts no park of the lot's. The system's protective sell over the
+/// venue's per-order maximum parks the lot; a person's `EXIT` lifts that park and goes (as
+/// designed: a person acting); refused the same way, the command is parked
+/// (`FAILED_TO_EXECUTE_PROTECTION`, once). The system's next breach sells once more and is parked
+/// again; the same command presented again then sells nothing and leaves that park standing.
+#[test]
+fn a_parked_persons_command_presented_again_neither_sells_nor_lifts_the_lots_park() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let system = intent_of(&only_plan(&h.mark(INSTRUMENT, at, 1_390)).1);
+    reject_as(&mut h, &system, TOSS_MAX_AMOUNT, at + 1);
+    let request = ProtectRequest {
+        command_id: "cmd-max".to_owned(),
+        position_id: lot.position_id.clone(),
+        quantity: shares(100),
+        expires_at_ns: at + 10 * MINUTE,
+        sell: None,
+    };
+    let person = intent_of(&only_plan(&h.protect(&request, at + NS)).1);
+    let refused = reject_as(&mut h, &person, TOSS_MAX_AMOUNT, at + 2 * NS);
+    let parked: Vec<(HoldReason, String)> = details(&refused)
+        .into_iter()
+        .filter(|(reason, _)| *reason == HoldReason::FailedToExecuteProtection)
+        .collect();
+    assert_eq!(parked.len(), 1, "{:?}", refused.outputs);
+    assert!(
+        parked[0].1.starts_with("MAX_ORDER_AMOUNT_EXCEEDED: ") && parked[0].1.contains("cmd-max"),
+        "{}",
+        parked[0].1
+    );
+    assert_eq!(
+        h.manage.protect_refusal(&lot.position_id, "cmd-max"),
+        Some((person.as_str(), TOSS_MAX_AMOUNT))
+    );
+
+    let again = intent_of(&only_plan(&h.mark(INSTRUMENT, at + 3 * NS, 1_388)).1);
+    reject_as(&mut h, &again, TOSS_MAX_AMOUNT, at + 4 * NS);
+    for later in [at + 5 * NS, at + 120 * NS, at + 5 * MINUTE] {
+        let presented = h.protect(&request, later);
+        assert!(
+            plans(&presented).is_empty(),
+            "parked: {:?}",
+            presented.outputs
+        );
+        assert!(
+            details(&presented)
+                .iter()
+                .all(|(reason, _)| *reason != HoldReason::FailedToExecuteProtection),
+            "escalated once"
+        );
+        assert!(
+            plans(&h.mark(INSTRUMENT, later + 1, 1_385)).is_empty(),
+            "the lot's park stands"
+        );
+    }
 }
