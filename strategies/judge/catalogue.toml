@@ -240,6 +240,92 @@ type = "code"
 owner = "de"
 note = "the account's one arbitration of the tick (stock-position arbitrate, atomic, in the capital order) for this request: NONE (granted), INSUFFICIENT_CASH, PENDING_EXPOSURE_LIMIT, INSTRUMENT_CONCENTRATION, SECTOR_CONCENTRATION - the first that holds after the earlier grants"
 
+# ── 8f value columns the definitions read (stock-features CATALOGUE) ─────────
+
+[[value]]
+name = "market_event_age_ns"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "now - the last material market event, ns; none observed or from the future = undecided (INPUT_STALE{market_event})"
+
+[[value]]
+name = "market_stale_ns"
+kind = "param"
+type = "number"
+owner = "de"
+note = "the market event's age that stops a request, by the request's class: 30 min for D R (ESCALATE_TIER_NS), 15 min for A E (ENTRY_BLOCK_TIER_NS)"
+
+[[value]]
+name = "setup_fire"
+kind = "feature"
+type = "bool"
+owner = "8f"
+note = "the setup kernel's fire (PE::decide on V2 packages, SE::arm_fire otherwise; scan setup_slot T1-T6)"
+
+[[value]]
+name = "setup_hold_pressure"
+kind = "feature"
+type = "bool"
+owner = "8f"
+note = "SE::hold_pressure (T4): the trigger's hold pressure, before the RVOL floor"
+
+[[value]]
+name = "trail_close"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "the trail timeframe's last completed close (the fill day's M3, then M15)"
+
+[[value]]
+name = "trail_prev_close"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "the trail timeframe's previous completed close"
+
+[[value]]
+name = "trail_high_before_last"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "the trail timeframe's highest close since the first fill, before the last bar"
+
+[[value]]
+name = "pullback_high"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "the highest of the 10 D1 bars before the first fill"
+
+[[value]]
+name = "detection_live"
+kind = "feature"
+type = "bool"
+owner = "8f"
+note = "a HEALTHY discovery fact with breakout_detected, level > 0, a known detector, 0 < detected_at <= occurred"
+
+[[value]]
+name = "setup_pair_live"
+kind = "feature"
+type = "bool"
+owner = "8f"
+note = "STRUCTURE.SETUPS / SETUPS_M15 judged and naming the rule's pair (its U causes are SETUPS_UNREADABLE, apart from the breakout's)"
+
+[[value]]
+name = "d1_close"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "the last completed D1 close"
+
+[[value]]
+name = "overheat_line"
+kind = "state"
+type = "number"
+owner = "de"
+note = "propose_structural_add's overheat line: EMA20 + floor(overheat_atr x the D1 ATR), from 8f's ema20_d1 and atr_14 (the judgment layer computes it, as a level)"
+
 # ── exit ───────────────────────────────────────────────────────────────────────
 
 [[predicate]]
@@ -481,14 +567,15 @@ note = "the D1 close and the mark both above the prior swing high (propose_struc
 [[predicate]]
 name = "overheat_known"
 unknown = "skip"
-owner = "8f"
-note = "EMA20 and the D1 ATR known"
+owner = "de"
+note = "the overheat line prices: EMA20 and the D1 ATR known (8f ema20_d1, atr_14)"
 
 [[predicate]]
 name = "overheat_clear"
+definition = "d1_close <= overheat_line"
 unknown = "skip"
 owner = "de"
-note = "the D1 close at or under EMA20 + floor(overheat_atr * ATR) (propose_structural_add's overheat check passed)"
+note = "the D1 close at or under the overheat line (propose_structural_add's overheat check)"
 
 [[predicate]]
 name = "add_qty_ge_1"
@@ -524,7 +611,8 @@ note = "the variant switches to its D1 moving average: switch_r reached, or brea
 [[predicate]]
 name = "switch_ma_known"
 unknown = "skip"
-owner = "8f"
+owner = "de"
+note = "the variant's switch MA prices: 8f's ema10_d1 or ema21_d1 by its switch_ma (the level d1_ema_switch)"
 
 [[predicate]]
 name = "legs_done"
@@ -535,8 +623,8 @@ note = "no ladder rung planned, working or cancel-pending (ladder_legs_done; des
 [[predicate]]
 name = "trail_swing_low_known"
 unknown = "skip"
-owner = "8f"
-note = "the latest confirmed fractal low of the trail timeframe since the fill (pivot_bars)"
+owner = "de"
+note = "the trail swing low prices: 8f's trail_swing_low (the trail timeframe's last confirmed fractal low since the fill, pivot_bars)"
 
 [[predicate]]
 name = "mom_after_first_session"
@@ -576,15 +664,17 @@ note = "the add triggers' RVOL (rvol_ok): no activity = not ok, as today"
 
 [[predicate]]
 name = "pullback_high_broken"
+definition = "trail_close > pullback_high AND trail_prev_close <= pullback_high"
 unknown = "skip"
-owner = "8f"
+owner = "de"
 note = "the trail close above the pullback high (the highest of the 10 D1 bars before the fill) and the close before it not"
 
 [[predicate]]
 name = "new_high_close"
+definition = "trail_close > trail_high_before_last"
 unknown = "skip+note"
-owner = "8f"
-note = "the trail close above the highest before it since the fill; MOM_M3_TRAIL:M1_LANE_EMPTY on the fill day without M1"
+owner = "de"
+note = "the trail close above the highest before it since the fill; MOM_M3_TRAIL:M1_LANE_EMPTY on the fill day without M1 (the cause of trail_close)"
 
 [[predicate]]
 name = "brk_pb_reclaim_ready"
@@ -1353,7 +1443,7 @@ note = "starter_standing refuses the starter draft (STARTER_STALE)"
 [[predicate]]
 name = "in_starter_band"
 unknown = "skip"
-owner = "de"
+owner = "8f"
 note = "the starter's price is inside its band below E (decide_starter_band, the one definition the runner, the planner and the hot set read - M17)"
 
 [[predicate]]
@@ -1654,9 +1744,10 @@ note = "no VI recorded at all (a replay passes it, vi_unobserved)"
 
 [[predicate]]
 name = "market_fresh"
+definition = "market_event_age_ns < market_stale_ns"
 unknown = "hold"
-owner = "8f"
-note = "now - the last material market event < market_stale_ns, the column keyed by the request's class: 30 min for D R, 15 min for A E (STALE_ESCALATION / ENTRY_BLOCK_TIER_NS); none or from the future = undecided (INPUT_STALE{market_event})"
+owner = "de"
+note = "the last material market event younger than the request's class threshold; none or from the future = undecided (held, the cause kept)"
 
 # ── entry (design appendix G, map E; lifecycle/entry.rs table) ─────────────────────
 # A subject is one candidate's entry. The three guards are the package's programs evaluated
@@ -1666,7 +1757,7 @@ note = "now - the last material market event < market_stale_ns, the column keyed
 [[predicate]]
 name = "entry_required_ready"
 unknown = "hold"
-owner = "8f"
+owner = "de"
 note = "the package's required capabilities are ready for the view (Judgement: none blocked); blocked = undecided, each capability=quality a cause (plan_decision #1)"
 
 [[predicate]]
@@ -1689,9 +1780,10 @@ note = "the package's can_trigger guard on the view"
 
 [[predicate]]
 name = "entry_fire_held"
+definition = "setup_fire AND setup_hold_pressure AND tick_rvol >= anticipatory_rvol_min"
 unknown = "skip"
 owner = "de"
-note = "the setup fired and the T4 entry hold keeps it back: the SETUP_FIRE and SETUP_HOLD slots true (ENTRY_HELD marker)"
+note = "the setup fired and the T4 entry hold keeps it back: hold pressure with the session RVOL at the anticipatory floor (ENTRY_HELD marker)"
 
 [[predicate]]
 name = "entry_chase_exceeded"
@@ -1790,9 +1882,10 @@ note = "the trigger lane's latest completed bar closes under the trigger's break
 
 [[predicate]]
 name = "signal_live"
+definition = "detection_live OR setup_pair_live"
 unknown = "skip"
-owner = "8f"
-note = "the view's fact HEALTHY and a live detection the package's rule counts: STRUCTURE.BREAKOUT breakout_detected, or STRUCTURE.SETUPS / SETUPS_M15 judged and naming the rule's pair (discovery F.2)"
+owner = "de"
+note = "a live detection the package's rule counts: the breakout fact, or the setups fact naming the rule's pair (discovery F.2)"
 
 [[predicate]]
 name = "signal_recordable"
@@ -1961,9 +2054,11 @@ name = "breakeven"
 
 [[level]]
 name = "trail_swing_low"
+note = "8f's trail_swing_low: the trail timeframe's last confirmed fractal low since the fill (pivot_bars)"
 
 [[level]]
 name = "d1_ema_switch"
+note = "8f's ema10_d1 or ema21_d1, by the variant's switch_ma"
 
 [[level]]
 name = "mom_day_low"

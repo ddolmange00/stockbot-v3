@@ -113,7 +113,7 @@ fn identities_move_as_traced() {
         columns: ColumnInput::new(
             10,
             [
-                ("signal_live", pattern("TT--------")),
+                ("detection_live", pattern("TT--------")),
                 ("signal_recordable", pattern("TF--------")),
                 ("in_discovery_universe", pattern("TT--------")),
                 ("package_stepping", pattern("--T-------")),

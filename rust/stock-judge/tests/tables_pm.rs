@@ -42,9 +42,11 @@ impl Machine for Pm {
 /// | pyramid_enabled, sleeve_swing | T | T | T | T | T |
 /// | adds_lt_max | T | T | T | T | T |
 /// | stop_ge_avg | T | T | F | T | T |
-/// | new_high_close_and_mark, overheat_known, overheat_clear, add_qty_ge_1, projected_stop_lt_mark | T | T | T | T | T |
+/// | new_high_close_and_mark, overheat_known, add_qty_ge_1, projected_stop_lt_mark | T | T | T | T | T |
+/// | d1_close / overheat_line (overheat_clear) | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 | 100 / 110 |
 /// | pb_risk_defined, pb_breakeven_armed | F | F | F | T | F |
-/// | pb_add_pullback_high_break, pullback_high_broken, adds_lt_pb_max | F | F | F | T | F |
+/// | pb_add_pullback_high_break, adds_lt_pb_max | F | F | F | T | F |
+/// | trail_close / trail_prev_close / pullback_high (pullback_high_broken) | — | — | — | 105 / 99 / 100 | — |
 /// | tick_rvol / rvol_min | — | — | — | 2 / 1 | — |
 fn tick() -> (Vec<Subject<Pm>>, MatrixInput) {
     let subjects = (0..5)
@@ -68,13 +70,22 @@ fn tick() -> (Vec<Subject<Pm>>, MatrixInput) {
             ("stop_ge_avg", pattern("TTFTT")),
             ("new_high_close_and_mark", pattern(all)),
             ("overheat_known", pattern(all)),
-            ("overheat_clear", pattern(all)),
+            ("d1_close", Column::Number(vec![num(100); 5])),
+            ("overheat_line", Column::Number(vec![num(110); 5])),
             ("add_qty_ge_1", pattern(all)),
             ("projected_stop_lt_mark", pattern(all)),
             ("pb_risk_defined", pattern("FFFTF")),
             ("pb_breakeven_armed", pattern("FFFTF")),
             ("pb_add_pullback_high_break", pattern("FFFTF")),
-            ("pullback_high_broken", pattern("FFFTF")),
+            (
+                "trail_close",
+                Column::Number(vec![None, None, None, num(105), None]),
+            ),
+            (
+                "trail_prev_close",
+                Column::Number(vec![None, None, None, num(99), None]),
+            ),
+            ("pullback_high", Column::Number(vec![num(100); 5])),
             ("adds_lt_pb_max", pattern("FFFTF")),
             (
                 "tick_rvol",

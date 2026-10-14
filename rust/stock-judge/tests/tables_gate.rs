@@ -11,7 +11,7 @@ mod common;
 
 use std::collections::BTreeMap;
 
-use common::{Spelled, catalogue, chain_row, independent_rows, pattern};
+use common::{Spelled, catalogue, chain_row, independent_rows, num, pattern};
 use stock_judge::{
     AtomMatrix, ComposeOrder, Machine, MatrixInput, Outcome, Subject, Table, decide_batch,
 };
@@ -168,7 +168,8 @@ fn every_class_stops_at_its_gate_as_traced() {
         ("entry_hold_window_open", pattern("FFFFFFFFF TFFTTFFF")),
         ("risk_sizing", pattern("TTTTTTTTT TTTTTTTT")),
         ("scenario_has_stop", pattern("TTTTTTTTT TTTTTTTT")),
-        ("market_fresh", pattern("TTTTTTTTT TTTTTTTT")),
+        ("market_event_age_ns", Column::Number(vec![num(1); 17])),
+        ("market_stale_ns", Column::Number(vec![num(900); 17])),
         ("replay_mode", pattern("FFFFFFFFF FFFFFFFT")),
         ("sell_working", pattern("TFFFFFFFF FFFFFFFF")),
         ("ledger_lt_qty", pattern("FFFFFFFTF FFFFFFFF")),
@@ -303,7 +304,8 @@ fn a_score_refusal_releases_its_trigger_watch_below_threshold() {
         ("session_regular", pattern("TTT")),
         ("session_known", pattern("TTT")),
         ("add_window_open", pattern("TTT")),
-        ("market_fresh", pattern("TTT")),
+        ("market_event_age_ns", Column::Number(vec![num(1); 3])),
+        ("market_stale_ns", Column::Number(vec![num(900); 3])),
         ("risk_sizing", pattern("TTT")),
         ("scenario_has_stop", pattern("TTT")),
         ("truth_state", all("MATCHED")),

@@ -7,11 +7,11 @@ mod common;
 
 use std::collections::BTreeMap;
 
-use common::{Spelled, catalogue, chain_row, truths};
+use common::{Spelled, catalogue, chain_row, num, truths};
 use stock_judge::{
     AtomMatrix, ComposeOrder, Machine, MatrixInput, Outcome, Subject, Table, decide_batch,
 };
-use stock_strategy::eval::ColumnInput;
+use stock_strategy::eval::{Column, ColumnInput};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum EntryState {
@@ -177,7 +177,10 @@ fn markers_the_family_gate_and_blocked_capabilities_follow_the_traced_entries() 
                 ("entry_invalidate", truths(&[f, f, f, f, f, f])),
                 ("entry_can_arm", truths(&[f, f, t, t, t, t])),
                 ("entry_can_trigger", truths(&[None, None, f, f, t, t])),
-                ("entry_fire_held", truths(&[t, f, t, f, f, f])),
+                ("setup_fire", truths(&[t, f, t, f, f, f])),
+                ("setup_hold_pressure", truths(&[t; 6])),
+                ("tick_rvol", Column::Number(vec![num(2); 6])),
+                ("anticipatory_rvol_min", Column::Number(vec![num(1); 6])),
                 ("entry_chase_exceeded", truths(&[f, t, f, f, f, f])),
                 ("entry_family_mismatch", truths(&[f, f, f, t, f, f])),
                 ("entry_family_unresolved", truths(&[f, f, f, f, t, f])),
