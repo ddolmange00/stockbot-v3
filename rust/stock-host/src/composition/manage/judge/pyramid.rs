@@ -8,9 +8,11 @@
 //! entry caps (`pyramid_size`: 1 % of ADV when known, the instrument's notional cap — the
 //! account's, or a ladder profile lot's own, 정민님 X6) and the account's free cash after the
 //! call's buys (`cash_short`) — unless its limit is off the account's money scale, which holds it
-//! first. The gate's A chain with the pyramid's rows: no add beside a working sell (g17), a book
-//! needed unless the account takes unquoted adds (g15p), one add at a time (g19l), the scale
-//! (g19s), the sizing (g19q, g19n), the cash (g19c), the plan still live (g19w). A pyramid that
+//! first. A sizing whose arithmetic refuses holds this add alone (g19r, `ADD_REFUSED` with the
+//! refusal): never the call, never the lot's other decisions. The gate's A chain with the
+//! pyramid's rows: no add beside a working sell (g17), a book needed unless the account takes
+//! unquoted adds (g15p), one add at a time (g19l), the scale (g19s), the sizing (g19q, g19n,
+//! g19r), the cash (g19c), the plan still live (g19w). A pyramid that
 //! reaches g19w or passes fires the ladder's `pyramid_armed` (p1 the planned main and legs
 //! written off, p2 / p3 the working ones and a live entry asked to cancel
 //! `PYRAMID_WITHDRAWS_PLAN`); held at g19w it waits `PLAN_WITHDRAWING` for the venue's answer.
@@ -82,13 +84,26 @@ pub(in crate::composition::manage) fn pyramid_add(
     } else {
         account.per_instrument_cap_ppm
     };
+    let mut refusal = None;
     let sizing = if off_scale {
         None
     } else {
-        Some(pyramid_size(lot, judge, account, add, cap_ppm)?)
+        match pyramid_size(lot, judge, account, add, cap_ppm) {
+            Ok(sizing) => Some(sizing),
+            Err(error) => {
+                refusal = Some(error.to_string());
+                None
+            }
+        }
     };
     let cash = match &sizing {
-        Some(Ok(sized)) => cash_short(work, lot, account, sized.qty, add.limit)?,
+        Some(Ok(sized)) => match cash_short(work, lot, account, sized.qty, add.limit) {
+            Ok(short) => short,
+            Err(error) => {
+                refusal = Some(error.to_string());
+                None
+            }
+        },
         Some(Err(_)) | None => None,
     };
     let refused = |reason: HoldReason| matches!(&sizing, Some(Err((held, _))) if *held == reason);
@@ -96,6 +111,7 @@ pub(in crate::composition::manage) fn pyramid_add(
         off_scale,
         liquidity: refused(HoldReason::Liquidity),
         notional_cap: refused(HoldReason::NotionalCap),
+        sizing_refused: refusal.is_some(),
         cash_short: cash.is_some(),
     };
     let mut details = add_details(lot, account, under.instrument, under);
@@ -118,6 +134,9 @@ pub(in crate::composition::manage) fn pyramid_add(
             "g19n"
         };
         details.push((row, detail.clone()));
+    }
+    if let Some(refusal) = &refusal {
+        details.push(("g19r", format!("the add's sizing refused: {refusal}")));
     }
     if let Some((detail, _)) = &cash {
         details.push(("g19c", detail.clone()));

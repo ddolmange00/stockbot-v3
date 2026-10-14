@@ -1576,6 +1576,12 @@ owner = "de"
 note = "pyramid_size: the instrument's notional cap (the account's, or a ladder profile's own) leaves less than one share, or the capital base is unknown (NotionalCap)"
 
 [[predicate]]
+name = "pyramid_sizing_refused"
+unknown = "skip"
+owner = "de"
+note = "pyramid_size or cash_short refused its arithmetic (an overflow, the tick grid, free cash off the account's money scale): the add alone holds ADD_REFUSED with the refusal (g19r), the call and the lot's other decisions go on"
+
+[[predicate]]
 name = "pyramid_cash_short"
 unknown = "skip"
 owner = "de"

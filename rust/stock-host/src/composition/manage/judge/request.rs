@@ -87,6 +87,8 @@ pub(super) struct PyramidFacts {
     /// The notional cap leaves less than one share or is unknown, or the capped add leaves no
     /// stop below the new average (g19n).
     pub(super) notional_cap: bool,
+    /// The sizing's arithmetic refused (g19r): this add alone holds.
+    pub(super) sizing_refused: bool,
     /// The account's free cash after the call's buys does not hold it and its fee (g19c).
     pub(super) cash_short: bool,
 }
@@ -326,6 +328,9 @@ impl Family for RequestCtx<'_> {
             "pyramid_size_liquidity" => truth(|c, _| Ok(c.pyramid().is_some_and(|f| f.liquidity))),
             "pyramid_size_notional_cap" => {
                 truth(|c, _| Ok(c.pyramid().is_some_and(|f| f.notional_cap)))
+            }
+            "pyramid_sizing_refused" => {
+                truth(|c, _| Ok(c.pyramid().is_some_and(|f| f.sizing_refused)))
             }
             "pyramid_cash_short" => truth(|c, _| Ok(c.pyramid().is_some_and(|f| f.cash_short))),
             // What withdraw_plan's discards leave live (PyramidBook::plan_live after them).
