@@ -17,16 +17,15 @@
 //! the desk it is not a stack failure (lead 2026-10-14): a deployment whose
 //! only child down is that one stays green, and its `live_execd` says so with
 //! the row's detail (the code it was not adopted for). Every other row's own
-//! verdict is re-read ([`child_row`]; the supervisor's is its `SERVING`), so
-//! nothing else down is ever hidden behind it.
+//! verdict ([`Row::ok`]) must be green, so nothing else down is ever hidden
+//! behind it.
 
 use serde_json::{Value, json};
 
 use crate::legacy_import::py::rfc3339_micros;
 use crate::supervisor::config::Config;
 use crate::supervisor::health::Child;
-use crate::supervisor::stack::{Row, StackReport, child_row, stack_report};
-use stock_runtime::lifecycle::ServiceKind;
+use crate::supervisor::stack::{Row, StackReport, stack_report};
 
 use super::runtime::RuntimeConfig;
 
@@ -55,7 +54,7 @@ pub fn stack_health(config: &RuntimeConfig, now_ns: i64) -> (bool, Value) {
         // names it; this reader has no stockctl configuration of its own.
         let report = stack_report(state_dir, now_ns, default_stale_after_ms, false);
         let live = report.rows.iter().find(|row| live_unavailable(row));
-        let green = report.ok || (live.is_some() && green_without_live(state_dir, &report, now_ns));
+        let green = report.ok || (live.is_some() && green_without_live(&report));
         ok &= green;
         if !green {
             let failed: Vec<String> = report
@@ -114,26 +113,10 @@ fn live_unavailable(row: &Row) -> bool {
     row.document == Child::LiveExecd.file_name() && row.status == "UNAVAILABLE"
 }
 
-/// Whether every row but the live execd's is green, each by its own verdict: the
-/// supervisor's row is green exactly when it is `SERVING` (`stack::supervisor_row`),
-/// each child's is [`child_row`]'s, re-read now. A row this reader cannot name a
-/// child for is not green.
-fn green_without_live(state_dir: &std::path::Path, report: &StackReport, now_ns: i64) -> bool {
-    let children: Vec<Child> = ServiceKind::ALL
-        .into_iter()
-        .map(Child::Service)
-        .chain([Child::Collector, Child::BrokerView, Child::LiveExecd])
-        .collect();
-    report.rows.iter().all(|row| {
-        if live_unavailable(row) {
-            return true;
-        }
-        if row.document == "stockctl.json" {
-            return row.status == "SERVING";
-        }
-        children
-            .iter()
-            .find(|child| child.file_name() == row.document)
-            .is_some_and(|child| child_row(state_dir, *child, now_ns).2)
-    })
+/// Whether every row but the live execd's is green, each by its own verdict ([`Row::ok`]).
+fn green_without_live(report: &StackReport) -> bool {
+    report
+        .rows
+        .iter()
+        .all(|row| live_unavailable(row) || row.ok)
 }
