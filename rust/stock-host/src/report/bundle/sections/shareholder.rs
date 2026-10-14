@@ -1,6 +1,7 @@
 //! Section `shareholder` (주주환원·지배구조): dividends and buybacks by year, the major
 //! holders, the insiders' trades (KR 임원·주요주주 소유 보고 / US Form 4) and, for US, the 13F
-//! holders (layout `dividends`, `major_holders`, `insider_trades`, `institutional_holders`).
+//! holders and the registered funds' (N-PORT) (layout `dividends`, `major_holders`,
+//! `insider_trades`, `institutional_holders`, `fund_holders`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -41,7 +42,229 @@ pub(super) fn fill(b: &mut Builder, s: &Sources, periods: &[PeriodRow], quote: O
     insider_trades(b, s, doc, &kept);
     if s.market == MarketId::Us {
         institutional_holders(b, s, doc, quote);
+        fund_holders(b, s);
     }
+}
+
+fn fund_columns() -> Vec<(String, String)> {
+    [
+        ("shares", "보유 주식 수"),
+        ("stake", "지분율"),
+        ("change_shares", "직전 보고 대비"),
+        ("weight_in_fund", "펀드 내 비중"),
+        ("value", "평가액"),
+        ("status", "변화"),
+        ("reported_for", "보고일"),
+    ]
+    .into_iter()
+    .map(|(id, label)| (id.to_owned(), label.to_owned()))
+    .collect()
+}
+
+/// A fund's change against its own previous report, in words.
+fn fund_status(status: &str) -> &'static str {
+    match status {
+        "NEW" => "신규",
+        "ADDED" => "증가",
+        "CUT" => "감소",
+        "UNCHANGED" => "유지",
+        "FIRST_SEEN" => "첫 보고",
+        _ => "이탈",
+    }
+}
+
+/// The registered funds holding it (US, N-PORT: `stock_analysis::nport_models`): each fund's
+/// latest report as of the bundle, its change against its own previous report, the stake in
+/// the shares outstanding the analysis lake states (basis and date in the note).
+fn fund_holders(b: &mut Builder, s: &Sources) {
+    use stock_analysis::nport_models::{Measured, SharesOutstanding};
+
+    let empty = |b: &mut Builder, blank: Cause| {
+        let mut t = table(
+            "fund_holders",
+            "shareholder",
+            "펀드 보유 (N-PORT)",
+            &["nport"],
+            fund_columns(),
+            Vec::new(),
+            None,
+        );
+        t.blank = Some(blank);
+        b.table(t);
+    };
+    let holders = match &s.nport {
+        Ok(holders) => holders,
+        Err(why) => {
+            b.missing("nport", &why.code, why.detail.clone());
+            empty(b, why.clone());
+            return;
+        }
+    };
+    b.ok("nport");
+    let current: Vec<_> = holders
+        .funds
+        .iter()
+        .filter_map(|fund| fund.current.as_ref().map(|now| (fund, now)))
+        .collect();
+    if current.is_empty() {
+        empty(
+            b,
+            cause(
+                "NPORT_NO_HOLDERS",
+                format!(
+                    "공개된 N-PORT 보고(등록 펀드·ETF)에 이 종목 보유 없음 — {}",
+                    holders.lag
+                ),
+            ),
+        );
+        return;
+    }
+    let unit = currency(s.market);
+    let mut rows = Vec::new();
+    for (fund, now) in current {
+        let key = fund
+            .holder_key
+            .to_ascii_lowercase()
+            .replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+        let name = fund.holder_name.as_deref().unwrap_or(&fund.holder_key);
+        let source = format!("SEC N-PORT {} (접수 {})", now.report_date, now.accession);
+        let id = |col: &str| {
+            format!(
+                "OWN-NPORT-{}-{}",
+                key.to_ascii_uppercase(),
+                col.to_ascii_uppercase()
+            )
+        };
+        let number = |b: &mut Builder,
+                      col: &str,
+                      label: &str,
+                      value: Option<f64>,
+                      unit: Unit,
+                      d: u32,
+                      why: Cause| {
+            value
+                .and_then(|v| {
+                    b.number(Num {
+                        id: id(col),
+                        input: "nport",
+                        label: format!("N-PORT {name} {label} ({})", now.report_date),
+                        value: v,
+                        unit,
+                        decimals: d,
+                        grade: A,
+                        source: source.clone(),
+                        available_ns: now.available_at_ns,
+                    })
+                })
+                .ok_or(why)
+        };
+        let ratio = |measured: &Measured<f64>| match measured {
+            Measured::Known { value } => Some(value * 100.0),
+            Measured::Missing(_) => None,
+        };
+        let why_of = |measured: &Measured<f64>, fallback: &str| match measured {
+            Measured::Missing(missing) => cause(missing.missing, missing.detail.clone()),
+            Measured::Known { .. } => cause("NOT_STATED", fallback.to_owned()),
+        };
+        let cells = vec![
+            number(
+                b,
+                "shares",
+                "보유 주식 수",
+                now.shares.as_f64(),
+                Unit::Shares,
+                0,
+                cause("SHARES_UNKNOWN", "주식 수(NS) 보유 행 없음"),
+            ),
+            number(
+                b,
+                "stake",
+                "지분율 (보유 / 발행주식수)",
+                ratio(&fund.pct_of_outstanding),
+                Unit::Pct,
+                3,
+                why_of(&fund.pct_of_outstanding, "지분율 없음"),
+            ),
+            match &fund.shares_change {
+                Some(change) => number(
+                    b,
+                    "change_shares",
+                    "직전 보고 대비 주식 수",
+                    change.as_f64(),
+                    Unit::Shares,
+                    0,
+                    cause("SHARES_UNKNOWN", "주식 수(NS) 보유 행 없음"),
+                ),
+                None => Err(cause(
+                    "FIRST_SEEN",
+                    "lake 에 이 펀드의 직전 보고가 없음 (첫 보고)",
+                )),
+            },
+            number(
+                b,
+                "weight_in_fund",
+                "펀드 내 비중 (평가액 / 순자산)",
+                ratio(&fund.weight_in_fund),
+                Unit::Pct,
+                2,
+                why_of(&fund.weight_in_fund, "펀드 내 비중 없음"),
+            ),
+            number(
+                b,
+                "value",
+                "평가액",
+                now.value_usd.as_f64(),
+                unit,
+                0,
+                cause("VALUE_UNKNOWN", "평가액 없음"),
+            ),
+            b.text(
+                id("status"),
+                "nport",
+                format!("N-PORT {name} 직전 보고 대비"),
+                fund_status(fund.status),
+                Unit::Text,
+                A,
+                source.clone(),
+                None,
+                now.available_at_ns,
+            )
+            .ok_or_else(|| cause("NOT_STATED", "변화 없음")),
+            b.text(
+                id("reported_for"),
+                "nport",
+                format!("N-PORT {name} 보고일"),
+                &now.report_date,
+                Unit::Date,
+                A,
+                source.clone(),
+                None,
+                now.available_at_ns,
+            )
+            .ok_or_else(|| cause("NOT_STATED", "보고일 없음")),
+        ];
+        rows.push(row(&key, name, cells));
+    }
+    let basis = match &holders.shares_outstanding {
+        SharesOutstanding::Known(fact) => {
+            format!("발행주식수 {} {} 기준", fact.basis, fact.as_of)
+        }
+        SharesOutstanding::Missing(missing) => format!("발행주식수 없음 ({})", missing.missing),
+    };
+    b.table(table(
+        "fund_holders",
+        "shareholder",
+        "펀드 보유 (N-PORT)",
+        &["nport"],
+        fund_columns(),
+        rows,
+        Some(format!(
+            "N-PORT 등록 펀드·ETF 보유 상위 {} / 전체 {} 펀드 · {basis} · {}",
+            holders.funds.iter().filter(|f| f.current.is_some()).count(),
+            holders.summary.holders,
+            holders.lag
+        )),
+    ));
 }
 
 /// The listed shares known on `day` (the PIT share history), else the current count.

@@ -110,7 +110,7 @@ fn every_table_is_well_formed_and_every_cell_has_a_kind() {
             .collect()
     };
     assert_eq!(only("KR", "US"), ["flows"]);
-    assert_eq!(only("US", "KR"), ["institutional_holders"]);
+    assert_eq!(only("US", "KR"), ["institutional_holders", "fund_holders"]);
 }
 
 fn evidence(id: &str, input: &str, value: Value, unit: &str) -> Value {
