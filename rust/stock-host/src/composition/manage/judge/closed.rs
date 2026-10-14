@@ -81,6 +81,7 @@ pub(in crate::composition::manage) fn closed_tick(
             trigger_tf: package.trigger_tf,
             market_event_ns: instrument.market_event_ns,
             extended: None,
+            disclosures: None,
         };
         let lot_matrix = |machine: &'static str| {
             let sources = lot_sources(judgment, machine, EVENT, &lanes, calendar, now)?;

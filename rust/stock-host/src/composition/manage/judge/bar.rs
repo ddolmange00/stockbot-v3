@@ -213,6 +213,7 @@ fn lanes<'a>(
         trigger_tf: tf,
         market_event_ns,
         extended: None,
+        disclosures: None,
     }
 }
 

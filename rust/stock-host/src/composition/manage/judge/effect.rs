@@ -415,6 +415,7 @@ fn gate(
             trigger_tf: work.package(lot)?.trigger_tf,
             market_event_ns: under.instrument.market_event_ns,
             extended: None,
+            disclosures: None,
         };
         let sources = lot_sources(
             judgment,

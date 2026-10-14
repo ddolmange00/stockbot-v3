@@ -32,6 +32,7 @@ mod bar;
 mod clock;
 mod close;
 mod closed;
+mod disclosure;
 mod drain;
 mod effect;
 mod ext;
@@ -47,9 +48,15 @@ mod rung;
 use std::collections::{BTreeMap, BTreeSet};
 
 use stock_data::calendar::MarketCalendar;
+use stock_data::calendar::{local_datetime, market_tz};
+use stock_data::resample::session_interval;
 use stock_domain::arrow_schema::Timeframe;
+use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
-use stock_features::{AsOf, ExtendedTape, FeatureLayer, SessionActivity, Sources, Subject};
+use stock_features::{
+    AsOf, DisclosureSource, ExtendedTape, FeatureLayer, SessionActivity, Sources, Subject,
+    SubjectExplanation, Supply,
+};
 use stock_judge::catalogue::{Catalogue, NameKind};
 use stock_judge::machines::{Exit, Extended, Gate, Ladder, LadderRearm, Pm};
 use stock_judge::{AtomMatrix, Cell, Decisions, Machine, MatrixInputBuilder, Outcome, TableSet};
@@ -65,6 +72,7 @@ pub(super) use bar::bar_tick;
 pub(super) use clock::clock_tick;
 pub(super) use close::close_tick;
 pub(super) use closed::closed_tick;
+pub(super) use disclosure::disclosure_tick;
 pub(super) use drain::drain_tick;
 pub(super) use ext::ext_tick;
 pub(super) use human::human_tick;
@@ -73,8 +81,8 @@ pub(super) use mark::mark_tick;
 
 /// The events of the exit table the host judges on so far (S6 slices: a print, a bar, the
 /// clock, the close window, the judged day's settled close, an extended session's observation,
-/// a human command and the candidate's close).
-const EXIT_EVENTS: [&str; 8] = [
+/// a human command, the candidate's close and a filing).
+const EXIT_EVENTS: [&str; 9] = [
     "mark",
     "bar",
     "clock",
@@ -83,6 +91,7 @@ const EXIT_EVENTS: [&str; 8] = [
     "ext",
     "human",
     "candidate_closed",
+    "disclosure",
 ];
 
 /// The events of the extended table (an extended session's observation, the first regular print
@@ -344,20 +353,26 @@ fn resolve<F: Family>(
     })
 }
 
-/// One matrix built: the atoms, and the feature layer's columns the level functions read.
+/// One matrix built: the atoms, and the feature layer's supply — its columns the level functions
+/// read, each subject's explanation (the filing a verdict fired on …).
 pub(super) struct Judged {
     /// The atoms.
     pub(super) atoms: AtomMatrix,
-    features: Vec<(String, Column)>,
+    supply: Supply,
 }
 
 impl Judged {
     /// Subject `subject`'s row of the feature layer's columns.
     pub(super) fn row(&self, subject: usize) -> FeatureRow<'_> {
         FeatureRow {
-            columns: &self.features,
+            columns: &self.supply.columns,
             subject,
         }
+    }
+
+    /// What subject `subject`'s kernels recorded.
+    pub(super) fn explanation(&self, subject: usize) -> Option<&SubjectExplanation> {
+        self.supply.explanation(subject)
     }
 }
 
@@ -374,11 +389,11 @@ pub(super) fn matrix<F: Family>(
     let reads = judgment.reads(machine, event)?;
     let feature_subjects: Vec<Subject> = subjects.iter().map(Family::subject).collect();
     let names: Vec<&str> = reads.features.iter().map(String::as_str).collect();
-    let (features, causes) = FeatureLayer::new(sources)
-        .subject_columns(&names, &feature_subjects, AsOf::at(now))
+    let supply = FeatureLayer::new(sources)
+        .supply(&names, &feature_subjects, AsOf::at(now))
         .map_err(|error| ManageError::Judgment(error.to_string()))?;
     let row = |subject: usize| FeatureRow {
-        columns: &features,
+        columns: &supply.columns,
         subject,
     };
     let missing = |name: &str| ManageError::Judgment(format!("no arm for `{name}`"));
@@ -428,10 +443,10 @@ pub(super) fn matrix<F: Family>(
                 .map(|(index, subject)| arm(subject, &row(index))),
         )?;
     }
-    builder.supplied(features.clone(), causes)?;
+    builder.supplied(supply.columns.clone(), supply.causes.clone())?;
     let input = builder.build()?;
     let atoms = AtomMatrix::build(&judgment.set.catalogue, &input, &reads.predicates)?;
-    Ok(Judged { atoms, features })
+    Ok(Judged { atoms, supply })
 }
 
 /// What the feature layer reads of one lot's instrument: its completed lanes the decision may
@@ -450,6 +465,8 @@ pub(super) struct LotLanes<'a> {
     pub(super) market_event_ns: Option<i64>,
     /// The extended session observed and its tape, on an extended observation.
     pub(super) extended: Option<(&'a str, &'a ExtendedTape)>,
+    /// The instrument's disclosure input, on a filing's event.
+    pub(super) disclosures: Option<&'a DisclosureSource>,
 }
 
 /// Holds `lot` UNJUDGED under `cause` for each row of `decided` an unknown left undecided — the
@@ -565,7 +582,49 @@ pub(super) fn lot_sources(
     {
         sources.set_extended(market, instrument, session, tape.clone());
     }
+    if inputs.contains("disclosures")
+        && let Some(source) = lanes.disclosures
+    {
+        sources.set_disclosures(market, instrument, source.clone());
+        // The verdicts' decision day: the instant's local date and the session before it.
+        sources.set_sessions(market, regular_sessions(calendar, market, now, 1));
+    }
     Ok(sources)
+}
+
+/// The regular sessions of `market` the feature layer's calendar reads (`Sources::set_sessions`),
+/// ascending: the `before` sessions before the instant's local date, then that date's when the
+/// market trades it. A day the calendar does not know ends the walk back: the layer answers what
+/// it cannot place unknown.
+fn regular_sessions(
+    calendar: &dyn MarketCalendar,
+    market: MarketId,
+    now: i64,
+    before: usize,
+) -> Vec<(i64, i64)> {
+    let today = local_datetime(now, market_tz(market)).date_naive();
+    let mut dates = Vec::with_capacity(before + 1);
+    let mut cursor = today;
+    for _ in 0..before {
+        let Some(previous) = crate::composition::derive_acc::walk(calendar, cursor, false) else {
+            break;
+        };
+        dates.push(previous);
+        cursor = previous;
+    }
+    dates.reverse();
+    if calendar.is_open_day(today) == Some(true) {
+        dates.push(today);
+    }
+    dates
+        .into_iter()
+        .filter_map(|date| {
+            session_interval(Timeframe::D1, calendar, date)
+                .ok()
+                .flatten()
+                .map(|session| (session.start_ns, session.end_ns))
+        })
+        .collect()
 }
 
 /// The feature-layer inputs `columns` and the columns they read name (`ColumnSpec::input`).

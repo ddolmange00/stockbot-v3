@@ -1,7 +1,7 @@
 //! Adverse disclosures for the Shadow runner: the `STRATEGY.md` §5-1 A11
 //! entry gate the planner holds new risk to ([`entry_gate`] →
-//! `plan.rs` gate 3), the §7-1 ⑤ protective exit management issues
-//! ([`ExitMemo::exit_trigger`] → `ManageRuntime::on_disclosure`) and the
+//! `plan.rs` gate 3), the §7-1 ⑤ protective exit's input ([`disclosure_source`] →
+//! `ManageRuntime::on_disclosure`, the feature layer's `adverse_disclosure`, exit x1) and the
 //! §4-1 약화 · §7-1c freeze of a lot's new legs on a 감자·유증 filing
 //! ([`ExitMemo::freeze_trigger`] → the runner's add block and
 //! `InstrumentGates::warn_freeze`; the lot is kept). The rules are the
@@ -77,7 +77,7 @@ use stock_domain::market::MarketId;
 use stock_domain::quality::Quality;
 use stock_strategy::accumulate::thesis::Disclosure;
 use stock_strategy::accumulate::{DecisionDay, Feed, Input};
-use stock_strategy::disclosure::{self, EntryGate, ExitTrigger, FreezeTrigger, Hit, PolledFiling};
+use stock_strategy::disclosure::{self, EntryGate, FreezeTrigger, Hit, PolledFiling};
 
 use super::acc_inputs::AccInputBook;
 use super::derive_acc::walk;
@@ -275,65 +275,70 @@ pub fn entry_gate(
     }
 }
 
+/// The feature layer's disclosure input of `instrument` at `at_ns` (`stock_features::DisclosureSource`:
+/// the A11 gate's, the §7-1 ⑤ exit's and the §7-1c freeze's): KR the `acc_inputs.v1` snapshot
+/// admissible then — its list of the instrument — or why none is, the US the filer's SEC fetch
+/// receipts (the layer reads the 8-K list's coverage from them); and the polled filings usable
+/// then (`polled`: KR `dart_list_poll`, the US 8-Ks).
+pub(crate) fn disclosure_source(
+    book: Option<&AccInputBook>,
+    polled: Vec<PolledFiling>,
+    receipts: &[super::runner_inputs::SecReceipt],
+    market: MarketId,
+    instrument: &str,
+    at_ns: i64,
+) -> stock_features::DisclosureSource {
+    use stock_features::{DisclosureFeed, DisclosureSource, SecReceipt};
+    let feed = if applies(market) {
+        match book.and_then(|book| book.admissible(market, at_ns)) {
+            Some(snapshot) => DisclosureFeed::Snapshot {
+                id: snapshot.id.clone(),
+                feed: snapshot.inputs(instrument).disclosures.clone(),
+            },
+            None => DisclosureFeed::NoSnapshot(no_snapshot(book, market, at_ns)),
+        }
+    } else {
+        DisclosureFeed::SecReceipts(
+            receipts
+                .iter()
+                .map(|receipt| SecReceipt {
+                    since: receipt.since,
+                    truncated: receipt.truncated,
+                    recent_from_ns: receipt.recent_from_ns,
+                    fetched_at_ns: receipt.fetched_at_ns,
+                    knowable_ns: receipt.knowable_ns,
+                })
+                .collect(),
+        )
+    };
+    DisclosureSource { feed, polled }
+}
+
 /// What one lot's verdicts were read on: the admissible snapshot (none
 /// read), the decision date and the polled filings usable then.
 type ExitKey = (Option<String>, NaiveDate, usize);
 
-/// One lot's verdicts on what its [`ExitKey`] names, each the source read
-/// and the filing: the §7-1 ⑤ exit and the §7-1c freeze.
+/// One lot's verdict on what its [`ExitKey`] names: the §7-1c freeze, the source read and the
+/// filing.
 #[derive(Clone, Debug)]
 struct LotVerdicts {
-    exit: Option<(String, Hit)>,
     freeze: Option<(String, Hit)>,
 }
 
-/// The §7-1 ⑤ and §7-1c verdicts of the open lots, each kept with what it
-/// was read on ([`ExitKey`]). A verdict is a function of the snapshot, the
-/// date, the polled filings, the instrument and the lot's entry date, so the
-/// runner's every tick reads it again only when one of them moves — a cache
-/// of derived values, never state a restart needs.
+/// The §7-1c verdicts of the open lots, each kept with what it was read on ([`ExitKey`]). A
+/// verdict is a function of the snapshot, the date, the polled filings, the instrument and the
+/// lot's entry date, so the runner's every tick reads it again only when one of them moves — a
+/// cache of derived values, never state a restart needs.
 #[derive(Clone, Debug, Default)]
 pub struct ExitMemo {
     lots: BTreeMap<String, (ExitKey, LotVerdicts)>,
 }
 
 impl ExitMemo {
-    /// §7-1 ⑤ for lot `position_id` of `instrument`, entered on `entered`:
-    /// the source read and the filing to leave on, or `None` — no adverse
-    /// filing since the entry, a market without the rule, or input that
-    /// cannot decide (never fires). `polled` = the poll's filings of the
-    /// instrument usable at `at_ns` (module doc, "The 300 s poll"): one of
-    /// them fires with no snapshot admissible.
-    #[allow(clippy::too_many_arguments)]
-    pub fn exit_trigger(
-        &mut self,
-        position_id: &str,
-        book: Option<&AccInputBook>,
-        polled: &[PolledFiling],
-        calendar: &dyn MarketCalendar,
-        market: MarketId,
-        instrument: &str,
-        entered: Option<NaiveDate>,
-        at_ns: i64,
-    ) -> Option<(String, Hit)> {
-        self.verdicts(
-            position_id,
-            book,
-            polled,
-            calendar,
-            market,
-            instrument,
-            entered,
-            at_ns,
-        )
-        .and_then(|verdicts| verdicts.exit)
-    }
-
-    /// §4-1 약화 · §7-1c for lot `position_id` of `instrument`, entered on
-    /// `entered`, read as [`ExitMemo::exit_trigger`]: the source read and the
-    /// 감자·유증 filing that freezes the lot's new legs, or `None` — none since
-    /// the entry, a market without the rule, or input that cannot decide
-    /// (never freezes).
+    /// §4-1 약화 · §7-1c for lot `position_id` of `instrument`, entered on `entered`: the source
+    /// read and the 감자·유증 filing that freezes the lot's new legs, or `None` — none since the
+    /// entry, a market without the rule, or input that cannot decide (never freezes). `polled` =
+    /// the poll's filings of the instrument usable at `at_ns` (module doc, "The 300 s poll").
     #[allow(clippy::too_many_arguments)]
     pub fn freeze_trigger(
         &mut self,
@@ -359,7 +364,7 @@ impl ExitMemo {
         .and_then(|verdicts| verdicts.freeze)
     }
 
-    /// Both verdicts of one lot, read again only when its [`ExitKey`] moved.
+    /// One lot's verdict, read again only when its [`ExitKey`] moved.
     #[allow(clippy::too_many_arguments)]
     fn verdicts(
         &mut self,
@@ -403,11 +408,6 @@ impl ExitMemo {
                 &missing
             }
         };
-        let exit = match disclosure::exit_trigger_polled(feed, polled, day, entered, None, at_ns) {
-            ExitTrigger::Exit(hit) if !applies(market) => Some((SEC_SOURCE.to_owned(), hit)),
-            ExitTrigger::Exit(hit) => Some((source_of(&hit, polled, key.0.as_deref()), hit)),
-            ExitTrigger::None | ExitTrigger::Unknown(_) => None,
-        };
         let freeze =
             match disclosure::freeze_trigger_polled(feed, polled, day, entered, None, at_ns) {
                 FreezeTrigger::Freeze(hit) if !applies(market) => {
@@ -418,7 +418,7 @@ impl ExitMemo {
                 }
                 FreezeTrigger::None | FreezeTrigger::Unknown(_) => None,
             };
-        let verdicts = LotVerdicts { exit, freeze };
+        let verdicts = LotVerdicts { freeze };
         self.lots
             .insert(position_id.to_owned(), (key, verdicts.clone()));
         Some(verdicts)

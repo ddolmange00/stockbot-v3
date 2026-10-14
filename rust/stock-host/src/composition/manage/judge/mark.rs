@@ -148,6 +148,7 @@ pub(in crate::composition::manage) fn mark_tick(
             trigger_tf: package.trigger_tf,
             market_event_ns: instrument.market_event_ns,
             extended: None,
+            disclosures: None,
         };
         let sources = lot_sources(judgment, Exit::ID, "mark", &lanes, calendar, now)?;
         let judged = matrix(

@@ -57,9 +57,8 @@ use stock_execution::corporate::ShareAction;
 use stock_execution::{
     AccountKey, IntentId, LotId, OrderEvent, StrategyId, StrategyIntent, TimeInForce,
 };
-use stock_features::{ExtendedMinute, ExtendedTape};
+use stock_features::{DisclosureFeed, DisclosureSource, ExtendedMinute, ExtendedTape};
 use stock_host::composition::extended_tape::{KRX_AFTER, NXT_AFTER};
-use stock_host::composition::manage::DisclosureExit;
 use stock_host::composition::manage::ExtendedMark;
 use stock_host::composition::manage::{
     AccountGates, CancelReason, CandidateMove, Cause, ENTRY_UNFILLED, EntryOpening, ExecutionFact,
@@ -4700,26 +4699,34 @@ fn a_callers_input_refuses_the_decision_call_and_freezes_no_lot() {
 
 // ── §7-1 ⑤ adverse disclosures ──────────────────────────────────────────────
 
-/// The filing the runner read for `lot` (`disclosure.rs`).
-fn adverse(lot: &Lot) -> DisclosureExit {
-    DisclosureExit {
-        position_id: lot.position_id.clone(),
-        source: "KR/2026-09-21/1/feedcafe".to_owned(),
-        filing: "20260921000777".to_owned(),
-        detail:
-            "rights_issue (severity -40) 2026-09-21 20260921000777 \"주요사항보고서(유상증자결정)\""
-                .to_owned(),
-    }
+/// `lot`'s instrument's filings at `at` (`disclosure.rs` `disclosure_source`): the 300 s poll saw
+/// a rights issue that day (an exit category) a minute before; no snapshot is admissible.
+fn adverse(h: &Harness, lot: &Lot, at: i64) -> (String, DisclosureSource) {
+    let date =
+        stock_data::calendar::local_datetime(at, stock_data::calendar::market_tz(h.venue.market))
+            .date_naive();
+    (
+        lot.position_id.clone(),
+        DisclosureSource {
+            feed: DisclosureFeed::NoSnapshot("no acc_inputs.v1 snapshot is admissible".to_owned()),
+            polled: vec![stock_strategy::disclosure::PolledFiling {
+                date,
+                filing: "20260921000777".to_owned(),
+                title: "주요사항보고서(유상증자결정)".to_owned(),
+                available_at_ns: at - MINUTE,
+            }],
+        },
+    )
 }
 
 impl Harness {
-    fn disclose(&mut self, exit: &DisclosureExit, at: i64) -> ManageBatch {
+    fn disclose(&mut self, filing: &(String, DisclosureSource), at: i64) -> ManageBatch {
         self.refresh(at);
         let session = self.calendar.session_state(at).ok();
         let batch = self
             .manage
             .on_disclosure(
-                exit,
+                std::slice::from_ref(filing),
                 session,
                 &self.calendar,
                 &self.gates,
@@ -4742,7 +4749,7 @@ fn an_adverse_disclosure_exits_the_whole_lot_even_under_kill() {
     h.kill(h.at(0, "09:59:00"));
     assert_eq!(h.state(&lot).kill(), KillState::Engaged);
     let at = h.at(0, "10:00:00");
-    let exit = adverse(&lot);
+    let exit = adverse(&h, &lot, at);
     let batch = h.disclose(&exit, at);
     let (cause, plan) = only_plan(&batch);
     assert_eq!(cause, Cause::AdverseDisclosure);
@@ -4762,7 +4769,7 @@ fn an_adverse_disclosure_exits_the_whole_lot_even_under_kill() {
     assert!(
         pm.market_fact_ids
             .iter()
-            .any(|fact| fact.as_str() == "disclosure:KR/2026-09-21/1/feedcafe:20260921000777"),
+            .any(|fact| fact.as_str() == "disclosure:dart_list_poll:20260921000777"),
         "the decision names the filing: {:?}",
         pm.market_fact_ids
     );
@@ -4790,7 +4797,8 @@ fn an_adverse_disclosure_exits_the_whole_lot_even_under_kill() {
 fn candidate_closes_when_its_lot_exits() {
     let (mut h, lot) = parity();
     let at = h.at(0, "10:00:00");
-    let plan = only_plan(&h.disclose(&adverse(&lot), at)).1;
+    let filing = adverse(&h, &lot, at);
+    let plan = only_plan(&h.disclose(&filing, at)).1;
     let intent = intent_of(&plan);
     let t = h.at(0, "10:00:02");
     h.submit(&intent, t);
@@ -4814,7 +4822,7 @@ fn candidate_closes_when_its_lot_exits() {
 #[test]
 fn an_adverse_disclosure_after_the_closing_auction_waits_for_the_next_open() {
     let (mut h, lot) = parity();
-    let exit = adverse(&lot);
+    let exit = adverse(&h, &lot, h.at(0, "15:35:00"));
     let late = h.disclose(&exit, h.at(0, "15:35:00"));
     assert!(plans(&late).is_empty());
     assert_eq!(
@@ -4835,7 +4843,8 @@ fn an_adverse_disclosure_after_the_closing_auction_waits_for_the_next_open() {
     let mut h = Harness::new(&CANONICAL);
     let working = h.open(&CANONICAL, Open::parity("WORKING"));
     h.submit(&working.entry, h.at(0, "09:00:02"));
-    let batch = h.disclose(&adverse(&working), h.at(0, "10:00:00"));
+    let filing = adverse(&h, &working, h.at(0, "10:00:00"));
+    let batch = h.disclose(&filing, h.at(0, "10:00:00"));
     assert!(batch.outputs.is_empty() && batch.links.is_empty());
 }
 
@@ -4847,8 +4856,9 @@ fn a_restored_runtime_takes_the_same_disclosure_exit() {
     let (mut restarted, _) = parity();
     restarted.restart();
     let at = continuous.at(0, "11:00:00");
-    let a = continuous.disclose(&adverse(&lot), at);
-    let b = restarted.disclose(&adverse(&lot), at);
+    let filing = adverse(&continuous, &lot, at);
+    let a = continuous.disclose(&filing, at);
+    let b = restarted.disclose(&filing, at);
     assert_eq!(only_plan(&a).0, Cause::AdverseDisclosure);
     assert_eq!(a, b);
     assert_eq!(continuous.seq, restarted.seq);
