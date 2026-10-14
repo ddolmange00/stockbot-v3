@@ -86,6 +86,13 @@ pub const EXECD_INVENTORY_HANDOFF_WRITABLE: &str = "EXECD_INVENTORY_HANDOFF_WRIT
 /// legacy scan incomplete, the inventory taken incomplete, the deployment not
 /// loadable, the write refused), so the adopted execd's task is not run.
 pub const EXECD_INVENTORY_HANDOFF_NOT_WRITTEN: &str = "EXECD_INVENTORY_HANDOFF_NOT_WRITTEN";
+/// `stockctl`'s side, serving (safety audit 4 LOW-6): an adopted execd that went down is
+/// held down because its inventory could not be written
+/// ([`EXECD_INVENTORY_HANDOFF_NOT_WRITTEN`]) — its task is not run and no restart budget is
+/// spent, so a handoff that cannot be written never exhausts the live execd or fails the
+/// platform through the Shadow / paper execd. The renewal retries the write on its own cadence
+/// and the task runs once one is written. Its health row's reason until then.
+pub const EXECD_INVENTORY_HANDOFF_PENDING: &str = "EXECD_INVENTORY_HANDOFF_PENDING";
 
 /// Why an adopted execd refuses a handed-down inventory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
