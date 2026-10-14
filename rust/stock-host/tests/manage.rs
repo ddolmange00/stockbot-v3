@@ -9638,6 +9638,66 @@ fn a_systems_withdrawal_after_a_persons_correction_is_kept_on_their_mark() {
     );
 }
 
+/// Audit #5 LOW-4 (lead 6e 10-15): a protective sell asks a person's timed market sell (KR `OPG`,
+/// no limit) to cancel first, as it asks a priced one — never skipping it to wait behind it; and
+/// a person's sell the system's cancel-first withdrew keeps its command answered: presented again,
+/// the open handoff sends nothing.
+#[test]
+fn a_breach_cancels_a_persons_timed_sell_first_and_its_command_stays_answered() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let request = ProtectRequest {
+        command_id: "cmd-opg".to_owned(),
+        position_id: lot.position_id.clone(),
+        quantity: shares(30),
+        expires_at_ns: at + MINUTE,
+        sell: Some(HumanSell {
+            limit: None,
+            tif: TimeInForce::Opg,
+        }),
+    };
+    let batch = h.protect(&request, at);
+    let (cause, plan) = only_plan(&batch);
+    assert_eq!(cause, Cause::HumanProtect);
+    assert_eq!(plan.tif, TimeInForce::Opg);
+    let timed = intent_of(&plan);
+    h.submit(&timed, at + NS);
+
+    let breach_at = at + 2 * NS;
+    let breach = h.mark(INSTRUMENT, breach_at, 1_385);
+    assert!(plans(&breach).is_empty(), "no sell beside the resting one");
+    assert_eq!(
+        cancels(&breach),
+        vec![(timed.clone(), CancelReason::ProtectCancelFirst)]
+    );
+
+    let t = breach_at + NS / 10;
+    let facts = [
+        h.fact(&timed, OrderEvent::CancelRequested, t),
+        h.fact(
+            &timed,
+            OrderEvent::CancelAck {
+                cancelled_qty: shares(30),
+            },
+            t,
+        ),
+    ];
+    h.exec(&facts);
+    assert_eq!(
+        h.manage.protect_answer(&lot.position_id, "cmd-opg"),
+        Some(timed.as_str()),
+        "the command stays answered by the sell the system withdrew"
+    );
+    let again = h.protect(&request, breach_at + NS / 5);
+    assert!(
+        plans(&again)
+            .iter()
+            .all(|(_, cause, _)| *cause != Cause::HumanProtect),
+        "the open handoff sends nothing again: {:?}",
+        plans(&again)
+    );
+}
+
 /// The person's take-profit plans of `batch` (`HUMAN_TP`).
 fn take_profits(batch: &ManageBatch) -> Vec<ExecutionPlan> {
     plans(batch)

@@ -2830,10 +2830,26 @@ struct ExitTicket {
     registered: Purpose,
     qty: Qty,
     limit: Option<Price>,
+    /// Its time in force: a person's timed market sell (KR `OPG`) rests as a limit does and is
+    /// cancelled first as one (audit #5 LOW-4). Absent for `DAY`, so every ticket written before
+    /// it reads and writes as it did.
+    #[serde(default = "day", skip_serializing_if = "is_day")]
+    tif: TimeInForce,
     /// What the gates said when it was issued: a refusal is retried at once
     /// when any of it has changed.
     issued: IssueContext,
     order: OrderTrack,
+}
+
+/// A ticket's time in force when its document names none.
+const fn day() -> TimeInForce {
+    TimeInForce::Day
+}
+
+/// Whether a ticket's time in force is the default, left out of its document.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_day(tif: &TimeInForce) -> bool {
+    *tif == TimeInForce::Day
 }
 
 /// The conditions a sell was issued under that a refusal may have been about.
@@ -6773,10 +6789,12 @@ fn cancel_first(
         each.memory
             .exits
             .iter()
+            // A reduce that rests: priced, or timed for an auction (a person's KR `OPG` market
+            // sell, audit #5 LOW-4) — never skipped, or the protective sell waits behind it.
             .filter(|(_, ticket)| {
                 ticket.order.working()
                     && ticket.registered == Purpose::Reduce
-                    && ticket.limit.is_some()
+                    && (ticket.limit.is_some() || ticket.tif != TimeInForce::Day)
             })
             .map(|(id, _)| id.clone())
             .collect()
@@ -7154,6 +7172,7 @@ fn emit_exit(
             registered: sell.registered,
             qty: sell.qty,
             limit: sell.limit,
+            tif: sell.tif,
             issued: decision.context,
             order: OrderTrack::issued(),
         },
@@ -8557,16 +8576,19 @@ fn exit_cancelled(
     )?;
     // Shares this sell was to sell are unsold: a human command it answered is
     // unanswered again, and is acted on when the runner presents it next —
-    // unless the person's own cancel or correction took the sell (§9-3 U8):
-    // what they withdrew is not sent again by the command that sold it.
-    let persons = lot.memory.exits.get(&fact.intent_id).is_some_and(|ticket| {
-        ticket
-            .order
-            .human
-            .as_ref()
-            .is_some_and(|mark| !mark.refused)
+    // unless a cancel this module asked took the sell: the person's own cancel or
+    // correction (§9-3 U8), or the system's — a protective sell's cancel-first, an
+    // exit's (audit #5 LOW-4). What was withdrawn on purpose is not sent again by the
+    // command that sold it.
+    let withdrawn = lot.memory.exits.get(&fact.intent_id).is_some_and(|ticket| {
+        ticket.order.cancel_wanted.is_some()
+            || ticket
+                .order
+                .human
+                .as_ref()
+                .is_some_and(|mark| !mark.refused)
     });
-    if !persons {
+    if !withdrawn {
         lot.memory
             .protect_commands
             .retain(|_, answered_by| *answered_by != fact.intent_id);
