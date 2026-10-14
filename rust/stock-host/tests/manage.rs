@@ -3792,44 +3792,104 @@ fn a_protective_sell_refused_under_a_lock_is_recorded_and_issued_again_when_it_c
     assert_eq!(h.lot(&lot).memory().reissue_after_ns(), None);
 }
 
-/// §9 (Toss 409 `OPPOSITE_ORDER_PENDING`, STAGE-BOUNDARIES §9-4): a protective sell
-/// the broker refused while a buy of the account worked on the symbol — execd cancels
-/// that buy and tells an operator — is handed back to the lot and issued again as a
-/// new intent after the backoff; a repeat is escalated under the broker's refusal
-/// code, read from the rejection execd records (`{"venue", "class", "refusal",
-/// "code", "msg"}`), never as the whole record.
+/// What execd records for Toss's 409 on a sell while a buy of the account works on
+/// the symbol (`broker_rejection`, `service/durable/chain.rs`; STAGE-BOUNDARIES §9-4).
+const TOSS_OPPOSITE_PENDING: &str = r#"{"venue":"TOSS","class":"MARKET_STATE","refusal":"OPPOSITE_ORDER_PENDING","code":"opposite-pending-order-exists","msg":""}"#;
+/// What execd records for a KIS paper venue's permanent reject of a sell.
+const KIS_PAPER_PERMANENT: &str = r#"{"venue":"KIS_PAPER","class":"PERMANENT_REJECT","refusal":"PERMANENT_REJECT","code":"APBK0000","msg":"fixture"}"#;
+/// What execd records for a sell it never got out — every send withdrawn behind the
+/// buy cancels it waits for, until the resend window closed (`BROKER_RESEND_WINDOW_NS`).
+const NOT_SENT_IN_WINDOW: &str = r#"{"venue":"TOSS","class":"NOT_SENT","refusal":"NOT_SENT","code":"NOT_SENT","msg":"every send was withdrawn before it left, until the resend window closed"}"#;
+
+/// A sell rejected by the broker as execd records it (`rejection`).
+fn reject_as(h: &mut Harness, intent: &str, rejection: &str, at: i64) -> ManageBatch {
+    let rejected = h.fact(
+        intent,
+        OrderEvent::Rejected {
+            reason: rejection.to_owned(),
+        },
+        at,
+    );
+    h.exec(&[rejected])
+}
+
+/// §9 X1 (lead 6e 10-14): a protective sell the broker rejected — Toss's 409
+/// `OPPOSITE_ORDER_PENDING` (execd cancels the buy it placed and tells an operator), a
+/// KIS paper venue's reject, or a send execd never got out in its resend window
+/// (`NOT_SENT`) — is handed back to the lot and issued again as a new intent after the
+/// backoff; a repeat is escalated under the refusal's code, read from the record execd
+/// keeps (`{"venue", "class", "refusal", "code", "msg"}`), never as the whole record.
 #[test]
-fn a_protective_sell_refused_for_a_pending_buy_is_issued_again_under_its_code() {
-    let reject = |h: &mut Harness, intent: &str, at: i64| {
-        let rejected = h.fact(
-            intent,
-            OrderEvent::Rejected {
-                reason: r#"{"venue":"TOSS","class":"MARKET_STATE","refusal":"OPPOSITE_ORDER_PENDING","code":"opposite-pending-order-exists","msg":""}"#
-                    .to_owned(),
-            },
-            at,
+fn a_protective_sell_the_broker_rejected_is_issued_again_under_its_code() {
+    for (rejection, code) in [
+        (TOSS_OPPOSITE_PENDING, "OPPOSITE_ORDER_PENDING"),
+        (KIS_PAPER_PERMANENT, "PERMANENT_REJECT"),
+        (NOT_SENT_IN_WINDOW, "NOT_SENT"),
+    ] {
+        let (mut h, lot) = parity();
+        let at = h.at(0, "10:00:00");
+        let first = intent_of(&only_plan(&h.mark(INSTRUMENT, at, 1_390)).1);
+        reject_as(&mut h, &first, rejection, at + 1);
+        assert_eq!(
+            h.state(&lot).phase(),
+            PositionPhase::Open,
+            "{code}: the shares are back on the lot"
         );
-        h.exec(&[rejected])
-    };
+        assert_eq!(
+            h.lot(&lot).memory().reissue_after_ns(),
+            Some(at + 1 + NS),
+            "{code}"
+        );
+        let second = intent_of(&only_plan(&h.mark(INSTRUMENT, at + 2 * NS, 1_388)).1);
+        assert_ne!(second, first, "{code}: the exit goes again as a new intent");
+        let repeated = reject_as(&mut h, &second, rejection, at + 2 * NS + 1);
+        assert_escalated(&repeated, code, 2);
+        let third = h.mark(INSTRUMENT, at + 5 * NS, 1_386);
+        assert_eq!(
+            sell(&only_plan(&third).1),
+            (Purpose::ProtectiveExit, 100, None),
+            "{code}"
+        );
+    }
+}
+
+/// §9 X1 (lead 6e 10-14): a buy the system did not place (the owner's, in the Toss app)
+/// makes Toss refuse the protective sell on every attempt, and execd cancels only the
+/// orders it placed. The sell is planned again on a bounded cadence, never in a tight
+/// loop: each wait doubles from `REISSUE_BACKOFF_BASE_MS` to `REISSUE_BACKOFF_CAP_MS` and
+/// holds every price inside it, and each repeat is escalated once (`REISSUE_BACKOFF`,
+/// the desk's escalation row) under `OPPOSITE_ORDER_PENDING`.
+#[test]
+fn a_sell_the_broker_refuses_on_every_attempt_is_planned_again_at_a_bounded_cadence() {
+    let cap = i64::from(stock_host::composition::manage::REISSUE_BACKOFF_CAP_MS) * 1_000_000;
     let (mut h, lot) = parity();
-    let at = h.at(0, "10:00:00");
-    let first = intent_of(&only_plan(&h.mark(INSTRUMENT, at, 1_390)).1);
-    reject(&mut h, &first, at + 1);
-    assert_eq!(
-        h.state(&lot).phase(),
-        PositionPhase::Open,
-        "the shares are back on the lot"
-    );
-    assert_eq!(h.lot(&lot).memory().reissue_after_ns(), Some(at + 1 + NS));
-    let second = intent_of(&only_plan(&h.mark(INSTRUMENT, at + 2 * NS, 1_388)).1);
-    assert_ne!(second, first, "the exit goes again as a new intent");
-    let repeated = reject(&mut h, &second, at + 2 * NS + 1);
-    assert_escalated(&repeated, "OPPOSITE_ORDER_PENDING", 2);
-    let third = h.mark(INSTRUMENT, at + 5 * NS, 1_386);
-    assert_eq!(
-        sell(&only_plan(&third).1),
-        (Purpose::ProtectiveExit, 100, None)
-    );
+    let mut now = h.at(0, "10:00:00");
+    let mut mark = 1_390;
+    let mut intent = intent_of(&only_plan(&h.mark(INSTRUMENT, now, mark)).1);
+    let mut waits = Vec::new();
+    for attempt in 1..=9_u32 {
+        let refused = reject_as(&mut h, &intent, TOSS_OPPOSITE_PENDING, now + 1);
+        if attempt > 1 {
+            assert_escalated(&refused, "OPPOSITE_ORDER_PENDING", attempt);
+        }
+        let wait = (NS << (attempt - 1).min(6)).min(cap);
+        waits.push(wait / NS);
+        let until = now + 1 + wait;
+        assert_eq!(
+            h.lot(&lot).memory().reissue_after_ns(),
+            Some(until),
+            "attempt {attempt}: 1 s doubling to the cap"
+        );
+        mark -= 1;
+        assert!(
+            plans(&h.mark(INSTRUMENT, until - 1, mark)).is_empty(),
+            "attempt {attempt}: no sell inside its wait"
+        );
+        now = until;
+        mark -= 1;
+        intent = intent_of(&only_plan(&h.mark(INSTRUMENT, now, mark)).1);
+    }
+    assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60, 60], "seconds");
 }
 
 #[test]
