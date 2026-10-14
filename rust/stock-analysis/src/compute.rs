@@ -67,6 +67,7 @@ use crate::table::{Cell, Table};
 use crate::time::{
     date_label, date32, day_start_ns, iso_utc, market_tz, month_label, session_date,
 };
+use crate::valuation::BasisPeriod;
 use crate::valuation_inputs;
 use crate::{COMPUTE_RULE_VERSION, WRITER_ID};
 
@@ -651,6 +652,8 @@ struct Valuation {
     bps: Option<f64>,
     per_reason: Option<String>,
     pbr_reason: Option<String>,
+    eps_reason: Option<String>,
+    bps_reason: Option<String>,
     traces: BTreeMap<&'static str, Value>,
     shares_used: Option<(f64, String)>,
 }
@@ -682,6 +685,8 @@ fn valuation(
         bps: None,
         per_reason: None,
         pbr_reason: None,
+        eps_reason: None,
+        bps_reason: None,
         traces: BTreeMap::new(),
         shares_used: None,
     };
@@ -709,173 +714,79 @@ fn valuation(
         .filter(|r| r.number("total_equity").is_some())
         .max_by_key(|r| period_end_key(r))
         .copied();
+    // ── the basis (G4, `valuation::basis`): one definition with the deep analysis, the report
+    // and the desk — the last completed close over the latest fiscal year's EPS (the parent's),
+    // over the latest balance sheet's equity per listed share ──
+    let basis_periods: Vec<BasisPeriod> = periods.iter().copied().map(BasisPeriod::of).collect();
+    let shares = id.listed_shares.as_ref().map(|(s, _, _)| *s);
+    let basis = crate::valuation::basis(market, close, shares, &basis_periods);
     if let Some(p) = latest_annual {
-        v.eps = p.number("eps");
+        let eps_input = valuation_inputs::period(p, "eps");
         v.traces.insert(
             "eps",
-            valuation_inputs::method("ANNUAL_EPS", vec![valuation_inputs::period(p, "eps")]),
+            valuation_inputs::method("ANNUAL_EPS", vec![eps_input.clone()]),
         );
         v.traces.insert(
             "per",
-            valuation_inputs::method(
-                if market == "KR" {
-                    "MARKET_CAP_OVER_ANNUAL_NET_INCOME"
-                } else {
-                    "PRICE_OVER_ANNUAL_EPS"
-                },
-                if market == "KR" {
-                    vec![cap_input.clone(), valuation_inputs::period(p, "net_income")]
-                } else {
-                    vec![valuation_inputs::period(p, "eps")]
-                },
-            ),
+            valuation_inputs::method("PRICE_OVER_ANNUAL_EPS", vec![eps_input]),
         );
+        match &basis.eps {
+            Ok(eps) => {
+                v.eps = Some(eps.value);
+                v.per_basis = Some(format!(
+                    "종가 ÷ {} ({})",
+                    eps.basis,
+                    scope_label(&p.statement_scope)
+                ));
+            }
+            Err(gap) => v.eps_reason = Some(gap.detail.clone()),
+        }
+        match &basis.per {
+            Ok(per) => v.per = Some(*per),
+            Err(gap) => v.per_reason = Some(gap.detail.clone()),
+        }
     }
-    if market == "KR"
-        && let Some(p) = latest_bs
-    {
-        v.traces.insert(
-            "pbr",
-            valuation_inputs::method(
-                "MARKET_CAP_OVER_BALANCE_EQUITY",
-                vec![
-                    cap_input.clone(),
-                    valuation_inputs::period(p, "total_equity"),
-                ],
-            ),
-        );
+    if let Some(p) = latest_bs {
+        let inputs = vec![
+            valuation_inputs::period(p, "total_equity"),
+            reference("shares"),
+        ];
         v.traces.insert(
             "bps",
-            valuation_inputs::method(
-                "BALANCE_EQUITY_OVER_LISTED_SHARES",
-                vec![
-                    valuation_inputs::period(p, "total_equity"),
-                    reference("shares"),
-                ],
-            ),
+            valuation_inputs::method("BALANCE_EQUITY_OVER_LISTED_SHARES", inputs.clone()),
         );
+        v.traces.insert(
+            "pbr",
+            valuation_inputs::method("PRICE_OVER_BOOK_PER_SHARE", inputs),
+        );
+        match &basis.bps {
+            Ok(bps) if bps.value > 0.0 => {
+                v.bps = Some(bps.value);
+                v.pbr_basis = Some(format!(
+                    "종가 ÷ ({}) ({})",
+                    bps.basis,
+                    scope_label(&p.statement_scope)
+                ));
+                if let Some((shares, source, _)) = &id.listed_shares {
+                    v.shares_used = Some((
+                        *shares,
+                        reference("shares")["shares_basis"]
+                            .as_str()
+                            .unwrap_or(source)
+                            .into(),
+                    ));
+                }
+            }
+            Ok(_) => v.bps_reason = Some(format!("{} 자본 0 이하 — BPS 없음", p.period)),
+            Err(gap) => v.bps_reason = Some(gap.detail.clone()),
+        }
+        match &basis.pbr {
+            Ok(pbr) => v.pbr = Some(*pbr),
+            Err(gap) => v.pbr_reason = Some(gap.detail.clone()),
+        }
     }
+    // Without statements: each market's references, labelled as the approximations they are.
     if market == "KR" {
-        match (latest_annual, market_cap) {
-            (Some(p), Some(cap)) => match p.number("net_income") {
-                Some(ni) if ni > 0.0 => {
-                    v.traces.insert(
-                        "per",
-                        valuation_inputs::method(
-                            "MARKET_CAP_OVER_ANNUAL_NET_INCOME",
-                            vec![cap_input.clone(), valuation_inputs::period(p, "net_income")],
-                        ),
-                    );
-                    let denominator = ni * p.unit as f64;
-                    if p.statement_scope == "UNKNOWN" {
-                        v.per_reason = Some("순이익 연결·개별 범위 미확인".into());
-                    } else if p.currency != "KRW" {
-                        v.per_reason =
-                            Some("가격·시가총액과 순이익 통화 불일치 — 환산 근거 없음".into());
-                    } else if denominator.is_finite()
-                        && denominator > 0.0
-                        && cap.is_finite()
-                        && cap > 0.0
-                    {
-                        v.per = Some(cap / denominator).filter(|v| v.is_finite() && *v > 0.0);
-                    }
-                    if v.per.is_none() && v.per_reason.is_none() {
-                        v.per_reason = Some("PER 산술 범위 초과 또는 유효한 양수 입력 없음".into());
-                    }
-                    v.per_basis = Some(format!(
-                        "시가총액 ÷ {} 당기순이익({}·비지배 포함)",
-                        p.period,
-                        scope_label(&p.statement_scope)
-                    ));
-                    v.eps = p.number("eps");
-                }
-                Some(_) => {
-                    v.traces.insert(
-                        "per",
-                        valuation_inputs::method(
-                            "MARKET_CAP_OVER_ANNUAL_NET_INCOME",
-                            vec![cap_input.clone(), valuation_inputs::period(p, "net_income")],
-                        ),
-                    );
-                    v.per_reason = Some(format!("{} 당기순이익 0 이하 — PER 없음", p.period))
-                }
-                None => v.per_reason = Some(format!("{} 당기순이익 값 없음", p.period)),
-            },
-            (Some(_), None) => v.per_reason = Some("시가총액 없음 — PER 산출 불가".into()),
-            (None, _) => {}
-        }
-        match (latest_bs, market_cap) {
-            (Some(p), Some(cap)) => match p.number("total_equity") {
-                Some(eq) if eq > 0.0 => {
-                    v.traces.insert(
-                        "pbr",
-                        valuation_inputs::method(
-                            "MARKET_CAP_OVER_BALANCE_EQUITY",
-                            vec![
-                                cap_input.clone(),
-                                valuation_inputs::period(p, "total_equity"),
-                            ],
-                        ),
-                    );
-                    let denominator = eq * p.unit as f64;
-                    if p.statement_scope == "UNKNOWN" {
-                        v.pbr_reason = Some("자본 연결·개별 범위 미확인".into());
-                    } else if p.currency != "KRW" {
-                        v.pbr_reason =
-                            Some("가격·시가총액과 자본 통화 불일치 — 환산 근거 없음".into());
-                    } else if denominator.is_finite()
-                        && denominator > 0.0
-                        && cap.is_finite()
-                        && cap > 0.0
-                    {
-                        v.pbr = Some(cap / denominator).filter(|v| v.is_finite() && *v > 0.0);
-                    }
-                    if v.pbr.is_none() && v.pbr_reason.is_none() {
-                        v.pbr_reason = Some("PBR 산술 범위 초과 또는 유효한 양수 입력 없음".into());
-                    }
-                    v.pbr_basis = Some(format!(
-                        "시가총액 ÷ {} 자본총계({}·비지배 포함)",
-                        p.period,
-                        scope_label(&p.statement_scope)
-                    ));
-                    if let Some((shares, _, _)) = &id.listed_shares
-                        && *shares > 0.0
-                    {
-                        v.traces.insert(
-                            "bps",
-                            valuation_inputs::method(
-                                "BALANCE_EQUITY_OVER_LISTED_SHARES",
-                                vec![
-                                    valuation_inputs::period(p, "total_equity"),
-                                    reference("shares"),
-                                ],
-                            ),
-                        );
-                        if p.currency == "KRW"
-                            && p.statement_scope != "UNKNOWN"
-                            && denominator.is_finite()
-                            && denominator > 0.0
-                        {
-                            v.bps =
-                                Some(denominator / shares).filter(|v| v.is_finite() && *v > 0.0);
-                            if v.bps.is_some() {
-                                v.shares_used = Some((
-                                    *shares,
-                                    reference("shares")["shares_basis"]
-                                        .as_str()
-                                        .unwrap_or("krx_openapi_daily")
-                                        .into(),
-                                ));
-                            }
-                        }
-                    }
-                }
-                _ => v.pbr_reason = Some(format!("{} 자본총계 0 이하 — PBR 없음", p.period)),
-            },
-            (Some(_), None) => v.pbr_reason = Some("시가총액 없음 — PBR 산출 불가".into()),
-            (None, _) => {}
-        }
-        // Without statements: the KIS master's annualized ratios, labelled as approximations.
         if let Some((ey, bp, as_of)) = id.value_master {
             if v.per.is_none() && latest_annual.is_none() {
                 match ey {
@@ -918,128 +829,88 @@ fn valuation(
             }
         }
     } else {
-        match latest_annual {
-            Some(p) => match p.number("eps") {
-                Some(eps) if eps > 0.0 => {
-                    let eps_input = valuation_inputs::period(p, "eps");
-                    v.traces.insert(
-                        "eps",
-                        valuation_inputs::method("ANNUAL_EPS", vec![eps_input.clone()]),
-                    );
-                    v.traces.insert(
-                        "per",
-                        valuation_inputs::method("PRICE_OVER_ANNUAL_EPS", vec![eps_input]),
-                    );
-                    if p.statement_scope == "UNKNOWN" {
-                        v.per_reason = Some("EPS 연결·개별 범위 미확인".into());
-                    } else if p.currency != "USD" {
-                        v.per_reason = Some("가격과 EPS 통화 불일치 — 환산 근거 없음".into());
-                    } else if p.unit != 1 {
-                        v.per_reason = Some("EPS의 주당 통화 단위 확인 필요".into());
-                    } else if p.same_flow_duration(&["eps"]) {
-                        v.per = Some(close / eps).filter(|v| v.is_finite() && *v > 0.0);
-                    } else {
-                        v.per_reason = Some("연간 EPS 기간 미확인".into());
-                    }
-                    if v.per.is_none() && v.per_reason.is_none() {
-                        v.per_reason = Some("PER 산술 범위 초과".into());
-                    }
-                    v.eps = Some(eps);
-                    v.per_basis = Some(format!("주가 ÷ {} EPS", p.period));
-                }
-                Some(eps) => {
-                    let eps_input = valuation_inputs::period(p, "eps");
-                    v.traces.insert(
-                        "eps",
-                        valuation_inputs::method("ANNUAL_EPS", vec![eps_input.clone()]),
-                    );
-                    v.traces.insert(
-                        "per",
-                        valuation_inputs::method("PRICE_OVER_ANNUAL_EPS", vec![eps_input]),
-                    );
-                    v.eps = Some(eps);
-                    v.per_reason = Some(format!("{} EPS 0 이하 — PER 없음", p.period));
-                }
-                None => v.per_reason = Some(format!("{} EPS 값 없음", p.period)),
-            },
-            None => {
-                if let (Some((ni, as_of)), Some(cap)) = (id.ttm_net_income, market_cap) {
-                    v.traces.insert(
-                        "per",
-                        valuation_inputs::method(
-                            "MARKET_CAP_OVER_COMPACT_TTM_NET_INCOME",
-                            vec![cap_input.clone(), reference("ttm_net_income")],
-                        ),
-                    );
-                    if reference("ttm_net_income")["currency"] != "USD"
-                        || reference("cap")["currency"] != "USD"
-                    {
-                        v.per_reason = Some(
-                            "시가총액·TTM 순이익 원천 통화 미확인 또는 가격 통화와 불일치".into(),
-                        );
-                    } else if ni > 0.0 {
-                        v.per = Some(cap / ni).filter(|v| v.is_finite() && *v > 0.0);
-                        v.per_basis = Some(format!(
-                            "스크리너 시총 ÷ SEC compact TTM 순이익({})",
-                            date_label(as_of)
-                        ));
-                    } else {
-                        v.per_reason = Some("SEC TTM 순이익 0 이하 — PER 없음".into());
-                    }
-                }
+        if latest_annual.is_none()
+            && let (Some((ni, as_of)), Some(cap)) = (id.ttm_net_income, market_cap)
+        {
+            v.traces.insert(
+                "per",
+                valuation_inputs::method(
+                    "MARKET_CAP_OVER_COMPACT_TTM_NET_INCOME",
+                    vec![cap_input.clone(), reference("ttm_net_income")],
+                ),
+            );
+            if reference("ttm_net_income")["currency"] != "USD"
+                || reference("cap")["currency"] != "USD"
+            {
+                v.per_reason =
+                    Some("시가총액·TTM 순이익 원천 통화 미확인 또는 가격 통화와 불일치".into());
+            } else if ni > 0.0 {
+                v.per = Some(cap / ni).filter(|v| v.is_finite() && *v > 0.0);
+                v.per_basis = Some(format!(
+                    "스크리너 시총 ÷ SEC compact TTM 순이익({})",
+                    date_label(as_of)
+                ));
+            } else {
+                v.per_reason = Some("SEC TTM 순이익 0 이하 — PER 없음".into());
             }
         }
-        match &id.book {
-            Some((equity, Some(shares), source, as_of)) if *equity > 0.0 && *shares > 0.0 => {
-                let inputs = vec![reference("book_equity"), reference("book_shares")];
-                v.traces.insert(
-                    "bps",
-                    valuation_inputs::method("BOOK_EQUITY_OVER_REFERENCE_SHARES", inputs.clone()),
-                );
-                v.traces.insert(
-                    "pbr",
-                    valuation_inputs::method("PRICE_OVER_BOOK_PER_SHARE", inputs),
-                );
-                let bps = equity / shares;
-                v.bps = Some(bps).filter(|v| v.is_finite() && *v > 0.0);
-                v.pbr = v
-                    .bps
-                    .and_then(|bps| Some(close / bps).filter(|v| v.is_finite() && *v > 0.0));
-                if v.bps.is_some() {
-                    v.shares_used = Some((
-                        *shares,
-                        reference("book_shares")["shares_basis"]
-                            .as_str()
-                            .unwrap_or(source)
-                            .into(),
-                    ));
-                }
-                v.pbr_basis = Some(format!(
-                    "주가 ÷ (SEC 최신 자기자본 ÷ 주식수) — {source} {}",
-                    date_label(*as_of)
-                ));
-            }
-            Some((equity, None, source, as_of)) if *equity > 0.0 => {
-                if let Some(cap) = market_cap {
+        if latest_bs.is_none() {
+            match &id.book {
+                Some((equity, Some(shares), source, as_of)) if *equity > 0.0 && *shares > 0.0 => {
+                    let inputs = vec![reference("book_equity"), reference("book_shares")];
                     v.traces.insert(
-                        "pbr",
+                        "bps",
                         valuation_inputs::method(
-                            "MARKET_CAP_OVER_BOOK_EQUITY",
-                            vec![cap_input, reference("book_equity")],
+                            "BOOK_EQUITY_OVER_REFERENCE_SHARES",
+                            inputs.clone(),
                         ),
                     );
-                    v.pbr = Some(cap / equity).filter(|v| v.is_finite() && *v > 0.0);
+                    v.traces.insert(
+                        "pbr",
+                        valuation_inputs::method("PRICE_OVER_BOOK_PER_SHARE", inputs),
+                    );
+                    let bps = equity / shares;
+                    v.bps = Some(bps).filter(|v| v.is_finite() && *v > 0.0);
+                    v.pbr = v
+                        .bps
+                        .and_then(|bps| Some(close / bps).filter(|v| v.is_finite() && *v > 0.0));
+                    if v.bps.is_some() {
+                        v.shares_used = Some((
+                            *shares,
+                            reference("book_shares")["shares_basis"]
+                                .as_str()
+                                .unwrap_or(source)
+                                .into(),
+                        ));
+                    }
                     v.pbr_basis = Some(format!(
-                        "스크리너 시총 ÷ SEC 자기자본 — {source} {}",
+                        "주가 ÷ (SEC 최신 자기자본 ÷ 주식수) — {source} {}",
                         date_label(*as_of)
                     ));
                 }
+                Some((equity, None, source, as_of)) if *equity > 0.0 => {
+                    if let Some(cap) = market_cap {
+                        v.traces.insert(
+                            "pbr",
+                            valuation_inputs::method(
+                                "MARKET_CAP_OVER_BOOK_EQUITY",
+                                vec![cap_input, reference("book_equity")],
+                            ),
+                        );
+                        v.pbr = Some(cap / equity).filter(|v| v.is_finite() && *v > 0.0);
+                        v.pbr_basis = Some(format!(
+                            "스크리너 시총 ÷ SEC 자기자본 — {source} {}",
+                            date_label(*as_of)
+                        ));
+                    }
+                }
+                Some(_) => v.pbr_reason = Some("SEC 자기자본 0 이하 — PBR 없음".into()),
+                None => {}
             }
-            Some(_) => v.pbr_reason = Some("SEC 자기자본 0 이하 — PBR 없음".into()),
-            None => {}
         }
     }
     if market == "US"
+        && latest_bs.is_none()
         && id.book.is_some()
         && (reference("book_equity")["currency"] != "USD"
             || (v
@@ -1061,6 +932,7 @@ fn valuation(
             .is_some_and(|d| d > known_day)
     };
     if market == "US"
+        && latest_bs.is_none()
         && (future_reference("book_equity") || (v.bps.is_some() && future_reference("book_shares")))
     {
         v.pbr = None;
@@ -1068,13 +940,14 @@ fn valuation(
         v.shares_used = None;
         v.pbr_reason = Some("자본·주식수 원 기준일이 판단 기준일 이후 — 계산 보류".into());
     }
-    if market == "KR" && future_reference("shares") {
-        v.per = None;
+    // The listed shares a book per share divides by were stated after the judging day (the PER
+    // reads no shares: the price over the EPS).
+    if latest_bs.is_some() && future_reference("shares") {
         v.pbr = None;
         v.bps = None;
         v.shares_used = None;
-        v.per_reason = Some("주식수 원 기준일이 판단 기준일 이후 — 계산 보류".into());
-        v.pbr_reason = v.per_reason.clone();
+        v.pbr_reason = Some("주식수 원 기준일이 판단 기준일 이후 — 계산 보류".into());
+        v.bps_reason = v.pbr_reason.clone();
     }
     if v.per.is_none() && v.per_reason.is_none() {
         v.per_reason = Some(
@@ -1799,15 +1672,21 @@ pub fn compute_with(inputs: &Inputs<'_>, basis: &MarketBasis) -> Result<Output> 
                     "bps",
                     val.bps,
                     val.traces.get("bps").cloned(),
-                    val.bps
-                        .is_none()
-                        .then(|| "유효한 자본·주식수·통화 또는 산술 범위 확인 필요".into()),
+                    val.bps.is_none().then(|| {
+                        val.bps_reason.clone().unwrap_or_else(|| {
+                            "유효한 자본·주식수·통화 또는 산술 범위 확인 필요".into()
+                        })
+                    }),
                 ),
                 (
                     "eps",
                     val.eps,
                     val.traces.get("eps").cloned(),
-                    val.eps.is_none().then(|| "연간 EPS 입력 없음".into()),
+                    val.eps.is_none().then(|| {
+                        val.eps_reason
+                            .clone()
+                            .unwrap_or_else(|| "연간 EPS 입력 없음".into())
+                    }),
                 ),
             ],
         )?;

@@ -15,8 +15,23 @@
 //!
 //! A method that cannot run says why ([`Gap`]): a negative or missing input is a stated gap, never a
 //! zero.
+//!
+//! **The multiples' basis** ([`basis`], G4 2026-10-14): what PER, PBR and PSR divide — one definition
+//! that stage 1 (`compute`), the deep analysis (`stockcore.valuation_basis`), the report and the
+//! desk all read, each figure named with its period:
+//!
+//! | figure | definition |
+//! |---|---|
+//! | price | the last **completed** D1 close, dated by the caller (never an intraday trade) |
+//! | EPS | the latest fiscal year's filed EPS — attributable to the parent (KR 지배기업 기본주당이익, US diluted EPS); a trailing twelve months needs Q4 rows no producer writes yet |
+//! | BPS | the latest balance sheet's equity over the listed shares known at the instant — KR 자본총계 (non-controlling included: the periods carry no controlling equity yet), US stockholders' equity (the parent's) |
+//! | SPS | the EPS year's revenue over the same shares |
+//!
+//! PER, PBR and PSR = the price over each, blank with the gap when the figure is not positive.
 
 use serde::{Deserialize, Serialize};
+
+use crate::staging::PeriodRow;
 
 /// Why a method gives no value.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -237,9 +252,377 @@ pub fn gap_pct(value: f64, price: f64) -> Option<f64> {
     (price > 0.0 && value.is_finite()).then(|| (value / price - 1.0) * 100.0)
 }
 
+// ── the multiples' basis (G4) ──────────────────────────────────────────────────────────────
+
+/// How far a vendor's PBR (KIS `inquire-price`) may sit from the basis's before it is flagged, %.
+pub const PBR_REFERENCE_TOLERANCE_PCT: f64 = 10.0;
+
+/// The basis's PBR against a vendor's reference PBR: (deviation %, beyond
+/// [`PBR_REFERENCE_TOLERANCE_PCT`]); `None` unless both are positive.
+pub fn reference_deviation(pbr: f64, reference: f64) -> Option<(f64, bool)> {
+    (positive(pbr) && positive(reference)).then(|| {
+        let deviation = (pbr / reference - 1.0) * 100.0;
+        (deviation, deviation.abs() > PBR_REFERENCE_TOLERANCE_PCT)
+    })
+}
+
+/// One filed period as [`basis`] reads it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BasisPeriod {
+    /// The filed label (`2025FY`, `2026Q2`).
+    pub period: String,
+    /// `ANNUAL` | `QUARTERLY`.
+    pub period_type: String,
+    /// Fiscal year.
+    pub fiscal_year: i32,
+    /// Fiscal quarter of a quarterly period.
+    pub fiscal_quarter: Option<i32>,
+    /// `CONSOLIDATED` | `SEPARATE` | `UNKNOWN`.
+    pub statement_scope: String,
+    /// ISO currency of the amounts.
+    pub currency: String,
+    /// The amounts' multiplier (EPS is stated per share, never multiplied).
+    pub unit: i64,
+    /// EPS as filed.
+    pub eps: Option<f64>,
+    /// The EPS spans the fiscal year (a SEC receipt proves its annual duration; a period without a
+    /// receipt counts as its type says).
+    pub eps_annual: bool,
+    /// Total equity as filed (× `unit`).
+    pub total_equity: Option<f64>,
+    /// Revenue as filed (× `unit`).
+    pub revenue: Option<f64>,
+    /// The revenue spans the fiscal year (as `eps_annual`).
+    pub revenue_annual: bool,
+}
+
+impl BasisPeriod {
+    /// `p` as the basis reads it.
+    pub fn of(p: &PeriodRow) -> BasisPeriod {
+        let annual = p.period_type == "ANNUAL";
+        BasisPeriod {
+            period: p.period.clone(),
+            period_type: p.period_type.clone(),
+            fiscal_year: p.fiscal_year,
+            fiscal_quarter: p.fiscal_quarter,
+            statement_scope: p.statement_scope.clone(),
+            currency: p.currency.clone(),
+            unit: p.unit,
+            eps: p.number("eps"),
+            eps_annual: annual && p.same_flow_duration(&["eps"]),
+            total_equity: p.number("total_equity"),
+            revenue: p.number("revenue"),
+            revenue_annual: annual && p.same_flow_duration(&["revenue"]),
+        }
+    }
+
+    fn annual(&self) -> bool {
+        self.period_type == "ANNUAL"
+    }
+
+    /// The balance sheet's end: a fiscal year ends with its fourth quarter.
+    fn end_key(&self) -> (i32, i32) {
+        (
+            self.fiscal_year,
+            if self.annual() {
+                4
+            } else {
+                self.fiscal_quarter.unwrap_or(0)
+            },
+        )
+    }
+}
+
+/// A per-share figure of the basis.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Figure {
+    /// Its value, per share in the price's currency.
+    pub value: f64,
+    /// The index of the period (in [`basis`]'s input) it is of.
+    pub period: usize,
+    /// What it is, in the desk's words (`FY2025 EPS (지배 기본)`).
+    pub basis: String,
+}
+
+/// The multiples' basis ([`basis`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Basis {
+    /// The EPS.
+    pub eps: Result<Figure, Gap>,
+    /// The book value per share.
+    pub bps: Result<Figure, Gap>,
+    /// The revenue per share.
+    pub sps: Result<Figure, Gap>,
+    /// Price over EPS.
+    pub per: Result<f64, Gap>,
+    /// Price over BPS.
+    pub pbr: Result<f64, Gap>,
+    /// Price over SPS.
+    pub psr: Result<f64, Gap>,
+}
+
+/// The price's currency in `market`.
+fn price_currency(market: &str) -> &'static str {
+    if market == "US" { "USD" } else { "KRW" }
+}
+
+/// The scope and currency guards every figure passes.
+fn usable(p: &BasisPeriod, market: &str, what: &str) -> Result<(), Gap> {
+    if p.statement_scope == "UNKNOWN" {
+        return Err(gap(
+            "SCOPE_UNKNOWN",
+            format!("{} {what} 연결·개별 범위 미확인", p.period),
+        ));
+    }
+    if p.currency != price_currency(market) {
+        return Err(gap(
+            "CURRENCY_MISMATCH",
+            format!(
+                "{} {what} 통화 {} ≠ 가격 통화 {} — 통화 불일치, 환산 근거 없음",
+                p.period,
+                p.currency,
+                price_currency(market)
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// `price` over a figure, blank when the figure is not positive.
+fn multiple(price: f64, figure: &Result<Figure, Gap>, name: &str) -> Result<f64, Gap> {
+    let figure = figure.as_ref().map_err(Clone::clone)?;
+    if !positive(figure.value) {
+        return Err(gap(
+            "FIGURE_NOT_POSITIVE",
+            format!("{} 0 이하({}) — {name} 없음", figure.basis, figure.value),
+        ));
+    }
+    Some(price / figure.value)
+        .filter(|v| positive(*v))
+        .ok_or_else(|| gap("NOT_COMPUTABLE", format!("{name} 산술 범위 밖")))
+}
+
+/// The multiples' basis of `market` (`KR` | `US`): the last completed close `price`, the listed
+/// `shares` known at the instant and the `periods` known at the instant (module doc, "The
+/// multiples' basis").
+pub fn basis(market: &str, price: f64, shares: Option<f64>, periods: &[BasisPeriod]) -> Basis {
+    let shares = shares.filter(|s| positive(*s));
+    let latest_annual = periods
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.annual())
+        .max_by_key(|(_, p)| p.fiscal_year);
+    let latest_balance = periods
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.total_equity.is_some())
+        .max_by_key(|(_, p)| p.end_key());
+    let no_annual = || gap("NO_ANNUAL_PERIOD", "공시 연간 재무 없음");
+    let eps_word = if market == "US" {
+        "EPS (희석, 지배)"
+    } else {
+        "EPS (지배 기본)"
+    };
+    let eps = latest_annual.ok_or_else(no_annual).and_then(|(i, p)| {
+        usable(p, market, "EPS")?;
+        let value = p
+            .eps
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| gap("EPS_NOT_FILED", format!("{} EPS 없음", p.period)))?;
+        if !p.eps_annual {
+            return Err(gap(
+                "EPS_PERIOD_UNVERIFIED",
+                format!("{} EPS 의 기간이 회계연도 전체로 확인되지 않음", p.period),
+            ));
+        }
+        if market == "US" && p.unit != 1 {
+            return Err(gap(
+                "EPS_UNIT_UNVERIFIED",
+                format!(
+                    "{} EPS 의 주당 통화 단위 확인 필요 (unit {})",
+                    p.period, p.unit
+                ),
+            ));
+        }
+        Ok(Figure {
+            value,
+            period: i,
+            basis: format!("FY{} {eps_word}", p.fiscal_year),
+        })
+    });
+    let no_shares = || gap("SHARES_MISSING", "그날까지 알려진 상장주식수 없음");
+    let equity_word = if market == "US" {
+        "지배주주 자본"
+    } else {
+        "자본총계 (비지배 포함)"
+    };
+    let bps = latest_balance
+        .ok_or_else(|| gap("NO_BALANCE_SHEET", "공시 재무상태표 자본 없음"))
+        .and_then(|(i, p)| {
+            usable(p, market, "자본")?;
+            let shares = shares.ok_or_else(no_shares)?;
+            let equity = p.total_equity.unwrap_or(f64::NAN) * p.unit as f64;
+            if !equity.is_finite() {
+                return Err(gap(
+                    "NOT_COMPUTABLE",
+                    format!("{} 자본 산술 범위 밖", p.period),
+                ));
+            }
+            Ok(Figure {
+                value: equity / shares,
+                period: i,
+                basis: format!("{} 말 {equity_word} ÷ 상장주식수", p.period),
+            })
+        });
+    let sps = latest_annual.ok_or_else(no_annual).and_then(|(i, p)| {
+        usable(p, market, "매출")?;
+        let shares = shares.ok_or_else(no_shares)?;
+        let revenue = p
+            .revenue
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| gap("REVENUE_NOT_FILED", format!("{} 매출 없음", p.period)))?;
+        if !p.revenue_annual {
+            return Err(gap(
+                "REVENUE_PERIOD_UNVERIFIED",
+                format!("{} 매출의 기간이 회계연도 전체로 확인되지 않음", p.period),
+            ));
+        }
+        Ok(Figure {
+            value: revenue * p.unit as f64 / shares,
+            period: i,
+            basis: format!("FY{} 매출 ÷ 상장주식수", p.fiscal_year),
+        })
+    });
+    let price_ok = positive(price);
+    let no_price = || gap("PRICE_MISSING", "완료 일봉 종가 없음");
+    Basis {
+        per: if price_ok {
+            multiple(price, &eps, "PER")
+        } else {
+            Err(no_price())
+        },
+        pbr: if price_ok {
+            multiple(price, &bps, "PBR")
+        } else {
+            Err(no_price())
+        },
+        psr: if price_ok {
+            multiple(price, &sps, "PSR")
+        } else {
+            Err(no_price())
+        },
+        eps,
+        bps,
+        sps,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn period(label: &str, year: i32, quarter: Option<i32>) -> BasisPeriod {
+        BasisPeriod {
+            period: label.into(),
+            period_type: if quarter.is_none() {
+                "ANNUAL"
+            } else {
+                "QUARTERLY"
+            }
+            .into(),
+            fiscal_year: year,
+            fiscal_quarter: quarter,
+            statement_scope: "CONSOLIDATED".into(),
+            currency: "KRW".into(),
+            unit: 1,
+            eps: None,
+            eps_annual: quarter.is_none(),
+            total_equity: None,
+            revenue: None,
+            revenue_annual: quarter.is_none(),
+        }
+    }
+
+    /// Hand-computed: close 10,000; FY2025 EPS 500 → PER 20; the 2026Q2 balance (newer than the
+    /// fiscal year's) 4,000,000 over 1,000 shares → BPS 4,000, PBR 2.5; FY2025 revenue 2,000,000
+    /// over 1,000 shares → SPS 2,000, PSR 5.
+    #[test]
+    fn the_basis_reads_the_fiscal_year_and_the_latest_balance_sheet() {
+        let mut year = period("2025FY", 2025, None);
+        year.eps = Some(500.0);
+        year.total_equity = Some(3_000_000.0);
+        year.revenue = Some(2_000_000.0);
+        let mut quarter = period("2026Q2", 2026, Some(2));
+        quarter.total_equity = Some(4_000_000.0);
+        quarter.eps = Some(9_999.0);
+        let b = basis("KR", 10_000.0, Some(1_000.0), &[quarter, year]);
+        assert!(close(b.per.clone().unwrap(), 20.0));
+        assert_eq!(
+            b.eps.clone().unwrap().period,
+            1,
+            "the fiscal year, never a quarter"
+        );
+        assert_eq!(b.eps.unwrap().basis, "FY2025 EPS (지배 기본)");
+        assert!(close(b.bps.clone().unwrap().value, 4_000.0));
+        assert_eq!(b.bps.unwrap().period, 0, "the latest balance sheet");
+        assert!(close(b.pbr.unwrap(), 2.5));
+        assert!(close(b.sps.unwrap().value, 2_000.0));
+        assert!(close(b.psr.unwrap(), 5.0));
+    }
+
+    #[test]
+    fn every_blank_says_why() {
+        let mut year = period("2025FY", 2025, None);
+        year.eps = Some(-30.0);
+        year.total_equity = Some(1_000.0);
+        year.revenue = Some(5_000.0);
+        // A loss: EPS stated, PER blank with its cause.
+        let b = basis("KR", 10_000.0, Some(10.0), std::slice::from_ref(&year));
+        assert!(close(b.eps.unwrap().value, -30.0));
+        assert_eq!(b.per.unwrap_err().code, "FIGURE_NOT_POSITIVE");
+        // No shares: the per-share book and revenue are blank, PER is not.
+        let b = basis("KR", 10_000.0, None, std::slice::from_ref(&year));
+        assert_eq!(b.bps.unwrap_err().code, "SHARES_MISSING");
+        assert_eq!(b.psr.unwrap_err().code, "SHARES_MISSING");
+        // Scope unknown, another currency, an EPS not proved annual, no price.
+        let mut unknown = year.clone();
+        unknown.statement_scope = "UNKNOWN".into();
+        assert_eq!(
+            basis("KR", 1.0, Some(10.0), &[unknown])
+                .eps
+                .unwrap_err()
+                .code,
+            "SCOPE_UNKNOWN"
+        );
+        assert_eq!(
+            basis("US", 1.0, Some(10.0), std::slice::from_ref(&year))
+                .eps
+                .unwrap_err()
+                .code,
+            "CURRENCY_MISMATCH"
+        );
+        let mut unproved = year.clone();
+        unproved.eps = Some(5.0);
+        unproved.eps_annual = false;
+        assert_eq!(
+            basis("KR", 1.0, Some(10.0), &[unproved])
+                .per
+                .unwrap_err()
+                .code,
+            "EPS_PERIOD_UNVERIFIED"
+        );
+        assert_eq!(
+            basis("KR", 0.0, Some(10.0), std::slice::from_ref(&year))
+                .pbr
+                .unwrap_err()
+                .code,
+            "PRICE_MISSING"
+        );
+        assert_eq!(
+            basis("KR", 1.0, Some(10.0), &[]).eps.unwrap_err().code,
+            "NO_ANNUAL_PERIOD"
+        );
+    }
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() <= 1e-9 * b.abs().max(1.0)
