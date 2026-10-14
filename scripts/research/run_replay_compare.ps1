@@ -4,8 +4,9 @@ run_replay_compare.ps1 - one replay comparison run (design: docs/research/2026-1
 Windows PowerShell 5.1, a one-off scheduled task or a console. Runs, one at a time and in this order:
   1. preconditions: no cargo/rustc running, the executables and the python present, output roots not under a live root
   2. lake fingerprint before the first arm (replay_compare.py fingerprint)
-  3. for each arm (default tag, new, new2): prepare (config pair + state copy; the new arms' lot-memory
-     conversion), wait for >= StartFreeGB available memory and no cargo, run the harness
+  3. for each arm (default tag, new, new2): prepare (config pair + state copy, migrated by the arm's
+     harness, the accounts the config does not declare purged from the copy; the new arms' lot-memory
+     conversion, --at-ns when the stockctl has it), wait for >= StartFreeGB available memory and no cargo, run the harness
      (<exe> --ignored --nocapture --test-threads 1) with the env prepare wrote into run_meta.json,
      watching available memory every 5 s (below StopFreeGB the harness tree is killed) and sampling the
      harness's TCP connections (must be none), then extract (and delete the state copy unless -KeepState)
@@ -204,8 +205,9 @@ foreach ($arm in $Arms) {
     if ($LiveCopyApproved) { $a += '--live-copy-approved' }
     if ($RehearsalLog) { $a += @('--rehearsal-log', (Q $RehearsalLog)) }
     elseif ($RehearsalTargetDir) { $a += @('--rehearsal-target-dir', (Q $RehearsalTargetDir)) }
+    # Every arm's own harness migrates its copy before the undeclared accounts are purged.
+    $a += @('--harness-exe', (Q $exe))
     if ($isNew) {
-        $a += @('--harness-exe', (Q $NewExe))
         if ($NewStockctl) { $a += @('--stockctl', (Q $NewStockctl)) }
         if ($Retire.Count -gt 0) { $a += @('--retire') + $Retire }
     }

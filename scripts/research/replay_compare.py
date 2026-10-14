@@ -29,9 +29,14 @@ prepare      --run P|L|A --arm tag|new|new2 --repo TREE [--commit SHA]
     ``--rehearsal-target-dir`` to run it); run L takes the base from ``state_db.py backup`` of the
     stopped live state (``--live-state`` with ``--live-copy-approved``: the lead's approval) into
     ``<work-root>/L/base`` once, then copies it the same way. Kill switch, kill scopes, leases
-    and the inherited lots of the copy are recorded. A ``new``/``new2`` arm whose copy holds lots
-    runs the harness's migration step and then ``stockctl lots migrate-memory --runtime`` (the new
-    build's one-time lot-memory conversion) on the copy, and records its report. Run A prepares
+    and the inherited lots of the copy are recorded. Then, every arm alike: the arm's harness
+    (``--harness-exe``) migrates the copy to its generation, and every row of an account the arm's
+    config does not declare (KR-PAPER-1 once ``paper`` is removed) is removed from the copy — lots,
+    orders, intents, execution and reconcile rows (``PURGE``), history and control kept (``KEEP``),
+    per-table counts recorded, refused if an unclassified table holds such rows. A ``new``/``new2``
+    arm whose copy still holds lots then runs ``stockctl lots migrate-memory --runtime`` (the new
+    build's one-time lot-memory conversion; ``--at-ns`` = window start - 60 s when its ``--help``
+    lists it, else the lease set-back fallback) and records its report. Run A prepares
     the config pair for an empty state only. Nothing is written under a live root, the base or the
     live state (``rehearse.ps1``'s live-reference refusal).
 
@@ -585,24 +590,259 @@ def harness_base_env() -> dict:
     return {key: value for key, value in os.environ.items() if not key.startswith("SHADOW_REPLAY_")}
 
 
-def convert_lot_memory(args: argparse.Namespace, state: Path, out_dir: Path, from_text: str, from_ns: int) -> dict:
-    """The new build's state step before its boot: the harness's migration (both files to the
-    build's generations, leases released at the script's instant), then the one-time lot-memory
-    conversion. The conversion runs on the machine clock; a lease it leaves heartbeating after the
-    window's start would refuse the replay's scripted claim (``LeasePolicy::age_ns``), so a
-    released row it moved is set back to its instants before the command — recorded, on the copy only."""
-    if not args.harness_exe or not args.stockctl:
-        raise Refused("a new arm whose copy holds lots needs --harness-exe (migration) and --stockctl (lots migrate-memory)")
+def migrate_copy(args: argparse.Namespace, state: Path, out_dir: Path, from_text: str) -> dict:
+    """The harness's migration step on the arm's copy (``SHADOW_REPLAY_MIGRATE_ONLY``): both files
+    to that arm build's generations, leases claimed and released at the window's start - 60 s.
+    Every later step on the copy reads the arm's own schema."""
+    if not args.harness_exe:
+        raise Refused("an inherited state needs --harness-exe (the arm's harness migrates the copy first)")
     env = harness_base_env()
     env.update({"SHADOW_REPLAY_BASE": str(state), "SHADOW_REPLAY_FROM": from_text, "SHADOW_REPLAY_MIGRATE_ONLY": "1"})
     log = out_dir / "migrate_only.log"
     code = run_logged([args.harness_exe, "--ignored", "--nocapture", "--test-threads", "1"], env, state.parent, log)
     if code != 0:
         raise Refused(f"the harness's migration step exit {code} (see {log})")
+    generations = {}
+    for name in (RUNTIME_DB, EXECUTION_DB):
+        connection = ro(state / name)
+        try:
+            generations[name] = connection.execute("PRAGMA user_version").fetchone()[0]
+        finally:
+            connection.close()
+    return {"harness": str(resolved(args.harness_exe)), "harness_sha256": sha256_file(Path(args.harness_exe)),
+            "log": str(log), "generations_after": generations}
+
+
+# ---- accounts the arm's config does not declare (de 10-14, ACCOUNT_GATES_MISSING)
+#
+# Boot loads every position_state row; a manage call touching a lot of an account the config
+# does not declare (KR-PAPER-1 once `paper` is removed) fails the whole call
+# (ACCOUNT_GATES_MISSING), the Shadow lots in it included. Such an account's state is removed
+# from the arm's copy. The tables come from the DDL (rust/stock-domain/migrations: runtime.sql,
+# runtime_execution.sql, runtime_lot_actions.sql, execution_chain.sql, lifecycle.sql,
+# manage_hold_record.sql, runtime_nav_point.sql, runtime_control.sql, kill_scopes.sql,
+# valuation.sql, execution.sql, execd_execution.sql). A row belongs to the account by
+#   account  its own `account_id` column
+#   intent   an intent of the account (`execution_intents.account_id`, either file)
+#   order    an order of the account (`orders.account_id`, execution.sqlite)
+# Deleted, children before parents (the FKs: execution_events / execution_reservations /
+# execution_would_submits / execution_broker_submits -> execution_intents, execution_shadow_results
+# -> execution_would_submits, fills -> orders):
+PURGE: dict[str, list[tuple[str, str, str]]] = {
+    RUNTIME_DB: [
+        ("execution_events", "intent", "intent_id"),        # execution_chain.sql
+        ("execution_reservations", "intent", "intent_id"),  # runtime_execution.sql
+        ("open_orders", "account", "account_id"),           # runtime.sql
+        ("pending_buys", "account", "account_id"),          # runtime.sql
+        ("capital_reservations", "account", "account_id"),  # runtime.sql
+        ("execution_intents", "account", "account_id"),     # execution_chain.sql
+        ("execution_truth", "account", "account_id"),       # execution_chain.sql
+        ("execution_lot_events", "account", "account_id"),  # runtime_execution.sql
+        ("execution_lot_actions", "account", "account_id"), # runtime_lot_actions.sql
+        ("strategy_instance_ownership", "account", "account_id"),  # runtime.sql
+        ("open_positions", "account", "account_id"),        # runtime.sql
+        ("position_state", "account", "account_id"),        # lifecycle.sql
+        ("execution_accounts", "account", "account_id"),    # runtime_execution.sql (the ledger row)
+    ],
+    EXECUTION_DB: [
+        ("execution_shadow_results", "intent", "intent_id"),  # execd_execution.sql
+        ("execution_would_submits", "intent", "intent_id"),   # execd_execution.sql
+        ("execution_broker_submits", "account", "account_id"),  # execd_execution.sql
+        ("execution_events", "intent", "intent_id"),          # execution_chain.sql
+        ("fills", "account", "account_id"),                   # execution.sql
+        ("idempotency_keys", "order", "order_id"),            # execution.sql
+        ("execution_reconcile", "account", "account_id"),     # execution.sql
+        ("orders", "account", "account_id"),                  # execution.sql
+        ("execution_intents", "account", "account_id"),       # execution_chain.sql
+        ("execution_truth", "account", "account_id"),         # execution_chain.sql
+    ],
+}
+#: Account-keyed tables kept as they are, and why: history and control no boot step loads into a
+#: lot's management. Their rows of the removed accounts are counted in run_meta.json.
+KEEP: dict[str, dict[str, str]] = {
+    RUNTIME_DB: {
+        "decision_run": "decision tape history; the journal's CARRY names open runs (deleting one breaks the replay of the journal)",
+        "decision_tape_link": "decision tape history (by run_id)",
+        "decision_tape_seal": "decision tape history (by run_id)",
+        "capital_allocation": "arbitration history, append-only",
+        "manage_hold_record": "hold records, append-only history",
+        "runtime_nav_point": "daily NAV history, append-only",
+        "human_account_control": "operator control revision of the account",
+        "human_runtime_receipts": "operator command audit, append-only",
+        "human_execution_handoffs": "operator command audit chain",
+        "human_handoff_resolutions": "operator command audit chain",
+        "kill_switch": "operator kill state of the account",
+        "kill_scopes": "operator kill scopes of the account",
+    },
+    EXECUTION_DB: {},
+}
+LINK_COLUMNS = ("intent_id", "order_id", "position_id", "lot_id")
+
+
+def columns_of(connection: sqlite3.Connection, table: str) -> list[str]:
+    return [row[1] for row in connection.execute(f'PRAGMA table_info("{table}")')]
+
+
+def tables_of(connection: sqlite3.Connection) -> list[str]:
+    return [row[0] for row in connection.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+
+
+def purge_absent_accounts(state: Path, declared: set[str]) -> dict:
+    """Removes, from the arm's copy only, every lot, order, intent, execution and reconcile row of
+    an account the arm's config does not declare (PURGE above), one transaction per file. The
+    tables' delete-refusing triggers are dropped and re-created with their stored text inside that
+    transaction (checked identical before the commit); the foreign keys are checked before the
+    commit. Refused: an account-keyed table that is neither purged nor kept (KEEP) holding a row of
+    such an account, or a row that names one of its intents, orders or lots."""
+    for name in (RUNTIME_DB, EXECUTION_DB):
+        guard_writable("the absent-account purge", state / name)
+    absent: set[str] = set()
+    intents: set[str] = set()
+    orders: set[str] = set()
+    lots: set[str] = set()
+    positions: set[str] = set()
+    for name in (RUNTIME_DB, EXECUTION_DB):
+        connection = ro(state / name)
+        try:
+            for table in tables_of(connection):
+                if "account_id" in columns_of(connection, table):
+                    absent.update(row[0] for row in connection.execute(f'SELECT DISTINCT account_id FROM "{table}"')
+                                  if row[0] is not None and row[0] not in declared)
+        finally:
+            connection.close()
+    report: dict[str, Any] = {"declared": sorted(declared), "absent": sorted(absent)}
+    if not absent:
+        report["purged"] = "nothing: every account in the copy is declared"
+        return report
+    marks = ",".join("?" * len(absent))
+    accounts = sorted(absent)
+    for name in (RUNTIME_DB, EXECUTION_DB):
+        connection = ro(state / name)
+        try:
+            present = tables_of(connection)
+            if "execution_intents" in present:
+                intents.update(r[0] for r in connection.execute(
+                    f"SELECT intent_id FROM execution_intents WHERE account_id IN ({marks})", accounts))
+            if "orders" in present:
+                orders.update(r[0] for r in connection.execute(
+                    f"SELECT order_id FROM orders WHERE account_id IN ({marks})", accounts))
+            if "position_state" in present:
+                for position_id, lot_id in connection.execute(
+                        f"SELECT position_id, lot_id FROM position_state WHERE account_id IN ({marks})", accounts):
+                    positions.add(position_id)
+                    lots.add(lot_id)
+            if "open_positions" in present:
+                positions.update(r[0] for r in connection.execute(
+                    f"SELECT position_id FROM open_positions WHERE account_id IN ({marks})", accounts))
+        finally:
+            connection.close()
+    owned = {"intent": intents, "order": orders}
+    report.update({"intents": len(intents), "orders": len(orders), "lots": sorted(lots)})
+    for name in (RUNTIME_DB, EXECUTION_DB):
+        path = state / name
+        connection = sqlite3.connect(str(path), isolation_level=None)
+        try:
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.execute("PRAGMA recursive_triggers = ON")
+            fk_before = connection.execute("PRAGMA foreign_key_check").fetchall()
+            present = set(tables_of(connection))
+            purged_tables = {table for table, _, _ in PURGE[name]}
+            kept_rows: dict[str, int] = {}
+            # Classification first: nothing is deleted while an account row is unclassified.
+            for table in sorted(present):
+                cols = columns_of(connection, table)
+                belongs = []
+                if "account_id" in cols:
+                    belongs.append((f"account_id IN ({marks})", accounts))
+                for column, ids in (("intent_id", intents), ("order_id", orders), ("position_id", positions), ("lot_id", lots)):
+                    if column in cols and ids:
+                        id_list = sorted(ids)
+                        belongs.append((f"{column} IN ({','.join('?' * len(id_list))})", id_list))
+                if not belongs:
+                    continue
+                where = " OR ".join(clause for clause, _ in belongs)
+                values = [value for _, group in belongs for value in group]
+                count = connection.execute(f'SELECT count(*) FROM "{table}" WHERE {where}', values).fetchone()[0]
+                if not count:
+                    continue
+                if table in purged_tables:
+                    continue
+                if table in KEEP[name]:
+                    kept_rows[table] = count
+                    continue
+                raise Refused(f"{name}.{table} holds {count} row(s) of the undeclared account(s) {accounts} "
+                              "and is neither purged nor kept: classify it (replay_compare.py PURGE/KEEP) first")
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                deleted: dict[str, int] = {}
+                triggers: list[tuple[str, str]] = []
+                for table, how, column in PURGE[name]:
+                    if table not in present:
+                        continue
+                    ids = accounts if how == "account" else sorted(owned[how])
+                    if not ids:
+                        deleted[table] = 0
+                        continue
+                    table_triggers = [
+                        (trigger, sql) for trigger, sql in connection.execute(
+                            "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ? ORDER BY name", (table,))
+                        if re.search(r"\b(BEFORE|AFTER|INSTEAD\s+OF)\s+DELETE\b", sql, re.IGNORECASE)
+                    ]
+                    for trigger, sql in table_triggers:
+                        # Only the immutability refusals are set aside; a delete trigger that does
+                        # anything else would be skipped work, not a refusal.
+                        if "RAISE(" not in sql.upper().replace(" ", ""):
+                            raise Refused(f"{name}.{table}: the delete trigger {trigger} is not a refusal: {sql[:200]}")
+                    for trigger, _ in table_triggers:
+                        connection.execute(f'DROP TRIGGER "{trigger}"')
+                    cursor = connection.execute(
+                        f'DELETE FROM "{table}" WHERE "{column}" IN ({",".join("?" * len(ids))})', ids)
+                    deleted[table] = cursor.rowcount
+                    for trigger, sql in table_triggers:
+                        connection.execute(sql)
+                        again = connection.execute(
+                            "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?", (trigger,)).fetchone()
+                        if not again or again[0] != sql:
+                            raise Refused(f"{name}: the trigger {trigger} did not come back as it was")
+                    triggers.extend((trigger, table) for trigger, _ in table_triggers)
+                fk_after = connection.execute("PRAGMA foreign_key_check").fetchall()
+                if sorted(map(tuple, fk_after)) != sorted(map(tuple, fk_before)):
+                    raise Refused(f"{name}: the purge changed the foreign-key check: {fk_after[:5]}")
+                connection.execute("COMMIT")
+            except BaseException:
+                connection.execute("ROLLBACK")
+                raise
+            report[name] = {"deleted": deleted, "kept_rows_of_absent_accounts": kept_rows,
+                            "delete_triggers_recreated": [f"{table}.{trigger}" for trigger, table in triggers],
+                            "foreign_key_violations_before": len(fk_before)}
+        finally:
+            connection.close()
+    return report
+
+
+def convert_lot_memory(args: argparse.Namespace, state: Path, out_dir: Path, from_ns: int) -> dict:
+    """The new build's one-time lot-memory conversion, after the migration and the purge.
+    The command stamps its lease and the rows it rewrites at ``--at-ns`` (window start - 60 s,
+    the replay's first scripted claim) when it has that flag (``--help``); without it, it runs on the
+    machine clock, and a released lease it left heartbeating after that instant would refuse the
+    replay's scripted claim (``LeasePolicy::age_ns``), so such a row is set back on the copy —
+    the fallback, recorded."""
+    if not args.stockctl:
+        raise Refused("a new arm whose copy holds lots needs --stockctl (lots migrate-memory)")
     runtime = state / RUNTIME_DB
+    at_ns = from_ns - LEASE_LEAD_NS
+    probe = subprocess.run(
+        [args.stockctl, "lots", "migrate-memory", "--help"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", env=harness_base_env(), check=False,
+    )
+    supports_at = "--at-ns" in (probe.stdout + probe.stderr)
+    command = [args.stockctl, "lots", "migrate-memory", "--runtime", str(runtime)]
+    if supports_at:
+        command += ["--at-ns", str(at_ns)]
     before = lease_rows(runtime)
     result = subprocess.run(
-        [args.stockctl, "lots", "migrate-memory", "--runtime", str(runtime)],
+        command,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -620,9 +860,12 @@ def convert_lot_memory(args: argparse.Namespace, state: Path, out_dir: Path, fro
         report = {"unparsed_stdout": result.stdout}
     after = lease_rows(runtime)
     rewound = []
-    limit = from_ns - LEASE_LEAD_NS
+    limit = at_ns
     earlier = {row[0]: row for row in before}
-    moved = [row for row in after if row[5] >= limit]
+    # The replay's first scripted claim is at `limit`: a heartbeat at or before it is admitted.
+    moved = [row for row in after if row[5] > limit]
+    if moved and supports_at:
+        raise Refused(f"lots migrate-memory --at-ns {at_ns} left a lease heartbeat after it: {moved}")
     if moved:
         guard_writable("the lease rewind", runtime)
         connection = sqlite3.connect(str(runtime))
@@ -632,7 +875,7 @@ def convert_lot_memory(args: argparse.Namespace, state: Path, out_dir: Path, fro
                     if pid != 0:
                         raise Refused(f"lots migrate-memory left the {writer} lease held (pid {pid})")
                     old = earlier.get(lease_id)
-                    restore = (old[4], old[5]) if old and old[5] < limit else (limit - NS, limit - NS)
+                    restore = (old[4], old[5]) if old and old[5] <= limit else (limit - NS, limit - NS)
                     connection.execute(
                         "UPDATE writer_lease SET acquired_at_ns = ?, heartbeat_ns = ? WHERE lease_id = ? AND pid = 0",
                         (restore[0], restore[1], lease_id),
@@ -642,14 +885,15 @@ def convert_lot_memory(args: argparse.Namespace, state: Path, out_dir: Path, fro
         finally:
             connection.close()
     return {
-        "command": "stockctl lots migrate-memory --runtime",
+        "command": command[1:],
         "stockctl": str(resolved(args.stockctl)),
         "stockctl_sha256": sha256_file(Path(args.stockctl)),
+        "clock_path": "at-ns" if supports_at else "set-back (the command has no --at-ns)",
+        "at_ns": at_ns if supports_at else None,
         "report": report,
         "lease_before": [list(row) for row in before],
         "lease_after": [list(row) for row in after],
         "lease_rewound": rewound,
-        "migrate_only_log": str(log),
     }
 
 
@@ -792,16 +1036,26 @@ def cmd_prepare(args: argparse.Namespace) -> int:
             "migrate_rehearsal": rehearsal,
             "copied": copied,
             "facts": facts,
-            "inherited_lots": [lot["lot_id"] for lot in facts["lots"]],
         }
+        # The arm's own harness migrates the copy; then the undeclared accounts' rows go; then (new
+        # arms) the lot-memory conversion. Both arms take the first two steps alike.
+        meta["migration"] = migrate_copy(args, state, out_dir, args.from_)
+        declared = {entry.get("account_id") for entry in document.get("accounts", [])}
+        meta["absent_accounts"] = purge_absent_accounts(state, declared)
+        connection = ro(state / RUNTIME_DB)
+        try:
+            lots_left = [row[0] for row in connection.execute("SELECT lot_id FROM position_state ORDER BY lot_id")]
+        finally:
+            connection.close()
+        meta["state"]["inherited_lots"] = lots_left
         env["SHADOW_REPLAY_BASE"] = str(state)
         if run == "P" and not args.no_activate:
             env["SHADOW_REPLAY_ACTIVATE"] = "1"
             env["SHADOW_REPLAY_OPERATOR"] = str(operator)
             if args.retire:
                 env["SHADOW_REPLAY_RETIRE"] = ",".join(args.retire)
-        if arm.startswith("new") and facts["lots"]:
-            meta["lot_memory_conversion"] = convert_lot_memory(args, state, out_dir, args.from_, from_ns)
+        if arm.startswith("new") and lots_left:
+            meta["lot_memory_conversion"] = convert_lot_memory(args, state, out_dir, from_ns)
         elif arm.startswith("new"):
             meta["lot_memory_conversion"] = "not needed: the copy holds no lot"
         else:
@@ -1640,6 +1894,8 @@ def preconditions(tag_dir: Path, new_dir: Path, before: dict, after: dict) -> li
     if "arm_rows_sans_pm_sha256" in tag_priority or "arm_rows_sans_pm_sha256" in new_priority:
         same("setup_priority rows without pm", tag_priority.get("arm_rows_sans_pm_sha256"), new_priority.get("arm_rows_sans_pm_sha256"))
     same("base databases", tag.get("state", {}).get("base_databases"), new.get("state", {}).get("base_databases"))
+    same("undeclared accounts purged", tag.get("absent_accounts", {}).get("absent"), new.get("absent_accounts", {}).get("absent"))
+    same("lots inherited after the purge", tag.get("state", {}).get("inherited_lots"), new.get("state", {}).get("inherited_lots"))
     same("lake fingerprint (before the tag run, after the last new run)", before.get("digest"), after.get("digest"))
     tag_x, new_x = read_json(tag_dir / EXTRACT), read_json(new_dir / EXTRACT)
     tag_gen, new_gen = tag_x.get("journal", {}).get("generations"), new_x.get("journal", {}).get("generations")
