@@ -1763,3 +1763,16 @@ severity = "warn"
 measure = ["ops_alert"]
 args = { detail = "text?" }
 name_exempt = "실거래 실행 경로 철자(병합 b3ebd4b07, supervisor::adopt · local) — 형제 EXECUTION_* · LIVE_* 와 같은 이름 규칙"
+
+# 보호 핸드오프 만료 정리(de 4d1b1addd) — 회차마다 자기 TTL 이 지난 사람 보호 매도 핸드오프를 EXPIRY 로 닫는다. 쓰지 못하면 회차
+# 보고의 protect_handoffs 칸에 이 코드가 남고 회차는 계속된다.
+
+[[reason]]
+code = "PROTECT_EXPIRY_NOT_WRITTEN"
+ko = "기한이 지난 보호 매도 위임을 닫지 못함"
+detail = "회차마다 기한이 지난 사람 보호 매도 위임을 만료로 닫는데 그 기록을 쓰지 못했다 — 회차는 계속되지만, 닫히지 않은 위임은 그 종목의 기업행위(분할 등) 처리를 막는다. 다음 회차가 다시 시도한다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "러너 회차 거부 철자(composition/runner.rs · de 4d1b1addd) — 형제 회차 거부 코드(ACC_INPUTS_NOT_READ · REFERENCE_NOT_READ)와 같은 이름 규칙"
