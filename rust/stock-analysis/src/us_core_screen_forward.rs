@@ -57,7 +57,9 @@ const DROP_NO_NEXT_OPEN: &str = "NO_NEXT_OPEN";
 const DROP_NO_EXIT_BAR: &str = "NO_EXIT_BAR";
 const DROP_BAD_PRICE: &str = "BAD_PRICE";
 const DROP_CORPORATE_ACTION: &str = "CORPORATE_ACTION_SUSPECT";
-/// The `settlement.owner` the ledger has always carried (kept so the file's bytes do not move).
+/// The `settlement.owner` the ledger has always carried — the ledger's namespace string: the Python
+/// module's name is kept for continuity with the rows already settled under it (lead 6e 2026-10-14),
+/// so the file's bytes do not move either.
 const SETTLEMENT_OWNER: &str = "stockbot.learning.us_core_screen_forward";
 const CONTRACT_NOTE: &str = "월 독립관측 12개 축적 후 mean IC 의 t ≥ 2 로 판정한다. 그 전 표본으로 방향을 말하지 않는다. 지표 변경은 us_flow/plan.md 에 사유 등재 필수.";
 const COHORT_NOTE: &str = "축 구성 국면이 바뀌면(예: 모멘텀 결측 100% → 0%) 그 전후는 서로 다른 신호이므로 관측 카운터를 분리해 센다 — 항목의 families_present_counts·momentum_coverage_pct 가 그 분리 키다. 두 국면을 한 표본으로 합쳐 t 를 만들지 않는다.";
