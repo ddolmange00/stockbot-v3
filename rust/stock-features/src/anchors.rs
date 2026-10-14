@@ -8,10 +8,13 @@
 use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
+use stock_data::screen::setups::Timing;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
 use stock_domain::quality::Quality;
+use stock_strategy::playbook::Playbook;
+use stock_strategy::playbook::score::RegimeBucket;
 
 /// One subject of a tick: a held lot or a candidate, of one instrument.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,19 +33,98 @@ pub struct Subject {
     /// host resolves for the subject — the same values the judgment layer's parameter columns
     /// carry (one source).
     pub params: BTreeMap<&'static str, i64>,
+    /// A candidate's setup (its entry kernels' and its score's); `None` = a held lot.
+    pub setup: Option<SetupContext>,
+    /// A candidate's score readings; `None` = not read for this supply (a score column then says
+    /// `INPUT_MISSING{input=score}`).
+    pub score: Option<ScoreInputs>,
 }
 
-/// The keys of [`Subject::params`].
+/// The keys of [`Subject::params`]: lowercase snake strings (the constants' names are Rust's).
 pub mod params {
+    use stock_domain::arrow_schema::Timeframe;
+
     /// The package's invalidation buffer in bp (`invalidation.buffer_bps`) — PB-RET P3's
-    /// `level × (1 − b)`. The host states 0 for a package without an invalidation policy (the
-    /// tag's reading); none stated is the package input missing.
+    /// `level × (1 − b)`, the setup kernels' confirmation buffer. The host states 0 for a package
+    /// without an invalidation policy (the tag's reading); none stated is the package input
+    /// missing.
     pub const INVALIDATION_BUFFER_BPS: &str = "invalidation_buffer_bps";
     /// The starter row's band in bp (`plan::starter_band_bp`: the setup timing's archetype cap, a
     /// line limit 0, else the family's chase archetype).
     pub const STARTER_BAND_BP: &str = "starter_band_bp";
     /// The side the starter row approaches `E` from: 0 = below, 1 = above (the axis parameter).
     pub const STARTER_APPROACH: &str = "starter_approach";
+    /// The package's hard-stop cushion in ATR, ppm (`hard_stop_cushion_atr_ppm`): the scenario's
+    /// ATR is `(X − H)·10⁶ / cushion`.
+    pub const CUSHION_PPM: &str = "cushion_ppm";
+    /// The governing ladder profile's hold zone in ATR, ppm (`hold_zone_atr_ppm`; 10⁶ outside a
+    /// profile).
+    pub const ZONE_PPM: &str = "zone_ppm";
+    /// The run of lower closes a T4 pressure bar ends (`anticipatory_confirm_bars`).
+    pub const FALLING_CLOSES: &str = "falling_closes";
+    /// The governing ladder profile holds the entry (`entry_hold = ON` for the pair in the
+    /// market): 1, else 0; a package without the ladder grammar states none.
+    pub const ENTRY_HOLD: &str = "entry_hold";
+    /// The rule's chase cap in bp (its entry archetype's `cap_bp`, 0 without one). The layer
+    /// takes 0 for a resting limit's table, as the scan does.
+    pub const CHASE_BP: &str = "chase_bp";
+
+    /// The key of the package's warmup for `timeframe`, in bars (`warmup_<tf>`): a lane holding
+    /// fewer is a warmup. None stated = no warmup.
+    pub const fn warmup_key(timeframe: Timeframe) -> &'static str {
+        match timeframe {
+            Timeframe::S1 => "warmup_s1",
+            Timeframe::M1 => "warmup_m1",
+            Timeframe::M5 => "warmup_m5",
+            Timeframe::M15 => "warmup_m15",
+            Timeframe::M30 => "warmup_m30",
+            Timeframe::H1 => "warmup_h1",
+            Timeframe::D1 => "warmup_d1",
+            Timeframe::W1 => "warmup_w1",
+        }
+    }
+}
+
+/// A candidate's setup as the host resolves it from its package and scenario (the scan's
+/// `setup_slot` / `mom_slot`): what the entry kernels and the score read besides the scenario's
+/// levels ([`SubjectAnchors`]) and the package's parameters ([`params`]). The playbook a kernel or
+/// a score runs on is the layer's (the support's, else the pair's, PB-BRK confirmed = PB-BRK-PB).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetupContext {
+    /// The setup pair its structural scope names (`rule.pair_of_scope`), the timing the
+    /// support's when the scenario is a support's (TRADING-PIPELINE §7-3); `None` = no pair (a
+    /// PB-MOM candidate).
+    pub pair: Option<(&'static str, Timing)>,
+    /// The pair's playbook (`playbook::of_pair` on the pair's own timing; PB-MOM for an
+    /// intraday-momentum package).
+    pub pair_playbook: Option<Playbook>,
+    /// The support scenario's playbook (`playbook::support_of`, a code this build knows); `None` =
+    /// the pair's own scenario, or a support of an unknown code (traded as the pair's).
+    pub support: Option<Playbook>,
+    /// The scenario is a support's (`coordinates.support()`, whatever its code) — the judgment
+    /// layer's `has_support`; the layer's own reads take [`SetupContext::support`].
+    pub has_support: bool,
+    /// The package pins SETUP_SCENARIO_FACTORY_V2: it arms and fires by the playbook trigger
+    /// table.
+    pub setup_v2: bool,
+    /// PB-MOM: the momentum anchor's observation (`anchor_observed_at_ns`), UTC ns.
+    pub anchor_observed_ns: Option<i64>,
+    /// The timeframe the package binds its setup inputs at (`entry.price_tf`, else the trigger
+    /// timeframe): the price lane.
+    pub price_tf: Timeframe,
+}
+
+/// A candidate's playbook score readings as the host gathers them (`plan::playbook_card`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScoreInputs {
+    /// The instrument's regime bucket (02's `regime_bucket`), or why none (`(code, value)`) —
+    /// none scores on the base table.
+    pub regime: Result<RegimeBucket, (&'static str, u32)>,
+    /// `(id, raw)` readings, the runner's then the draft's own; `None` = the producer does not
+    /// know.
+    pub readings: Vec<(String, Option<f64>)>,
+    /// `(id, code, f_ppm)`: rows known as a state.
+    pub states: Vec<(String, &'static str, u32)>,
 }
 
 /// The breakout bar a PB-BRK scenario stands on (`BreakoutBar::Found`).
@@ -116,6 +198,9 @@ pub struct SubjectAnchors {
     pub confirm_tf: Option<Timeframe>,
     /// The scenario's trigger timeframe.
     pub trigger_tf: Option<Timeframe>,
+    /// The end of the bar a bar-close decision event is of, UTC ns (`trigger_close` reads that
+    /// bar only).
+    pub event_bar_end_ns: Option<i64>,
 }
 
 /// The price a decision event carries: a trade print's price, a completed bar's close at the worse

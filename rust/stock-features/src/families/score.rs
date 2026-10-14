@@ -1,0 +1,294 @@
+//! A candidate's playbook score (STR-32 §0-2, `stock_strategy::playbook::score::score_in` — the
+//! planner's `playbook_card`), one card per subject:
+//!
+//! * the playbook is the support's, else the pair's; a PB-BRK pair whose breakout a D1 close
+//!   confirmed (`after_breakout_now`, over every completed D1 bar — lead F-8) is scored on
+//!   PB-BRK-PB's table, as its trigger fires by that rule;
+//! * the table is the regime bucket's, the base table without one;
+//! * the readings are the host's (`ScoreInputs`: the runner's and the draft's own).
+//!
+//! `score_table` says whether the playbook has a table at all (PB-EVT has none — the base risk);
+//! `score_known` / `score_enters` / `score_ppm` / `score_coverage_ppm` read the card
+//! (`ScoreCard::scored`, `enters`, `score_ppm`, `coverage_ppm`). The card is the explanation's.
+
+use stock_domain::numeric::Fixed;
+use stock_strategy::playbook::Playbook;
+use stock_strategy::playbook::score::{ScoreCard, score_in, table};
+
+use super::{Cell, Ctx, Value, missing, undefined};
+use crate::anchors::Subject;
+
+/// A subject's card (`None` = its playbook has no table), or why it has none.
+pub(crate) type Carded = Result<Option<ScoreCard>, String>;
+
+/// The playbook subject `i` is scored on; `None` = none (no setup context, no playbook).
+fn playbook(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Result<Option<Playbook>, String> {
+    let Some(setup) = subject.setup else {
+        return Ok(None);
+    };
+    Ok(match (setup.support, setup.pair_playbook) {
+        (Some(support), _) => Some(support),
+        (None, Some(Playbook::Brk)) if ctx.truth("after_breakout_now", i)? => Some(Playbook::BrkPb),
+        (None, pair) => pair,
+    })
+}
+
+/// Subject `i`'s card (module doc), once per supply.
+pub(crate) fn card(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Carded {
+    if let Some(held) = ctx.memo.score.borrow().get(&i) {
+        return held.clone();
+    }
+    let carded = card_now(ctx, i, subject);
+    ctx.memo.score.borrow_mut().insert(i, carded.clone());
+    carded
+}
+
+fn card_now(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Carded {
+    let Some(playbook) = playbook(ctx, i, subject)?.filter(|p| table(*p).is_some()) else {
+        return Ok(None);
+    };
+    let inputs = subject.score.as_ref().ok_or_else(|| missing("score"))?;
+    let readings: Vec<(&str, Option<f64>)> = inputs
+        .readings
+        .iter()
+        .map(|(id, raw)| (id.as_str(), *raw))
+        .collect();
+    let states: Vec<(&str, &'static str, u32)> = inputs
+        .states
+        .iter()
+        .map(|(id, code, f_ppm)| (id.as_str(), *code, *f_ppm))
+        .collect();
+    Ok(score_in(playbook, inputs.regime.ok(), &readings, &states))
+}
+
+/// The card's value `read` for `feature`; a playbook without a table has none.
+fn read(
+    ctx: &Ctx<'_>,
+    i: usize,
+    subject: &Subject,
+    feature: &str,
+    pick: impl Fn(&ScoreCard) -> Cell,
+) -> Cell {
+    match card(ctx, i, subject)? {
+        Some(card) => pick(&card),
+        None => Err(undefined(feature, "no_score_table")),
+    }
+}
+
+/// A ppm as `feature`'s number (scale 0).
+fn ppm(value: u32, feature: &str) -> Cell {
+    Fixed::new(i64::from(value), 0)
+        .map(Value::Number)
+        .map_err(|_| undefined(feature, "ppm_out_of_range"))
+}
+
+/// `score_table` (module doc).
+pub(super) fn score_table(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
+    let playbook = playbook(ctx, i, subject)?;
+    Ok(Value::Bool(playbook.is_some_and(|p| table(p).is_some())))
+}
+
+/// `score_known` (module doc).
+pub(super) fn score_known(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
+    read(ctx, i, subject, "score_known", |card| {
+        Ok(Value::Bool(card.scored()))
+    })
+}
+
+/// `score_enters` (module doc).
+pub(super) fn score_enters(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
+    read(ctx, i, subject, "score_enters", |card| {
+        Ok(Value::Bool(card.enters()))
+    })
+}
+
+/// `score_ppm` (module doc).
+pub(super) fn score_ppm(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
+    read(ctx, i, subject, "score_ppm", |card| {
+        let score = card
+            .score_ppm
+            .ok_or_else(|| undefined("score_ppm", "no_known_row"))?;
+        ppm(score, "score_ppm")
+    })
+}
+
+/// `score_coverage_ppm` (module doc).
+pub(super) fn score_coverage_ppm(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
+    read(ctx, i, subject, "score_coverage_ppm", |card| {
+        ppm(card.coverage_ppm, "score_coverage_ppm")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use stock_data::screen::setups::Timing;
+    use stock_domain::arrow_schema::Timeframe;
+    use stock_domain::market::MarketId;
+    use stock_domain::numeric::Fixed;
+    use stock_strategy::eval::{Column, Kleene};
+    use stock_strategy::playbook::Playbook;
+    use stock_strategy::playbook::score::{score_in, table};
+
+    use super::super::fixtures::{DAY, bar, flat_days, lot, p};
+    use crate::anchors::{ScoreInputs, SetupContext, Subject};
+    use crate::{AsOf, FeatureLayer, Sources, Supply};
+
+    /// A candidate of `pair_playbook` (E 10,000, detected on day 5) with `score` readings.
+    fn candidate(instrument: &str, pair_playbook: Playbook, score: Option<ScoreInputs>) -> Subject {
+        let mut subject = lot(0);
+        subject.instrument = instrument.to_owned();
+        subject.anchors.first_fill_ns = None;
+        subject.anchors.entry_e = Some(p(10_000));
+        subject.anchors.detected_ns = Some(5 * DAY);
+        subject.setup = Some(SetupContext {
+            pair: Some(("C4_SUPPORT_ZONE", Timing::LimitAtLine)),
+            pair_playbook: Some(pair_playbook),
+            support: None,
+            has_support: false,
+            setup_v2: true,
+            anchor_observed_ns: None,
+            price_tf: Timeframe::M1,
+        });
+        subject.score = score;
+        subject
+    }
+
+    /// Readings knowing `playbook`'s first row as a state at f = 1, on the base table.
+    fn first_row(playbook: Playbook) -> (ScoreInputs, &'static str) {
+        let id = table(playbook).expect("a table")[0].id;
+        let inputs = ScoreInputs {
+            regime: Err(("NO_REGIME", 1)),
+            readings: Vec::new(),
+            states: vec![(id.to_owned(), "TEST", 1_000_000)],
+        };
+        (inputs, id)
+    }
+
+    fn supply(sources: Sources, subjects: &[Subject]) -> Supply {
+        let names = [
+            "score_table",
+            "score_known",
+            "score_enters",
+            "score_ppm",
+            "score_coverage_ppm",
+        ];
+        FeatureLayer::new(sources)
+            .supply(&names, subjects, AsOf::at(11 * DAY))
+            .expect("supply")
+    }
+
+    fn truths(supply: &Supply, name: &str, subjects: usize) -> Vec<Result<bool, String>> {
+        let (_, column) = supply
+            .columns
+            .iter()
+            .find(|(asked, _)| asked == name)
+            .expect("asked");
+        let Column::Bool(words) = column else {
+            panic!("a truth column");
+        };
+        (0..subjects)
+            .map(|i| {
+                Kleene::<u64>::lane(words, i)
+                    .ok_or_else(|| supply.causes[&(name.to_owned(), i)].clone())
+            })
+            .collect()
+    }
+
+    fn number(supply: &Supply, name: &str, i: usize) -> Result<Fixed, String> {
+        let (_, column) = supply
+            .columns
+            .iter()
+            .find(|(asked, _)| asked == name)
+            .expect("asked");
+        let Column::Number(values) = column else {
+            panic!("a number column");
+        };
+        values[i].ok_or_else(|| supply.causes[&(name.to_owned(), i)].clone())
+    }
+
+    /// PB-PULL with a known row reads its card; without readings its input is missing; PB-EVT has
+    /// no table; a held lot has no playbook.
+    #[test]
+    fn the_score_columns_read_the_card_of_the_candidates_playbook() {
+        let (inputs, id) = first_row(Playbook::Pull);
+        let expected =
+            score_in(Playbook::Pull, None, &[], &[(id, "TEST", 1_000_000)]).expect("a card");
+        let mut sources = Sources::default();
+        for instrument in ["000001", "000002", "000003", "000004"] {
+            sources.set_bars(
+                MarketId::Kr,
+                instrument,
+                Timeframe::D1,
+                flat_days(10, 9_800),
+            );
+        }
+        let mut held = lot(0);
+        held.instrument = "000004".to_owned();
+        let subjects = [
+            candidate("000001", Playbook::Pull, Some(inputs)),
+            candidate("000002", Playbook::Pull, None),
+            candidate("000003", Playbook::Evt, None),
+            held,
+        ];
+        let supplied = supply(sources, &subjects);
+        assert_eq!(
+            truths(&supplied, "score_table", 4),
+            [Ok(true), Ok(true), Ok(false), Ok(false)]
+        );
+        let no_table = |name: &str| -> Result<bool, String> {
+            Err(format!(
+                "FEATURE_UNDEFINED{{feature={name},why=no_score_table}}"
+            ))
+        };
+        assert_eq!(
+            truths(&supplied, "score_known", 4),
+            [
+                Ok(expected.scored()),
+                Err("INPUT_MISSING{input=score}".to_owned()),
+                no_table("score_known"),
+                no_table("score_known"),
+            ]
+        );
+        assert_eq!(
+            truths(&supplied, "score_enters", 4)[0],
+            Ok(expected.enters())
+        );
+        let ppm = |value: u32| Fixed::new(i64::from(value), 0).expect("ppm");
+        assert_eq!(
+            number(&supplied, "score_ppm", 0),
+            Ok(ppm(expected.score_ppm.expect("a known row")))
+        );
+        assert_eq!(
+            number(&supplied, "score_coverage_ppm", 0),
+            Ok(ppm(expected.coverage_ppm))
+        );
+        assert_eq!(
+            supplied.explanation(0).and_then(|e| e.score.clone()),
+            Some(expected)
+        );
+        assert_eq!(supplied.explanation(1), None);
+    }
+
+    /// A PB-BRK pair whose breakout a D1 close confirmed is scored on PB-BRK-PB's table.
+    #[test]
+    fn a_confirmed_breakout_is_scored_as_pb_brk_pb() {
+        let (inputs, _) = first_row(Playbook::BrkPb);
+        let mut sources = Sources::default();
+        let mut d1 = flat_days(10, 9_800);
+        d1[7].0 = bar(7 * DAY, 9_800, 10_110, 9_790, 10_100, 1_000);
+        sources.set_bars(MarketId::Kr, "000001", Timeframe::D1, d1);
+        sources.set_bars(MarketId::Kr, "000002", Timeframe::D1, flat_days(10, 9_800));
+        let subjects = [
+            candidate("000001", Playbook::Brk, Some(inputs.clone())),
+            candidate("000002", Playbook::Brk, Some(inputs)),
+        ];
+        let supplied = supply(sources, &subjects);
+        let playbook = |i: usize| {
+            supplied
+                .explanation(i)
+                .and_then(|e| e.score.as_ref().map(|card| card.playbook))
+        };
+        assert_eq!(playbook(0), Some(Playbook::BrkPb));
+        assert_eq!(playbook(1), Some(Playbook::Brk));
+    }
+}

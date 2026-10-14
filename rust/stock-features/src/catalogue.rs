@@ -115,6 +115,8 @@ pub const VI_STATES: &[&str] = &[
 /// answers (the gate's `observed: false` — de's Replay exemption reads them).
 pub const DESIGNATION_STATES: &[&str] =
     &["BLOCKED", "CLEAR", "UNKNOWN", "NO_SOURCE", "NO_OBSERVATION"];
+/// The breakout detectors (`stock_data::structure::breakout::Detector`).
+pub const BREAKOUT_DETECTORS: &[&str] = &["MOMENTUM_52W", "RECTANGLE"];
 
 /// Every column the layer supplies, by section of the predicate table.
 pub const CATALOGUE: &[ColumnSpec] = &[
@@ -438,24 +440,32 @@ pub const CATALOGUE: &[ColumnSpec] = &[
         Bool,
         Kernel,
         "bars_trigger",
-        &[],
-        "the setup kernel's arm (PE::decide on V2 packages, SE::arm_fire otherwise)",
+        &["after_breakout_now"],
+        "the setup kernel's arm (PE::decide on V2 packages, SE::arm_fire otherwise) on the price lane",
     ),
     col(
         "setup_fire",
         Bool,
         Kernel,
         "bars_trigger",
-        &[],
-        "the setup kernel's fire",
+        &["after_breakout_now"],
+        "the setup kernel's fire (a V2 fire past the chase cap held back)",
+    ),
+    col(
+        "entry_chase_exceeded",
+        Bool,
+        Kernel,
+        "bars_trigger",
+        &["after_breakout_now"],
+        "the entry verdict (PB-MOM's, else the setup table's) held its fire back for the chase cap",
     ),
     col(
         "setup_hold_pressure",
         Bool,
         Kernel,
-        "bars_confirm",
+        "bars_trigger",
         &[],
-        "SE::hold_pressure (T4); the RVOL floor is the definition's",
+        "SE::hold_pressure (T4, the profile's entry hold on); the RVOL floor is the definition's",
     ),
     col(
         "setup_x_broken",
@@ -463,7 +473,7 @@ pub const CATALOGUE: &[ColumnSpec] = &[
         Kernel,
         "bars_d1",
         &[],
-        "SE::x_broken: since ready a D1 close under X less the buffer, or a trigger low at or under H",
+        "SE::x_broken: since ready a D1 close under X less the buffer, or a trigger-lane low at or under H",
     ),
     col(
         "x_close_broken_since_ready",
@@ -514,11 +524,35 @@ pub const CATALOGUE: &[ColumnSpec] = &[
         "SL::decide_starter_band (the approach side an axis parameter)",
     ),
     col(
+        "score_table",
+        Bool,
+        Value,
+        "score",
+        &["after_breakout_now"],
+        "the candidate's playbook (support's, else the pair's, PB-BRK confirmed = PB-BRK-PB) has a score table",
+    ),
+    col(
+        "score_known",
+        Bool,
+        Value,
+        "score",
+        &["after_breakout_now"],
+        "the score card read a row (ScoreCard::scored)",
+    ),
+    col(
+        "score_enters",
+        Bool,
+        Value,
+        "score",
+        &["after_breakout_now"],
+        "the score card's grade is above D (ScoreCard::enters)",
+    ),
+    col(
         "score_ppm",
         Number(Decimals(0)),
         Value,
         "score",
-        &[],
+        &["after_breakout_now"],
         "the playbook score over the known rows (stock_strategy::playbook::score), ppm",
     ),
     col(
@@ -526,7 +560,7 @@ pub const CATALOGUE: &[ColumnSpec] = &[
         Number(Decimals(0)),
         Value,
         "score",
-        &[],
+        &["after_breakout_now"],
         "the share of the score's weight its known rows carry, ppm",
     ),
     // ── §4 new ──
@@ -593,6 +627,14 @@ pub const CATALOGUE: &[ColumnSpec] = &[
         "discovery",
         &[],
         "a HEALTHY discovery fact with breakout_detected, level > 0, a known detector, 0 < detected_at ≤ occurred",
+    ),
+    col(
+        "breakout_detector",
+        Code(Some(BREAKOUT_DETECTORS)),
+        Value,
+        "discovery",
+        &["detection_live"],
+        "the live detection's detector",
     ),
     col(
         "setup_pair_live",
@@ -751,5 +793,14 @@ mod tests {
             spec("truth_state").map(|s| s.kind),
             Some(ColumnKind::Code(Some(TRUTH_STATES)))
         );
+    }
+
+    #[test]
+    fn the_breakout_detectors_are_the_kernels() {
+        let kernel: Vec<&str> = stock_data::structure::breakout::Detector::ALL
+            .into_iter()
+            .map(|detector| detector.code())
+            .collect();
+        assert_eq!(kernel, BREAKOUT_DETECTORS);
     }
 }

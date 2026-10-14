@@ -172,6 +172,7 @@ pub struct Sources {
     designation: HashMap<(MarketId, String), DesignationSource>,
     extended: HashMap<(MarketId, String, String), ExtendedTape>,
     facts: HashMap<(MarketId, String, String), FactSnapshot>,
+    sessions: HashMap<MarketId, Vec<(i64, i64)>>,
 }
 
 impl Sources {
@@ -268,6 +269,13 @@ impl Sources {
             .insert((market, instrument.to_owned(), capability.to_owned()), fact);
     }
 
+    /// The market's regular sessions `(start, end)`, UTC ns, ascending — from one at or before
+    /// the earliest candidate's ready through the decision instant's (the calendar's
+    /// `session_interval` per day).
+    pub fn set_sessions(&mut self, market: MarketId, sessions: Vec<(i64, i64)>) {
+        self.sessions.insert(market, sessions);
+    }
+
     /// The instrument's `timeframe` lane, all of it.
     pub(crate) fn bars(
         &self,
@@ -338,6 +346,11 @@ impl Sources {
     ) -> Option<&FactSnapshot> {
         self.facts
             .get(&(market, instrument.to_owned(), capability.to_owned()))
+    }
+
+    /// The market's regular sessions.
+    pub(crate) fn sessions(&self, market: MarketId) -> Option<&[(i64, i64)]> {
+        self.sessions.get(&market).map(Vec::as_slice)
     }
 
     /// The instrument's last material market event, UTC ns.

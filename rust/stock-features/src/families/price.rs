@@ -11,12 +11,15 @@
 //!   quality, known by the instant and of the instant's market-local date (the host's
 //!   `on_close_confirm` "today's, knowable now"), false otherwise.
 //! * `d1_close` — the latest completed D1 bar's close.
+//! * `trigger_close` — the close of the bar a bar-close event is of (the scan's own bar): the
+//!   latest completed trigger-timeframe bar, when it ended at the event's bar end
+//!   ([`crate::SubjectAnchors::event_bar_end_ns`]); a later bar latest, or none, cannot say.
 
 use stock_data::calendar::session::{local_datetime, market_tz};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::quality::Quality;
 
-use super::{Cell, Ctx, Value, input_state, missing, undefined, warmup};
+use super::{Cell, Ctx, Value, input_state, lane_input, missing, undefined, warmup};
 use crate::anchors::{DecisionPrice, Subject};
 
 /// The event price at the instrument's price scale, or why none (`feature` names the column).
@@ -87,6 +90,27 @@ pub(super) fn d1_close(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
         .normalize_to(subject.market.price_scale())
         .map(Value::Number)
         .map_err(|_| undefined("d1_close", "price_scale"))
+}
+
+/// `trigger_close` (module doc).
+pub(super) fn trigger_close(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+    const F: &str = "trigger_close";
+    let (Some(timeframe), Some(event_end)) =
+        (subject.anchors.trigger_tf, subject.anchors.event_bar_end_ns)
+    else {
+        return Err(undefined(F, "no_event_bar"));
+    };
+    let (bar, end) = ctx
+        .bars(subject, timeframe, &lane_input(timeframe))?
+        .last()
+        .ok_or_else(|| warmup(F, 0, 1))?;
+    if *end != event_end {
+        return Err(undefined(F, "not_the_event_bar"));
+    }
+    bar.close()
+        .normalize_to(subject.market.price_scale())
+        .map(Value::Number)
+        .map_err(|_| undefined(F, "price_scale"))
 }
 
 #[cfg(test)]
@@ -234,6 +258,48 @@ mod tests {
             close(2 * DAY),
             Some(p(10_000)),
             "the third bar ends after it"
+        );
+    }
+
+    /// The trigger close is the event's bar's: the latest completed M15 bar when it ended at the
+    /// event's bar end; a later bar latest, or no event bar, cannot say.
+    #[test]
+    fn trigger_close_is_the_event_bars_close() {
+        const M15: i64 = 900_000_000_000;
+        let lane = (0..3)
+            .map(|k| {
+                let ts = k * M15;
+                (
+                    bar(ts, 10_000, 10_100, 9_900, 10_000 + k * 10, 10),
+                    ts + M15,
+                )
+            })
+            .collect();
+        let mut sources = Sources::default();
+        sources.set_bars(MarketId::Kr, "000001", Timeframe::M15, lane);
+        let event = |end: Option<i64>| {
+            let mut subject = lot(0);
+            subject.anchors.trigger_tf = Some(Timeframe::M15);
+            subject.anchors.event_bar_end_ns = end;
+            subject
+        };
+        let subjects = [event(Some(3 * M15)), event(Some(2 * M15)), event(None)];
+        let (columns, causes) = FeatureLayer::new(sources)
+            .subject_columns(&["trigger_close"], &subjects, AsOf::at(3 * M15))
+            .expect("supply");
+        let Column::Number(values) = &columns[0].1 else {
+            panic!("a number column");
+        };
+        let cell =
+            |i: usize| values[i].ok_or_else(|| causes[&("trigger_close".to_owned(), i)].clone());
+        assert_eq!(cell(0), Ok(p(10_020)));
+        assert_eq!(
+            cell(1),
+            Err("FEATURE_UNDEFINED{feature=trigger_close,why=not_the_event_bar}".to_owned())
+        );
+        assert_eq!(
+            cell(2),
+            Err("FEATURE_UNDEFINED{feature=trigger_close,why=no_event_bar}".to_owned())
         );
     }
 }

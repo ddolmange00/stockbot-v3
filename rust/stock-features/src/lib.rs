@@ -44,7 +44,10 @@ pub mod plan;
 pub mod sources;
 pub mod supply;
 
-pub use anchors::{BreakoutBar, BrokenBand, DecisionPrice, Subject, SubjectAnchors, params};
+pub use anchors::{
+    BreakoutBar, BrokenBand, DecisionPrice, ScoreInputs, SetupContext, Subject, SubjectAnchors,
+    params,
+};
 pub use catalogue::{CATALOGUE, ColumnKind, ColumnSpec, NumberScale, Provision, spec};
 pub use families::invalid::PULLBACK_WINDOW;
 pub use families::volume;
@@ -53,4 +56,4 @@ pub use sources::{
     DesignationSource, ExtendedMinute, ExtendedTape, FactSnapshot, HeldBar, QuoteObservation,
     SessionActivity, Sources, TruthStamp, ViObservation, ViObserved, ViSource,
 };
-pub use supply::{AsOf, FeatureError, FeatureLayer, Supplied};
+pub use supply::{AsOf, FeatureError, FeatureLayer, SubjectExplanation, Supplied, Supply};

@@ -11,13 +11,16 @@ mod discovery;
 mod extended;
 pub(crate) mod invalid;
 mod price;
+mod score;
 mod session;
+mod setup;
 mod starter;
 mod states;
 mod trend;
 mod volatility;
 pub mod volume;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use stock_domain::arrow_schema::Timeframe;
@@ -28,6 +31,7 @@ use stock_reasons::{Owner, Reason, ReasonRef};
 
 use crate::anchors::Subject;
 use crate::sources::{HeldBar, Sources};
+use crate::supply::SubjectExplanation;
 
 /// One cell's value.
 #[derive(Clone, Debug, PartialEq)]
@@ -52,6 +56,42 @@ pub(crate) struct Ctx<'a> {
     pub as_of: i64,
     /// The columns made so far, by name.
     pub made: &'a HashMap<&'static str, Vec<Cell>>,
+    /// The verdicts several columns read, computed once per supply.
+    pub memo: &'a Memo,
+}
+
+/// The per-subject answers more than one column reads (a kernel run, a score card), computed by
+/// the first column that asks and kept for the supply's explanations.
+#[derive(Default)]
+pub(crate) struct Memo {
+    setup: RefCell<HashMap<usize, setup::Memoised>>,
+    mom: RefCell<HashMap<usize, setup::Memoised>>,
+    score: RefCell<HashMap<usize, score::Carded>>,
+}
+
+impl Memo {
+    /// What subject `i`'s supply computed beyond its cells: its entry verdict's records (PB-MOM's
+    /// for a momentum anchor, else the setup kernel's) and its score card; `None` when it
+    /// computed neither.
+    pub(crate) fn explanation(&self, i: usize, subject: &Subject) -> Option<SubjectExplanation> {
+        let entry = if setup::is_momentum(subject) {
+            &self.mom
+        } else {
+            &self.setup
+        };
+        let entry_records = match entry.borrow().get(&i) {
+            Some(Ok(Some(verdict))) => Some(verdict.records.clone()),
+            _ => None,
+        };
+        let score = match self.score.borrow().get(&i) {
+            Some(Ok(Some(card))) => Some(card.clone()),
+            _ => None,
+        };
+        (entry_records.is_some() || score.is_some()).then_some(SubjectExplanation {
+            entry_records,
+            score,
+        })
+    }
 }
 
 impl<'a> Ctx<'a> {
@@ -68,6 +108,16 @@ impl<'a> Ctx<'a> {
             .bars(subject.market, &subject.instrument, timeframe)
             .ok_or_else(|| missing(input))?;
         Ok(&lane[..lane.partition_point(|(_, end)| *end <= self.as_of)])
+    }
+
+    /// Subject `i`'s cell of the truth column `name`, made before this one (a catalogue read).
+    pub(crate) fn truth(&self, name: &str, i: usize) -> Result<bool, String> {
+        match self.made.get(name).and_then(|cells| cells.get(i)) {
+            Some(Ok(Value::Bool(truth))) => Ok(*truth),
+            Some(Err(cause)) => Err(cause.clone()),
+            Some(Ok(_)) => Err(undefined(name, "not_a_truth")),
+            None => Err(undefined(name, "not_read_by_the_catalogue")),
+        }
     }
 
     /// Subject `i`'s cell of the number column `name`, made before this one (a catalogue read).
@@ -90,6 +140,7 @@ pub(crate) fn make(name: &str, ctx: &Ctx<'_>, subjects: &[Subject]) -> Option<Ve
         "close_window_print" => price::close_window_print,
         "close_window_print_actionable" => price::close_window_print_actionable,
         "d1_close" => price::d1_close,
+        "trigger_close" => price::trigger_close,
         "ema10_d1" => trend::ema10_d1,
         "ema20_d1" => trend::ema20_d1,
         "ema21_d1" => trend::ema21_d1,
@@ -109,7 +160,19 @@ pub(crate) fn make(name: &str, ctx: &Ctx<'_>, subjects: &[Subject]) -> Option<Ve
         "x_close_broken_since_ready" => breakout::x_close_broken_since_ready,
         "trigger_break_first" => breakout::trigger_break_first,
         "detection_live" => discovery::detection_live,
+        "breakout_detector" => discovery::breakout_detector,
         "in_starter_band" => starter::in_starter_band,
+        "setup_arm" => setup::setup_arm,
+        "setup_fire" => setup::setup_fire,
+        "mom_fire" => setup::mom_fire,
+        "entry_chase_exceeded" => setup::entry_chase_exceeded,
+        "setup_hold_pressure" => setup::setup_hold_pressure,
+        "setup_x_broken" => setup::setup_x_broken,
+        "score_table" => score::score_table,
+        "score_known" => score::score_known,
+        "score_enters" => score::score_enters,
+        "score_ppm" => score::score_ppm,
+        "score_coverage_ppm" => score::score_coverage_ppm,
         "fill_bar_low" => invalid::fill_bar_low,
         "gap_midpoint" => invalid::gap_midpoint,
         "invalid_brk_b2_condition" => invalid::brk_b2,
@@ -151,6 +214,17 @@ fn reason(code: &str, args: &[(&str, serde_json::Value)]) -> String {
 /// `INPUT_MISSING{input}`: the producer ran, the row or value is not there.
 pub(crate) fn missing(input: &str) -> String {
     reason("INPUT_MISSING", &[("input", input.into())])
+}
+
+/// `INPUT_PARTIAL{input}`: there, but short of what the value needs (a lane that does not reach
+/// back far enough …).
+pub(crate) fn partial(input: &str) -> String {
+    reason("INPUT_PARTIAL", &[("input", input.into())])
+}
+
+/// The input a timeframe's bars are named by in a cause (`bars_m15` …).
+pub(crate) fn lane_input(timeframe: Timeframe) -> String {
+    format!("bars_{}", timeframe.code().to_ascii_lowercase())
 }
 
 /// `INPUT_NOT_PRODUCED{input}`: its producer did not produce it for this supply (a view read
@@ -258,6 +332,7 @@ mod tests {
         let mut causes = vec![
             super::missing("bars_d1"),
             super::not_produced("broker_truth"),
+            super::partial("bars_d1"),
             super::unreadable("bars_d1"),
             super::warmup("atr_14", 14, 15),
             super::undefined("market_event_age_ns", "event_after_as_of"),
@@ -367,6 +442,8 @@ pub(crate) mod fixtures {
                 ..SubjectAnchors::default()
             },
             params: BTreeMap::new(),
+            setup: None,
+            score: None,
         }
     }
 }

@@ -19,14 +19,9 @@ use stock_data::structure::playbook_entry::breakout_confirmed;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::numeric::Price;
 
-use super::{Cell, Ctx, Value, missing, undefined};
+use super::{Cell, Ctx, Value, lane_input, missing, undefined};
 use crate::anchors::{Subject, params};
 use crate::sources::HeldBar;
-
-/// The lane input a timeframe's bars are named by in a cause (`bars_m15` …).
-fn lane_input(timeframe: Timeframe) -> String {
-    format!("bars_{}", timeframe.code().to_ascii_lowercase())
-}
 
 fn bars(lane: &[HeldBar]) -> Vec<Bar> {
     lane.iter().map(|(bar, _)| *bar).collect()
