@@ -12,6 +12,7 @@
   import { now } from '../../../now.svelte';
   import { conditionView } from '../../../reasons.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
+  import ContractGap from '../../../widgets/state/ContractGap.svelte';
   import ValueView from '../../brief/ValueView.svelte';
 
   let {
@@ -33,6 +34,11 @@
       if (p) return `${p.qty}주 · 평단 ${p.avg_price}`;
     }
     return say('judgeEntity', kind, '대상');
+  }
+
+  /** 로트 id 의 끝 조각 — 같은 수량 · 평단의 로트 둘도 갈라 보이게. */
+  function idTail(id: string): string {
+    return id.split(':').pop() ?? id;
   }
 
   function stateWord(r: JudgeRow): string {
@@ -69,6 +75,7 @@
       <div class="ent">
         <p class="head">
           <b>{entityLabel(g.entity_kind, g.entity_id)}</b>
+          <span class="mono dim" use:tip={g.entity_id}>{idTail(g.entity_id)}</span>
           <span class="dim">· {say('judgeEntity', g.entity_kind, '대상')} · {g.account_id}</span>
           {#if fz}<span class="frozen" use:tip={freezeTip(fz)}>동결</span>{/if}
         </p>
@@ -88,7 +95,7 @@
                     {#if r.waiting.length}<span class="dim"> · 기다리는 행 {r.waiting.length}</span>{/if}
                   </td>
                   <td>
-                    {#if last}<span use:tip={last.tip}>{last.text}</span>{:else}<span class="gap" use:tip={r.last_blank_reason}>기록 전</span>{/if}
+                    {#if last}<span use:tip={last.tip}>{last.text}</span>{:else}<span class="dim">—</span>{/if}
                   </td>
                   <td class="tnum dim">{r.decided_at ? kstStamp(r.decided_at, now.ms) : '—'}</td>
                 </tr>
@@ -96,6 +103,10 @@
             </tbody>
           </table>
         </div>
+        {#if g.rows.some((r) => r.last === null)}
+          <!-- 리드 10-15: 마지막 결정 · 기다리는 원자는 판단 층 효과기가 남기기 전까지 이름 붙은 공백(백엔드 계약 공백). 빈 waiting 은 '없음'이 아니라 '아직 말하지 않음'. -->
+          <ContractGap field="마지막 결정 · 기다리는 원자" reason={g.rows.find((r) => r.last === null)?.last_blank_reason ?? '판단 층이 아직 기록하지 않음'} compact />
+        {/if}
         <details>
           <summary>러너 기록 원문(기계마다 인자 · 기억)</summary>
           {#each g.rows as r (r.machine)}
@@ -151,10 +162,9 @@
     color: var(--ink3);
   }
 
-  .gap {
-    color: var(--ink3);
-    border-bottom: 1px dotted var(--line2);
-    cursor: help;
+  .mono {
+    font-family: var(--f-mono);
+    font-size: var(--fs-12);
   }
 
   .tbl-wrap {
