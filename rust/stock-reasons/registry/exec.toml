@@ -1129,3 +1129,165 @@ severity = "warn"
 measure = ["ops_alert"]
 args = { detail = "text?" }
 name_exempt = "실거래 집행 쪽 철자(실거래 안전 재감사 wk/6e-livex → cd4a7d8c8) — 형제 VENUE_* · BACKUP_STOP_* · LIVE_* 와 같은 이름 규칙"
+
+# 사람 주문 처리 결과(runtime gen 26 human_handoff_resolutions.code, de 172f33e7e · 리드 10-14 H2) — 나감(ISSUED) · 거부(REFUSED) · 정정의 세 경우, 그리고 거부 원인.
+
+[[reason]]
+code = "HUMAN_ORDER_ISSUED"
+ko = "사람 주문이 나감"
+detail = "신규 진입 · 추가 주문을 러너가 냈다 — 그 뒤의 체결 · 거부는 주문 자신의 기록"
+kind = "record"
+severity = "info"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문 처리 철자(runtime gen 26 human_handoff_resolutions.code · de 172f33e7e, 리드 10-14 H2) — 형제 HUMAN_* · MODIFY_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "HUMAN_CANCEL_SENT"
+ko = "주문 취소가 나감"
+detail = "취소 명령의 취소 요청을 러너가 냈다 — 취소가 어떻게 끝났는지는 그 주문의 기록"
+kind = "record"
+severity = "info"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문 처리 철자(runtime gen 26 human_handoff_resolutions.code · de 172f33e7e, 리드 10-14 H2) — 형제 HUMAN_* · MODIFY_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "MODIFY_REPLACED"
+ko = "정정의 새 주문이 나감"
+detail = "정정은 취소 후 재주문 — 원주문 취소가 확인된 뒤 새 주문을 냈다. 새 주문이 사전 검사에서 거부되면 지금 이 주문은 없다"
+kind = "record"
+severity = "info"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문 처리 철자(runtime gen 26 human_handoff_resolutions.code · de 172f33e7e, 리드 10-14 H2) — 형제 HUMAN_* · MODIFY_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "MODIFY_FILLED_NO_REPLACE"
+ko = "취소 확인 전에 남은 수량이 체결돼 새 주문 없음"
+detail = "정정의 새 총량이 이미 체결된 수량 이하가 됐다 — 재주문하지 않는다"
+kind = "record"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문 처리 철자(runtime gen 26 human_handoff_resolutions.code · de 172f33e7e, 리드 10-14 H2) — 형제 HUMAN_* · MODIFY_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "MODIFY_CANCEL_REFUSED"
+ko = "증권사가 취소를 거부해 정정 안 됨 — 원주문은 그대로"
+detail = "정정은 취소 후 재주문 — 원주문의 취소가 거부돼 원주문이 그대로 남아 있다"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문 처리 철자(runtime gen 26 human_handoff_resolutions.code · de 172f33e7e, 리드 10-14 H2) — 형제 HUMAN_* · MODIFY_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "MODIFY_REPLACE_REFUSED"
+ko = "원주문은 취소됐고 새 주문을 내지 못함 — 지금 이 주문은 없음"
+detail = "정정은 취소 후 재주문 — 취소는 확인됐지만 러너가 새 주문을 내지 못했다(킬 · 일시정지 · 실거래 꺼짐 등, 원인은 세부)"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문 처리 철자(runtime gen 26 human_handoff_resolutions.code · de 172f33e7e, 리드 10-14 H2) — 형제 HUMAN_* · MODIFY_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "HUMAN_PLAYBOOK_ZONES_UNREAD"
+ko = "고른 플레이북의 존을 러너가 읽지 못함 — 주문하지 않음"
+detail = "러너의 관점에 이 종목의 쓸 수 있는 합류 존이 없다 — 플레이북 없이 내거나 존이 생긴 뒤 다시"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문 처리 철자(runtime gen 26 human_handoff_resolutions.code · de 172f33e7e, 리드 10-14 H2) — 형제 HUMAN_* · MODIFY_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "HUMAN_PLAYBOOK_X_NOT_ABOVE_STOP"
+ko = "플레이북의 무효선이 손절선 이하 — 주문하지 않음"
+detail = "눌림은 지지 밴드 하단, 돌파는 뚫고 산 밴드가 무효선이다 — 그 선이 손절선보다 위여야 한다"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문 처리 철자(runtime gen 26 human_handoff_resolutions.code · de 172f33e7e, 리드 10-14 H2) — 형제 HUMAN_* · MODIFY_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "HUMAN_QUOTE_UNUSABLE"
+ko = "시장가 매수의 기준 호가를 쓸 수 없음 — 주문하지 않음"
+detail = "최대 체결가는 그 순간의 매도 1호가로 정한다 — 호가가 없거나 오래돼 신규 진입과 같은 규칙으로 쓰지 않는다(원인은 세부)"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문 처리 철자(runtime gen 26 human_handoff_resolutions.code · de 172f33e7e, 리드 10-14 H2) — 형제 HUMAN_* · MODIFY_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "HUMAN_ORDER_BLOCKED"
+ko = "계좌 제동 때문에 사람 주문을 내지 않음"
+detail = "긴급 차단(킬) · 신규 진입 일시정지 · 범위 킬 · 실거래 꺼짐 중 하나(원인은 세부)"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문 처리 철자(runtime gen 26 human_handoff_resolutions.code · de 172f33e7e, 리드 10-14 H2) — 형제 HUMAN_* · MODIFY_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "HUMAN_ORDER_UNPLACEABLE"
+ko = "러너가 이 주문을 만들 수 없음"
+detail = "종목이 계좌의 시장이 아니거나, 시가 · 종가 조건이 그 시장의 것이 아니거나, 손절선이 기준가 아래가 아니거나, 로트가 열려 있지 않다(원인은 세부)"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문 처리 철자(runtime gen 26 human_handoff_resolutions.code · de 172f33e7e, 리드 10-14 H2) — 형제 HUMAN_* · MODIFY_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "HUMAN_ORDER_ENDED"
+ko = "취소 · 정정할 주문이 이미 끝남"
+detail = "러너가 처리하기 전에 대상 주문이 체결 · 취소 · 거부로 끝났다(최종 상태는 세부)"
+kind = "refuse"
+severity = "info"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문 처리 철자(runtime gen 26 human_handoff_resolutions.code · de 172f33e7e, 리드 10-14 H2) — 형제 HUMAN_* · MODIFY_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "HUMAN_PACKAGE_NOT_ACTIVE"
+ko = "사람 주문 패키지가 활성 상태가 아님 — 최대 체결가를 정할 수 없음"
+detail = "추격 상한은 사람 주문 패키지의 값이다 — 레지스트리에 활성 패키지가 없다"
+kind = "data_gap"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "사람 주문 처리 철자(runtime gen 26 human_handoff_resolutions.code · de 172f33e7e, 리드 10-14 H2) — 형제 HUMAN_* · MODIFY_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "KILL_ENGAGED"
+ko = "긴급 차단(킬)이 켜져 있음"
+detail = "킬이 켜진 계좌는 신규 위험을 내지 않는다 — 보유 보호 매도는 계속"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문 처리 철자(runtime gen 26 human_handoff_resolutions.code · de 172f33e7e, 리드 10-14 H2) — 형제 HUMAN_* · MODIFY_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "NEW_RISK_PAUSED"
+ko = "신규 진입이 일시정지됨"
+detail = "신규 진입 재개 전까지 신규 위험을 내지 않는다 — 보유 관리는 계속"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문 처리 철자(runtime gen 26 human_handoff_resolutions.code · de 172f33e7e, 리드 10-14 H2) — 형제 HUMAN_* · MODIFY_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_OFF"
+ko = "실거래 계좌가 꺼져 있음"
+detail = "켜기 전까지 이 계좌로 실주문이 나가지 않는다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문 처리 철자(runtime gen 26 human_handoff_resolutions.code · de 172f33e7e, 리드 10-14 H2) — 형제 HUMAN_* · MODIFY_* 와 같은 이름 규칙"
