@@ -1472,7 +1472,7 @@ name_exempt = "사람 주문을 막은 브레이크 철자(stock-host compositio
 [[reason]]
 code = "NEW_RISK_NOT_READY"
 ko = "이 계좌는 이번 회차에 신규 위험을 낼 준비가 안 됨"
-detail = "모의 계좌의 증권사 현금이나 거래 가능 종목 목록을 이번 회차에 쓸 수 없다 — 뒤에 붙은 설명이 그 까닭"
+detail = "모의 계좌의 증권사 현금이나 거래 가능 종목 목록을 이번 회차에 쓸 수 없거나, 실거래 계좌가 켜져 있지 않다 — 뒤에 붙은 설명이 그 까닭"
 kind = "refuse"
 severity = "notice"
 measure = []
@@ -1545,3 +1545,15 @@ severity = "critical"
 measure = ["ops_alert"]
 args = { detail = "text?" }
 name_exempt = "모의 집행 쪽 철자(리드 paper execd run-as 1e7f7ccaf) — 형제 PAPER_IDENTITY_MISMATCH · LIVE_INPUT_WRITABLE 와 같은 이름 규칙"
+
+# 사람 주문 처리(de c42b11d1a) — HUMAN_ORDER_UNPLACEABLE 의 원인: 주문 종목을 정할 수 없음.
+
+[[reason]]
+code = "INSTRUMENT_UNKNOWN"
+ko = "주문 종목을 러너가 알지 못함 — 주문하지 않음"
+detail = "러너의 보기에도 배포 설정의 종목 선언에도 이 종목이 없다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · de c42b11d1a) — 형제 INSTRUMENT_NOT_OF_ACCOUNT 와 같은 이름 규칙"
