@@ -1407,6 +1407,13 @@ export interface ServiceRow {
   clock: ServiceClock | null;
   /** execd 주행(driver)이 연속 실패 중일 때만 — 자식 스냅샷 값 그대로(2026-10-13). 없으면 null. */
   driver_stall: DriverStall | null;
+  /**
+   * 감독기가 띄우지 않고 맡은 자식(실거래 집행, 2026-10-14) — 작업 이름 · 제어 통로 연결 · 상태 파일 나이. 다른 자식은 null.
+   * 실거래 집행은 꺼 둔 것이 정상일 수 있어 미가동을 '멈춤'이 아니라 주의로 그린다.
+   */
+  adopted: { task: string; control_connected: boolean; status_file_age_ms: number | null } | null;
+  /** 맡은 자식이 떠 있지 않은 원인 코드(사유 레지스트리 ops) — 떠 있거나 맡은 자식이 아니면 null. */
+  unavailable_code: string | null;
   blank_reason: string | null;
 }
 
@@ -1513,6 +1520,12 @@ function parseHealthData(value: unknown, path: string): RuntimeHealthData {
           skew_budget_ns: numOrNull(has(c, 'skew_budget_ns', cp), `${cp}.skew_budget_ns`),
           sync_fault: strOrNull(has(c, 'sync_fault', cp), `${cp}.sync_fault`),
         })),
+        adopted: nullableObj(opt(s, 'adopted'), `${p}.adopted`, (a, ap) => ({
+          task: str(has(a, 'task', ap), `${ap}.task`),
+          control_connected: has(a, 'control_connected', ap) === true,
+          status_file_age_ms: numOrNull(opt(a, 'status_file_age_ms'), `${ap}.status_file_age_ms`),
+        })),
+        unavailable_code: strOrNull(opt(s, 'unavailable_code'), `${p}.unavailable_code`),
         driver_stall: nullableObj(opt(s, 'driver_stall'), `${p}.driver_stall`, (d, dp) => ({
           code: str(has(d, 'code', dp), `${dp}.code`),
           detail: str(has(d, 'detail', dp), `${dp}.detail`),
