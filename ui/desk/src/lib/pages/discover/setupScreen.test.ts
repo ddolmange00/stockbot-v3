@@ -3,7 +3,7 @@
  * 행 순서·값은 서버 그대로, 코드는 용어집 문장, 요청 주소와 견본 거름.
  */
 import { describe, expect, it } from 'vitest';
-import { detailPath } from '../../data/candidateDetail';
+import { detailPath } from '../../data/scenarioRequest';
 import {
   RUNNER_GATE_NOT_JUDGED,
   RUNNER_GATE_STATUSES,

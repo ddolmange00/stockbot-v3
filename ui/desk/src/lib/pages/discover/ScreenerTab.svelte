@@ -1,13 +1,14 @@
 <script lang="ts">
   /**
-   * 시장 후보 · 검색식·태그(§5.3 — 검색식 영수증, 계약 §17 `ui.screener.v1`).
-   * 국장 = 검색식마다 잡은 수·놓친 수·가장 많이 걸린 관문(생산자 원문 코드 → 사전), 태그 edge 는 유의 태그 한 줄(검증 본문 = 복기·검증 R2).
-   * 미장 = 팩터 스크린(가치·품질·모멘텀 가중과 빠진 축 명시). 같은 배치로 두 시장을 보이고, 생산자가 없는 절은 사유 한 줄.
+   * 시장 후보 · 검색식·태그(§5.3, 계약 §17 `ui.screener.v1`) — 태그 edge 는 유의 태그 한 줄(검증 본문 = 복기·검증 R2),
+   * 팩터 스크린(가치·품질·모멘텀 가중과 빠진 축 명시). 같은 배치로 두 시장을 보이고, 생산자가 없는 절은 사유 한 줄.
+   * 검색식 영수증(구 Python 국장 표시 스캔의 산출물)은 ③(2026-10-14)에서 없앴다 — 후보마다의 검색식 통과·탈락 지점은 러너 기록
+   * (러너 후보 서랍의 검색식 13)에 있다.
    * `significant` 는 생산자의 스크리닝 플래그다 — 증명된 edge 로 쓰지 않는다(문구로 명시).
    * 꿀종목(HIDDEN_GEM) 입력 = 생산자 스냅샷과 **백엔드 커널의** 4조건 판정·등급(화면은 판정하지 않는다) · 원천 없는 입력과
    * 대표님 결정이 필요한 열린 항목을 서버 문장 그대로.
    */
-  import { GEM_CONDITIONS, type DiscoverMarket, type GemCondition, type ScreenerMarket } from '../../data/discover';
+  import { GEM_CONDITIONS, type DiscoverMarket, type GemCondition } from '../../data/discover';
   import { say } from '../../glossary';
   import { reasonText } from '../../blank';
   import { demandTopics, desk } from '../../data/client.svelte';
@@ -38,10 +39,6 @@
   // SB-52: 칸의 빈 사유 항목은 비중 목록의 항목이 아니다(data/reason.ts cellEntries).
   function entries(o: Readonly<Record<string, unknown>> | null): [string, unknown][] {
     return o ? cellEntries(o) : [];
-  }
-
-  function maxDied(m: ScreenerMarket): number {
-    return Math.max(1, ...(m.receipts?.rows ?? []).map((r) => (r.hit_count ?? 0) + (r.died_count ?? 0)));
   }
 
   // 팩터 스크린 표는 50행씩(2026-10-11 감사 — 2,418행을 한 번에 그려 페이지가 14,000px). 시장을 바꾸면 처음 50행부터.
@@ -101,38 +98,6 @@
       {@const market = st.screenerMarket}
       {@const m = env.data.markets[market]}
       <div class="grid">
-        <!-- 검색식 영수증 -->
-        <div class="wide">
-          <Section
-            id="{market}-receipts"
-            title="검색식 영수증"
-            meta={m.receipts ? { tone: 'muted', text: `훑은 ${countText(m.receipts.scanned_count)}종목${m.receipts.created_at ? ` · ${kstStamp(m.receipts.created_at, now.minute)}` : ''}` } : null}
-          >
-            {#if m.receipts}
-              {@const scale = maxDied(m)}
-              {#if m.receipts.blank_reason}<p class="note">{m.receipts.blank_reason}</p>{/if}
-              <ul class="receipts">
-                {#each m.receipts.rows as r, i (r.screener ?? i)}
-                  <li>
-                    <span class="nm"><Term domain="strategy" code={r.screener} /></span>
-                    <span class="nums tnum">잡음 {countText(r.hit_count)} · 놓침 {countText(r.died_count)}</span>
-                    <span class="track" aria-hidden="true"><span class="hit" style:width="{((r.hit_count ?? 0) / scale) * 100}%"></span></span>
-                    <span class="why">
-                      {#if r.top_death_gate}가장 많이 걸린 관문 <Term domain="gate" code={r.top_death_gate} /> {countText(r.top_death_count)}{/if}
-                      {#if r.death_gates && r.death_gates.length > 1}
-                        <span class="dim"> · 그다음 {#each r.death_gates.slice(1, 3) as g, j (g.gate ?? j)}{j > 0 ? ' · ' : ''}<Term domain="gate" code={g.gate} /> {countText(g.count)}{/each}</span>
-                      {/if}
-                    </span>
-                  </li>
-                {/each}
-              </ul>
-              {#if m.receipts.unknown_tags.length}<p class="note">생산자가 모르는 관문 태그 {m.receipts.unknown_tags.join(', ')}</p>{/if}
-            {:else}
-              <p class="blank">{marketWord(market)} 검색식 영수증 — {reasonText(m.receipts_blank_reason)}</p>
-            {/if}
-          </Section>
-        </div>
-
         <!-- 태그 edge 한 줄 -->
         <div class="wide">
           <Section id="{market}-tags" title="태그 적중 한 줄" action={{ href: '/auto/review', label: '복기·검증 →' }}>
@@ -336,62 +301,6 @@
     font-size: var(--fs-14);
     color: var(--ink2);
     margin-bottom: 6px;
-    overflow-wrap: anywhere;
-  }
-
-  .receipts {
-    display: grid;
-    gap: 2px;
-    padding: 0;
-    margin: 0;
-    list-style: none;
-  }
-
-  .receipts li {
-    display: grid;
-    grid-template-columns: minmax(10em, 1.2fr) 11em minmax(4em, 0.6fr) minmax(0, 2fr);
-    gap: 12px;
-    align-items: center;
-    padding: 7px 0;
-    border-top: 1px solid var(--line);
-    font-size: var(--fs-14);
-  }
-
-  @media (max-width: 900px) {
-    .receipts li {
-      grid-template-columns: minmax(0, 1fr) auto;
-    }
-
-    .receipts .track {
-      display: none;
-    }
-
-    .receipts .why {
-      grid-column: 1 / -1;
-    }
-  }
-
-  .nums {
-    color: var(--ink2);
-    font-size: var(--fs-13);
-  }
-
-  .track {
-    height: 6px;
-    background: var(--s2);
-    border-radius: var(--r-chip);
-  }
-
-  .hit {
-    display: block;
-    height: 100%;
-    background: var(--ink2);
-    border-radius: var(--r-chip);
-  }
-
-  .why {
-    font-size: var(--fs-13);
-    color: var(--ink2);
     overflow-wrap: anywhere;
   }
 

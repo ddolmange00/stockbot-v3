@@ -36,7 +36,7 @@ import { parseMarketSession } from './marketSession';
 import { parseRuntimeAccount, parseRuntimeAuto, parseRuntimeDetail, parseRuntimeHealth, runtimePath, type RuntimeRequest } from './runtime';
 import { instrumentPath, parseInstrument, type InstrumentEnvelope, type InstrumentRequest } from './instrument';
 import { assertResearchHistoryRequest, RESEARCH_HISTORY_SCHEMA } from './researchHistory';
-import { detailPath, parseDetail, type DetailEnvelope, type DetailRequest } from './candidateDetail';
+import { detailPath, parseDetail, type DetailEnvelope, type DetailRequest } from './scenarioRequest';
 import { parseAccount, parseDataHealth, parseLogTail } from './stage6';
 import {
   parseAutomation,
@@ -872,18 +872,18 @@ async function instrument(id: number, req: InstrumentRequest): Promise<void> {
   reply({ kind: 'ready', env: entry.env });
 }
 
-/** §17.1 시장 후보 정보 카드 — 주소 → 마지막 봉투와 ETag(최근 24건). 같은 종목을 다시 고르면 대부분 304. */
+/** 요청형 조회(시나리오 · 셋업 검색) — 주소 → 마지막 봉투와 ETag(최근 24건). 같은 종목을 다시 고르면 대부분 304. */
 const detailCache = new Map<string, { env: DetailEnvelope; etag: string | null }>();
 
-/** §17.1 후보 근거 · 요청형 시나리오 — 요청 때 한 번(재시도는 화면의 [다시 시도]). FIXTURE 모드에는 골든이 없다. */
+/** 요청형 시나리오 · 셋업 검색 — 요청 때 한 번(재시도는 화면의 [다시 시도]). FIXTURE 모드에는 시나리오 골든이 없다. */
 async function detail(id: number, req: DetailRequest): Promise<void> {
   const path = detailPath(req);
   const reply = (outcome: DetailOutcome) => scope.postMessage({ t: 'detail', id, outcome });
   if (fixture !== null) {
-    // 셋업 검색은 손으로 쓴 견본이 있다(STR-31 §6 — Rust 표면 전). 후보 정보 카드·요청형 시나리오는 실서버 전용.
+    // 셋업 검색은 손으로 쓴 견본이 있다(STR-31 §6 — Rust 표면 전). 요청형 시나리오는 실서버 전용.
     const golden = req.kind === 'setups' ? (await loadFixtures()).fixtureSetups(fixture, req) : null;
     if (golden === null) {
-      reply({ kind: 'error', error: { kind: 'not_found', status: null, message: `${FIXTURE_NO_GOLDEN} — 후보 정보 카드는 실서버 전용`, path, retrying: false } });
+      reply({ kind: 'error', error: { kind: 'not_found', status: null, message: `${FIXTURE_NO_GOLDEN} — 요청형 시나리오는 실서버 전용`, path, retrying: false } });
       return;
     }
     try {

@@ -1,19 +1,19 @@
 /**
  * plan/UI.md §17 시장 후보 조회 모델 v1 — 타입과 런타임 가드.
  *
- * - `ui.discover.v1`(시장 하나) · `ui.watchlist.v1` · `ui.screener.v1`. 원천 = Python 스캔 export(`LEGACY_IMPORT`) + Rust 러너의
- *   열린 후보(`RUNTIME`, §16 어댑터) — 블록마다 원천이 정해져 있다(`source.kind = "LEGACY_IMPORT+RUNTIME"`).
+ * - `ui.discover.v1`(시장 하나) = 러너의 열린 후보(`runner`, §16 어댑터 — 행마다 러너가 다시 적은 `candidate_grade`) · 토글 수 ·
+ *   장기 편입 후보(core) · 공백. 구 Python 표시 스캔(국장 2026-10-03 동결본 · 미장 STR-25 S4)은 원천이 아니다(③, 리드 6e
+ *   2026-10-14) — 스캔 머리·깔때기·스캔 행·면·러너 조인은 계약에 없다(`source.kind = "RUNTIME"`).
+ * - `ui.watchlist.v1`(퇴역 관심종목의 뉴스·공시 머리 + 러너 사실) · `ui.screener.v1`(태그 edge · 팩터 스크린 · 꿀종목 — 검색식
+ *   영수증은 퇴역 스캔의 산출물이라 없다. 검색식 통과·탈락 지점은 러너 기록 `ui.runtime_candidate.v1` 에).
  * - §14–§16 규칙 그대로: 모르는 값은 `null` + 사유(가드는 null 을 0·빈 목록으로 바꾸지 않는다), 시각은 RFC3339 UTC, 날짜는
  *   "YYYY-MM-DD", 행 결함은 그 행만 뺀다(`lenientList`).
- * - `runner` 는 `null`(러너 원천을 못 읽음 — 모름)과 `[]`(러너가 이 종목을 후보로 들고 있지 않음)가 다르다.
- * - 스캔 생산자 수치(점수·레벨·가격)는 JSON 숫자 그대로 — 화면은 표시만 한다(새 계산 없음).
+ * - 관심종목 행의 `runner` 는 `null`(러너 원천을 못 읽음 — 모름)과 `[]`(러너가 이 종목을 후보로 들고 있지 않음)가 다르다.
  */
 import {
-  blankReasonOptional,
   blankReasonRequired,
   boolOrNull,
   dateOrNull,
-  fail,
   has,
   intOrNull,
   jsonObjectOrNull,
@@ -38,7 +38,7 @@ import {
 } from './guard';
 import { parseState, type SectionState } from './briefing';
 import { parseDistance, parseMark, type DistanceBlock, type MarkBlock } from './valuation';
-import { parseCandidateRow, parseRuntimeSource, type CandidateRow, type RuntimeSource } from './runtime';
+import { parseRunnerCandidateRow, parseRunnerLanes, parseRuntimeSource, type RunnerCandidateRow, type RunnerLane, type RuntimeSource } from './runtime';
 
 export const DISCOVER_SCHEMA = {
   discover: 'ui.discover.v1',
@@ -72,22 +72,7 @@ function parseGaps(value: unknown, path: string): Gap[] {
   });
 }
 
-/** 수 집계 `{code, count}` — 값 없음은 code null. */
-export interface Facet {
-  code: string | null;
-  count: number;
-}
-
-function parseFacets(value: unknown, path: string): Facet[] {
-  return list(value, path, (f, p) => {
-    const o = obj(f, p);
-    const count = intOrNull(has(o, 'count', p), `${p}.count`);
-    if (count === null) fail(`${p}.count`, '0 이상 정수', null);
-    return { code: strOrNull(has(o, 'code', p), `${p}.code`), count };
-  });
-}
-
-/** 러너가 같은 종목에 대해 가진 사실(§17 `runner[]`). */
+/** 러너가 같은 종목에 대해 가진 사실(§17 관심종목 행 `runner[]`). */
 export interface RunnerJoin {
   candidate_id: string;
   state: string;
@@ -122,197 +107,6 @@ function parseRunnerJoins(value: unknown, path: string): RunnerJoin[] | null {
 }
 
 // ─────────────────────────────── ui.discover.v1 ───────────────────────────────
-
-export interface ScanRun {
-  scan_run_id: string | null;
-  scan_profile: string | null;
-  generator_revision: string | null;
-  pit_cutoff: string | null;
-  started_at: string | null;
-  completed_at: string | null;
-  blank_reason: string | null;
-}
-
-export interface DiscoverScan {
-  latest_file: string | null;
-  trading_date: string | null;
-  scan_mode: string | null;
-  created_at: string | null;
-  expires_at: string | null;
-  expired: boolean | null;
-  freshness: string | null;
-  count: number | null;
-  run: ScanRun | null;
-  grade_note: string | null;
-  blank_reason: string | null;
-}
-
-export interface FunnelStage {
-  stage: 'UNIVERSE' | 'FILTERED' | 'SCOUT' | 'CANDIDATE';
-  count: number | null;
-}
-
-export interface Conversion {
-  trading_date: string | null;
-  scenario_attempts: number | null;
-  converted: number | null;
-  skipped_total: number | null;
-  intake_rate: number | null;
-  skipped_top: { reason: string; count: number | null }[];
-  skipped_reason_count: number;
-  by_playbook: { playbook: string; converted: number | null; skipped: number | null }[];
-}
-
-export interface Funnel {
-  stages: FunnelStage[];
-  rejects_top: { stage: string | null; reason_code: string | null; count: number | null }[];
-  rejects_total_count: number;
-  conversion: Conversion | null;
-  conversion_blank_reason: string | null;
-  blank_reason: string | null;
-}
-
-export interface MatchOutcome {
-  playbook: string | null;
-  strategy_id: string | null;
-  status: string | null;
-  rejection_reason: string | null;
-  entry: number | null;
-  stop: number | null;
-  target: number | null;
-  valid_until: string | null;
-}
-
-export interface ScanRow {
-  display_rank: number | null;
-  rank: number | null;
-  symbol: string | null;
-  name: string | null;
-  market: DiscoverMarket;
-  sector: string | null;
-  board: string | null;
-  grade: { grade: string | null; axes_hit: string[]; axes_missing: string[]; basis: string | null } | null;
-  scores: { context: number | null; swing: number | null; intraday: number | null };
-  scan_strategy: string | null;
-  scan_strategies: string[];
-  entry_strategy: string | null;
-  playbook: string | null;
-  candidate_types: string[];
-  candidate_origin: string | null;
-  style: string | null;
-  sector_rs_flag: string | null;
-  key_levels: { support: number | null; resistance: number | null; prior_close: number | null } | null;
-  do_not_chase_above: number | null;
-  current_price: number | null;
-  current_price_asof: string | null;
-  current_price_stale: boolean | null;
-  /** 현재가의 원천 — EXPORT_MARK(국장 스캔 내보내기의 시세) · RUNNER_MARK(러너 기준가) · LAST_DAILY_CLOSE(lake 직전 완료 일봉 종가). 옛 응답은 null. */
-  current_price_basis: 'EXPORT_MARK' | 'RUNNER_MARK' | 'LAST_DAILY_CLOSE' | null;
-  /** LAST_DAILY_CLOSE 의 거래일(시각 없음). */
-  current_price_date: string | null;
-  /** 미장 — 아틀라스 산업 이름(없으면 null). */
-  industry: string | null;
-  reference_price: { value: number | null; basis: 'SCAN_PRICE' | 'CAPTURE_PRICE'; as_of: string | null };
-  /** 목록의 변화율(§17.1) — 서버가 (현재가 − 기준가) / 기준가 를 % 로. 없는(이전) 응답은 null. */
-  change: { pct: number | null; basis: string; blank_reason: string | null } | null;
-  level_distance_atr: number | null;
-  thesis: { state: string | null; days_tracked: number | null } | null;
-  invalidation: string[];
-  match: { status: string | null; outcomes: MatchOutcome[] } | null;
-  missing_capabilities: string[];
-  risk_flags: string[];
-  candidate_id: string | null;
-  scan_run_id: string | null;
-  watchlisted: boolean | null;
-  runner: RunnerJoin[] | null;
-  blank_reason: string | null;
-}
-
-function parseScanRow(value: unknown, path: string): ScanRow {
-  const o = obj(value, path);
-  const scores = obj(has(o, 'scores', path), `${path}.scores`);
-  const ref = obj(has(o, 'reference_price', path), `${path}.reference_price`);
-  return {
-    display_rank: intOrNull(has(o, 'display_rank', path), `${path}.display_rank`),
-    rank: intOrNull(has(o, 'rank', path), `${path}.rank`),
-    symbol: strOrNull(has(o, 'symbol', path), `${path}.symbol`),
-    name: strOrNull(has(o, 'name', path), `${path}.name`),
-    market: oneOf(has(o, 'market', path), `${path}.market`, DISCOVER_MARKETS),
-    sector: strOrNull(has(o, 'sector', path), `${path}.sector`),
-    board: strOrNull(has(o, 'board', path), `${path}.board`),
-    grade: nullableObj(has(o, 'grade', path), `${path}.grade`, (g, p) => ({
-      grade: strOrNull(has(g, 'grade', p), `${p}.grade`),
-      axes_hit: strList(has(g, 'axes_hit', p), `${p}.axes_hit`),
-      axes_missing: strList(has(g, 'axes_missing', p), `${p}.axes_missing`),
-      basis: strOrNull(has(g, 'basis', p), `${p}.basis`),
-    })),
-    scores: {
-      context: numOrNull(has(scores, 'context', `${path}.scores`), `${path}.scores.context`),
-      swing: numOrNull(has(scores, 'swing', `${path}.scores`), `${path}.scores.swing`),
-      intraday: numOrNull(has(scores, 'intraday', `${path}.scores`), `${path}.scores.intraday`),
-    },
-    scan_strategy: strOrNull(has(o, 'scan_strategy', path), `${path}.scan_strategy`),
-    scan_strategies: strList(has(o, 'scan_strategies', path), `${path}.scan_strategies`),
-    entry_strategy: strOrNull(has(o, 'entry_strategy', path), `${path}.entry_strategy`),
-    playbook: strOrNull(has(o, 'playbook', path), `${path}.playbook`),
-    candidate_types: strList(has(o, 'candidate_types', path), `${path}.candidate_types`),
-    candidate_origin: strOrNull(has(o, 'candidate_origin', path), `${path}.candidate_origin`),
-    style: strOrNull(has(o, 'style', path), `${path}.style`),
-    sector_rs_flag: strOrNull(has(o, 'sector_rs_flag', path), `${path}.sector_rs_flag`),
-    key_levels: nullableObj(has(o, 'key_levels', path), `${path}.key_levels`, (k, p) => ({
-      support: numOrNull(has(k, 'support', p), `${p}.support`),
-      resistance: numOrNull(has(k, 'resistance', p), `${p}.resistance`),
-      prior_close: numOrNull(has(k, 'prior_close', p), `${p}.prior_close`),
-    })),
-    do_not_chase_above: numOrNull(has(o, 'do_not_chase_above', path), `${path}.do_not_chase_above`),
-    current_price: numOrNull(has(o, 'current_price', path), `${path}.current_price`),
-    current_price_asof: timeOrNull(has(o, 'current_price_asof', path), `${path}.current_price_asof`),
-    current_price_stale: boolOrNull(has(o, 'current_price_stale', path), `${path}.current_price_stale`),
-    current_price_basis:
-      opt(o, 'current_price_basis') === null ? null : oneOf(opt(o, 'current_price_basis'), `${path}.current_price_basis`, ['EXPORT_MARK', 'RUNNER_MARK', 'LAST_DAILY_CLOSE'] as const),
-    current_price_date: dateOrNull(opt(o, 'current_price_date') ?? null, `${path}.current_price_date`),
-    industry: strOrNull(opt(o, 'industry') ?? null, `${path}.industry`),
-    reference_price: {
-      value: numOrNull(has(ref, 'value', `${path}.reference_price`), `${path}.reference_price.value`),
-      basis: oneOf(has(ref, 'basis', `${path}.reference_price`), `${path}.reference_price.basis`, ['SCAN_PRICE', 'CAPTURE_PRICE'] as const),
-      as_of: timeOrNull(has(ref, 'as_of', `${path}.reference_price`), `${path}.reference_price.as_of`),
-    },
-    change: nullableObj(opt(o, 'change') ?? null, `${path}.change`, (c, cp) => ({
-      pct: numOrNull(has(c, 'pct', cp), `${cp}.pct`),
-      basis: str(has(c, 'basis', cp), `${cp}.basis`),
-      blank_reason: strOrNull(has(c, 'blank_reason', cp), `${cp}.blank_reason`),
-    })),
-    level_distance_atr: numOrNull(has(o, 'level_distance_atr', path), `${path}.level_distance_atr`),
-    thesis: nullableObj(has(o, 'thesis', path), `${path}.thesis`, (t, p) => ({
-      state: strOrNull(has(t, 'state', p), `${p}.state`),
-      days_tracked: intOrNull(has(t, 'days_tracked', p), `${p}.days_tracked`),
-    })),
-    invalidation: strList(has(o, 'invalidation', path), `${path}.invalidation`),
-    match: nullableObj(has(o, 'match', path), `${path}.match`, (m, p) => ({
-      status: strOrNull(has(m, 'status', p), `${p}.status`),
-      outcomes: list(has(m, 'outcomes', p), `${p}.outcomes`, (x, xp) => {
-        const xo = obj(x, xp);
-        return {
-          playbook: strOrNull(has(xo, 'playbook', xp), `${xp}.playbook`),
-          strategy_id: strOrNull(has(xo, 'strategy_id', xp), `${xp}.strategy_id`),
-          status: strOrNull(has(xo, 'status', xp), `${xp}.status`),
-          rejection_reason: strOrNull(has(xo, 'rejection_reason', xp), `${xp}.rejection_reason`),
-          entry: numOrNull(has(xo, 'entry', xp), `${xp}.entry`),
-          stop: numOrNull(has(xo, 'stop', xp), `${xp}.stop`),
-          target: numOrNull(has(xo, 'target', xp), `${xp}.target`),
-          valid_until: timeOrNull(has(xo, 'valid_until', xp), `${xp}.valid_until`),
-        };
-      }),
-    })),
-    missing_capabilities: strList(has(o, 'missing_capabilities', path), `${path}.missing_capabilities`),
-    risk_flags: strList(has(o, 'risk_flags', path), `${path}.risk_flags`),
-    candidate_id: strOrNull(has(o, 'candidate_id', path), `${path}.candidate_id`),
-    scan_run_id: strOrNull(has(o, 'scan_run_id', path), `${path}.scan_run_id`),
-    watchlisted: boolOrNull(has(o, 'watchlisted', path), `${path}.watchlisted`),
-    runner: parseRunnerJoins(has(o, 'runner', path), `${path}.runner`),
-    blank_reason: blankReasonRequired(o, path),
-  };
-}
 
 export interface CoreRow {
   position: number | null;
@@ -358,23 +152,21 @@ export interface CoreBlock {
   blank_reason: string | null;
 }
 
+/**
+ * 러너 발굴 블록 — 러너의 그 시장 열린 후보(발견 늦은 순 = 러너 결정 시각, 순위가 아니다 · 200 상한). 행 = §16 Z4 행 +
+ * `current`·`distance` + `candidate_grade`. 러너 원천을 못 읽으면 `lanes`·`rows` 가 null + `blank_reason`.
+ */
 export interface RunnerBlock {
   runtime_source: RuntimeSource;
-  lanes: { state: string; entry_state: string | null; count: number }[] | null;
-  rows: CandidateRow[] | null;
-  not_in_scan: number | null;
+  lanes: RunnerLane[] | null;
+  rows: RunnerCandidateRow[] | null;
   blank_reason: string | null;
 }
 
 export interface DiscoverData {
   market: DiscoverMarket;
-  counts: Record<DiscoverMarket, { scan: number | null; runner: number | null }>;
-  scan: DiscoverScan | null;
-  funnel: Funnel | null;
-  rows: ScanRow[] | null;
-  rows_blank_reason: string | null;
-  runner_join_blank_reason: string | null;
-  facets: Record<DiscoverFacetKey, Facet[]> | null;
+  /** 토글 수 — 러너의 그 시장 열린 후보 수(러너 원천을 못 읽으면 null). */
+  counts: Record<DiscoverMarket, { runner: number | null }>;
   runner: RunnerBlock;
   core: CoreBlock;
   gaps: Gap[];
@@ -384,12 +176,6 @@ export interface DiscoverData {
 
 export type DiscoverEnvelope = Envelope<typeof DISCOVER_SCHEMA.discover, DiscoverData>;
 
-const FACET_KEYS = ['grade', 'entry_strategy', 'candidate_type', 'axis_hit', 'sector_flag', 'origin'] as const;
-/** §17.1(2026-09-27) 서버가 더 세는 면 — 스캔 전략 · 시나리오 정합 상태. 없는(이전) 응답은 빈 목록. */
-const EXTRA_FACET_KEYS = ['scan_strategy', 'match_status'] as const;
-export type DiscoverFacetKey = (typeof FACET_KEYS)[number] | (typeof EXTRA_FACET_KEYS)[number];
-const FUNNEL_STAGES = ['UNIVERSE', 'FILTERED', 'SCOUT', 'CANDIDATE'] as const;
-
 function parseDiscoverData(value: unknown, path: string): DiscoverData {
   const o = obj(value, path);
   const defects: RowDefect[] = [];
@@ -397,103 +183,21 @@ function parseDiscoverData(value: unknown, path: string): DiscoverData {
   const counts = obj(has(o, 'counts', path), `${path}.counts`);
   const countOf = (m: DiscoverMarket) => {
     const c = obj(has(counts, m, `${path}.counts`), `${path}.counts.${m}`);
-    return {
-      scan: intOrNull(has(c, 'scan', `${path}.counts.${m}`), `${path}.counts.${m}.scan`),
-      runner: intOrNull(has(c, 'runner', `${path}.counts.${m}`), `${path}.counts.${m}.runner`),
-    };
+    return { runner: intOrNull(has(c, 'runner', `${path}.counts.${m}`), `${path}.counts.${m}.runner`) };
   };
   const runner = obj(has(o, 'runner', path), `${path}.runner`);
   const rp = `${path}.runner`;
   const runnerRows = has(runner, 'rows', rp);
   if (runnerRows !== null) listCut(runner, 'rows', rp, Array.isArray(runnerRows) ? runnerRows.length : 0, cuts);
-  const rows = has(o, 'rows', path);
   const core = obj(has(o, 'core', path), `${path}.core`);
   const cp = `${path}.core`;
   return {
     market: oneOf(has(o, 'market', path), `${path}.market`, DISCOVER_MARKETS),
     counts: { KR: countOf('KR'), US: countOf('US') },
-    scan: nullableObj(has(o, 'scan', path), `${path}.scan`, (s, p) => ({
-      latest_file: strOrNull(has(s, 'latest_file', p), `${p}.latest_file`),
-      trading_date: strOrNull(has(s, 'trading_date', p), `${p}.trading_date`),
-      scan_mode: strOrNull(has(s, 'scan_mode', p), `${p}.scan_mode`),
-      created_at: timeOrNull(has(s, 'created_at', p), `${p}.created_at`),
-      expires_at: timeOrNull(has(s, 'expires_at', p), `${p}.expires_at`),
-      expired: boolOrNull(has(s, 'expired', p), `${p}.expired`),
-      freshness: strOrNull(has(s, 'freshness', p), `${p}.freshness`),
-      count: intOrNull(has(s, 'count', p), `${p}.count`),
-      run: nullableObj(has(s, 'run', p), `${p}.run`, (r, rp2) => ({
-        scan_run_id: strOrNull(has(r, 'scan_run_id', rp2), `${rp2}.scan_run_id`),
-        scan_profile: strOrNull(has(r, 'scan_profile', rp2), `${rp2}.scan_profile`),
-        generator_revision: strOrNull(has(r, 'generator_revision', rp2), `${rp2}.generator_revision`),
-        pit_cutoff: timeOrNull(has(r, 'pit_cutoff', rp2), `${rp2}.pit_cutoff`),
-        started_at: timeOrNull(has(r, 'started_at', rp2), `${rp2}.started_at`),
-        completed_at: timeOrNull(has(r, 'completed_at', rp2), `${rp2}.completed_at`),
-        blank_reason: blankReasonRequired(r, rp2),
-      })),
-      grade_note: strOrNull(has(s, 'grade_note', p), `${p}.grade_note`),
-      blank_reason: blankReasonOptional(s, p),
-    })),
-    funnel: nullableObj(has(o, 'funnel', path), `${path}.funnel`, (f, p) => ({
-      stages: list(has(f, 'stages', p), `${p}.stages`, (st, sp) => {
-        const so = obj(st, sp);
-        return { stage: oneOf(has(so, 'stage', sp), `${sp}.stage`, FUNNEL_STAGES), count: intOrNull(has(so, 'count', sp), `${sp}.count`) };
-      }),
-      rejects_top: list(has(f, 'rejects_top', p), `${p}.rejects_top`, (x, xp) => {
-        const xo = obj(x, xp);
-        return {
-          stage: strOrNull(has(xo, 'stage', xp), `${xp}.stage`),
-          reason_code: strOrNull(has(xo, 'reason_code', xp), `${xp}.reason_code`),
-          count: intOrNull(has(xo, 'count', xp), `${xp}.count`),
-        };
-      }),
-      rejects_total_count: intOrNull(has(f, 'rejects_total_count', p), `${p}.rejects_total_count`) ?? 0,
-      conversion: nullableObj(has(f, 'conversion', p), `${p}.conversion`, (c, cp2) => ({
-        trading_date: strOrNull(has(c, 'trading_date', cp2), `${cp2}.trading_date`),
-        scenario_attempts: intOrNull(has(c, 'scenario_attempts', cp2), `${cp2}.scenario_attempts`),
-        converted: intOrNull(has(c, 'converted', cp2), `${cp2}.converted`),
-        skipped_total: intOrNull(has(c, 'skipped_total', cp2), `${cp2}.skipped_total`),
-        intake_rate: numOrNull(has(c, 'intake_rate', cp2), `${cp2}.intake_rate`),
-        skipped_top: list(has(c, 'skipped_top', cp2), `${cp2}.skipped_top`, (x, xp) => {
-          const xo = obj(x, xp);
-          return { reason: str(has(xo, 'reason', xp), `${xp}.reason`), count: intOrNull(has(xo, 'count', xp), `${xp}.count`) };
-        }),
-        skipped_reason_count: intOrNull(has(c, 'skipped_reason_count', cp2), `${cp2}.skipped_reason_count`) ?? 0,
-        by_playbook: list(has(c, 'by_playbook', cp2), `${cp2}.by_playbook`, (x, xp) => {
-          const xo = obj(x, xp);
-          return {
-            playbook: str(has(xo, 'playbook', xp), `${xp}.playbook`),
-            converted: intOrNull(has(xo, 'converted', xp), `${xp}.converted`),
-            skipped: intOrNull(has(xo, 'skipped', xp), `${xp}.skipped`),
-          };
-        }),
-      })),
-      conversion_blank_reason: strOrNull(has(f, 'conversion_blank_reason', p), `${p}.conversion_blank_reason`),
-      blank_reason: blankReasonRequired(f, p),
-    })),
-    rows: rows === null ? null : lenientList(rows, `${path}.rows`, parseScanRow, defects, looseId('symbol')),
-    rows_blank_reason: strOrNull(has(o, 'rows_blank_reason', path), `${path}.rows_blank_reason`),
-    runner_join_blank_reason: strOrNull(has(o, 'runner_join_blank_reason', path), `${path}.runner_join_blank_reason`),
-    facets: nullableObj(has(o, 'facets', path), `${path}.facets`, (f, p) => {
-      const out = {} as Record<DiscoverFacetKey, Facet[]>;
-      for (const k of FACET_KEYS) out[k] = parseFacets(has(f, k, p), `${p}.${k}`);
-      for (const k of EXTRA_FACET_KEYS) out[k] = parseFacets(opt(f, k) ?? [], `${p}.${k}`);
-      return out;
-    }),
     runner: {
       runtime_source: parseRuntimeSource(has(runner, 'runtime_source', rp), `${rp}.runtime_source`),
-      lanes:
-        has(runner, 'lanes', rp) === null
-          ? null
-          : list(runner.lanes, `${rp}.lanes`, (l, lp) => {
-              const lo = obj(l, lp);
-              return {
-                state: str(has(lo, 'state', lp), `${lp}.state`),
-                entry_state: strOrNull(has(lo, 'entry_state', lp), `${lp}.entry_state`),
-                count: intOrNull(has(lo, 'count', lp), `${lp}.count`) ?? 0,
-              };
-            }),
-      rows: runnerRows === null ? null : lenientList(runnerRows, `${rp}.rows`, parseCandidateRow, defects, looseId('candidate_id')),
-      not_in_scan: intOrNull(has(runner, 'not_in_scan', rp), `${rp}.not_in_scan`),
+      lanes: parseRunnerLanes(has(runner, 'lanes', rp), `${rp}.lanes`),
+      rows: runnerRows === null ? null : lenientList(runnerRows, `${rp}.rows`, parseRunnerCandidateRow, defects, looseId('candidate_id')),
       blank_reason: blankReasonRequired(runner, rp),
     },
     core: {
@@ -556,7 +260,6 @@ export interface WatchRow {
   news_count: number;
   disclosures: WatchDisclosure[];
   disclosure_count: number;
-  scan: { rank: number | null; grade: string | null } | null;
   runner: RunnerJoin[] | null;
   blank_reason: string | null;
 }
@@ -618,10 +321,6 @@ function parseWatchRow(value: unknown, path: string): WatchRow {
       };
     }),
     disclosure_count: intOrNull(has(o, 'disclosure_count', path), `${path}.disclosure_count`) ?? 0,
-    scan: nullableObj(has(o, 'scan', path), `${path}.scan`, (s, sp) => ({
-      rank: intOrNull(has(s, 'rank', sp), `${sp}.rank`),
-      grade: strOrNull(has(s, 'grade', sp), `${sp}.grade`),
-    })),
     runner: parseRunnerJoins(has(o, 'runner', path), `${path}.runner`),
     blank_reason: blankReasonRequired(o, path),
   };
@@ -675,27 +374,6 @@ export function parseWatchlist(raw: unknown): WatchlistEnvelope {
 }
 
 // ─────────────────────────────── ui.screener.v1 ───────────────────────────────
-
-export interface Receipt {
-  screener: string | null;
-  hit_count: number | null;
-  died_count: number | null;
-  top_death_gate: string | null;
-  top_death_count: number | null;
-  death_gates: { gate: string | null; count: number | null }[] | null;
-}
-
-export interface Receipts {
-  status: string | null;
-  scanned_count: number | null;
-  death_tag_count: number | null;
-  unknown_tags: string[];
-  scan_file: string | null;
-  trading_date: string | null;
-  created_at: string | null;
-  rows: Receipt[];
-  blank_reason: string | null;
-}
 
 export interface TagEdge {
   label: string | null;
@@ -757,8 +435,6 @@ export interface HiddenGem {
 }
 
 export interface ScreenerMarket {
-  receipts: Receipts | null;
-  receipts_blank_reason: string | null;
   tag_edge: TagEdge | null;
   tag_edge_blank_reason: string | null;
   factor_screen: FactorScreen | null;
@@ -848,41 +524,6 @@ export type ScreenerEnvelope = Envelope<typeof DISCOVER_SCHEMA.screener, Screene
 
 function parseScreenerMarket(o: Obj, path: string, defects: RowDefect[]): ScreenerMarket {
   return {
-    receipts: nullableObj(has(o, 'receipts', path), `${path}.receipts`, (r, p) => ({
-      status: strOrNull(has(r, 'status', p), `${p}.status`),
-      scanned_count: intOrNull(has(r, 'scanned_count', p), `${p}.scanned_count`),
-      death_tag_count: intOrNull(has(r, 'death_tag_count', p), `${p}.death_tag_count`),
-      unknown_tags: strList(has(r, 'unknown_tags', p), `${p}.unknown_tags`),
-      scan_file: strOrNull(has(r, 'scan_file', p), `${p}.scan_file`),
-      trading_date: strOrNull(has(r, 'trading_date', p), `${p}.trading_date`),
-      created_at: timeOrNull(has(r, 'created_at', p), `${p}.created_at`),
-      rows: lenientList(
-        has(r, 'rows', p),
-        `${p}.rows`,
-        (x, xp) => {
-          const xo = obj(x, xp);
-          const gates = has(xo, 'death_gates', xp);
-          return {
-            screener: strOrNull(has(xo, 'screener', xp), `${xp}.screener`),
-            hit_count: intOrNull(has(xo, 'hit_count', xp), `${xp}.hit_count`),
-            died_count: intOrNull(has(xo, 'died_count', xp), `${xp}.died_count`),
-            top_death_gate: strOrNull(has(xo, 'top_death_gate', xp), `${xp}.top_death_gate`),
-            top_death_count: intOrNull(has(xo, 'top_death_count', xp), `${xp}.top_death_count`),
-            death_gates:
-              gates === null
-                ? null
-                : list(gates, `${xp}.death_gates`, (g, gp) => {
-                    const go = obj(g, gp);
-                    return { gate: strOrNull(has(go, 'gate', gp), `${gp}.gate`), count: intOrNull(has(go, 'count', gp), `${gp}.count`) };
-                  }),
-          };
-        },
-        defects,
-        looseId('screener'),
-      ),
-      blank_reason: blankReasonRequired(r, p),
-    })),
-    receipts_blank_reason: strOrNull(has(o, 'receipts_blank_reason', path), `${path}.receipts_blank_reason`),
     tag_edge: nullableObj(has(o, 'tag_edge', path), `${path}.tag_edge`, (t, p) => ({
       label: strOrNull(has(t, 'label', p), `${p}.label`),
       fdr_method: strOrNull(has(t, 'fdr_method', p), `${p}.fdr_method`),

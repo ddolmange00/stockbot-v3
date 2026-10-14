@@ -1,34 +1,29 @@
 <script lang="ts">
   /**
-   * 후보 목록(§17.1, 2026-09-27 대표님 "리스트에는 기준가·현재가·변화율 정도만") — 순위 · 종목(이름+코드, 아래 작은 한 줄 = 스캔 전략
-   * → 진입 대기) · 등급+점수 한 칸 · 기준가 · 현재가 · 변화율. 그 밖의 근거는 고른 종목의 정보 카드가 싣는다.
+   * 러너 후보 목록(§17 `ui.discover.v1` runner — 러너의 그 시장 열린 후보, 서버 순서 = 최근 발굴 먼저, 순위 아님).
+   * 칸 = 종목(이름·코드, 아래 작은 한 줄 = 패키지 · 발견 축 · 기다리는 것) · 상태(후보 상태 · 진입 단계) · 등급(러너가 다시 적은
+   * §3-3 등급, 등급 규칙 없는 패키지는 "규칙 없음", 문서가 없으면 빈 원 + 레지스트리 원인) · 진입가 · 현재가(러너 기준가) · 진입까지.
+   * 행 = 러너 후보 서랍(P-02 — 등급·화면·검색식·태그·자본 순위·수급). 국장·미장 같은 깊이.
    * 가상 스크롤(§13 단계 4): 행 높이 고정, 보이는 행 + 위아래 8행만 그린다. 폰(≤640px)은 같은 행을 두 줄 카드로 — 가로 스크롤 없음.
-   * 값은 서버 행 그대로(변화율도 서버 %). 키보드: 목록에 포커스 → ↑↓·J·K 로 고르기, Home·End.
+   * 키보드: 목록에 포커스 → ↑↓·J·K 로 옮기기, Home·End, Enter 로 서랍.
    */
   import { exposeLive } from '../../data/client.svelte';
-  import type { DiscoverMarket, ScanRow } from '../../data/discover';
+  import type { DiscoverMarket } from '../../data/discover';
+  import type { RunnerCandidateRow } from '../../data/runtime';
   import { kstStamp } from '../../format';
+  import { say } from '../../glossary';
   import { now } from '../../now.svelte';
+  import { overlays } from '../../shell/overlay.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import Mark from '../../widgets/state/Mark.svelte';
   import Term from '../../widgets/Term.svelte';
-  import { gradeScoreText, pctText, priceText, scrollToRow, signTone, virtualWindow } from './view';
+  import { decimalText, distanceCell, markCell } from '../auto/view';
+  import { gradeCell, scrollToRow, virtualWindow } from './view';
 
-  let {
-    rows,
-    market,
-    selected,
-    onselect,
-  }: {
-    rows: readonly ScanRow[];
-    market: DiscoverMarket;
-    /** 고른 종목 코드(없으면 null). */
-    selected: string | null;
-    onselect: (row: ScanRow) => void;
-  } = $props();
+  let { rows, market }: { rows: readonly RunnerCandidateRow[]; market: DiscoverMarket } = $props();
 
-  // ⑩ 보이는 종목을 수집기가 오늘 1분봉으로 받게 알린다(정민님 결정 2026-10-13 — 수요 알림만, 판정·주문과 무관). 스캔 후보 목록.
-  $effect(() => exposeLive('LIST', rows.flatMap((r) => (r.symbol ? [{ market: r.market, symbol: r.symbol }] : []))));
+  // ⑩ 보이는 종목을 수집기가 오늘 1분봉으로 받게 알린다(정민님 결정 2026-10-13 — 수요 알림만, 판정·주문과 무관). 러너 후보 목록.
+  $effect(() => exposeLive('LIST', rows.flatMap((r) => (r.symbol ? [{ market, symbol: r.symbol }] : []))));
 
   const OVERSCAN = 8;
   let narrow = $state(typeof matchMedia !== 'undefined' && matchMedia('(max-width: 640px)').matches);
@@ -45,10 +40,11 @@
   let scrollTop = $state(0);
   let height = $state(600);
   let frame = 0;
+  /** 키보드로 옮긴 행(서랍은 Enter·누름으로만 연다). */
+  let active = $state(-1);
 
   const win = $derived(virtualWindow(scrollTop, height, ROW, rows.length, OVERSCAN));
   const slice = $derived(rows.slice(win.start, win.end));
-  const activeIndex = $derived(rows.findIndex((r) => r.symbol === selected));
 
   function onScroll() {
     if (frame) return;
@@ -62,48 +58,41 @@
     if (frame) cancelAnimationFrame(frame);
   });
 
+  function open(row: RunnerCandidateRow, from: HTMLElement | null) {
+    overlays.open('drawer', { type: 'runtimeCandidate', id: row.candidate_id }, { returnFocus: from ?? viewport });
+  }
+
   function move(to: number) {
     if (rows.length === 0 || !viewport) return;
     const index = Math.min(rows.length - 1, Math.max(0, to));
     viewport.scrollTop = scrollToRow(viewport.scrollTop, height - (narrow ? 0 : 32), ROW, index);
-    onselect(rows[index]);
+    active = index;
   }
 
   function onKey(event: KeyboardEvent) {
     if (event.target !== viewport) return;
     const k = event.key;
-    const at = activeIndex < 0 ? -1 : activeIndex;
     if (k === 'ArrowDown' || k === 'j' || k === 'J') {
       event.preventDefault();
-      move(at + 1);
+      move(active + 1);
     } else if (k === 'ArrowUp' || k === 'k' || k === 'K') {
       event.preventDefault();
-      move(Math.max(0, at - 1));
+      move(Math.max(0, active - 1));
     } else if (k === 'Home') {
       event.preventDefault();
       move(0);
     } else if (k === 'End') {
       event.preventDefault();
       move(rows.length - 1);
-    } else if (k === 'Enter' && at >= 0) {
+    } else if (k === 'Enter' && active >= 0 && active < rows.length) {
       event.preventDefault();
-      onselect(rows[at]);
+      open(rows[active], viewport);
     }
   }
 
-  function refTip(row: ScanRow): string {
-    const ref = row.reference_price;
-    const what = ref.basis === 'SCAN_PRICE' ? '스캔 때 가격' : '스캔 포착 가격';
-    return `기준가 = ${what}${ref.as_of ? ` · ${kstStamp(ref.as_of, now.minute)}` : ''}`;
-  }
-
-  const BASIS_WORD: Record<string, string> = { EXPORT_MARK: '스캔 내보내기 시세', RUNNER_MARK: '러너 기준가', LAST_DAILY_CLOSE: '직전 완료 일봉 종가' };
-
-  function curTip(row: ScanRow): string | null {
-    if (row.current_price === null) return row.blank_reason ?? '현재가 없음';
-    const basis = row.current_price_basis ? BASIS_WORD[row.current_price_basis] : null;
-    const when = row.current_price_asof ? kstStamp(row.current_price_asof, now.minute) : row.current_price_date;
-    return [basis, when].filter(Boolean).join(' · ') || null;
+  function entryTip(row: RunnerCandidateRow): string | null {
+    if (row.scenario) return `시나리오 ${row.scenario.scenario_id} · 개정 ${row.scenario.revision}`;
+    return `시나리오 없음 — 아직 ${say('candidateState', row.state, row.state)} 단계`;
   }
 </script>
 
@@ -116,53 +105,57 @@
   onkeydown={onKey}
   tabindex="0"
   role="listbox"
-  aria-label="후보 목록 — 화살표·J·K 로 고르기"
-  aria-activedescendant={activeIndex >= 0 ? `cand-${market}-${activeIndex}` : undefined}
+  aria-label="러너 후보 목록 — 화살표·J·K 로 옮기고 Enter 로 서랍"
+  aria-activedescendant={active >= 0 ? `cand-${market}-${active}` : undefined}
 >
   {#if !narrow}
     <div class="head" aria-hidden="true">
-      <span class="c-rank">순위</span>
       <span>종목</span>
-      <span use:tip={'등급(5축 적중 수) · 종합 점수(0–100) — 생산자 값'}>등급·점수</span>
-      <span class="num">기준가</span>
+      <span>상태</span>
+      <span use:tip={'러너가 시나리오 평가 문서에 다시 적은 등급 — 등급 규칙이 없는 패키지는 화면·검색식 기록만'}>등급</span>
+      <span class="num">진입가</span>
       <span class="num">현재가</span>
-      <span class="num">변화율</span>
+      <span class="num" use:tip={'러너 기준가에서 시나리오 진입가까지(러너 표시 평가 값)'}>진입까지</span>
     </div>
   {/if}
   <div class="body" style:height="{win.total}px">
     <div class="slice" style:transform="translateY({win.offset}px)">
-      {#each slice as row, i (`${row.symbol}-${row.display_rank ?? row.rank}-${i + win.start}`)}
+      {#each slice as row, i (row.candidate_id)}
         {@const index = win.start + i}
-        {@const pct = row.change?.pct ?? null}
-        {@const tone = signTone(pct)}
+        {@const g = gradeCell(row.candidate_grade)}
+        {@const cur = markCell(row.current, now.ms)}
+        {@const dist = row.distance ? distanceCell(row.distance.entry, row.distance) : null}
         <button
           type="button"
           class="row"
-          class:on={row.symbol !== null && row.symbol === selected}
+          class:on={index === active}
           style:height="{ROW}px"
           role="option"
-          aria-selected={row.symbol !== null && row.symbol === selected}
+          aria-selected={index === active}
           id="cand-{market}-{index}"
           tabindex="-1"
-          onclick={() => onselect(row)}
+          onclick={(e) => {
+            active = index;
+            open(row, e.currentTarget);
+          }}
         >
-          <span class="c-rank tnum">{row.display_rank ?? row.rank ?? '—'}</span>
           <span class="c-name">
-            <span class="nm">{row.name ?? row.symbol ?? '이름 없음'} <span class="code mono">{row.symbol ?? ''}</span></span>
+            <span class="nm">{row.name ?? row.symbol ?? row.instrument_id} <span class="code mono">{row.symbol ?? ''}</span></span>
             <span class="sub">
-              <Term domain="strategy" code={row.scan_strategy ?? row.playbook ?? row.candidate_types[0] ?? null} empty="스캔 전략 없음" />{#if row.entry_strategy}{' → '}<Term domain="strategy" code={row.entry_strategy} />{/if}
+              <span use:tip={`판 ${row.strategy_version} · 발견 ${row.created_at ? kstStamp(row.created_at, now.minute) : '—'}`}><Term domain="strategy" code={row.strategy_id} /></span>
+              · <Term domain="discoveryAxis" code={row.discovery_axis} />{#if row.scenario} · {row.scenario.wait_label}{/if}
             </span>
           </span>
-          <span class="c-grade tnum" use:tip={row.grade ? `등급 근거 축 ${row.grade.axes_hit.length}개 적중` : '등급 없음'}>
-            <b>{row.grade?.grade ?? '—'}</b>
-            {gradeScoreText(row).split(' ')[1]}
+          <span class="c-state">
+            <Term domain="candidateState" code={row.state} />{#if row.entry_state}<span class="dim"> · <Term domain="entryState" code={row.entry_state} /></span>{/if}
+          </span>
+          <span class="c-grade" use:tip={g.tip}>
+            {#if g.mark}<Mark reason={g.tip} tone="muted" label="등급" passive />{:else}<b class:word={g.text.length > 1}>{g.text}</b>{/if}
           </span>
           <span class="px">
-            <span class="c-ref num tnum" use:tip={refTip(row)}><span class="lbl">{'기준 '}</span>{priceText(row.reference_price.value, market)}</span>
-            <span class="c-cur num tnum" class:stale={row.current_price_stale === true} use:tip={curTip(row)}>
-              <span class="lbl">{'현재 '}</span>{priceText(row.current_price, market)}{#if row.current_price_stale === true}<Mark reason="현재가 낡음 — 마지막 시세 시각 이후 갱신 없음" passive />{/if}
-            </span>
-            <span class="c-chg num tnum tone-{tone}" use:tip={row.change?.blank_reason ?? '(현재가 − 기준가) ÷ 기준가'}>{pctText(pct)}</span>
+            <span class="c-entry num tnum" use:tip={entryTip(row)}><span class="lbl">{'진입 '}</span>{row.scenario ? decimalText(row.scenario.entry) : '—'}</span>
+            <span class="c-cur num tnum" class:stale={cur.stale} use:tip={cur.tip}><span class="lbl">{'현재 '}</span>{cur.text}{#if cur.stale}<Mark reason="러너 기준가 낡음 — 마지막 시세 시각 이후 갱신 없음" passive />{/if}</span>
+            <span class="c-dist num tnum" use:tip={dist?.tip ?? (row.scenario ? (row.distance === null ? '이 조회 모델에는 러너 거리가 없음(세대 10 이전 러너)' : null) : '시나리오가 없어 진입가 없음')}><span class="lbl">{'진입까지 '}</span>{dist?.text ?? '—'}</span>
           </span>
         </button>
       {/each}
@@ -172,7 +165,7 @@
 
 <style>
   .viewport {
-    --cols: 2.2em minmax(0, 1fr) 4.6em 6.2em 6.2em 5.2em;
+    --cols: minmax(0, 1fr) 8.5em 4.4em 6.6em 6.6em 5.6em;
     position: relative;
     height: min(72vh, 780px);
     overflow-y: auto;
@@ -230,13 +223,9 @@
     cursor: pointer;
   }
 
-  .row:hover {
-    background: var(--s1);
-  }
-
+  .row:hover,
   .row.on {
     background: var(--s1);
-    background: var(--s3);
   }
 
   .row > span {
@@ -266,14 +255,25 @@
     overflow-wrap: anywhere;
   }
 
-  .c-rank {
-    color: var(--ink3);
+  .c-state {
     font-size: var(--fs-13);
+    overflow-wrap: anywhere;
+  }
+
+  .dim {
+    color: var(--ink3);
   }
 
   .c-grade b {
     font: 600 var(--fs-15) / 1 var(--f-mono);
-    margin-right: 4px;
+  }
+
+  .c-grade b.word {
+    font-family: inherit;
+    font-size: var(--fs-12);
+    font-weight: 500;
+    line-height: 1.2;
+    color: var(--ink2);
   }
 
   .num {
@@ -291,18 +291,6 @@
     color: var(--ink2);
   }
 
-  .tone-up {
-    color: var(--up);
-  }
-
-  .tone-down {
-    color: var(--down);
-  }
-
-  .tone-flat {
-    color: var(--ink2);
-  }
-
   .px {
     display: contents;
   }
@@ -311,31 +299,26 @@
     display: none;
   }
 
-  /* 폰: 표 → 두 줄 카드 행(가로 스크롤 없음). 1줄 = 순위·종목(+스캔 전략)·등급점수, 2줄 = 기준가 · 현재가 · 변화율. */
+  /* 폰: 표 → 두 줄 카드 행(가로 스크롤 없음). 1줄 = 종목(+패키지)·상태·등급, 2줄 = 진입가 · 현재가 · 진입까지. */
   .narrow {
     height: min(70vh, 640px);
   }
 
   .narrow .row {
-    grid-template-columns: 2em minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     grid-template-rows: auto auto;
     row-gap: 4px;
     align-content: center;
     padding: 0 8px;
   }
 
-  .narrow .c-rank {
-    grid-row: 1 / 3;
-    align-self: start;
-    padding-top: 2px;
-  }
-
-  .narrow .c-grade {
+  .narrow .c-grade,
+  .narrow .c-state {
     align-self: start;
   }
 
   .narrow .px {
-    grid-column: 2 / 4;
+    grid-column: 1 / 4;
     grid-row: 2;
     display: flex;
     flex-wrap: wrap;
@@ -344,7 +327,7 @@
     font-size: var(--fs-13);
   }
 
-  .narrow .c-chg {
+  .narrow .c-dist {
     margin-left: auto;
   }
 

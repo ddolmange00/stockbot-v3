@@ -395,28 +395,42 @@ describe('ui.automation.v1 · ui.candidate_row.v1', () => {
     expect(parseAutomation(older).data.markets.US?.lane_status).toBeNull();
   });
 
-  it('후보 top5 = 두 시장 모두 표시 스캔 퇴역 — 행·스캔·깔때기 없이 사유(러너 발굴을 가리킨다)', () => {
+  it('후보 top5 = 시장 칸은 러너 블록뿐(③ — 구 표시 스캔의 스캔·깔때기·행·사유 없음) · 빌더 골든은 러너 블록 전이라 null', () => {
     const env = parseCandidates(raw('candidates'));
-    const kr = env.data.markets.KR!;
-    const us = env.data.markets.US!;
-    expect(kr.rows).toEqual([]);
-    expect(kr.scan).toBeNull();
-    expect(kr.funnel).toBeNull();
-    expect(kr.blank_reason).toContain('러너 발굴');
-    // 빌더 골든에는 러너 블록이 없다(서버 materializer 가 붙인다) — 키가 없으면 null.
-    expect(kr.runner).toBeNull();
-    // STR-25 S4: 미장 표시 스캔·후보 파일 퇴역 — 행·스캔·깔때기 없음, 사유는 러너 발굴을 가리킨다.
-    expect(us.rows).toEqual([]);
-    expect(us.scan).toBeNull();
-    expect(us.funnel).toBeNull();
-    expect(us.blank_reason).toContain('러너 발굴');
+    for (const m of ['KR', 'US'] as const) {
+      const c = env.data.markets[m]!;
+      // 빌더 골든에는 러너 블록이 없다(서버 materializer 가 붙인다) — 키가 없으면 null.
+      expect(c.runner).toBeNull();
+      expect(c.row_defects).toEqual([]);
+      expect(Object.keys(c)).toEqual(['runner', 'row_defects']);
+    }
+  });
+
+  it('러너 블록 = 서버 순서(최근 발굴 먼저) 그대로 · top5 자르기는 전체 수와 함께 · 행마다 등급·화면 문서', () => {
+    // 같은 러너 블록을 싣는 §17 골든의 runner 를 ③ 서버 모양(markets{KR:{runner}})으로 옮긴다 — 손으로 값을 쓰지 않는다.
+    const block = structuredClone((fixtureTopic('a', 'discoverKr') as Loose).data.runner) as Loose;
+    const runner = {
+      runtime_source: block.runtime_source,
+      lanes: block.lanes,
+      rows: block.rows.slice(0, 2),
+      blank_reason: block.blank_reason,
+      order: 'DISCOVERED_DESC',
+      rows_total_count: 3,
+      rows_truncated: true,
+    };
+    const env = parseCandidates(goldenEnvelope('ui.candidate_row.v1', 'f1a0c3e5b7d90a0c', GOLDEN_NOW.a, { data: { view: 'top5', markets: { KR: { runner }, US: {} } }, files: [] } as never));
+    const kr = env.data.markets.KR!.runner!;
+    expect(kr.order).toBe('DISCOVERED_DESC');
+    expect(kr.rows?.map((r) => r.symbol)).toEqual(['111111', '000660']);
+    expect(kr.rows_total_count).toBe(3);
+    for (const r of kr.rows ?? []) expect(r.candidate_grade === null || ['graded', 'screen', 'absent'].includes(r.candidate_grade.kind)).toBe(true);
+    expect(env.data.markets.US!.runner).toBeNull();
   });
 
   it('후보 전체(view=full, now_b)도 같은 가드', () => {
     const env = parseCandidates(goldenEnvelope('ui.candidate_row.v1', 'f1a0c3e5b7d90b0b', GOLDEN_NOW.b, candidatesFullB));
-    expect(env.data.markets.KR?.rows.length).toBe(0);
-    expect(env.data.markets.US?.rows.length).toBe(0);
-    expect(env.source.files.find((f) => f.name === 'surface_snapshot')?.status).toBe('STALE');
+    expect(env.data.markets.KR?.runner).toBeNull();
+    expect(env.data.markets.US?.runner).toBeNull();
   });
 });
 
