@@ -597,7 +597,16 @@ fn relations(b: &mut Builder, s: &Sources) {
         let label = if e.anonymous {
             format!("{} (이름 비공개)", e.name)
         } else if let Some(ticker) = &e.ticker {
-            format!("{} ({ticker})", e.name)
+            match e.resolved_by.as_deref() {
+                // The listing met by the name without its legal and domain words, uniquely.
+                Some("NORMALIZED_UNIQUE") => {
+                    format!(
+                        "{} ({ticker} · 법인·도메인 꼬리를 뗀 이름이 유일하게 일치)",
+                        e.name
+                    )
+                }
+                _ => format!("{} ({ticker})", e.name),
+            }
         } else {
             e.name.clone()
         };

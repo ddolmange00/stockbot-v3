@@ -114,6 +114,8 @@ pub struct RelationEdge {
     pub name: String,
     /// Its ticker(s), when the source resolved it to a listing.
     pub ticker: Option<String>,
+    /// How the name met its listing (US first party: `EXACT` · `NORMALIZED_UNIQUE`).
+    pub resolved_by: Option<String>,
     /// The filing does not name it (`A사`, `Customer A`).
     pub anonymous: bool,
     /// The share the filing states (12.3 = 12.3 %), when one.
@@ -504,6 +506,9 @@ fn edge_of(row: &RelationRow<'_>, attrs: &Value, available: i64) -> Option<Relat
         }
     };
     let named_by = text(&attrs["named_by"]);
+    let resolved_by = row
+        .dst_instrument_id
+        .and(text(&attrs["resolution"]["resolved_by"]));
     let naming_quote = text(&attrs["naming_quote"]);
     let group = match (
         attrs["group"]["count"].as_u64(),
@@ -589,6 +594,7 @@ fn edge_of(row: &RelationRow<'_>, attrs: &Value, available: i64) -> Option<Relat
         counterparty_id: row.dst_instrument_id.map(str::to_owned),
         name: name.unwrap_or_else(|| as_written.to_owned()),
         ticker,
+        resolved_by,
         anonymous: row.dst_node.starts_with("anonymous:"),
         share_pct,
         share_basis,
