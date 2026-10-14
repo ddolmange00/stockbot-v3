@@ -11,6 +11,7 @@
 //! | `fee` | the account's own schedule (`ShadowConfig::order_fees`: Shadow's declared, paper's contest cost schedule, live's declared) — `FeeSchedule::fill_fee` of one fill |
 //! | `broker_cash` | paper / live: the cash its execd last published, as its status file restates it (`paper_venue_status.json` / `live-execd/live_venue_status.json`); Shadow: not applicable — its limit is the ledger (`buying_power_rule`) |
 //! | `broker_limits` | live (Toss): what Toss itself states, as the broker view last read it (`data/state/toss_account.sqlite` `order_limits`, `toss_order_limits.v1`, read-only): the symbol's sellable quantity and price limits when the account holds it, the account's commission rate for the market today; paper · Shadow: not applicable |
+//! | `market_ceiling` | a `MARKET` buy only (`order_type=MARKET`, §9-3 H2 ②): it goes out as a `LIMIT` at `ask × (1 + cap)` floored onto the tick grid — `composition::human::market_ceiling` over the active `HUMAN_MANUAL` package's cap (`ActiveChaseCap`, `runtime.sqlite`'s registry, one reader for the process), the same function the runner calls. The reservation here is the collector's best ask (`live_view.v2.sqlite`) with its own instant, held to the deployment's `quote_max_age_ns` as the runner's gates hold theirs (`QUOTE_ABSENT` · `QUOTE_UNUSABLE`); the runner takes the best ask again at the tick that issues the order, so this is an estimate (`estimate: true`) — the binding ceiling is on the receipt |
 //!
 //! A cell that cannot be stated is `null` with its cause — the band's are the runner's own codes
 //! (`NO_REFERENCE_CLOSE`, `CA_UNRESOLVED`, `REFERENCE_INVALID`, `NO_FIXED_LIMIT`). Buying power is
@@ -22,6 +23,7 @@
 //! 300 s outside).
 
 use std::path::Path;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use serde_json::{Value, json};
 use stock_domain::market::MarketId;
@@ -30,17 +32,22 @@ use stock_position::Side;
 
 use super::Instrument;
 use super::chart;
+use crate::composition::human::{
+    ActiveChaseCap, HUMAN_MANUAL, HUMAN_PACKAGE_NOT_ACTIVE, QUOTE_ABSENT, QUOTE_UNUSABLE,
+    market_ceiling,
+};
 use crate::composition::plan::{
     CA_UNRESOLVED, NO_FIXED_LIMIT, NO_REFERENCE_CLOSE, REFERENCE_INVALID,
 };
 use crate::legacy_import::SourceStatus;
+use crate::legacy_import::py::rfc3339_micros;
 use crate::surface_http::blank;
 use crate::surface_http::envelope::SourceFile;
 use crate::surface_http::materializer::Store;
 use crate::surface_http::runtime::Answer;
 use crate::surface_http::runtime::Refused;
 use crate::surface_http::runtime::paper::{StatusFile, broker_cash_of, read_status_file};
-use crate::surface_http::runtime::read::fixed;
+use crate::surface_http::runtime::read::{self as runtime_read, fixed};
 
 /// `GET /api/v1/instrument/order-preview`.
 pub const ORDER_PREVIEW: &str = "ui.order_preview.v1";
@@ -58,6 +65,8 @@ pub struct Query {
     side: Side,
     price: Option<Fixed>,
     qty: Option<Fixed>,
+    /// `MARKET` or `LIMIT` (absent = not stated): a `MARKET` buy gets `market_ceiling`.
+    market: bool,
 }
 
 fn unprocessable(why: impl Into<String>) -> Refused {
@@ -122,11 +131,21 @@ impl Query {
             .map(|p| decimal(p, market.price_scale(), "price"))
             .transpose()?;
         let qty = last("qty").map(|q| decimal(q, 0, "qty")).transpose()?;
+        let market_order = match last("order_type") {
+            None | Some("LIMIT") => false,
+            Some("MARKET") => true,
+            Some(other) => {
+                return Err(unprocessable(format!(
+                    "order_type {other:?} 는 MARKET 또는 LIMIT"
+                )));
+            }
+        };
         Ok(Query {
             account,
             side,
             price,
             qty,
+            market: market_order,
         })
     }
 }
@@ -567,6 +586,174 @@ fn broker_limits(
     (block, Value::Null, Some(file(SourceStatus::Ok, None)))
 }
 
+/// One chase-cap reader for the process: the active package is compiled once, again only when
+/// it changes (de U5a — never one per request).
+fn chase_cap() -> &'static Mutex<ActiveChaseCap> {
+    static CAP: OnceLock<Mutex<ActiveChaseCap>> = OnceLock::new();
+    CAP.get_or_init(|| Mutex::new(ActiveChaseCap::default()))
+}
+
+/// A blank of a cell stated with its registered cause.
+fn cause_blank(cause: &str, text: impl Into<String>) -> Value {
+    json!({"code": "UNJUDGEABLE", "cause": cause, "text": text.into()})
+}
+
+/// The reservation a market buy's ceiling is estimated on (module doc, `market_ceiling`): the
+/// best ask and its instant, held to the deployment's quote tolerance as the runner's gates hold
+/// theirs — `Err((cause, why))`.
+fn reservation(
+    ask: Option<(Fixed, i64)>,
+    now_ns: i64,
+    max_age_ns: i64,
+) -> Result<(Fixed, i64), (&'static str, String)> {
+    let Some((ask, at)) = ask else {
+        return Err((
+            QUOTE_ABSENT,
+            "매도 1호가 없음 — 수집기 실시간 호가에 이 종목이 없음(종목을 연 동안 받는다)"
+                .to_string(),
+        ));
+    };
+    if at > now_ns {
+        return Err((
+            QUOTE_UNUSABLE,
+            "매도 1호가의 시각이 지금보다 뒤 — 시각이 맞지 않는 호가는 쓰지 않음".to_string(),
+        ));
+    }
+    let age = now_ns - at;
+    if age > max_age_ns {
+        return Err((
+            QUOTE_UNUSABLE,
+            format!(
+                "매도 1호가가 {}초 전 값 — 러너는 {}초 넘은 호가로 주문하지 않음",
+                age / 1_000_000_000,
+                max_age_ns / 1_000_000_000
+            ),
+        ));
+    }
+    Ok((ask, at))
+}
+
+/// The collector's best ask of the instrument and its instant (the quote's own time, else the
+/// book's receipt); `Ok(None)` = the cache holds no ask of it.
+fn collector_ask(
+    state_dir: &Path,
+    market: MarketId,
+    symbol: &str,
+) -> Result<Option<(Fixed, i64)>, String> {
+    let Some(reader) =
+        stock_stream::live::LiveReader::open(state_dir).map_err(|error| error.to_string())?
+    else {
+        return Ok(None);
+    };
+    let Some(stored) = reader
+        .quote(market, symbol)
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok(None);
+    };
+    let q = &stored.quote;
+    let (Some(raw), Some(at)) = (q.facts.ask, q.facts.quoted_at_ns.or(q.book_received_ns)) else {
+        return Ok(None);
+    };
+    Fixed::new(raw, q.price_scale)
+        .map(|ask| Some((ask, at)))
+        .map_err(|error| error.to_string())
+}
+
+/// The market buy's ceiling cell (module doc): `(cell, blank reason)`.
+fn ceiling_cell(
+    store: &Store,
+    market: MarketId,
+    symbol: &str,
+    max_age_ns: i64,
+    now_ns: i64,
+) -> (Value, Value) {
+    let Some(state_dir) = store.runtime_config().state_dirs.first() else {
+        return (
+            Value::Null,
+            cause_blank(
+                "LIVE_NO_STATE_DIR",
+                "러너 상태 폴더(--runtime-state)가 지정되지 않음 — 호가와 사람 주문 패키지를 찾을 곳 없음",
+            ),
+        );
+    };
+    let ask = match collector_ask(state_dir, market, symbol) {
+        Ok(ask) => ask,
+        Err(why) => {
+            return (
+                Value::Null,
+                cause_blank(
+                    "LIVE_CACHE_UNREADABLE",
+                    format!("수집기 실시간 호가를 읽지 못함 — {why}"),
+                ),
+            );
+        }
+    };
+    let (ask, at) = match reservation(ask, now_ns, max_age_ns) {
+        Ok(found) => found,
+        Err((cause, why)) => return (Value::Null, cause_blank(cause, why)),
+    };
+    let (db, conn) = runtime_read::open_checked(
+        state_dir,
+        runtime_read::RUNTIME_DB,
+        stock_domain::sqlite::RUNTIME_SCHEMA_VERSION,
+    );
+    let Some(conn) = conn else {
+        return (
+            Value::Null,
+            cause_blank(
+                "REGISTRY_UNREADABLE",
+                format!(
+                    "러너 레지스트리(runtime.sqlite)를 읽지 못함 — {}",
+                    db.reason.as_deref().unwrap_or("열지 못함")
+                ),
+            ),
+        );
+    };
+    let cap = chase_cap()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .read(&conn, now_ns);
+    let refused = |refusal: crate::composition::human::HumanRefusal| {
+        let cause = refusal
+            .cause
+            .split(':')
+            .next()
+            .unwrap_or(refusal.code)
+            .trim()
+            .to_string();
+        let text = if cause == HUMAN_PACKAGE_NOT_ACTIVE {
+            "사람 주문 패키지가 활성 상태가 아님 — 최대 체결가를 정할 수 없음".to_string()
+        } else {
+            format!("최대 체결가를 정할 수 없음 — {refusal}")
+        };
+        (Value::Null, cause_blank(&cause, text))
+    };
+    let cap_ppm = match cap {
+        Ok(cap) => cap,
+        Err(refusal) => return refused(refusal),
+    };
+    match market_ceiling(market, ask, cap_ppm) {
+        Ok(ceiling) => (
+            json!({
+                "ceiling": fixed(ceiling),
+                "cap_ppm": cap_ppm,
+                "cap_pct": f64::from(cap_ppm) / 10_000.0,
+                "package": HUMAN_MANUAL,
+                "estimate": true,
+                "basis": {
+                    "kind": "BEST_ASK",
+                    "ask": fixed(ask),
+                    "observed_at": rfc3339_micros(at.div_euclid(1_000)),
+                    "source": "수집기 실시간 호가의 매도 1호가 — 러너는 주문을 내는 판단 회차의 매도 1호가로 다시 정한다(정의는 같고 시각만 다름)",
+                },
+            }),
+            Value::Null,
+        ),
+        Err(refusal) => refused(refusal),
+    }
+}
+
 /// `ui.order_preview.v1` (module doc).
 pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us: i64) -> Answer {
     let market =
@@ -625,6 +812,22 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
     let (cash, cash_why, cash_file) = broker_cash(store, lane, &q.account, currency, now_ns);
     let (limits, limits_why, limits_file) =
         broker_limits(store, lane, market, &inst.symbol, now_us);
+    let (ceiling, ceiling_why) = if q.side == Side::Buy && q.market {
+        ceiling_cell(
+            store,
+            market,
+            &inst.symbol,
+            shadow.quote_max_age_ns(),
+            now_ns,
+        )
+    } else {
+        (
+            Value::Null,
+            blank::not_applicable(
+                "최대 체결가는 시장가 매수에만 — 지정가는 그 가격, 시장가 매도는 진짜 시장가",
+            ),
+        )
+    };
     let mut files = Vec::new();
     files.extend(cash_file);
     files.extend(limits_file);
@@ -637,6 +840,7 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
             "side": if q.side == Side::Buy { "BUY" } else { "SELL" },
             "price": q.price.map(fixed),
             "qty": q.qty.map(fixed),
+            "order_type": if q.market { "MARKET" } else { "LIMIT" },
         },
         "tick": tick,
         "tick_blank_reason": tick_why,
@@ -648,6 +852,8 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
         "broker_cash_blank_reason": cash_why,
         "broker_limits": limits,
         "broker_limits_blank_reason": limits_why,
+        "market_ceiling": ceiling,
+        "market_ceiling_blank_reason": ceiling_why,
         "buying_power_rule": "매수 금액(수량 × 가격, 시장가는 매도 1호가) ≤ 장부 현금 − 예약 — 사전 검사 11",
         "gaps": [],
     });
@@ -695,6 +901,50 @@ mod tests {
             .is_err()
         );
         assert!(Query::parse(MarketId::Kr, &pairs(&[("side", "BUY")])).is_err());
+        // order_type: MARKET asks for the ceiling; LIMIT or none does not; any other word refuses.
+        let market = |t: &str| {
+            Query::parse(
+                MarketId::Kr,
+                &pairs(&[("account", "A"), ("side", "BUY"), ("order_type", t)]),
+            )
+        };
+        assert!(market("MARKET").unwrap().market);
+        assert!(!market("LIMIT").unwrap().market);
+        assert!(market("STOP").is_err());
+    }
+
+    /// A market buy's reservation is the best ask held to the deployment's quote tolerance: none
+    /// is QUOTE_ABSENT, one older than the tolerance or dated after now is QUOTE_UNUSABLE.
+    #[test]
+    fn the_reservation_is_a_fresh_best_ask() {
+        let now = 1_800_000_000_000_000_000;
+        let ask = Fixed::new(70_000, 0).unwrap();
+        let tolerance = 30_000_000_000;
+        assert_eq!(
+            reservation(Some((ask, now - 5_000_000_000)), now, tolerance),
+            Ok((ask, now - 5_000_000_000))
+        );
+        assert_eq!(
+            reservation(None, now, tolerance).unwrap_err().0,
+            QUOTE_ABSENT
+        );
+        assert_eq!(
+            reservation(Some((ask, now - 31_000_000_000)), now, tolerance)
+                .unwrap_err()
+                .0,
+            QUOTE_UNUSABLE
+        );
+        assert_eq!(
+            reservation(Some((ask, now + 1)), now, tolerance)
+                .unwrap_err()
+                .0,
+            QUOTE_UNUSABLE
+        );
+        // de's worked example: KR 70,000 at 3 % is 72,100.
+        assert_eq!(
+            market_ceiling(MarketId::Kr, ask, 30_000).unwrap(),
+            Fixed::new(72_100, 0).unwrap()
+        );
     }
 
     /// The tick cell is the exchange grid's own answer (KRX 50,000–200,000 = 100 won).
