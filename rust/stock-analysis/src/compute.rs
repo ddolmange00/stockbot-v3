@@ -736,7 +736,7 @@ fn valuation(
         .and_then(|f| f.treasury_shares.as_ref())
         .filter(|t| market == "KR" && shares.is_some_and(|s| s - t.value > 0.0));
     let treasury_input = treasury.map(|t| {
-        json!({"kind":"STATEMENTS_TREASURY_SHARES", "field":"treasury_shares_common",
+        json!({"kind":valuation_inputs::TREASURY_KIND, "field":"treasury_shares_common",
             "value":t.value, "as_of":t.on, "source":t.source})
     });
     let ttm = basis
@@ -794,7 +794,10 @@ fn valuation(
         id.listed_shares
             .as_ref()
             .map(|(count, source, _)| match treasury {
-                Some(t) => (count - t.value, "COMMON_LISTED_LESS_TREASURY".to_owned()),
+                Some(t) => (
+                    count - t.value,
+                    valuation_inputs::LISTED_LESS_TREASURY.to_owned(),
+                ),
                 None => (
                     *count,
                     reference("shares")["shares_basis"]

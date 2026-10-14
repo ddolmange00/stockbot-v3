@@ -2564,7 +2564,18 @@ class ValuationSnapshot:
     Native 1단 계산은 지표별 원 입력을 ``input_receipt``에 보존한다. 그 경로의 연간
     PER와 최신 보고 자본 PBR는 각각 다른 기간/판본을 쓸 수 있고 receipt SHA가 묶음을
     가리킨다. Reference v1의 미보존 주식 종류를 이 계약의 검증된 shares_basis로
-    추정해 채우지 않는다. 원 입력 보존은 provider 진위/당시 가용성 증명이 아니다.
+    추정해 채우지 않는다(그때 shares_basis 는 원천 id). 원 입력 보존은 provider 진위/당시
+    가용성 증명이 아니다.
+
+    **영수증 있는 밸류에이션 = 1단 것, 검사는 Rust 한 곳(리드 6e 2026-10-14)**: 밸류에이션 수치의
+    생산자는 1단 하나이고 Python 은 그것을 읽기만 한다(``stockcore.analysis_merged`` 의 겹친 문서).
+    영수증의 해시·식별·네 지표·지표값, 시세(가격·bar 판본·통화), ``fundamentals_revision`` =
+    ``valuation_inputs:<sha>``, BPS 분모(입력 [자본, 상장주식수(, 자기주식수)] 모양·주식 종류 열거·
+    ``COMMON_LISTED_LESS_TREASURY``)는 Rust ``stock_analysis::read::document`` 가 문서를 낼 때
+    (``valuation_inputs::decode`` · ``bps_denominator``) 검사하고, 1단 문서는 두 판본을 자기 근거
+    구획에 pin 한다. 여기서는 영수증과 표시 값의 묶음(해시·시세·판본 이름·지표값)만 다시 보고,
+    주식 종류 열거·분모 입력 모양·근거 구획 pin 은 영수증 없는 구 저장본에만 적용한다 — 심층 문서에
+    겹친 1단 밸류에이션의 출처는 영수증이지 심층 문서의 근거 구획이 아니다.
     """
 
     as_of: str
@@ -2606,10 +2617,15 @@ class ValuationSnapshot:
         _finite(self.pbr_reference_deviation_pct, "valuation pbr_reference_deviation_pct")
         _finite(self.net_debt, "valuation net_debt")
         _finite(self.interest_coverage, "valuation interest_coverage")
-        if self.shares_basis is not None and self.shares_basis not in _SHARES_BASES:
+        # 영수증 있는 1단 밸류에이션의 분모 종류는 Rust 가 영수증으로 검사한다(클래스 설명).
+        if (self.input_receipt is None and self.shares_basis is not None
+                and self.shares_basis not in _SHARES_BASES):
             raise CompanyAnalysisContractError(
                 f"valuation shares_basis must be one of {sorted(_SHARES_BASES)}"
             )
+        if self.shares_basis is not None and (not isinstance(self.shares_basis, str)
+                                              or not self.shares_basis.strip()):
+            raise CompanyAnalysisContractError("valuation shares_basis must be non-empty text")
         if (self.shares_outstanding is None) != (self.shares_basis is None):
             raise CompanyAnalysisContractError(
                 "valuation shares_outstanding and shares_basis must be all present or absent"
@@ -2667,15 +2683,9 @@ class ValuationSnapshot:
                     or any(raw["metrics"][name]["value"] != getattr(self, name)
                            for name in ("per", "pbr", "bps", "eps"))):
                 raise CompanyAnalysisContractError("valuation outcome differs from original receipt")
-            if self.bps is not None:
-                nodes = raw["metrics"]["bps"]["inputs"]
-                if (len(nodes) != 2 or not isinstance(nodes[1], dict)
-                        or nodes[1].get("field") != "listed_shares"
-                        or nodes[1].get("value") != self.shares_outstanding
-                        or nodes[1].get("shares_basis") != self.shares_basis):
-                    raise CompanyAnalysisContractError("valuation used shares differ from original receipt")
-                _finite(nodes[1].get("value"), "valuation receipt shares")
-            elif self.shares_outstanding is not None or self.shares_basis is not None:
+            # BPS 분모(입력 모양·자기주식 차감·종류)는 Rust ``valuation_inputs::bps_denominator``.
+            if self.bps is None and (self.shares_outstanding is not None
+                                     or self.shares_basis is not None):
                 raise CompanyAnalysisContractError("valuation receipt has no BPS share denominator")
         # 소스 라벨은 그 지표가 있을 때만 의미를 가진다 — 값 없이 라벨만 남기면 거짓 provenance 다.
         if self.bps_source is not None and self.bps is None:
@@ -4871,13 +4881,16 @@ class CompanyAnalysis:
                 if (valuation_input["market"] != self.identity.market
                         or valuation_input["instrument_id"] != self.identity.symbol):
                     raise CompanyAnalysisContractError("valuation input receipt belongs to another instrument")
-            # 파생값도 입력 provenance 로 잠근다 — pin 안 된 가격/재무에서 나온 PER 은 거부.
-            _require_revision(
-                self.valuation.price_revision, ("price_supply", "price_bars"), "valuation price"
-            )
-            _require_revision(
-                self.valuation.fundamentals_revision, ("fundamentals",), "valuation fundamentals"
-            )
+            else:
+                # 파생값도 입력 provenance 로 잠근다 — pin 안 된 가격/재무에서 나온 PER 은 거부.
+                # 영수증 있는 1단 밸류에이션의 provenance 는 영수증이다(ValuationSnapshot 설명).
+                _require_revision(
+                    self.valuation.price_revision, ("price_supply", "price_bars"), "valuation price"
+                )
+                _require_revision(
+                    self.valuation.fundamentals_revision, ("fundamentals",),
+                    "valuation fundamentals",
+                )
         if self.technicals is not None:
             # 파생 지표도 입력 provenance 로 잠근다 — pin 안 된 가격 bar 에서 나온 ATR/RSI 는 거부.
             _require_revision(
