@@ -337,6 +337,19 @@
     return market && symbol ? analysisPath(market, symbol, t) : null;
   }
 
+  /** 머리 분류 이름(G10) — 백엔드 한국어 이름(국장 = KIS 이름, 미장 = 선언 매핑), 없으면 생산자 분류 원문과 그 이유(툴팁). */
+  function className(key: 'sector' | 'industry'): { text: string; tip: string | null } | null {
+    const raw = field(identity, key);
+    if (typeof raw !== 'string') return null;
+    const ko = field(identity, `${key}_name`);
+    if (typeof ko === 'string') return { text: ko, tip: ko !== raw ? `분류 원문 ${raw}` : null };
+    const why = field(identity, `${key}_name_blank_reason`);
+    return { text: raw, tip: typeof why === 'string' ? why : null };
+  }
+
+  const sectorName = $derived(className('sector'));
+  const industryName = $derived(className('industry'));
+
   function openSector(e: Event) {
     if (mkt && typeof field(identity, 'sector') === 'string') {
       overlays.open('modal', { type: 'sector', market: mkt, sector: field(identity, 'sector') as string }, { returnFocus: e.currentTarget as HTMLElement });
@@ -399,10 +412,10 @@
           {/if}
           <span class="code mono">{symbol}</span>
           {#if field(identity, 'corp_class')}<span class="exch"><Term domain="exchange" code={field(identity, 'corp_class') as string} /></span>{/if}
-          {#if typeof field(identity, 'sector') === 'string'}
-            <button type="button" class="chip" onclick={openSector}>{field(identity, 'sector')}</button>
+          {#if sectorName}
+            <button type="button" class="chip" onclick={openSector} use:tip={sectorName.tip}>{sectorName.text}</button>
           {/if}
-          {#if typeof field(identity, 'industry') === 'string'}<span class="alt">{field(identity, 'industry')}</span>{/if}
+          {#if industryName}<span class="alt" use:tip={industryName.tip}>{industryName.text}</span>{/if}
           {#if ref !== 'pending' && ref && altName(ref)}<span class="alt">{altName(ref)}</span>{/if}
           {#if ref === null && !displayName}<span class="note">{dictFailure ?? '종목 사전에 없음'}</span>{/if}
         </p>
@@ -557,7 +570,7 @@
             <BusinessFacts overview={overviewBody} financials={finBody} />
             {#if relBody}
               <p class="line">
-                {relBody.sector.sector ?? '섹터 없음'}{relBody.sector.industry ? ` · ${relBody.sector.industry}` : ''}
+                <span use:tip={sectorName?.tip ?? null}>{sectorName?.text ?? relBody.sector.sector ?? '섹터 없음'}</span>{#if industryName}<span use:tip={industryName.tip}> · {industryName.text}</span>{:else if relBody.sector.industry} · {relBody.sector.industry}{/if}
                 {#if relBody.sector.sector_rank !== null}<span class="dim"> · 섹터 안 시총 {relBody.sector.sector_rank} / {relBody.sector.sector_peer_count ?? '—'}{relBody.sector.rank_asof ? ` (${relBody.sector.rank_asof})` : ''}</span>{:else if relBody.sector.rank_blank_reason}<span class="dim" use:tip={relBody.sector.rank_blank_reason}> · 섹터 안 순위 없음</span>{/if}
                 <a class="more" href={router.href(analysisPath(mkt, symbol, 'market'))}>섹터 안 자리 · 상대강도 →</a>
               </p>

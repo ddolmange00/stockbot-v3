@@ -40,6 +40,8 @@ use sha2::{Digest, Sha256};
 use super::Instrument;
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::{fromisoformat_utc, kst_date, normalized_date, rfc3339_micros};
+use crate::surface_http::atlas::sources::Watched;
+use crate::surface_http::atlas::taxonomy::{Taxonomy, parse_taxonomy};
 use crate::surface_http::blank;
 use crate::surface_http::briefing::{NameIndex, passthrough, utc_time};
 use crate::surface_http::envelope::SourceFile;
@@ -1396,6 +1398,92 @@ fn identity_json(doc: &Doc<'_>) -> Value {
     out
 }
 
+/// Why the head has no US Korean names when the declared mapping is absent.
+const TAXONOMY_ABSENT: &str =
+    "선언 매핑 파일 없음(config/atlas_taxonomy.v1.json) — 미장 섹터·세부 업종의 한국어 이름을 정할 수 없음";
+
+/// One watched taxonomy slot per repository root.
+type TaxonomySlots = std::sync::Mutex<BTreeMap<std::path::PathBuf, Watched<Taxonomy>>>;
+
+/// The declared taxonomy the head's US names read — one slot per repository root for the
+/// process: a stat per request, parsed again only when the file changed (the atlas keeps its
+/// own slot of the same file for the 관계망).
+fn taxonomy_slots() -> &'static TaxonomySlots {
+    static SLOTS: std::sync::OnceLock<TaxonomySlots> = std::sync::OnceLock::new();
+    SLOTS.get_or_init(|| std::sync::Mutex::new(BTreeMap::new()))
+}
+
+/// `sector_name` · `industry_name` of the head (G10, 정민님 문제 11): KR = the KIS names
+/// `sector` · `industry` already are; US = the declared Korean names of the NASDAQ screener
+/// labels (`config/atlas_taxonomy.v1.json` sectors and `us_industries`). The labels stay as the
+/// producer wrote them (the sector modal keys on them); a name that cannot be given is `null`
+/// with its reason. Returns the taxonomy's `source.files` entry (US only).
+fn sector_names(root: &Path, market: &str, head: &mut Map<String, Value>) -> Option<SourceFile> {
+    let label = |key: &str| head.get(key).and_then(Value::as_str).map(str::to_string);
+    let (sector, industry) = (label("sector"), label("industry"));
+    if market != "US" {
+        for (key, value) in [("sector_name", sector), ("industry_name", industry)] {
+            if value.is_none() {
+                head.insert(
+                    format!("{key}_blank_reason"),
+                    blank::not_applicable(
+                        "국장 이름 = KIS 분류 이름 그대로 — 분류 칸이 비어 이름도 없음(그 칸의 사유 참조)",
+                    ),
+                );
+            }
+            head.insert(key.into(), json!(value));
+        }
+        return None;
+    }
+    let mut slots = taxonomy_slots().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let slot = slots
+        .entry(root.to_path_buf())
+        .or_insert_with(|| Watched::new("atlas_taxonomy", "config/atlas_taxonomy.v1.json"));
+    slot.poll(root, parse_taxonomy);
+    let file = slot.file(TAXONOMY_ABSENT);
+    let tax = slot.outcome.loaded();
+    let absent = slot.blank(TAXONOMY_ABSENT);
+    let names = [
+        (
+            "sector_name",
+            sector.as_deref().map(|l| (l, tax.and_then(|t| t.us_sector_name(l)), "섹터(sectors)")),
+        ),
+        (
+            "industry_name",
+            industry.as_deref().map(|l| (l, tax.and_then(|t| t.us_industry_name(l)), "세부 업종(us_industries)")),
+        ),
+    ];
+    for (key, found) in names {
+        let (value, why) = match found {
+            Some((_, Some(name), _)) => (json!(name), None),
+            Some((l, None, list)) => (
+                Value::Null,
+                Some(match &absent {
+                    Some(reason) => blank::unjudgeable(
+                        format!("스크리너 이름 {l} 의 한국어 이름을 정할 수 없음 — {reason}"),
+                        "config/atlas_taxonomy.v1.json",
+                        "읽지 못함",
+                    ),
+                    None => blank::unjudgeable(
+                        format!("선언 매핑 {list} 에 스크리너 이름 {l} 이 없음 — 스크리너 이름 그대로 보임"),
+                        "config/atlas_taxonomy.v1.json",
+                        "선언 없음",
+                    ),
+                }),
+            ),
+            None => (
+                Value::Null,
+                Some(blank::not_applicable("스크리너 분류가 비어 이름도 없음(그 칸의 사유 참조)")),
+            ),
+        };
+        if let Some(why) = why {
+            head.insert(format!("{key}_blank_reason"), why);
+        }
+        head.insert(key.into(), value);
+    }
+    Some(file)
+}
+
 /// The analysis' head; `stage1_why` = why `stage1` is `null` ([`stage1_reason`]).
 fn meta_json(doc: &Doc<'_>, stage1_why: &Value) -> Value {
     let mut out = json!({
@@ -2248,7 +2336,7 @@ fn read_with(
         Some(doc) => Stored::Loaded(doc),
         None => stored,
     };
-    let (analysis, identity, mut body_value, missing_why) = match &stored {
+    let (analysis, mut identity, mut body_value, missing_why) = match &stored {
         Stored::Loaded(map) => {
             let doc = Doc::new(map);
             let extras = match section {
@@ -2339,6 +2427,10 @@ fn read_with(
         let (value, source) = super::selection::read(root, inst, now_ns);
         body.insert("selection_quality".into(), value);
         files.push(source);
+    }
+    // Korean sector and industry names (G10) beside the producer's labels.
+    if let Some(head) = identity.as_object_mut() {
+        files.extend(sector_names(root, inst.market, head));
     }
     let mut data = json!({
         "market": inst.market,
