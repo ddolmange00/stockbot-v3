@@ -5,7 +5,9 @@
 //! [`PublicHttp::get_text`]: a call carries only its URL, its query and, for a POST, its JSON
 //! body. [`PublicHttp::get_json_keyed`] is the one call that carries a producer API key (the
 //! desk's market-data axes: Naver, DART, Finnhub, FRED); its errors name a status or a transport
-//! kind, never the query or a header. One client (one connection pool) serves a run. A failure is a [`PublicHttpError`] whose
+//! kind, never the query or a header. [`PublicHttp::post_keyed`] is the one POST that carries a
+//! credential, in its URL path (the owner-request notice's Telegram bot token): its errors name a
+//! status or a transport kind, never the URL, and its answer is not read. One client (one connection pool) serves a run. A failure is a [`PublicHttpError`] whose
 //! [`PublicHttpError::kind`] names the failure as the Python desk axes name the `httpx`
 //! exception they caught (`type(exc).__name__` in their blank reasons), so a reason reads the
 //! same whichever process collected it.
@@ -174,6 +176,40 @@ impl PublicHttp {
             request = request.header(*name, *value);
         }
         Self::answer(request.send().await).await
+    }
+
+    /// `POST url` with the JSON `body` within `timeout`: a 2xx answer is success, its body is not
+    /// read. The one POST that may carry a credential in the URL's path (a bot token): no error
+    /// names the URL ([`reqwest::Error::without_url`], status code only) and the answer is never
+    /// parsed or kept.
+    ///
+    /// # Errors
+    ///
+    /// A transport failure, a non-2xx status (`HTTPStatusError`).
+    pub async fn post_keyed(
+        &self,
+        url: &str,
+        body: &Value,
+        timeout: Duration,
+    ) -> Result<(), PublicHttpError> {
+        let response = self
+            .client
+            .post(url)
+            .timeout(timeout)
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .map_err(transport)?;
+        let status = response.status();
+        if status.is_success() {
+            Ok(())
+        } else {
+            Err(PublicHttpError {
+                kind: "HTTPStatusError",
+                detail: format!("status {}", status.as_u16()),
+            })
+        }
     }
 
     async fn body(
