@@ -18,6 +18,7 @@ from stockbot.analysis.analysis_refresh_universe import (
     desk_demand_symbols,
     refresh_plan,
     stored_states,
+    stored_states_of,
     turnover_rank,
     us_common_symbols,
 )
@@ -71,6 +72,14 @@ def test_a_section_stored_as_not_configured_marks_the_retired_path() -> None:
     assert states["000150"].retired_sections == ("consensus",)
     assert states["005930"].retired_sections == ()
     assert "BAD" not in states  # unreadable = refreshed as missing, never trusted
+
+    # The same states from the lake reader's rows (the documents never reach Python).
+    rows = [
+        {"symbol": "000150", "pit_cutoff": retired["pit_cutoff"], "sections": retired["evidence"]["sections"]},
+        {"symbol": "005930", "pit_cutoff": current["pit_cutoff"], "sections": current["evidence"]["sections"]},
+        {"symbol": "BAD", "pit_cutoff": "", "sections": None},
+    ]
+    assert stored_states_of(rows) == states
 
 
 def test_desk_demand_is_the_owners_recent_requests_newest_first(tmp_path) -> None:

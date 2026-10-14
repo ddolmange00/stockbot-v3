@@ -603,6 +603,79 @@ fn convert_carries_the_json_files_and_the_first_layout_then_verifies() {
 /// map `latest` gives — each instrument's newer revision over its older one, every instrument in
 /// its own bucket once.
 #[test]
+fn states_are_the_current_analyses_sections_without_the_documents() {
+    let t = Temp::new("states");
+    let lake = t.lake();
+    let with_sections = |symbol: &str, id: &str, pit: &str, reason: &str| {
+        serde_json::to_string(&json!({
+            "schema_version": "company_analysis.v1",
+            "analysis_id": id,
+            "revision": "company_analysis:test.v1",
+            "pit_cutoff": pit,
+            "identity": {"market": "US", "symbol": symbol, "name": symbol},
+            "evidence": {"sections": [
+                {"section": "fundamentals", "source": "sec_edgar_companyfacts", "blank_reason": null},
+                {"section": "fund_holdings", "source": "sec_nport", "blank_reason": reason},
+                {"section": 7},
+            ]},
+        }))
+        .unwrap()
+    };
+    deep::put(
+        &lake,
+        "US",
+        vec![
+            with_sections(
+                "AAPL",
+                "a1",
+                "2026-09-01T20:00:00+00:00",
+                "provider not configured",
+            ),
+            doc("US", "MSFT", "m1", "2026-09-01T20:00:00+00:00"),
+        ],
+        "test",
+        SECOND,
+    )
+    .unwrap();
+    deep::put(
+        &lake,
+        "US",
+        vec![with_sections("AAPL", "a2", "2026-09-02T20:00:00+00:00", "")],
+        "test",
+        2 * SECOND,
+    )
+    .unwrap();
+    let states = deep::states(&lake, "US").unwrap();
+    let symbols: Vec<&str> = states.iter().map(|s| s.symbol.as_str()).collect();
+    assert_eq!(symbols, ["AAPL", "MSFT"]);
+    let aapl = &states[0];
+    assert_eq!(aapl.analysis_id, "a2", "the current analysis");
+    assert_eq!(aapl.pit_cutoff, "2026-09-02T20:00:00+00:00");
+    assert_eq!(aapl.written_at_ns, 2 * SECOND);
+    let sections = aapl.sections.as_ref().expect("an object");
+    assert_eq!(sections.len(), 3);
+    assert_eq!(sections[0].section.as_deref(), Some("fundamentals"));
+    assert_eq!(
+        sections[0].source.as_deref(),
+        Some("sec_edgar_companyfacts")
+    );
+    assert_eq!(sections[0].blank_reason, None);
+    assert_eq!(sections[1].blank_reason.as_deref(), Some(""));
+    assert_eq!(
+        sections[2].section.as_deref(),
+        Some("7"),
+        "a non-string as its JSON"
+    );
+    assert_eq!(
+        states[1].sections,
+        Some(Vec::new()),
+        "no evidence = no sections"
+    );
+    assert_eq!(deep::section_states("[1, 2]"), None, "not an object");
+    assert_eq!(deep::section_states("{"), None);
+}
+
+#[test]
 fn bucket_and_symbol_reads_are_latest_in_parts() {
     let t = Temp::new("parts");
     let lake = t.lake();
