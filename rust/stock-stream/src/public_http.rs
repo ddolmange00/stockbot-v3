@@ -176,6 +176,27 @@ impl PublicHttp {
         Self::answer(request.send().await).await
     }
 
+    /// `GET url?params` within `timeout` with a producer key in the query: the bytes of a 2xx
+    /// answer (DART's `corpCode.xml` ZIP, desk `kr_earnings`). As [`PublicHttp::get_json_keyed`],
+    /// no error names the URL's query.
+    ///
+    /// # Errors
+    ///
+    /// A transport failure, a non-2xx status (`HTTPStatusError`).
+    pub async fn get_bytes_keyed(
+        &self,
+        url: &str,
+        params: &[(&str, &str)],
+        timeout: Duration,
+    ) -> Result<Vec<u8>, PublicHttpError> {
+        let url = if params.is_empty() {
+            url.to_owned()
+        } else {
+            format!("{url}?{}", crate::rest::query(params))
+        };
+        Self::body(self.client.get(&url).timeout(timeout).send().await).await
+    }
+
     async fn body(
         sent: Result<reqwest::Response, reqwest::Error>,
     ) -> Result<Vec<u8>, PublicHttpError> {

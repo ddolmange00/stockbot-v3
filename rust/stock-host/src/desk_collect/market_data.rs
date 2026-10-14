@@ -13,6 +13,21 @@
 //! file or store the Rust desk reads (`legacy_import::desk_projection`, `surface_http::atlas`), the
 //! same JSON value the Python axis wrote ([`write_json`]: two-space indent, non-ASCII kept, a
 //! trailing newline, written then renamed).
+//!
+//! # The axes (the Python coordinator's order)
+//!
+//! | axis | cadence | writes (below the state directory) | module |
+//! |---|---|---|---|
+//! | `us_market_brief` | 5 min | `us_market_brief.json` | [`super::us_market_brief`] |
+//! | `kr_market_news` | 5 min | `kr_market_news.json` | [`super::kr_market_news`] |
+//! | `kr_earnings` | 5 min | `kr_earnings_calendar.json` | [`super::kr_earnings`] |
+//! | `public_figures` | 10 min | `public_figure_posts.sqlite3` | [`super::public_figures`] |
+//! | `open_gap_forecast` | 5 min | `open_gap_forecast.json` | [`open_gap_forecast`] |
+//! | `linked_ideas` | 5 min | `linked_ideas.json` | [`linked_ideas`] |
+//!
+//! The keyed axes read their producer keys ([`super::producer`]); `kr_earnings` reads the
+//! runner's deployments (`--runtime-state` / `--shadow-config`), `public_figures` and
+//! `linked_ideas` the config directory's registries.
 
 use std::path::{Path, PathBuf};
 
@@ -22,10 +37,18 @@ use serde_json::{Map, Value, json};
 use super::clock::iso_utc;
 use super::health::SourceHealth;
 use super::{DeskContext, DeskError, PublicJson};
+use crate::legacy_import::py::{py_str, truthy};
 
 /// The market-data axes this process runs, in the Python coordinator's order, with their
 /// cadence (`_SOURCE_CADENCE_SECONDS`).
-pub const MARKET_DATA_AXES: [(&str, i64); 2] = [("open_gap_forecast", 300), ("linked_ideas", 300)];
+pub const MARKET_DATA_AXES: [(&str, i64); 6] = [
+    ("us_market_brief", 300),
+    ("kr_market_news", 300),
+    ("kr_earnings", 300),
+    ("public_figures", 600),
+    ("open_gap_forecast", 300),
+    ("linked_ideas", 300),
+];
 
 /// `open_gap_forecast.json` below the state directory.
 pub const OPEN_GAP_FORECAST_FILE: &str = "open_gap_forecast.json";
@@ -51,6 +74,25 @@ impl AxisOutcome {
             status: status.into(),
             row_count,
         }
+    }
+
+    /// The coordinator's reading of an axis' returned value (`isolate`):
+    /// `str(result.get("status") or "OK").upper()` and an integer `row_count`; a value that is
+    /// not a dict (`None` included) is `OK` without a count.
+    pub fn of_result(result: Option<&Value>) -> AxisOutcome {
+        let Some(Value::Object(result)) = result else {
+            return AxisOutcome::new("OK", None);
+        };
+        let status = match result.get("status") {
+            Some(status) if truthy(status) => py_str(status).to_uppercase(),
+            _ => "OK".to_owned(),
+        };
+        let row_count = match result.get("row_count") {
+            Some(Value::Number(count)) => count.as_i64(),
+            Some(Value::Bool(flag)) => Some(i64::from(*flag)),
+            _ => None,
+        };
+        AxisOutcome::new(status, row_count)
     }
 }
 
@@ -214,6 +256,10 @@ async fn run_axis<H: PublicJson, A>(
 ) -> Result<AxisOutcome, String> {
     let state_dir: PathBuf = ctx.state_dir.clone();
     match name {
+        "us_market_brief" => super::us_market_brief::us_market_brief(ctx, now).await,
+        "kr_market_news" => super::kr_market_news::kr_market_news(ctx, now).await,
+        "kr_earnings" => super::kr_earnings::kr_earnings(ctx, now).await,
+        "public_figures" => super::public_figures::public_figures(ctx, now).await,
         "open_gap_forecast" => open_gap_forecast(&state_dir, now),
         "linked_ideas" => {
             if ctx.config_dir.as_os_str().is_empty() {

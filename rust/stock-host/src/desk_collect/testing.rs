@@ -24,6 +24,11 @@ pub struct FakeHttp {
     pub posts: BTreeMap<(String, String), Result<Value, &'static str>>,
     /// URL → text body (feeds), or the failure's exception name.
     pub texts: BTreeMap<String, Result<String, &'static str>>,
+    /// `url?name=value` → a keyed call's answer, matched on the call's parameters in order before
+    /// [`FakeHttp::answers`] (one URL answering per symbol or query: Naver, DART, Finnhub).
+    pub by_query: BTreeMap<String, Result<Value, &'static str>>,
+    /// URL → a keyed binary answer (the DART `corpCode.xml` ZIP), or the failure's exception name.
+    pub bytes: BTreeMap<String, Result<Vec<u8>, &'static str>>,
     /// Every call made, `GET url?query` / `POST url body`.
     pub calls: Arc<Mutex<Vec<String>>>,
 }
@@ -120,7 +125,36 @@ impl PublicJson for FakeHttp {
                 names.join(",")
             ));
         }
-        let answer = Self::answer(self.answers.get(url), url);
+        let found = params
+            .iter()
+            .find_map(|(name, value)| self.by_query.get(&format!("{url}?{name}={value}")))
+            .or_else(|| self.answers.get(url));
+        let answer = Self::answer(found, url);
+        async move { answer }
+    }
+
+    /// A keyed binary call answers from [`FakeHttp::bytes`]; recorded as `BYTES url?keys`.
+    fn get_bytes_keyed(
+        &self,
+        url: &str,
+        params: &[(&str, &str)],
+        _timeout: Duration,
+    ) -> impl std::future::Future<Output = Result<Vec<u8>, PublicHttpError>> + Send {
+        let keys: Vec<&str> = params.iter().map(|(k, _)| *k).collect();
+        if let Ok(mut calls) = self.calls.lock() {
+            calls.push(format!("BYTES {url}?{}", keys.join("&")));
+        }
+        let answer = match self.bytes.get(url) {
+            Some(Ok(body)) => Ok(body.clone()),
+            Some(Err(kind)) => Err(PublicHttpError {
+                kind,
+                detail: url.to_owned(),
+            }),
+            None => Err(PublicHttpError {
+                kind: "ConnectError",
+                detail: format!("no recorded bytes for {url}"),
+            }),
+        };
         async move { answer }
     }
 }
@@ -203,6 +237,38 @@ pub fn context_in(
         stock_data::calendar::UsRuleCalendar::nyse("desk-test").ok(),
         Arc::new(move || at),
     )
+}
+
+/// Producer keys holding `pairs`, read from a temporary env file as the CLI reads them
+/// ([`super::producer::ProducerKeys::read`]); fake values only.
+pub fn producer_keys(pairs: &[(&str, &str)]) -> super::producer::ProducerKeys {
+    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "stock-host-desk-producer-{}-{}.env",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let text: String = pairs
+        .iter()
+        .map(|(name, value)| format!("{name}={value}\n"))
+        .collect();
+    std::fs::write(&path, text).expect("a producer env file");
+    let keys = super::producer::ProducerKeys::read(&path);
+    let _ = std::fs::remove_file(&path);
+    keys
+}
+
+/// A fresh directory path below the temporary directory (not created).
+pub fn scratch_dir(tag: &str) -> PathBuf {
+    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    std::env::temp_dir().join(format!(
+        "stock-host-desk-{tag}-{}-{}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ))
 }
 
 /// `actual` equals `expected` as JSON values; on a difference, both printed.

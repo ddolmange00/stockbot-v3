@@ -4,8 +4,12 @@
 //! stock-surface desk-collect --observe-dir <data/observe> --state-dir <data/state>
 //!     --config-dir <repo config> [--producer-env-file <producer env file>]
 //!     [--env-file <quote env file> --token-cache-dir <the running collector's cache dir>]
-//!     [--rest-rate 8]
+//!     [--rest-rate 8] [--runtime-state <runner state dir> --shadow-config <file> ...]
 //! ```
+//!
+//! `--runtime-state` / `--shadow-config` are given in pairs, in order (the Python desk job's
+//! flags): each Rust runner deployment whose held KR symbols (`runtime.sqlite`, read-only) head
+//! the `kr_earnings` symbols ([`super::kr_earnings`]); a count mismatch is a usage error.
 //!
 //! One run: the due network axes fetched and published to `<observe-dir>/desk_sections.sqlite`,
 //! then the due market-data axes ([`super::market_data`]) written below `<state-dir>`; one JSON
@@ -48,6 +52,12 @@ pub struct DeskCollectArgs {
     pub config_dir: PathBuf,
     /// `--producer-env-file`: the producer keys of the market-data axes; `None` = none.
     pub producer_env_file: Option<PathBuf>,
+    /// `--runtime-state` (repeatable): the Rust runner's state directories (`runtime.sqlite`,
+    /// read-only) whose held KR symbols head `kr_earnings`, paired in order with
+    /// [`DeskCollectArgs::shadow_config`].
+    pub runtime_state: Vec<PathBuf>,
+    /// `--shadow-config` (repeatable): that deployment's `shadow_config.v1` (instrument → code).
+    pub shadow_config: Vec<PathBuf>,
 }
 
 impl DeskCollectArgs {
@@ -73,6 +83,16 @@ impl DeskCollectArgs {
                 "--producer-env-file" => {
                     parsed.producer_env_file = Some(PathBuf::from(value("--producer-env-file")?));
                 }
+                "--runtime-state" => {
+                    parsed
+                        .runtime_state
+                        .push(PathBuf::from(value("--runtime-state")?));
+                }
+                "--shadow-config" => {
+                    parsed
+                        .shadow_config
+                        .push(PathBuf::from(value("--shadow-config")?));
+                }
                 "--env-file" => parsed.env_file = Some(PathBuf::from(value("--env-file")?)),
                 "--token-cache-dir" => {
                     parsed.token_cache_dir = Some(PathBuf::from(value("--token-cache-dir")?));
@@ -95,6 +115,11 @@ impl DeskCollectArgs {
         parsed.observe_dir = observe.ok_or_else(|| usage("--observe-dir is required".into()))?;
         parsed.state_dir = state.ok_or_else(|| usage("--state-dir is required".into()))?;
         parsed.config_dir = config.ok_or_else(|| usage("--config-dir is required".into()))?;
+        if parsed.runtime_state.len() != parsed.shadow_config.len() {
+            return Err(usage(
+                "--runtime-state and --shadow-config must be given in pairs".into(),
+            ));
+        }
         if parsed.env_file.is_some() && parsed.token_cache_dir.is_none() {
             return Err(usage(
                 "--token-cache-dir is required with --env-file: the app key's token is shared \
@@ -159,6 +184,12 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
         if let Some(path) = &args.producer_env_file {
             ctx.producer = super::producer::ProducerKeys::read(path);
         }
+        ctx.runtime_deployments = args
+            .runtime_state
+            .iter()
+            .zip(&args.shadow_config)
+            .map(|(state, config)| (state.clone(), vec![config.clone()]))
+            .collect();
         let store = DeskStore::in_observe_dir(&args.observe_dir);
         let (receipt, fetched) = super::run_desk_collect(&mut ctx, &store).await?;
         let market_data = super::market_data::run_market_data(&mut ctx).await?;
@@ -237,5 +268,27 @@ mod tests {
         let producer = with(&["--producer-env-file", "p"]).expect("parsed");
         assert_eq!(producer.producer_env_file, Some(PathBuf::from("p")));
         assert!(with(&["--rest-rate", "40"]).is_err());
+        let runner = with(&[
+            "--runtime-state",
+            "s1",
+            "--shadow-config",
+            "c1",
+            "--runtime-state",
+            "s2",
+            "--shadow-config",
+            "c2",
+        ])
+        .expect("parsed");
+        assert_eq!(
+            (runner.runtime_state, runner.shadow_config),
+            (
+                vec![PathBuf::from("s1"), PathBuf::from("s2")],
+                vec![PathBuf::from("c1"), PathBuf::from("c2")]
+            )
+        );
+        assert!(
+            with(&["--runtime-state", "s1"]).is_err(),
+            "pairs must match in count"
+        );
     }
 }
