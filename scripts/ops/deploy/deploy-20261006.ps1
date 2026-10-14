@@ -75,7 +75,18 @@
                   replaced) only with -RegisterLiveTask, in an interactive Administrator session: schtasks /Create
                   /XML ... /RU <account> /RP * prompts for that account's password itself - this script never reads,
                   stores or passes one. A Disabled task (a rollback disables it) is enabled again. stockctl adopts the
-                  process the task starts; it is started and stopped only through the task
+                  process the task starts; it is started and stopped only through the task.
+                  With [deployment] isolated_service_identity = true ([[live]] forces it; owner decision 7, 2026-10-15)
+                  the Shadow / paper execd runs as its own account too: the same ACL pass runs with or without [[live]]
+                  (the paper account - host_deployment.json's paper_identity pin, identities.execd_sid - read+execute
+                  on bin and deploy, read on the files of state, modify on state\paper-execd and its token caches,
+                  read on the lakes it reads), each [[paper]] env_file must be a copy readable by that account, SYSTEM
+                  and Administrators alone (a reader beside them, or none for the account, stops the step; an absent
+                  file is a WARNING - PAPER_ENV_MISSING), and its task "\STOCK\STOCK Paper execd" must be the one
+                  deploy init rendered (C:\stock\deploy\paper_execd_task.xml), checked like the live one; it is
+                  registered only with -RegisterPaperTask (interactive Administrator session, /RP *). It is stopped
+                  only through stockctl (its control pipe; schtasks /End is stockctl's own last resort) - a rollback,
+                  with no paper holding, ends and disables its task
     o  package    [Shadow] the -PackageSet packages ACTIVE (absent: the release 2026-10-13 set - S04 1.6.0, S04R 1.1.0,
                   S03S 1.2.0, S06 1.1.0, S09 1.1.0, S10 1.1.0, S11 1.0.0, S07/S08 1.0.0 - lead 46 2026-10-13;
                   -PackageStrategy@-PackageVersion: a set of one) and
@@ -135,7 +146,8 @@
   desk_sections and desk_collect off -> desk stop -> stockctl stop (audited human
   pipe, re-issued every 15 s while a stack process lives) -> DB restore from this run's backup, each file where it was
   backed up from (a backup taken before step p's move restores execution.sqlite into state, and execd's own
-  state\paper-execd goes aside with the post-deploy files) -> the files of
+  state\paper-execd goes aside with the post-deploy files; the live and the isolated paper execd's tasks ended and
+  disabled) -> the files of
   -RollbackArchive (default archive-20261005: the 09-29 release as it served until 2026-10-04 - the generations
   this run's backup holds) -> its tasks as it holds them, re-registered from its XML (surface_refresh back,
   desk_sections and desk_collect absent) -> m and n
@@ -290,7 +302,10 @@ param(
     [string]$UsUniverseFallback = 'C:/Users/ddolm/orca/stockbot-v3/python/stockbot_io/universe/us_legacy_chart_series.v1.json',
     # Step p: register (or replace) the live execd's task from the rendered XML when it is missing or differs. Interactive
     # Administrator session only: schtasks prompts for the live account's password; nothing here handles it.
-    [switch]$RegisterLiveTask
+    [switch]$RegisterLiveTask,
+    # Step p: the same for the isolated paper execd's task (owner decision 7: isolated_service_identity = true) - the
+    # paper account's password is typed into schtasks's own prompt.
+    [switch]$RegisterPaperTask
 )
 
 $ErrorActionPreference = 'Stop'
@@ -359,6 +374,17 @@ $DeployFiles = @('boot.json', 'shadow_config.json', 'host_deployment.json', 'sto
 $TaskLiveExecd = @{ Path = '\STOCK\'; Name = 'STOCK Live execd' }
 $LiveTaskXml = Join-Path $DeployDir 'live_execd_task.xml'
 if ($LiveDeclared) { $DeployFiles += 'live_execd_task.xml' }
+# Owner decision 7 (2026-10-15): with [deployment] isolated_service_identity = true ([[live]] forces it) the Shadow /
+# paper execd runs as its own Windows account (identities.execd_sid): its scheduled task starts it, registered once from
+# deploy init's paper_execd_task.xml (step p), and stockctl adopts it (stockctl.toml [execd_task]: run/end through the
+# task, control pipe). It is stopped only through stockctl - its control pipe, schtasks /End as stockctl's own last
+# resort; a rollback (no paper holding, its step 0) ends and disables its task. Without the isolation execd is spawned
+# by stockctl exactly as before and nothing here touches a paper task.
+$IsolatedDeclared = (Test-Path -LiteralPath $OperatorToml) -and
+                    [regex]::IsMatch((Get-Content -Raw -LiteralPath $OperatorToml), '(?m)^\s*isolated_service_identity\s*=\s*true\b')
+$TaskPaperExecd = @{ Path = '\STOCK\'; Name = 'STOCK Paper execd' }
+$PaperTaskXml = Join-Path $DeployDir 'paper_execd_task.xml'
+if ($IsolatedDeclared) { $DeployFiles += 'paper_execd_task.xml' }
 $ServiceImages = @('stockctl.exe', 'stock-runtime.exe', 'stock-execd.exe', 'stock-stream.exe',
                    'stock-broker-view.exe', 'stock-surface.exe', 'stock-human.exe', 'stock-execd-live.exe')
 # The state databases this deploy migrates, and the release constant each one's generation is
@@ -634,16 +660,17 @@ function Get-TaskOrNull([string]$Path, [string]$Name) {
     return (Get-ScheduledTask -TaskPath $Path -TaskName $Name -ErrorAction SilentlyContinue)
 }
 
-# Re-audit 1d: why the live execd's task's own security descriptor is not the rendered one, or $null when it is - its
-# owner Administrators or SYSTEM (an owner may rewrite the DACL), write or delete for them alone (a task anybody else may
-# change would run any command as the live account), the runtime's principal read and run at most. Read through the
-# Task Scheduler service (the registered task's SDDL, owner and DACL).
-function Get-LiveTaskSddlFault([string]$RuntimeSid) {
+# Re-audit 1d: why an adopted execd's task's own security descriptor ($Spec: $TaskLiveExecd, or $TaskPaperExecd - owner
+# decision 7) is not the rendered one, or $null when it is - its owner Administrators or SYSTEM (an owner may rewrite the
+# DACL), write or delete for them alone (a task anybody else may change would run any command as that execd's account),
+# the runtime's principal read and run at most. Read through the Task Scheduler service (the registered task's SDDL,
+# owner and DACL).
+function Get-ExecdTaskSddlFault($Spec, [string]$RuntimeSid) {
     try {
         $service = New-Object -ComObject 'Schedule.Service'
         $service.Connect()
-        $folder = $service.GetFolder($TaskLiveExecd.Path.TrimEnd('\'))
-        $registered = $folder.GetTask($TaskLiveExecd.Name)
+        $folder = $service.GetFolder($Spec.Path.TrimEnd('\'))
+        $registered = $folder.GetTask($Spec.Name)
         $sddl = [string]$registered.GetSecurityDescriptor(5)
         $sd = New-Object System.Security.AccessControl.RawSecurityDescriptor($sddl)
     } catch { return "its security descriptor does not read: $($_.Exception.Message)" }
@@ -672,13 +699,13 @@ function Get-LiveTaskSddlFault([string]$RuntimeSid) {
     return $null
 }
 
-# The live execd's task as deploy init rendered it (step p): principal SID, its one action, password logon, and (re-audit
-# 1d, with $RuntimeSid) its own security descriptor (Get-LiveTaskSddlFault).
-function Test-LiveTask($Task, [string]$Sid, [string]$Execute, [string]$Arguments, [string]$RuntimeSid = '') {
+# An adopted execd's task ($Spec) as deploy init rendered it (step p): principal SID, its one action, password logon, and
+# (re-audit 1d, with $RuntimeSid) its own security descriptor (Get-ExecdTaskSddlFault).
+function Test-ExecdTask($Spec, $Task, [string]$Sid, [string]$Execute, [string]$Arguments, [string]$RuntimeSid = '') {
     if (-not $Task) { return $false }
     if ($RuntimeSid) {
-        $fault = Get-LiveTaskSddlFault $RuntimeSid
-        if ($fault) { Log "live execd task security: $fault"; return $false }
+        $fault = Get-ExecdTaskSddlFault $Spec $RuntimeSid
+        if ($fault) { Log "$($Spec.Name) task security: $fault"; return $false }
     }
     $user = [string]$Task.Principal.UserId
     $taskSid = ''
@@ -759,15 +786,25 @@ function Stop-LiveTask([int]$Seconds) {
     }
     $buys = Get-LiveWorkingBuys
     if ($null -eq $buys -or @($buys).Count -gt 0) { Write-LiveForcedStop $buys }
-    Invoke-Change "Stop-ScheduledTask $($TaskLiveExecd.Path)$($TaskLiveExecd.Name)" {
-        Stop-ScheduledTask -TaskPath $TaskLiveExecd.Path -TaskName $TaskLiveExecd.Name
-    }
+    return (Stop-ExecdTask $TaskLiveExecd 'stock-execd-live.exe' $Seconds)
+}
+
+# Ends an adopted execd's task ($Spec: Stop-ScheduledTask; never Stop-Process - it runs as another account, and the task
+# is its one handle) and waits up to $Seconds for its image ($Image) to leave. $true when none is left (or there is no
+# task and none runs). Stop-LiveTask's end; the isolated paper execd's only in a rollback (Invoke-Rollback, no paper
+# holding) - otherwise it stops through stockctl's control pipe.
+function Stop-ExecdTask($Spec, [string]$Image, [int]$Seconds) {
+    $up = { @(Get-CimInstance Win32_Process -Filter "Name='$Image'") }
+    if (@(& $up).Count -eq 0) { return $true }
+    $full = "$($Spec.Path)$($Spec.Name)"
+    if (-not (Get-TaskOrNull $Spec.Path $Spec.Name)) { Log "a $Image process runs but no task $full exists to stop it"; return $false }
+    Invoke-Change "Stop-ScheduledTask $full" { Stop-ScheduledTask -TaskPath $Spec.Path -TaskName $Spec.Name }
     if ($WhatIfPreference) { return $true }
     for ($i = 0; $i -lt $Seconds; $i += 2) {
-        if (@(& $live).Count -eq 0) { Log 'live execd stopped through its task'; return $true }
+        if (@(& $up).Count -eq 0) { Log "$Image stopped through its task $full"; return $true }
         Start-Sleep -Seconds 2
     }
-    Log "the live execd is still up $Seconds s after Stop-ScheduledTask"
+    Log "$Image is still up $Seconds s after Stop-ScheduledTask $full"
     return $false
 }
 
@@ -913,7 +950,12 @@ function Get-RunnerProcesses {
 # loop is slow (2026-10-04: five in a row, the sixth applied). Re-issuing is safe: each attempt is a new
 # audited STOP command (60 s TTL), stock-human first re-sends every command still pending in human.sqlite,
 # and a runtime that already took a STOP returns its receipt instead of taking it again.
-function Stop-Stack([int]$TimeoutSeconds, [int]$RetrySeconds = 15, [string]$Config = 'C:/stock/deploy/stockctl.toml') {
+# Owner decision 7: an isolated paper execd (stock-execd.exe under isolated_service_identity = true) stops through
+# stockctl's control pipe alone - this function never ends its task, except with -EndPaperTask, which only a rollback
+# passes (no paper holding or working order, Invoke-Rollback step 0); without it one left up without stockctl is named
+# and the stop fails.
+function Stop-Stack([int]$TimeoutSeconds, [int]$RetrySeconds = 15, [string]$Config = 'C:/stock/deploy/stockctl.toml',
+                    [switch]$EndPaperTask) {
     $alive = @(Get-RunnerProcesses)
     if ($alive.Count -eq 0) { Log 'stack: no runner process'; return $true }
     Log ("stack processes: " + (($alive | ForEach-Object { "$($_.Name)#$($_.Pid)" }) -join ', '))
@@ -938,8 +980,17 @@ function Stop-Stack([int]$TimeoutSeconds, [int]$RetrySeconds = 15, [string]$Conf
         if ($alive.Count -eq 0) { Log "stack stopped (attempt $attempt)"; return $true }
         # stockctl is gone and only the live execd is left (not adopted, or its STOP not followed): it is stopped
         # through its own task - never Stop-Process (it runs as another account, and the task is its one handle).
-        if (@($alive | Where-Object { $_.Name -ne 'stock-execd-live.exe' }).Count -eq 0) {
-            if (Stop-LiveTask 60) { Log "stack stopped (attempt $attempt; the live execd through its task)"; return $true }
+        # An isolated paper execd left with it is ended through its task only with -EndPaperTask (a rollback).
+        $paperLeft = @($alive | Where-Object { $IsolatedDeclared -and $_.Name -eq 'stock-execd.exe' })
+        if (@($alive | Where-Object { $_.Name -ne 'stock-execd-live.exe' -and $paperLeft -notcontains $_ }).Count -eq 0) {
+            if ($paperLeft.Count -gt 0 -and -not $EndPaperTask) {
+                Log ("the isolated paper execd ({0}) is up without stockctl: it stops through stockctl's control pipe - start the stack and stop it again, or -Rollback (which ends its task once no paper holding remains)" -f
+                     (($paperLeft | ForEach-Object { "$($_.Name)#$($_.Pid)" }) -join ', '))
+            } else {
+                $paperDown = ($paperLeft.Count -eq 0) -or (Stop-ExecdTask $TaskPaperExecd 'stock-execd.exe' 60)
+                $through = if ($paperLeft.Count -gt 0) { 'the adopted execds through their tasks' } else { 'the live execd through its task' }
+                if ($paperDown -and (Stop-LiveTask 60)) { Log "stack stopped (attempt $attempt; $through)"; return $true }
+            }
         }
         if (((Get-Date) - $started).TotalSeconds -ge $TimeoutSeconds) {
             Log ("stack still alive after {0} s and {1} stop attempts: {2}" -f $TimeoutSeconds, $attempt,
@@ -1319,6 +1370,19 @@ function Assert-LiveIdentity {
     Assert ([regex]::IsMatch($text, '(?m)^\s*live_execd_sid\s*=\s*"S-1-[0-9-]+"')) 'deploy.toml declares [[live]] without identities.live_execd_sid (the live execd''s own Windows principal): refused'
 }
 
+# Owner decision 7 (2026-10-15): isolated_service_identity = true runs the Shadow / paper execd as its own account, so
+# identities.execd_sid must be that account's SID, declared at install (S-1-5-21-...; the NT SERVICE\W32Time S-1-5-80-...
+# placeholder no process holds is refused), not the runtime's, and no paper identity exemption stands beside the
+# isolation (deploy.rs paper_execd_identity, paper_identity): checked before any build - deploy init refuses the same in f.
+function Assert-IsolatedIdentity {
+    $text = Get-Content -Raw -LiteralPath $OperatorToml
+    $hit = [regex]::Match($text, '(?m)^\s*execd_sid\s*=\s*"(?<s>[^"]*)"')
+    $sid = if ($hit.Success) { $hit.Groups['s'].Value } else { '' }
+    Assert ($sid -match '^S-1-5-21-[0-9-]+$') "deploy.toml declares isolated_service_identity = true with identities.execd_sid '$sid' - declare the paper execd account's SID (S-1-5-21-..., Get-LocalUser <name> | Select-Object Sid): refused"
+    Assert ($sid -ne $RuntimeSid) "deploy.toml names the runtime's own SID ($RuntimeSid) as identities.execd_sid beside isolated_service_identity = true: nothing is isolated - refused"
+    Assert (-not [regex]::IsMatch($text, '(?m)^\s*paper_identity_exemption\b')) 'deploy.toml declares isolated_service_identity = true beside paper_identity_exemption - an isolated execd needs no exemption: remove it'
+}
+
 # Step f's deploy.toml [deployment] paper_identity_exemption = { approved_by, decided_on }, the owner's (constants
 # above). Absent - no line names the key, as a key, a dotted key or a table - it is written on the line after
 # [deployment]'s isolated_service_identity, in that line's own line ending. Present as one inline table with the
@@ -1480,6 +1544,8 @@ function Step-A-Build {
     $dirty = (Invoke-Native $git @('-c', 'core.fsmonitor=false', '-C', $Repo, 'status', '--porcelain', '--untracked-files=all', '--', 'rust', 'ui/desk', 'scripts/ops', 'python')).Text.Trim()
     Assert ($dirty -eq '') "rust/, ui/desk/, scripts/ops/ or python/ differ from $target in ${Repo}:`n$dirty"
     Log "release commit $target"
+    # Owner decision 7: an isolated deployment's execd account, before anything is built.
+    if ($IsolatedDeclared) { Assert-IsolatedIdentity }
 
     $started = Get-Date
     $env:CARGO_BUILD_JOBS = '2'
@@ -1633,7 +1699,7 @@ function Step-C-NoProcesses {
     $jobs = @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
         Where-Object { $_.CommandLine -and $_.CommandLine -match 'desk_sections|session_brief' })
     $list = (@($left | ForEach-Object { "$($_.Name)#$($_.Pid) $($_.CommandLine)" }) + @($jobs | ForEach-Object { "python#$($_.ProcessId) $($_.CommandLine)" })) -join "`n  "
-    Assert ($left.Count -eq 0 -and $jobs.Count -eq 0) "processes present - stop them first (lead decision; -StopDesk stops only the desk serve; a stock-execd-live.exe left alone stops only through its task: Stop-ScheduledTask -TaskPath '$($TaskLiveExecd.Path)' -TaskName '$($TaskLiveExecd.Name)'):`n  $list"
+    Assert ($left.Count -eq 0 -and $jobs.Count -eq 0) "processes present - stop them first (lead decision; -StopDesk stops only the desk serve; a stock-execd-live.exe left alone stops only through its task: Stop-ScheduledTask -TaskPath '$($TaskLiveExecd.Path)' -TaskName '$($TaskLiveExecd.Name)'; an isolated paper execd (stock-execd.exe, $($TaskPaperExecd.Path)$($TaskPaperExecd.Name)) stops through stockctl's control pipe - start and stop the stack, or end its task by hand once no paper order works):`n  $list"
     $rows = Get-HealthRows
     $line = ($rows -split "`n" | Where-Object { $_ -match '^stockctl\.json' } | Select-Object -First 1)
     Log "health: $line"
@@ -1925,8 +1991,9 @@ function Step-F-Install {
     # 5c. [deployment] paper_identity_exemption: the owner's of 2026-10-05, for the new binaries' deploy init to
     #     validate (Set-PaperIdentityExemption; the ea03c83f binaries refuse the field, so the live file is not
     #     edited by hand and -Rollback's deploy.toml from the archive has none)
-    #     Not while [[live]] is declared: no exemption covers live keys, and deploy init refuses one beside it.
-    $exempted = if ($LiveDeclared) { $after } else { Set-PaperIdentityExemption $after }
+    #     Not while [[live]] or the isolated service identity is declared: no exemption covers live keys, an isolated
+    #     execd needs none (owner decision 7), and deploy init refuses one beside the isolation.
+    $exempted = if ($LiveDeclared -or $IsolatedDeclared) { $after } else { Set-PaperIdentityExemption $after }
     if ($exempted -cne $after) { $edits += ', paper_identity_exemption' }
     $after = $exempted
     # 5d. [runner] corporate_action_revision: the trial's ledger label by content (readiness follow-up 4, lead
@@ -1967,10 +2034,10 @@ function Step-F-Install {
         # deploy.rs writes the exemption there only once the new binaries' deploy init has read and validated it
         $exemption = $hd.credentials.paper_identity_exemption
         $exemptionText = if ($exemption) { "$($exemption.approved_by), $($exemption.decided_on)" } else { 'absent' }
-        if ($LiveDeclared) {
-            # [[live]]: the isolated identity covers every key; no exemption beside it.
-            Assert (-not $exemption) "host_deployment.json credentials.paper_identity_exemption is $exemptionText beside [[live]]"
-            Assert ([bool]$hd.credentials.isolated_service_identity) 'host_deployment.json does not state the isolated service identity [[live]] needs'
+        if ($LiveDeclared -or $IsolatedDeclared) {
+            # [[live]] / the isolation: the isolated identity covers every key; no exemption beside it.
+            Assert (-not $exemption) "host_deployment.json credentials.paper_identity_exemption is $exemptionText beside the isolated service identity"
+            Assert ([bool]$hd.credentials.isolated_service_identity) 'host_deployment.json does not state the isolated service identity deploy.toml declares'
         } else {
             Assert ($exemption -and [string]$exemption.approved_by -ceq $PaperExemptionBy -and [string]$exemption.decided_on -ceq $PaperExemptionOn) "host_deployment.json credentials.paper_identity_exemption is $exemptionText, not $PaperExemptionBy, $PaperExemptionOn"
         }
@@ -1979,6 +2046,16 @@ function Step-F-Install {
         Assert ($toml -match ("(?m)^start_timeout_ms = {0}\s*$" -f $StartTimeoutMs)) "stockctl.toml start_timeout_ms is not $StartTimeoutMs"
         Assert ($toml -match '(?m)^\[log\]\s*$') 'stockctl.toml has no [log] table (deploy.toml [supervisor] log_dir)'
         if ($LiveDeclared) { Assert ($toml -match '(?m)^\[live_execd\]\s*$') 'stockctl.toml has no [live_execd] table though deploy.toml declares [[live]]' }
+        # Owner decision 7: the isolated paper execd is adopted ([execd_task]) and pinned (paper_identity); without the
+        # isolation stockctl spawns it as before - no [execd_task], no pin.
+        if ($IsolatedDeclared) {
+            Assert ($toml -match '(?m)^\[execd_task\]\s*$') 'stockctl.toml has no [execd_task] table though deploy.toml declares isolated_service_identity = true'
+            Assert ($null -ne $hd.paper_identity -and [string]$hd.paper_identity.runtime_sid -eq $RuntimeSid -and [string]$hd.paper_identity.execd_sid -like 'S-1-5-21-*') "host_deployment.json pins no paper_identity of this run's -RuntimeSid $RuntimeSid and an account SID"
+            Assert (Test-Path -LiteralPath $PaperTaskXml) "$PaperTaskXml is missing though deploy.toml declares isolated_service_identity = true"
+            Log "isolated paper execd: [execd_task], pinned $($hd.paper_identity.execd_sid); its task is checked in step p"
+        } else {
+            Assert ($toml -notmatch '(?m)^\[execd_task\]\s*$') 'stockctl.toml adopts execd ([execd_task]) though deploy.toml declares no isolation'
+        }
         $shadowSha = Get-Sha (Join-Path $DeployDir 'shadow_config.json')
         Assert ($toml -match $shadowSha) 'stockctl.toml does not pin the shadow_config.json on disk'
         Assert ((Get-Sha $DeskExe) -eq (Get-Sha (Join-Path $Bin 'stock-surface.exe'))) 'desk copy is not the installed stock-surface build'
@@ -2498,6 +2575,32 @@ function Test-LakeRead([string]$Sid, [string]$Root, [string]$Before, [string]$Wh
     return $out
 }
 
+# Owner decision 7, item 7: the problems of each [[paper]] env file an isolated paper execd reads ($Ctx.PaperEnvs, read as
+# $Ctx.PaperSid) - the live env file's rule (live_config.rs env_file_private): every allow entry that reads it, writes it
+# or lets its holder re-grant access names SYSTEM, Administrators or the paper account, its owner is one of them, and the
+# paper account may read it. Read through its security descriptor alone (the file is never opened) and nothing is changed:
+# the owner places the copy and sets it (the install steps). An absent file is a WARNING, not a problem.
+function Test-PaperEnvFiles($Ctx) {
+    $out = @()
+    $ok = @('S-1-5-18', 'S-1-5-32-544', $Ctx.PaperSid)
+    $hint = "place a copy the paper account alone reads and name it in deploy.toml [[paper]] env_file: icacls <copy> /setowner *S-1-5-32-544, then icacls <copy> /inheritance:r /grant:r *S-1-5-18:F *S-1-5-32-544:F *$($Ctx.PaperSid):R"
+    foreach ($env in @($Ctx.PaperEnvs)) {
+        if (-not (Test-Path -LiteralPath $env -PathType Leaf)) {
+            Log "  WARNING: ${env} does not exist: the isolated paper execd reads no key there (PAPER_ENV_MISSING) - $hint"
+            continue
+        }
+        try { $acl = Get-AclAllows $env ($AclReadMask -bor $AclWriteMask) }
+        catch { $out += "security does not read: ${env}: $($_.Exception.Message)"; continue }
+        foreach ($sid in @($acl.Allows | Where-Object { $ok -notcontains $_.Sid } | ForEach-Object { $_.Sid } | Select-Object -Unique)) {
+            $out += "${env}: $sid may read or write the paper env file - only the paper account ($($Ctx.PaperSid)), SYSTEM and Administrators may; $hint"
+        }
+        if ($ok -notcontains $acl.Owner) { $out += "${env}: owned by '$($acl.Owner)', who may grant itself the key; $hint" }
+        $reads = @((Get-AclAllows $env $AclReadMask).Allows | Where-Object { $_.Sid -eq $Ctx.PaperSid })
+        if ($reads.Count -eq 0) { $out += "${env}: the paper account ($($Ctx.PaperSid)) may not read it (PAPER_ENV_MISSING); $hint" }
+    }
+    return $out
+}
+
 function Set-StockAcl($Ctx) {
     $LiveSid = $Ctx.LiveSid
     $Runtime = $Ctx.Runtime
@@ -2506,12 +2609,16 @@ function Set-StockAcl($Ctx) {
     # The root: explicit grants first, then inheritance from C:\ removed (its Authenticated Users modify with it).
     Invoke-Icacls $StockRoot (@('/grant:r') + $owners + @('*S-1-5-32-545:(OI)(CI)RX'))
     Invoke-Icacls $StockRoot @('/inheritance:r')
-    Invoke-Icacls $Bin @('/grant:r', "*${LiveSid}:(OI)(CI)RX")
-    Invoke-Icacls $DeployDir @('/grant:r', "*${LiveSid}:(OI)(CI)RX")
-    # Files directly in state, stated for the live account itself (it reads the rest of the tree only as a member of
-    # Users, whose read+execute is kept for the accounts that read C:\stock today).
-    Invoke-Icacls $State @('/grant:r', "*${LiveSid}:(OI)(NP)R")
-    Invoke-Icacls $LiveExecdState @('/grant:r', "*${LiveSid}:(OI)(CI)M")
+    # The live account's grants while [[live]] is declared ($LiveSid ''; owner decision 7: an isolated paper execd
+    # without [[live]] runs this pass too, for its own grants below).
+    if ($LiveSid) {
+        Invoke-Icacls $Bin @('/grant:r', "*${LiveSid}:(OI)(CI)RX")
+        Invoke-Icacls $DeployDir @('/grant:r', "*${LiveSid}:(OI)(CI)RX")
+        # Files directly in state, stated for the live account itself (it reads the rest of the tree only as a member
+        # of Users, whose read+execute is kept for the accounts that read C:\stock today).
+        Invoke-Icacls $State @('/grant:r', "*${LiveSid}:(OI)(NP)R")
+        Invoke-Icacls $LiveExecdState @('/grant:r', "*${LiveSid}:(OI)(CI)M")
+    }
     foreach ($dir in @($Ctx.TokenCaches)) {
         if (-not (Test-Path -LiteralPath $dir)) {
             Invoke-Change "create $dir" { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
@@ -2545,18 +2652,21 @@ function Set-StockAcl($Ctx) {
         # does (item E's grant, the same rule).
         $Ctx.PaperLakeBefore = @{}
         foreach ($root in @(@($Ctx.LakeRoot) + @($Ctx.PaperLakes) | Select-Object -Unique)) {
-            $Ctx.PaperLakeBefore[$root] = Grant-LakeRead $PaperSid $root 'the paper account' @($LiveSid)
+            $Ctx.PaperLakeBefore[$root] = Grant-LakeRead $PaperSid $root 'the paper account' @($LiveSid | Where-Object { $_ })
         }
     }
     # Item E: the live account reads the canonical lake the shadow config names.
-    $Ctx.LakeBefore = Grant-LakeRead $LiveSid $Ctx.LakeRoot 'the live account' @($PaperSid | Where-Object { $_ })
+    if ($LiveSid) { $Ctx.LakeBefore = Grant-LakeRead $LiveSid $Ctx.LakeRoot 'the live account' @($PaperSid | Where-Object { $_ }) }
     # Item C: the broad explicit write entries anywhere under C:\stock removed; item B: the secret folders, by what the
-    # deployment names and what a name scan of C:\stock finds. One walk of the tree serves both.
+    # deployment names and what a name scan of C:\stock finds. One walk of the tree serves both. An env file private to
+    # the account that reads it - a [[live]] one, and (owner decision 7) an isolated paper execd's - is the owner's to
+    # set and is left as it is.
     Log "scanning $StockRoot for broad write entries and secret folders (file names only) ..."
     $scan = Get-TreeWriteGrants $StockRoot
     Repair-BroadWriteGrants $scan
     $Ctx.Secrets = @(Get-SecretFolders $Ctx $scan.Secrets)
-    foreach ($folder in $Ctx.Secrets) { Protect-SecretFolder $folder $Runtime @($Ctx.LiveEnvs) }
+    $keep = @($Ctx.LiveEnvs) + @(if ($PaperSid) { @($Ctx.PaperEnvs) })
+    foreach ($folder in $Ctx.Secrets) { Protect-SecretFolder $folder $Runtime $keep }
 }
 
 # Re-audit 1a: the read-back. Stops the step (a WhatIf run logs) when any explicit grant under C:\stock lets Everyone,
@@ -2617,20 +2727,24 @@ function Assert-StockAcl($Ctx) {
         }
     }
     # Item E: the live account's read of the canonical lake.
-    foreach ($p in @(Test-LakeRead $LiveSid $Ctx.LakeRoot $Ctx.LakeBefore 'the live account' @($Ctx.PaperSid | Where-Object { $_ }))) { [void]$problems.Add($p) }
+    if ($LiveSid) {
+        foreach ($p in @(Test-LakeRead $LiveSid $Ctx.LakeRoot $Ctx.LakeBefore 'the live account' @($Ctx.PaperSid | Where-Object { $_ }))) { [void]$problems.Add($p) }
+    }
     if ($Ctx.PaperSid) {
-        # Item A: the isolated paper account - modify on its own state directory, read on the lakes it reads; its env
-        # files must be readable by it (outside C:\stock nothing is changed: a WARNING names what the owner must grant).
+        # Item A: the isolated paper account - modify on its own state directory, read on the lakes it reads.
         $own = if (Test-Path -LiteralPath $PaperExecdState) { @((Get-AclAllows $PaperExecdState $AclWriteMask).Allows | Where-Object { $_.Sid -eq $Ctx.PaperSid }) } else { @() }
         if ($own.Count -eq 0) { [void]$problems.Add("${PaperExecdState}: the paper account may not write its own state directory") }
         foreach ($root in @(@($Ctx.LakeRoot) + @($Ctx.PaperLakes) | Select-Object -Unique)) {
             $before = if ($Ctx.PaperLakeBefore) { $Ctx.PaperLakeBefore[$root] } else { $null }
-            foreach ($p in @(Test-LakeRead $Ctx.PaperSid $root $before 'the paper account' @($LiveSid))) { [void]$problems.Add($p) }
+            foreach ($p in @(Test-LakeRead $Ctx.PaperSid $root $before 'the paper account' @($LiveSid | Where-Object { $_ }))) { [void]$problems.Add($p) }
         }
-        foreach ($env in @($Ctx.PaperEnvs)) {
-            $reads = if (Test-Path -LiteralPath $env) { @((Get-AclAllows $env $AclReadMask).Allows | Where-Object { $_.Sid -eq $Ctx.PaperSid }) } else { @() }
-            if ($reads.Count -eq 0) { Log "  WARNING: ${env}: no entry lets the paper account ($($Ctx.PaperSid)) read its env file - an isolated paper execd reads it as that account (PAPER_ENV_MISSING otherwise)" }
-        }
+        # Owner decision 7, item 7: each [[paper]] env file is read by the paper account, so it is a copy (deploy.toml
+        # [[paper]] env_file names it - the owner's own under the profile is not readable by that account) readable by
+        # it, SYSTEM and Administrators alone, the live env file's rule: no other principal may read it, write it or
+        # re-grant itself access, its owner is one of them, and the paper account reads it. Read through its security
+        # descriptor only - the file is never opened. Absent (the key day not come): a WARNING, PAPER_ENV_MISSING is
+        # the execd's own answer.
+        foreach ($p in @(Test-PaperEnvFiles $Ctx)) { [void]$problems.Add($p) }
     }
     # Item B: the secret folders.
     $secrets = @(Get-SecretFolders $Ctx $scan.Secrets)
@@ -2672,7 +2786,7 @@ function Assert-StockAcl($Ctx) {
         }
         Log ("  secret folder {0} ({1}){2}: read back" -f $f.Path, $why, $(if ($f.Under) { '' } else { ', outside C:\stock' }))
     }
-    foreach ($p in @($StockRoot, $Bin, $DeployDir, $State, $LiveExecdState) + @($TokenCaches) + @($secrets | ForEach-Object { $_.Path })) {
+    foreach ($p in @($StockRoot, $Bin, $DeployDir, $State, $LiveExecdState, $PaperExecdState) + @($TokenCaches) + @($secrets | ForEach-Object { $_.Path })) {
         if (Test-Path -LiteralPath $p) { Log ("  icacls {0}: {1}" -f $p, ((Invoke-Native 'icacls.exe' @($p)).Text -replace '\s+', ' ').Trim()) }
     }
     Log ("ACL read-back: {0} explicit write grant(s) under {1}, {2} entr(ies) unread, {3} secret folder(s), {4} problem(s)" -f
@@ -2760,38 +2874,85 @@ function Assert-ExecdStateMoved {
     Assert ($left.Count -eq 0) "$($left -join ', ') still in ${State}: this release's execd runs in $PaperExecdState and refuses to start beside them (EXECD_STATE_NOT_MOVED) - run step p first, which moves them"
 }
 
-function Step-P-LiveTask {
-    # Item A: execd's own state directory, whatever the deployment declares.
-    Move-ExecdState
-    if (-not $LiveDeclared) { Log 'deploy.toml declares no [[live]]: no live execd task'; return }
-    Assert (Test-Path -LiteralPath $LiveTaskXml) "$LiveTaskXml is missing: deploy init (step f) writes it while [[live]] is declared"
-    $want = [xml](Get-Content -Raw -LiteralPath $LiveTaskXml -Encoding Unicode)
+# Step p, owner decision 7: an adopted execd's task ($Spec: $TaskLiveExecd, $TaskPaperExecd) must be the one deploy init
+# rendered ($Xml): its principal the SID host_deployment.json pins ($PinnedSid), its one action, password logon, and its
+# own security descriptor owned by Administrators or SYSTEM, writable by them alone, the runtime read+run only
+# (Test-ExecdTask, re-audit 1d). Otherwise the step stops with the registration command - registered (or replaced) only
+# with $Register ($Switch), in an interactive Administrator session: schtasks /Create /XML ... /RU <account> /RP * prompts
+# for that account's password itself; this script never reads, stores or passes one. A Disabled task (a rollback
+# disables it) is enabled again.
+function Assert-ExecdTask($Spec, [string]$Xml, [string]$PinnedSid, [string]$Runtime, [bool]$Register, [string]$Switch) {
+    $full = "$($Spec.Path)$($Spec.Name)"
+    Assert (Test-Path -LiteralPath $Xml) "$Xml is missing: deploy init (step f) writes it"
+    if (-not (Test-Path -LiteralPath $Xml)) { return }
+    $want = [xml](Get-Content -Raw -LiteralPath $Xml -Encoding Unicode)
     $sid = [string]$want.Task.Principals.Principal.UserId
     $exe = [string]$want.Task.Actions.Exec.Command
     $arguments = [string]$want.Task.Actions.Exec.Arguments
-    Assert ($sid -match '^S-1-[0-9-]+$') "$LiveTaskXml names no numeric principal SID"
-    # The principals host_deployment.json pins (re-audit 1c): the live execd holds itself to them.
+    Assert ($sid -match '^S-1-[0-9-]+$') "$Xml names no numeric principal SID"
+    Assert ($sid -eq $PinnedSid) "host_deployment.json pins $PinnedSid for $full, the task XML names $sid"
+    $task = Get-TaskOrNull $Spec.Path $Spec.Name
+    if (-not (Test-ExecdTask $Spec $task $sid $exe $arguments $Runtime)) {
+        $found = if ($task) { "principal $([string]$task.Principal.UserId), action $(@($task.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -join '; ')" } else { 'absent' }
+        $command = "schtasks /Create /F /TN `"$full`" /XML `"$Xml`" /RU <the account of $sid> /RP *"
+        if (-not $Register) {
+            Assert $false "the task $full is not the rendered one ($found) - register it once, as Administrator, in an interactive session: $command (or run step p with $Switch); the account must not be an administrator"
+            return
+        }
+        Assert ([Environment]::UserInteractive) "$Switch needs an interactive session: schtasks prompts for the password"
+        $account = ([System.Security.Principal.SecurityIdentifier]$sid).Translate([System.Security.Principal.NTAccount]).Value
+        Invoke-Change "register $full from $Xml as $account (schtasks prompts for its password; this script never sees it)" {
+            & $Schtasks /Create /F /TN $full /XML $Xml /RU $account /RP '*'
+            Assert ($LASTEXITCODE -eq 0) "schtasks /Create exit $LASTEXITCODE"
+        }
+        $task = Get-TaskOrNull $Spec.Path $Spec.Name
+        Assert (Test-ExecdTask $Spec $task $sid $exe $arguments $Runtime) "the task $full is still not the rendered one after its registration"
+    }
+    if ($task -and [string]$task.State -eq 'Disabled') {
+        Invoke-Change "enable $full" { Enable-ScheduledTask -TaskPath $Spec.Path -TaskName $Spec.Name | Out-Null }
+    }
+    Log "task $full - principal $sid, action $exe $arguments, state $(if ($task) { $task.State } else { 'n/a' })"
+}
+
+function Step-P-LiveTask {
+    # Item A: execd's own state directory, whatever the deployment declares.
+    Move-ExecdState
+    if (-not $LiveDeclared -and -not $IsolatedDeclared) {
+        Log 'deploy.toml declares neither [[live]] nor isolated_service_identity = true: no execd task, execd spawned by stockctl'
+        return
+    }
+    # The principals host_deployment.json pins (re-audit 1c; owner decision 7): each adopted execd holds itself to them.
     $hd = Read-Json (Join-Path $DeployDir 'host_deployment.json')
-    $pin = $hd.live_identity
-    Assert ($null -ne $pin) 'host_deployment.json pins no live_identity - deploy init (step f) writes it while [[live]] is declared'
-    Assert ([string]$pin.live_execd_sid -eq $sid) "host_deployment.json pins live_execd_sid $($pin.live_execd_sid), the task XML names $sid"
-    $runtime = [string]$pin.runtime_sid
-    Assert ($runtime -eq $RuntimeSid) "host_deployment.json pins runtime_sid $runtime, this run's -RuntimeSid is $RuntimeSid"
+    $runtime = $RuntimeSid
+    $liveSid = ''
+    if ($LiveDeclared) {
+        $pin = $hd.live_identity
+        Assert ($null -ne $pin) 'host_deployment.json pins no live_identity - deploy init (step f) writes it while [[live]] is declared'
+        $liveSid = [string]$pin.live_execd_sid
+        $runtime = [string]$pin.runtime_sid
+        Assert ($runtime -eq $RuntimeSid) "host_deployment.json pins runtime_sid $runtime, this run's -RuntimeSid is $RuntimeSid"
+    }
+    # Owner decision 7: the isolated paper execd's account, the one host_deployment.json pins (deploy init refuses any
+    # but an account SID while the isolation is declared).
+    $paperSid = ''
+    if ($IsolatedDeclared) {
+        Assert ([bool]$hd.credentials.isolated_service_identity) 'host_deployment.json does not state the isolated service identity deploy.toml declares - run step f'
+        $paperPin = $hd.paper_identity
+        Assert ($null -ne $paperPin) 'host_deployment.json pins no paper_identity - deploy init (step f) writes it while isolated_service_identity = true'
+        if ($paperPin) {
+            $paperSid = [string]$paperPin.execd_sid
+            Assert ([string]$paperPin.runtime_sid -eq $RuntimeSid) "host_deployment.json pins paper_identity runtime_sid $($paperPin.runtime_sid), this run's -RuntimeSid is $RuntimeSid"
+            Assert ($paperSid -like 'S-1-5-21-*' -and $paperSid -ne $runtime -and $paperSid -ne $liveSid) "host_deployment.json pins paper_identity execd_sid ${paperSid}: not an account of its own"
+        }
+    }
     $shadow = Read-Json (Join-Path $DeployDir 'shadow_config.json')
     $caches = @(@($shadow.live) | ForEach-Object { $_.token_cache_dir } | Where-Object { $_ } | ForEach-Object { ([string]$_).Replace('/', '\') } | Select-Object -Unique)
-    $paperSid = ''
-    $toml = [System.IO.File]::ReadAllText($OperatorToml)
-    $execdSid = [regex]::Match($toml, '(?m)^execd_sid\s*=\s*"(?<s>S-1-[0-9-]+)"')
-    if ([bool]$hd.credentials.isolated_service_identity -and $execdSid.Success -and $execdSid.Groups['s'].Value -like 'S-1-5-21-*' -and
-        $execdSid.Groups['s'].Value -ne $runtime) {
-        $paperSid = $execdSid.Groups['s'].Value
-    }
     # The declared paths, full and with backslashes (item B: every [[paper]] token cache and env file, every [[live]]
     # env file - whatever principal runs the paper execd).
     $declaredPaths = { param($Items, [string]$Key) @(@($Items) | Where-Object { $_ } | ForEach-Object { $_.$Key } | Where-Object { $_ } |
               ForEach-Object { [System.IO.Path]::GetFullPath(([string]$_).Replace('/', '\')).TrimEnd('\') } | Select-Object -Unique) }
     $ctx = [pscustomobject]@{
-        LiveSid = $sid; Runtime = $runtime; TokenCaches = $caches; PaperSid = $paperSid
+        LiveSid = $liveSid; Runtime = $runtime; TokenCaches = $caches; PaperSid = $paperSid
         PaperCaches = @(& $declaredPaths $shadow.paper 'token_cache_dir'); PaperEnvs = @(& $declaredPaths $shadow.paper 'env_file')
         LiveEnvs = @(& $declaredPaths $shadow.live 'env_file'); Secrets = @()
         # Item E: the canonical lake the live execd reads (shadow_config.json lake_root), and its other entries before.
@@ -2799,36 +2960,22 @@ function Step-P-LiveTask {
         # Item A: the paper contests' lakes an isolated paper execd reads beside it, and their other entries before.
         PaperLakes = @(& $declaredPaths $shadow.paper 'contest_lake_root'); PaperLakeBefore = $null
     }
-    # Its own state directory - the task's working directory (Task Scheduler refuses a task whose directory does not
-    # exist) and where it writes execution.sqlite, its status file and logs\. Before re-audit 1a every account could
-    # write all of C:\stock (Authenticated Users modify, inherited from C:\); Set-StockAcl gives the live account modify
-    # here and on its token cache, read where it reads, and nothing else.
-    if (-not (Test-Path -LiteralPath $LiveExecdState)) {
-        Invoke-Change "create $LiveExecdState" { New-Item -ItemType Directory -Force -Path $LiveExecdState | Out-Null }
+    # Each adopted execd's own state directory - its task's working directory (Task Scheduler refuses a task whose
+    # directory does not exist) and where it writes execution.sqlite, its status file and logs\. Before re-audit 1a every
+    # account could write all of C:\stock (Authenticated Users modify, inherited from C:\); Set-StockAcl gives each account
+    # modify there and on its token caches, read where it reads, and nothing else.
+    $ownDirs = @()
+    if ($liveSid) { $ownDirs += $LiveExecdState }
+    if ($paperSid) { $ownDirs += $PaperExecdState }
+    foreach ($dir in $ownDirs) {
+        if (-not (Test-Path -LiteralPath $dir)) {
+            Invoke-Change "create $dir" { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+        }
     }
     Set-StockAcl $ctx
     Assert-StockAcl $ctx
-    $full = "$($TaskLiveExecd.Path)$($TaskLiveExecd.Name)"
-    $task = Get-TaskOrNull $TaskLiveExecd.Path $TaskLiveExecd.Name
-    if (-not (Test-LiveTask $task $sid $exe $arguments $runtime)) {
-        $found = if ($task) { "principal $([string]$task.Principal.UserId), action $(@($task.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -join '; ')" } else { 'absent' }
-        $command = "schtasks /Create /F /TN `"$full`" /XML `"$LiveTaskXml`" /RU <the account of $sid> /RP *"
-        if (-not $RegisterLiveTask) {
-            Fail "the live execd's task $full is not the rendered one ($found) - register it once, as Administrator, in an interactive session: $command (or run step p with -RegisterLiveTask); the account must not be an administrator"
-        }
-        Assert ([Environment]::UserInteractive) '-RegisterLiveTask needs an interactive session: schtasks prompts for the password'
-        $account = ([System.Security.Principal.SecurityIdentifier]$sid).Translate([System.Security.Principal.NTAccount]).Value
-        Invoke-Change "register $full from $LiveTaskXml as $account (schtasks prompts for its password; this script never sees it)" {
-            & $Schtasks /Create /F /TN $full /XML $LiveTaskXml /RU $account /RP '*'
-            Assert ($LASTEXITCODE -eq 0) "schtasks /Create exit $LASTEXITCODE"
-        }
-        $task = Get-TaskOrNull $TaskLiveExecd.Path $TaskLiveExecd.Name
-        Assert (Test-LiveTask $task $sid $exe $arguments $runtime) "the live execd's task $full is still not the rendered one after its registration"
-    }
-    if ($task -and [string]$task.State -eq 'Disabled') {
-        Invoke-Change "enable $full" { Enable-ScheduledTask -TaskPath $TaskLiveExecd.Path -TaskName $TaskLiveExecd.Name | Out-Null }
-    }
-    Log "live execd task $full - principal $sid, action $exe $arguments, state $(if ($task) { $task.State } else { 'n/a' })"
+    if ($LiveDeclared) { Assert-ExecdTask $TaskLiveExecd $LiveTaskXml $liveSid $runtime ([bool]$RegisterLiveTask) '-RegisterLiveTask' }
+    if ($IsolatedDeclared) { Assert-ExecdTask $TaskPaperExecd $PaperTaskXml $paperSid $runtime ([bool]$RegisterPaperTask) '-RegisterPaperTask' }
 }
 
 function Step-O-Packages {
@@ -2907,6 +3054,15 @@ function Step-O-Packages {
 function Step-H-Start {
     Assert (@(Get-StackProcesses).Count -eq 0) 'a runner/desk process is already up'
     Assert-ExecdStateMoved
+    # Owner decision 7: stockctl runs the isolated paper execd's task where it would spawn execd, and a task that does
+    # not run refuses the boot (PAPER_EXECD_TASK_RUN_FAILED) - say so before the start (step p checks and registers it).
+    if ($IsolatedDeclared) {
+        $paperTask = Get-TaskOrNull $TaskPaperExecd.Path $TaskPaperExecd.Name
+        Assert ($null -ne $paperTask -and [string]$paperTask.State -ne 'Disabled') "the isolated paper execd's task $($TaskPaperExecd.Path)$($TaskPaperExecd.Name) is $(if ($paperTask) { $paperTask.State } else { 'not registered' }) - run step p (-RegisterPaperTask) first"
+    }
+    # Its stderr goes to its own rotated files (logs\paper-execd.log in its state directory), not the stack log.
+    $paperLog = Join-Path $PaperExecdState 'logs\paper-execd.log'
+    $paperOffset = if ($IsolatedDeclared -and (Test-Path -LiteralPath $paperLog)) { (Get-Item -LiteralPath $paperLog).Length } else { 0 }
     $hd = Read-Json (Join-Path $DeployDir 'host_deployment.json')
     $st = Get-DeployState
     if ($st.bundle) { Assert (([string]$hd.release_bundle).Replace('\', '/') -eq [string]$st.bundle) 'host_deployment.json does not name the bundle step f wrote' }
@@ -2964,6 +3120,12 @@ function Step-H-Start {
         # line the [log] pipe could not take goes to the original stderr instead (log_capture.rs "What is never lost").
         if (Test-Path -LiteralPath $StackErrLog) { $text += Read-LogFrom $StackErrLog $errOffset }
         $read += ('{0} from byte {1}' -f $StackErrLog, $errOffset)
+    }
+    if ($IsolatedDeclared) {
+        # The adopted paper execd's HOST_OPEN_STAGE lines are in its own log (owner decision 7).
+        $paperSegment = Read-StackLogSince $paperLog $paperOffset $started
+        $text += $paperSegment.Text
+        $read += @($paperSegment.Read)
     }
     $where = $read -join '; '
     Log "stack log read: $where"
@@ -3274,8 +3436,9 @@ function Invoke-Rollback {
     foreach ($p in @(Get-DeskServeProcesses)) {
         Invoke-Change "stop desk serve pid $($p.ProcessId)" { Stop-Process -Id $p.ProcessId -Force }
     }
-    # 2. the runner, through its audited stop
-    $stopped = Stop-Stack 300
+    # 2. the runner, through its audited stop - an isolated paper execd left without stockctl ended through its task
+    #    (owner decision 7; no paper holding or working order, step 0)
+    $stopped = Stop-Stack 300 -EndPaperTask
     Assert $stopped 'the stack did not stop within 5 minutes - stop it by hand (lead decision), then run -Rollback again'
     Assert (@(Get-StackProcesses).Count -eq 0 -or $WhatIfPreference) 'stack processes remain'
     # 2b. the live execd's task runs no binary of the release rolled back to: ended (its book is empty, 0b) and
@@ -3286,6 +3449,18 @@ function Invoke-Rollback {
         if ([string]$liveTask.State -ne 'Disabled') {
             Invoke-Change "disable $($TaskLiveExecd.Path)$($TaskLiveExecd.Name)" {
                 Disable-ScheduledTask -TaskPath $TaskLiveExecd.Path -TaskName $TaskLiveExecd.Name | Out-Null
+            }
+        }
+    }
+    # 2c. owner decision 7: the isolated paper execd's task likewise - ended (no paper holding or working order, step 0)
+    #     and disabled; the release rolled back to spawns execd itself, and step p enables the task again with a release
+    #     that declares the isolation.
+    $paperTask = Get-TaskOrNull $TaskPaperExecd.Path $TaskPaperExecd.Name
+    if ($paperTask) {
+        Assert (Stop-ExecdTask $TaskPaperExecd 'stock-execd.exe' 120) 'the isolated paper execd did not stop through its task'
+        if ([string]$paperTask.State -ne 'Disabled') {
+            Invoke-Change "disable $($TaskPaperExecd.Path)$($TaskPaperExecd.Name)" {
+                Disable-ScheduledTask -TaskPath $TaskPaperExecd.Path -TaskName $TaskPaperExecd.Name | Out-Null
             }
         }
     }

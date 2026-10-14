@@ -774,6 +774,53 @@ pub fn live_inputs(
     deployment: &Path,
     shared_state: &Path,
 ) -> Vec<LiveInput> {
+    execd_inputs(
+        image,
+        stockctl,
+        shadow_config,
+        deployment,
+        shared_state,
+        &[
+            crate::execution::live_approval::HUMAN_DB,
+            crate::packages::RUNTIME_DATABASE,
+        ],
+    )
+}
+
+/// The inputs of an isolated paper execd (owner decision 7,
+/// `shadow_config::PAPER_INPUT_WRITABLE`), judged by the live execd's rule
+/// ([`live_inputs_unwritable`]): [`live_inputs`]' list with the one runtime
+/// database it reads — `runtime.sqlite` (the kill rows), with its `-wal` and
+/// `-shm` — and no `human.sqlite` (the live ON ledger, which it never reads).
+pub fn paper_inputs(
+    image: &Path,
+    stockctl: Option<&Path>,
+    shadow_config: &Path,
+    deployment: &Path,
+    shared_state: &Path,
+) -> Vec<LiveInput> {
+    execd_inputs(
+        image,
+        stockctl,
+        shadow_config,
+        deployment,
+        shared_state,
+        &[crate::packages::RUNTIME_DATABASE],
+    )
+}
+
+/// An execd's inputs: `image`, `stockctl`, `shadow_config` and `deployment`
+/// with their directories, each of `databases` in `shared_state` with its
+/// `-wal` and `-shm` (optional: a database before its first write), and
+/// `shared_state` itself. Each path once.
+fn execd_inputs(
+    image: &Path,
+    stockctl: Option<&Path>,
+    shadow_config: &Path,
+    deployment: &Path,
+    shared_state: &Path,
+    databases: &[&str],
+) -> Vec<LiveInput> {
     let mut inputs = BTreeSet::new();
     let mut file = |path: &Path, optional: bool| {
         inputs.insert(LiveInput {
@@ -795,8 +842,7 @@ pub fn live_inputs(
     }
     file(shadow_config, false);
     file(deployment, false);
-    let human = crate::execution::live_approval::HUMAN_DB;
-    for database in [human, crate::packages::RUNTIME_DATABASE] {
+    for database in databases {
         for suffix in ["", "-wal", "-shm"] {
             let mut name = shared_state.join(database).into_os_string();
             name.push(suffix);
@@ -1153,20 +1199,26 @@ pub fn open_live_venues(
     (venues, disabled)
 }
 
-/// The argument vector of a live execd its scheduled task started
-/// (`stock-execd-live.exe --stockctl-config <stockctl.toml>`, the task's one
-/// fixed action): exactly what stockctl would have spawned — `[live_execd]`'s
-/// state directory, then its arguments — and `true` (adopted: its control
-/// channel is the control pipe, not stdin/stdout). Any other vector is
-/// returned as it is with `false`. The task carries no argument that changes
-/// with a release (the shadow config's digest does), so it is registered once
-/// and a deploy never re-enters the account's password.
+/// The argument vector of an execd its scheduled task started
+/// (`<image> --stockctl-config <stockctl.toml>`, the task's one fixed action):
+/// exactly what stockctl would have spawned — the adopted execd's state
+/// directory, then its arguments — and `true` (adopted: its control channel is
+/// the control pipe, not stdin/stdout). The table is the image's role's
+/// (`live_image`, [`running_live_image`]): `stock-execd-live.exe` reads
+/// `[live_execd]`, `stock-execd.exe` reads `[execd_task]` with `execd_state_dir`
+/// and `execd_args` (owner decision 7: the Shadow / paper execd of a deployment
+/// declaring the isolated service identity) — a file without it is refused:
+/// that deployment's stockctl spawns execd, and no task may start a second one.
+/// Any other vector is returned as it is with `false`. The task carries no
+/// argument that changes with a release (the shadow config's digest does), so
+/// it is registered once and a deploy never re-enters the account's password.
 ///
 /// # Errors
 ///
 /// `--stockctl-config` beside another argument, a file that does not read or
-/// parse, no `[live_execd]` table, or a state directory that is not UTF-8.
-pub fn adopted_argv(argv: Vec<String>) -> Result<(Vec<String>, bool)> {
+/// parse, no table for the image's role, or a state directory that is not
+/// UTF-8.
+pub fn adopted_argv(argv: Vec<String>, live_image: bool) -> Result<(Vec<String>, bool)> {
     let refused = |reason: String| {
         HostError::Domain(stock_domain::error::DomainError::InvalidField {
             field: "--stockctl-config".to_string(),
@@ -1176,7 +1228,7 @@ pub fn adopted_argv(argv: Vec<String>) -> Result<(Vec<String>, bool)> {
     let Some(at) = argv.iter().position(|arg| arg == "--stockctl-config") else {
         return Ok((argv, false));
     };
-    let only = "--stockctl-config <stockctl.toml> is the live execd task's only argument";
+    let only = "--stockctl-config <stockctl.toml> is an execd task's only argument";
     let [_, path] = argv.as_slice() else {
         return Err(refused(only.to_string()));
     };
@@ -1187,18 +1239,25 @@ pub fn adopted_argv(argv: Vec<String>) -> Result<(Vec<String>, bool)> {
         std::fs::read_to_string(path).map_err(|error| refused(format!("{path}: {error}")))?;
     let config = crate::supervisor::config::Config::parse(&text)
         .map_err(|error| refused(format!("{path}: {error}")))?;
-    let live = config.live_execd.ok_or_else(|| {
+    use crate::supervisor::adopt::AdoptedRole;
+    let (role, table) = if live_image {
+        (AdoptedRole::Live, "[live_execd]")
+    } else {
+        (AdoptedRole::Primary, "[execd_task]")
+    };
+    let adopted = config.adopted(role).ok_or_else(|| {
         refused(format!(
-            "{path}: no [live_execd] table - this deployment runs no live execd"
+            "{path}: no {table} table - this deployment's stockctl starts no such execd by its \
+             task"
         ))
     })?;
-    let state_dir = live
+    let state_dir = adopted
         .state_dir
         .to_str()
-        .ok_or_else(|| refused("[live_execd] state_dir is not UTF-8".to_string()))?
+        .ok_or_else(|| refused(format!("{table} state directory is not UTF-8")))?
         .to_owned();
     let mut assembled = vec![state_dir];
-    assembled.extend(live.args);
+    assembled.extend(adopted.args);
     Ok((assembled, true))
 }
 
@@ -2032,6 +2091,30 @@ mod tests {
                 .iter()
                 .any(|input| input.path.ends_with("stockctl.toml"))
         );
+        // Owner decision 7: the isolated paper execd's are the same list with
+        // the runtime database it reads alone - no live ON ledger.
+        let paper = paper_inputs(
+            &root.join("bin").join("stock-execd.exe"),
+            Some(&root.join("deploy").join("stockctl.toml")),
+            &root.join("deploy").join("shadow_config.json"),
+            &root.join("deploy").join("host_deployment.json"),
+            &root.join("state"),
+        );
+        let paper_has = |path: PathBuf| paper.iter().any(|input| input.path == path);
+        assert!(paper_has(root.join("bin").join("stock-execd.exe")));
+        assert!(paper_has(root.join("bin")));
+        assert!(paper_has(root.join("deploy").join("stockctl.toml")));
+        assert!(paper_has(root.join("deploy").join("host_deployment.json")));
+        assert!(paper_has(root.join("state")));
+        for name in ["runtime.sqlite", "runtime.sqlite-wal", "runtime.sqlite-shm"] {
+            assert!(paper_has(root.join("state").join(name)), "{name}");
+        }
+        assert!(
+            !paper
+                .iter()
+                .any(|input| input.path.to_string_lossy().contains("human.sqlite")),
+            "{paper:?}"
+        );
     }
 
     /// Re-audit 1b: an input only the allowed principals may write passes; a
@@ -2230,29 +2313,79 @@ mod tests {
         .unwrap();
         let path = file.to_str().unwrap().to_owned();
         let (argv, adopted) =
-            adopted_argv(vec!["--stockctl-config".to_owned(), path.clone()]).unwrap();
+            adopted_argv(vec!["--stockctl-config".to_owned(), path.clone()], true).unwrap();
         assert!(adopted);
         assert_eq!(argv, [state, "--execd-role", "live"]);
         // Anything else: unchanged, not adopted.
         let plain = vec![state.to_owned(), "--execd-role".to_owned()];
-        assert_eq!(adopted_argv(plain.clone()).unwrap(), (plain, false));
+        assert_eq!(adopted_argv(plain.clone(), true).unwrap(), (plain, false));
         // The flag beside another argument, or a file without the table.
         assert!(
-            adopted_argv(vec![
-                "--stockctl-config".to_owned(),
-                path,
-                "--execd-role".to_owned()
-            ])
+            adopted_argv(
+                vec![
+                    "--stockctl-config".to_owned(),
+                    path.clone(),
+                    "--execd-role".to_owned()
+                ],
+                true
+            )
             .is_err()
         );
+        // The Shadow / paper image reads [execd_task], which this file has not.
+        let refused = adopted_argv(vec!["--stockctl-config".to_owned(), path], false)
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("[execd_task]"), "{refused}");
         std::fs::write(&file, "").unwrap();
         assert!(
-            adopted_argv(vec![
-                "--stockctl-config".to_owned(),
-                file.to_str().unwrap().to_owned()
-            ])
+            adopted_argv(
+                vec![
+                    "--stockctl-config".to_owned(),
+                    file.to_str().unwrap().to_owned()
+                ],
+                true
+            )
             .is_err()
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Owner decision 7: `stock-execd.exe --stockctl-config <file>` — the
+    /// isolated paper execd's task — becomes exactly the argv stockctl would
+    /// have spawned it with (`execd_state_dir`, then `execd_args`), and only
+    /// while the file carries `[execd_task]`: without it (a deployment that
+    /// spawns execd, `isolated_service_identity = false`) it is refused.
+    #[test]
+    fn the_task_argument_reads_execds_own_table_only_when_it_is_adopted() {
+        let dir = std::env::temp_dir().join(format!("paper-argv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = if cfg!(windows) {
+            "C:/stock/state/paper-execd"
+        } else {
+            "/stock/state/paper-execd"
+        };
+        let spawned = format!(
+            "execd_args = [\"--shared-state\", \"C:/stock/state\"]\nexecd_state_dir = '{state}'\n"
+        );
+        let file = dir.join("stockctl.toml");
+        let path = file.to_str().unwrap().to_owned();
+        let argv = || vec!["--stockctl-config".to_owned(), path.clone()];
+        std::fs::write(&file, &spawned).unwrap();
+        let refused = adopted_argv(argv(), false).unwrap_err().to_string();
+        assert!(refused.contains("no [execd_task] table"), "{refused}");
+        std::fs::write(
+            &file,
+            format!(
+                "{spawned}\n[execd_task]\ntask = '\\STOCK\\STOCK Paper execd'\n\
+                 pipe_namespace = \"stock\"\nsid = \"S-1-5-21-1-2-3-1002\"\n"
+            ),
+        )
+        .unwrap();
+        let (assembled, adopted) = adopted_argv(argv(), false).unwrap();
+        assert!(adopted);
+        assert_eq!(assembled, [state, "--shared-state", "C:/stock/state"]);
+        // The live image does not take execd's table.
+        assert!(adopted_argv(argv(), true).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
