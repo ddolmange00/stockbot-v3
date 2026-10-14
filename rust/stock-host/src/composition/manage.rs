@@ -6909,18 +6909,28 @@ fn is_stale(refusal: &str) -> bool {
 /// person decides how to split the exit). Parked, never backed off ([`back_off`]).
 const NON_RETRYABLE: [&str; 1] = [crate::execution::toss_venue::MAX_ORDER_AMOUNT_EXCEEDED];
 
+/// The registered codes a venue adapter mints under `PERMANENT_REJECT`: a refusal under one reads
+/// as it ([`refusal_code`]); any other venue code — a KIS message code, a Toss error code,
+/// `HTTP<status>` — reads under its class, so a reader's head word is always a registered one.
+const MINTED_VENUE_CODES: [&str; 1] = [crate::execution::toss_venue::MAX_ORDER_AMOUNT_EXCEEDED];
+
 /// The code of a refusal as execd recorded it — the same whichever record carries it:
 /// - preflight's and the venue's denials are the deny as JSON (`{"reason": "<CODE>", "detail": …}`,
 ///   `service/durable/chain.rs`): its `reason`;
 /// - a broker's rejection is its refusal as JSON (`{"venue", "class", "refusal", "code", "msg"}`,
 ///   `broker_rejection`): a refusal of its own (Toss's 409 `OPPOSITE_ORDER_PENDING`, `NOT_SENT`,
 ///   a would-submit refusal, a fill poll's `ROW_REJECTED`, …) is that; a `PERMANENT_REJECT` is
-///   the venue's specific `code` (`MAX_ORDER_AMOUNT_EXCEEDED`, a KIS message code, `HTTP<status>`
-///   — audit #3 LOW-1), the class alone when it carries none;
+///   its specific `code` (audit #3 LOW-1): a code an adapter mints as it is
+///   ([`MINTED_VENUE_CODES`], `MAX_ORDER_AMOUNT_EXCEEDED`), a venue's own under its class —
+///   `PERMANENT_REJECT: APBK0919`, `PERMANENT_REJECT: HTTP422` (84 10-15: the desk reads the head
+///   before `: ` as a registered word, the rest as its detail) — and the class alone when it
+///   carries none;
 /// - a send attempt's `RECORDED` rejection (a restart reading the attempt row) is read as the
 ///   refusal its message names (`[<refusal>] …`) was;
 /// - anything else is the bare code.
-fn refusal_code(refusal: &str) -> String {
+///
+/// The desk's receipt reads an order's refusal by it too (`surface_http`, 84).
+pub(crate) fn refusal_code(refusal: &str) -> String {
     let Ok(record) = serde_json::from_str::<serde_json::Value>(refusal) else {
         return refusal.to_owned();
     };
@@ -6942,7 +6952,15 @@ fn refusal_code(refusal: &str) -> String {
         other => other,
     };
     match (class, field("code")) {
-        (Some("PERMANENT_REJECT") | None, Some(code)) => code.to_owned(),
+        (Some("PERMANENT_REJECT") | None, Some(code)) if MINTED_VENUE_CODES.contains(&code) => {
+            code.to_owned()
+        }
+        (Some("PERMANENT_REJECT") | None, Some(code)) => format!(
+            "{}: {code}",
+            class
+                .or_else(|| field("refusal"))
+                .unwrap_or("PERMANENT_REJECT")
+        ),
         (Some(class), _) => class.to_owned(),
         (None, None) => field("refusal").map_or_else(|| refusal.to_owned(), str::to_owned),
     }

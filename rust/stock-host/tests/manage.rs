@@ -3904,11 +3904,12 @@ fn deny_as(h: &mut Harness, intent: &str, deny: &str, at: i64) -> ManageBatch {
 fn a_protective_sell_the_broker_rejected_is_issued_again_under_its_code() {
     type Refuse = fn(&mut Harness, &str, &str, i64) -> ManageBatch;
     // Audit #3 LOW-1: every record shape execd keeps, read under its specific code — a
-    // permanent reject's venue code, the refusal a restart's RECORDED row names, a fill poll's
-    // ROW_REJECTED (whose `code` is an order id), a venue capability's PreflightDenied.
+    // permanent reject's venue code under its class (84 10-15: the head a registered word), the
+    // refusal a restart's RECORDED row names, a fill poll's ROW_REJECTED (whose `code` is an
+    // order id), a venue capability's PreflightDenied.
     let cases: [(Refuse, &str, &str); 7] = [
         (reject_as, TOSS_OPPOSITE_PENDING, "OPPOSITE_ORDER_PENDING"),
-        (reject_as, KIS_PAPER_PERMANENT, "APBK0000"),
+        (reject_as, KIS_PAPER_PERMANENT, "PERMANENT_REJECT: APBK0000"),
         (reject_as, NOT_SENT_IN_WINDOW, "NOT_SENT"),
         (reject_as, TOSS_ROW_REJECTED, "ROW_REJECTED"),
         (
@@ -3916,7 +3917,11 @@ fn a_protective_sell_the_broker_rejected_is_issued_again_under_its_code() {
             RECORDED_OPPOSITE_PENDING,
             "OPPOSITE_ORDER_PENDING",
         ),
-        (reject_as, RECORDED_KIS_PERMANENT, "APBK0000"),
+        (
+            reject_as,
+            RECORDED_KIS_PERMANENT,
+            "PERMANENT_REJECT: APBK0000",
+        ),
         (deny_as, VENUE_PAYLOAD_DENIED, "VENUE_PAYLOAD_UNBUILDABLE"),
     ];
     for (refuse, rejection, code) in cases {
