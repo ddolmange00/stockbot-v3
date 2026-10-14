@@ -23,6 +23,8 @@ mod merge_io;
 mod rows_commit;
 // Kernel-merged rows (events, SEC events, DART fundamentals): read -> merge -> commit in one call (#3).
 mod merge_commit;
+// The corporate-action ledger: every committed partition of a market -> merge -> commit (#20).
+mod actions_commit;
 // 분석 lake 참조(instrument_reference) — KR 보드 소속·시총 판독과 스테이징 적재(CLEAN-5).
 mod reference_io;
 // 분석 lake 의 core 스크린(core_screen.v1 + core_screen_rows.v1) — 일자별 JSON 파일을 대체(CLEAN-5).
@@ -615,6 +617,7 @@ fn stockcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     merge_io::register(m)?;
     rows_commit::register(m)?;
     merge_commit::register(m)?;
+    actions_commit::register(m)?;
     reference_io::register(m)?;
     screen_io::register(m)?;
     features_days::register(m)?;
