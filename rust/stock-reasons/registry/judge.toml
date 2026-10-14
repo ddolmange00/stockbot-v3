@@ -60,6 +60,15 @@ measure = ["ops_alert"]
 legacy = true
 
 [[reason]]
+code = "ROW_BRANCHES_OVER_CAP"
+ko = "표 행 조건의 갈래가 너무 많아 기다리는 원자를 다 적을 수 없음 — 표 거부"
+detail = "판단 표시는 행이 기다리는 것을 갈래마다 하나씩 적는다. 갈래가 상한을 넘는 행은 적재 때 거부해 일부만 보이는 일이 없다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+name_exempt = "판단 표 적재 거부 철자(stock-judge JudgeError · de G13 10-15) — 형제 ROW_NOT_BOOLEAN 과 같은 이름 규칙"
+
+[[reason]]
 code = "NAME_COLLISION"
 ko = "한 이름이 목록 두 곳에 있음 — 표 거부"
 detail = "특징 · 매개변수 · 상태 값 · 술어는 이름 공간 하나를 쓴다"

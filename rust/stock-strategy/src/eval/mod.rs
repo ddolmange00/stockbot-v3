@@ -442,6 +442,75 @@ impl<B: Clone> Program<B> {
         mark_negated(&self.root, false, &mut negated);
         negated
     }
+
+    /// The program's disjunctive normal form over its inputs — the judgment layer's display of
+    /// what a row waits for (judgment-layer design §14-2 G13): each branch a conjunction of
+    /// `(input, positive)` literals, an input by its index in [`Program::inputs`]; no branch is
+    /// `FALSE`, one empty branch `TRUE`. Built by De Morgan and distribution alone, both of which
+    /// hold in Kleene logic, so the program is true exactly when one branch has every literal
+    /// true; a literal repeated in a branch is kept once, and nothing else is simplified (`x AND
+    /// NOT x` stays: it is unknown, not false, for an unknown `x`). `None` for a program that is
+    /// not pure boolean ([`Program::is_pure_boolean`]) or whose form exceeds `cap` branches.
+    pub fn branches(&self, cap: usize) -> Option<Vec<Vec<(usize, bool)>>> {
+        if !self.is_pure_boolean() {
+            return None;
+        }
+        dnf(&self.root, true, cap)
+    }
+}
+
+/// `node`'s disjunctive normal form, of `node` itself when `positive` else of its negation
+/// ([`Program::branches`]); `None` past `cap` branches or on a node that is no truth.
+fn dnf(node: &parser::Node, positive: bool, cap: usize) -> Option<Vec<Vec<(usize, bool)>>> {
+    match node {
+        parser::Node::Literal {
+            value: Value::Bool(value),
+            ..
+        } => Some(if *value == positive {
+            vec![Vec::new()]
+        } else {
+            Vec::new()
+        }),
+        parser::Node::Literal { .. } | parser::Node::Compare { .. } => None,
+        parser::Node::Input { slot, .. } => Some(vec![vec![(*slot, positive)]]),
+        parser::Node::Not { operand, .. } => dnf(operand, !positive, cap),
+        parser::Node::And { operands, .. } | parser::Node::Or { operands, .. } => {
+            // A conjunction: an AND read as it is, or an OR under a NOT (De Morgan).
+            let conjunction = matches!(node, parser::Node::And { .. }) == positive;
+            if conjunction {
+                let mut product: Vec<Vec<(usize, bool)>> = vec![Vec::new()];
+                for operand in operands {
+                    let branches = dnf(operand, positive, cap)?;
+                    let mut next = Vec::new();
+                    for left in &product {
+                        for right in &branches {
+                            let mut branch = left.clone();
+                            for literal in right {
+                                if !branch.contains(literal) {
+                                    branch.push(*literal);
+                                }
+                            }
+                            next.push(branch);
+                            if next.len() > cap {
+                                return None;
+                            }
+                        }
+                    }
+                    product = next;
+                }
+                Some(product)
+            } else {
+                let mut sum = Vec::new();
+                for operand in operands {
+                    sum.extend(dnf(operand, positive, cap)?);
+                    if sum.len() > cap {
+                        return None;
+                    }
+                }
+                Some(sum)
+            }
+        }
+    }
 }
 
 fn mark_negated(node: &parser::Node, under_not: bool, negated: &mut [bool]) {
