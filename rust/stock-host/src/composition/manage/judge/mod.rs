@@ -38,6 +38,7 @@ mod effect;
 mod ext;
 mod human;
 mod kill;
+mod ladder_mark;
 mod levels;
 mod lot;
 mod main;
@@ -75,6 +76,7 @@ pub(super) use drain::drain_tick;
 pub(super) use ext::ext_tick;
 pub(super) use human::human_tick;
 pub(super) use kill::kill_tick;
+pub(super) use ladder_mark::ladder_mark_tick;
 pub(super) use main::main_tick;
 pub(super) use mark::mark_tick;
 pub(super) use withdraw::withdraw_tick;
@@ -97,6 +99,19 @@ const EXIT_EVENTS: [&str; 9] = [
 /// The events of the extended table (an extended session's observation, the first regular print
 /// after a breach the account could not order in - D6).
 const EXTENDED_EVENTS: [&str; 2] = ["ext", "first_regular_mark"];
+
+/// The events of the ladder table the host judges on so far, each rung a subject (S6 slices: a
+/// print's re-arm then its legs, the main trigger and its sent main entry, the candidate's close,
+/// the drain, the clock's withdrawals).
+const LADDER_EVENTS: [&str; 7] = [
+    "mark_rearm",
+    "mark",
+    "main_trigger",
+    "main_sent",
+    "candidate_closed",
+    "drain",
+    "clock",
+];
 
 /// A host column of one subject: its value, or why it is blank.
 pub(super) type Truth<C> = fn(&C, &FeatureRow<'_>) -> Cell<bool>;
@@ -227,25 +242,16 @@ impl Judgment {
             let read = resolve::<lot::LotCtx<'static>>(catalogue, Extended::ID, event, predicates)?;
             reads.insert((Extended::ID, event), read);
         }
-        // The clock's withdrawals: each rung.
-        let predicates = set.ladder.predicates_for(Some("clock"));
-        let read = resolve::<rung::RungCtx<'static>>(catalogue, Ladder::ID, "clock", predicates)?;
-        reads.insert((Ladder::ID, "clock"), read);
-        // The main trigger and its sent main entry: each rung.
-        for event in ["main_trigger", "main_sent"] {
+        for event in LADDER_EVENTS {
             let predicates = set.ladder.predicates_for(Some(event));
             let read = resolve::<rung::RungCtx<'static>>(catalogue, Ladder::ID, event, predicates)?;
             reads.insert((Ladder::ID, event), read);
         }
-        // The drain: each rung's working order.
-        let predicates = set.ladder.predicates_for(Some("drain"));
-        let read = resolve::<rung::RungCtx<'static>>(catalogue, Ladder::ID, "drain", predicates)?;
-        reads.insert((Ladder::ID, "drain"), read);
         // The kill: the re-arm latch.
         let predicates = set.ladder_rearm.predicates_for(Some("kill"));
         let read = resolve::<lot::LotCtx<'static>>(catalogue, LadderRearm::ID, "kill", predicates)?;
         reads.insert((LadderRearm::ID, "kill"), read);
-        // The candidate's close: the re-arm latch (the lot) and the ladder (each rung).
+        // The candidate's close: the re-arm latch (the lot).
         let predicates = set.ladder_rearm.predicates_for(Some("candidate_closed"));
         let read = resolve::<lot::LotCtx<'static>>(
             catalogue,
@@ -254,14 +260,6 @@ impl Judgment {
             predicates,
         )?;
         reads.insert((LadderRearm::ID, "candidate_closed"), read);
-        let predicates = set.ladder.predicates_for(Some("candidate_closed"));
-        let read = resolve::<rung::RungCtx<'static>>(
-            catalogue,
-            Ladder::ID,
-            "candidate_closed",
-            predicates,
-        )?;
-        reads.insert((Ladder::ID, "candidate_closed"), read);
         let predicates = set.pm.predicates_for(Some("bar"));
         let read = resolve::<lot::LotCtx<'static>>(catalogue, Pm::ID, "bar", predicates)?;
         reads.insert((Pm::ID, "bar"), read);

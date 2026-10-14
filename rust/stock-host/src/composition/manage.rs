@@ -455,7 +455,7 @@
 //! | EXIT_BY_AVG | the confirmed break decides the whole lot's exit by the print against the lot's average ([`exit_by_avg`]): under it `EXIT_BY_AVG_STOP_LOSS` (reason `THESIS_INVALIDATED`), at or above it `EXIT_BY_AVG_TAKE_PROFIT` (reason `TAKE_PROFIT`); a discretionary `MARKET` sell into the call, never held by kill, A11 or VI. Held by another gate it stays decided (`x_exit` in the sidecar) and every later print tries it again; a lot holding nothing yet withdraws its entry |
 //! | indicators | never invalidate: ③.42 still needs a close under `X`, ① still runs in `X`'s focus zone only, and no leg is refused for them |
 //! | main entry | the legs stay (no `MAIN_WITHDRAWS_LEGS`) — the plan was sized for every tranche at once |
-//! | legs | live to the scenario's Horizon (frozen at the entry, `ladder_horizon_ns`); past it the planned legs are discarded. A leg whose `DAY` order the venue ended unfilled (`REAPED`, nothing bought, `CANCELLED` with no cancel asked here) is re-armed on a later trading day at the same price and size (`RungRearmed`, cause `LADDER_REARM`) while no EXIT_BY_AVG is decided and the kill latch is clear; the gap rule then judges it as any planned leg. A leg a kill, a pyramid arm or an exit withdrew is not re-armed |
+//! | legs | leave by structure only — no time ends them (정민님 10-06; before the first fill the candidate's Horizon bounds the plan). A leg whose `DAY` order the venue ended unfilled (`REAPED`, nothing bought, `CANCELLED` with no cancel asked here) is re-armed on a later trading day at the same price and size (`RungRearmed`, cause `LADDER_REARM`) while no EXIT_BY_AVG is decided and the kill latch is clear; the gap rule then judges it as any planned leg. A leg a kill, a pyramid arm or an exit withdrew is not re-armed |
 //! | time-stop | the sessions after the entry's in which a ladder leg waited are left out of ⑧'s `bars_held` (`ladder_wait_sessions`) |
 //!
 //! The closing-auction window follows a VI-extended close: for
@@ -548,7 +548,7 @@
 //! | a ⑥.5 add | [`ADD_CLOSE_LEAD_NS`] before the regular session ends; the VI state not clear ("Pyramiding") | `ADD_WINDOW_CLOSED`, `ADD_VI_HALT` |
 //! | the lot's own entry (a single entry, a starter, a setup ladder's first tranche), the main entry | [`ADD_CLOSE_LEAD_NS`] before the regular session ends — resting into the KR closing call auction it would fill at the call's single price, an entry in the call (review C2); while a VI single-price call is in force — not its resume minute nor an unknown state, which hold new sends only (review C3); the unfilled end returns the candidate to `WATCH` | `ENTRY_WINDOW_CLOSED`, `ENTRY_VI_HALT` |
 //! | a trigger entry — the lot's own entry whose limit chases above `E`, a starter's main entry | [`ENTRY_UNFILLED_CANCEL_NS`] after it was sent, what is still unfilled (STR-32 WP8: a marketable limit that did not fill at its trigger is not left to fill on a later dip the trigger never confirmed; a partial fill keeps its shares, the lot is what filled) | `ENTRY_UNFILLED_CANCELLED` |
-//! | a ladder leg | [`ADD_CLOSE_LEAD_NS`] before the regular session ends — the closing call's single price can lie below `X` (`STRATEGY.md` §4-1 "X 아래 체결 없음"); an X-model leg is re-armed the next session as a `DAY` expiry is (`rearm_legs`), a starter lot's leg ends as at its expiry | `LEG_WINDOW_CLOSED` |
+//! | a ladder leg | [`ADD_CLOSE_LEAD_NS`] before the regular session ends — the closing call's single price can lie below `X` (`STRATEGY.md` §4-1 "X 아래 체결 없음"); an X-model leg is re-armed the next session as a `DAY` expiry is (ladder l7), a starter lot's leg ends as at its expiry | `LEG_WINDOW_CLOSED` |
 //! | a ladder leg, the main entry, a ⑥.5 add | a 감자·유증 filing since the lot's entry ([`InstrumentGates::warn_freeze`], `STRATEGY.md` §4-1 약화 · §7-1c "불타기 동결"; the runner's add block holds every new send meanwhile, and no leg is re-armed) | `DISCLOSURE_WARN_FREEZE` |
 //!
 //! A leg resting into a VI call is not withdrawn: nothing would re-arm it the
@@ -580,12 +580,9 @@ use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use stock_data::bar::Bar;
 use stock_data::bar::to_f64;
-use stock_data::calendar::{
-    MarketCalendar, SessionState, local_datetime, local_minute, market_tz, trading_days_between,
-};
+use stock_data::calendar::{MarketCalendar, SessionState, local_datetime, local_minute, market_tz};
 use stock_data::indicators::{ema_series, wilder_atr};
 use stock_data::intraday::session_elapsed_fraction;
-use stock_data::resample::session_interval;
 use stock_data::structure::SwingKind;
 use stock_data::structure::market_structure::fractal_pivots;
 use stock_domain::abi::SemanticAbiV1;
@@ -1271,7 +1268,7 @@ pub enum CancelReason {
     /// the KR closing call auction, whose single price can lie below `X`
     /// (`STRATEGY.md` §4-1 "X 아래 체결 없음"; review C2, lead 46 decision 2).
     /// It stands in for the venue's `DAY` expiry: an X-model leg is re-armed
-    /// the next session as an expired one is (`rearm_legs`); a starter lot's
+    /// the next session as an expired one is (ladder l7); a starter lot's
     /// leg ends as at its expiry.
     #[serde(rename = "LEG_WINDOW_CLOSED")]
     LegWindowClosed,
@@ -1469,7 +1466,7 @@ pub struct InstrumentGates {
     pub vi: ViState,
     /// STR-31 v1.15-b: the T4 entry hold presses on the instrument (the
     /// latest scan of its view, `Scan::entry_hold_pressed`) — a ladder
-    /// profile lot's unfilled leg 1 is withdrawn ([`withdraw_held_entry`]).
+    /// profile lot's unfilled leg 1 is withdrawn (ladder l3).
     pub entry_hold: bool,
     /// `STRATEGY.md` §4-1 약화 · §7-1c: a 감자 or 유증 filing since the entry
     /// of the instrument's lot (`disclosure.rs` `ExitMemo::freeze_trigger`).
@@ -3765,7 +3762,7 @@ impl ManageRuntime {
                 })
                 .and_then(|()| {
                     contained(work, &mut lot, Cause::LadderLeg, &what, |work, lot| {
-                        ladder_mark_step(work, lot, mark, calendar, gates, at)
+                        judge::ladder_mark_tick(work, lot, mark, calendar, gates, at)
                     })
                 });
                 work.put(lot);
@@ -10462,258 +10459,6 @@ fn recaused<'a>(decision: &Decision<'a>, cause: Cause) -> Decision<'a> {
     }
 }
 
-/// A starter lot's ladder on one price (`STRATEGY.md` §5-2), after the
-/// lattice had its say — an invalidation exit still wanted first (exit x6
-/// on a print), then:
-///
-/// * the next `PLANNED` leg whose price the market already traded through is
-///   written off — no fill is invented at a price the order never rested at
-///   ("갭이 계획가를 관통하면 체결을 발명하지 않고 leg 를 폐기"); the leg after
-///   it is judged on the same price;
-/// * the next leg the price has come within [`LEG_ARMING_BAND_BP`] above
-///   rests at its planned price, under [`add_gate`] and the account's cash —
-///   until then it locks no cash.
-///
-/// Nothing happens for a lot that is not a starter lot, holds nothing yet or
-/// still has its starter working, is leaving, closed, frozen or recovering,
-/// on a price no decision may read, or at or below its stop — protection is
-/// the lattice's.
-#[allow(clippy::too_many_arguments)]
-fn ladder_step(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    price: Price,
-    quality: Quality,
-    facts: &[EventId],
-    source_seq: u64,
-    judge: &Judge,
-    account: &AccountGates,
-    calendar: &dyn MarketCalendar,
-) -> Result<(), ManageError> {
-    if lot.memory.ladder.is_none() {
-        return Ok(());
-    }
-    if lot.memory.contradicted
-        || !matches!(
-            lot.state.phase(),
-            PositionPhase::Open | PositionPhase::Reducing
-        )
-        || lot.state.qty().raw() <= 0
-        || lot.state.entry_is_live()
-        || !actionable(quality)
-    {
-        return Ok(());
-    }
-    let Some(stop) = lot.state.stop() else {
-        return Err(lot.contract("a SWING lot without a stop"));
-    };
-    if price.scale() != lot.state.avg_price().scale() {
-        return Err(lot.off_grid("a price is not on its grid".to_owned()));
-    }
-    if price.raw() <= stop.raw() {
-        return Ok(());
-    }
-    // §4-1 (module doc, "Invalidation model"): an X-model lot's legs live to
-    // the scenario's Horizon, and a leg whose `DAY` order expired unfilled is
-    // planned again on a later day while `X` holds.
-    let x_model = work.package(lot)?.invalidation.is_some();
-    if x_model {
-        let horizon = lot
-            .memory
-            .ladder
-            .as_ref()
-            .and_then(|ladder| ladder.horizon_ns);
-        let ttl = lot
-            .memory
-            .ladder
-            .as_ref()
-            .and_then(|ladder| ladder.profile_leg_ttl_sessions);
-        // Lead 46 L1 (정민님 10-06 "보유 시간 개념 자체를 버려"): once the lot holds shares
-        // its unfilled legs never expire by time — only `X`, a kill, a zone breakout
-        // (LEGS_WITHDRAWN_ON_ZONE_BREAKOUT) or PB-BRK's 1 R withdraw them; before the first
-        // fill the scenario's Horizon (and a profile's leg window) still ends them.
-        let holding = lot.state.qty().raw() > 0;
-        let expired = !holding
-            && match ttl {
-                Some(ttl) => profile_legs_expired(lot, calendar, judge.now_ns, ttl)?,
-                None => horizon.is_some_and(|horizon| judge.now_ns >= horizon),
-            };
-        if expired {
-            let legs = planned(lot, &[RungKind::Ladder]);
-            let decision = Decision {
-                cause: Cause::LadderDiscard,
-                actor: ActionActor::Auto,
-                facts: facts.to_vec(),
-                class: PriorityClass::Position,
-                source_seq,
-                at_ns: judge.now_ns,
-                account,
-                context: judge.context(),
-            };
-            return discard_rungs(work, lot, &decision, &legs);
-        }
-        rearm_legs(work, lot, judge, account, facts, source_seq, calendar)?;
-    }
-    let leg = Decision {
-        cause: Cause::LadderLeg,
-        actor: ActionActor::Auto,
-        facts: facts.to_vec(),
-        class: PriorityClass::Position,
-        source_seq,
-        at_ns: judge.now_ns,
-        account,
-        context: judge.context(),
-    };
-    // A leg at or under the stop in force can buy no positive risk: the stop
-    // rose to it (RAISE_ONLY) after it was planned. It is folded
-    // `LADDER_UNDER_STOP`, never sent — the reducer refuses such an add, and
-    // the refusal would freeze the lot, its protective exit included.
-    let under_stop: Vec<usize> = lot
-        .state
-        .ladder()
-        .rungs()
-        .iter()
-        .enumerate()
-        .filter(|(_, rung)| {
-            rung.kind() == RungKind::Ladder
-                && rung.status() == RungStatus::Planned
-                && rung.trigger_price().raw() <= stop.raw()
-        })
-        .map(|(index, _)| index)
-        .collect();
-    // The lot's average beside the stop: a stop at or over it is a break-even
-    // or profit raise (PM-BRK's 1 R, lead 46 2026-10-13), whose own link names
-    // the rule (`pm_reason_<code>`).
-    let average = lot.state.avg_price();
-    discard_rungs_noted(
-        work,
-        lot,
-        &recaused(&leg, Cause::LadderUnderStop),
-        &under_stop,
-        &[("stop", stop), ("average", average)],
-    )?;
-    // 정민님 X10 (2026-10-13): a leg the price traded through before it
-    // rested is kept while the price is still over the lot's floor — `X`, the
-    // structure line frozen at the entry, or the stop without one: it goes out
-    // now at its own price, marketable, and fills at the better one. Through
-    // the floor it is written off, no fill invented.
-    let floor = lot
-        .memory
-        .entry_structure_lo
-        .map_or(stop.raw(), |x| x.raw().max(stop.raw()));
-    let mut discard = Vec::new();
-    let mut arm = None;
-    for (index, rung) in lot.state.ladder().rungs().iter().enumerate() {
-        if rung.kind() != RungKind::Ladder || rung.status() != RungStatus::Planned {
-            continue;
-        }
-        let level = rung.trigger_price().raw();
-        if price.raw() <= level {
-            if price.raw() > floor {
-                arm = Some(index);
-                break;
-            }
-            discard.push(index);
-            continue;
-        }
-        if (price.raw() - level).saturating_mul(BP) <= LEG_ARMING_BAND_BP.saturating_mul(level) {
-            arm = Some(index);
-        }
-        break;
-    }
-    discard_rungs(work, lot, &recaused(&leg, Cause::LadderDiscard), &discard)?;
-    let Some(index) = arm else {
-        return Ok(());
-    };
-    if let Some((reason, detail)) = add_gate(lot, account, judge) {
-        hold_with(work, lot, Cause::LadderLeg, reason, detail);
-        return Ok(());
-    }
-    let intent_id = leg.id(lot);
-    match emit_add(
-        work,
-        lot,
-        &leg,
-        AddRequest::Planned(index),
-        AddPrefix::Lot,
-        intent_id,
-        Vec::new(),
-    )? {
-        Added::Sent(intent) => {
-            lot.memory.last_hold = None;
-            if x_model && let Some(ladder) = lot.memory.ladder.as_mut() {
-                ladder.leg_sent_on.insert(intent, judge.context().date);
-            }
-        }
-        Added::Held(reason, detail, evidence) => {
-            hold_evidenced(work, lot, Cause::LadderLeg, reason, detail, evidence);
-        }
-        Added::NoBudget => {
-            discard_rungs(work, lot, &recaused(&leg, Cause::LadderDiscard), &[index])?;
-        }
-    }
-    Ok(())
-}
-
-/// STR-31 v1.15 rule 5: a ladder profile's legs live `ttl` trading days after
-/// the entry's fill (`trading_days_between(fill day, today) ≥ ttl` ends them);
-/// before the fill, and on a day the calendar does not know, they live.
-fn profile_legs_expired(
-    lot: &ManagedLot,
-    calendar: &dyn MarketCalendar,
-    now_ns: i64,
-    ttl: u32,
-) -> Result<bool, ManageError> {
-    let (Some(filled), Some(today)) = (
-        lot.memory
-            .first_fill_ns
-            .and_then(|first| trading_date(calendar, first)),
-        trading_date(calendar, now_ns),
-    ) else {
-        return Ok(false);
-    };
-    if today < filled {
-        return Ok(false);
-    }
-    let days = trading_days_between(calendar, filled, today)
-        .map_err(|error| ManageError::Calendar(error.to_string()))?;
-    Ok(days.is_some_and(|days| days >= ttl))
-}
-
-/// STR-31 v1.15-b rule 5: a ladder profile's leg whose order ended
-/// part-filled is done — noted once in the lot's `short_legs`
-/// (`ladder_leg_partial`), never re-armed (`rearm_legs` re-arms only a leg
-/// that bought nothing).
-fn note_partial_legs(lot: &mut ManagedLot) {
-    let Some(ladder) = lot.memory.ladder.as_mut() else {
-        return;
-    };
-    if ladder.profile_leg_ttl_sessions.is_none() {
-        return;
-    }
-    for rung in lot.state.ladder().rungs() {
-        let filled = rung.filled_qty();
-        let planned = rung.planned_qty().raw();
-        if rung.kind() == RungKind::Ladder
-            && rung.status() == RungStatus::Reaped
-            && filled > 0
-            && filled < planned
-        {
-            let attempts = ladder.short_legs.entry(rung.id().to_string()).or_default();
-            if !attempts
-                .iter()
-                .any(|attempt| attempt.cause == LADDER_LEG_PARTIAL)
-            {
-                attempts.push(ShortLeg {
-                    cause: LADDER_LEG_PARTIAL.to_owned(),
-                    planned,
-                    shares: filled,
-                });
-            }
-        }
-    }
-}
-
 /// The whole shares `free` pays at `limit` with their `BUY` fee reserve
 /// ([`buy_fee_budget`]), fewer than `wanted` and at least one; `None` = not
 /// even one (STR-31 v1.15-b rule 3).
@@ -10726,219 +10471,6 @@ fn affordable_shares(free: i128, limit: i128, wanted: i128, rate: Fixed) -> Opti
         shares -= 1;
     }
     (shares >= 1).then(|| i64::try_from(shares).ok()).flatten()
-}
-
-/// §4-1 재무장 (module doc, "Invalidation model"): every ladder leg of an
-/// X-model lot whose `DAY` order **expired** unfilled is planned again at its
-/// price and size (`RungRearmed`), with one PM link naming them. Expired is
-/// all of: `REAPED`, nothing bought, its order `CANCELLED` with no cancel
-/// this module asked for, sent on an earlier trading day, and ended at or
-/// after that day's session completion — an end before it is a cancel
-/// somebody made (execd's kill sweep, an operator, a drain), never re-armed.
-/// This module's own withdrawal before the closing call
-/// (`LEG_WINDOW_CLOSED`, module doc "Withdrawals") stands in for the expiry.
-/// Only while the scenario is valid: never while an EXIT_BY_AVG is decided,
-/// while the latest closing judgement saw `X` broken (a break not yet
-/// confirmed over `confirm_bars`), under the lot's kill latch (the reducer
-/// refuses it too), under a §7-1c warn freeze
-/// ([`InstrumentGates::warn_freeze`]: new legs are frozen), once a kill
-/// engaged on the lot at all (no automatic re-arm after a kill is released),
-/// or once the candidate's scenario closed ([`RearmOff`]).
-#[allow(clippy::too_many_arguments)]
-fn rearm_legs(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    judge: &Judge,
-    account: &AccountGates,
-    facts: &[EventId],
-    source_seq: u64,
-    calendar: &dyn MarketCalendar,
-) -> Result<(), ManageError> {
-    note_partial_legs(lot);
-    if lot.memory.x_exit.is_some()
-        || lot.state.kill() == KillState::Engaged
-        || lot.memory.x_confirm.is_some_and(|confirm| confirm.broken)
-        || judge.instrument.warn_freeze
-        // SB-50: a re-arm is a new buy; none while a buy is unknown.
-        || lot.state.has_unknown_buy()
-    {
-        return Ok(());
-    }
-    let today = judge.context().date;
-    let Some(ladder) = lot.memory.ladder.as_ref() else {
-        return Ok(());
-    };
-    if ladder.rearm_off.is_some() {
-        return Ok(());
-    }
-    let stop = lot.state.stop();
-    let mut rearm = Vec::new();
-    for (index, rung) in lot.state.ladder().rungs().iter().enumerate() {
-        // A leg the stop in force rose to stays reaped: re-armed, it would
-        // only be folded `LADDER_UNDER_STOP` ([`ladder_step`]).
-        if rung.kind() != RungKind::Ladder
-            || rung.status() != RungStatus::Reaped
-            || rung.filled_qty() != 0
-            || stop.is_some_and(|stop| rung.trigger_price().raw() <= stop.raw())
-        {
-            continue;
-        }
-        let Some(order) = rung.order() else {
-            continue;
-        };
-        let intent = order.order_id().as_str();
-        let track = lot.memory.buys.get(intent);
-        let cancelled = track.is_some_and(|track| {
-            track.state == Some(OrderState::Cancelled) && track.cancel_wanted.is_none()
-        });
-        // This lot's withdrawal before the closing call stands in for the
-        // venue's expiry, whenever it ended.
-        let withdrawn = track.is_some_and(|track| {
-            track.state == Some(OrderState::Cancelled)
-                && track.cancel_wanted == Some(CancelReason::LegWindowClosed)
-        });
-        let Some(sent) = ladder.leg_sent_on.get(intent).copied() else {
-            continue;
-        };
-        let at_session_end = match (
-            ladder.leg_ended_at.get(intent),
-            session_interval(Timeframe::D1, calendar, sent),
-        ) {
-            (Some(ended), Ok(Some(session))) => *ended >= session.end_ns,
-            _ => false,
-        };
-        if sent < today && ((cancelled && at_session_end) || withdrawn) {
-            rearm.push(index);
-        }
-    }
-    if rearm.is_empty() {
-        return Ok(());
-    }
-    let decision = Decision {
-        cause: Cause::LadderRearm,
-        actor: ActionActor::Auto,
-        facts: facts.to_vec(),
-        class: PriorityClass::Position,
-        source_seq,
-        at_ns: judge.now_ns,
-        account,
-        context: judge.context(),
-    };
-    let mut numeric = Vec::with_capacity(rearm.len());
-    for &index in &rearm {
-        let rung = lot
-            .state
-            .ladder()
-            .rung(index)
-            .ok_or(ManageError::Internal("a re-armed rung is not in the plan"))?
-            .clone();
-        numeric.push(observation(
-            &format!("rearm_{}", rung.id()),
-            rung.trigger_price(),
-        )?);
-        let ordering = work.key(
-            PriorityClass::Position,
-            source_seq,
-            format!(
-                "rearm:{}:{}:{}",
-                lot.lot_id.as_str(),
-                rung.id(),
-                judge.now_ns
-            ),
-        )?;
-        reduce(
-            lot,
-            &PositionEvent::RungRearmed {
-                ordering,
-                tranche_idx: index,
-            },
-            Quality::Healthy,
-            &HoldPolicy,
-        )?;
-    }
-    let (link, _) = pm_link(work, lot, &decision, numeric)?;
-    work.link(&lot.account, link);
-    Ok(())
-}
-
-/// STR-31 v1.15-b (lead 46): a ladder profile lot holding no share yet whose
-/// leg-1 order still works is asked to cancel it while the T4 entry hold
-/// presses (`ENTRY_HOLD_WITHDRAWN`) — a cancel adds no risk. `true` = asked.
-fn withdraw_held_entry(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    pressed: bool,
-) -> Result<bool, ManageError> {
-    let profile = lot
-        .memory
-        .ladder
-        .as_ref()
-        .is_some_and(|ladder| ladder.profile_leg_ttl_sessions.is_some());
-    if !pressed || !profile || lot.state.qty().raw() > 0 {
-        return Ok(false);
-    }
-    let Some(order) = lot
-        .state
-        .entry()
-        .filter(|entry| entry.status().is_open())
-        .map(|entry| entry.order_id().as_str().to_owned())
-    else {
-        return Ok(false);
-    };
-    want_cancel(work, lot, &order, CancelReason::EntryHoldWithdrawn)?;
-    Ok(true)
-}
-
-/// [`ladder_step`] on one mark, under the mark's session.
-fn ladder_mark_step(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    mark: &Mark<'_>,
-    calendar: &dyn MarketCalendar,
-    gates: &ManageGates,
-    at: Pit4,
-) -> Result<(), ManageError> {
-    if lot.state.phase().is_terminal() {
-        return Ok(());
-    }
-    // LIVE-12: a print of the old basis is read for nothing on the new one.
-    if before_rebase(lot, mark.fact.occurred_at_ns) {
-        return Ok(());
-    }
-    // A decided EXIT_BY_AVG owns the lot's way out: the exit machine tries it on the print
-    // (exit x8); no leg and no add.
-    if lot.memory.x_exit.is_some() {
-        return Ok(());
-    }
-    // LIVE-12 3b: while this session's prices are suspected of a capital action the
-    // lot has not taken (the print's exit judgement just judged this one), no leg and no add.
-    if lot.memory.ca_suspect_since.is_some() {
-        return Ok(());
-    }
-    if actionable(mark.fact.quality) && mark.price.scale() == lot.state.avg_price().scale() {
-        withdraw_losing_add(work, lot, mark.price)?;
-    }
-    if lot.memory.ladder.is_none() {
-        return Ok(());
-    }
-    let now = at.decision_at_ns();
-    let account = gates_of(gates, lot)?;
-    let judge = Judge::new(gates, account, lot, mark.session, now, calendar);
-    if withdraw_held_entry(work, lot, judge.instrument.entry_hold)? {
-        return Ok(());
-    }
-    let facts = vec![fact_event_id(mark.fact).map_err(tape_error)?];
-    ladder_step(
-        work,
-        lot,
-        mark.price,
-        mark.fact.quality,
-        &facts,
-        mark.delivery_seq,
-        &judge,
-        account,
-        calendar,
-    )
 }
 
 // ── ⑥.5 pyramiding ───────────────────────────────────────────────────────────
@@ -11421,42 +10953,6 @@ fn vi_add_hold(vi: ViState, now: i64) -> Option<(HoldReason, Option<String>)> {
         };
         (reason, Some(hold.condition(now)))
     })
-}
-
-/// The working adds of a lot asked to cancel under `reason`.
-fn withdraw_working_adds(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    reason: CancelReason,
-) -> Result<(), ManageError> {
-    let working: Vec<String> = lot
-        .state
-        .ladder()
-        .rungs()
-        .iter()
-        .filter(|rung| rung.kind() == RungKind::Pyramid && rung.status() == RungStatus::Working)
-        .filter_map(|rung| {
-            rung.order()
-                .map(|order| order.order_id().as_str().to_owned())
-        })
-        .collect();
-    for intent in &working {
-        want_cancel(work, lot, intent, reason)?;
-    }
-    Ok(())
-}
-
-/// A working add whose price fell to or below the lot's average is asked to
-/// cancel (`STRATEGY.md` §7-1 "손실 중 추가 구조적 불가" holds while it rests).
-fn withdraw_losing_add(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    price: Price,
-) -> Result<(), ManageError> {
-    if lot.state.phase().is_terminal() || price.raw() > lot.state.avg_price().raw() {
-        return Ok(());
-    }
-    withdraw_working_adds(work, lot, CancelReason::AddOutOfProfit)
 }
 
 /// A statistic as a tape number: six decimals, rounded half away from zero.

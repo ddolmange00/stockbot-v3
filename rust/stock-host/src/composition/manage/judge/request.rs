@@ -70,7 +70,7 @@ pub(super) struct RaiseRequest {
 pub(super) enum AddKind {
     /// A starter lot's main entry, at the scenario's trigger (`main_step`).
     Main,
-    /// A ladder leg (`ladder_step`).
+    /// A ladder leg (ladder l9, l11).
     Leg,
 }
 

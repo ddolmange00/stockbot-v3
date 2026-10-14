@@ -40,6 +40,8 @@ pub(in crate::composition::manage) fn withdraw_tick(
         package: None,
         instrument: Some(&instrument),
         add_window: Some(window),
+        price: None,
+        calendar: None,
         now,
     };
     let mut cancels = Vec::new();

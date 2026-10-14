@@ -54,6 +54,8 @@ pub(in crate::composition::manage) fn main_tick(
         package: Some(package),
         instrument: None,
         add_window: None,
+        price: None,
+        calendar: None,
         now,
     };
 

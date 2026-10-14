@@ -50,9 +50,10 @@ use stock_runtime::tape::NumericObservation;
 
 use super::super::{
     AccountGates, AddPrefix, Added, Cause, Decision, HoldEvidence, HoldReason, InstrumentGates,
-    IssueContext, LAST_MINUTE, ManageError, ManageGates, ManageOutput, ManagedLot, Work, absorb,
-    absorb_noting, arms, backoff_holds, cancel_first, emit_add, emit_exit, escalate, feed_price,
-    hold, hold_with, reduce, vi_add_hold, withdrawable,
+    IssueContext, LADDER_LEG_PARTIAL, LAST_MINUTE, ManageError, ManageGates, ManageOutput,
+    ManagedLot, ShortLeg, Work, absorb, absorb_noting, arms, backoff_holds, cancel_first, emit_add,
+    emit_exit, escalate, feed_price, hold, hold_with, observation, pm_link, reduce, vi_add_hold,
+    withdrawable,
 };
 use super::request::{
     AddRequest, RaiseRequest, Request, RequestCtx, SellClass, SellOrigin, SellRequest,
@@ -414,6 +415,82 @@ pub(super) fn add(
         add.intent_id,
         add.evidence,
     )
+}
+
+/// The legs a print's rows planned again (ladder l7, §4-1 재무장): each back to `PLANNED` at its
+/// price and size (`RungRearmed`), under `decision` (`LADDER_REARM`), one PM link naming them
+/// (`rearm_<id>`).
+pub(super) fn rearm(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    decision: &Decision<'_>,
+    indexes: &[usize],
+) -> Result<(), ManageError> {
+    if indexes.is_empty() {
+        return Ok(());
+    }
+    let mut numeric = Vec::with_capacity(indexes.len());
+    for &index in indexes {
+        let rung = lot
+            .state
+            .ladder()
+            .rung(index)
+            .ok_or(ManageError::Internal("a re-armed rung is not in the plan"))?
+            .clone();
+        numeric.push(observation(
+            &format!("rearm_{}", rung.id()),
+            rung.trigger_price(),
+        )?);
+        let ordering = work.key(
+            PriorityClass::Position,
+            decision.source_seq,
+            format!(
+                "rearm:{}:{}:{}",
+                lot.lot_id.as_str(),
+                rung.id(),
+                decision.at_ns
+            ),
+        )?;
+        reduce(
+            lot,
+            &PositionEvent::RungRearmed {
+                ordering,
+                tranche_idx: index,
+            },
+            Quality::Healthy,
+            &HoldPolicy,
+        )?;
+    }
+    let (link, _) = pm_link(work, lot, decision, numeric)?;
+    work.link(&lot.account, link);
+    Ok(())
+}
+
+/// The legs a print's rows found part-filled (ladder l6p, STR-31 v1.15-b rule 5): each noted once
+/// in the lot's short legs (`ladder_leg_partial`) — done, never re-armed.
+pub(super) fn note_partial(lot: &mut ManagedLot, indexes: &[usize]) -> Result<(), ManageError> {
+    for &index in indexes {
+        let rung = lot
+            .state
+            .ladder()
+            .rung(index)
+            .ok_or(ManageError::Internal("a noted rung is not in the plan"))?;
+        let id = rung.id().to_string();
+        let attempt = ShortLeg {
+            cause: LADDER_LEG_PARTIAL.to_owned(),
+            planned: rung.planned_qty().raw(),
+            shares: rung.filled_qty(),
+        };
+        lot.memory
+            .ladder
+            .as_mut()
+            .ok_or(ManageError::Internal("a noted leg of a lot with no plan"))?
+            .short_legs
+            .entry(id)
+            .or_default()
+            .push(attempt);
+    }
+    Ok(())
 }
 
 /// The details the gate's add rows hold with, by row (`add_gate`'s texts): the unknown buys
