@@ -20,6 +20,13 @@ path = "src/bin/stock-filings.rs"
 [dependencies]
 stock-domain = { path = "../stock-domain" }
 stock-analysis = { path = "../stock-analysis" }
+stock-lake = { path = "../stock-lake" }
+# The explicit-path env file reader (`config::EnvFile`): the IR notices read `DART_API_KEY` alone.
+stock-stream = { path = "../stock-stream" }
+arrow = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+zip = { workspace = true }
 chrono = { workspace = true }
 chrono-tz = { workspace = true }
 reqwest = { workspace = true }

@@ -2,10 +2,13 @@
 //! earnings date (US: the provider's schedule; KR: the next periodic report's filing day, the
 //! receipts' pattern or the statutory deadline — [`stock_analysis::fiscal_calendar`]), the dividend
 //! key dates (the corporate-actions ledger), and KR the depository's schedule (KSD: dividends,
-//! meetings, lockup releases, rights and bonus issues, halts, listings — [`super::ksd`]). The KR
-//! preliminary results (잠정실적) and IR notices are not read; the note says so.
+//! meetings, lockup releases, rights and bonus issues, halts, listings — [`super::ksd`]), and KR
+//! the company's IR notices ahead (G7 L2, `events.v1` `dart_ir`: an earnings IR is the confirmed
+//! results release; a correction replaces the notice it corrects) with the last preliminary
+//! results filed (G7 L1) in the note.
 
 use chrono::Duration;
+use chrono::NaiveDate;
 use stock_analysis::fiscal_calendar::{Basis, KrFiling, next_kr_filing};
 use stock_analysis::report::contract::{Cause, Grade, Unit};
 use stock_domain::market::MarketId;
@@ -124,6 +127,88 @@ fn kr_filing(b: &mut Builder, s: &Sources, ahead: &mut Vec<Ahead>, notes: &mut V
     });
 }
 
+/// KR: the company's IR notices ahead (an earnings IR = the confirmed results release, grade A),
+/// a correction replacing the notice it corrects; the last preliminary results filed and what
+/// could not be read go to the note.
+fn kr_ir(
+    b: &mut Builder,
+    s: &Sources,
+    today: NaiveDate,
+    ahead: &mut Vec<Ahead>,
+    notes: &mut Vec<String>,
+) {
+    let earnings = match &s.kr_earnings {
+        Ok(earnings) => earnings,
+        Err(c) if c.code == "NOT_REQUESTED" => return,
+        Err(c) => {
+            notes.push(format!("IR·잠정실적 공시를 읽지 못함 — {}", c.detail));
+            return;
+        }
+    };
+    if !earnings.ir_committed {
+        notes.push("IR 공시(dart_ir)가 이 기간에 커밋되지 않음".into());
+    }
+    if earnings.unread > 0 {
+        notes.push(format!(
+            "IR 공시 {}건은 원문을 읽지 못해 날짜 없음",
+            earnings.unread
+        ));
+    }
+    let corrected: std::collections::BTreeSet<NaiveDate> = earnings
+        .ir
+        .iter()
+        .filter_map(|notice| notice.corrects)
+        .collect();
+    for notice in earnings
+        .ir
+        .iter()
+        .filter(|notice| notice.day >= today)
+        .filter(|notice| notice.corrected || !corrected.contains(&notice.filed))
+    {
+        let on = notice.day.to_string();
+        let key = format!("ir-{}", notice.rcept_no);
+        let what = if notice.earnings {
+            "실적 발표 (IR)"
+        } else {
+            "기업설명회 (IR)"
+        };
+        let detail = [
+            notice.time.as_ref().map(|time| format!("{time} KST")),
+            notice.purpose.clone(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+        let basis = format!(
+            "확정 (회사 IR 공시 {}{})",
+            notice.filed,
+            if notice.corrected { ", 정정" } else { "" }
+        );
+        let source = "DART 기업설명회(IR)개최 공시 (events.v1 dart_ir)";
+        ahead.push(Ahead {
+            date: dated(b, &key, &on, what, Grade::A, source, s.as_of_ns),
+            key,
+            on,
+            what: what.into(),
+            detail,
+            basis,
+            grade: Grade::A,
+            source: source.into(),
+            at: s.as_of_ns,
+        });
+    }
+    match earnings
+        .preliminary
+        .iter()
+        .max_by_key(|p| (p.filed, &p.rcept_no))
+    {
+        Some(last) => notes.push(format!("직전 실적 발표: {} {}", last.filed, last.report_nm)),
+        None if earnings.poll_committed => {}
+        None => notes.push("공시 폴(dart_list_poll)이 이 기간에 커밋되지 않음".into()),
+    }
+}
+
 pub(super) fn fill(b: &mut Builder, s: &Sources) {
     let today = local_today(s);
     let mut ahead: Vec<Ahead> = Vec::new();
@@ -207,10 +292,11 @@ pub(super) fn fill(b: &mut Builder, s: &Sources) {
         Err(c) => notes.push(format!("예탁원 일정을 읽지 못함 — {}", c.detail)),
     }
     if s.market == MarketId::Kr {
+        kr_ir(b, s, today, &mut ahead, &mut notes);
         kr_filing(b, s, &mut ahead, &mut notes);
         notes.insert(
             0,
-            "KR 실적 일정 = 정기보고서 제출일(추정) — 잠정실적·IR 공시는 아직 읽지 않음".into(),
+            "KR 실적 일정 = 회사 IR 공시(확정)·정기보고서 제출일(추정)".into(),
         );
     } else if !ahead.iter().any(|item| item.key.starts_with("earnings-")) {
         notes.push("다가오는 실적 발표일이 저장 분석의 실적 일정(Finnhub)에 없음".into());

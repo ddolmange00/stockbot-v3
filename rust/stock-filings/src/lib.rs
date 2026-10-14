@@ -3,9 +3,12 @@
 //! | module | source | dataset |
 //! |---|---|---|
 //! | [`treasury`] | U.S. Treasury Daily Treasury Par Yield Curve Rates (keyless CSV) | `features.v1` `MKT:US` `us_rate_ust_10y` |
+//! | [`ir_notices`] ([`dart_ir`]) | OpenDART `document.xml` of the poll's `기업설명회(IR)개최` filings (`DART_API_KEY`) | `events.v1` `market=KR/source=dart_ir` `IR_SCHEDULED` |
 //!
 //! Every value keeps its receipt as `available_at` (point in time); a value a source restates is
 //! not overwritten (`features.v1` keeps the first receipt). A producer reads the clock only in its
 //! binary; the library functions take `now_ns`.
 
+pub mod dart_ir;
+pub mod ir_notices;
 pub mod treasury;

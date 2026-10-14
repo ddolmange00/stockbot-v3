@@ -33,7 +33,7 @@ use stock_reasons::{Owner, Reason, ReasonRef};
 
 use crate::anchors::Subject;
 use crate::sources::{HeldBar, Sources};
-use crate::supply::{DisclosureExplanation, SubjectExplanation};
+use crate::supply::{DesignationExplanation, DisclosureExplanation, SubjectExplanation};
 
 /// One cell's value.
 #[derive(Clone, Debug, PartialEq)]
@@ -70,12 +70,14 @@ pub(crate) struct Memo {
     mom: RefCell<HashMap<usize, setup::Memoised>>,
     score: RefCell<HashMap<usize, score::Carded>>,
     disclosure: RefCell<HashMap<usize, DisclosureExplanation>>,
+    designation: RefCell<HashMap<usize, DesignationExplanation>>,
 }
 
 impl Memo {
     /// What subject `i`'s supply computed beyond its cells: its entry verdict's records (PB-MOM's
-    /// for a momentum anchor, else the setup kernel's), its score card and what its disclosure
-    /// verdicts fired on; `None` when it computed none of them.
+    /// for a momentum anchor, else the setup kernel's), its score card, what its disclosure
+    /// verdicts fired on and what its designation verdict rests on; `None` when it computed none
+    /// of them.
     pub(crate) fn explanation(&self, i: usize, subject: &Subject) -> Option<SubjectExplanation> {
         let entry = if setup::is_momentum(subject) {
             &self.mom
@@ -91,13 +93,17 @@ impl Memo {
             _ => None,
         };
         let disclosure = self.disclosure.borrow().get(&i).cloned();
-        (entry_records.is_some() || score.is_some() || disclosure.is_some()).then_some(
-            SubjectExplanation {
-                entry_records,
-                score,
-                disclosure,
-            },
-        )
+        let designation = self.designation.borrow().get(&i).cloned();
+        (entry_records.is_some()
+            || score.is_some()
+            || disclosure.is_some()
+            || designation.is_some())
+        .then_some(SubjectExplanation {
+            entry_records,
+            score,
+            disclosure,
+            designation,
+        })
     }
 }
 
