@@ -652,6 +652,8 @@ use super::vi::{ViHold, vi_hold};
 use super::{BarStore, CompletedBar, TruthView, bar_timeframe};
 use crate::execution::ExecutionPlan;
 
+mod judge;
+
 // ── constants ────────────────────────────────────────────────────────────────
 
 /// `PM_PROTECTION` budget in milliseconds: a breach the lattice did not answer
@@ -916,11 +918,16 @@ pub enum HoldReason {
     /// breach, recorded at each such refusal.
     #[serde(rename = "PROTECTIVE_SELL_GATE_BREACH")]
     ProtectiveSellGateBreach,
+    /// The judgment layer could not decide: a row of a machine or of the gate stopped at an
+    /// atom whose input is unknown (`hold` U meaning) — nothing sent, the causes named in the
+    /// detail (`<machine>.<row>: <atom>=<cause>,…`).
+    #[serde(rename = "UNJUDGED")]
+    Unjudged,
 }
 
 impl HoldReason {
     /// Every reason, in declaration order.
-    pub const ALL: [HoldReason; 32] = [
+    pub const ALL: [HoldReason; 33] = [
         HoldReason::DataNotActionable,
         HoldReason::TruthNotFresh,
         HoldReason::ExitWorking,
@@ -953,6 +960,7 @@ impl HoldReason {
         HoldReason::NxtNotSupported,
         HoldReason::ExtAtrUnknown,
         HoldReason::ProtectiveSellGateBreach,
+        HoldReason::Unjudged,
     ];
 
     /// Stable contract string.
@@ -990,6 +998,7 @@ impl HoldReason {
             HoldReason::NxtNotSupported => "NXT_NOT_SUPPORTED",
             HoldReason::ExtAtrUnknown => "EXT_ATR_UNKNOWN",
             HoldReason::ProtectiveSellGateBreach => "PROTECTIVE_SELL_GATE_BREACH",
+            HoldReason::Unjudged => "UNJUDGED",
         }
     }
 }
@@ -1964,6 +1973,13 @@ pub enum ManageError {
     /// An internal contract broke — a defect of this module.
     #[error("manage: internal contract broken: {0}")]
     Internal(&'static str),
+    /// The judgment layer refused: its table set at boot, or a tick's matrix.
+    #[error(transparent)]
+    Judge(#[from] stock_judge::JudgeError),
+    /// The host's side of the judgment refused: an arm the boot did not resolve, the feature
+    /// layer's refusal, a row action the effector does not act on there.
+    #[error("manage: judgment: {0}")]
+    Judgment(String),
 }
 
 impl ManageError {
@@ -1996,6 +2012,8 @@ impl ManageError {
             Self::OrphanLot { .. } => "ORPHAN_LOT",
             Self::ContractViolated { .. } => "CONTRACT_VIOLATED",
             Self::Internal(_) => "INTERNAL",
+            Self::Judge(_) => "JUDGE_REFUSED",
+            Self::Judgment(_) => "JUDGMENT_REFUSED",
         }
     }
 
@@ -3366,6 +3384,8 @@ struct Book {
 #[derive(Debug)]
 pub struct ManageRuntime {
     packages: BTreeMap<String, PmPackage>,
+    /// The judgment tables (`strategies/judge`) the runtime boots on.
+    judgment: judge::Judgment,
     book: Book,
     /// The buys the calls of the current decision instant reserved (module
     /// doc, "Pyramiding"); not part of a snapshot — a restored runtime starts
@@ -3387,8 +3407,9 @@ struct TickCash {
 
 impl ManageRuntime {
     /// Loads the packages lots may be pinned to — every package a lot is open
-    /// under, active or not. A package whose position policy cannot be read
-    /// is refused (`PACKAGE_UNREADABLE`).
+    /// under, active or not, and the judgment tables. A package whose position policy cannot be
+    /// read is refused (`PACKAGE_UNREADABLE`); a table set that fails a check refuses the boot
+    /// (`JUDGE_REFUSED`, design §12-1 B).
     pub fn new<'a>(
         packages: impl IntoIterator<Item = &'a VerifiedPackage>,
     ) -> Result<ManageRuntime, ManageError> {
@@ -3398,6 +3419,7 @@ impl ManageRuntime {
         }
         Ok(ManageRuntime {
             packages: loaded,
+            judgment: judge::Judgment::boot()?,
             book: Book::default(),
             tick_cash: None,
         })
@@ -3691,7 +3713,7 @@ impl ManageRuntime {
             for id in &ids {
                 let mut lot = work.take(id)?;
                 let result = contained(work, &mut lot, Cause::Lattice, &what, |work, lot| {
-                    mark_step(work, lot, mark, calendar, gates, at)
+                    judge::mark_tick(work, lot, mark, calendar, gates, at)
                 })
                 .and_then(|()| {
                     contained(work, &mut lot, Cause::LadderLeg, &what, |work, lot| {
@@ -4410,6 +4432,7 @@ impl ManageRuntime {
         }
         let mut work = Work {
             packages: &self.packages,
+            judgment: &self.judgment,
             book: self.book.clone(),
             cursor: *seq,
             batch: ManageBatch::default(),
@@ -4466,6 +4489,7 @@ pub fn entry_atr(view: &TruthView) -> Option<Fixed> {
 
 struct Work<'p> {
     packages: &'p BTreeMap<String, PmPackage>,
+    judgment: &'p judge::Judgment,
     book: Book,
     cursor: u64,
     batch: ManageBatch,
@@ -10959,168 +10983,6 @@ fn ext_step(
     absorb(work, lot, &decision, &transition)
 }
 
-/// ③ on one price for one lot, or its deadline fallback.
-fn mark_step(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    mark: &Mark<'_>,
-    calendar: &dyn MarketCalendar,
-    gates: &ManageGates,
-    at: Pit4,
-) -> Result<(), ManageError> {
-    if matches!(
-        lot.state.phase(),
-        PositionPhase::Closed | PositionPhase::Exiting
-    ) || lot.state.qty().raw() <= 0
-    {
-        return Ok(());
-    }
-    let now = at.decision_at_ns();
-    let account = gates_of(gates, lot)?;
-    // IN-0064: the lock is judged at the price this decision reads — the
-    // lot's mark is the previous price until the decision feeds this one.
-    let judge = Judge::new(gates, account, lot, mark.session, now, calendar).at_price(mark.price);
-    if lot.memory.contradicted {
-        hold(work, lot, Cause::Lattice, HoldReason::LotContradiction);
-        return Ok(());
-    }
-    if lot.state.phase() == PositionPhase::UnknownRecovery {
-        hold(work, lot, Cause::Lattice, HoldReason::UnknownRecovery);
-        return Ok(());
-    }
-    let package = work.package(lot)?;
-    let Grid::Swing(params) = &package.grid else {
-        return Ok(());
-    };
-    let stop = lot
-        .state
-        .stop()
-        .ok_or_else(|| lot.contract("a SWING lot without a stop"))?;
-    if mark.price.scale() != lot.state.avg_price().scale() {
-        return Err(lot.off_grid(format!(
-            "a mark at scale {} is not on its price grid (scale {})",
-            mark.price.scale(),
-            lot.state.avg_price().scale()
-        )));
-    }
-    // LIVE-12: a print from before the lot's newest capital action is of the old
-    // basis — never read on the new one.
-    if before_rebase(lot, mark.fact.occurred_at_ns) {
-        return Ok(());
-    }
-    // LIVE-12 3b: a print the lot's basis cannot explain decides nothing on it.
-    if suspect_unrebased(work, lot, account, mark.price, now) {
-        return Ok(());
-    }
-    // §4-1: a print may start a focus watch (module doc, "Focus"). It moves
-    // nothing below: ③ reads this price whatever the focus.
-    if let Some(focus) = &package.focus
-        && judge.session_ok
-        && actionable(mark.fact.quality)
-    {
-        observe_focus(work, lot, focus, params, mark.price, Observation::Mark, now)?;
-    }
-    if deadline_passed(lot, now) {
-        return fallback(work, lot, &judge, account, now);
-    }
-    if mark.price.raw() > stop.raw() {
-        return Ok(());
-    }
-    let cause = Cause::Rule(Rule::ProtectiveStop);
-    // Nothing matches: the breach neither sells nor arms; the next session's
-    // first price decides.
-    if !judge.matching_ok {
-        hold(work, lot, cause, HoldReason::SessionClosed);
-        return Ok(());
-    }
-    note_session(lot, calendar, now, package.invalidation.is_some());
-    let read = vec![fact_event_id(mark.fact).map_err(tape_error)?];
-    let quality = mark.fact.quality;
-    let armed = lot.state.protection_due_ns().is_some();
-    let held = if !actionable(quality) {
-        Some((HoldReason::DataNotActionable, None))
-    } else if work.sell_working(lot) {
-        cancel_first(work, lot)?;
-        Some((HoldReason::ExitWorking, None))
-    } else {
-        backoff_holds(lot, &judge.context(), now)
-            .map(|refusal| (HoldReason::ReissueBackoff, Some(refusal)))
-    };
-    // A breach the lot cannot act on now arms the deadline, so the fallback
-    // answers it as soon as it can — unless the price is one no decision may
-    // read, which arms nothing.
-    let arm = match held {
-        Some((reason, detail)) => {
-            hold_with(work, lot, cause, reason, detail);
-            Some(reason != HoldReason::DataNotActionable || arms(quality))
-        }
-        None if ledger_check(work, lot, account, cause) <= 0 => Some(true),
-        None => None,
-    };
-    if let Some(arm) = arm {
-        if arm && !armed {
-            feed_price(
-                work,
-                lot,
-                now,
-                mark.delivery_seq,
-                mark.price,
-                None,
-                quality,
-                &read,
-                &HoldPolicy,
-            )?;
-        }
-        return Ok(());
-    }
-    let policy = StrategyPolicy::with_facts(
-        **params,
-        manage_facts(lot, calendar, now, None, None, None)?,
-    );
-    let fired = policy.evaluate(&lot.state, &market_event(probe_key(), mark.price, None))?;
-    if fired.is_none_or(|fired| fired.rule != Rule::ProtectiveStop) {
-        // The lattice cannot see this breach (a cost at or below the initial
-        // stop leaves it no 1R): the deadline it arms is the answer.
-        if !armed {
-            feed_price(
-                work,
-                lot,
-                now,
-                mark.delivery_seq,
-                mark.price,
-                None,
-                quality,
-                &read,
-                &HoldPolicy,
-            )?;
-        }
-        return Ok(());
-    }
-    lot.memory.last_hold = None;
-    let transition = feed_price(
-        work,
-        lot,
-        now,
-        mark.delivery_seq,
-        mark.price,
-        None,
-        quality,
-        &read,
-        &policy,
-    )?;
-    let decision = Decision {
-        cause,
-        actor: ActionActor::Auto,
-        facts: read,
-        class: PriorityClass::Position,
-        source_seq: mark.delivery_seq,
-        at_ns: now,
-        account,
-        context: judge.context(),
-    };
-    absorb(work, lot, &decision, &transition)
-}
-
 // ── starter lots: legs, the main entry, the scenario's end ───────────────────
 
 /// Basis points in one.
@@ -11722,7 +11584,6 @@ fn ladder_step(
     if lot.memory.ladder.is_none() {
         return Ok(());
     }
-    retry_invalidation_exit(work, lot, judge, account, facts)?;
     if lot.memory.contradicted
         || !matches!(
             lot.state.phase(),
@@ -12403,15 +12264,13 @@ fn ladder_mark_step(
     if before_rebase(lot, mark.fact.occurred_at_ns) {
         return Ok(());
     }
+    // A decided EXIT_BY_AVG owns the lot's way out: the exit machine tries it on the print
+    // (exit x8); no leg and no add.
     if lot.memory.x_exit.is_some() {
-        let now = at.decision_at_ns();
-        let account = gates_of(gates, lot)?;
-        let judge = Judge::new(gates, account, lot, mark.session, now, calendar);
-        let facts = vec![fact_event_id(mark.fact).map_err(tape_error)?];
-        return retry_x_exit(work, lot, &judge, account, mark, &facts);
+        return Ok(());
     }
     // LIVE-12 3b: while this session's prices are suspected of a capital action the
-    // lot has not taken (`mark_step` just judged this one), no leg and no add.
+    // lot has not taken (the print's exit judgement just judged this one), no leg and no add.
     if lot.memory.ca_suspect_since.is_some() {
         return Ok(());
     }

@@ -94,6 +94,10 @@ stock-strategy = { path = "../stock-strategy" }
 stock-data = { path = "../stock-data" }
 stock-execution = { path = "../stock-execution" }
 stock-position = { path = "../stock-position" }
+# The judgment layer (docs/research/2026-10-14-judgment-layer-design.md §12-1): the tables a
+# held lot's machines and its requests are decided by, and the feature layer's columns they read.
+stock-judge = { path = "../stock-judge" }
+stock-features = { path = "../stock-features" }
 # Stage-1 analysis of every instrument (plan/UI.md §19): the overview reads its lake rows.
 stock-analysis = { path = "../stock-analysis" }
 # The runner's DAT-24 inputs resolve their tickers through the committed
