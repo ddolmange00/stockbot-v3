@@ -615,6 +615,8 @@ fn the_symbol_master_dataset_is_registered() {
             "volume_profiles",
             // SB-54: SEC submissions read receipts (canonical source dataset).
             "sec_fetch_receipts",
+            // N-PORT filings' parts per issuer ticker and per filing (lead 6e 2026-10-15).
+            "nport_contributions",
             // Complete reads of a KST day's DART filing list (catalyst_today, lead 6e 2026-10-14).
             "dart_list_receipts",
             // The KR kernels' regular-session day (owner 2026-10-12).

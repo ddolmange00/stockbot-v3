@@ -1851,6 +1851,15 @@ fn sec_nport(mut args: impl Iterator<Item = String>) -> ExitCode {
                     "revised": w.revised, "held": w.held, "known_release": w.known_release,
                     "generation": w.generation,
                 })).collect::<Vec<_>>(),
+                "contributions": serde_json::json!({
+                    "filings": one.contributions.filings, "issuers": one.contributions.issuers,
+                    "issuers_resolved": one.contributions.resolved,
+                    "writes": one.contribution_writes.iter().map(|w| serde_json::json!({
+                        "partition": w.partition, "added": w.added, "held": w.held,
+                        "conflicts": w.conflicts, "known_release": w.known_release,
+                        "generation": w.generation,
+                    })).collect::<Vec<_>>(),
+                }),
                 "exit": one.exit, "error": one.error, "manifest": one.manifest,
             })
         })

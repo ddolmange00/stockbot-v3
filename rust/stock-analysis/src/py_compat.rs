@@ -864,7 +864,7 @@ pub fn isoformat_utc(ns: i64) -> String {
 }
 
 /// `str.isspace()` for one character.
-fn is_py_space(ch: char) -> bool {
+pub fn is_py_space(ch: char) -> bool {
     matches!(
         ch,
         '\t'..='\r'

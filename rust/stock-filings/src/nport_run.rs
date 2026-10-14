@@ -13,6 +13,9 @@
 //! * Resolution through the US symbol master (`stock_symbol`, provider `kis`, at the run's
 //!   start — the Python's `resolve_many`): the class tickers of `company_tickers_mf.json` once
 //!   a run, each quarter's distinct holding tickers once.
+//! * After the edges, the filings' parts (`nport_contributions.v1`,
+//!   [`crate::nport_contributions`]) onto their filing-quarter partitions — the edges' batches
+//!   are released first, so the run holds one dataset's quarter at a time.
 //! * Exit: 0 = done (nothing to do included) · 2 = the source refused or did not read (a quarter
 //!   that failed is not marked; the next quarter is still read) · 3 = the lake refused (the run
 //!   stops) · 1 = usage.
@@ -28,6 +31,10 @@ use sha2::{Digest, Sha256};
 use stock_domain::market::MarketId;
 use stock_symbol::{ResolveQuery, Resolver, SymbolMaster};
 
+use crate::nport_contributions::{
+    ContributionReport, ContributionWrite, commit_contributions, contribution_quarters,
+    contributions, holding_tickers, stage_resolution,
+};
 use crate::nport_quarters::pending_years;
 use crate::sec_facts::Throttle;
 use crate::sec_nport::{
@@ -85,6 +92,10 @@ pub struct QuarterRun {
     pub edges: EdgeReport,
     /// Each filing-quarter partition's write.
     pub writes: Vec<QuarterWrite>,
+    /// The parts made.
+    pub contributions: ContributionReport,
+    /// Each filing-quarter partition's write of the parts.
+    pub contribution_writes: Vec<ContributionWrite>,
     /// 0 · 2 · 3.
     pub exit: u8,
     /// Why it failed.
@@ -437,10 +448,14 @@ async fn run_quarter(
         one.load = load(&mut archive, &db).map_err(|why| (2, why))?;
         drop(archive);
         one.funds = funds.len();
-        let tickers = stage_funds(&db, funds).map_err(|why| (3, why))?;
+        stage_funds(&db, funds).map_err(|why| (3, why))?;
+        // Every holding ticker of the data set, resolved once: the edges' holdings (the funds'
+        // subset) and the parts' instruments.
+        let tickers = holding_tickers(&db).map_err(|why| (3, why))?;
         let (holdings, unresolved) = resolve(master, &tickers, started);
         one.holding_tickers = (tickers.len(), holdings.len());
         one.unresolved = unresolved;
+        stage_resolution(&db, &holdings).map_err(|why| (3, why))?;
         for (target, _) in edge_quarters(&db, quarter).map_err(|why| (3, why))? {
             let mut counted = EdgeReport::default();
             let write = commit_quarter(lake, target, &revision, stamps, options.dry_run, |sink| {
@@ -454,6 +469,20 @@ async fn run_quarter(
             one.edges.resolved_holdings += counted.resolved_holdings;
             one.edges.undated_filings += counted.undated_filings;
             one.writes.push(write);
+        }
+        for (target, _) in contribution_quarters(&db, quarter).map_err(|why| (3, why))? {
+            let mut counted = ContributionReport::default();
+            let write =
+                commit_contributions(lake, target, &revision, stamps, options.dry_run, |sink| {
+                    counted = contributions(&db, target, quarter, sink)?;
+                    Ok(())
+                })
+                .map_err(|why| (3, why))?;
+            one.contributions.filings += counted.filings;
+            one.contributions.issuers += counted.issuers;
+            one.contributions.resolved += counted.resolved;
+            one.contributions.undated += counted.undated;
+            one.contribution_writes.push(write);
         }
         Ok(())
     })();
@@ -553,6 +582,17 @@ fn write_manifest(
             "holding_tickers_resolved": one.holding_tickers.1,
             "edges_with_resolved_holding": one.edges.resolved_holdings,
             "writes": generations,
+            "contributions": {
+                "filings": one.contributions.filings,
+                "issuers": one.contributions.issuers,
+                "issuers_resolved": one.contributions.resolved,
+                "undated": one.contributions.undated,
+                "writes": one.contribution_writes.iter().map(|w| json!({
+                    "partition": w.partition, "offered": w.offered, "added": w.added,
+                    "held": w.held, "conflicts": w.conflicts, "known_release": w.known_release,
+                    "generation": w.generation,
+                })).collect::<Vec<_>>(),
+            },
         },
     });
     let dir = data_root.join("lake").join("jobs");
