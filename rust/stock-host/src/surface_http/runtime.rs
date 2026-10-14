@@ -1466,6 +1466,67 @@ fn reason_auto(data: &mut Map<String, Value>) {
     }
 }
 
+/// The runner's record of lot `position_id` beside its reducer (`position_state` sidecar,
+/// [`ManageMemory`]): `None` without its `position_state` row, `Err` when it does not read.
+fn lot_memory(facts: &RuntimeFacts, position_id: &str) -> Option<Result<ManageMemory, String>> {
+    facts
+        .positions
+        .iter()
+        .find(|p| p.position_id == position_id)
+        .map(|p| {
+            serde_json::from_value::<ManageMemory>(p.sidecar.clone())
+                .map_err(|error| error.to_string())
+        })
+}
+
+/// One cell of a lot from its runner record ([`lot_memory`]): what `pick` reads, or why not — no
+/// `position_state` row, a record that does not read, or `absent` when the record states none.
+fn sidecar_cell(
+    memory: Option<&Result<ManageMemory, String>>,
+    what: &str,
+    pick: impl Fn(&ManageMemory) -> Option<Value>,
+    absent: &str,
+) -> (Value, Value) {
+    match memory {
+        None => (
+            Value::Null,
+            blank::unjudgeable(
+                format!(
+                    "러너 관리 상태(position_state)에 이 로트가 없음 — {what}을 읽을 행이 없음"
+                ),
+                "runtime.sqlite position_state",
+                "행 없음",
+            ),
+        ),
+        Some(Err(error)) => (
+            Value::Null,
+            blank::error(
+                format!("러너 관리 기록(sidecar)을 읽지 못함 — {what}을 읽지 못함"),
+                "runtime.sqlite position_state sidecar_json",
+                error,
+                None,
+            ),
+        ),
+        Some(Ok(memory)) => match pick(memory) {
+            Some(value) => (value, Value::Null),
+            None => (Value::Null, blank::not_applicable(absent)),
+        },
+    }
+}
+
+/// Who opened the lot (§9-3, de a9dfc7d9d): `HUMAN` — the record carries a person's mark, set at
+/// the lot's opening from its entry intent's actor and never changed — or `AUTO`, the record
+/// carrying none (the system's lots, and every lot opened before the mark existed, were the
+/// system's). Whether a person touched the lot since is `intervention`, not this.
+fn origin_cell(memory: Option<&Result<ManageMemory, String>>) -> (Value, Value) {
+    sidecar_cell(
+        memory,
+        "로트를 연 쪽",
+        |m| Some(Value::String(m.origin().code().to_string())),
+        "로트를 연 쪽 기록 없음",
+    )
+}
+
 /// The keys [`put_order_reading`] puts on an `open_orders` row.
 const ORDER_READING_KEYS: [&str; 6] = [
     "human",
@@ -2741,38 +2802,17 @@ fn account_model(
                         .iter()
                         .find(|p| p.position_id == lot.position_id);
                     let state = position.map(|p| &p.state);
-                    // A person's take-profit line (§9-3 U9, the runner's record beside the
-                    // reducer): the popup lists its resting order and moves it by its line.
-                    let (tp_line, tp_why) = match position
-                        .map(|p| serde_json::from_value::<ManageMemory>(p.sidecar.clone()))
-                    {
-                        None => (
-                            Value::Null,
-                            blank::unjudgeable(
-                                "러너 관리 상태(position_state)에 이 로트가 없음 — 익절선을 읽을 행이 없음",
-                                "runtime.sqlite position_state",
-                                "행 없음",
-                            ),
-                        ),
-                        Some(Err(error)) => (
-                            Value::Null,
-                            blank::error(
-                                "러너 관리 기록(sidecar)을 읽지 못함 — 익절선을 읽지 못함",
-                                "runtime.sqlite position_state sidecar_json",
-                                &error.to_string(),
-                                None,
-                            ),
-                        ),
-                        Some(Ok(memory)) => match memory.human_tp() {
-                            Some(line) => (Value::String(fixed(line)), Value::Null),
-                            None => (
-                                Value::Null,
-                                blank::not_applicable(
-                                    "익절선 없음 — 사람이 정하지 않았거나 해제함",
-                                ),
-                            ),
-                        },
-                    };
+                    // The runner's record beside the reducer: a person's take-profit line (§9-3 U9 —
+                    // the popup lists its resting order and moves it by its line) and who opened
+                    // the lot (origin, de a9dfc7d9d).
+                    let memory = lot_memory(facts, &lot.position_id);
+                    let (tp_line, tp_why) = sidecar_cell(
+                        memory.as_ref(),
+                        "익절선",
+                        |m| m.human_tp().map(|line| Value::String(fixed(line))),
+                        "익절선 없음 — 사람이 정하지 않았거나 해제함",
+                    );
+                    let (origin, origin_why) = origin_cell(memory.as_ref());
                     let stop = state.and_then(|s| s.stop()).map(fixed);
                     let stop_why = match (state, &stop) {
                         (_, Some(_)) => Value::Null,
@@ -2802,6 +2842,8 @@ fn account_model(
                         "stop_blank_reason": stop_why,
                         "tp_line": tp_line,
                         "tp_line_blank_reason": tp_why,
+                        "origin": origin,
+                        "origin_blank_reason": origin_why,
                         "blank_reason": reason,
                     })
                 })
@@ -4198,6 +4240,18 @@ mod tests {
         assert_eq!(read["filled"], "3");
         assert_eq!(read["take_profit"], true);
         assert!(read.get("human_blank_reason").is_none());
+        // Who opened a lot (de a9dfc7d9d): no row and an unreadable record are named blanks.
+        let (none, why) = origin_cell(None);
+        assert!(
+            none.is_null() && why.to_string().contains("행 없음"),
+            "{why}"
+        );
+        let unread = Err("bad sidecar".to_string());
+        let (none, why) = origin_cell(Some(&unread));
+        assert!(
+            none.is_null() && why.to_string().contains("bad sidecar"),
+            "{why}"
+        );
         for (id, needle) in [("I-2", "record unreadable"), ("I-3", "행 없음")] {
             let row = put(id);
             for key in ORDER_READING_KEYS {

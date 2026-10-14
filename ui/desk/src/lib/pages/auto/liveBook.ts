@@ -41,6 +41,8 @@ export interface BookLot {
   economic_book: string | null;
   /** 자동 로트에 사람이 손댔나(AUTONOMOUS · HUMAN_INTERVENED · NOT_APPLICABLE). */
   intervention: string | null;
+  /** 로트를 연 쪽(HUMAN · AUTO, de a9dfc7d9d) — 개입과 다른 축. 옛 서버는 null. */
+  origin: string | null;
   /** 로트 원장의 실현 손익(수수료 · 세금을 뺀 값)과 누적 수수료. */
   realized_pnl: string | null;
   accrued_fee: string | null;
@@ -194,6 +196,7 @@ function parseLot(value: unknown, path: string): BookLot {
     updated_at: timeOrNull(has(o, 'updated_at', path), `${path}.updated_at`),
     economic_book: s('economic_book'),
     intervention: s('intervention'),
+    origin: strOrNull(opt(o, 'origin') ?? null, `${path}.origin`),
     realized_pnl: s('realized_pnl'),
     accrued_fee: s('accrued_fee'),
     valuation: parseLotValuation(opt(o, 'valuation'), `${path}.valuation`),

@@ -1263,6 +1263,9 @@ export interface LotRow {
   /** 사람의 익절선(§9-3 U9, 러너 관리 기록) — 없으면 null(정하지 않음 · 해제 · 옛 서버). */
   tp_line: string | null;
   tp_line_blank_reason: string | null;
+  /** 로트를 연 쪽(HUMAN · AUTO, de a9dfc7d9d) — 옛 서버는 null. */
+  origin: string | null;
+  origin_blank_reason: string | null;
 }
 
 /** 러너 쪽 행 원문(예약·대기 매수·러너가 믿는 주문·execd 주문) — 표에 싣는 열만 형식을 확인하고 나머지는 원문. */
@@ -1316,6 +1319,8 @@ function parseLotRow(value: unknown, path: string): LotRow {
     stop_blank_reason: strOrNull(opt(o, 'stop_blank_reason') ?? null, `${path}.stop_blank_reason`),
     tp_line: decimalOrNull(opt(o, 'tp_line') ?? null, `${path}.tp_line`),
     tp_line_blank_reason: strOrNull(opt(o, 'tp_line_blank_reason') ?? null, `${path}.tp_line_blank_reason`),
+    origin: strOrNull(opt(o, 'origin') ?? null, `${path}.origin`),
+    origin_blank_reason: strOrNull(opt(o, 'origin_blank_reason') ?? null, `${path}.origin_blank_reason`),
   };
 }
 

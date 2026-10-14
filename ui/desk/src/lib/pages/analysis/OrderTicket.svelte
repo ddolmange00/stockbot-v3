@@ -38,6 +38,8 @@
   import { moneyText } from '../auto/view';
   import { orderDraft } from './orderDraft.svelte';
   import WorkingOrders from './WorkingOrders.svelte';
+  import LotOrigin from '../../shell/LotOrigin.svelte';
+  import { LOT_ORIGIN_WORD } from '../../shell/lotOrigin';
   import { workingOrderOf, type WorkingOrder } from './workingOrders';
   import { orderPreviewPath, parseOrderPreview, rateText, type OrderPreviewEnvelope } from './orderPreview';
   import { kstStamp } from '../../format';
@@ -420,9 +422,10 @@
             <label class="fld">
               보유 로트
               <select bind:value={orderDraft.sellLot}>
-                {#each lots as l (l.position_id)}<option value={l.position_id}>{l.qty}주 · 평단 {l.avg_price}{l.stop ? ` · 손절 ${l.stop}` : ''}{l.tp_line ? ` · 익절 ${l.tp_line}` : ''}</option>{/each}
+                {#each lots as l (l.position_id)}<option value={l.position_id}>{l.origin && LOT_ORIGIN_WORD[l.origin] ? `${LOT_ORIGIN_WORD[l.origin]} · ` : ''}{l.qty}주 · 평단 {l.avg_price}{l.stop ? ` · 손절 ${l.stop}` : ''}{l.tp_line ? ` · 익절 ${l.tp_line}` : ''}</option>{/each}
               </select>
             </label>
+            {#if lot}<p class="sub">고른 로트 — <LotOrigin origin={lot.origin} why={lot.origin_blank_reason} /></p>{/if}
             {#if orderDraft.side === 'SELL'}<label class="check"><input type="checkbox" bind:checked={orderDraft.sellAll} /> 전량(청산)</label>{/if}
           {:else}
             <p class="note">{book ? '이 계좌에 이 종목의 보유 로트가 없음' : '계좌 장부를 읽는 중'}</p>
