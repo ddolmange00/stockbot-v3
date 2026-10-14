@@ -216,3 +216,18 @@ export const RESTING_SELL_NOTE = '이 지정가 매도가 걸려 있는 동안 �
 export function restingSellNote(lane: OrderAccount['lane'] | null, d: Pick<Draft, 'side' | 'type'>): boolean {
   return lane === 'LIVE' && d.side === 'SELL' && d.type === 'LIMIT';
 }
+
+/**
+ * 신규 진입(같은 종목 두 번째 진입)도 그 종목 보유 로트의 지금 손절(무효화선) 이하면 러너가 거부한다(`BELOW_INVALIDATION`, 리드 10-15 —
+ * 새 진입 자신의 손절선과 무관). 보유 로트가 없으면 말하지 않고, 여럿이면 가장 높은 손절과 비교한다. 시장가는 러너가 그때 호가로 판단.
+ */
+export function entryRuleWhy(d: Draft, lots: readonly { stop: string | null }[]): string | null {
+  if (d.side !== 'BUY' || d.add || d.type !== 'LIMIT') return null;
+  const limit = positive(d.limit);
+  if (limit === null) return null;
+  const stops = lots.map((l) => l.stop).filter((s): s is string => s !== null && Number.isFinite(Number(s)));
+  if (stops.length === 0) return null;
+  const top = stops.reduce((a, b) => (Number(b) > Number(a) ? b : a));
+  if (limit <= Number(top)) return `지정가가 보유 로트의 손절(무효화선 ${top}) 이하 — 무효화선 아래로는 더 사지 않는다(러너가 거부)`;
+  return null;
+}

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   addRuleWhy,
   bandWhy,
+  entryRuleWhy,
   fieldsOf,
   linesOf,
   modifyNeedsAmountConfirm,
@@ -121,5 +122,17 @@ describe('걸린 지정가 매도와 백업 손절(안전 감사 5)', () => {
     expect(restingSellNote('LIVE', { side: 'BUY', type: 'LIMIT' })).toBe(false);
     expect(restingSellNote('PAPER', { side: 'SELL', type: 'LIMIT' })).toBe(false);
     expect(restingSellNote(null, { side: 'SELL', type: 'LIMIT' })).toBe(false);
+  });
+});
+
+describe('같은 종목 두 번째 진입의 무효화선(리드 10-15)', () => {
+  it('보유 로트의 지금 손절(여럿이면 가장 높은 것) 이하면 그 까닭, 보유 없거나 시장가면 러너 몫', () => {
+    const lots = [{ stop: '68000' }, { stop: '69500' }, { stop: null }];
+    expect(entryRuleWhy({ ...buy, limit: '69500' }, lots)).toContain('무효화선 69500');
+    expect(entryRuleWhy({ ...buy, limit: '69600' }, lots)).toBeNull();
+    expect(entryRuleWhy({ ...buy, limit: '60000' }, [])).toBeNull();
+    expect(entryRuleWhy({ ...buy, type: 'MARKET', limit: '60000' }, lots)).toBeNull();
+    expect(entryRuleWhy({ ...buy, add: true, limit: '60000' }, lots)).toBeNull();
+    expect(entryRuleWhy({ ...buy, side: 'SELL', limit: '60000' }, lots)).toBeNull();
   });
 });

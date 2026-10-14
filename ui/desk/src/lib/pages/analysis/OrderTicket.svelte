@@ -52,6 +52,7 @@
     RESTING_SELL_NOTE,
     addRuleWhy,
     bandWhy,
+    entryRuleWhy,
     restingSellNote,
     fieldsOf,
     needsAmountConfirm,
@@ -283,6 +284,9 @@
     if (orderDraft.side === 'BUY' && !adding && acct.revision === null) return { ok: false, why: `현재 revision 값 없음 — ${reasonText(acct.revision_blank_reason)}` };
     const addWhy = addRuleWhy(draft, lot);
     if (addWhy) return { ok: false, why: addWhy };
+    // 같은 종목 두 번째 진입도 보유 로트의 무효화선 위에서만(리드 10-15).
+    const entryWhy = entryRuleWhy(draft, lots);
+    if (entryWhy) return { ok: false, why: entryWhy };
     const outside = bandWhy(orderDraft.type, orderDraft.limit, pv?.band ?? null);
     if (outside) return { ok: false, why: outside };
     if (amountConfirmNeeded && !amountOk) return { ok: false, why: '금액을 한 번 더 확인한다' };
