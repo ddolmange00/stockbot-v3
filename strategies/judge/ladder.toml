@@ -213,7 +213,7 @@ code = "ADD_WINDOW_CLOSED"
 id = "w2b"
 state = ["Working"]
 event = "clock"
-when = "rung_is_pyramid AND vi_held"
+when = "rung_is_pyramid AND NOT vi_clear"
 do = ["cancel(ADD_VI_HALT)"]
 code = "ADD_VI_HALT"
 

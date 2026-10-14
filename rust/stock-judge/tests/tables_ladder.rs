@@ -313,7 +313,7 @@ fn a_print_moves_the_legs_as_the_traced_rungs() {
 /// | 9 | entry | Working | clock | warn freeze, window open | — (the entry is not frozen) |
 /// | 10 | main | Working | clock | window open, VI in force | w3b |
 /// | 11 | leg | Working | clock | session unknown | w4 |
-/// | 12 | pyramid | Working | clock | window open, VI resuming | w2b |
+/// | 12 | pyramid | Working | clock | window open, VI resuming (not clear) | w2b |
 #[test]
 fn the_main_the_plan_withdrawals_and_the_clock_follow_the_traced_rungs() {
     let catalogue = catalogue();
@@ -346,8 +346,18 @@ fn the_main_the_plan_withdrawals_and_the_clock_follow_the_traced_rungs() {
             ("unknown_recovery", pattern("FFFFFF FF F FF F F")),
             ("warn_freeze", pattern("FFFFFF FF T TF F F")),
             ("add_window_open", pattern("------ -- T TT - T")),
-            ("vi_active", pattern("FFFFFF FF F FT F F")),
-            ("vi_held", pattern("FFFFFF FF F FT F T")),
+            (
+                "vi_state",
+                Column::Code(
+                    [
+                        "CLEAR", "CLEAR", "CLEAR", "CLEAR", "CLEAR", "CLEAR", "CLEAR", "CLEAR",
+                        "CLEAR", "CLEAR", "ACTIVE", "CLEAR", "RESUMING",
+                    ]
+                    .iter()
+                    .map(|code| Some((*code).to_owned()))
+                    .collect(),
+                ),
+            ),
             (
                 "entry_unfilled_window_passed",
                 pattern("FFFFFF FF F FF F F"),

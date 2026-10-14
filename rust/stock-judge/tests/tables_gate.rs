@@ -1,0 +1,276 @@
+//! The gate machine (`strategies/judge/gate.toml`, map I: one chain, the class decides which
+//! rows apply) on hand-traced requests: a protective sell held for a working sell (cancel
+//! first) or outside matching; a discretionary sell without a usable quote; a reduce with no
+//! quote passing; a pyramid with no book; a leg in the VI resume; unread truth leaving the
+//! request undecided; the ledger's silent wait with its escalation; a raise outside the manage
+//! window; entries held for truth (a starter never), refused once the hold ran out or for a
+//! quote from the future, passing from a held state, refused for the session after the venue
+//! refused, a replay passing without a quote.
+
+mod common;
+
+use std::collections::BTreeMap;
+
+use common::{Spelled, catalogue, chain_row, independent_rows, pattern};
+use stock_judge::{
+    AtomMatrix, ComposeOrder, Machine, MatrixInput, Outcome, Subject, Table, decide_batch,
+};
+use stock_strategy::eval::{Column, ColumnInput};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum GateState {
+    Requested,
+    HeldTruth,
+    HeldQuote,
+    RefusedToday,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Gate;
+
+impl Machine for Gate {
+    const ID: &'static str = "gate";
+    type State = GateState;
+
+    fn states() -> &'static [(&'static str, GateState)] {
+        &[
+            ("Requested", GateState::Requested),
+            ("HeldTruth", GateState::HeldTruth),
+            ("HeldQuote", GateState::HeldQuote),
+            ("RefusedToday", GateState::RefusedToday),
+        ]
+    }
+}
+
+const GATE: &str = include_str!("../../../strategies/judge/gate.toml");
+
+fn codes(values: &[Option<&str>]) -> Column {
+    Column::Code(
+        values
+            .iter()
+            .map(|value| value.map(str::to_owned))
+            .collect(),
+    )
+}
+
+fn decision_actions(decisions: &stock_judge::Decisions<Gate>) -> Vec<String> {
+    match &decisions.chain {
+        Outcome::Decided(decision) => decision
+            .actions
+            .iter()
+            .map(|action| format!("{:?}({})", action.verb, action.args.join(", ")))
+            .collect(),
+        Outcome::Unjudged { .. } => Vec::new(),
+    }
+}
+
+fn next(decisions: &stock_judge::Decisions<Gate>) -> Option<GateState> {
+    match &decisions.chain {
+        Outcome::Decided(decision) => Some(decision.next),
+        Outcome::Unjudged { .. } => None,
+    }
+}
+
+#[test]
+fn the_gate_table_loads_ranks_nothing_and_has_no_unreachable_row() {
+    let catalogue = catalogue();
+    let order = ComposeOrder::load(common::COMPOSE).expect("compose");
+    let gate = Table::<Gate>::load(GATE, &catalogue, &Spelled).expect("gate");
+    order
+        .check_rows(
+            Gate::ID,
+            gate.rows()
+                .iter()
+                .map(|r| (r.id.as_str(), r.actions.as_slice())),
+        )
+        .expect("gate holds, it sells, raises and adds nothing");
+    assert!(stock_judge::property::findings(&gate, &catalogue).is_empty());
+}
+
+/// | # | class | state | event | facts | row |
+/// |---|---|---|---|---|---|
+/// | 0 | P | Requested | request | a sell working | g17p: cancel first, EXIT_WORKING |
+/// | 1 | P | Requested | request | outside matching | g5o: SESSION_CLOSED |
+/// | 2 | D | Requested | request | quote ABSENT | g15d: QUOTE_UNUSABLE |
+/// | 3 | R | Requested | request | quote ABSENT | passes (an absent quote holds no limit) |
+/// | 4 | A pyramid | Requested | request | no book, unquoted adds off | g15p: QUOTE_UNUSABLE |
+/// | 5 | A leg | Requested | request | VI RESUMING | g16a: VI_ACTIVE |
+/// | 6 | D | Requested | request | truth unread | undecided at g11 (held, the cause kept) |
+/// | 7 | P | Requested | request | ledger 0 | g20p: waits; g20x escalates LEDGER_BEHIND |
+/// | 8 | S | Requested | request | outside the manage window | g5s: SESSION_CLOSED |
+/// | 9 | E | Requested | request | truth LAPSED, hold open | g11h → HeldTruth |
+/// | 10 | E | HeldTruth | request | truth LAPSED, hold ran out | g11e1: TRUTH_LAPSED → Requested |
+/// | 11 | E | Requested | request | quote AHEAD | g15e2: QUOTE_AHEAD |
+/// | 12 | E starter | Requested | request | truth LAPSED | g11e1 (a starter is never held) |
+/// | 13 | E | HeldQuote | request | all clear | pass → Requested |
+/// | 14 | E | RefusedToday | request | refused this session | t0: released |
+/// | 15 | E | Requested | entry_rejected | — | t0r → RefusedToday |
+/// | 16 | E replay | Requested | request | quote ABSENT | passes |
+#[test]
+fn every_class_stops_at_its_gate_as_traced() {
+    let catalogue = catalogue();
+    let gate = Table::<Gate>::load(GATE, &catalogue, &Spelled).expect("gate");
+    let states = [
+        GateState::Requested,
+        GateState::Requested,
+        GateState::Requested,
+        GateState::Requested,
+        GateState::Requested,
+        GateState::Requested,
+        GateState::Requested,
+        GateState::Requested,
+        GateState::Requested,
+        GateState::Requested,
+        GateState::HeldTruth,
+        GateState::Requested,
+        GateState::Requested,
+        GateState::HeldQuote,
+        GateState::RefusedToday,
+        GateState::Requested,
+        GateState::Requested,
+    ];
+    let subjects = states
+        .iter()
+        .enumerate()
+        .map(|(index, state)| Subject {
+            state: *state,
+            event: Some(
+                if index == 15 {
+                    "entry_rejected"
+                } else {
+                    "request"
+                }
+                .to_owned(),
+            ),
+        })
+        .collect::<Vec<_>>();
+    let matched = Some("MATCHED");
+    let lapsed = Some("LAPSED");
+    let usable = Some("USABLE");
+    let absent = Some("ABSENT");
+    let clear = Some("CLEAR");
+    let columns = vec![
+        ("class_protective", pattern("TTFFFFFTF FFFFFFFF")),
+        ("class_discretionary", pattern("FFTFFFTFF FFFFFFFF")),
+        ("class_reduce", pattern("FFFTFFFFF FFFFFFFF")),
+        ("class_raise", pattern("FFFFFFFFT FFFFFFFF")),
+        ("class_add", pattern("FFFFTTFFF FFFFFFFF")),
+        ("class_pyramid", pattern("FFFFTFFFF FFFFFFFF")),
+        ("class_entry", pattern("FFFFFFFFF TTTTTTTT")),
+        ("class_starter", pattern("FFFFFFFFF FFFTFFFF")),
+        ("manage_window", pattern("TTTTTTTTF TTTTTTTT")),
+        ("matching_window", pattern("TFTTTTTTT TTTTTTTT")),
+        ("add_window_open", pattern("TTTTTTTTT TTTTTTTT")),
+        ("session_regular", pattern("TTTTTTTTT TTTTTTTT")),
+        ("session_known", pattern("TTTTTTTTT TTTTTTTT")),
+        ("decision_data_actionable", pattern("TTTTTTTTT TTTTTTTT")),
+        ("entry_hold_window_open", pattern("FFFFFFFFF TFFTTFFF")),
+        ("risk_sizing", pattern("TTTTTTTTT TTTTTTTT")),
+        ("scenario_has_stop", pattern("TTTTTTTTT TTTTTTTT")),
+        ("market_fresh", pattern("TTTTTTTTT TTTTTTTT")),
+        ("replay_mode", pattern("FFFFFFFFF FFFFFFFT")),
+        ("sell_working", pattern("TFFFFFFFF FFFFFFFF")),
+        ("ledger_lt_qty", pattern("FFFFFFFTF FFFFFFFF")),
+        ("ledger_le_zero", pattern("FFFFFFFTF FFFFFFFF")),
+        ("refused_today", pattern("FFFFFFFFF FFFFFTFF")),
+        (
+            "truth_state",
+            codes(&[
+                matched, matched, matched, matched, matched, matched, None, matched, matched,
+                lapsed, lapsed, matched, lapsed, matched, matched, matched, matched,
+            ]),
+        ),
+        (
+            "quote_state",
+            codes(&[
+                usable,
+                usable,
+                absent,
+                absent,
+                absent,
+                usable,
+                usable,
+                usable,
+                usable,
+                usable,
+                usable,
+                Some("AHEAD"),
+                usable,
+                usable,
+                usable,
+                usable,
+                absent,
+            ]),
+        ),
+        (
+            "vi_state",
+            codes(&[
+                clear,
+                clear,
+                clear,
+                clear,
+                clear,
+                Some("RESUMING"),
+                clear,
+                clear,
+                clear,
+                clear,
+                clear,
+                clear,
+                clear,
+                clear,
+                clear,
+                clear,
+                clear,
+            ]),
+        ),
+    ];
+    let input = MatrixInput {
+        columns: ColumnInput::new(17, columns).expect("columns"),
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &gate.predicates()).expect("atoms");
+    let out = decide_batch(&gate, &subjects, &atoms).expect("decided");
+
+    let rows: Vec<String> = out.iter().map(chain_row).collect();
+    assert_eq!(
+        rows,
+        [
+            "g17p",
+            "g5o",
+            "g15d",
+            "default",
+            "g15p",
+            "g16a",
+            "UNJUDGED:g11",
+            "g20p",
+            "g5s",
+            "g11h",
+            "g11e1",
+            "g15e2",
+            "g11e1",
+            "pass",
+            "t0",
+            "t0r",
+            "default"
+        ]
+    );
+    assert_eq!(
+        decision_actions(&out[0]),
+        ["Cancel(PROTECT_CANCEL_FIRST)", "Hold(EXIT_WORKING)"]
+    );
+    assert_eq!(decision_actions(&out[2]), ["Hold(QUOTE_UNUSABLE)"]);
+    assert_eq!(independent_rows(&out[7]), ["g20x"]);
+    assert!(decision_actions(&out[7]).is_empty());
+    assert_eq!(next(&out[9]), Some(GateState::HeldTruth));
+    assert!(decision_actions(&out[9]).is_empty());
+    assert_eq!(next(&out[10]), Some(GateState::Requested));
+    assert_eq!(decision_actions(&out[10]), ["Record(TRUTH_LAPSED)"]);
+    assert_eq!(decision_actions(&out[11]), ["Record(QUOTE_AHEAD)"]);
+    assert_eq!(next(&out[13]), Some(GateState::Requested));
+    assert_eq!(
+        decision_actions(&out[14]),
+        ["ReleaseTrigger(ENTRY_REFUSED_THIS_SESSION)"]
+    );
+    assert_eq!(next(&out[15]), Some(GateState::RefusedToday));
+}
