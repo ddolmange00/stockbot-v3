@@ -18,8 +18,11 @@
 //! `EXT_CALLS_PER_MINUTE` calls, the lots and working orders first every
 //! cycle, the rest resuming where it stopped, a lot's US first contact paged
 //! back to the pre-market's open, an answer without an extended minute
-//! counted; and the collector's tiers count every demand as socket, REST or
-//! unfed.
+//! counted; the collector's tiers count every demand as socket, REST or
+//! unfed; and what a live lane received (`bars_rest_coverage`) rides in the
+//! same batch as its bars, never past the page's complete minutes, committed
+//! after them — a no-trade minute covered, the next poll's statement the next
+//! revision, a restarted writer continuing.
 
 mod common;
 
@@ -30,12 +33,17 @@ use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
 use stock_feed::alloc::{Demand, DemandReason, NO_URGENCY};
 use stock_provider::quote::QuoteQualityKind;
-use stock_stream::collector::{DemandLine, tape_targets, tier_view};
+use stock_stream::collector::{
+    DemandLine, TapeWriters, commit_tape_batch, tape_targets, tier_view,
+};
 use stock_stream::config::SessionSpec;
 use stock_stream::error::StreamError;
 use stock_stream::hot::{HotConfig, HotSet, UsVenue};
 use stock_stream::pipeline::{BARS_DATASET, BarRow, LakeWriter, read_committed_bars_in};
 use stock_stream::rest::RestStats;
+use stock_stream::rest_coverage::{
+    BARS_REST_COVERAGE_DATASET, RestCoverageWriter, read_committed_rest_coverage, rows_as_of,
+};
 use stock_stream::tape::{
     AFTER_CLOSE_NS, BACKFILL_RESERVE, EXT_CALLS_PER_MINUTE, KR_BOOK_TR, KR_MINUTE_TR, LaneState,
     QuoteApi, TAIL_WINDOW, TAPE_DATASET, TAPE_SOURCE_ID, Tape, TapeBatch, TapeTarget, TapeView,
@@ -990,6 +998,146 @@ async fn rows_land_in_their_own_dataset_and_a_restart_continues() {
         .expect("committed");
     assert_eq!(after.rows, read.rows);
     assert_eq!(restarted.promotions(), 0);
+}
+
+/// `bars_rest_coverage` (lead 6e 2026-10-14): a live lane's poll states, in the same batch as its
+/// bars and the bars' partition path, how far it has received — the end of its newest complete
+/// minute, a no-trade minute included, never past the page (the forming minute and the settle
+/// excluded), stamped with the page's receipt. The collector commits it after the bars; a poll
+/// that only covers a no-trade minute states coverage with no bar; the next statement is the next
+/// revision; a restarted writer re-stating the same coverage appends nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_live_lanes_coverage_rides_with_its_bars_and_never_passes_the_page() {
+    let root = common::TempRoot::new("tape-coverage");
+    let session = kr_session();
+    let mut tape = Tape::new(session.clone(), 16, false);
+    let mut api = Scripted::new(at(&session, 9, 3, 2));
+    api.answer(
+        KR_MINUTE_TR,
+        page(vec![
+            kr_row("090000", [1000, 1000, 1000, 1000], 1, 1_000),
+            // No trade: no bar, but received.
+            kr_row("090100", [1000, 1000, 1000, 1000], 0, 1_000),
+            kr_row("090200", [1000, 1000, 1000, 1000], 1, 2_000),
+            // Forming at the receipt: neither a bar nor coverage.
+            kr_row("090300", [1000, 1000, 1000, 1000], 1, 3_000),
+        ]),
+    );
+    let first = run_cycle(&mut tape, &mut api, &[target("000070", false)], false).await;
+    assert_eq!(first.len(), 1);
+    let batch = &first[0];
+    assert_eq!(tape.lane_state("000070"), Some(LaneState::Live));
+    assert_eq!(batch.bars.len(), 1);
+    assert_eq!(batch.coverage.len(), 1);
+    // The same partition path as the bars of the page.
+    assert_eq!(batch.coverage[0].partition, batch.bars[0].partition);
+    let statement = &batch.coverage[0].statements[0];
+    assert_eq!(statement.instrument_id, "000070");
+    assert_eq!(statement.market, "KR");
+    assert_eq!(statement.through_end_ns, at(&session, 9, 3, 0));
+    let received = at(&session, 9, 3, 2) + SECOND / 10;
+    assert_eq!(statement.received_ns, received);
+    // Never past the page's complete minutes: the newest bar's end at most, the settle kept.
+    let newest_bar_end = batch.bars[0]
+        .rows
+        .iter()
+        .map(|row| row.ts_ns + MINUTE)
+        .max()
+        .unwrap();
+    assert!(statement.through_end_ns >= newest_bar_end);
+    assert!(statement.through_end_ns <= received - SECOND);
+    // 09:01 is covered and has no bar: received, nobody traded.
+    let minutes: Vec<i64> = batch.bars[0].rows.iter().map(|row| row.ts_ns).collect();
+    assert_eq!(minutes, [at(&session, 9, 0, 0), at(&session, 9, 2, 0)]);
+
+    let mut bars_writer = LakeWriter::for_dataset(
+        root.path(),
+        "golden-tape",
+        TAPE_DATASET,
+        stock_domain::arrow_schema::Timeframe::M1,
+    );
+    let mut coverage_writer = RestCoverageWriter::new(root.path(), "golden-tape-coverage");
+    let committed = commit_tape_batch(
+        TapeWriters {
+            bars: Some(&mut bars_writer),
+            ext_bars: None,
+            nxt_bars: None,
+            coverage: Some(&mut coverage_writer),
+            quotes: None,
+        },
+        false,
+        batch,
+    )
+    .expect("commit");
+    assert_eq!((committed.bars, committed.coverage), (2, 1));
+    let partition = batch.coverage[0].partition.clone();
+    let (_, rows) = read_committed_rest_coverage(root.path(), &partition)
+        .expect("read")
+        .expect("committed");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (
+            rows[0].through_end_ns,
+            rows[0].pit_available_at_ns,
+            rows[0].revision
+        ),
+        (at(&session, 9, 3, 0), received, 0)
+    );
+    assert!(
+        rows_as_of(&rows, received - 1).is_empty(),
+        "not before its receipt"
+    );
+    assert_eq!(
+        rows_as_of(&rows, received)["000070"].through_end_ns,
+        at(&session, 9, 3, 0)
+    );
+    assert!(
+        root.path().join(BARS_REST_COVERAGE_DATASET).is_dir(),
+        "its own dataset"
+    );
+
+    // 09:04:02: 09:03 had no trade — coverage moves with no bar; the next revision.
+    let mut api = Scripted::new(at(&session, 9, 4, 2));
+    api.answer(
+        KR_MINUTE_TR,
+        page(vec![
+            kr_row("090200", [1000, 1000, 1000, 1000], 1, 2_000),
+            kr_row("090300", [1000, 1000, 1000, 1000], 0, 2_000),
+            kr_row("090400", [1000, 1000, 1000, 1000], 1, 3_000),
+        ]),
+    );
+    let second = run_cycle(&mut tape, &mut api, &[target("000070", false)], false).await;
+    let batch = &second[0];
+    assert!(batch.bars.is_empty(), "no trade, no bar");
+    assert_eq!(
+        batch.coverage[0].statements[0].through_end_ns,
+        at(&session, 9, 4, 0)
+    );
+    commit_tape_batch(
+        TapeWriters {
+            bars: Some(&mut bars_writer),
+            ext_bars: None,
+            nxt_bars: None,
+            coverage: Some(&mut coverage_writer),
+            quotes: None,
+        },
+        false,
+        batch,
+    )
+    .expect("commit");
+    let (_, rows) = read_committed_rest_coverage(root.path(), &partition)
+        .expect("read")
+        .expect("committed");
+    assert_eq!(rows.len(), 2);
+    let newest = &rows_as_of(&rows, i64::MAX)["000070"];
+    assert_eq!(
+        (newest.through_end_ns, newest.revision),
+        (at(&session, 9, 4, 0), 1)
+    );
+
+    // A restarted writer re-stating the same coverage appends nothing.
+    let mut restarted = RestCoverageWriter::new(root.path(), "golden-tape-coverage-2");
+    assert_eq!(restarted.commit(&batch.coverage[0]).expect("commit"), 0);
 }
 
 fn line(id: &str, wire: Option<&str>, status: &'static str) -> DemandLine {

@@ -36,6 +36,7 @@
 //! | `sector_index_snap` | `sector_index_snap.v1` | [`sector_index_snap_schema_v1`] — the collector's polled KIS industry indexes (`stock_stream::sector_index`, SB-64) |
 //! | `credit_balance` | `credit_balance.v1` | [`credit_balance_schema_v1`] — the daily per-stock margin (신용) balances, KIS `FHPST04760000` (`stock_stream::credit_balance`, SB-64) |
 //! | `stream_coverage` | `stream_coverage.v1` | [`stream_coverage_schema_v1`] — what the collector's realtime socket covered, per instrument and TR (`stock_stream::coverage`, SB-47) |
+//! | `bars_rest_coverage` | `bars_rest_coverage.v1` | [`bars_rest_coverage_schema_v1`] — what the collector's REST minute tape received, per instrument (`stock_stream::rest_coverage`, lead 6e 2026-10-14) |
 //! | `instrument_reference` | `instrument_reference.v1` | [`crate::analysis_schema`] |
 //! | `instrument_reference` | `instrument_reference.v2` | additive original share kind and separate equity/share dates |
 //! | `fundamental_periods` | `fundamental_periods.v1` | [`crate::analysis_schema`] |
@@ -202,7 +203,7 @@ pub const STREAM_COVERAGE_DATASET: &str = "stream_coverage";
 pub const STREAM_COVERAGE_V1: &str = "stream_coverage.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 51] = [
+pub const KNOWN: [(&str, &[&str]); 52] = [
     ("bars", &[BARS_V1, BARS_V2]),
     // Extended-session (pre-/after-market) minutes: the `bars` columns, kept
     // out of `bars` whose minutes every reader takes as the regular session
@@ -223,6 +224,10 @@ pub const KNOWN: [(&str, &[&str]); 51] = [
     // `bars` columns and the `bars_rest_ext` layout, one writer (the collector), never merged
     // with KRX's bars (the extended-session NXT stop reads them, lead 6e ↔ de 2026-10-14).
     (BARS_NXT_DATASET, &[BARS_V2]),
+    // What the REST minute tape received, per instrument (one writer, the collector, committed
+    // beside the bars of the page that proved it): `bars_rest` writes no zero-volume minute, so
+    // only this tells "nobody traded" from "not received yet" (lead 6e 2026-10-14).
+    (BARS_REST_COVERAGE_DATASET, &[BARS_REST_COVERAGE_V1]),
     ("features", &[FEATURES_V1]),
     ("candidates", &[CANDIDATES_V1]),
     ("decisions", &[DECISIONS_V1]),
@@ -328,6 +333,12 @@ pub const BARS_REST_DATASET: &str = "bars_rest";
 pub const BARS_REST_EXT_DATASET: &str = "bars_rest_ext";
 /// Dataset of the REST minute tape's NXT minutes (`stock_stream::tape`, module doc "NXT minutes").
 pub const BARS_NXT_DATASET: &str = "bars_nxt";
+/// Dataset of what the REST minute tape received (`stock_stream::rest_coverage`): per instrument,
+/// how far every minute from the open was received — a `bars_rest` minute with no row at or before
+/// it was received and nobody traded, one after it was not received yet.
+pub const BARS_REST_COVERAGE_DATASET: &str = "bars_rest_coverage";
+/// One row per statement of one instrument's REST tape lane, first contract.
+pub const BARS_REST_COVERAGE_V1: &str = "bars_rest_coverage.v1";
 /// Dataset of the extended-session minutes (`stock_domain::lake::BARS_EXT_DATASET`).
 pub const BARS_EXT_DATASET: &str = stock_domain::lake::BARS_EXT_DATASET;
 
@@ -657,6 +668,38 @@ pub fn stream_coverage_schema_v1() -> Schema {
     ])
 }
 
+/// `bars_rest_coverage.v1` — one row per statement of one instrument's REST
+/// minute tape lane (`stock_stream::rest_coverage`, lead 6e 2026-10-14):
+/// `bars_rest` holds traded minutes only, so a minute with no row is either a
+/// minute nobody traded or one the tape has not received yet; this says which.
+///
+/// * `through_end_ns` — the end of the newest complete minute the lane has
+///   received, every minute from the session's regular open through it
+///   received (a live lane pages back to the newest minute it holds). A minute
+///   ending at or before it with no `bars_rest` / `bars_rest_ext` row was
+///   received with no trade; one after it was not received yet. Only a lane
+///   held from the open states one.
+/// * `pit_available_at_ns` / `ingested_at_ns` — the receipt of the page that
+///   proved it, the clock of the `bars.v2` rows of the same page.
+/// * `revision` — each later `through_end_ns` of the instrument is the next;
+///   a reader at decision time `t` takes, per instrument, the highest revision
+///   with `pit_available_at_ns <= t`.
+///
+/// Key: (`instrument_id`, `revision`). Partitions = the `bars_rest` ones
+/// (`market=<M>/tf=M1/date=<D>/bucket=<NN>`); a generation is a snapshot of
+/// the session's statements, committed after the bars of the same tape batch.
+pub fn bars_rest_coverage_schema_v1() -> Schema {
+    Schema::new(vec![
+        Field::new("instrument_id", DataType::Utf8, false),
+        Field::new("market", DataType::Utf8, false),
+        Field::new("through_end_ns", DataType::Int64, false),
+        Field::new("pit_available_at_ns", DataType::Int64, false),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+        Field::new("source_id", DataType::Utf8, false),
+        Field::new("revision", DataType::UInt32, false),
+    ])
+}
+
 /// Versions this build understands for `dataset`, or `None` for an unknown
 /// dataset.
 pub fn known_versions(dataset: &str) -> Option<&'static [&'static str]> {
@@ -728,6 +771,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         (SECTOR_INDEX_SNAP_DATASET, SECTOR_INDEX_SNAP_V1) => Ok(sector_index_snap_schema_v1()),
         (CREDIT_BALANCE_DATASET, CREDIT_BALANCE_V1) => Ok(credit_balance_schema_v1()),
         (STREAM_COVERAGE_DATASET, STREAM_COVERAGE_V1) => Ok(stream_coverage_schema_v1()),
+        (BARS_REST_COVERAGE_DATASET, BARS_REST_COVERAGE_V1) => Ok(bars_rest_coverage_schema_v1()),
         (INSTRUMENT_REFERENCE_DATASET, INSTRUMENT_REFERENCE_V1) => {
             Ok(instrument_reference_schema_v1())
         }
@@ -788,12 +832,13 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
 /// an arm in [`dataset_rules`]; a dataset in neither is refused at commit
 /// (`every_known_dataset_declares_its_row_rules` keeps the two in step, so a
 /// new dataset cannot slip through with no validation at all).
-pub const NO_ROW_RULES: [&str; 39] = [
+pub const NO_ROW_RULES: [&str; 40] = [
     "bars",
     BARS_EXT_DATASET,
     BARS_REST_DATASET,
     BARS_REST_EXT_DATASET,
     BARS_NXT_DATASET,
+    BARS_REST_COVERAGE_DATASET,
     "candidates",
     "decisions",
     "symbol_master",

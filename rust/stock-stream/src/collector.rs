@@ -165,6 +165,7 @@ use crate::pipeline::{CommitUnit, LakeWriter, Pipeline, PipelineConfig};
 use crate::quotes::{QuoteCommitUnit, QuoteWriter};
 use crate::ranks::{RankCommitUnit, RankList, RankPoll, RankView, RankWriter};
 use crate::rest::{KisRest, RestConfig, SharedRest};
+use crate::rest_coverage::RestCoverageWriter;
 use crate::schedule::{self, ClampReason, Plan, Window};
 use crate::sector_index::{
     SectorIndexCommitUnit, SectorIndexPoll, SectorIndexView, SectorIndexWriter,
@@ -1976,6 +1977,17 @@ impl Collector {
             }
             _ => None,
         };
+        // What the tape received (`crate::rest_coverage`, `bars_rest_coverage`): committed after
+        // each batch's bars.
+        let mut tape_coverage_writer = match (&self.options.lake_root, self.options.dry_run) {
+            (Some(root), false) if self.options.rest_tape.is_some() => {
+                Some(RestCoverageWriter::new(
+                    root.clone(),
+                    format!("stock-stream-tape-coverage-{}", std::process::id()),
+                ))
+            }
+            _ => None,
+        };
         // KR NXT pre-/after-market minutes (`crate::nxt`, `bars_nxt`): the tape's third dataset.
         let mut tape_nxt_writer = match (&self.options.lake_root, self.options.dry_run) {
             (Some(root), false) if self.options.rest_tape.is_some() && market == MarketId::Kr => {
@@ -2087,6 +2099,7 @@ impl Collector {
                                     bars: tape_writer.as_mut(),
                                     ext_bars: tape_ext_writer.as_mut(),
                                     nxt_bars: tape_nxt_writer.as_mut(),
+                                    coverage: tape_coverage_writer.as_mut(),
                                     quotes: quote_writer.as_mut(),
                                 },
                                 &batch,
@@ -2329,6 +2342,7 @@ impl Collector {
                                 bars: tape_writer.as_mut(),
                                 ext_bars: tape_ext_writer.as_mut(),
                                 nxt_bars: tape_nxt_writer.as_mut(),
+                                coverage: tape_coverage_writer.as_mut(),
                                 quotes: quote_writer.as_mut(),
                             },
                             &batch,
@@ -2706,7 +2720,8 @@ pub fn runner_tape_targets(
 
 /// The writers one REST tape batch goes through (`crate::tape`): the
 /// regular minutes' ([`TAPE_DATASET`]), the extended-session minutes'
-/// ([`TAPE_EXT_DATASET`]) and the session's one quote writer. `None` = no lake.
+/// ([`TAPE_EXT_DATASET`]), what the tape received (`bars_rest_coverage`) and
+/// the session's one quote writer. `None` = no lake.
 pub struct TapeWriters<'a> {
     /// Regular-session minute bars.
     pub bars: Option<&'a mut LakeWriter>,
@@ -2714,6 +2729,8 @@ pub struct TapeWriters<'a> {
     pub ext_bars: Option<&'a mut LakeWriter>,
     /// KR NXT pre-/after-market minute bars (`crate::nxt::NXT_DATASET`).
     pub nxt_bars: Option<&'a mut LakeWriter>,
+    /// What the tape received (`crate::rest_coverage`), committed after the bars.
+    pub coverage: Option<&'a mut RestCoverageWriter>,
     /// REST books.
     pub quotes: Option<&'a mut QuoteWriter>,
 }
@@ -2727,13 +2744,17 @@ pub struct TapeCommitted {
     pub ext_bars: u64,
     /// KR NXT pre-/after-market minute bars.
     pub nxt_bars: u64,
+    /// Coverage statements appended (`bars_rest_coverage`).
+    pub coverage: u64,
     /// REST books.
     pub books: u64,
 }
 
 /// Commits one REST tape batch (`crate::tape`): regular and extended-session
-/// bars into the tape's two datasets, books through the session's one quote
-/// writer. Returns the rows committed; a dry run writes and counts nothing.
+/// bars into the tape's datasets, then what the tape received
+/// (`bars_rest_coverage`, after the bars it vouches for — never ahead of them),
+/// then books through the session's one quote writer. Returns the rows
+/// committed; a dry run writes and counts nothing.
 ///
 /// # Errors
 ///
@@ -2777,6 +2798,21 @@ pub fn commit_tape_batch(
             }
             _ => {}
         }
+    }
+    match writers.coverage {
+        Some(writer) if !dry_run => {
+            for unit in &batch.coverage {
+                committed.coverage += tokio::task::block_in_place(|| writer.commit(unit))?;
+            }
+        }
+        _ if !batch.coverage.is_empty() => {
+            tracing::info!(
+                statements = batch.coverage.len(),
+                what = "REST tape coverage",
+                "dry-run: not committed"
+            );
+        }
+        _ => {}
     }
     if let Some(writer) = writers.quotes
         && !dry_run

@@ -681,6 +681,8 @@ impl HeldLane {
                     bars: None,
                     ext_bars: activation.ext_writer.as_mut(),
                     nxt_bars: activation.nxt_writer.as_mut(),
+                    // The session's tape states the coverage (`lane_batch` keeps none).
+                    coverage: None,
                     quotes: None,
                 },
                 dry_run,

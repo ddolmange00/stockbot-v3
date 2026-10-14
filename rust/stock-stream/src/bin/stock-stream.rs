@@ -754,6 +754,12 @@ async fn rest_probe(argv: Vec<String>) -> Result<(), StreamError> {
             stock_domain::arrow_schema::Timeframe::M1,
         )
     });
+    let mut coverage_writer = lake_root.as_ref().map(|root| {
+        stock_stream::rest_coverage::RestCoverageWriter::new(
+            root.clone(),
+            format!("stock-stream-probe-coverage-{}", std::process::id()),
+        )
+    });
     let mut quote_writer = lake_root.as_ref().map(|root| {
         QuoteWriter::new(
             root.clone(),
@@ -787,6 +793,7 @@ async fn rest_probe(argv: Vec<String>) -> Result<(), StreamError> {
                     ext_bars: ext_writer.as_mut(),
                     // The manual tape writes no NXT minutes (`held_due` false above).
                     nxt_bars: None,
+                    coverage: coverage_writer.as_mut(),
                     quotes: quote_writer.as_mut(),
                 },
                 false,
