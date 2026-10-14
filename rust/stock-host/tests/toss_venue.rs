@@ -2361,6 +2361,11 @@ fn a_partly_filled_take_profit_commits_its_open_remainder() {
 /// (`STAGE-BOUNDARIES.md` §9-3): a resting `LIMIT` `SELL` of `shares` at
 /// `PRICE`, purpose `REDUCE`, actor human, its intent `intent`.
 fn person_sell(intent: &str, lot: &str, shares: i64, seq: u64) -> stock_execution::OrderIntent {
+    order_of(&person_plan(intent, lot, shares, seq), TimeInForce::Day)
+}
+
+/// [`person_sell`]'s plan.
+fn person_plan(intent: &str, lot: &str, shares: i64, seq: u64) -> ExecutionPlan {
     let mut plan = limit_plan(intent, lot, Side::Sell, shares, Purpose::Reduce, 0, seq);
     plan.intents = plan
         .intents
@@ -2372,7 +2377,7 @@ fn person_sell(intent: &str, lot: &str, shares: i64, seq: u64) -> stock_executio
             })
         })
         .collect();
-    order_of(&plan, TimeInForce::Day)
+    plan
 }
 
 /// A person's take-profit touch order as management sends it (`HUMAN_TP`,
@@ -2380,7 +2385,12 @@ fn person_sell(intent: &str, lot: &str, shares: i64, seq: u64) -> stock_executio
 /// at the line, actor human, its intent the decision's own spelling
 /// `pm:<lot>:HUMAN_TP:<ns>` (`composition::manage::is_take_profit_intent`).
 fn touch_order(lot: &str, shares: i64, seq: u64) -> stock_execution::OrderIntent {
-    person_sell(&format!("pm:{lot}:HUMAN_TP:{seq}"), lot, shares, seq)
+    order_of(&touch_plan(lot, shares, seq), TimeInForce::Day)
+}
+
+/// [`touch_order`]'s plan.
+fn touch_plan(lot: &str, shares: i64, seq: u64) -> ExecutionPlan {
+    person_plan(&format!("pm:{lot}:HUMAN_TP:{seq}"), lot, shares, seq)
 }
 
 /// Safety audit #6 MED-2: a person's take-profit touch order is leased to the
@@ -2772,15 +2782,42 @@ fn a_take_profit_touch_order_never_cancels_a_buy() {
     assert_eq!(io.with(|s| s.creates.len()), sent, "nothing sent");
 }
 
+/// Execd's record of `plan`'s order as the live venue sent it: `ACK` under
+/// `toss:<order_id>`, `LIMITED_LIVE`.
+fn booked_ack(plan: &ExecutionPlan, order_id: &str) -> stock_host::execution::driver::BookedOrder {
+    let order = order_of(plan, TimeInForce::Day);
+    let mut record = stock_execution::OrderRecord::new(order.clone()).unwrap();
+    for event in [
+        OrderEvent::PreflightPassed,
+        OrderEvent::Submitted {
+            order_id: stock_position::OrderId::new(format!("toss:{order_id}")).unwrap(),
+        },
+        OrderEvent::Ack,
+    ] {
+        record = stock_execution::reduce_order(&record, &event).unwrap().next;
+    }
+    stock_host::execution::driver::BookedOrder {
+        handoff: stock_host::execution::IntentHandoff {
+            plan: plan.clone(),
+            order,
+            mode: ExecutionMode::LimitedLive,
+        },
+        record,
+        allocator: None,
+        submitted_at_ns: Some(WALL_NS),
+    }
+}
+
 /// Safety audit #6 MED-2 (lead 2026-10-15): a draining venue cancels its
 /// take-profit touch orders with its BUYs — at once, whatever the runtime's
-/// link, once, with no lease notice — and once Toss's row ends one, its
-/// symbol's backup stop is stated as waiting to be placed again, which holds
-/// the drain, until a sync places it.
+/// link, once, with no lease notice — and restates one's end in execd's book
+/// only once its symbol's backup stop stands again: until then execd's drain
+/// holds on the order (`DurableExecution::drain_counts` counts a live touch
+/// order still working). Each wait is said on the drain's own lines.
 #[test]
-fn a_draining_venue_cancels_its_touch_orders_and_holds_until_the_backup_stands_again() {
+fn a_draining_venue_cancels_its_touch_orders_and_ends_them_once_the_backup_stands_again() {
     use stock_host::execution::toss_venue::{
-        DRAIN_BACKUP_RESTORE_PENDING, OrderOrigin, TP_LEASE_EXPIRED,
+        DRAIN_BACKUP_RESTORE_PENDING, DRAIN_TOUCH_ORDER_PENDING, OrderOrigin, TP_LEASE_EXPIRED,
     };
     let io = ScriptIo::new();
     let mut venue = venue(&io, 10_000_000);
@@ -2789,108 +2826,99 @@ fn a_draining_venue_cancels_its_touch_orders_and_holds_until_the_backup_stands_a
     venue.seat_backups(Vec::new(), WALL_NS);
     broker_state(&io, 100, Vec::new(), WALL_NS + 1);
     venue.note_runtime_link(true, WALL_NS + 1);
-    let touch = touch_order("lot-1", 100, 95);
+    let plan = touch_plan("lot-1", 100, 95);
+    let touch = order_of(&plan, TimeInForce::Day);
     venue.note_origin(touch.intent_id(), OrderOrigin::Human);
     io.with(|s| s.create_answers = vec![TossSend::Accepted("ord-tp".to_string())]);
     assert!(matches!(
         venue.submit(&touch, WALL_NS + 2),
         BrokerSubmitOutcome::Accepted { .. }
     ));
-    venue.poll(&[], WALL_NS + 3);
+    let book = [booked_ack(&plan, "ord-tp")];
+    venue.poll(&book, WALL_NS + 3);
     assert!(
         io.with(|s| s.cancels.is_empty()),
         "the link is up: no lease"
     );
-    // The drain: cancelled at once, once, and said on the drain's own line.
+    // The drain: cancelled at once, once, said on the drain's own line.
     venue.begin_drain();
-    let drained = venue.poll(&[], WALL_NS + 4);
+    let drained = venue.poll(&book, WALL_NS + 4);
     assert!(
-        drained
-            .anomalies
-            .iter()
-            .any(|line| line.contains("1 take-profit touch order(s) are being cancelled")),
+        drained.anomalies.iter().any(|line| {
+            line.starts_with(DRAIN_TOUCH_ORDER_PENDING)
+                && line.contains("1 take-profit touch order(s) are being cancelled")
+        }),
         "{:?}",
         drained.anomalies
     );
-    venue.poll(&[], WALL_NS + 5);
+    venue.poll(&book, WALL_NS + 5);
     assert_eq!(io.with(|s| s.cancels.clone()), ["ord-tp".to_string()]);
+    let status = venue.status(&book, WALL_NS + 5);
     assert!(
-        venue
-            .status(&[], WALL_NS + 5)
+        matches!(&status.working_touch_orders[..], [order]
+            if order.intent_id == touch.intent_id() && order.cancel_sent),
+        "{:?}",
+        status.working_touch_orders
+    );
+    assert!(
+        status
             .operator_notices
             .iter()
             .all(|line| !line.starts_with(TP_LEASE_EXPIRED)),
         "the drain is no lease"
     );
-    // Its row ends it: the symbol's backup waits to be placed again, and the
-    // drain holds on it.
-    io.with(|s| {
-        s.rows.push(take_profit_row(
-            TossOrderStatus::Canceled,
-            100,
-            0,
-            WALL_NS + 6,
-        ))
-    });
-    venue.poll(&[], WALL_NS + 6);
-    let status = venue.status(&[], WALL_NS + 6);
-    assert_eq!(status.backup_restore_pending, [SYMBOL.to_string()]);
-    let holds = status.drain_holds();
+    // Toss's row ends it: its symbol's backup stop is to be placed again.
+    let canceled = |at: i64| {
+        let mut row = take_profit_row(TossOrderStatus::Canceled, 100, 0, at);
+        row.realtime = false;
+        row
+    };
+    io.with(|s| s.rows.push(canceled(WALL_NS + 6)));
+    let polled = venue.poll(&book, WALL_NS + 6);
     assert!(
-        matches!(&holds[..], [hold] if hold.starts_with(DRAIN_BACKUP_RESTORE_PENDING)),
-        "{holds:?}"
+        polled
+            .anomalies
+            .iter()
+            .any(|line| line.starts_with(DRAIN_BACKUP_RESTORE_PENDING) && line.contains(SYMBOL)),
+        "{:?}",
+        polled.anomalies
     );
-    // A sync places it: nothing holds the drain any more.
-    let outcomes = venue.sync_backup_stops(&lots, &mut ledger, WALL_NS + 7);
+    assert_eq!(
+        venue.status(&book, WALL_NS + 6).backup_restore_pending,
+        [SYMBOL.to_string()]
+    );
+    // Its end is asked of Toss again, and the answer is not restated while
+    // the backup is not placed again: the order stays working in execd's book.
+    assert!(matches!(
+        venue.check_working(&book[0], WALL_NS + 7),
+        WorkingVerdict::Waiting(_)
+    ));
+    io.with(|s| s.rows.push(canceled(WALL_NS + 8)));
+    venue.poll(&book, WALL_NS + 8);
+    match venue.check_working(&book[0], WALL_NS + 9) {
+        WorkingVerdict::Waiting(why) => {
+            assert!(why.starts_with(DRAIN_BACKUP_RESTORE_PENDING), "{why}");
+        }
+        other => panic!("expected the end to wait for the backup, got {other:?}"),
+    }
+    // A sync places the backup: the order's end is restated.
+    let outcomes = venue.sync_backup_stops(&lots, &mut ledger, WALL_NS + 10);
     assert!(
         matches!(&outcomes[..], [BackupOutcome::Placed { .. }]),
         "{outcomes:?}"
     );
     assert_eq!(io.with(|s| s.conditional_creates[0].quantity.raw()), 100);
-    let status = venue.status(&[], WALL_NS + 7);
-    assert!(status.backup_restore_pending.is_empty());
-    assert!(status.drain_holds().is_empty());
+    assert!(
+        venue
+            .status(&book, WALL_NS + 10)
+            .backup_restore_pending
+            .is_empty()
+    );
+    assert!(matches!(
+        venue.check_working(&book[0], WALL_NS + 11),
+        WorkingVerdict::Resolve(_)
+    ));
     assert_eq!(io.with(|s| s.cancels.len()), 1, "never a second");
-}
-
-/// Safety audit #6 MED-2: what a status states for the drain to hold on — a
-/// touch order still working (its cancel sent or not) under
-/// `DRAIN_TOUCH_ORDER_PENDING`, naming it — and nothing for a status that
-/// states none.
-#[test]
-fn a_status_states_its_working_touch_orders_as_drain_holds() {
-    use stock_host::execution::toss_venue::{
-        DRAIN_TOUCH_ORDER_PENDING, LiveVenueStatus, LiveWorkingTouchOrder,
-    };
-    let mut status = LiveVenueStatus::disabled(ACCOUNT_KR, "LIVE_CLIENT_ABSENT", "fixture");
-    assert!(status.drain_holds().is_empty());
-    status.working_touch_orders = vec![
-        LiveWorkingTouchOrder {
-            intent_id: "pm:lot-1:HUMAN_TP:1".to_string(),
-            order_id: Some("toss:ord-tp".to_string()),
-            state: "ACK",
-            cancel_sent: true,
-        },
-        LiveWorkingTouchOrder {
-            intent_id: "pm:lot-2:HUMAN_TP:2".to_string(),
-            order_id: None,
-            state: "UNKNOWN_RECOVERY",
-            cancel_sent: false,
-        },
-    ];
-    let holds = status.drain_holds();
-    assert_eq!(holds.len(), 2, "{holds:?}");
-    assert!(
-        holds
-            .iter()
-            .all(|hold| hold.starts_with(DRAIN_TOUCH_ORDER_PENDING))
-    );
-    assert!(holds[0].contains("pm:lot-1:HUMAN_TP:1") && holds[0].contains("toss:ord-tp"));
-    assert!(
-        holds[1].contains("its cancel has not been sent"),
-        "{}",
-        holds[1]
-    );
 }
 
 /// One day, ns.

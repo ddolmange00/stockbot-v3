@@ -1514,14 +1514,17 @@ pub struct LiveWorkingTouchOrder {
     pub cancel_sent: bool,
 }
 
-/// The prefix of a drain hold for a take-profit touch order still working at
-/// the broker (safety audit #6 MED-2, lead 2026-10-15,
-/// [`LiveVenueStatus::drain_holds`]): the live execd's drain keeps its lease
-/// until the drain's cancel has ended it.
+/// The prefix of the draining venue's line for its take-profit touch orders
+/// still working at the broker (safety audit #6 MED-2, lead 2026-10-15): the
+/// drain cancels them, and execd's drain holds its lease on each until it has
+/// ended (`DurableExecution::drain_counts` counts a live touch order still
+/// working).
 pub const DRAIN_TOUCH_ORDER_PENDING: &str = "DRAIN_TOUCH_ORDER_PENDING";
-/// The prefix of a drain hold for a symbol whose take-profit touch order a
-/// cancel of ours ended and whose backup stop is not yet placed again
-/// ([`LiveVenueStatus::drain_holds`]): the drain keeps its lease until it is.
+/// The prefix of the draining venue's line — and of the reason a touch order's
+/// end waits — for a symbol whose take-profit touch order ended and whose
+/// backup stop is not yet placed again: the venue restates the touch order's
+/// end in execd's book only once it is, so execd's drain holds its lease on
+/// it until then.
 pub const DRAIN_BACKUP_RESTORE_PENDING: &str = "DRAIN_BACKUP_RESTORE_PENDING";
 
 /// The live venue's own readiness, apart from every other venue's.
@@ -1665,42 +1668,6 @@ impl LiveVenueStatus {
         self.approval_command_id = command_id;
         self.approval_since_ns = since;
         self
-    }
-
-    /// What the live execd's drain must still see settled before it gives up
-    /// its lease (safety audit #6 MED-2, lead 2026-10-15): each take-profit
-    /// touch order still working at the broker ([`DRAIN_TOUCH_ORDER_PENDING`])
-    /// and each symbol whose backup stop waits to be placed again after a
-    /// cancel of ours ended one ([`DRAIN_BACKUP_RESTORE_PENDING`]). Execd's own
-    /// drain holds on working `BUY`s and never on a working `SELL`; the
-    /// process loop states these as its whole-book reconcile's divergences
-    /// while it drains, so the drain holds at `RECONCILE_PENDING_BROKER` —
-    /// bounded, as for the `BUY`s, by the stop's wait.
-    pub fn drain_holds(&self) -> Vec<String> {
-        let touch = self.working_touch_orders.iter().map(|order| {
-            format!(
-                "{DRAIN_TOUCH_ORDER_PENDING}: {} take-profit touch order {} ({}, {}) still works \
-                 at Toss - the drain keeps its lease until its cancel has ended it{}",
-                self.account_id,
-                order.intent_id,
-                order.order_id.as_deref().unwrap_or("no order id"),
-                order.state,
-                if order.cancel_sent {
-                    ""
-                } else {
-                    " (its cancel has not been sent)"
-                }
-            )
-        });
-        let restore = self.backup_restore_pending.iter().map(|symbol| {
-            format!(
-                "{DRAIN_BACKUP_RESTORE_PENDING}: {} {symbol}: a cancel of ours ended its \
-                 take-profit touch order and the backup stop is not yet placed again - the \
-                 drain keeps its lease until it is",
-                self.account_id
-            )
-        });
-        touch.chain(restore).collect()
     }
 }
 
@@ -2462,11 +2429,26 @@ impl TossLiveVenue {
                     "the live execd drains: {withdrawn} working BUY order(s) are being cancelled"
                 ));
             }
-            // Its take-profit touch orders went in `expire_tp_leases` above.
+            // Its take-profit touch orders went in `expire_tp_leases` above;
+            // execd's drain holds on each until it has ended, and on its end
+            // until the lot's backup stop stands again (`restore_holds`).
             if !self.tp_leased.is_empty() {
                 poll.anomalies.push(format!(
-                    "the live execd drains: {} take-profit touch order(s) are being cancelled",
+                    "{DRAIN_TOUCH_ORDER_PENDING}: the live execd drains: {} take-profit touch \
+                     order(s) are being cancelled - its drain holds until each has ended",
                     self.tp_leased.len()
+                ));
+            }
+            if !self.tp_restore.is_empty() {
+                poll.anomalies.push(format!(
+                    "{DRAIN_BACKUP_RESTORE_PENDING}: the live execd drains: the backup stop of {} \
+                     is not yet placed again after its take-profit touch order ended - its drain \
+                     holds until it stands",
+                    self.tp_restore
+                        .keys()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ));
             }
         } else {
@@ -2609,6 +2591,12 @@ impl TossLiveVenue {
                     if agrees {
                         self.row_needs.remove(&intent);
                         WorkingVerdict::Fine
+                    } else if resolution.observed.is_terminal()
+                        && let Some(why) = self.restore_holds(&intent)
+                    {
+                        // Audit #6 MED-2: a draining venue's touch order ends
+                        // in execd's book once its backup stands again.
+                        WorkingVerdict::Waiting(why)
                     } else {
                         WorkingVerdict::Resolve(resolution)
                     }
@@ -4243,6 +4231,31 @@ impl TossLiveVenue {
         self.draining
     }
 
+    /// Safety audit #6 MED-2 (lead 2026-10-15): why the end of `intent`'s
+    /// order waits to be restated in execd's book — while the live execd
+    /// drains, a take-profit touch order whose symbol's backup stop is not yet
+    /// placed again after it ended (`tp_restore`). Execd's drain holds its
+    /// lease on a live touch order still working
+    /// (`DurableExecution::drain_counts`), so it holds until the backup stands
+    /// again; outside a drain nothing waits — the runtime follows the order's
+    /// end. `None` when nothing waits.
+    fn restore_holds(&self, intent: &str) -> Option<String> {
+        if !self.draining || !crate::composition::manage::is_take_profit_intent(intent) {
+            return None;
+        }
+        let live = self
+            .orders
+            .get(intent)
+            .filter(|live| live.side == Some(Side::Sell))?;
+        let symbol = self.symbols.get(live.instrument.as_str())?.symbol();
+        self.tp_restore.contains_key(symbol).then(|| {
+            format!(
+                "{DRAIN_BACKUP_RESTORE_PENDING}: {intent} has ended at Toss and the backup stop \
+                 of {symbol} is not yet placed again - its end is restated once it is"
+            )
+        })
+    }
+
     /// The account's take-profit touch orders in `book` that may still work
     /// at the broker ([`LiveWorkingTouchOrder`]): a `SELL` of a person's plan
     /// whose intent is `pm:<lot>:HUMAN_TP:<ns>`, the orders the lease and the
@@ -4347,6 +4360,13 @@ impl TossLiveVenue {
                 self.ask_order(&original, now_ns);
                 return BrokerCancelOutcome::Answered(Vec::new());
             };
+            // Audit #6 MED-2: a draining venue's touch order ends in execd's
+            // book once its backup stands again (`restore_holds`) — the
+            // cancel is not confirmed before.
+            if self.restore_holds(&intent_id).is_some() {
+                self.ask_order(&original, now_ns);
+                return BrokerCancelOutcome::Answered(Vec::new());
+            }
             let scale = record
                 .intent()
                 .limit_price()

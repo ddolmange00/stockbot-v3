@@ -2252,28 +2252,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                 let draining = host.snapshot().lifecycle_state == ServiceState::Draining;
                 if readiness.due(now, draining) {
                     let book_started = Instant::now();
-                    let mut reconciled = execd.reconcile_book(&host);
-                    // Safety audit #6 MED-2 (lead 2026-10-15): execd's own drain
-                    // never holds on a working SELL, so the live venues' take-
-                    // profit touch orders the drain cancels — and the backup
-                    // stops they give back — are stated here as what the §10
-                    // reconcile still waits on, each under its own code
-                    // (`LiveVenueStatus::drain_holds`), never as a book
-                    // mismatch: the drain keeps its lease at
-                    // RECONCILE_PENDING_BROKER until they settle, bounded by the
-                    // stop's wait as the BUYs are.
-                    if draining
-                        && live_role
-                        && let Ok(book) = reconciled.as_mut()
-                    {
-                        book.divergences.extend(
-                            execd
-                                .live_status(now)
-                                .iter()
-                                .flat_map(|status| status.drain_holds()),
-                        );
-                    }
-                    match readiness.note(now, reconciled) {
+                    match readiness.note(now, execd.reconcile_book(&host)) {
                         Ok(Some(line)) => eprintln!("{line}"),
                         Ok(None) => {}
                         Err(_) => eprintln!("shadow book reconcile log line refused"),
