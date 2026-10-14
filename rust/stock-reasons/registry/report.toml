@@ -1512,6 +1512,18 @@ legacy = true
 
 # 심층 분석(build_company_analysis.py)의 빠진 능력(missing_capabilities) 중 근거 구획 이름이 아닌 밸류에이션 코드(소문자 — 생산자 철자 그대로).
 [[reason]]
+code = "valuation_stage1_missing"
+ko = "1단 분석 없음 — 밸류에이션 수치 없음"
+detail = "밸류에이션은 1단(전 종목 분석)만 내고 심층 문서의 값은 쓰지 않는다 — 1단이 이 종목을 담지 않았거나 그 시장의 1단을 읽지 못함"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "valuation"
+name_exempt = "생산자 철자 그대로(stock_analysis::read::VALUATION_STAGE1_MISSING, 8f wk/5a-report) — 형제 valuation_completed_close 와 같은 소문자 빠진 능력 코드"
+
+[[reason]]
 code = "valuation_completed_close"
 ko = "완료 일봉 종가 없음 — 밸류에이션 안 만듦"
 detail = "PER · PBR 이 나누는 가격은 마지막 완료 일봉 종가다(G4). 일봉 시계열을 받지 않는 경로(후보 pin 재분석)는 그 종가가 없어 밸류에이션 블록을 만들지 않는다"

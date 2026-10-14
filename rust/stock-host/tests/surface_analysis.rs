@@ -2908,6 +2908,17 @@ fn stage1_layer_serves_instruments_without_a_deep_analysis() {
                 .any(|f| f.name == "analysis_universe" && f.status.code() == "OK")
         );
     }
+    // A deep analysis with no stage 1 (US has no snapshot here) states no valuation of its own:
+    // stage 1 is the only producer (8f `read::deep_alone`), and the empty block says so.
+    let (us, _) = overview::read(root, &fx.names, &us_nvda(), Section::Overview).unwrap();
+    let valuation = &us["body"]["valuation"];
+    assert_eq!(valuation["value"], Value::Null, "{valuation}");
+    assert!(
+        valuation["blank_reason"]
+            .as_str()
+            .is_some_and(|why| why.contains("밸류에이션은 1단만 내고")),
+        "{valuation}"
+    );
     // Its own id: the stored scores are this analysis' scores.
     assert!(data["body"]["horizon_scores"].is_object());
     assert_eq!(
