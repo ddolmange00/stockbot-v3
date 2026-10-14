@@ -35,7 +35,9 @@ use super::legacy::LegacyScan;
 /// * the collector: lifecycle `STARTING` (it declares no readiness either)
 ///   and a `collector_state` in [`COLLECTOR_SERVING_STATES`];
 /// * the Toss account reader: lifecycle `STARTING` and a `broker_state` in
-///   [`BROKER_VIEW_SERVING_STATES`] (its last sync committed).
+///   [`BROKER_VIEW_SERVING_STATES`] (its last sync committed);
+/// * the live execd: as execd — `STARTING`, `RECOVERING` or `READY` and its
+///   link to the runtime's live pipe up.
 ///
 /// `snapshot` is the child's own document, unmodified.
 pub fn child_serving(child: Child, snapshot: &serde_json::Value) -> bool {
@@ -74,6 +76,12 @@ pub fn child_serving(child: Child, snapshot: &serde_json::Value) -> bool {
                     .get("broker_state")
                     .and_then(serde_json::Value::as_str)
                     .is_some_and(|code| BROKER_VIEW_SERVING_STATES.contains(&code))
+        }
+        Child::LiveExecd => {
+            matches!(
+                state,
+                ServiceState::Starting | ServiceState::Recovering | ServiceState::Ready
+            ) && snapshot.get("execution_connected") == Some(&serde_json::Value::Bool(true))
         }
     }
 }
@@ -249,6 +257,12 @@ pub const BROKER_VIEW_CODE: &str = "STOCK_BROKER_VIEW";
 /// File the Toss account reader's health is published under.
 pub const BROKER_VIEW_FILE: &str = "stock-broker-view.json";
 
+/// Contract string of the live accounts' execd (`stock-execd-live.exe`).
+pub const LIVE_EXECD_CODE: &str = "STOCK_EXECD_LIVE";
+
+/// File the live execd's health is published under.
+pub const LIVE_EXECD_FILE: &str = "stock-execd-live.json";
+
 /// Toss account reader states that mean it is doing its job: the last sync
 /// committed. `PENDING` (no cycle yet), `SYNC_FAILED`, `CREDENTIALS_REFUSED`
 /// and `STORE_UNAVAILABLE` are a reader that is up and not delivering.
@@ -275,6 +289,11 @@ pub enum Child {
     /// SQLite store, no execution state and no order capability — parented
     /// exactly like the collector.
     BrokerView,
+    /// `stock-execd-live.exe` (`--execd-role live`), the live accounts' execd:
+    /// execution state of its own in its own state directory, parented like
+    /// execd. Not a §1 [`ServiceKind`] of its own — it is an execd — so its
+    /// reaper record is the collector's shape.
+    LiveExecd,
 }
 
 impl Child {
@@ -284,6 +303,7 @@ impl Child {
             Child::Service(kind) => kind.code(),
             Child::Collector => COLLECTOR_CODE,
             Child::BrokerView => BROKER_VIEW_CODE,
+            Child::LiveExecd => LIVE_EXECD_CODE,
         }
     }
 
@@ -293,6 +313,7 @@ impl Child {
             Child::Service(kind) => file_name(kind),
             Child::Collector => COLLECTOR_FILE,
             Child::BrokerView => BROKER_VIEW_FILE,
+            Child::LiveExecd => LIVE_EXECD_FILE,
         }
     }
 
@@ -301,6 +322,7 @@ impl Child {
         match self {
             Child::Service(kind) => owns_execution_state(kind),
             Child::Collector | Child::BrokerView => false,
+            Child::LiveExecd => true,
         }
     }
 
@@ -308,7 +330,7 @@ impl Child {
     pub const fn service(self) -> Option<ServiceKind> {
         match self {
             Child::Service(kind) => Some(kind),
-            Child::Collector | Child::BrokerView => None,
+            Child::Collector | Child::BrokerView | Child::LiveExecd => None,
         }
     }
 }

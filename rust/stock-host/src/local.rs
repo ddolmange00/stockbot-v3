@@ -2,6 +2,12 @@
 //! `--shadow-config` — one bounded step per loop of the Shadow runner
 //! (runtime) or the Shadow venue's driver (execd), both built by
 //! `crate::shadow_config`.
+//!
+//! `--execd-role live` (`crate::live_config`, "The live execd") makes an execd
+//! the live accounts' own: it runs as `stock-execd-live.exe` alone, keeps its
+//! execution file in its own state directory and reads the runtime's
+//! (`--shared-state`) for kills, HOT demand, the owner's ON and the lots its
+//! backup stops protect. The default role is the Shadow/paper execd, unchanged.
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -15,6 +21,7 @@ use tokio::sync::mpsc;
 use crate::composition::runner::{Runner, TickBudget};
 use crate::composition::{BootInputs, RuntimeComposition, RuntimeInput};
 use crate::cutover::Deployment;
+use crate::live_config::{ExecdRole, LiveProtectionReader, LiveStatusFile, LiveVenueLog};
 use crate::service::{
     Clock, HostError, HostService, ReadinessSource, Request, Result, StopSource, Time,
 };
@@ -97,7 +104,7 @@ enum DataCommand {
     Data { input: RuntimeInput },
 }
 
-const USAGE: &str = "usage: <service> <state-directory> --deployment MANIFEST [--authority-root PATH] [--session ID] [--pipe NAMESPACE --runtime-sid SID --execd-sid SID] [--shadow-config PATH --shadow-config-sha256 HASH]";
+const USAGE: &str = "usage: <service> <state-directory> --deployment MANIFEST [--authority-root PATH] [--session ID] [--pipe NAMESPACE --runtime-sid SID --execd-sid SID] [--shadow-config PATH --shadow-config-sha256 HASH] [--execd-role SHADOW|LIVE --shared-state PATH]";
 
 struct Options {
     directory: PathBuf,
@@ -115,6 +122,11 @@ struct Options {
     /// (`crate::shadow_config`): the runtime and execd are started with the
     /// same pair.
     shadow: Option<(PathBuf, String)>,
+    /// Which accounts an execd owns (`--execd-role`); `SHADOW` by default.
+    execd_role: ExecdRole,
+    /// The live execd's read of the runtime's state directory
+    /// (`--shared-state`), required with the live role and refused without it.
+    shared_state: Option<PathBuf>,
 }
 struct PipeOptions {
     namespace: String,
@@ -139,6 +151,8 @@ fn options() -> Result<Options> {
     let mut authority_root = None;
     let mut shadow_path = None;
     let mut shadow_hash = None;
+    let mut execd_role = None;
+    let mut shared_state = None;
     while let Some(flag) = args.next() {
         let value = args
             .next()
@@ -166,6 +180,8 @@ fn options() -> Result<Options> {
             "--authority-root" => &mut authority_root,
             "--shadow-config" => &mut shadow_path,
             "--shadow-config-sha256" => &mut shadow_hash,
+            "--execd-role" => &mut execd_role,
+            "--shared-state" => &mut shared_state,
             _ => return Err(HostError::Contract("unknown service option")),
         };
         if slot.replace(value).is_some() {
@@ -248,6 +264,31 @@ fn options() -> Result<Options> {
             "the shadow config pins the boot document; --boot is refused beside it",
         ));
     }
+    let execd_role = match execd_role.as_deref() {
+        None => ExecdRole::Shadow,
+        Some(value) => {
+            ExecdRole::parse(value).ok_or(HostError::Contract("--execd-role is SHADOW or LIVE"))?
+        }
+    };
+    let shared_state = match (execd_role, shared_state) {
+        (ExecdRole::Live, Some(path)) => Some(PathBuf::from(path)),
+        (ExecdRole::Live, None) => {
+            return Err(HostError::Contract(
+                "the live execd role reads the runtime's state directory: --shared-state PATH",
+            ));
+        }
+        (ExecdRole::Shadow, Some(_)) => {
+            return Err(HostError::Contract(
+                "--shared-state belongs to the live execd role",
+            ));
+        }
+        (ExecdRole::Shadow, None) => None,
+    };
+    if execd_role == ExecdRole::Live && shadow.is_none() {
+        return Err(HostError::Contract(
+            "the live execd role opens the shadow config's live accounts: --shadow-config is required",
+        ));
+    }
     Ok(Options {
         authority_root: authority_root.map_or_else(|| directory.clone(), PathBuf::from),
         directory,
@@ -258,6 +299,8 @@ fn options() -> Result<Options> {
         human,
         boot,
         shadow,
+        execd_role,
+        shared_state,
     })
 }
 
@@ -609,6 +652,17 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     if kind == ServiceKind::Surface {
         return surface(options).await;
     }
+    // The live role is execd's, under the live image alone — and that image
+    // runs nothing else: the cold-boot inventory tells the two execds apart by
+    // image name (`safety::AuthorityRole::LiveExecd`).
+    if kind == ServiceKind::Execd {
+        crate::live_config::role_for_image(
+            options.execd_role,
+            crate::live_config::running_live_image()?,
+        )?;
+    } else if options.execd_role == ExecdRole::Live {
+        return Err(HostError::Contract("the live role is execd's"));
+    }
     #[cfg(windows)]
     let mut human = match options.human {
         Some(config) if kind == ServiceKind::Runtime => {
@@ -667,6 +721,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     // (`permits_paper_credentials`);
     // otherwise its venues are DISABLED and Shadow runs (`shadow_config`, "Paper venues").
     let paper_declared = kind == ServiceKind::Execd
+        && options.execd_role == ExecdRole::Shadow
         && shadow
             .as_ref()
             .is_some_and(|config| !config.paper_venues().is_empty());
@@ -857,7 +912,96 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         .then(|| crate::runner_observations::ObservationRecorder::new(&options.directory));
     let mut paper_log = PaperVenueLog::new();
     let mut paper_file = None;
+    // The live role's status file, log and backup-stop producer
+    // (`crate::live_config`); `None` in every other process.
+    let mut live_log = LiveVenueLog::new();
+    let mut live_file: Option<LiveStatusFile> = None;
+    let mut live_protection: Option<LiveProtectionReader> = None;
     let mut shadow_execd = match shadow {
+        Some(config) if kind == ServiceKind::Execd && options.execd_role == ExecdRole::Live => {
+            let config_sha256 = config.sha256().to_owned();
+            // The runtime's state directory, read only: its kill rows, its HOT
+            // demand, the owner's ON (`human.sqlite`) and the lots the backup
+            // stops protect. This execd's own directory holds its execution
+            // file, its lock and its status file, and nothing of the runtime's.
+            let shared = options.shared_state.clone().ok_or(HostError::Contract(
+                "the live execd role reads the runtime's state directory: --shared-state PATH",
+            ))?;
+            // A Toss env file is read only where the deployment declares the
+            // isolated service identity — the paper exemption never covers
+            // live keys — and only by a build with the client; otherwise every
+            // live venue is DISABLED with that code and nothing is read.
+            let ownership_ok = deployment.permits_live_credentials();
+            let mut opener = crate::live_config::live_opener(ownership_ok);
+            let approval: std::sync::Arc<dyn crate::execution::live_approval::LiveApprovalSource> =
+                std::sync::Arc::new(
+                    crate::execution::live_approval::HumanApprovalReader::in_state_dir(&shared),
+                );
+            // Check 1 reads each live account's kill from the runtime's rows,
+            // as the Shadow and paper accounts' are read.
+            let kills: std::sync::Arc<dyn crate::execution::KillSource> =
+                std::sync::Arc::new(crate::execution::RuntimeKillReader::new(
+                    shared.join(crate::packages::RUNTIME_DATABASE),
+                ));
+            let accounts: Vec<String> = config
+                .live_venues()
+                .iter()
+                .map(|live| live.account_id.clone())
+                .collect();
+            let at = clock.sample()?;
+            let execd = shadow_boot(
+                "venue",
+                ShadowExecd::open_live(config, &host, at, opener.as_mut(), &approval, ownership_ok),
+            )?
+            .following_demand(&shared)
+            .reading_kills(kills);
+            drop(opener);
+            let statuses = execd.live_status(at);
+            let (live, disabled): (Vec<_>, Vec<_>) = statuses
+                .iter()
+                .partition(|status| status.reason_code.is_none());
+            if let Evidence::Venue(readiness) = &mut evidence {
+                readiness.mode_loaded(format!(
+                    "LIVE_VENUE_OPENED config {config_sha256}: session {:?}, live {:?}, live disabled {:?}",
+                    execd.session(),
+                    live.iter().map(|status| &status.account_id).collect::<Vec<_>>(),
+                    disabled
+                        .iter()
+                        .map(|status| (&status.account_id, status.reason_code))
+                        .collect::<Vec<_>>(),
+                ));
+            }
+            host.note_broker_write(statuses.iter().any(|status| status.order_capability));
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "event": "LIVE_EXECD_OPENED", "config_sha256": config_sha256,
+                    "session": execd.session(),
+                    "live": live.iter().map(|status| &status.account_id).collect::<Vec<_>>(),
+                    "live_disabled": disabled
+                        .iter()
+                        .map(|status| serde_json::json!({
+                            "account_id": status.account_id, "reason_code": status.reason_code,
+                        }))
+                        .collect::<Vec<_>>(),
+                })
+            );
+            let lines = live_log.step(&statuses, at).unwrap_or_else(|_| {
+                eprintln!("live venue status log line refused");
+                Vec::new()
+            });
+            lines.iter().for_each(|line| eprintln!("{line}"));
+            let mut file = LiveStatusFile::new(&options.directory);
+            if let Some(line) = file.step(&statuses, true, at) {
+                eprintln!("{line}");
+            }
+            live_file = Some(file);
+            live_protection = Some(LiveProtectionReader::new(
+                shared.join(crate::packages::RUNTIME_DATABASE),
+                accounts,
+            ));
+            Some(execd)
+        }
         Some(config) if kind == ServiceKind::Execd => {
             let config_sha256 = config.sha256().to_owned();
             // Every declared paper venue's broker I/O is opened here — its env file read by
@@ -965,7 +1109,8 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     // What execd holds from here on: an opened paper venue keeps its credentials, and the
     // ownership is judged so in every host sample (`CredentialOwnership::with_paper_venues`).
     let deployment = deployment
-        .with_paper_venues(shadow_execd.as_ref().is_some_and(ShadowExecd::paper_opened))?;
+        .with_paper_venues(shadow_execd.as_ref().is_some_and(ShadowExecd::paper_opened))?
+        .with_live_venues(shadow_execd.as_ref().is_some_and(ShadowExecd::live_opened))?;
     // The last failure logged per Shadow stage, and the last rollover: each is
     // logged once per episode.
     let (mut runner_fault, mut rollover_fault, mut driver_fault) = (None, None, None);
@@ -1390,6 +1535,17 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         // the old venue working — then the driver's bounded step.
         if let Some(execd) = shadow_execd.as_mut() {
             let venue_started = Instant::now();
+            // The live role's backup stops: the runtime's lots of each live
+            // account, read every few seconds (`LiveProtectionReader`).
+            if let Some(reader) = live_protection.as_mut() {
+                let (lots, line) = reader.step(now);
+                if let Some(line) = line {
+                    eprintln!("{line}");
+                }
+                for (account, lots) in lots {
+                    execd.set_live_protection(&account, lots);
+                }
+            }
             let rolled = match execd.roll(&host, now) {
                 Ok(rollover) => {
                     if let Some(rollover) = rollover
@@ -1415,7 +1571,28 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                     // Each paper venue's own readiness, on change: never part of
                     // the Shadow venues' conditions below.
                     let statuses = execd.paper_status(now);
-                    host.note_broker_write(statuses.iter().any(|status| status.order_capability));
+                    // The live venues' own readiness (the live role's; none in
+                    // the Shadow role's execd).
+                    let live = execd.live_status(now);
+                    host.note_broker_write(
+                        statuses.iter().any(|status| status.order_capability)
+                            || live.iter().any(|status| status.order_capability),
+                    );
+                    if let Some(file) = live_file.as_mut() {
+                        let changed = match live_log.step(&live, now) {
+                            Ok(lines) => {
+                                lines.iter().for_each(|line| eprintln!("{line}"));
+                                !lines.is_empty()
+                            }
+                            Err(_) => {
+                                eprintln!("live venue status log line refused");
+                                false
+                            }
+                        };
+                        if let Some(line) = file.step(&live, changed, now) {
+                            eprintln!("{line}");
+                        }
+                    }
                     let changed = match paper_log.step(&statuses, now) {
                         Ok(lines) => {
                             lines.iter().for_each(|line| eprintln!("{line}"));

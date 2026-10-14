@@ -54,8 +54,8 @@
 //! service identity (`safety::CredentialOwnership`; the paper identity
 //! exemption covers paper keys alone and never these).
 
-use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -66,10 +66,11 @@ use stock_domain::numeric::Money;
 use stock_execution::{BrokerVenue, FeeSchedule};
 
 use crate::execution::live_approval::LiveApprovalSource;
+use crate::execution::toss_venue::{LiveLotProtection, live_protection_from_rows};
 use crate::execution::toss_venue::{
     LiveVenueStatus, TossBrokerIo, TossLiveVenue, TossLiveVenueConfig,
 };
-use crate::service::{HostError, Result};
+use crate::service::{HostError, Result, Time};
 
 /// A declared live venue's code when this execd was built without the
 /// `toss-live` feature (no Toss client linked): not opened, no env file read.
@@ -447,6 +448,312 @@ pub fn open_live_venues(
     (venues, disabled)
 }
 
+/// Whether this process runs the live execd image
+/// (`crate::cutover::LIVE_EXECD_IMAGE`): only it may take the live role, and
+/// it may take no other — the cold-boot inventory tells the two execds apart
+/// by image name alone (`safety::AuthorityRole::LiveExecd`).
+///
+/// # Errors
+///
+/// The running image cannot be named.
+pub fn running_live_image() -> Result<bool> {
+    Ok(crate::cutover::is_live_execd_image(
+        &std::env::current_exe()?
+    ))
+}
+
+/// The role `requested` may run under the image it runs as (`live_image`).
+///
+/// # Errors
+///
+/// The live role off the live image, or another role on it.
+pub fn role_for_image(requested: ExecdRole, live_image: bool) -> Result<ExecdRole> {
+    match (requested, live_image) {
+        (ExecdRole::Live, true) | (ExecdRole::Shadow, false) => Ok(requested),
+        (ExecdRole::Live, false) => Err(refuse(
+            "the live execd role runs as stock-execd-live.exe only: the inventory tells the \
+             two execds apart by image name",
+        )),
+        (ExecdRole::Shadow, true) => Err(refuse(
+            "stock-execd-live.exe runs the live execd role only (--execd-role live)",
+        )),
+    }
+}
+
+/// The session id the live link uses, from the runtime's own (`--session`):
+/// the runtime's second durable session (`ipc_session_state` channel
+/// `EXECUTION_LIVE`) and the live execd's only one carry it.
+pub fn live_session_id(session_id: &str) -> String {
+    format!("{session_id}{LIVE_SESSION_SUFFIX}")
+}
+
+/// What [`live_session_id`] appends.
+pub const LIVE_SESSION_SUFFIX: &str = ".live";
+
+/// The file under the live execd's state directory that states every declared
+/// live account's status ([`LiveStatusFile`]) for the desk and the first-hour
+/// check: ON/OFF with the command and since when, the venue's health, the
+/// token's, the backup stops and the broker's last answers.
+pub const LIVE_STATUS_FILE: &str = "live_venue_status.json";
+
+/// [`LIVE_STATUS_FILE`]'s schema.
+pub const LIVE_STATUS_SCHEMA: &str = "live_venue_status.v1";
+
+/// How often [`LIVE_STATUS_FILE`] is restated with nothing changed: its
+/// `produced_at_ns` is then the live execd's heartbeat a reader ages.
+pub const LIVE_STATUS_HEARTBEAT_NS: i64 = 30_000_000_000;
+
+#[derive(Serialize)]
+struct LiveStatusDocument<'a> {
+    schema: &'static str,
+    produced_at_ns: i64,
+    producer: String,
+    venues: &'a [LiveVenueStatus],
+}
+
+/// The fields of a status that move with every broker answer — left out of
+/// what makes a status "changed" ([`LiveVenueLog`]), kept in the file.
+fn steady(status: &LiveVenueStatus) -> LiveVenueStatus {
+    let mut steady = status.clone();
+    steady.account_answered_at_ns = None;
+    steady.orders_listed_at_ns = None;
+    steady.broker_cash = None;
+    steady
+}
+
+/// The live execd's [`LIVE_STATUS_FILE`]: `{schema, produced_at_ns,
+/// producer, venues}`, written whole (a staging file renamed over it) at boot,
+/// when a status changes and every [`LIVE_STATUS_HEARTBEAT_NS`]. A write that
+/// fails is tried again at the next step.
+#[derive(Debug)]
+pub struct LiveStatusFile {
+    state_dir: PathBuf,
+    producer: String,
+    written_at_ns: Option<i64>,
+    due: bool,
+    last_error: Option<String>,
+}
+
+impl LiveStatusFile {
+    /// The file under `state_dir`, due at the first step.
+    pub fn new(state_dir: impl Into<PathBuf>) -> LiveStatusFile {
+        LiveStatusFile {
+            state_dir: state_dir.into(),
+            producer: format!("stock-execd-live:{}", std::process::id()),
+            written_at_ns: None,
+            due: true,
+            last_error: None,
+        }
+    }
+
+    /// Writes `statuses` when they `changed`, a write is due or the heartbeat
+    /// is. Returns a line the first time a write fails (once per failure).
+    pub fn step(
+        &mut self,
+        statuses: &[LiveVenueStatus],
+        changed: bool,
+        now: Time,
+    ) -> Option<String> {
+        let heartbeat = self
+            .written_at_ns
+            .is_none_or(|at| now.unix_ns.saturating_sub(at) >= LIVE_STATUS_HEARTBEAT_NS);
+        if !(changed || self.due || heartbeat) {
+            return None;
+        }
+        self.due = true;
+        match self.write(statuses, now) {
+            Ok(()) => {
+                self.due = false;
+                self.written_at_ns = Some(now.unix_ns);
+                self.last_error = None;
+                None
+            }
+            Err(error) => {
+                let reason = format!("live venue status file not written: {}", error.kind());
+                let first = self.last_error.as_deref() != Some(reason.as_str());
+                self.last_error = Some(reason.clone());
+                first.then_some(reason)
+            }
+        }
+    }
+
+    fn write(&self, statuses: &[LiveVenueStatus], now: Time) -> std::io::Result<()> {
+        use std::io::Write;
+        let path = self.state_dir.join(LIVE_STATUS_FILE);
+        let staging = self
+            .state_dir
+            .join(format!(".{LIVE_STATUS_FILE}.tmp-{}", std::process::id()));
+        let bytes = serde_json::to_vec_pretty(&LiveStatusDocument {
+            schema: LIVE_STATUS_SCHEMA,
+            produced_at_ns: now.unix_ns,
+            producer: self.producer.clone(),
+            venues: statuses,
+        })
+        .map_err(std::io::Error::other)?;
+        {
+            let mut file = std::fs::File::create(&staging)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+        }
+        let mut last = None;
+        for attempt in 0..3_u64 {
+            match std::fs::rename(&staging, &path) {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    last = Some(error);
+                    std::thread::sleep(Duration::from_millis(20 * (attempt + 1)));
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&staging);
+        Err(last.unwrap_or_else(|| std::io::Error::other("rename failed")))
+    }
+}
+
+#[derive(Serialize)]
+struct LiveVenueLine<'a> {
+    event: &'static str,
+    at_ns: i64,
+    #[serde(flatten)]
+    status: &'a LiveVenueStatus,
+}
+
+/// Each live venue's status as `LIVE_VENUE_STATUS` lines: one per account
+/// when it first is and whenever its steady part changes ([`steady`]).
+#[derive(Debug, Default)]
+pub struct LiveVenueLog {
+    last: BTreeMap<String, LiveVenueStatus>,
+}
+
+impl LiveVenueLog {
+    /// A log with nothing seen yet.
+    pub fn new() -> LiveVenueLog {
+        LiveVenueLog::default()
+    }
+
+    /// The lines for `statuses` at `now`, in account order.
+    ///
+    /// # Errors
+    ///
+    /// A line that does not serialize.
+    pub fn step(
+        &mut self,
+        statuses: &[LiveVenueStatus],
+        now: Time,
+    ) -> serde_json::Result<Vec<String>> {
+        let mut lines = Vec::new();
+        for status in statuses {
+            let steady = steady(status);
+            if self.last.get(&status.account_id) == Some(&steady) {
+                continue;
+            }
+            lines.push(serde_json::to_string(&LiveVenueLine {
+                event: "LIVE_VENUE_STATUS",
+                at_ns: now.unix_ns,
+                status,
+            })?);
+            self.last.insert(status.account_id.clone(), steady);
+        }
+        Ok(lines)
+    }
+}
+
+/// How often [`LiveProtectionReader`] reads the runtime's lots.
+pub const LIVE_PROTECTION_READ_NS: i64 = 5_000_000_000;
+
+/// The backup stops' producer in the live execd: every
+/// [`LIVE_PROTECTION_READ_NS`] it reads the runtime's `position_state` rows of
+/// each live account — read only, from the runtime's `runtime.sqlite` — and
+/// hands their open lots to the venue (`toss_venue::live_protection_from_rows`,
+/// `ShadowExecd::set_live_protection`). A read that fails, or a row that does
+/// not parse, hands nothing: the venue keeps the lots it last had and never
+/// cancels a backup stop for want of a read.
+#[derive(Debug)]
+pub struct LiveProtectionReader {
+    path: PathBuf,
+    accounts: Vec<String>,
+    read_at_mono: Option<i64>,
+    last_fault: Option<String>,
+}
+
+impl LiveProtectionReader {
+    /// A reader of `runtime_db` for `accounts`.
+    pub fn new(runtime_db: impl Into<PathBuf>, accounts: Vec<String>) -> LiveProtectionReader {
+        LiveProtectionReader {
+            path: runtime_db.into(),
+            accounts,
+            read_at_mono: None,
+            last_fault: None,
+        }
+    }
+
+    /// The lots of every account when a read is due, and a line when a read
+    /// failed differently from the last time.
+    pub fn step(&mut self, now: Time) -> (Vec<(String, Vec<LiveLotProtection>)>, Option<String>) {
+        if self
+            .read_at_mono
+            .is_some_and(|at| now.monotonic_ns.saturating_sub(at) < LIVE_PROTECTION_READ_NS)
+        {
+            return (Vec::new(), None);
+        }
+        self.read_at_mono = Some(now.monotonic_ns);
+        match read_protection(&self.path, &self.accounts) {
+            Ok(lots) => {
+                self.last_fault = None;
+                (lots, None)
+            }
+            Err(fault) => {
+                let first = self.last_fault.as_deref() != Some(fault.as_str());
+                self.last_fault = Some(fault.clone());
+                (
+                    Vec::new(),
+                    first.then(|| {
+                        serde_json::json!({"event": "LIVE_PROTECTION_UNREAD", "detail": fault})
+                            .to_string()
+                    }),
+                )
+            }
+        }
+    }
+}
+
+/// Every account's open lots from `path`'s `position_state`, or why not.
+fn read_protection(
+    path: &Path,
+    accounts: &[String],
+) -> std::result::Result<Vec<(String, Vec<LiveLotProtection>)>, String> {
+    use rusqlite::{Connection, OpenFlags};
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|error| format!("{} does not open: {error}", path.display()))?;
+    conn.busy_timeout(Duration::from_millis(250))
+        .map_err(|error| error.to_string())?;
+    let mut statement = conn
+        .prepare(
+            "SELECT position_id, state_json FROM position_state WHERE account_id = ?1 \
+             ORDER BY position_id",
+        )
+        .map_err(|error| error.to_string())?;
+    let mut lots = Vec::with_capacity(accounts.len());
+    for account in accounts {
+        let rows = statement
+            .query_map([account], |row| Ok((row.get(0)?, row.get(1)?)))
+            .and_then(|rows| rows.collect::<std::result::Result<Vec<(String, String)>, _>>())
+            .map_err(|error| format!("{account}: {error}"))?;
+        let (open, skipped) = live_protection_from_rows(&rows);
+        if !skipped.is_empty() {
+            return Err(format!(
+                "{account}: lots that do not parse, nothing handed: {}",
+                skipped.join("; ")
+            ));
+        }
+        lots.push((account.clone(), open));
+    }
+    Ok(lots)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -622,5 +929,114 @@ mod tests {
         assert_eq!(ExecdRole::parse("paper"), None);
         assert_eq!(ExecdRole::default(), ExecdRole::Shadow);
         assert_eq!(ExecdRole::Live.code(), "LIVE");
+    }
+
+    /// The live role runs on the live image only, and the live image runs it
+    /// only: the inventory tells the two execds apart by image name.
+    #[test]
+    fn the_live_role_and_the_live_image_go_together() {
+        assert_eq!(
+            role_for_image(ExecdRole::Live, true).ok(),
+            Some(ExecdRole::Live)
+        );
+        assert_eq!(
+            role_for_image(ExecdRole::Shadow, false).ok(),
+            Some(ExecdRole::Shadow)
+        );
+        assert!(role_for_image(ExecdRole::Live, false).is_err());
+        assert!(role_for_image(ExecdRole::Shadow, true).is_err());
+        assert!(crate::cutover::is_live_execd_image(Path::new(
+            "C:/stock/bin/stock-execd-live.exe"
+        )));
+        assert!(!crate::cutover::is_live_execd_image(Path::new(
+            "C:/stock/bin/stock-execd.exe"
+        )));
+        assert_eq!(
+            live_session_id("stock-host.execution.v1"),
+            "stock-host.execution.v1.live"
+        );
+    }
+
+    fn status(account: &str) -> LiveVenueStatus {
+        LiveVenueStatus::disabled(account, LIVE_CLIENT_ABSENT, "built without toss-live")
+    }
+
+    fn at(unix_ns: i64) -> Time {
+        Time {
+            monotonic_ns: unix_ns,
+            unix_ns,
+        }
+    }
+
+    /// A broker answer's instant alone is no change (no line), a changed
+    /// approval is; the file is restated on a change and on its heartbeat.
+    #[test]
+    fn the_status_log_and_file_follow_changes_and_the_heartbeat() {
+        let mut log = LiveVenueLog::new();
+        let first = status("KR-LIVE-1");
+        assert_eq!(log.step(&[first.clone()], at(1)).unwrap().len(), 1);
+        let mut answered = first.clone();
+        answered.account_answered_at_ns = Some(5);
+        answered.orders_listed_at_ns = Some(6);
+        assert!(log.step(&[answered.clone()], at(2)).unwrap().is_empty());
+        let mut on = answered;
+        on.approval = "ON";
+        on.approval_command_id = Some("CMD-1".to_string());
+        on.approval_since_ns = Some(7);
+        let lines = log.step(&[on.clone()], at(3)).unwrap();
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].contains("\"event\":\"LIVE_VENUE_STATUS\""),
+            "{}",
+            lines[0]
+        );
+        assert!(lines[0].contains("CMD-1"), "{}", lines[0]);
+
+        let dir =
+            std::env::temp_dir().join(format!("live-status-{}-{}", std::process::id(), line!()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut file = LiveStatusFile::new(&dir);
+        assert_eq!(file.step(&[on.clone()], false, at(10)), None);
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join(LIVE_STATUS_FILE)).unwrap()).unwrap();
+        assert_eq!(written["schema"], LIVE_STATUS_SCHEMA);
+        assert_eq!(written["produced_at_ns"], 10);
+        assert_eq!(written["venues"][0]["approval_command_id"], "CMD-1");
+        assert_eq!(written["venues"][0]["approval_since_ns"], 7);
+        // Nothing changed and the heartbeat not due: not written.
+        assert_eq!(file.step(&[on.clone()], false, at(11)), None);
+        let again: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join(LIVE_STATUS_FILE)).unwrap()).unwrap();
+        assert_eq!(again["produced_at_ns"], 10);
+        // The heartbeat restates it.
+        assert_eq!(
+            file.step(&[on], false, at(10 + LIVE_STATUS_HEARTBEAT_NS)),
+            None
+        );
+        let beat: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join(LIVE_STATUS_FILE)).unwrap()).unwrap();
+        assert_eq!(beat["produced_at_ns"], 10 + LIVE_STATUS_HEARTBEAT_NS);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The backup stops' producer hands nothing on a read that fails, and
+    /// says so once.
+    #[test]
+    fn an_unreadable_runtime_file_hands_no_lots() {
+        let missing = std::env::temp_dir().join(format!(
+            "live-protection-{}-{}/runtime.sqlite",
+            std::process::id(),
+            line!()
+        ));
+        let mut reader = LiveProtectionReader::new(&missing, vec!["KR-LIVE-1".to_string()]);
+        let (lots, line) = reader.step(at(1));
+        assert!(lots.is_empty());
+        assert!(line.is_some_and(|line| line.contains("LIVE_PROTECTION_UNREAD")));
+        // Not due again yet: nothing read, nothing said.
+        assert_eq!(reader.step(at(2)), (Vec::new(), None));
+        // Due again, the same failure: not said twice.
+        let (lots, line) = reader.step(at(2 + LIVE_PROTECTION_READ_NS));
+        assert!(lots.is_empty());
+        assert_eq!(line, None);
     }
 }

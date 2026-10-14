@@ -395,6 +395,8 @@ pub fn stack_report(
     let collector = collector_configured || managed(health::COLLECTOR_CODE);
     // The account reader is a row whenever the supervisor says it manages one.
     let broker_view = managed(health::BROKER_VIEW_CODE);
+    // So is the live execd.
+    let live_execd = managed(health::LIVE_EXECD_CODE);
     documents.insert("stockctl".to_string(), body.unwrap_or(Value::Null));
     rows.push(row);
     // Every child the supervisor starts, in start order.
@@ -402,7 +404,8 @@ pub fn stack_report(
         .into_iter()
         .map(Child::Service)
         .chain(collector.then_some(Child::Collector))
-        .chain(broker_view.then_some(Child::BrokerView));
+        .chain(broker_view.then_some(Child::BrokerView))
+        .chain(live_execd.then_some(Child::LiveExecd));
     for child in children {
         let name = child.file_name();
         let (row, body, child_ok) = child_row(state_dir, child, now_ns);

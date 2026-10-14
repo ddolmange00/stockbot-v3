@@ -55,6 +55,11 @@ use crate::supervisor::{config, health, legacy, lock, os};
 /// legacy candidate, even when the binary lives inside the legacy deployment tree.
 pub const RUNTIME_IMAGE: &str = "stock-runtime.exe";
 pub const EXECD_IMAGE: &str = "stock-execd.exe";
+/// The live accounts' execd (`crate::live_config`, "The live execd"): a byte copy
+/// of [`EXECD_IMAGE`] under its own name, so the inventory counts it apart
+/// ([`AuthorityRole::LiveExecd`]) without reading a command line, and only it
+/// may run the live role.
+pub const LIVE_EXECD_IMAGE: &str = "stock-execd-live.exe";
 const INTERPRETERS: [&str; 5] = [
     "python.exe",
     "pythonw.exe",
@@ -131,6 +136,9 @@ pub struct Deployment {
     /// This execd opened paper venues ([`Deployment::with_paper_venues`]): it holds broker
     /// credentials whatever the manifest declared.
     paper_venues: bool,
+    /// This execd opened live venues ([`Deployment::with_live_venues`]): it holds real-money
+    /// broker credentials, which only the isolated identity covers.
+    live_venues: bool,
 }
 
 impl Deployment {
@@ -175,7 +183,32 @@ impl Deployment {
             kind,
             rollback_fault,
             paper_venues: false,
+            live_venues: false,
         })
+    }
+
+    /// Execd with the live venues it **opened** (`CredentialOwnership::with_live_venues`):
+    /// from here on it is judged as holding live broker credentials, refused without the
+    /// isolated service identity. A live execd asks [`Deployment::permits_live_credentials`]
+    /// before it reads a Toss env file and opens none without it (the venues are then
+    /// `DISABLED`, `LIVE_ISOLATION_REQUIRED`), so this refusal is the backstop, not the
+    /// path. `opened = false` changes nothing.
+    pub fn with_live_venues(mut self, opened: bool) -> Result<Self> {
+        if opened && self.kind != ServiceKind::Execd {
+            return Err(HostError::Contract("live venues belong to execd"));
+        }
+        self.live_venues = opened;
+        self.credentials()?;
+        Ok(self)
+    }
+
+    /// Whether this process may hold live venue credentials: an execd whose ownership,
+    /// judged as holding them, verifies — the isolated service identity declared, the
+    /// paper identity exemption counting for nothing. Asked before any Toss env file is
+    /// read; changes nothing.
+    pub fn permits_live_credentials(&self) -> bool {
+        self.kind == ServiceKind::Execd
+            && self.credentials_with_live(self.paper_venues, true).is_ok()
     }
 
     /// Execd with the paper venues it **opened** — their credentials read and kept
@@ -242,6 +275,13 @@ impl Deployment {
             .ok_or(HostError::Contract("service image has no directory"))?;
         let runtime = fs::read(directory.join(RUNTIME_IMAGE))?;
         let execd = fs::read(directory.join(EXECD_IMAGE))?;
+        // The live execd runs a copy of the execd image under its own name: a rollback
+        // serves it only when it is that image byte for byte.
+        if is_live_execd_image(&executable) && fs::read(&executable)? != execd {
+            return Err(HostError::Contract(
+                "rollback artifact missing or checksum mismatch",
+            ));
+        }
         safety::verify_rollback_selection(
             &plan,
             &self.release,
@@ -307,15 +347,24 @@ impl Deployment {
     /// and an execd that carries them holds them — so it needs the isolated identity even when
     /// the manifest declared a credential-free (Shadow) execd.
     fn credentials(&self) -> Result<CredentialOwnership> {
-        self.credentials_with(self.paper_venues)
+        self.credentials_with_live(self.paper_venues, self.live_venues)
     }
 
     fn credentials_with(&self, paper_venues: bool) -> Result<CredentialOwnership> {
+        self.credentials_with_live(paper_venues, self.live_venues)
+    }
+
+    fn credentials_with_live(
+        &self,
+        paper_venues: bool,
+        live_venues: bool,
+    ) -> Result<CredentialOwnership> {
         let mut credentials = self
             .manifest
             .credentials
             .clone()
-            .with_paper_venues(paper_venues);
+            .with_paper_venues(paper_venues)
+            .with_live_venues(live_venues);
         let carries = this_process_has_broker_credentials();
         match self.kind {
             ServiceKind::Runtime if carries => credentials.runtime_has_broker_credentials = true,
@@ -1567,7 +1616,16 @@ fn canonical(path: &Path) -> Option<PathBuf> {
 }
 
 fn is_service_image(name: &str) -> bool {
-    name.eq_ignore_ascii_case(RUNTIME_IMAGE) || name.eq_ignore_ascii_case(EXECD_IMAGE)
+    name.eq_ignore_ascii_case(RUNTIME_IMAGE)
+        || name.eq_ignore_ascii_case(EXECD_IMAGE)
+        || name.eq_ignore_ascii_case(LIVE_EXECD_IMAGE)
+}
+
+/// Whether `path` names this release's live execd image ([`LIVE_EXECD_IMAGE`]).
+pub fn is_live_execd_image(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case(LIVE_EXECD_IMAGE))
 }
 
 /// This release's installed image directory. Service processes are only counted as a trading
@@ -1595,6 +1653,8 @@ fn role_of(
         }
         return Some(if process.name.eq_ignore_ascii_case(RUNTIME_IMAGE) {
             AuthorityRole::Runtime
+        } else if process.name.eq_ignore_ascii_case(LIVE_EXECD_IMAGE) {
+            AuthorityRole::LiveExecd
         } else {
             AuthorityRole::Execd
         });
