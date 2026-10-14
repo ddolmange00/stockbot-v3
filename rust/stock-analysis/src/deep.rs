@@ -12,7 +12,7 @@
 //! it, [`get`] with an id). The current analysis of an instrument is its row with the latest
 //! `pit_cutoff`, ties to the later write.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -545,6 +545,53 @@ pub fn latest(lake: &Path, market: &str) -> Result<BTreeMap<String, DeepRow>> {
         fold_latest(&mut out, read_bucket(lake, market, bucket)?.1);
     }
     Ok(out)
+}
+
+/// The current analysis of every instrument stored in bucket `bucket` (`0..DEEP_BUCKETS`), by
+/// instrument — [`latest`]'s fold over one bucket, for a reader that walks a market a bucket at a
+/// time and holds one bucket's documents at once.
+pub fn latest_in_bucket(
+    lake: &Path,
+    market: &str,
+    bucket: u32,
+) -> Result<BTreeMap<String, DeepRow>> {
+    check_bucket(bucket)?;
+    let mut out = BTreeMap::new();
+    fold_latest(&mut out, read_bucket(lake, market, bucket)?.1);
+    Ok(out)
+}
+
+/// The current analysis of each of `symbols` (matched as [`get`] matches one), by instrument —
+/// only their buckets are read; a symbol with no analysis is absent. The same rows as
+/// [`latest`] keeps for them.
+pub fn latest_of(
+    lake: &Path,
+    market: &str,
+    symbols: &[String],
+) -> Result<BTreeMap<String, DeepRow>> {
+    check_market(market)?;
+    let buckets: BTreeSet<u32> = symbols.iter().map(|symbol| bucket_of(symbol)).collect();
+    let mut out = BTreeMap::new();
+    for bucket in buckets {
+        let rows = read_bucket(lake, market, bucket)?
+            .1
+            .into_iter()
+            .filter(|row| symbols.iter().any(|symbol| same_symbol(row, symbol)))
+            .collect();
+        fold_latest(&mut out, rows);
+    }
+    Ok(out)
+}
+
+/// `bucket` is one of the `0..DEEP_BUCKETS` partitions.
+pub fn check_bucket(bucket: u32) -> Result<()> {
+    if bucket < DEEP_BUCKETS {
+        Ok(())
+    } else {
+        Err(invalid(format!(
+            "bucket {bucket} is not one of the 0..{DEEP_BUCKETS} partitions"
+        )))
+    }
 }
 
 /// Folds `rows` into `out` by instrument: a row replaces the one held only when it is strictly
