@@ -6581,7 +6581,7 @@ impl Runner {
         let (candidates, positions) = self.rows(&gathered)?;
         // The judgment layer's display of the held lots whose statement changed (design §14-2),
         // in the tick's own commit.
-        let judge_view = self.judge_view_changes(at.decision_at_ns())?;
+        let judge_view = self.judge_view_changes(at.decision_at_ns(), &mut report);
         gathered.judge_view.clone_from(&judge_view);
         let needed = step.is_some()
             || !self.pending_steps.is_empty()
@@ -13930,6 +13930,9 @@ impl Runner {
     ) -> Result<ManageGates> {
         let mut accounts = BTreeMap::new();
         let mut draining = false;
+        // Each open lot's `gate.freeze` row is this reading's, whole (every call reads every
+        // account's lots): a restarted runner states what a running one does.
+        self.lot_freezes.clear();
         // §9-5: the live execd's outbox takes no frame now — a live account's frames are held
         // (gate g4l) rather than one of them refusing the whole tick.
         let frames_held = self.frames_held(host)?;
@@ -14072,8 +14075,6 @@ impl Runner {
                         lot.memory().entry_date(),
                         now_ns,
                     ) else {
-                        // The lot's `gate.freeze` row (design §14-2): not frozen.
-                        self.lot_freezes.remove(lot.position_id());
                         continue;
                     };
                     add_block(
@@ -14085,7 +14086,8 @@ impl Runner {
                         ),
                     );
                     warn_freeze = true;
-                    // ... frozen, by this filing since its receipt.
+                    // The lot's `gate.freeze` row (design §14-2): frozen, by this filing since its
+                    // receipt.
                     self.lot_freezes.insert(
                         lot.position_id().to_owned(),
                         LotFreeze {
@@ -14668,7 +14670,12 @@ impl Runner {
     /// something it states changed (its memory, a rung, the freeze, a table). A closed lot, or one
     /// the runtime no longer holds, goes with its rows. Lots in position-id order; rows in machine
     /// order, their JSON with sorted keys: one state is one byte string (a replay compares rows).
-    fn judge_view_changes(&self, now_ns: i64) -> Result<Vec<JudgeViewSubject>> {
+    ///
+    /// A lot whose rows cannot be stated (its memory does not split, a machine no loaded table
+    /// judges) keeps the rows last committed and is refused into the report
+    /// (`JUDGE_VIEW_UNSTATED`): no decision reads `judge_view`, so the display never holds the
+    /// tick — a lot's own sidecar write is the hard stop it always was (`rows`).
+    fn judge_view_changes(&self, now_ns: i64, report: &mut TickReport) -> Vec<JudgeViewSubject> {
         let tables = self.manage.table_hashes();
         let mut subjects = Vec::new();
         let mut held = BTreeSet::new();
@@ -14679,9 +14686,17 @@ impl Runner {
             let rows = if lot.state().phase().is_terminal() {
                 Vec::new()
             } else {
-                let mut rows = lot
-                    .judge_view(&tables, self.lot_freezes.get(id), now_ns)
-                    .map_err(|error| composition(format!("{id}: {}: {error}", error.code())))?;
+                let mut rows = match lot.judge_view(&tables, self.lot_freezes.get(id), now_ns) {
+                    Ok(rows) => rows,
+                    Err(error) => {
+                        report.refuse(
+                            "judge_view",
+                            "JUDGE_VIEW_UNSTATED",
+                            format!("{id}: {}: {error}", error.code()),
+                        );
+                        continue;
+                    }
+                };
                 if let Some(committed) = committed {
                     for row in &mut rows {
                         let before = committed
@@ -14714,7 +14729,7 @@ impl Runner {
                 });
             }
         }
-        Ok(subjects)
+        subjects
     }
 
     /// What a committed tick stated of the judgment layer is what the next compares with.
