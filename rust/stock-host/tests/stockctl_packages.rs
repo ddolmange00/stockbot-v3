@@ -81,6 +81,7 @@ const ACTOR: &str = "golden";
 const S04: &str = "S04_SWING_BREAKOUT@1.0.0";
 const S04_V2: &str = "S04_SWING_BREAKOUT@2.0.0";
 const ACC: &str = "ACC_HIDDEN_GEM@1.0.0";
+const HUMAN: &str = "HUMAN_MANUAL@1.0.0";
 
 // ------------------------------------------------------------------ fixtures
 
@@ -96,6 +97,11 @@ fn s04() -> PathBuf {
 
 fn acc() -> PathBuf {
     repository("../stock-strategy/tests/fixtures/accept/ACC_HIDDEN_GEM_declared_only.toml")
+}
+
+/// The package of every lot a person opens (`plan/impl/STAGE-BOUNDARIES.md` §9-3).
+fn human_manual() -> PathBuf {
+    repository("../../strategies/packages/HUMAN_MANUAL/1.0.0/strategy.toml")
 }
 
 /// A deterministic compile refusal: a guard reads a name no producer answers
@@ -274,6 +280,39 @@ impl State {
                 params![position_id, qty, strategy_id, package_hash, T0],
             )
             .expect("lot arranged");
+    }
+
+    /// A lot `strategy_id`'s management holds in `phase` — its `position_state`
+    /// row, as the runner's tick writes one from the lot's opening, before any
+    /// share is held (no `open_positions` row yet).
+    fn managed_lot(&self, position_id: &str, strategy_id: &str, phase: &str) {
+        let state = json!({
+            "instrument_id": "005930",
+            "pin": {"management_owner_strategy": strategy_id},
+            "phase": phase,
+        });
+        self.raw()
+            .execute(
+                "INSERT INTO position_state (position_id, account_id, instrument_id, lot_id,
+                   applied_cursor, row_version, updated_at_ns, state_json, sidecar_json)
+                 VALUES (?1, 'KR-1', '005930', ?1, 0, 1, ?2, ?3, '{}')",
+                params![position_id, T0, state.to_string()],
+            )
+            .expect("managed lot arranged");
+    }
+
+    /// The managed lot moved to `phase`, its pin as it was.
+    fn settle_managed_lot(&self, position_id: &str, phase: &str) {
+        let changed = self
+            .raw()
+            .execute(
+                "UPDATE position_state SET row_version = row_version + 1,
+                   state_json = json_set(state_json, '$.phase', ?2)
+                 WHERE position_id = ?1",
+                params![position_id, phase],
+            )
+            .expect("managed lot moved");
+        assert_eq!(changed, 1);
     }
 
     /// The lot sold out: the row stays, at zero shares, as the lot ledger
@@ -1448,6 +1487,54 @@ fn a_strategy_that_still_owns_an_open_lot_cannot_retire_until_the_lot_is_closed(
     );
     assert_eq!(counts.open_positions("ACC_HIDDEN_GEM").expect("counted"), 1);
     assert!(counts.open_positions("S99_UNCOUNTED").is_err());
+}
+
+/// §9-3 (lead 6e X4, 2026-10-14): `HUMAN_MANUAL` — the package every lot a person opens is
+/// pinned to — is neither dropped, re-versioned nor retired while one of its lots is managed, a
+/// working entry before its first fill included: a person's order has no candidate to hold the
+/// package, so the lot's management state (`position_state`, not `CLOSED`) owns it as its shares
+/// would. Once the lot is closed the same set is taken.
+#[test]
+fn human_manual_stays_in_the_set_while_a_persons_lot_is_managed_even_before_its_fill() {
+    let state = State::booted("human-manual");
+    let hashes = register(&state, &[s04(), human_manual()], 1);
+    assert!(hashes.contains_key(HUMAN), "{hashes:?}");
+    activate(&state, &format!("{S04} {HUMAN}"), 0, 2).expect("revision 1");
+    let lot = "KR-1:lot:005930:HUMAN_MANUAL@1.0.0:CMD-1:DAYS:1#KR-1";
+    state.managed_lot(lot, "HUMAN_MANUAL", "OPEN");
+
+    let dropped = activate(&state, S04, 1, 3).expect_err("a person's working entry owns it");
+    match &dropped {
+        PackagesError::OpenOwners {
+            strategy_id,
+            change,
+            open_lots,
+            open_candidates,
+        } => {
+            assert_eq!(strategy_id, "HUMAN_MANUAL");
+            assert!(change.contains("dropped"), "{change}");
+            assert_eq!((*open_lots, *open_candidates), (1, 0));
+        }
+        other => panic!("expected OpenOwners, got {other:?}"),
+    }
+    let retired = activate(&state, &format!("{S04} {HUMAN}=RETIRED"), 1, 4)
+        .expect_err("nor retired while the lot is managed");
+    assert_eq!(retired.code(), "RETIRE_WITH_OPEN_POSITIONS");
+    assert_eq!(active(&state).expect("active").revision, 1);
+
+    // Filled, then sold out: its shares row at zero and its management CLOSED.
+    state.open_lot(lot, "HUMAN_MANUAL", &hashes[HUMAN], 10);
+    assert!(
+        activate(&state, S04, 1, 5).is_err(),
+        "the lot and its shares count once, and still hold it"
+    );
+    state.close_lot(lot);
+    state.settle_managed_lot(lot, "CLOSED");
+    let without = activate(&state, S04, 1, 6).expect("nothing of it is managed now");
+    assert_eq!(
+        without.active,
+        Some(view(2, &[(S04, "ACTIVE", hashes[S04].as_str())]))
+    );
 }
 
 // --------------------------------------------------------------- ④ rollback
