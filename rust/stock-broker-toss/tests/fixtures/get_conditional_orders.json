@@ -1,0 +1,76 @@
+{
+ "source": "docs/research/2026-10-14-toss-openapi/openapi.json (OpenAPI 3.1.0, info.version 1.2.24)",
+ "operation": "getConditionalOrders",
+ "method": "GET",
+ "path": "/api/v1/conditional-orders",
+ "requests": {},
+ "responses": {
+  "200": {
+   "example": {
+    "pointer": "#/paths/~1api~1v1~1conditional-orders/get/responses/200/content/application~1json/example",
+    "body": {
+     "result": {
+      "conditionalOrders": [
+       {
+        "conditionalOrderId": "gaZIG-dYMWil8AAXyPmlRg",
+        "type": "OCO",
+        "status": "WATCHING",
+        "symbol": "005930",
+        "market": "KR",
+        "quantity": "100",
+        "orderType": "LIMIT",
+        "expireDate": "2026-09-10",
+        "first": {
+         "type": "STOP",
+         "status": "WATCHING",
+         "orderSide": "SELL",
+         "triggerPrice": "305",
+         "targetProfitRate": null,
+         "orderPrice": "305",
+         "triggeredOrderId": null
+        },
+        "second": {
+         "type": "STOP",
+         "status": "WATCHING",
+         "orderSide": "SELL",
+         "triggerPrice": "295",
+         "targetProfitRate": null,
+         "orderPrice": "294.5",
+         "triggeredOrderId": null
+        },
+        "createdAt": "2026-06-12T09:00:00+09:00"
+       }
+      ],
+      "nextCursor": "bmV4dC1rZXk",
+      "hasNext": true
+     }
+    }
+   }
+  },
+  "400": {
+   "invalidStatus": {
+    "pointer": "#/paths/~1api~1v1~1conditional-orders/get/responses/400/content/application~1json/examples/invalidStatus/value",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "invalid-request",
+      "message": "유효하지 않은 주문 상태 필터입니다. OPEN 또는 CLOSED 만 허용됩니다.",
+      "data": {
+       "field": "status",
+       "allowedValues": [
+        "OPEN",
+        "CLOSED"
+       ]
+      }
+     }
+    }
+   }
+  },
+  "422": {
+   "(no example)": {
+    "pointer": "#/paths/~1api~1v1~1conditional-orders/get/responses/422",
+    "body": null
+   }
+  }
+ }
+}

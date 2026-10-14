@@ -1,0 +1,439 @@
+{
+ "source": "docs/research/2026-10-14-toss-openapi/openapi.json (OpenAPI 3.1.0, info.version 1.2.24)",
+ "operation": "getHoldings",
+ "method": "GET",
+ "path": "/api/v1/holdings",
+ "requests": {},
+ "responses": {
+  "200": {
+   "withHoldings": {
+    "pointer": "#/paths/~1api~1v1~1holdings/get/responses/200/content/application~1json/examples/withHoldings/value",
+    "body": {
+     "result": {
+      "totalPurchaseAmount": {
+       "krw": "6500000",
+       "usd": "1553"
+      },
+      "marketValue": {
+       "amount": {
+        "krw": "7200000",
+        "usd": "1785"
+       },
+       "amountAfterCost": {
+        "krw": "7050000",
+        "usd": "1771.43"
+       }
+      },
+      "profitLoss": {
+       "amount": {
+        "krw": "700000",
+        "usd": "232"
+       },
+       "amountAfterCost": {
+        "krw": "550000",
+        "usd": "218.43"
+       },
+       "rate": "0.1179",
+       "rateAfterCost": "0.0983"
+      },
+      "dailyProfitLoss": {
+       "amount": {
+        "krw": "100000",
+        "usd": "25"
+       },
+       "rate": "0.0141"
+      },
+      "items": [
+       {
+        "symbol": "005930",
+        "name": "삼성전자",
+        "marketCountry": "KR",
+        "currency": "KRW",
+        "quantity": "100",
+        "lastPrice": "72000",
+        "averagePurchasePrice": "65000",
+        "marketValue": {
+         "purchaseAmount": "6500000",
+         "amount": "7200000",
+         "amountAfterCost": "7050000"
+        },
+        "profitLoss": {
+         "amount": "700000",
+         "amountAfterCost": "550000",
+         "rate": "0.1077",
+         "rateAfterCost": "0.0846"
+        },
+        "dailyProfitLoss": {
+         "amount": "100000",
+         "rate": "0.0141"
+        },
+        "cost": {
+         "commission": "14400",
+         "tax": "135600"
+        }
+       },
+       {
+        "symbol": "AAPL",
+        "name": "Apple Inc.",
+        "marketCountry": "US",
+        "currency": "USD",
+        "quantity": "10",
+        "lastPrice": "178.5",
+        "averagePurchasePrice": "155.3",
+        "marketValue": {
+         "purchaseAmount": "1553",
+         "amount": "1785",
+         "amountAfterCost": "1771.43"
+        },
+        "profitLoss": {
+         "amount": "232",
+         "amountAfterCost": "218.43",
+         "rate": "0.1494",
+         "rateAfterCost": "0.1406"
+        },
+        "dailyProfitLoss": {
+         "amount": "25",
+         "rate": "0.0142"
+        },
+        "cost": {
+         "commission": "3.57",
+         "tax": "10"
+        }
+       }
+      ]
+     }
+    }
+   },
+   "filteredBySymbol": {
+    "pointer": "#/paths/~1api~1v1~1holdings/get/responses/200/content/application~1json/examples/filteredBySymbol/value",
+    "body": {
+     "result": {
+      "totalPurchaseAmount": {
+       "krw": "6500000",
+       "usd": null
+      },
+      "marketValue": {
+       "amount": {
+        "krw": "7200000",
+        "usd": null
+       },
+       "amountAfterCost": {
+        "krw": "7050000",
+        "usd": null
+       }
+      },
+      "profitLoss": {
+       "amount": {
+        "krw": "700000",
+        "usd": null
+       },
+       "amountAfterCost": {
+        "krw": "550000",
+        "usd": null
+       },
+       "rate": "0.1077",
+       "rateAfterCost": "0.0846"
+      },
+      "dailyProfitLoss": {
+       "amount": {
+        "krw": "100000",
+        "usd": null
+       },
+       "rate": "0.0141"
+      },
+      "items": [
+       {
+        "symbol": "005930",
+        "name": "삼성전자",
+        "marketCountry": "KR",
+        "currency": "KRW",
+        "quantity": "100",
+        "lastPrice": "72000",
+        "averagePurchasePrice": "65000",
+        "marketValue": {
+         "purchaseAmount": "6500000",
+         "amount": "7200000",
+         "amountAfterCost": "7050000"
+        },
+        "profitLoss": {
+         "amount": "700000",
+         "amountAfterCost": "550000",
+         "rate": "0.1077",
+         "rateAfterCost": "0.0846"
+        },
+        "dailyProfitLoss": {
+         "amount": "100000",
+         "rate": "0.0141"
+        },
+        "cost": {
+         "commission": "14400",
+         "tax": "135600"
+        }
+       }
+      ]
+     }
+    }
+   },
+   "filteredByUsSymbol": {
+    "pointer": "#/paths/~1api~1v1~1holdings/get/responses/200/content/application~1json/examples/filteredByUsSymbol/value",
+    "body": {
+     "result": {
+      "totalPurchaseAmount": {
+       "krw": "0",
+       "usd": "1500.00"
+      },
+      "marketValue": {
+       "amount": {
+        "krw": "0",
+        "usd": "1700.00"
+       },
+       "amountAfterCost": {
+        "krw": "0",
+        "usd": "1650.00"
+       }
+      },
+      "profitLoss": {
+       "amount": {
+        "krw": "0",
+        "usd": "200.00"
+       },
+       "amountAfterCost": {
+        "krw": "0",
+        "usd": "150.00"
+       },
+       "rate": "0.1333",
+       "rateAfterCost": "0.1000"
+      },
+      "dailyProfitLoss": {
+       "amount": {
+        "krw": "0",
+        "usd": "20.00"
+       },
+       "rate": "0.0119"
+      },
+      "items": [
+       {
+        "symbol": "AAPL",
+        "name": "Apple Inc.",
+        "marketCountry": "US",
+        "currency": "USD",
+        "quantity": "10",
+        "lastPrice": "170.00",
+        "averagePurchasePrice": "150.00",
+        "marketValue": {
+         "purchaseAmount": "1500.00",
+         "amount": "1700.00",
+         "amountAfterCost": "1650.00"
+        },
+        "profitLoss": {
+         "amount": "200.00",
+         "amountAfterCost": "150.00",
+         "rate": "0.1333",
+         "rateAfterCost": "0.10"
+        },
+        "dailyProfitLoss": {
+         "amount": "20.00",
+         "rate": "0.012"
+        },
+        "cost": {
+         "commission": "2.15",
+         "tax": null
+        }
+       }
+      ]
+     }
+    }
+   },
+   "filteredBySymbolNotFound": {
+    "pointer": "#/paths/~1api~1v1~1holdings/get/responses/200/content/application~1json/examples/filteredBySymbolNotFound/value",
+    "body": {
+     "result": {
+      "totalPurchaseAmount": {
+       "krw": "0",
+       "usd": null
+      },
+      "marketValue": {
+       "amount": {
+        "krw": "0",
+        "usd": null
+       },
+       "amountAfterCost": {
+        "krw": "0",
+        "usd": null
+       }
+      },
+      "profitLoss": {
+       "amount": {
+        "krw": "0",
+        "usd": null
+       },
+       "amountAfterCost": {
+        "krw": "0",
+        "usd": null
+       },
+       "rate": "0",
+       "rateAfterCost": "0"
+      },
+      "dailyProfitLoss": {
+       "amount": {
+        "krw": "0",
+        "usd": null
+       },
+       "rate": "0"
+      },
+      "items": []
+     }
+    }
+   },
+   "emptyHoldings": {
+    "pointer": "#/paths/~1api~1v1~1holdings/get/responses/200/content/application~1json/examples/emptyHoldings/value",
+    "body": {
+     "result": {
+      "totalPurchaseAmount": {
+       "krw": "0",
+       "usd": null
+      },
+      "marketValue": {
+       "amount": {
+        "krw": "0",
+        "usd": null
+       },
+       "amountAfterCost": {
+        "krw": "0",
+        "usd": null
+       }
+      },
+      "profitLoss": {
+       "amount": {
+        "krw": "0",
+        "usd": null
+       },
+       "amountAfterCost": {
+        "krw": "0",
+        "usd": null
+       },
+       "rate": "0",
+       "rateAfterCost": "0"
+      },
+      "dailyProfitLoss": {
+       "amount": {
+        "krw": "0",
+        "usd": null
+       },
+       "rate": "0"
+      },
+      "items": []
+     }
+    }
+   }
+  },
+  "400": {
+   "example": {
+    "pointer": "#/components/responses/AccountHeaderRequired/content/application~1json/example",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "account-header-required",
+      "message": "x-tossinvest-account 헤더가 필요합니다."
+     }
+    }
+   }
+  },
+  "401": {
+   "invalidToken": {
+    "pointer": "#/components/responses/Unauthorized/content/application~1json/examples/invalidToken/value",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "invalid-token",
+      "message": "유효하지 않은 토큰입니다."
+     }
+    },
+    "headers": {
+     "WWW-Authenticate": "Bearer realm=\"openapi\", error=\"invalid_token\", error_description=\"Token has expired\""
+    }
+   },
+   "expiredToken": {
+    "pointer": "#/components/responses/Unauthorized/content/application~1json/examples/expiredToken/value",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "expired-token",
+      "message": "토큰이 만료되었습니다."
+     }
+    },
+    "headers": {
+     "WWW-Authenticate": "Bearer realm=\"openapi\", error=\"invalid_token\", error_description=\"Token has expired\""
+    }
+   },
+   "tokenRevoked": {
+    "pointer": "#/components/responses/Unauthorized/content/application~1json/examples/tokenRevoked/value",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "token-revoked",
+      "message": "새로 발급된 토큰으로 대체되어 더 이상 유효하지 않은 토큰입니다. 최신 토큰으로 다시 시도해 주세요."
+     }
+    },
+    "headers": {
+     "WWW-Authenticate": "Bearer realm=\"openapi\", error=\"invalid_token\", error_description=\"Token has expired\""
+    }
+   },
+   "loginUserNotFound": {
+    "pointer": "#/components/responses/Unauthorized/content/application~1json/examples/loginUserNotFound/value",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "login-user-not-found",
+      "message": "로그인 정보를 찾을 수 없습니다."
+     }
+    },
+    "headers": {
+     "WWW-Authenticate": "Bearer realm=\"openapi\", error=\"invalid_token\", error_description=\"Token has expired\""
+    }
+   }
+  },
+  "404": {
+   "example": {
+    "pointer": "#/components/responses/NotFound/content/application~1json/example",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "stock-not-found",
+      "message": "종목을 찾을 수 없습니다."
+     }
+    }
+   }
+  },
+  "429": {
+   "example": {
+    "pointer": "#/components/responses/RateLimitExceeded/content/application~1json/example",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "rate-limit-exceeded",
+      "message": "요청 한도를 초과했습니다. 잠시 후 다시 시도해 주세요."
+     }
+    },
+    "headers": {
+     "X-RateLimit-Limit": "10",
+     "X-RateLimit-Remaining": "0",
+     "X-RateLimit-Reset": "1",
+     "Retry-After": "1"
+    }
+   }
+  },
+  "500": {
+   "example": {
+    "pointer": "#/components/responses/InternalErrorAsset/content/application~1json/example",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "internal-error",
+      "message": "처리 중 문제가 생겼어요. 잠시 후 다시 시도해주세요."
+     }
+    }
+   }
+  }
+ }
+}

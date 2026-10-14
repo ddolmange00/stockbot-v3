@@ -1,0 +1,75 @@
+{
+ "source": "docs/research/2026-10-14-toss-openapi/openapi.json (OpenAPI 3.1.0, info.version 1.2.24)",
+ "operation": "getPriceLimit",
+ "method": "GET",
+ "path": "/api/v1/price-limits",
+ "requests": {},
+ "responses": {
+  "200": {
+   "krStock": {
+    "pointer": "#/paths/~1api~1v1~1price-limits/get/responses/200/content/application~1json/examples/krStock/value",
+    "body": {
+     "result": {
+      "timestamp": "2026-03-25T09:30:00.123+09:00",
+      "upperLimitPrice": "93000",
+      "lowerLimitPrice": "50400",
+      "currency": "KRW"
+     }
+    }
+   },
+   "usStock": {
+    "pointer": "#/paths/~1api~1v1~1price-limits/get/responses/200/content/application~1json/examples/usStock/value",
+    "body": {
+     "result": {
+      "timestamp": "2026-03-25T22:30:00.456+09:00",
+      "upperLimitPrice": null,
+      "lowerLimitPrice": null,
+      "currency": "USD"
+     }
+    }
+   }
+  },
+  "404": {
+   "example": {
+    "pointer": "#/components/responses/NotFound/content/application~1json/example",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "stock-not-found",
+      "message": "종목을 찾을 수 없습니다."
+     }
+    }
+   }
+  },
+  "429": {
+   "example": {
+    "pointer": "#/components/responses/RateLimitExceeded/content/application~1json/example",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "rate-limit-exceeded",
+      "message": "요청 한도를 초과했습니다. 잠시 후 다시 시도해 주세요."
+     }
+    },
+    "headers": {
+     "X-RateLimit-Limit": "10",
+     "X-RateLimit-Remaining": "0",
+     "X-RateLimit-Reset": "1",
+     "Retry-After": "1"
+    }
+   }
+  },
+  "500": {
+   "example": {
+    "pointer": "#/components/responses/InternalErrorMarketData/content/application~1json/example",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "internal-error",
+      "message": "처리 중 문제가 생겼어요. 잠시 후 다시 시도해주세요."
+     }
+    }
+   }
+  }
+ }
+}

@@ -1,0 +1,27 @@
+{
+ "source": "docs/research/2026-10-14-toss-openapi/openapi.json (OpenAPI 3.1.0, info.version 1.2.24)",
+ "operation": "cancelConditionalOrder",
+ "method": "DELETE",
+ "path": "/api/v1/conditional-orders/{conditionalOrderId}",
+ "requests": {},
+ "responses": {
+  "204": {
+   "(no example)": {
+    "pointer": "#/paths/~1api~1v1~1conditional-orders~1{conditionalOrderId}/delete/responses/204",
+    "body": null
+   }
+  },
+  "400": {
+   "(no example)": {
+    "pointer": "#/paths/~1api~1v1~1conditional-orders~1{conditionalOrderId}/delete/responses/400",
+    "body": null
+   }
+  },
+  "404": {
+   "(no example)": {
+    "pointer": "#/paths/~1api~1v1~1conditional-orders~1{conditionalOrderId}/delete/responses/404",
+    "body": null
+   }
+  }
+ }
+}
