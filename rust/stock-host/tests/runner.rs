@@ -6787,3 +6787,403 @@ fn a_persons_market_entry_waits_for_a_usable_ask() {
         "nothing of the person's went out"
     );
 }
+
+/// A person's `ORDER` command on an order of theirs — an `ORDER_CANCEL` or an `ORDER_MODIFY` —
+/// recorded as [`person_entry_with`] records an entry: its receipt, then its handoff, on the
+/// handoff's account.
+fn person_order_command(rig: &Rig, command: &str, handoff: &stock_runtime::human::HumanHandoff) {
+    assert_eq!(
+        handoff.command_id().as_str(),
+        command,
+        "the rows are keyed by the handoff's own command"
+    );
+    let account = handoff.account().as_str();
+    let document = serde_json::to_string(handoff).expect("the handoff's document");
+    let db = rig.db("runtime.sqlite");
+    db.execute(
+        "INSERT INTO human_runtime_receipts VALUES (?1, ?2, '{}', '{}')",
+        [command, account],
+    )
+    .expect("the receipt");
+    db.execute(
+        "INSERT INTO human_execution_handoffs (command_id, account_id, handoff_json) \
+         VALUES (?1, ?2, ?3)",
+        [command, account, document.as_str()],
+    )
+    .expect("the handoff");
+}
+
+/// The person's buy `issued` placed, as the runtime reads it when it evaluates an
+/// `ORDER_CANCEL` or an `ORDER_MODIFY` of it (`OrderControl`): a `LIMIT` `BUY` of
+/// [`PERSON_SHARES`] at [`PERSON_LIMIT`] for the lot it opened, nothing filled, working, a
+/// person's.
+fn person_order_control(issued: &Resolved) -> stock_runtime::human::OrderControl {
+    use stock_runtime::human::{HumanOrderType, HumanSide, OrderControl};
+    use stock_surface::AccountId;
+
+    OrderControl {
+        intent_id: issued.cause.clone(),
+        account: AccountId::new(issued.account_id.as_str()).expect("account id"),
+        instrument_id: INSTRUMENT.to_owned(),
+        position_id: issued.position_id.clone(),
+        side: HumanSide::Buy,
+        order_type: HumanOrderType::Limit,
+        limit_price: Some(fixed(PERSON_LIMIT)),
+        quantity: fixed(PERSON_SHARES),
+        filled: fixed(0),
+        working: true,
+        human: true,
+        take_profit: false,
+    }
+}
+
+/// A morning whose person placed a `LIMIT` buy that rests at the venue: the boot and the warm
+/// ticks, [`person_entry`]'s `command` (open until 15:30) issued by the 09:05 deciding tick, the
+/// broker's truth half a second old, and the venue's acknowledgement of it. Returns its
+/// resolution and the venue, which answers a cancel of it with the whole remainder.
+fn person_resting_buy(rig: &mut Rig, command: &str) -> (Resolved, ScriptAdapter) {
+    use stock_host::composition::human::HUMAN_ORDER_ISSUED;
+
+    rig.boot(day(8, 55, 0));
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        rig.tick(at);
+    }
+    let placed_at = day(9, 5, 0);
+    person_entry(rig, command, day(15, 30, 0));
+    rig.reconcile(0, Vec::new(), placed_at - NS / 2);
+    let report = rig.tick(placed_at);
+    assert!(
+        report.refused.is_none(),
+        "{:?}\n{}",
+        report.refused,
+        explain(rig)
+    );
+    let issued = resolved(rig, command);
+    assert_eq!(
+        (issued.resolution.as_str(), issued.code.as_deref()),
+        ("ISSUED", Some(HUMAN_ORDER_ISSUED)),
+        "{issued:?}"
+    );
+    let mut venue = ScriptAdapter::new(vec![Ok(vec![stock_execution::OrderEvent::Ack])]);
+    rig.pump(placed_at + 100 * MS);
+    rig.drive(&issued.cause, &mut venue, placed_at + 200 * MS);
+    assert_eq!(
+        order_state(rig, &issued.cause),
+        ["ACK"],
+        "the buy rests at the venue"
+    );
+    (issued, venue)
+}
+
+/// The state of the order of `intent` in execd's book.
+fn order_state(rig: &Rig, intent: &str) -> Vec<String> {
+    rig.execd_strings(&format!(
+        "SELECT state FROM orders WHERE intent_id = '{intent}'"
+    ))
+}
+
+/// The phase of the lot `position_id` as its committed state holds it.
+fn lot_phase(rig: &Rig, position_id: &str) -> Vec<String> {
+    rig.strings(&format!(
+        "SELECT json_extract(state_json, '$.phase') FROM position_state \
+         WHERE position_id = '{position_id}'"
+    ))
+}
+
+/// The reasons the runtime's cancels of `intent` went to execd with, oldest first: the `CANCEL`
+/// frames its commits put in the outbox.
+fn cancel_reasons(rig: &Rig, intent: &str) -> Vec<String> {
+    let db = rig.db("runtime.sqlite");
+    let mut stmt = db
+        .prepare("SELECT frame FROM ipc_outbox ORDER BY created_at_ns, seq")
+        .unwrap();
+    let frames: Vec<Vec<u8>> = stmt
+        .query_map([], |r| r.get::<_, Vec<u8>>(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    frames
+        .iter()
+        .filter_map(|frame| frame.get(stock_ipc::HEADER_BYTES..))
+        .filter_map(|body| serde_json::from_slice::<Value>(body).ok())
+        .filter(|wire| wire["type"] == "CANCEL" && wire["intent_id"] == intent)
+        .filter_map(|wire| wire["reason"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// §9-3 U8 (lead 6e 10-15): a person's `ORDER_CANCEL` and `ORDER_MODIFY` of their resting `LIMIT`
+/// entry go through the tick as every order of theirs does. The cancel goes out in the first tick
+/// that reads its handoff: that tick's commit carries the order's cancel, `HUMAN_CANCEL`, and
+/// resolves the handoff `ISSUED` `HUMAN_CANCEL_SENT`, the order its cause and the lot it opened its
+/// position. Once the venue acknowledges the cancel the lot closes unfilled, and the person's
+/// candidate moves no candidate of the scan. A correction is a cancel first: its tick sends the
+/// order's cancel, `HUMAN_MODIFY`, and neither resolves the handoff nor states a wait. The first
+/// deciding tick after the venue acknowledged it places the replacement — the new total, nothing
+/// having filled, at the new limit, a new lot under the original command's candidate — and
+/// resolves the correction `ISSUED` `MODIFY_REPLACED`, the new order its cause and the corrected
+/// order's lot its position. Each command gets a rig of its own; no tick is refused.
+#[test]
+fn a_persons_cancel_and_correction_of_their_entry_resolve_in_the_tick() {
+    use stock_host::composition::human::{
+        HUMAN_CANCEL_SENT, HUMAN_MANUAL, MODIFY_REPLACED, lot_of_entry_intent,
+    };
+    use stock_runtime::human::HumanHandoff;
+    use stock_surface::{AccountId, CommandId};
+
+    const CANCELLED: &str = "cmd_person_cancelled";
+    const CANCEL: &str = "cmd_person_cancel";
+    const CORRECTED: &str = "cmd_person_corrected";
+    const MODIFY: &str = "cmd_person_modify";
+    // The correction: five shares more, 100 won lower — on the 10-won grid, inside the band.
+    const CORRECTED_SHARES: i64 = PERSON_SHARES + 5;
+    const CORRECTED_LIMIT: i64 = PERSON_LIMIT - 100;
+    let expires_at = day(15, 30, 0);
+    let deciding = |report: &TickReport, rig: &Rig| {
+        assert!(
+            report.refused.is_none(),
+            "{:?}\n{}",
+            report.refused,
+            explain(rig)
+        );
+        assert!(
+            !report.exits_first && !report.catching_up,
+            "a deciding tick: {report:?}"
+        );
+    };
+
+    // ORDER_CANCEL: the person's buy rests; at 09:06 they cancel it.
+    let first = lake();
+    let mut rig = Rig::with_human(&first.0);
+    let (issued, mut venue) = person_resting_buy(&mut rig, CANCELLED);
+    let buy = issued.cause.clone();
+    let cancel_at = day(9, 6, 0);
+    person_order_command(
+        &rig,
+        CANCEL,
+        &HumanHandoff::Cancel {
+            command_id: CommandId::new(CANCEL).expect("command id"),
+            account: AccountId::new(ACCOUNT).expect("account id"),
+            order: person_order_control(&issued),
+            expires_at_ns: expires_at,
+        },
+    );
+    let orders = rig.mirror();
+    rig.reconcile(0, orders, cancel_at - NS / 2);
+    let report = rig.tick(cancel_at);
+    deciding(&report, &rig);
+    let sent = resolved(&rig, CANCEL);
+    assert_eq!(
+        (
+            sent.account_id.as_str(),
+            sent.resolution.as_str(),
+            sent.cause.as_str(),
+            sent.code.as_deref(),
+            sent.resolved_at_ns
+        ),
+        (
+            ACCOUNT,
+            "ISSUED",
+            buy.as_str(),
+            Some(HUMAN_CANCEL_SENT),
+            cancel_at
+        ),
+        "{sent:?}"
+    );
+    assert_eq!(
+        sent.position_id, issued.position_id,
+        "the handoff names the lot the buy opened"
+    );
+    let receipt = report.receipt.as_ref().expect("the tick committed");
+    assert!(receipt.admitted.is_empty(), "nothing is placed: {report:?}");
+    assert_eq!(
+        receipt.cancels,
+        [buy.clone()],
+        "the buy's cancel: {report:?}"
+    );
+    assert_eq!(
+        cancel_reasons(&rig, &buy),
+        ["HUMAN_CANCEL"],
+        "asked as the person's cancel"
+    );
+
+    // The venue acknowledges the cancel; the next tick closes the lot unfilled.
+    rig.pump(cancel_at + 100 * MS);
+    assert_eq!(order_state(&rig, &buy), ["PENDING_CANCEL"]);
+    rig.drive(&buy, &mut venue, cancel_at + 200 * MS);
+    assert_eq!(venue.cancel_calls, 1, "the venue is asked once");
+    assert_eq!(order_state(&rig, &buy), ["CANCELLED"]);
+    let closed_at = day(9, 7, 0);
+    let report = rig
+        .tick_with(closed_at, BUDGET)
+        .unwrap_or_else(|error| panic!("the tick at {closed_at} failed: {error:?}"));
+    assert!(
+        report.refused.is_none(),
+        "{:?}\n{}",
+        report.refused,
+        explain(&rig)
+    );
+    assert!(
+        !report
+            .refusals
+            .iter()
+            .any(|refusal| refusal.starts_with("scan.")),
+        "the person's candidate moves no candidate of the scan: {:?}",
+        report.refusals
+    );
+    assert!(report.refusals.is_empty(), "{:?}", report.refusals);
+    assert_eq!(
+        lot_phase(&rig, &issued.position_id),
+        ["CLOSED"],
+        "the lot closes unfilled"
+    );
+    assert!(
+        rig.runtime()
+            .unresolved_order_handoffs()
+            .expect("the handoffs are read")
+            .is_empty(),
+        "nothing is left to resolve"
+    );
+
+    // ORDER_MODIFY, on another morning: the person's buy rests; at 09:06 they correct it.
+    let second = lake();
+    let mut rig = Rig::with_human(&second.0);
+    let (original, mut venue) = person_resting_buy(&mut rig, CORRECTED);
+    let buy = original.cause.clone();
+    let modify_at = day(9, 6, 0);
+    person_order_command(
+        &rig,
+        MODIFY,
+        &HumanHandoff::Modify {
+            command_id: CommandId::new(MODIFY).expect("command id"),
+            account: AccountId::new(ACCOUNT).expect("account id"),
+            order: person_order_control(&original),
+            quantity: Some(fixed(CORRECTED_SHARES)),
+            limit_price: Some(fixed(CORRECTED_LIMIT)),
+            confirm_high_value: false,
+            expires_at_ns: expires_at,
+        },
+    );
+    let orders = rig.mirror();
+    rig.reconcile(0, orders, modify_at - NS / 2);
+    let report = rig.tick(modify_at);
+    deciding(&report, &rig);
+    assert_eq!(
+        rig.count(&format!(
+            "SELECT count(*) FROM human_handoff_resolutions WHERE command_id = '{MODIFY}'"
+        )),
+        0,
+        "not resolved while its cancel is on its way: {report:?}"
+    );
+    assert_eq!(
+        rig.count(&format!(
+            "SELECT count(*) FROM human_handoff_waits WHERE command_id = '{MODIFY}'"
+        )),
+        0,
+        "and waiting on nothing"
+    );
+    assert!(
+        !rig.runtime()
+            .human_handoff_waits()
+            .expect("the waits are read")
+            .contains_key(MODIFY)
+    );
+    let receipt = report.receipt.as_ref().expect("the tick committed");
+    assert!(
+        receipt.admitted.is_empty(),
+        "no replacement yet: {report:?}"
+    );
+    assert_eq!(
+        receipt.cancels,
+        [buy.clone()],
+        "the buy's cancel: {report:?}"
+    );
+    assert_eq!(
+        cancel_reasons(&rig, &buy),
+        ["HUMAN_MODIFY"],
+        "asked as the person's correction"
+    );
+
+    // The venue acknowledges the cancel, nothing filled. At 09:07, a deciding tick, the broker's
+    // truth half a second old: the replacement.
+    rig.pump(modify_at + 100 * MS);
+    assert_eq!(order_state(&rig, &buy), ["PENDING_CANCEL"]);
+    rig.drive(&buy, &mut venue, modify_at + 200 * MS);
+    assert_eq!(venue.cancel_calls, 1, "the venue is asked once");
+    assert_eq!(order_state(&rig, &buy), ["CANCELLED"]);
+    let replaced_at = day(9, 7, 0);
+    let orders = rig.mirror();
+    rig.reconcile(0, orders, replaced_at - NS / 2);
+    let report = rig.tick(replaced_at);
+    deciding(&report, &rig);
+    let replaced = resolved(&rig, MODIFY);
+    assert_eq!(
+        (
+            replaced.account_id.as_str(),
+            replaced.resolution.as_str(),
+            replaced.code.as_deref(),
+            replaced.resolved_at_ns
+        ),
+        (ACCOUNT, "ISSUED", Some(MODIFY_REPLACED), replaced_at),
+        "{replaced:?}"
+    );
+    assert_eq!(
+        replaced.position_id, original.position_id,
+        "the handoff names the lot the corrected order was placed for"
+    );
+    let replacement = replaced.cause.clone();
+    let candidate = format!("{INSTRUMENT}:{HUMAN_MANUAL}@1.0.0:CMD-{CORRECTED}:DAYS:1");
+    assert!(
+        replacement != buy && replacement.starts_with(&format!("buy:{candidate}@")),
+        "a new buy under the original command's candidate: {replaced:?}"
+    );
+    let lot = lot_of_entry_intent(&replacement).expect("an entry's lot");
+    assert_ne!(
+        lot_of_entry_intent(&buy).as_deref(),
+        Some(lot.as_str()),
+        "the replacement opens a new lot"
+    );
+    assert_eq!(
+        report
+            .receipt
+            .as_ref()
+            .expect("the tick committed")
+            .admitted,
+        [replacement.clone()],
+        "the replacement and nothing else: {report:?}"
+    );
+    assert_eq!(
+        rig.strings(&format!(
+            "SELECT json_extract(request_json, '$.order.qty.raw') || ' ' || \
+                    json_extract(request_json, '$.order.limit_price.raw') \
+             FROM execution_intents WHERE intent_id = '{replacement}'"
+        )),
+        [format!("{CORRECTED_SHARES} {CORRECTED_LIMIT}")],
+        "the new total less nothing filled, at the new limit"
+    );
+    assert_eq!(
+        rig.strings(&format!(
+            "SELECT lot_id FROM position_state WHERE position_id = '{ACCOUNT}:{lot}'"
+        )),
+        [lot.clone()],
+        "the replacement's lot is committed with its order"
+    );
+    assert_eq!(
+        lot_phase(&rig, &original.position_id),
+        ["CLOSED"],
+        "the corrected order's lot closed unfilled"
+    );
+    assert!(
+        rig.runtime()
+            .human_handoff_waits()
+            .expect("the waits are read")
+            .is_empty(),
+        "nothing waits"
+    );
+    assert!(
+        rig.runtime()
+            .unresolved_order_handoffs()
+            .expect("the handoffs are read")
+            .is_empty(),
+        "nothing is left to resolve"
+    );
+}

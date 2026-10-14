@@ -849,6 +849,18 @@ unknown = "skip"
 owner = "de"
 
 [[predicate]]
+name = "human_tp_working"
+unknown = "skip"
+owner = "de"
+note = "a person's take-profit (HUMAN_TP, STAGE-BOUNDARIES §9-3 U9) of the lot's account and instrument works"
+
+[[predicate]]
+name = "other_sell_working"
+unknown = "skip"
+owner = "de"
+note = "a sell of the lot's account and instrument other than a person's take-profit works"
+
+[[predicate]]
 name = "zone_watching"
 unknown = "skip"
 under_not = "judgment state the host always has (the zone memory's watched band): never unknown"

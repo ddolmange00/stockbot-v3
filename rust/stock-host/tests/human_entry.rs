@@ -60,6 +60,7 @@ fn limit_buy(instrument: &InstrumentId) -> EntryAsk<'_> {
         limit: Some(won(70_000)),
         tif: TimeInForce::Day,
         stop_line: won(66_000),
+        tp_line: None,
         playbook: None,
         confirm_high_value: false,
         expires_at_ns: T0 + 60_000_000_000,
@@ -505,4 +506,23 @@ fn the_desk_reads_the_runners_playbook_zone_from_its_published_confluence() {
     assert_eq!(desk, runner);
     assert_eq!(published(Quality::Degraded, &both), (None, None));
     assert_eq!(published(Quality::Healthy, &[]), (None, None));
+}
+
+/// §9-3 U9 (lead 6e 10-14): a person's take-profit line rides on their entry to its lot — above
+/// the order's limit, on the market's tick grid: 72,000 over a 70,000 limit is the lot's
+/// (`HumanEntry::take_profit`); at the limit it is `TP_NOT_ABOVE_ENTRY`; 72,050, off the KR
+/// 100-won grid at that price, `TP_OFF_TICK`.
+#[test]
+fn a_persons_take_profit_line_rides_on_the_entry_above_its_limit_on_the_grid() {
+    let instrument = instrument();
+    let mut ask = limit_buy(&instrument);
+    ask.tp_line = Some(won(72_000));
+    let entry = place(&ask, ExecutionMode::Shadow, Err(QUOTE_ABSENT)).expect("placed");
+    assert_eq!(entry.take_profit, Some(won(72_000)));
+    for (line, code) in [(70_000, "TP_NOT_ABOVE_ENTRY: "), (72_050, "TP_OFF_TICK: ")] {
+        ask.tp_line = Some(won(line));
+        let refused = place(&ask, ExecutionMode::Shadow, Err(QUOTE_ABSENT)).expect_err("refused");
+        assert_eq!(refused.code, human::HUMAN_ORDER_UNPLACEABLE);
+        assert!(refused.cause.starts_with(code), "{line}: {refused:?}");
+    }
 }

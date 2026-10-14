@@ -53,8 +53,8 @@ use super::super::{
     AccountGates, AddPrefix, Added, Cause, Decision, HoldEvidence, HoldReason, HumanSell,
     InstrumentGates, IssueContext, LADDER_LEG_PARTIAL, LAST_MINUTE, ManageError, ManageGates,
     ManageOutput, ManagedLot, ShortLeg, Work, absorb, absorb_noting, arms, backoff_holds,
-    cancel_first, emit_add, emit_exit, escalate, feed_price, hold, hold_with, observation, pm_link,
-    reduce, vi_add_hold, withdrawable,
+    cancel_first, claim_for_exit, emit_add, emit_exit, escalate, feed_price, hold, hold_with,
+    observation, pm_link, reduce, vi_add_hold, withdrawable,
 };
 use super::request::{
     AddRequest, RaiseRequest, Request, RequestCtx, SellClass, SellOrigin, SellRequest,
@@ -285,6 +285,8 @@ pub(super) fn sell(
         } => {
             if first {
                 cancel_first(work, lot)?;
+                // §9-3 U9: a person's take-profit among them stays down until the sell went.
+                claim_for_exit(work, lot, under.now)?;
             }
             hold_with(work, lot, cause, reason, detail);
             if fed_when_held(sell.feed, sell.price, matching, armed, Some(reason)) {
@@ -625,6 +627,7 @@ fn gate(
     under: &Under<'_>,
 ) -> Result<(Gated, Vec<Unknown>), ManageError> {
     let sell_working = work.sell_working(lot);
+    let (human_tp_working, other_sell_working) = work.sells_working(lot);
     let subject = Subject {
         state: GateState::Requested,
         event: Some("request".to_owned()),
@@ -643,6 +646,8 @@ fn gate(
             now: under.now,
             price,
             sell_working,
+            human_tp_working,
+            other_sell_working,
             backoff: backoff.clone(),
             request,
         };

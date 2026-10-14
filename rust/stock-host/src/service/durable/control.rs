@@ -238,6 +238,7 @@ pub(super) fn order_of(
             filled: Fixed::new(filled.raw(), filled.scale())?,
             working,
             human,
+            take_profit: crate::composition::manage::is_take_profit_intent(id),
         },
         cancelling,
         state: record.state(),

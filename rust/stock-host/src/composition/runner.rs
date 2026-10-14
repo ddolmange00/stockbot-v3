@@ -8313,6 +8313,12 @@ impl Runner {
         };
         let now_ns = at.decision_at_ns();
         let account = read.key.account_id().to_owned();
+        // A person's correction of their take-profit moves its line (§9-3 U9).
+        if self.manage.is_human_tp(&order.intent_id) {
+            return Ok(Some(self.move_take_profit(
+                handoff, &account, at, waited, gathered, report,
+            )?));
+        }
         let resolved = |resolution: HumanResolutionKind, cause: String, code: &str| {
             Some(Placing::Resolved(HumanResolution {
                 command_id: command_id.as_str().to_owned(),
@@ -8442,6 +8448,89 @@ impl Runner {
             }
             _ => Ok(None),
         }
+    }
+
+    /// A person's `ORDER_MODIFY` of their take-profit (§9-3 U9; lead 6e 10-15): its line moved to
+    /// the correction's limit price ([`super::manage::ManageRuntime::on_human_tp_move`]) on any
+    /// tick, its TTL permitting — `APPLIED` `HUMAN_TP_MOVED`, cause `<from>-><to>`; the old
+    /// order's cancel and the new one's placing follow as management's own steps — or left as it
+    /// was, `REFUSED` `HUMAN_ORDER_UNPLACEABLE` with management's code and what exactly.
+    fn move_take_profit(
+        &mut self,
+        handoff: &stock_runtime::human::HumanHandoff,
+        account: &str,
+        at: Pit4,
+        waited: Option<&HumanWait>,
+        gathered: &mut Gathered,
+        report: &mut TickReport,
+    ) -> Result<Placing> {
+        use super::human::{HUMAN_ORDER_UNPLACEABLE, HUMAN_TP_MOVED};
+        use super::manage::TpMoveOutcome;
+        let stock_runtime::human::HumanHandoff::Modify {
+            command_id,
+            order,
+            limit_price,
+            expires_at_ns,
+            ..
+        } = handoff
+        else {
+            return Err(HostError::Contract(
+                "move_take_profit moves an ORDER_MODIFY's take-profit",
+            ));
+        };
+        if at.decision_at_ns() > *expires_at_ns {
+            return Ok(Placing::Resolved(timed_out(
+                command_id.as_str(),
+                order.position_id.clone(),
+                waited,
+            )));
+        }
+        let resolved = |resolution: HumanResolutionKind, cause: String, code: &str| {
+            Placing::Resolved(HumanResolution {
+                command_id: command_id.as_str().to_owned(),
+                position_id: order.position_id.clone(),
+                resolution,
+                cause,
+                code: Some(code.to_owned()),
+            })
+        };
+        let line = limit_price.map(|line| Price::new(line.raw(), line.scale()));
+        let Some(Ok(line)) = line else {
+            return Ok(resolved(
+                HumanResolutionKind::Refused,
+                "TP_LINE: a take-profit's correction states its new limit price".to_owned(),
+                HUMAN_ORDER_UNPLACEABLE,
+            ));
+        };
+        let mut seq = self.seq;
+        Ok(
+            match self
+                .manage
+                .on_human_tp_move(&order.intent_id, line, &mut seq, at)
+            {
+                Ok((batch, outcome)) => {
+                    self.seq = seq;
+                    self.absorb(batch, account, at, gathered, report);
+                    match outcome {
+                        TpMoveOutcome::Moved { from } => resolved(
+                            HumanResolutionKind::Applied,
+                            format!("{}->{}", from.raw(), line.raw()),
+                            HUMAN_TP_MOVED,
+                        ),
+                        TpMoveOutcome::Refused { code, detail } => resolved(
+                            HumanResolutionKind::Refused,
+                            format!("{code}: {detail}"),
+                            HUMAN_ORDER_UNPLACEABLE,
+                        ),
+                    }
+                }
+                Err(error) => resolved(
+                    HumanResolutionKind::Refused,
+                    format!("{}: {error}", error.code()),
+                    HUMAN_ORDER_UNPLACEABLE,
+                ),
+            },
+        )
     }
 
     /// The replacement of a person's corrected order once its cancel was acknowledged (§9-3 U8,
@@ -8717,6 +8806,7 @@ impl Runner {
             quantity,
             order,
             stop_line,
+            tp_line,
             playbook,
             confirm_high_value,
             expires_at_ns,
@@ -8783,6 +8873,11 @@ impl Runner {
                 "PRICE_SCALE: the order's amounts are no price or quantity".to_owned(),
             )));
         };
+        let Ok(tp_line) = tp_line.map(price).transpose() else {
+            return Ok(refused(unplaceable(
+                "PRICE_SCALE: the take-profit line is no price".to_owned(),
+            )));
+        };
         // A market buy's reservation: the best ask the gates read. A `LIMIT` buy reserves on
         // its limit and reads none.
         let ask = if limit.is_some() {
@@ -8812,6 +8907,7 @@ impl Runner {
             limit,
             tif: human::time_in_force(order.tif),
             stop_line: stop,
+            tp_line,
             playbook: *playbook,
             confirm_high_value: *confirm_high_value,
             expires_at_ns: *expires_at_ns,
@@ -8838,6 +8934,39 @@ impl Runner {
             decided_at_ns: now_ns,
             delivery_seq: decided.map_or(0, |view| view.delivery_seq),
         };
+        // §9-3 U9's buy rule: the pair's resting take-profits stand down first, under the
+        // command's claim until its TTL; the entry waits for the acknowledgement.
+        let mut seq = self.seq;
+        match self.manage.on_new_buy(
+            &read.key,
+            instrument_id,
+            &format!("cmd:{command_id}"),
+            *expires_at_ns,
+            &mut seq,
+            at,
+        ) {
+            Ok((batch, yielded)) => {
+                self.seq = seq;
+                self.absorb(batch, &account, at, gathered, report);
+                let held = match yielded {
+                    super::manage::TpYield::Clear => None,
+                    super::manage::TpYield::Yielding => Some("HUMAN_TP_YIELDING"),
+                    super::manage::TpYield::Holds => Some("HUMAN_TP_HOLDS"),
+                };
+                if let Some(code) = held {
+                    return Ok(Placing::Waits(HumanRefusal::new(
+                        super::human::HUMAN_ORDER_BLOCKED,
+                        format!(
+                            "{code}: a person's take-profit of {instrument_id} stands down \
+                             first"
+                        ),
+                    )));
+                }
+            }
+            Err(error) => {
+                return Ok(refused(unplaceable(format!("{}: {error}", error.code()))));
+            }
+        }
         let (entry, cursor) = match human::entry(&ask_of, &terms, self.seq) {
             Ok(entry) => entry,
             Err(refusal) => return Ok(refused(refusal)),
@@ -8907,6 +9036,7 @@ impl Runner {
                 atr: decided.and_then(entry_atr),
                 starter: None,
                 playbook: entry.playbook,
+                take_profit: entry.take_profit,
             },
             self.composition.boot.calendar(market),
             &mut seq,
@@ -9112,6 +9242,7 @@ impl Runner {
             quantity,
             order,
             confirm_high_value,
+            expires_at_ns,
             ..
         } = handoff
         else {
@@ -9248,6 +9379,7 @@ impl Runner {
             limit,
             tif,
             confirm_high_value: *confirm_high_value,
+            expires_at_ns: *expires_at_ns,
             mark: quote.bid(),
             evidence,
         };
@@ -9285,6 +9417,11 @@ impl Runner {
             HumanAddOutcome::Refused { code, detail } => {
                 refused(unplaceable(format!("{code}: {detail}")))
             }
+            // §9-3 U9's buy rule: a take-profit of the pair stands down first.
+            HumanAddOutcome::Waits { code, detail } => Placing::Waits(HumanRefusal::new(
+                super::human::HUMAN_ORDER_BLOCKED,
+                format!("{code}: {detail}"),
+            )),
         })
     }
 
@@ -12056,6 +12193,7 @@ impl Runner {
                         // A setup ladder's legs ride on its lot (`plan.rs` "Setup entries").
                         starter: batch.setup_ladders.get(&intent_id),
                         playbook: None,
+                        take_profit: None,
                     },
                     self.composition.boot.calendar(market),
                     &mut seq,
@@ -12533,6 +12671,7 @@ impl Runner {
                     // A setup ladder's legs ride on its lot (`plan.rs` "Setup entries").
                     starter: batch.setup_ladders.get(&intent_id),
                     playbook: None,
+                    take_profit: None,
                 },
                 self.composition.boot.calendar(market),
                 &mut seq,
@@ -13096,6 +13235,7 @@ impl Runner {
                     atr,
                     starter: Some(&grant.starter),
                     playbook: None,
+                    take_profit: None,
                 },
                 self.composition.boot.calendar(market),
                 &mut seq,

@@ -71,8 +71,8 @@ use stock_host::composition::manage::{
     CORPORATE_ACTION_UNRESOLVED, CorporateFacts, CorporateWatch, LotActionRequest, SUSPECT_WAIT_NS,
 };
 use stock_host::composition::manage::{
-    HumanAddOutcome, HumanAddRequest, HumanCancelMark, HumanCancelOutcome, StopRaiseOutcome,
-    StopRaiseRequest,
+    HUMAN_TP_YIELDS_PER_SESSION, HumanAddOutcome, HumanAddRequest, HumanCancelMark,
+    HumanCancelOutcome, StopRaiseOutcome, StopRaiseRequest, TpMoveOutcome, is_take_profit_intent,
 };
 use stock_host::composition::plan::LiveCaps;
 use stock_host::composition::scan::EntryIntentDraft;
@@ -441,6 +441,9 @@ struct Harness {
     context: ForecastContext,
     /// The account the next lot opens in ([`Harness::open_in`]; [`ACCOUNT`] otherwise).
     opening: &'static str,
+    /// A person's take-profit line the next lot opens with (`EntryOpening::take_profit`, §9-3
+    /// U9); taken by that opening.
+    take_profit: Option<i64>,
 }
 
 impl Harness {
@@ -499,6 +502,7 @@ impl Harness {
             ledger_pins: BTreeMap::new(),
             context: ForecastContext::default(),
             opening: ACCOUNT,
+            take_profit: None,
         }
     }
 
@@ -763,6 +767,7 @@ impl Harness {
                 atr: open.atr.map(price),
                 starter,
                 playbook: None,
+                take_profit: self.take_profit.take().map(price),
             },
             &self.calendar,
             &mut self.seq,
@@ -8901,6 +8906,7 @@ fn person_add(lot: &Lot, qty: i64, limit: i64) -> HumanAddRequest {
         limit: price(limit),
         tif: TimeInForce::Day,
         confirm_high_value: false,
+        expires_at_ns: i64::MAX,
         mark: price(limit),
         evidence: Vec::new(),
     }
@@ -8993,6 +8999,7 @@ fn refused_add(outcome: HumanAddOutcome) -> (String, String) {
     match outcome {
         HumanAddOutcome::Refused { code, detail } => (code, detail),
         HumanAddOutcome::Sent(intent) => panic!("refused, not sent: {intent}"),
+        HumanAddOutcome::Waits { code, detail } => panic!("refused, not waiting: {code}: {detail}"),
     }
 }
 
@@ -9001,6 +9008,7 @@ fn sent_add(outcome: HumanAddOutcome) -> String {
     match outcome {
         HumanAddOutcome::Sent(intent) => intent,
         HumanAddOutcome::Refused { code, detail } => panic!("sent, not refused: {code}: {detail}"),
+        HumanAddOutcome::Waits { code, detail } => panic!("sent, not waiting: {code}: {detail}"),
     }
 }
 
@@ -9412,4 +9420,367 @@ fn a_persons_correction_refused_by_the_venue_is_not_asked_again_nor_taken_over_a
         None,
         "no mark"
     );
+}
+
+/// The person's take-profit plans of `batch` (`HUMAN_TP`).
+fn take_profits(batch: &ManageBatch) -> Vec<ExecutionPlan> {
+    plans(batch)
+        .into_iter()
+        .filter(|(_, cause, _)| *cause == Cause::HumanTp)
+        .map(|(_, _, plan)| plan)
+        .collect()
+}
+
+/// §9-3 U9 (lead 6e 10-14, 10-15): a person's take-profit line rests as one `LIMIT` `DAY` `REDUCE`
+/// of the lot's whole quantity at the line, actor `HUMAN`, under `HUMAN_TP` — not while the
+/// lot's entry still works (no sell beside a buy of the pair), and once: the next clock call
+/// sends nothing beside it. Its `DAY` end returns the shares and the next session's clock places
+/// it again; refused by the venue, it waits out that session and is placed in the next, the
+/// lot's protection never backed off for it.
+#[test]
+fn a_persons_take_profit_rests_once_the_lot_holds_shares_and_again_each_session() {
+    let mut h = Harness::new(&CANONICAL);
+    h.take_profit = Some(1_700);
+    let lot = h.open(&CANONICAL, Open::parity("TP"));
+    assert_eq!(h.lot(&lot).memory().human_tp(), Some(price(1_700)));
+    let at = h.at(0, "10:00:00");
+    h.submit(&lot.entry, at);
+    assert!(
+        take_profits(&h.clock(at + NS)).is_empty(),
+        "no sell beside the working entry"
+    );
+
+    h.fill(&lot.entry, "fill-tp-entry", 100, 1_500, at + 2 * NS);
+    let placed = take_profits(&h.clock(at + 3 * NS));
+    assert_eq!(placed.len(), 1, "{placed:?}");
+    let plan = &placed[0];
+    assert_eq!(sell(plan), (Purpose::Reduce, 100, Some(1_700)));
+    assert_eq!(plan.tif, TimeInForce::Day);
+    assert_eq!(
+        plan.intents[0]
+            .provenance()
+            .map(|provenance| provenance.actor),
+        Some(ActionActor::Human)
+    );
+    let resting = intent_of(plan);
+    h.submit(&resting, at + 4 * NS);
+    assert!(
+        take_profits(&h.clock(at + 5 * NS)).is_empty(),
+        "one at a time"
+    );
+
+    // The session ends with it unfilled: its shares come back, and the next session places it.
+    let close = h.at(0, "15:31:00");
+    let facts = [h.fact(
+        &resting,
+        OrderEvent::CancelAck {
+            cancelled_qty: shares(100),
+        },
+        close,
+    )];
+    h.exec(&facts);
+    let next = h.at(1, "09:10:00");
+    let again = take_profits(&h.clock(next));
+    assert_eq!(again.len(), 1, "placed again the next session: {again:?}");
+    assert_eq!(sell(&again[0]), (Purpose::Reduce, 100, Some(1_700)));
+
+    // Refused by the venue: not again this session, and no backoff for the lot's protection.
+    let refused = intent_of(&again[0]);
+    h.submit(&refused, next + NS);
+    let facts = [h.fact(
+        &refused,
+        OrderEvent::Rejected {
+            reason: "PRICE_BAND".to_owned(),
+        },
+        next + 2 * NS,
+    )];
+    h.exec(&facts);
+    assert!(
+        take_profits(&h.clock(next + 3 * NS)).is_empty(),
+        "refused: not again this session"
+    );
+    let breach = h.mark(INSTRUMENT, next + 4 * NS, 1_390);
+    assert_eq!(
+        sell(&only_plan(&breach).1),
+        (Purpose::ProtectiveExit, 100, None),
+        "the protection goes at once"
+    );
+}
+
+/// §9-3 U9: a take-profit line at or under what the lot pays is refused at the opening.
+#[test]
+fn a_take_profit_line_not_above_the_entry_is_refused_at_the_opening() {
+    let mut h = Harness::new(&CANONICAL);
+    h.take_profit = Some(1_500);
+    assert!(h.try_open(&CANONICAL, Open::parity("TP_LOW")).is_err());
+}
+
+/// The code a waiting add waits on.
+fn waiting_add(outcome: &HumanAddOutcome) -> &str {
+    match outcome {
+        HumanAddOutcome::Waits { code, .. } => code,
+        other => panic!("waiting, not {other:?}"),
+    }
+}
+
+/// A lot with a person's take-profit at 1,700, its entry of 100 at 1,500 filled at 09:00:02 and
+/// the take-profit resting from 09:01 — the harness, the lot and the take-profit's intent.
+fn resting_take_profit(tag: &'static str) -> (Harness, Lot, String) {
+    let mut h = Harness::new(&CANONICAL);
+    h.take_profit = Some(1_700);
+    let lot = h.open(&CANONICAL, Open::parity(tag));
+    h.fill_entry(&lot);
+    let at = h.open_at(0, 60);
+    let placed = take_profits(&h.clock(at));
+    assert_eq!(placed.len(), 1, "{placed:?}");
+    let resting = intent_of(&placed[0]);
+    h.submit(&resting, at + NS);
+    (h, lot, resting)
+}
+
+/// §9-3 U9's buy rule (lead 6e 10-15): a person's add of the lot stands its resting take-profit
+/// down first — the cancel asked (`HUMAN_TP_YIELDS`), nothing bought, the add waiting
+/// (`HUMAN_TP_YIELDING`). Acknowledged, it is not placed again while the add's claim stands; the
+/// add then goes, the take-profit stays down while it works, and comes back for the lot's 150
+/// once it filled.
+#[test]
+fn a_buy_of_the_pair_stands_a_persons_take_profit_down_and_it_comes_back_when_the_buy_ends() {
+    let (mut h, lot, resting) = resting_take_profit("TP_ADD");
+    open_gates(&mut h, INSTRUMENT);
+    let at = h.at(0, "10:00:00");
+    h.mark(INSTRUMENT, at, 1_560);
+    h.stop_raise(&lot, 1_460, at + NS);
+    let mut add = person_add(&lot, 50, 1_560);
+    add.expires_at_ns = at + MINUTE;
+
+    let (batch, waits) = h.human_add(&add, at + 2 * NS);
+    assert_eq!(waiting_add(&waits), "HUMAN_TP_YIELDING");
+    assert!(plans(&batch).is_empty(), "no buy beside the take-profit");
+    assert_eq!(
+        cancels(&batch),
+        vec![(resting.clone(), CancelReason::HumanTpYields)]
+    );
+
+    let t = at + 3 * NS;
+    let facts = [
+        h.fact(&resting, OrderEvent::CancelRequested, t),
+        h.fact(
+            &resting,
+            OrderEvent::CancelAck {
+                cancelled_qty: shares(100),
+            },
+            t,
+        ),
+    ];
+    h.exec(&facts);
+    assert!(
+        take_profits(&h.clock(at + 4 * NS)).is_empty(),
+        "the add's claim stands"
+    );
+
+    let (batch, sent) = h.human_add(&add, at + 5 * NS);
+    let intent = sent_add(sent);
+    assert_eq!(
+        order_of(&only_plan(&batch).1),
+        (Side::Buy, 50, Some(1_560), Purpose::Add)
+    );
+    h.submit(&intent, at + 6 * NS);
+    assert!(
+        take_profits(&h.clock(at + 7 * NS)).is_empty(),
+        "no take-profit beside the working add"
+    );
+    h.fill(&intent, "fill-tp-add", 50, 1_560, at + 8 * NS);
+    let back = take_profits(&h.clock(at + 9 * NS));
+    assert_eq!(back.len(), 1, "{back:?}");
+    assert_eq!(sell(&back[0]), (Purpose::Reduce, 150, Some(1_700)));
+}
+
+/// The flicker cap (lead 6e 10-15): a person's take-profit stands down for buys of its pair
+/// `HUMAN_TP_YIELDS_PER_SESSION` times a session; the next buy finds it holding
+/// (`HUMAN_TP_HOLDS`), nothing cancelled.
+#[test]
+fn a_persons_take_profit_stands_down_six_times_a_session_then_holds() {
+    let (mut h, lot, first) = resting_take_profit("TP_CAP");
+    open_gates(&mut h, INSTRUMENT);
+    let mut t = h.at(0, "10:00:00");
+    let mut resting = Some(first);
+    for round in 0..=HUMAN_TP_YIELDS_PER_SESSION {
+        let tp = match resting.take() {
+            Some(tp) => tp,
+            None => {
+                let placed = take_profits(&h.clock(t));
+                assert_eq!(placed.len(), 1, "round {round}: {placed:?}");
+                let tp = intent_of(&placed[0]);
+                h.submit(&tp, t + NS);
+                tp
+            }
+        };
+        let mut add = person_add(&lot, 50, 1_560);
+        add.command_id = format!("cmd-add-{round}");
+        add.expires_at_ns = t + 3 * NS;
+        let (batch, waits) = h.human_add(&add, t + 2 * NS);
+        if round < HUMAN_TP_YIELDS_PER_SESSION {
+            assert_eq!(waiting_add(&waits), "HUMAN_TP_YIELDING", "round {round}");
+            assert_eq!(
+                cancels(&batch),
+                vec![(tp.clone(), CancelReason::HumanTpYields)]
+            );
+            let facts = [
+                h.fact(&tp, OrderEvent::CancelRequested, t + 3 * NS),
+                h.fact(
+                    &tp,
+                    OrderEvent::CancelAck {
+                        cancelled_qty: shares(100),
+                    },
+                    t + 3 * NS,
+                ),
+            ];
+            h.exec(&facts);
+            // The add's claim lapses with its command.
+            t += 4 * NS;
+        } else {
+            assert_eq!(waiting_add(&waits), "HUMAN_TP_HOLDS", "round {round}");
+            assert!(
+                cancels(&batch).is_empty(),
+                "over the cap the take-profit holds"
+            );
+        }
+    }
+}
+
+/// §9-3 U9 (lead 6e 10-15): a non-protective sell beside a person's resting take-profit — the
+/// package's own take-profit rule here — asks it to cancel first and waits (`g17t`); acknowledged,
+/// the take-profit is not placed again before that sell's next decision, which goes.
+#[test]
+fn a_non_protective_sell_cancels_a_persons_take_profit_first_and_goes() {
+    let (mut h, _lot, resting) = resting_take_profit("TP_EXIT");
+    let held = h.bar(0, 1, TP1_BAR);
+    assert!(
+        plans(&held).is_empty(),
+        "the take-profit rule waits: {:?}",
+        plans(&held)
+    );
+    assert_eq!(
+        cancels(&held),
+        vec![(resting.clone(), CancelReason::ProtectCancelFirst)]
+    );
+    let t = h.at(0, "09:30:01");
+    let facts = [
+        h.fact(&resting, OrderEvent::CancelRequested, t),
+        h.fact(
+            &resting,
+            OrderEvent::CancelAck {
+                cancelled_qty: shares(100),
+            },
+            t,
+        ),
+    ];
+    h.exec(&facts);
+    assert!(
+        take_profits(&h.clock(h.at(0, "09:31:00"))).is_empty(),
+        "not placed again before the sell's next decision"
+    );
+    let goes = h.bar(0, 2, TP1_BAR);
+    let (cause, plan) = only_plan(&goes);
+    assert_eq!(cause, Cause::Rule(Rule::TakeProfit1));
+    assert_eq!(plan.purpose, Purpose::Reduce);
+}
+
+/// The take-profit's cancel acknowledged at `at`: its 100 shares back to the lot.
+fn take_profit_cancelled(h: &mut Harness, intent: &str, at: i64) {
+    let facts = [
+        h.fact(intent, OrderEvent::CancelRequested, at),
+        h.fact(
+            intent,
+            OrderEvent::CancelAck {
+                cancelled_qty: shares(100),
+            },
+            at,
+        ),
+    ];
+    h.exec(&facts);
+}
+
+/// §9-3 U9 (lead 6e 10-15): a person's `ORDER_CANCEL` of their take-profit cancels it and retires
+/// its line — acknowledged, it is not placed again, that session nor the next; a correction of
+/// the retired line is refused `TP_RETIRED`.
+#[test]
+fn a_persons_cancel_of_their_take_profit_retires_its_line() {
+    let (mut h, lot, resting) = resting_take_profit("TP_RETIRE");
+    let at = h.at(0, "10:00:00");
+    let (batch, asked) = h.human_cancel("cmd-tp-cancel", &resting, false, at);
+    assert_eq!(asked, HumanCancelOutcome::Asked);
+    assert_eq!(
+        cancels(&batch),
+        vec![(resting.clone(), CancelReason::HumanCancel)]
+    );
+    assert_eq!(h.lot(&lot).memory().human_tp(), None, "the line is retired");
+    take_profit_cancelled(&mut h, &resting, at + NS);
+    assert!(take_profits(&h.clock(at + 2 * NS)).is_empty());
+    assert!(
+        take_profits(&h.clock(h.at(1, "09:10:00"))).is_empty(),
+        "nor the next session"
+    );
+    let (_, retired) = h
+        .manage
+        .on_human_tp_move(&resting, price(1_750), &mut h.seq, pit(at + 3 * NS))
+        .expect("on_human_tp_move");
+    assert!(
+        matches!(&retired, TpMoveOutcome::Refused { code, .. } if code == "TP_RETIRED"),
+        "{retired:?}"
+    );
+}
+
+/// §9-3 U9 (lead 6e 10-15): a person's `ORDER_MODIFY` of their take-profit moves its line — the
+/// order at the old line asked to cancel (`HUMAN_TP_MOVED`), the line 1,750 at once — and once
+/// acknowledged the clock places it at the new line for the lot's 100. The line it already is
+/// is refused `TP_UNCHANGED`, nothing asked.
+#[test]
+fn a_persons_correction_of_their_take_profit_moves_its_line() {
+    let (mut h, lot, resting) = resting_take_profit("TP_MOVE");
+    let at = h.at(0, "10:00:00");
+    h.refresh(at);
+    let (batch, moved) = h
+        .manage
+        .on_human_tp_move(&resting, price(1_750), &mut h.seq, pit(at))
+        .expect("on_human_tp_move");
+    h.absorb(&batch);
+    assert_eq!(moved, TpMoveOutcome::Moved { from: price(1_700) });
+    assert_eq!(
+        cancels(&batch),
+        vec![(resting.clone(), CancelReason::HumanTpMoved)]
+    );
+    assert_eq!(h.lot(&lot).memory().human_tp(), Some(price(1_750)));
+    take_profit_cancelled(&mut h, &resting, at + NS);
+    let placed = take_profits(&h.clock(at + 2 * NS));
+    assert_eq!(placed.len(), 1, "{placed:?}");
+    assert_eq!(sell(&placed[0]), (Purpose::Reduce, 100, Some(1_750)));
+    let moved_again = intent_of(&placed[0]);
+    assert!(is_take_profit_intent(&moved_again), "{moved_again}");
+
+    let (batch, unchanged) = h
+        .manage
+        .on_human_tp_move(&moved_again, price(1_750), &mut h.seq, pit(at + 3 * NS))
+        .expect("on_human_tp_move");
+    assert!(
+        matches!(&unchanged, TpMoveOutcome::Refused { code, .. } if code == "TP_UNCHANGED"),
+        "{unchanged:?}"
+    );
+    assert!(cancels(&batch).is_empty(), "nothing asked");
+}
+
+/// A take-profit's intent is the decision's own spelling, `pm:<lot>:HUMAN_TP:<ns>`: what the host's
+/// order read marks and the desk shows; a person's other priced sell and an entry are not one.
+#[test]
+fn a_take_profits_intent_is_spelled_by_its_cause() {
+    assert!(is_take_profit_intent(
+        "pm:lot:KRX:005930:HUMAN_MANUAL@1.0.0:CMD-x:DAYS:1@1#KR-1:HUMAN_TP:1760000000000000000"
+    ));
+    for other in [
+        "pm:lot:KRX:005930:HUMAN_MANUAL@1.0.0:CMD-x:DAYS:1@1#KR-1:HUMAN_REDUCE:1760000000000000000",
+        "buy:KRX:005930:HUMAN_MANUAL@1.0.0:CMD-x:DAYS:1@1#KR-1",
+        "pm:lot:x:HUMAN_TP:",
+    ] {
+        assert!(!is_take_profit_intent(other), "{other}");
+    }
 }

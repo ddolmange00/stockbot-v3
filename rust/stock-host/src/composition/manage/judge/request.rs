@@ -142,6 +142,11 @@ pub(in crate::composition::manage) struct RequestCtx<'a> {
     pub(super) price: Option<DecisionPrice>,
     /// A sell of the lot's account and instrument is working (`Work::sell_working`).
     pub(super) sell_working: bool,
+    /// A person's take-profit of the lot's account and instrument works (§9-3 U9,
+    /// `Work::sells_working`).
+    pub(super) human_tp_working: bool,
+    /// A sell of the lot's account and instrument other than a person's take-profit works.
+    pub(super) other_sell_working: bool,
     /// The refusal a running protective backoff still holds a sell back for
     /// (`backoff_holds`, read before the gate: it drops a backoff whose context changed).
     pub(super) backoff: Option<String>,
@@ -257,6 +262,8 @@ impl Family for RequestCtx<'_> {
             "unknown_buy" => truth(|c, _| Ok(c.lot.state.has_unknown_buy())),
             "lot_kill_engaged" => truth(|c, _| Ok(c.lot.state.kill() == KillState::Engaged)),
             "sell_working" => truth(|c, _| Ok(c.sell_working)),
+            "human_tp_working" => truth(|c, _| Ok(c.human_tp_working)),
+            "other_sell_working" => truth(|c, _| Ok(c.other_sell_working)),
             "reissue_backoff_holds" => truth(|c, _| Ok(c.backoff.is_some())),
             "sell_ceiling_zero" => truth(|c, _| {
                 Ok(c.account
