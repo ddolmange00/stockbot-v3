@@ -11,9 +11,9 @@
 //! | `3. 개최목적` | the purpose — results (`실적`) make it an earnings IR |
 //! | `7. 결정일자` | the decision day |
 //!
-//! A correction (`[기재정정]`) puts its before/after table first (`정정일자`, `1. 일시 및 장소` ·
-//! before · after); the form after it is the corrected one, read by its own row (second cell
-//! `일시`). How a row is read: its cells (`TD`, `TH`, `TE`, `TU` — DART XML and the viewer's HTML
+//! A correction (`[기재정정]`) puts its before/after table first (`정정일자`, `2. 정정관련
+//! 공시서류제출일` = the corrected filing's day, `1. 일시 및 장소` · before · after); the form after
+//! it is the corrected one, read by its own row (second cell `일시`). How a row is read: its cells (`TD`, `TH`, `TE`, `TU` — DART XML and the viewer's HTML
 //! alike) with the tags stripped, the entities decoded and the spaces collapsed; a label is
 //! compared by its key (no spaces, no punctuation), by containment, so the numbering and the
 //! spacing of a revision of the form do not matter. A document without the day is refused with
@@ -26,7 +26,7 @@
 use chrono::{NaiveDate, NaiveTime};
 
 /// Parser version: bump on every change that reads the same document differently.
-pub const IR_PARSER_VERSION: &str = "dart-ir.2026-10-14.1";
+pub const IR_PARSER_VERSION: &str = "dart-ir.2026-10-14.2";
 
 /// The filing name of an IR notice, as a key ([`key`]): `기업설명회(IR)개최(안내공시)`, a
 /// correction's `[기재정정]` prefix included.
@@ -47,6 +47,8 @@ pub struct IrNotice {
     pub decided: Option<NaiveDate>,
     /// The filing corrects an earlier one (`정정일자` / `정정관련 공시서류`).
     pub corrected: bool,
+    /// The corrected filing's day (`정정관련 공시서류제출일`), when stated.
+    pub corrects: Option<NaiveDate>,
 }
 
 /// Why a document is not read.
@@ -93,6 +95,9 @@ pub fn parse(document: &str) -> Result<IrNotice, IrError> {
             matches!(key(first).as_str(), "정정일자") || key(first).contains("정정관련공시서류")
         })
     });
+    let corrects = labelled("정정관련공시서류제출일")
+        .and_then(|cells| cells.get(1))
+        .and_then(|cell| date_in(cell));
     Ok(IrNotice {
         day,
         time,
@@ -100,6 +105,7 @@ pub fn parse(document: &str) -> Result<IrNotice, IrError> {
         earnings,
         decided,
         corrected,
+        corrects,
     })
 }
 
@@ -320,6 +326,7 @@ mod tests {
                 earnings: true,
                 decided: Some(day(2026, 10, 13)),
                 corrected: false,
+                corrects: None,
             })
         );
     }
@@ -349,6 +356,7 @@ mod tests {
         assert_eq!(notice.day, day(2026, 7, 24));
         assert_eq!(notice.time, None);
         assert!(notice.corrected);
+        assert_eq!(notice.corrects, Some(day(2026, 7, 6)));
         assert!(!notice.earnings);
     }
 

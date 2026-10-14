@@ -14,9 +14,10 @@
 //! * **Row** — `available_at_ns` = `ingested_at_ns` = the document's receipt (`EXACT`);
 //!   `occurred_at_ns` none (DART states no filing instant; the IR's own day and time are later
 //!   than the receipt and live in the payload). Payload (sorted keys): read → `ir_day`, `ir_time`
-//!   (KST `HH:MM`, null when not stated), `purpose`, `earnings`, `decided`, `corrected`, `rcept_no`,
-//!   `rcept_dt`, `report_nm`, `parser`; unread → the same filing keys and `unread` (why), quality
-//!   `DEGRADED`.
+//!   (KST `HH:MM`, null when not stated), `purpose`, `earnings`, `decided`, `corrected`,
+//!   `corrects` (the corrected filing's day), `rcept_no`, `rcept_dt`, `report_nm`, `stock_code`
+//!   (the poll's — what a reader keyed by ticker matches), `parser`; unread → the same filing keys
+//!   and `unread` (why), quality `DEGRADED`.
 //! * **Partition** — the receipt's KST year. Committed rows are never rewritten.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -59,6 +60,8 @@ pub struct Polled {
     pub rcept_no: String,
     /// DART's receipt date (`YYYYMMDD`).
     pub rcept_dt: String,
+    /// DART's `stock_code` (the KRX ticker).
+    pub stock_code: String,
     /// The filing name.
     pub report_nm: String,
     /// The poll's first sight of it, UTC ns.
@@ -161,6 +164,7 @@ pub fn polled(root: &Path, years: &[i32]) -> Result<Vec<Polled>, String> {
                         instrument_id: instruments.value(row).to_owned(),
                         rcept_no,
                         rcept_dt: text("rcept_dt"),
+                        stock_code: text("stock_code"),
                         report_nm,
                         seen_ns,
                     });
@@ -264,6 +268,7 @@ pub fn event(polled: &Polled, read: &Result<IrNotice, String>, received_ns: i64)
         "rcept_no": polled.rcept_no,
         "rcept_dt": polled.rcept_dt,
         "report_nm": polled.report_nm,
+        "stock_code": polled.stock_code,
         "parser": IR_PARSER_VERSION,
     });
     let quality = match read {
@@ -274,6 +279,7 @@ pub fn event(polled: &Polled, read: &Result<IrNotice, String>, received_ns: i64)
             payload["earnings"] = json!(notice.earnings);
             payload["decided"] = json!(notice.decided.map(|day| day.to_string()));
             payload["corrected"] = json!(notice.corrected);
+            payload["corrects"] = json!(notice.corrects.map(|day| day.to_string()));
             "HEALTHY"
         }
         Err(why) => {
@@ -401,6 +407,7 @@ mod tests {
             instrument_id: "KR-000012330".to_owned(),
             rcept_no: "20261013800231".to_owned(),
             rcept_dt: "20261013".to_owned(),
+            stock_code: "012330".to_owned(),
             report_nm: "기업설명회(IR)개최(안내공시)".to_owned(),
             seen_ns: 1,
         }
@@ -424,10 +431,11 @@ mod tests {
         assert_eq!(row.quality, "HEALTHY");
         assert_eq!(
             row.payload_json,
-            "{\"corrected\":false,\"decided\":\"2026-10-13\",\"earnings\":true,\
-             \"ir_day\":\"2026-10-30\",\"ir_time\":\"10:10\",\"parser\":\"dart-ir.2026-10-14.1\",\
-             \"purpose\":\"2026년 3분기 경영실적 발표\",\"rcept_dt\":\"20261013\",\
-             \"rcept_no\":\"20261013800231\",\"report_nm\":\"기업설명회(IR)개최(안내공시)\"}"
+            "{\"corrected\":false,\"corrects\":null,\"decided\":\"2026-10-13\",\
+             \"earnings\":true,\"ir_day\":\"2026-10-30\",\"ir_time\":\"10:10\",\
+             \"parser\":\"dart-ir.2026-10-14.2\",\"purpose\":\"2026년 3분기 경영실적 발표\",\
+             \"rcept_dt\":\"20261013\",\"rcept_no\":\"20261013800231\",\
+             \"report_nm\":\"기업설명회(IR)개최(안내공시)\",\"stock_code\":\"012330\"}"
         );
     }
 
