@@ -21,7 +21,7 @@
 //! | `regime_mult` | `compute_trend_state` over the basis's window (420 calendar days, today's bar never, 21-bar floor, the stale rule) — KR through `forecast_inputs::regime_of`, unchanged; US through `forecast_inputs::basis_regime_of`, the same steps |
 //! | `vol_mult` | `clamp(target / realized, 1.0, 1.5)`, `realized` = `forecast_inputs::realized_vol_annual_pct` of the same window, `target` the table's — each basis's long-run median: `SPY` 12.4, `QQQ` 16.2 (2010–2026); `KOSPI` not measured yet. A basis whose target is `null` keeps its `vol` axis not ready (1.0) while its label is read — there is no default target |
 //!
-//! # Sector indexes (`derive_sector.rs`, lead 46 2026-10-13: "KR·US 같은 깊이")
+//! # Sector indexes (`stock_features::sector_context`, lead 46 2026-10-13: "KR·US 같은 깊이")
 //!
 //! The same table names each market's sector indexes — `markets.<M>.sector_indexes`: US the
 //! NASDAQ screener sector → its Select Sector SPDR (`docs/research/2026-10-05-us-regime-design.md`
