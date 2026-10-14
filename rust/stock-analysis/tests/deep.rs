@@ -703,6 +703,20 @@ fn bucket_and_symbol_reads_are_latest_in_parts() {
         }
     }
     assert_eq!(parts, whole);
+    // The index is the same rows' identities, without the documents.
+    let index = deep::index(&lake, "KR").unwrap();
+    assert_eq!(index.len(), whole.len());
+    for identity in &index {
+        let row = &whole[&identity.symbol];
+        assert_eq!(
+            (
+                &identity.analysis_id,
+                &identity.pit_cutoff,
+                identity.written_at_ns
+            ),
+            (&row.analysis_id, &row.pit_cutoff, row.written_at_ns())
+        );
+    }
 
     let asked = [symbols[0].clone(), symbols[1].clone(), "999999".to_string()];
     let some = deep::latest_of(&lake, "KR", &asked).unwrap();
