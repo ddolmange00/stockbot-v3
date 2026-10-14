@@ -1695,6 +1695,18 @@ pub enum ManageOutput {
         /// the amounts compared; empty for an ordinary gate.
         evidence: HoldEvidence,
     },
+    /// A code the judgment layer records for a lot: a decision's own record, never a hold
+    /// (`UNKNOWN_PASSED`: an unknown a sell went through, lead 6e — property 12).
+    Recorded {
+        /// The lot.
+        position_id: String,
+        /// The decision it is of.
+        cause: Cause,
+        /// The reason registry's code.
+        code: String,
+        /// What it names: the gate's row and each unknown atom with its cause.
+        detail: Option<String>,
+    },
     /// A move of the entry's candidate for the scan.
     Candidate(CandidateMove),
     /// A lot came into, or left, a §4-1 focus zone (module doc, "Focus"):

@@ -31,8 +31,8 @@ use stock_runtime::queue::PriorityClass;
 
 use super::super::{
     AccountGates, Cause, Decision, HoldReason, InstrumentGates, IssueContext, ManageError,
-    ManageGates, ManagedLot, Work, absorb, arms, backoff_holds, cancel_first, escalate, feed_price,
-    hold, hold_with, matching_window, reduce, withdrawable,
+    ManageGates, ManageOutput, ManagedLot, Work, absorb, arms, backoff_holds, cancel_first,
+    escalate, feed_price, hold, hold_with, matching_window, reduce, withdrawable,
 };
 use super::request::{Request, RequestCtx, SellClass, SellRequest};
 use super::{Judgment, LotLanes, lot_sources, matrix};
@@ -127,7 +127,7 @@ pub(super) fn sell(
         return exit(work, lot, sell, under);
     }
     let armed = lot.state.protection_due_ns().is_some();
-    let gated = gate(work, lot, judgment, sell, under)?;
+    let (gated, unknowns) = gate(work, lot, judgment, sell, under)?;
     let fed_when_held = |reason: Option<HoldReason>| -> bool {
         let quality = sell.price.map(|price| price.quality);
         let arms_now = match reason {
@@ -162,6 +162,15 @@ pub(super) fn sell(
             Ok(())
         }
         Gated::Pass => {
+            // An unknown the sell went through is recorded beside it (property 12).
+            if !unknowns.is_empty() {
+                work.output(ManageOutput::Recorded {
+                    position_id: lot.position_id.clone(),
+                    cause,
+                    code: UNKNOWN_PASSED.to_owned(),
+                    detail: Some(format!("gate: {}", unknowns.join(","))),
+                });
+            }
             if sell.feed != Feed::None {
                 feed(work, lot, sell, under.now)?;
             }
@@ -170,22 +179,26 @@ pub(super) fn sell(
     }
 }
 
+/// The record of a sell that went through an unknown its gate read as false (`skip+note`).
+const UNKNOWN_PASSED: &str = "UNKNOWN_PASSED";
+
 /// The gate's answer for `sell`, its escalation recorded (g20x: once an episode while the lot is
-/// ahead of the durable ledger, cleared when it is not).
+/// ahead of the durable ledger, cleared when it is not), and the unknown atoms it read as false
+/// (`atom=cause`).
 fn gate(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
     judgment: &Judgment,
     sell: &Sell,
     under: &Under<'_>,
-) -> Result<Gated, ManageError> {
+) -> Result<(Gated, Vec<String>), ManageError> {
     let backoff = if sell.request.class == SellClass::Protective {
         backoff_holds(lot, &under.context, under.now)
     } else {
         None
     };
     let sell_working = work.sell_working(lot);
-    let decisions = {
+    let (decisions, unknowns) = {
         let ctx = RequestCtx {
             lot,
             account: under.account,
@@ -222,14 +235,21 @@ fn gate(
             sources,
             under.now,
         )?;
-        decide_batch(
+        let unknowns: Vec<String> = judged
+            .atoms
+            .noted()
+            .filter(|(_, subject)| *subject == 0)
+            .map(|(name, _)| format!("{name}={}", judged.atoms.causes(name, 0).join("+")))
+            .collect();
+        let decisions = decide_batch(
             &judgment.set().gate,
             &[Subject {
                 state: GateState::Requested,
                 event: Some("request".to_owned()),
             }],
             &judged.atoms,
-        )?
+        )?;
+        (decisions, unknowns)
     };
     let decided = decisions
         .into_iter()
@@ -266,15 +286,18 @@ fn gate(
                 .map(|atom| format!("{}={}", atom.atom, atom.causes.join("+")))
                 .collect::<Vec<_>>()
                 .join(",");
-            return Ok(Gated::Held {
-                reason: HoldReason::Unjudged,
-                detail: Some(format!("gate.{row}: {detail}")),
-                cancel_first: false,
-            });
+            return Ok((
+                Gated::Held {
+                    reason: HoldReason::Unjudged,
+                    detail: Some(format!("gate.{row}: {detail}")),
+                    cancel_first: false,
+                },
+                unknowns,
+            ));
         }
     };
     if decision.row == "default" {
-        return Ok(Gated::Pass);
+        return Ok((Gated::Pass, unknowns));
     }
     let mut held = None;
     let mut first = false;
@@ -294,7 +317,7 @@ fn gate(
             }
         }
     }
-    Ok(match held {
+    let gated = match held {
         Some(reason) => Gated::Held {
             reason,
             detail: (reason == HoldReason::ReissueBackoff)
@@ -303,7 +326,8 @@ fn gate(
             cancel_first: first,
         },
         None => Gated::Wait,
-    })
+    };
+    Ok((gated, unknowns))
 }
 
 /// Feeds the sell's print to the reducer (its breach arms the deadline).
