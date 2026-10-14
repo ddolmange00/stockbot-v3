@@ -63,7 +63,7 @@
 //!      plans from what the lake holds, no call — the index is not read)
 //! stock-filings sec-nport --data-root <data> --env-file <env> [--period 2026q3 [--zip <file>]
 //!     | --received] [--force-merge] [--backfill-quarters 4] [--max-quarters 5] [--keep-cache]
-//!     [--dry-run]
+//!     [--taxonomy <file>] [--dry-run]
 //!     (SEC N-PORT data sets -> relations.v1 source=sec_nport/period=<filing quarter>: the newest
 //!      listed quarter and the ones before it within --backfill-quarters the received-quarter
 //!      ledger lacks, at most --max-quarters a run, or --period; refused while a sec_nport year
@@ -73,6 +73,13 @@
 //!      (the nport_contributions backfill); --force-merge reads a release the lineage already
 //!      names (funds the master resolves now get their edges); --dry-run reads and counts, no
 //!      commit, no ledger)
+//! stock-filings nport-sector --data-root <data> [--taxonomy <file>] [--as-of-ns N] [--dry-run]
+//!     (the N-PORT positioning by atlas sector and report quarter -> analysis
+//!      nport_sector_flow.v1 market=US/computed=<day>, as of the latest filing in the lake or
+//!      --as-of-ns: the live parts staged in SQLite under <data>/state/open_data/sec_nport, the
+//!      US symbol master's tickers and the analysis lake's sectors at that instant, the taxonomy
+//!      <data>/../config/atlas_taxonomy.v1.json unless --taxonomy; sec-nport runs it after a run
+//!      that committed parts)
 //! stock-filings nport-quarters (migrate [--dry-run] | retire) --data-root <data>
 //!     (the one-time move of the sec_nport year partitions into filing-quarter partitions with
 //!      per-year parity — the source_edge_id set and the content digest before and after —
@@ -113,7 +120,9 @@ const USAGE: &str = "stock-filings treasury-yields --data-root <data> [--years 2
                      [--max-calls N] [--max-mb 3000] [--dry-run] | stock-filings sec-nport \
                      --data-root <data> --env-file <env> [--period 2026q3 [--zip <file>] | \
                      --received] [--force-merge] \
-                     [--backfill-quarters 4] [--max-quarters 5] [--keep-cache] [--dry-run] | \
+                     [--backfill-quarters 4] [--max-quarters 5] [--keep-cache] \
+                     [--taxonomy <file>] [--dry-run] | stock-filings nport-sector \
+                     --data-root <data> [--taxonomy <file>] [--as-of-ns N] [--dry-run] | \
                      stock-filings nport-quarters (migrate [--dry-run] | retire) --data-root <data>";
 
 fn now_ns() -> i64 {
@@ -140,6 +149,7 @@ fn main() -> ExitCode {
         Some("dart-business") => dart_business(args),
         Some("sec-10k") => sec_10k(args),
         Some("sec-nport") => sec_nport(args),
+        Some("nport-sector") => nport_sector(args),
         Some("nport-quarters") => nport_quarters(args),
         Some(other) => {
             eprintln!("unknown command {other}; {USAGE}");
@@ -1741,10 +1751,12 @@ fn sec_nport(mut args: impl Iterator<Item = String>) -> ExitCode {
         dry_run: false,
     };
     let (mut data_root, mut env_file) = (None::<PathBuf>, None::<PathBuf>);
+    let mut taxonomy = None::<PathBuf>;
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--data-root" => data_root = args.next().map(PathBuf::from),
             "--env-file" => env_file = args.next().map(PathBuf::from),
+            "--taxonomy" => taxonomy = args.next().map(PathBuf::from),
             "--period" => match args.next().as_deref().and_then(parse_quarter) {
                 Some(quarter) => options.period = Some(quarter),
                 None => {
@@ -1877,15 +1889,104 @@ fn sec_nport(mut args: impl Iterator<Item = String>) -> ExitCode {
             })
         })
         .collect();
+    // The sector positioning follows a run that committed parts (its own exit beside the run's).
+    let committed = report.quarters.iter().any(|one| {
+        one.contribution_writes
+            .iter()
+            .any(|w| w.generation.is_some())
+    });
+    let (sector_flow, sector_exit) = if committed && !options.dry_run {
+        sector_run(&options.data_root, taxonomy, None, false)
+    } else {
+        (serde_json::Value::Null, 0)
+    };
+    let exit = report.exit.max(sector_exit);
     println!(
         "{}",
         serde_json::json!({
             "producer": "sec-nport", "dry_run": options.dry_run, "notes": report.notes,
             "class_tickers": report.class_tickers.0, "fund_series": report.class_tickers.1,
-            "quarters": quarters, "exit": report.exit, "error": report.error,
+            "quarters": quarters, "sector_flow": sector_flow, "exit": exit,
+            "error": report.error,
         })
     );
-    ExitCode::from(report.exit)
+    ExitCode::from(exit)
+}
+
+/// The sector positioning of `data_root`'s lakes (`stock_analysis::nport_sector::run`): its
+/// outcome as JSON and an exit (0, or 3 when it did not complete).
+fn sector_run(
+    data_root: &std::path::Path,
+    taxonomy: Option<PathBuf>,
+    as_of_ns: Option<i64>,
+    dry_run: bool,
+) -> (serde_json::Value, u8) {
+    use stock_analysis::nport_sector::{SectorRun, TAXONOMY_FILE, run};
+
+    let taxonomy = taxonomy.unwrap_or_else(|| {
+        data_root
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new(""))
+            .join(TAXONOMY_FILE)
+    });
+    let canonical = data_root.join("lake").join("canonical");
+    let analysis = data_root.join("lake").join("analysis");
+    let scratch = data_root.join("state").join("open_data").join("sec_nport");
+    let job = SectorRun {
+        canonical: &canonical,
+        analysis: &analysis,
+        taxonomy: &taxonomy,
+        scratch: &scratch,
+        as_of_ns,
+        dry_run,
+        computed_at_ns: now_ns(),
+    };
+    match run(&job) {
+        Ok(outcome) => (
+            serde_json::to_value(&outcome).unwrap_or(serde_json::Value::Null),
+            0,
+        ),
+        Err(e) => (
+            serde_json::json!({"error": e.to_string(), "taxonomy": taxonomy.display().to_string()}),
+            3,
+        ),
+    }
+}
+
+/// `nport-sector` (module doc, `stock_analysis::nport_sector`).
+fn nport_sector(mut args: impl Iterator<Item = String>) -> ExitCode {
+    let (mut data_root, mut taxonomy) = (None::<PathBuf>, None::<PathBuf>);
+    let (mut as_of_ns, mut dry_run) = (None::<i64>, false);
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--data-root" => data_root = args.next().map(PathBuf::from),
+            "--taxonomy" => taxonomy = args.next().map(PathBuf::from),
+            "--as-of-ns" => match args.next().and_then(|v| v.parse::<i64>().ok()) {
+                Some(value) => as_of_ns = Some(value),
+                None => {
+                    eprintln!("--as-of-ns needs a number; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--dry-run" => dry_run = true,
+            other => {
+                eprintln!("unknown flag {other}; {USAGE}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let Some(data_root) = data_root else {
+        eprintln!("--data-root required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    let (outcome, exit) = sector_run(&data_root, taxonomy, as_of_ns, dry_run);
+    println!(
+        "{}",
+        serde_json::json!({
+            "producer": "nport-sector", "dry_run": dry_run, "outcome": outcome, "exit": exit,
+        })
+    );
+    ExitCode::from(exit)
 }
 
 /// `nport-quarters migrate|retire` (module doc, `stock_filings::nport_quarters`).

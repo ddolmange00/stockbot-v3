@@ -51,6 +51,7 @@ pub mod macro_window_feature;
 pub mod market_breadth;
 pub mod nport;
 pub mod nport_models;
+pub mod nport_sector;
 pub mod ownership;
 pub mod piotroski;
 pub mod price_basis;

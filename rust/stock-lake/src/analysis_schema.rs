@@ -118,6 +118,11 @@ pub const DILUTION_V1: &str = "dilution.v1";
 pub const RISK_FACTORS_DATASET: &str = "risk_factors";
 /// First contract of [`RISK_FACTORS_DATASET`].
 pub const RISK_FACTORS_V1: &str = "risk_factors.v1";
+/// The registered funds' N-PORT positioning by atlas sector and report quarter
+/// (`stock_analysis::nport_sector`, lead 6e 2026-10-15): one computation per partition.
+pub const NPORT_SECTOR_FLOW_DATASET: &str = "nport_sector_flow";
+/// First contract of [`NPORT_SECTOR_FLOW_DATASET`].
+pub const NPORT_SECTOR_FLOW_V1: &str = "nport_sector_flow.v1";
 /// Deep (per-request) analyses, one row per instrument and analysis revision.
 pub const ANALYSIS_DEEP_DATASET: &str = "analysis_deep";
 /// First contract of [`ANALYSIS_DEEP_DATASET`].
@@ -863,6 +868,51 @@ pub fn risk_factors_schema_v1() -> Schema {
         Field::new("filed_on", DataType::Date32, false),
         Field::new("available_at_ns", DataType::Int64, false),
         utf8("source_id", false),
+        utf8("source_revision", false),
+        utf8("rule_version", false),
+        Field::new("computed_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// `nport_sector_flow.v1` — the registered funds' holdings by atlas sector and report quarter, and
+/// the flow between quarters (`stock_analysis::nport_sector`): one computation per partition
+/// `market=US/computed=<YYYY-MM-DD>` (the UTC day of its knowledge instant).
+///
+/// * `row_kind`: `QUARTER` (a report quarter: `funds` with a live report, `panel_funds` that also
+///   reported the quarter before, `in_progress`, `report_date_max`), `SECTOR` (a sector's or
+///   `UNMAPPED`'s quarter: the exact value sum, holders, instruments, the panel's flow, the
+///   panel's value the quarter before, positions it could not price), `DRIVER` (an instrument's
+///   flow and share change in its sector's quarter), `GAP` (a data set whose parts the lake did
+///   not hold: `quarter` = the data set, `report_date_max` = the latest report date it touches).
+/// * `row_key` = `<kind>|<quarter>[|<sector>[|<instrument>]]`, the commit key.
+/// * `available_at_ns` = the computation's knowledge instant (the latest filing it could read),
+///   the same on every row; `taxonomy_version` the atlas taxonomy's; `source_revision` the
+///   contribution partitions' generations read.
+pub fn nport_sector_flow_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("market", false),
+        Field::new("computed_on", DataType::Date32, false),
+        utf8("row_key", false),
+        utf8("row_kind", false),
+        utf8("quarter", false),
+        utf8("sector", true),
+        utf8("sector_name", true),
+        utf8("instrument_id", true),
+        utf8("ticker", true),
+        Field::new("value_raw", DataType::Int64, true),
+        Field::new("value_scale", DataType::Int32, true),
+        Field::new("value_n", DataType::Int64, true),
+        Field::new("funds", DataType::Int64, true),
+        Field::new("instruments", DataType::Int64, true),
+        Field::new("panel_funds", DataType::Int64, true),
+        Field::new("flow_usd", DataType::Float64, true),
+        Field::new("panel_value_prev_usd", DataType::Float64, true),
+        Field::new("shares_change", DataType::Float64, true),
+        Field::new("unpriced", DataType::Int64, true),
+        Field::new("in_progress", DataType::Boolean, true),
+        Field::new("report_date_max", DataType::Date32, true),
+        utf8("taxonomy_version", false),
+        Field::new("available_at_ns", DataType::Int64, false),
         utf8("source_revision", false),
         utf8("rule_version", false),
         Field::new("computed_at_ns", DataType::Int64, false),

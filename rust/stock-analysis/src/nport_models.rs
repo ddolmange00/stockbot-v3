@@ -16,7 +16,8 @@
 //!   previous report in the lake (not the same as new); `EXITED` = held at the previous report,
 //!   not now. `ADDED` / `CUT` / `UNCHANGED` compare shares (balance), else the value or weight.
 //! * Shares are the `UNIT` = `NS` rows; a value or share sum carries `n`, the holding rows that
-//!   were numbers.
+//!   were numbers. A sum is exact; one whose exact form leaves the `i64` / 18-place range is
+//!   rounded half-even to [`ROUNDED_SCALE`] places (never dropped).
 //! * Concentration over the current positions: `top10_share` = the ten largest funds' shares /
 //!   all holding funds' shares; `hhi` = 10,000 × Σ (sᵢ / S)².
 //! * Shares outstanding ([`shares_outstanding`]): the analysis lake's `instrument_reference`
@@ -62,11 +63,14 @@ pub const OVERLAP_SCHEMA: &str = "ui.nport_fund_overlap.v1";
 pub const TOP_N: usize = 25;
 /// Funds a stock's holder list carries by default (the summary counts every fund).
 pub const FUNDS_LIMIT: usize = 100;
+/// The places a sum is rounded to when its exact form leaves the `i64` / 18-place range (a sum of
+/// thousands of parts printed to many places): cents.
+pub const ROUNDED_SCALE: u8 = 2;
 /// Months of `instrument_reference` a shares lookup reads, the instant's month first.
 pub const SHARES_REFERENCE_MONTHS: u32 = 3;
 
 /// Every `missing` code these models state, with its meaning (the desk's reason registry).
-pub const MISSING_CODES: [(&str, &str); 11] = [
+pub const MISSING_CODES: [(&str, &str); 16] = [
     (
         "SHARES_OUTSTANDING_UNKNOWN",
         "the analysis lake states no shares outstanding for the ticker as of the instant",
@@ -105,6 +109,26 @@ pub const MISSING_CODES: [(&str, &str); 11] = [
         "NO_LONG_HOLDINGS",
         "a fund of the pair has no Long holdings in its report",
     ),
+    (
+        "NO_PREVIOUS_QUARTER",
+        "the first quarter of the computation: no quarter before it to compare with",
+    ),
+    (
+        "SECTOR_ABSENT_PREVIOUS",
+        "the sector held no value the quarter before (no base for a change or a percentage)",
+    ),
+    (
+        "NO_PANEL",
+        "no fund reported both the quarter and the one before (no flow)",
+    ),
+    (
+        "NO_SECTOR_VALUE",
+        "no sector the taxonomy places held value in the quarter (no share)",
+    ),
+    (
+        "NO_SECTOR_COMPUTATION",
+        "no N-PORT sector computation is knowable as of the instant",
+    ),
 ];
 
 /// Instrument id → display ticker (`None` = unresolved).
@@ -134,8 +158,13 @@ impl Exact {
         }
     }
 
-    fn of_sum(sum: &DecimalSum) -> Exact {
-        Exact::of((sum.exact(), sum.count))
+    /// A sum: exact, or — when its exact form leaves the `i64` / 18-place range — rounded
+    /// half-even to [`ROUNDED_SCALE`] places.
+    pub fn of_sum(sum: &DecimalSum) -> Exact {
+        Exact::of((
+            sum.exact().or_else(|| sum.rounded(ROUNDED_SCALE)),
+            sum.count,
+        ))
     }
 
     /// As a float (for ratios only).
@@ -168,7 +197,7 @@ pub struct Missing {
 }
 
 impl Missing {
-    fn new(code: &'static str, detail: impl Into<String>) -> Missing {
+    pub(crate) fn new(code: &'static str, detail: impl Into<String>) -> Missing {
         debug_assert!(MISSING_CODES.iter().any(|(c, _)| *c == code), "{code}");
         Missing {
             missing: code,
@@ -191,7 +220,7 @@ pub enum Measured<T> {
 }
 
 impl<T> Measured<T> {
-    fn missing(code: &'static str, detail: impl Into<String>) -> Measured<T> {
+    pub(crate) fn missing(code: &'static str, detail: impl Into<String>) -> Measured<T> {
         Measured::Missing(Missing::new(code, detail))
     }
 }

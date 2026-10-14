@@ -677,7 +677,9 @@ fn the_symbol_master_dataset_is_registered() {
             // RPT-N4: the KR bonds' dilution ledger.
             "dilution",
             // RPT-N6: what the company's own filings say could go wrong.
-            "risk_factors"
+            "risk_factors",
+            // N-PORT positioning by atlas sector and report quarter.
+            "nport_sector_flow"
         ]
     );
     schema::check_schema_version("symbol_master", schema::SYMBOL_MASTER_V1)
