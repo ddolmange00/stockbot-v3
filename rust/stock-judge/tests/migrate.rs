@@ -259,3 +259,23 @@ fn what_the_machines_cannot_carry_refuses() {
         Err(MigrateError::Shape(_))
     ));
 }
+
+/// Lead 6e 10-15: the extended machine's waiting breach (`ext_unorderable`, D6) is the judgment
+/// layer's `extended` machine in `BreachedUnorderable`, and back; a lot without one carries no
+/// `extended` machine (Quiet) and rebuilds without the key.
+#[test]
+fn an_unorderable_extended_breach_is_the_extended_machines_state() {
+    let old = merged(json!({ "stage": "INITIAL_RISK", "ext_unorderable": true }));
+    let (memory, rest) = from_manage_memory(&old).expect("split");
+    assert_eq!(memory.machines["extended"].state, "BreachedUnorderable");
+    assert!(rest.get("ext_unorderable").is_none(), "the machine owns it");
+    assert_eq!(to_manage_memory(&memory, &rest).expect("rebuilt"), old);
+
+    let quiet = merged(json!({ "stage": "INITIAL_RISK" }));
+    let (memory, rest) = from_manage_memory(&quiet).expect("split");
+    assert!(
+        !memory.machines.contains_key("extended"),
+        "Quiet is its absence"
+    );
+    assert_eq!(to_manage_memory(&memory, &rest).expect("rebuilt"), quiet);
+}

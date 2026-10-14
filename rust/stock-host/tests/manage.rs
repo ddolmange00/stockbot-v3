@@ -9845,6 +9845,103 @@ fn a_breach_cancels_a_persons_timed_sell_first_and_its_command_stays_answered() 
     );
 }
 
+/// Lead 6e 10-15 (the memory unit's containment): a lot whose memory the judgment layer's shape
+/// cannot carry — here the retired TP lattice's `TP1_LOCKED` stage, restored from an older
+/// document — never refuses a call or a snapshot. On one breach of the instrument the other lot's
+/// protective sell goes; the carried-wrong lot, held behind it, is written in the older document
+/// (no `judge`, its stage as it was) and escalated `SIDECAR_UNREPRESENTABLE` once — not again on
+/// the next call.
+#[test]
+fn a_lot_the_judgment_shape_cannot_carry_is_written_older_and_escalated_once() {
+    let mut h = Harness::new(&CANONICAL);
+    let a = h.open(&CANONICAL, Open::parity("LOTA"));
+    let b = h.open(&CANONICAL, Open::parity("LOTB"));
+    h.fill_entry(&a);
+    h.fill_entry(&b);
+    let snapshot = h.manage.snapshot().expect("snapshot");
+    let lots = snapshot
+        .lots
+        .into_iter()
+        .map(|mut row| {
+            if row.position_id == b.position_id {
+                let judge: stock_judge::migrate::JudgeMemory =
+                    serde_json::from_value(row.sidecar["judge"].clone()).expect("the judge part");
+                let mut rest = row.sidecar.clone();
+                let map = rest.as_object_mut().expect("an object");
+                map.remove("judge");
+                map.remove("legacy");
+                let mut older =
+                    stock_judge::migrate::to_manage_memory(&judge, &rest).expect("the older");
+                older["stage"] = serde_json::json!("TP1_LOCKED");
+                row.sidecar = older;
+            }
+            row
+        })
+        .collect();
+    h.manage = ManageRuntime::restore(
+        h.packages.iter().copied(),
+        ManageSnapshot {
+            issued_seq: snapshot.issued_seq,
+            lots,
+        },
+    )
+    .expect("an older document restores");
+    assert_eq!(h.lot(&b).memory().stage(), LadderStage::Tp1Locked);
+
+    let at = h.at(0, "10:00:00");
+    let breach = h.mark(INSTRUMENT, at, 1_390);
+    let all = plans(&breach);
+    assert_eq!(all.len(), 1, "one sell per instrument at a time");
+    assert_eq!(all[0].0, a.position_id, "the other lot's protection goes");
+    let escalated: Vec<String> = breach
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Held {
+                position_id,
+                reason: HoldReason::SidecarUnrepresentable,
+                ..
+            } => Some(position_id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        escalated,
+        [b.position_id.clone()],
+        "once, the carried-wrong lot"
+    );
+
+    let snapshot = h.manage.snapshot().expect("a snapshot never refuses");
+    let row = |id: &str| {
+        snapshot
+            .lots
+            .iter()
+            .find(|row| row.position_id == id)
+            .expect("the lot's row")
+            .sidecar
+            .clone()
+    };
+    let older = row(&b.position_id);
+    assert!(older.get("judge").is_none(), "the older document: {older}");
+    assert_eq!(older["stage"], "TP1_LOCKED");
+    assert!(
+        row(&a.position_id).get("judge").is_some(),
+        "the other lot's shape"
+    );
+
+    let again = h.mark(INSTRUMENT, at + NS, 1_385);
+    assert!(
+        again.outputs.iter().all(|output| !matches!(
+            output,
+            ManageOutput::Held {
+                reason: HoldReason::SidecarUnrepresentable,
+                ..
+            }
+        )),
+        "escalated once an episode"
+    );
+}
+
 /// The person's take-profit plans of `batch` (`HUMAN_TP`).
 fn take_profits(batch: &ManageBatch) -> Vec<ExecutionPlan> {
     plans(batch)
