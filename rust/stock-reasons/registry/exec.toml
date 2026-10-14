@@ -1533,3 +1533,15 @@ severity = "warn"
 measure = ["ops_alert"]
 args = { detail = "text?" }
 name_exempt = "사람 주문을 만들 수 없는 원인 철자(stock-host composition::human · de a1b82dac7 U5e) — 원인은 `코드: 플레이북: 설명`"
+
+# 모의 집행 격리 실행(리드 paper execd run-as 1e7f7ccaf) — 실거래 집행의 입력 쓰기 금지 규칙을 격리 선언 배포의 모의 집행에도.
+
+[[reason]]
+code = "PAPER_INPUT_WRITABLE"
+ko = "모의 집행의 입력 파일을 허용 밖 계정이 쓸 수 있어 거래처를 열지 않음"
+detail = "모의 집행이 무엇을 할지 정하는 입력 파일 · 폴더를 허용 목록 밖 계정이 쓰거나 지울 수 있거나 그 권한을 읽지 못했다 — 거래처를 열지 않고 계좌 설정도 읽지 않는다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "모의 집행 쪽 철자(리드 paper execd run-as 1e7f7ccaf) — 형제 PAPER_IDENTITY_MISMATCH · LIVE_INPUT_WRITABLE 와 같은 이름 규칙"

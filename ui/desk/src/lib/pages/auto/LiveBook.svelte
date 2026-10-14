@@ -18,8 +18,12 @@
 
   let { accountId, currency }: { accountId: string; currency: string } = $props();
 
-  /** 실거래 집행은 30초마다 상태를 다시 쓴다 — 켜기 패널과 같은 박자. */
-  const POLL_MS = 30_000;
+  /**
+   * 펼쳐 볼 때만 30초(집행이 상태를 다시 쓰는 박자), 접혀 있으면 2분 — 요약 줄이 조용히 낡지 않을 만큼만. 이 모델은 요청마다 러너 · 실거래
+   * 집행 · 토스 저장소를 읽으므로 켜기 패널의 30초 박자(파일 하나)와 같게 두지 않는다.
+   */
+  const POLL_OPEN_MS = 30_000;
+  const POLL_CLOSED_MS = 120_000;
 
   let model = $state.raw<LiveBookEnvelope | null>(null);
   let error = $state.raw<RequestError | null>(null);
@@ -34,9 +38,11 @@
     });
   }
 
+  // 펼치면 바로 다시 읽고 박자를 바꾼다.
   $effect(() => {
+    const every = open ? POLL_OPEN_MS : POLL_CLOSED_MS;
     load();
-    const timer = setInterval(load, POLL_MS);
+    const timer = setInterval(load, every);
     return () => clearInterval(timer);
   });
 
