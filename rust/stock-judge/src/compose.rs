@@ -29,7 +29,7 @@
 //! 5. Every other action is kept, in machine then row order.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 use stock_domain::numeric::Price;
@@ -155,8 +155,9 @@ impl ComposeOrder {
     /// Checks a loaded table's rows against the orders (property 2): every row that sells is
     /// in the sell order, every row that raises in the raise order, every row that asks for an
     /// add in the add order — so no action is settled by the order code happens to run in. The
-    /// host runs it on every table when the table set loads, with [`check_sets`]: a mismatch
-    /// refuses the set at load, never one lot's tick (`settle`'s rank refusal is the backstop).
+    /// host runs it on every table when the table set loads, with
+    /// [`ComposeOrder::check_coverage`] and [`check_sets`]: a mismatch refuses the set at load,
+    /// never one lot's tick (`settle`'s rank refusal is the backstop).
     pub fn check_rows<'a>(
         &self,
         machine: &str,
@@ -184,6 +185,35 @@ impl ComposeOrder {
                         ),
                     });
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// The order's side of property 2: every row the sell, raise, add and revision lists name
+    /// is a row of a loaded table (`loaded`: machine id → its row ids). With
+    /// [`ComposeOrder::check_rows`] on every table the set is checked both ways at load.
+    pub fn check_coverage(
+        &self,
+        loaded: &BTreeMap<String, BTreeSet<String>>,
+    ) -> Result<(), JudgeError> {
+        let named = self
+            .sells
+            .iter()
+            .chain(&self.raises)
+            .chain(&self.adds)
+            .chain(self.revisions.keys());
+        for reference in named {
+            let present = loaded
+                .get(&reference.machine)
+                .is_some_and(|rows| rows.contains(&reference.row));
+            if !present {
+                return Err(JudgeError::Property {
+                    number: 2,
+                    detail: format!(
+                        "the compose order names `{reference}`, which no loaded table has"
+                    ),
+                });
             }
         }
         Ok(())
