@@ -40,7 +40,7 @@ code = "AFTER_H_BREACH"
 id = "x2"
 protective = true
 event = ["bar", "mark", "clock"]
-when = "deadline_passed"
+when = "deadline_passed AND NOT price_suspected"
 do = ["sell.protective"]
 code = "PROTECTION_DEADLINE"
 
@@ -48,26 +48,9 @@ code = "PROTECTION_DEADLINE"
 id = "x3"
 protective = true
 event = ["bar", "mark"]
-when = "price_le_stop AND mark_actionable AND pm_inputs_ready"
+when = "price_le_stop_raw AND lot_holds_shares AND NOT lot_exiting_or_terminal AND NOT accumulate_lot AND NOT price_suspected"
 do = ["sell.protective"]
 code = "PROTECTIVE_STOP"
-
-# The breach the lattice cannot act on (no 1R left): the deadline only (mark_step 13).
-[[row]]
-id = "x3a"
-independent = true
-event = ["bar", "mark"]
-when = "price_le_stop AND mark_actionable AND NOT pm_inputs_ready"
-do = ["arm_deadline"]
-
-# The breach on a print that cannot be acted on: the deadline, and the hold that says why.
-[[row]]
-id = "x3u"
-independent = true
-event = ["bar", "mark"]
-when = "price_le_stop_raw AND NOT mark_actionable"
-do = ["arm_deadline", "hold(DATA_NOT_ACTIONABLE)"]
-code = "DATA_NOT_ACTIONABLE"
 
 [[row]]
 id = "x4"
@@ -112,7 +95,7 @@ id = "x6"
 independent = true
 state = ["StarterExitWanted"]
 event = "mark"
-when = "NOT lot_exiting_or_terminal AND NOT mark_before_rebase AND NOT ca_suspect_active AND NOT held_entry_withdrawal"
+when = "NOT lot_exiting_or_terminal AND NOT ca_suspect_active AND NOT held_entry_withdrawal"
 do = ["sell.discretionary(THESIS_INVALIDATED)"]
 code = "THESIS_INVALIDATED"
 

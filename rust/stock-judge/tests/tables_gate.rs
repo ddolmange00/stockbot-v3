@@ -356,3 +356,44 @@ fn a_draft_that_no_longer_stands_is_skipped_first() {
     assert_eq!(next(&out[0]), Some(GateState::Requested));
     assert!(decision_actions(&out[1]).is_empty());
 }
+
+/// The stop breach's request (exit x3, extended e3) after the session: a print that cannot be
+/// acted on holds (mark_step: the matching window first, then the quality), a lot the lattice
+/// cannot act on (no positive R) waits - each with the price fed to the reducer, which arms the
+/// deadline - and a deadline's sell reads no print.
+///
+/// | # | request | matching | print actionable | inputs ready | row |
+/// |---|---|---|---|---|---|
+/// | 0 | stop breach | T | F | T | g6p: DATA_NOT_ACTIONABLE |
+/// | 1 | stop breach | F | F | T | g5o: SESSION_CLOSED |
+/// | 2 | stop breach | T | T | F | g20i: waits |
+/// | 3 | deadline | T | F | F | passes |
+/// | 4 | stop breach | T | T | T | passes |
+#[test]
+fn the_stop_breach_request_holds_its_print_after_the_session_and_waits_without_an_r() {
+    let catalogue = catalogue();
+    let gate = Table::<Gate>::load(GATE, &catalogue, &Spelled).expect("gate");
+    let subjects = (0..5)
+        .map(|_| Subject {
+            state: GateState::Requested,
+            event: Some("request".to_owned()),
+        })
+        .collect::<Vec<_>>();
+    let columns = vec![
+        ("class_protective", pattern("TTTTT")),
+        ("request_stop_breach", pattern("TTTFT")),
+        ("matching_window", pattern("TFTTT")),
+        ("decision_data_actionable", pattern("FFTFT")),
+        ("pm_inputs_ready", pattern("TTFFT")),
+    ];
+    let input = MatrixInput {
+        columns: ColumnInput::new(5, columns).expect("columns"),
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &gate.predicates()).expect("atoms");
+    let out = decide_batch(&gate, &subjects, &atoms).expect("decided");
+    let rows: Vec<String> = out.iter().map(chain_row).collect();
+    assert_eq!(rows, ["g6p", "g5o", "g20i", "default", "default"]);
+    assert_eq!(decision_actions(&out[0]), ["Hold(DATA_NOT_ACTIONABLE)"]);
+    assert!(decision_actions(&out[2]).is_empty());
+}

@@ -28,7 +28,7 @@ name = "mark_raw"
 kind = "feature"
 type = "number"
 owner = "8f"
-note = "the last print whatever its quality: only to see that a breach happened while the mark cannot be acted on (design appendix C x3u)"
+note = "the last print whatever its quality: the stop breach (exit x3) is seen on it, the gate holds a print that cannot be acted on (g6p)"
 
 [[value]]
 name = "stop"
@@ -356,15 +356,23 @@ owner = "8f"
 [[predicate]]
 name = "mark_actionable"
 unknown = "skip"
-under_not = "an unknown mark cannot be acted on: x3u arms the deadline and holds (mark_step DATA_NOT_ACTIONABLE)"
-protective_skip_basis = "an unknown mark is a mark that cannot be acted on: x3 does not sell on it and x3u arms the deadline (mark_step today: DATA_NOT_ACTIONABLE and the deadline armed)"
+under_not = "an unknown mark cannot be acted on"
+protective_skip_basis = "an unknown mark is a mark that cannot be acted on"
 owner = "8f"
 
 [[predicate]]
 name = "pm_inputs_ready"
 unknown = "hold"
 owner = "de"
-note = "the lot can be judged: live, qty > 0, a stop and an initial stop, risk > 0, actionable quality (StrategyPolicy inputs)"
+note = "the lot can be judged at the decision price: live, qty > 0, a stop and an initial stop, risk > 0 (stock_position LotGeometry::of)"
+
+[[predicate]]
+name = "price_suspected"
+unknown = "skip"
+under_not = "judgment state the host always has (the decision print against the lot's basis): never unknown"
+protective_skip_basis = "a print the lot's basis cannot explain is no trade on it (LIVE-12 3b): nothing is decided on it; no print is no suspicion"
+owner = "de"
+note = "the decision print cannot be a trade on the lot's basis - a capital action the lot has not taken (suspect_unrebased: the hold CORPORATE_ACTION_SUSPECTED is the scheduler's record); false without a print"
 
 [[predicate]]
 name = "breakout_failed"
@@ -508,6 +516,8 @@ note = "account axis capability: the account takes orders in this extended sessi
 [[predicate]]
 name = "accumulate_lot"
 unknown = "skip"
+under_not = "judgment state the host always has (the package's grid): never unknown"
+protective_skip_basis = "an ACCUMULATE lot has no stop: there is no breach to protect against"
 owner = "de"
 note = "the package's grid is ACCUMULATE (no stop): held NO_STOP_ACCUMULATE"
 
@@ -1032,6 +1042,7 @@ note = "the lot's phase is terminal"
 name = "lot_exiting_or_terminal"
 unknown = "skip"
 under_not = "judgment state the host always has (the lot's phase): never unknown"
+protective_skip_basis = "a lot leaving under a full exit has its protective sell already: the reducer keeps no deadline beside it (settle_protection)"
 owner = "de"
 note = "the lot's phase is Exiting or terminal (a sell owns its way out)"
 
@@ -1044,6 +1055,7 @@ note = "the lot's phase is Open or Reducing"
 [[predicate]]
 name = "lot_holds_shares"
 unknown = "skip"
+protective_skip_basis = "a lot holding no share has nothing to protect: the reducer arms no deadline for it"
 owner = "de"
 note = "the lot holds a share (qty > 0)"
 
@@ -1324,6 +1336,13 @@ unknown = "skip"
 under_not = "an unknown extended window is not open: the protective sell holds and the deadline stays armed (ext_step)"
 owner = "de"
 note = "the extended session's window is open for the lot and the account orders in it (ext_step)"
+
+[[predicate]]
+name = "request_stop_breach"
+unknown = "skip"
+under_not = "judgment state the host always has (the request's cause): never unknown"
+owner = "de"
+note = "the P request answers a stop breach on a print (exit x3 PROTECTIVE_STOP, extended e3 AFTER_H_BREACH): the print's quality and the lattice's inputs are read for it"
 
 [[predicate]]
 name = "decision_data_actionable"

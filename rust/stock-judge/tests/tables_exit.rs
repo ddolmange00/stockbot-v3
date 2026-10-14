@@ -43,52 +43,39 @@ fn the_tables_load_and_every_sell_is_ranked_by_the_compose_order() {
     assert!(stock_judge::property::findings(&extended, &catalogue).is_empty());
 }
 
-/// | # | state | event | mark | mark_raw | stop | actionable | inputs ready | close print | avg | X confirmed | once a day | judged today | disclosure |
-/// |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-/// | 0 | Holding | mark | 95 | 95 | 100 | T | T | — | 100 | — | — | — | — |
-/// | 1 | Holding | mark | — | 95 | 100 | F | T | — | 100 | — | — | — | — |
-/// | 2 | Holding | close_window | 110 | 110 | 100 | T | T | 90 | 100 | T | F | F | — |
-/// | 3 | Holding | close_window | 110 | 110 | 100 | T | T | — | 100 | — | T | F | — |
-/// | 4 | XBrokenProfit | mark | 110 | 110 | 100 | T | T | — | 100 | — | — | — | — |
-/// | 5 | Holding | disclosure | 110 | 110 | 100 | T | T | — | 100 | — | — | — | (none) |
+/// | # | state | event | mark_raw | stop | holds | suspected | deadline passed | close print | X confirmed | once a day | rows |
+/// |---|---|---|---|---|---|---|---|---|---|---|---|
+/// | 0 | Holding | mark | 95 | 100 | T | F | F | — | — | — | x3 |
+/// | 1 | Holding | mark | 95 (not actionable) | 100 | T | F | F | — | — | — | x3 (the gate holds the print: g6p) |
+/// | 2 | Holding | close_window | 110 | 100 | T | F | F | 90 | T | F | x7l |
+/// | 3 | Holding | close_window | 110 | 100 | T | F | F | — | — | T | x7u |
+/// | 4 | XBrokenProfit | mark | 110 | 100 | T | F | F | — | — | — | x8t |
+/// | 5 | Holding | disclosure | 110 | 100 | T | F | F | — | — | — | — (noted) |
+/// | 6 | Holding | mark | 95 | 100 | F | F | F | — | — | — | — (nothing held) |
+/// | 7 | Holding | mark | 95 | 100 | T | T | T | — | — | — | — (a suspected print) |
 #[test]
 fn the_exit_table_follows_the_traced_subjects() {
     let catalogue = catalogue();
     let exit = Table::<Exit>::load(EXIT, &catalogue, &Spelled).expect("exit");
-    let event = |name: &str| Some(name.to_owned());
+    let subject = |state: ExitState, event: &str| -> Subject<Exit> {
+        Subject {
+            state,
+            event: Some(event.to_owned()),
+        }
+    };
     let subjects = vec![
-        Subject {
-            state: ExitState::Holding,
-            event: event("mark"),
-        },
-        Subject {
-            state: ExitState::Holding,
-            event: event("mark"),
-        },
-        Subject {
-            state: ExitState::Holding,
-            event: event("close_window"),
-        },
-        Subject {
-            state: ExitState::Holding,
-            event: event("close_window"),
-        },
-        Subject {
-            state: ExitState::XBrokenProfit,
-            event: event("mark"),
-        },
-        Subject {
-            state: ExitState::Holding,
-            event: event("disclosure"),
-        },
+        subject(ExitState::Holding, "mark"),
+        subject(ExitState::Holding, "mark"),
+        subject(ExitState::Holding, "close_window"),
+        subject(ExitState::Holding, "close_window"),
+        subject(ExitState::XBrokenProfit, "mark"),
+        subject(ExitState::Holding, "disclosure"),
+        subject(ExitState::Holding, "mark"),
+        subject(ExitState::Holding, "mark"),
     ];
     let columns = ColumnInput::new(
-        6,
+        8,
         [
-            (
-                "mark",
-                Column::Number(vec![num(95), None, num(110), num(110), num(110), num(110)]),
-            ),
             (
                 "mark_raw",
                 Column::Number(vec![
@@ -98,72 +85,26 @@ fn the_exit_table_follows_the_traced_subjects() {
                     num(110),
                     num(110),
                     num(110),
+                    num(95),
+                    num(95),
                 ]),
             ),
-            ("stop", Column::Number(vec![num(100); 6])),
-            ("avg_price", Column::Number(vec![num(100); 6])),
+            ("stop", Column::Number(vec![num(100); 8])),
+            ("avg_price", Column::Number(vec![num(100); 8])),
             (
                 "close_window_print",
-                Column::Number(vec![None, None, num(90), None, None, None]),
+                Column::Number(vec![None, None, num(90), None, None, None, None, None]),
             ),
-            (
-                "mark_actionable",
-                truths(&[
-                    Some(true),
-                    Some(false),
-                    Some(true),
-                    Some(true),
-                    Some(true),
-                    Some(true),
-                ]),
-            ),
-            ("pm_inputs_ready", truths(&[Some(true); 6])),
-            ("deadline_passed", truths(&[Some(false); 6])),
-            (
-                "in_close_judgement_span",
-                truths(&[
-                    Some(false),
-                    Some(false),
-                    Some(true),
-                    Some(true),
-                    Some(false),
-                    Some(false),
-                ]),
-            ),
-            (
-                "close_window_print_actionable",
-                truths(&[
-                    Some(false),
-                    Some(false),
-                    Some(true),
-                    Some(false),
-                    Some(false),
-                    Some(false),
-                ]),
-            ),
-            (
-                "x_confirmed",
-                truths(&[
-                    Some(false),
-                    Some(false),
-                    Some(true),
-                    Some(false),
-                    Some(false),
-                    Some(false),
-                ]),
-            ),
-            (
-                "x_judged_once_a_day",
-                truths(&[
-                    Some(false),
-                    Some(false),
-                    Some(false),
-                    Some(true),
-                    Some(false),
-                    Some(false),
-                ]),
-            ),
-            ("x_judged_today", truths(&[Some(false); 6])),
+            ("lot_holds_shares", pattern("TTTTTTFT")),
+            ("lot_exiting_or_terminal", pattern("FFFFFFFF")),
+            ("accumulate_lot", pattern("FFFFFFFF")),
+            ("price_suspected", pattern("FFFFFFFT")),
+            ("deadline_passed", pattern("FFFFFFFT")),
+            ("in_close_judgement_span", pattern("FFTTFFFF")),
+            ("close_window_print_actionable", pattern("FFTFFFFF")),
+            ("x_confirmed", pattern("FFTFFFFF")),
+            ("x_judged_once_a_day", pattern("FFFTFFFF")),
+            ("x_judged_today", pattern("FFFFFFFF")),
         ],
     )
     .expect("columns");
@@ -174,10 +115,11 @@ fn the_exit_table_follows_the_traced_subjects() {
     let atoms = AtomMatrix::build(&catalogue, &input, &exit.predicates()).expect("atoms");
     let out = decide_batch(&exit, &subjects, &atoms).expect("decided");
 
-    // 0: 95 <= 100, actionable, ready → the protective stop.
+    // 0: 95 <= 100 on a lot that holds shares → the protective stop.
     assert_eq!(independent_rows(&out[0]), ["x3"]);
-    // 1: the mark cannot be acted on, the raw print breaches → the deadline and the hold.
-    assert_eq!(independent_rows(&out[1]), ["x3u"]);
+    // 1: the print cannot be acted on, the breach is seen on it: the request goes to the gate,
+    //    which holds it after the session (g6p) and the reducer arms the deadline.
+    assert_eq!(independent_rows(&out[1]), ["x3"]);
     // 2: the X close confirmed at 90 < 100 → the stop-loss exit by the average.
     let two = chain_row(&out[2]);
     assert_eq!(two, "x7l");
@@ -196,6 +138,10 @@ fn the_exit_table_follows_the_traced_subjects() {
             .noted()
             .any(|(name, subject)| name == "adverse_disclosure" && *subject == 5)
     );
+    // 6: a lot holding no share has no breach (mark_step returns; the reducer arms nothing).
+    assert!(out[6].independent.is_empty());
+    // 7: a print the basis cannot explain decides nothing - not the breach, not the fallback.
+    assert!(out[7].independent.is_empty());
 }
 
 /// | # | state | event | ext low | breach line | orders here | session known | ATR known | mark | stop |
@@ -311,7 +257,6 @@ fn the_starter_exit_is_wanted_until_a_sell_owns_the_way_out() {
             ("ladder_lot", pattern("TTTTTT")),
             ("lot_exiting_or_terminal", pattern("FFFFTT")),
             ("ca_suspect_active", pattern("FFFTFF")),
-            ("mark_before_rebase", pattern("FFFFFF")),
             ("held_entry_withdrawal", pattern("FFFFFF")),
         ],
     )

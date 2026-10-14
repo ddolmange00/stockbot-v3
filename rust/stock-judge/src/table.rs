@@ -266,6 +266,19 @@ impl<M: Machine> Table<M> {
             .flat_map(|row| row.condition.inputs().iter().cloned())
             .collect()
     }
+
+    /// The predicates the rows judged on `event` read — the rows of `event` and those of every
+    /// event (`None`: the latter alone): what a matrix for that event builds.
+    pub fn predicates_for(&self, event: Option<&str>) -> BTreeSet<String> {
+        self.rows
+            .iter()
+            .filter(|row| {
+                row.events.is_empty()
+                    || event.is_some_and(|event| row.events.iter().any(|each| each == event))
+            })
+            .flat_map(|row| row.condition.inputs().iter().cloned())
+            .collect()
+    }
 }
 
 fn state_named<M: Machine>(name: &str) -> Result<M::State, JudgeError> {

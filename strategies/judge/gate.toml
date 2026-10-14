@@ -195,12 +195,22 @@ next = "Requested"
 do = ["record(SESSION_UNKNOWN)"]
 code = "SESSION_UNKNOWN"
 
-# ── 6 the data the decision read (P: the exit table's x3u arms the deadline) ─────
+# ── 6 the data the decision read ────────────────────────────────────────────────
+# A stop breach on a print that cannot be acted on holds after the session (mark_step: the
+# matching window, then the quality); the effector feeds a STALE print to the reducer, which
+# arms the deadline (rule 11). A deadline, a human command or a filing read no print.
 
 [[row]]
 id = "g6"
 event = "request"
 when = "(class_discretionary OR class_reduce OR class_raise OR class_pyramid) AND NOT decision_data_actionable"
+do = ["hold(DATA_NOT_ACTIONABLE)"]
+code = "DATA_NOT_ACTIONABLE"
+
+[[row]]
+id = "g6p"
+event = "request"
+when = "class_protective AND request_stop_breach AND NOT decision_data_actionable"
 do = ["hold(DATA_NOT_ACTIONABLE)"]
 code = "DATA_NOT_ACTIONABLE"
 
@@ -751,6 +761,13 @@ when = "class_discretionary AND ledger_lt_qty"
 id = "g20r"
 event = "request"
 when = "class_reduce AND reduce_qty_gt_ledger"
+
+# A stop breach the lattice cannot act on - no positive R left (a cost at or below the initial
+# stop): it waits, its print arming the deadline the clock answers (mark_step, ext_step).
+[[row]]
+id = "g20i"
+event = "request"
+when = "class_protective AND request_stop_breach AND NOT pm_inputs_ready"
 
 # ── passed ──────────────────────────────────────────────────────────────────────
 
