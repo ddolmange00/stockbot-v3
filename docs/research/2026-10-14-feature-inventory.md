@@ -185,10 +185,11 @@
 
 | 규칙 | 위치 → 정확한 규칙 |
 |---|---|
-| PIT-4 검증 | rust/stock-stream/src/facts.rs:120 `Pit4::new(occurred ≤ available ≤ ingested ≤ decision)` · SH:bars.rs:792(`fact.validate(decision_at_ns)`) · SH:lake_intraday.rs:727 · SH:truth.rs:163–173·1294–1308·1426–1427(≤ `captured_at_ns`) |
+| PIT-4 검증 | rust/stock-stream/src/facts.rs:120 `Pit4::new(occurred ≤ available ≤ ingested ≤ decision)` · SH:bars.rs:792(`fact.validate(decision_at_ns)`) · SH:lake_intraday.rs:727 · SH:truth.rs:163–173·1294–1308·1426–1427(≤ `captured_at_ns`) · **1-b: SH:bars.rs 몫은 `stock_features::lanes` 로 옮김(규칙·시험 그대로), host 읽기 전환은 de B 뒤 따로 된 단위** |
 | 특징 stale | SD:feature_registry.rs:397–421(`available_at > decision` → PitOrderViolation, 나이 > `max_staleness_ms` → Stale) |
-| 품질 관문(Healthy·Degraded 만) | SH:bars.rs:797·1493·1522·1558 · SH:derive.rs:2098·3141·3272·3508·3560 · SH:derive_acc.rs:795 · SH:forecast_inputs.rs:446 · SH:manage.rs:6295(`actionable`) · SH:score_inputs.rs:586–604(능력 Healthy·Degraded 아니면 STALE/MISSING) |
-| revision 선택 | SH:bars.rs:849–867(낮음 → Superseded, 같음+같은 값 → Duplicate, 같음+다름 → RevisionConflict, 높음 → 교체) · SH:derive.rs:2101–2106·3144–3145(`(occurred, revision) ≤ last` 건너뜀) · SH:derive.rs:stamp:3790(더 옛 occurred 발행 안 함, 같으면 revision + 1) · SH:quotes.rs:393–396(초마다 최고 revision) · SD:volume_basis.rs:latest:711(분마다 최고 revision, 동점은 처음 읽은 것) · SH:kr_flow.rs:349–352(`available_ns ≤ at` 인 최고 revision) |
+| 품질 관문(Healthy·Degraded 만) | SH:bars.rs:797·1493·1522·1558 · SH:derive.rs:2098·3141·3272·3508·3560 · SH:derive_acc.rs:795 · SH:forecast_inputs.rs:446 · SH:manage.rs:6295(`actionable`) · SH:score_inputs.rs:586–604(능력 Healthy·Degraded 아니면 STALE/MISSING) · **1-b: SH:bars.rs 몫은 `stock_features::lanes` 로 옮김(규칙·시험 그대로), host 읽기 전환은 de B 뒤 따로 된 단위** |
+| revision 선택 | SH:bars.rs:849–867(낮음 → Superseded, 같음+같은 값 → Duplicate, 같음+다름 → RevisionConflict, 높음 → 교체) · SH:derive.rs:2101–2106·3144–3145(`(occurred, revision) ≤ last` 건너뜀) · SH:derive.rs:stamp:3790(더 옛 occurred 발행 안 함, 같으면 revision + 1) · SH:quotes.rs:393–396(초마다 최고 revision) · SD:volume_basis.rs:latest:711(분마다 최고 revision, 동점은 처음 읽은 것) · SH:kr_flow.rs:349–352(`available_ns ≤ at` 인 최고 revision) · **1-b: SH:bars.rs 몫은 `stock_features::lanes` 로 옮김(규칙·시험 그대로), host 읽기 전환은 de B 뒤 따로 된 단위** |
+| 거부 세션·구멍·용량 (BarStore) | SH:bars.rs `refuse_session`(그 세션 뒤만 읽음, W1 은 그 ISO 주 뒤) · `note_hole`(봉을 숨기지 않고 걸친 창 DEGRADED·`holes_in`) · `from_capabilities`(TF 별 용량 = 그 TF 능력 warmup 최대, 없으면 `CapacityUnset`) · 달력 경계 D1/W1(`with_calendar`)  · **1-b: SH:bars.rs 몫은 `stock_features::lanes` 로 옮김(규칙·시험 그대로), host 읽기 전환은 de B 뒤 따로 된 단위** |
 | ingested ≤ decision | SH:derive.rs:2283·2309·2564 · SH:derive_regime.rs:710·880·971 · SH:derive_acc.rs:402·420·758·788 |
 | available ≤ now (± occurred) | SH:derive_grade.rs:223·599·896(available 만) · SH:forecast_inputs.rs:403·444–445(occurred·available) · SH:manage.rs:6293–6294 · SH:discovery.rs:1487·1615·1708 · SH:liquidity_floor.rs:184 · SH:universe_gate.rs:123 · SH:us_universe_gate.rs:96 · SH:runner.rs:2742·4807·5920 |
 | `pit_available_at_ns ≤ at` | SH:quotes.rs:170·391 · SH:ranks.rs:278 · SH:sector_index.rs:112 · SH:runner.rs:7901 · SH:vi.rs(설명) |
@@ -202,16 +203,16 @@
 
 | 경로 | 위치 | 버킷 기준 |
 |---|---|---|
-| S1 → M1 → M5/M15/M30/H1 (실시간) | SH:bars.rs:BarLanes(설명 :96–161), derive:2309–2368 → SD:resample.rs:resample_until:909/`ResampleSpec::for_trading_day`:380 | 기준 = 날마다 시장 정규 개장(`floor((ts − 기준)/주기)`, 개장 전 자기 버킷), 왼쪽 닫힘, 라벨 = 시작, S1 봉 ≥ 끝(여유 0) 또는 세션 종료면 확정(KR H1 15:00–15:30 자름), RegularOnly, 받아들인 구성원 중 가장 나쁜 품질 |
-| M1 받기 → 넓은 TF | SH:bars.rs `push_minute`(설명 :163–175) | 증인 = 그 분의 끝 |
+| S1 → M1 → M5/M15/M30/H1 (실시간) | SH:bars.rs:BarLanes(설명 :96–161), derive:2309–2368 → SD:resample.rs:resample_until:909/`ResampleSpec::for_trading_day`:380 | 기준 = 날마다 시장 정규 개장(`floor((ts − 기준)/주기)`, 개장 전 자기 버킷), 왼쪽 닫힘, 라벨 = 시작, S1 봉 ≥ 끝(여유 0) 또는 세션 종료면 확정(KR H1 15:00–15:30 자름), RegularOnly, 받아들인 구성원 중 가장 나쁜 품질 · **1-b: SH:bars.rs 몫은 `stock_features::lanes` 로 옮김(규칙·시험 그대로), host 읽기 전환은 de B 뒤 따로 된 단위** |
+| M1 받기 → 넓은 TF | SH:bars.rs `push_minute`(설명 :163–175) | 증인 = 그 분의 끝 · **1-b: SH:bars.rs 몫은 `stock_features::lanes` 로 옮김(규칙·시험 그대로), host 읽기 전환은 de B 뒤 따로 된 단위** |
 | M1/S1 → D1 | SD:resample.rs:resample_sessions:1110 | 달력 D1 구간, RegularOnly 만 |
-| D1 → W1 (공급 레인) | SH:bars.rs WeeklyLane(설명 :177–205) | 개장일의 ISO 주, 그 주 마지막 거래일 봉 또는 다음 주로 닫힘 |
+| D1 → W1 (공급 레인) | SH:bars.rs WeeklyLane(설명 :177–205) | 개장일의 ISO 주, 그 주 마지막 거래일 봉 또는 다음 주로 닫힘 · **1-b: SH:bars.rs 몫은 `stock_features::lanes` 로 옮김(규칙·시험 그대로), host 읽기 전환은 de B 뒤 따로 된 단위** |
 | D1 보기 → W1 | SH:derive.rs:weeks_of_view:4763 | resample_sessions, 첫 부분 주 버림, 마지막 봉의 주 전 주들 |
 | D1 → W1 (setups, 달력 없음) | SD:screen/setups.rs:completed_week_spans:3562, completed_weeks:3588 | Date32 월요일 `(d + 3).div_euclid(7)`, 마지막 주·첫 부분 주 버림 |
 | D1 → W1/MN1 (차트) | SU:analysis/chart.rs:387 `ROLLUP_RULE`, 3865 | ISO 주/달력 달 |
 | M1 → M3 | SD:intraday_momentum.rs:m3_bars:313 | 세션 개장 기준, through 이하로 끝난 버킷, 부분 버킷 허용 |
 | M1 → M3 (관리) | SH:manage.rs:roll_minutes:6458 | **epoch 기준** `ts.div_euclid(width)`, 정확히 3 봉인 버킷만 |
-| lake M1 씨앗 → 레인 | SH:lake_intraday.rs:roll_up:730 | 같은 BarLanes |
+| lake M1 씨앗 → 레인 | SH:lake_intraday.rs:roll_up:730 | 같은 BarLanes · **1-b: SH:bars.rs 몫은 `stock_features::lanes` 로 옮김(규칙·시험 그대로), host 읽기 전환은 de B 뒤 따로 된 단위** |
 | M15 합성 세션 봉 | SH:derive.rs:3418–3443 | 오늘 M15 개장→지금 합침 |
 | 30분 누적 프로파일 | SD:intraday.rs:437–452 | 정규 개장부터 30분 단계 |
 

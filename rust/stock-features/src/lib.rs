@@ -40,6 +40,7 @@
 pub mod anchors;
 pub mod catalogue;
 mod families;
+pub mod lanes;
 pub mod plan;
 pub mod sources;
 pub mod supply;
