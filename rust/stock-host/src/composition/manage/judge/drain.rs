@@ -5,11 +5,11 @@
 //! (`want_cancel`), so the runner presents it on every draining tick.
 
 use stock_judge::machines::Ladder;
-use stock_judge::{Machine, Outcome, Subject, Verb, decide_batch};
+use stock_judge::{Machine, Verb};
 
 use super::super::{ManageError, ManagedLot, Work, want_cancel};
-use super::rung::{RungCtx, cancel_reason, rungs};
-use super::{lanes_unread, matrix};
+use super::lanes_unread;
+use super::rung::{cancel_reason, ladder_on};
 
 const EVENT: &str = "drain";
 
@@ -20,44 +20,25 @@ pub(in crate::composition::manage) fn drain_tick(
     now: i64,
 ) -> Result<(), ManageError> {
     let judgment = work.judgment;
+    let sources = lanes_unread(judgment, Ladder::ID, EVENT)?;
     let mut cancels = Vec::new();
-    {
-        let (contexts, states): (Vec<RungCtx<'_>>, Vec<_>) = rungs(lot).into_iter().unzip();
-        if contexts.is_empty() {
-            return Ok(());
-        }
-        let subjects: Vec<Subject<Ladder>> = states
-            .into_iter()
-            .map(|state| Subject {
-                state,
-                event: Some(EVENT.to_owned()),
-            })
-            .collect();
-        let sources = lanes_unread(judgment, Ladder::ID, EVENT)?;
-        let judged = matrix(judgment, Ladder::ID, EVENT, &contexts, sources, now)?;
-        let decided = decide_batch(&judgment.set().ladder, &subjects, &judged.atoms)?;
-        for (ctx, decided) in contexts.iter().zip(decided) {
-            let Outcome::Decided(decision) = &decided.chain else {
-                return Err(ManageError::Judgment(format!(
-                    "ladder on `{EVENT}` is undecided for a rung: its rows read nothing unknown"
-                )));
-            };
-            for action in &decision.actions {
-                match action.verb {
-                    Verb::Cancel => {
-                        let code = action.args.first().map_or("", String::as_str);
-                        let intent = ctx
-                            .intent()
-                            .ok_or(ManageError::Internal("a working rung without its order"))?;
-                        cancels.push((intent, cancel_reason(code)?));
-                    }
-                    other => {
-                        return Err(ManageError::Judgment(format!(
-                            "ladder.{}: `{}` is not acted on a drain",
-                            decision.row,
-                            other.spelling()
-                        )));
-                    }
+    for acted in ladder_on(judgment, lot, None, EVENT, sources, now)? {
+        for action in &acted.actions {
+            match action.verb {
+                Verb::Cancel => {
+                    let code = action.args.first().map_or("", String::as_str);
+                    let intent = acted
+                        .intent
+                        .clone()
+                        .ok_or(ManageError::Internal("a working rung without its order"))?;
+                    cancels.push((intent, cancel_reason(code)?));
+                }
+                other => {
+                    return Err(ManageError::Judgment(format!(
+                        "ladder.{}: `{}` is not acted on a drain",
+                        acted.row,
+                        other.spelling()
+                    )));
                 }
             }
         }

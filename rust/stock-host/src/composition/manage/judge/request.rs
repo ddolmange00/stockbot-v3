@@ -8,11 +8,11 @@ use std::collections::BTreeMap;
 
 use stock_data::calendar::{MarketCalendar, SessionState};
 use stock_domain::numeric::{Fixed, Qty};
-use stock_execution::ESCALATE_TIER_NS;
+use stock_execution::{ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS};
 use stock_features::{DecisionPrice, Subject, SubjectAnchors};
 use stock_judge::columns::{input_missing, input_unsupported};
 use stock_position::policies::LotGeometry;
-use stock_position::{PositionPhase, Rule};
+use stock_position::{KillState, PositionPhase, Rule};
 
 use super::super::{AccountGates, Cause, InstrumentGates, ManagedLot, actionable, add_window_open};
 use super::{Family, Number, StateArm, Truth, number, truth};
@@ -65,6 +65,24 @@ pub(super) struct RaiseRequest {
     pub(super) cause: Cause,
 }
 
+/// Which planned rung an add asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AddKind {
+    /// A starter lot's main entry, at the scenario's trigger (`main_step`).
+    Main,
+    /// A ladder leg (`ladder_step`).
+    Leg,
+}
+
+/// An add a lot's machines asked for (the gate's A): new risk.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct AddRequest {
+    /// What decided it.
+    pub(super) cause: Cause,
+    /// Which rung.
+    pub(super) kind: AddKind,
+}
+
 /// What goes through the gate.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Request {
@@ -72,6 +90,8 @@ pub(super) enum Request {
     Sell(SellRequest),
     /// A held lot's stop raise.
     Raise(RaiseRequest),
+    /// A held lot's add.
+    Add(AddRequest),
 }
 
 /// One request judged at one instant: the lot it is of, the account's and the instrument's
@@ -115,7 +135,7 @@ impl RequestCtx<'_> {
     fn sell_class(&self) -> Option<SellClass> {
         match &self.request {
             Request::Sell(sell) => Some(sell.class),
-            Request::Raise(_) => None,
+            Request::Raise(_) | Request::Add(_) => None,
         }
     }
 
@@ -170,24 +190,26 @@ impl Family for RequestCtx<'_> {
             }
             "class_reduce" => truth(|c, _| Ok(c.sell_class() == Some(SellClass::Reduce))),
             "class_raise" => truth(|c, _| Ok(matches!(c.request, Request::Raise(_)))),
-            "class_add" | "class_pyramid" | "class_entry" | "class_starter" => {
-                truth(|c, _| match &c.request {
-                    Request::Sell(_) | Request::Raise(_) => Ok(false),
-                })
-            }
+            "class_add" => truth(|c, _| Ok(matches!(c.request, Request::Add(_)))),
+            "class_pyramid" | "class_entry" | "class_starter" => truth(|c, _| match &c.request {
+                Request::Sell(_) | Request::Raise(_) => Ok(false),
+                Request::Add(add) => match add.kind {
+                    AddKind::Main | AddKind::Leg => Ok(false),
+                },
+            }),
             "request_binds_exit" => truth(|c, _| match &c.request {
                 Request::Sell(sell) => {
                     Ok(sell.human && c.lot.state.phase() == PositionPhase::Exiting)
                 }
-                Request::Raise(_) => Ok(false),
+                Request::Raise(_) | Request::Add(_) => Ok(false),
             }),
             "request_extended" => truth(|c, _| match &c.request {
                 Request::Sell(_) => Ok(c.extended),
-                Request::Raise(_) => Ok(false),
+                Request::Raise(_) | Request::Add(_) => Ok(false),
             }),
             "request_stop_breach" => truth(|c, _| match &c.request {
                 Request::Sell(sell) => Ok(stop_breach(sell)),
-                Request::Raise(_) => Ok(false),
+                Request::Raise(_) | Request::Add(_) => Ok(false),
             }),
             // ── the lot ──
             "contradicted" => truth(|c, _| Ok(c.lot.memory.contradicted)),
@@ -195,6 +217,14 @@ impl Family for RequestCtx<'_> {
                 truth(|c, _| Ok(c.lot.state.phase() == PositionPhase::UnknownRecovery))
             }
             "x_exit_decided" => truth(|c, _| Ok(c.lot.memory.x_exit.is_some())),
+            "lot_open_or_reducing" => truth(|c, _| {
+                Ok(matches!(
+                    c.lot.state.phase(),
+                    PositionPhase::Open | PositionPhase::Reducing
+                ))
+            }),
+            "unknown_buy" => truth(|c, _| Ok(c.lot.state.has_unknown_buy())),
+            "lot_kill_engaged" => truth(|c, _| Ok(c.lot.state.kill() == KillState::Engaged)),
             "sell_working" => truth(|c, _| Ok(c.sell_working)),
             "reissue_backoff_holds" => truth(|c, _| Ok(c.backoff.is_some())),
             "sell_ceiling_zero" => truth(|c, _| {
@@ -207,7 +237,7 @@ impl Family for RequestCtx<'_> {
             "ledger_le_zero" => truth(|c, _| Ok(c.lot.state.qty().raw() > 0 && c.ledger() <= 0)),
             "reduce_qty_gt_ledger" => truth(|c, _| match &c.request {
                 Request::Sell(sell) => Ok(sell.qty.is_some_and(|qty| qty.raw() > c.ledger())),
-                Request::Raise(_) => Ok(false),
+                Request::Raise(_) | Request::Add(_) => Ok(false),
             }),
             "pm_no_positive_r" => truth(|c, _| {
                 let Some(price) = c.price else {
@@ -226,6 +256,8 @@ impl Family for RequestCtx<'_> {
                 let reads = match &c.request {
                     Request::Sell(sell) => reads_print(sell),
                     Request::Raise(_) => true,
+                    // A planned rung's add is priced by its plan, not a print.
+                    Request::Add(_) => false,
                 };
                 Ok(!reads || c.price.is_some_and(|price| actionable(price.quality)))
             }),
@@ -234,7 +266,7 @@ impl Family for RequestCtx<'_> {
             "matching_window" => truth(|c, _| Ok(c.matching_ok)),
             "ext_order_window" => truth(|c, _| match &c.request {
                 Request::Sell(_) => Ok(c.extended && c.matching_ok),
-                Request::Raise(_) => Ok(false),
+                Request::Raise(_) | Request::Add(_) => Ok(false),
             }),
             "session_known" => truth(|c, _| Ok(c.session.is_some())),
             "session_regular" => truth(|c, _| Ok(c.session == Some(SessionState::Regular))),
@@ -246,14 +278,17 @@ impl Family for RequestCtx<'_> {
             "new_risk_blocked" => truth(|c, _| Ok(c.account.new_risk_block.is_some())),
             "replay_mode" | "unquoted_adds" => truth(|c, _| Ok(c.account.unquoted_adds)),
             "warn_freeze" => truth(|c, _| Ok(c.instrument.warn_freeze)),
+            "paper_not_tradable" => {
+                truth(|c, _| Ok(c.account.untradable.contains(c.lot.instrument())))
+            }
+            "ca_unresolved" => {
+                truth(|c, _| Ok(c.account.capital_actions.contains_key(c.lot.instrument())))
+            }
             // ── another class's questions: an add's, an entry's ──
             "accumulation_plan_unsupported"
             | "add_limit_off_scale"
             | "add_live"
-            | "ca_unresolved"
             | "capital_policy_unsupported"
-            | "disclosure_blocked"
-            | "disclosure_unknown"
             | "draft_already_ordered"
             | "draft_expired"
             | "draft_stale"
@@ -272,8 +307,6 @@ impl Family for RequestCtx<'_> {
             | "instrument_working"
             | "intent_registered"
             | "kill_scope_engaged"
-            | "lot_kill_engaged"
-            | "paper_not_tradable"
             | "plan_rungs_open"
             | "pyramid_cash_short"
             | "pyramid_size_liquidity"
@@ -282,9 +315,11 @@ impl Family for RequestCtx<'_> {
             | "risk_budget_unsupported"
             | "risk_sizing"
             | "scenario_has_stop"
-            | "starter_stale"
-            | "unknown_buy" => truth(|c, _| match &c.request {
+            | "starter_stale" => truth(|c, _| match &c.request {
                 Request::Sell(_) | Request::Raise(_) => Ok(false),
+                Request::Add(add) => match add.kind {
+                    AddKind::Main | AddKind::Leg => Ok(false),
+                },
             }),
             _ => None,
         }
@@ -302,6 +337,8 @@ impl Family for RequestCtx<'_> {
                 Request::Sell(_) | Request::Raise(_) => {
                     Fixed::new(ESCALATE_TIER_NS, 0).map_err(|_| input_unsupported("market_event"))
                 }
+                Request::Add(_) => Fixed::new(ENTRY_BLOCK_TIER_NS, 0)
+                    .map_err(|_| input_unsupported("market_event")),
             }),
             _ => None,
         }

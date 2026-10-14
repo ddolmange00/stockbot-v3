@@ -11824,6 +11824,8 @@ impl Runner {
                 .collect();
             let mut instruments = BTreeMap::new();
             let mut add_blocks = BTreeMap::new();
+            let mut untradable = BTreeSet::new();
+            let mut capital_actions = BTreeMap::new();
             let mut sources = Sources::default();
             let acc_inputs = self.derivation.as_ref().map(Derivation::acc_inputs);
             let today = local_datetime(now_ns, market_tz(market)).date_naive();
@@ -11987,6 +11989,7 @@ impl Runner {
             if !read.is_shadow() {
                 for instrument in instruments.keys() {
                     if !self.tradable(account, instrument) {
+                        untradable.insert(instrument.clone());
                         add_blocks.entry(instrument.clone()).or_insert_with(|| {
                             format!("PAPER_NOT_TRADABLE: {instrument} is not on the account's tradable list")
                         });
@@ -11998,6 +12001,7 @@ impl Runner {
             for ((owner, instrument), why) in &self.corporate_blocks {
                 if owner == account {
                     add_block(&mut add_blocks, instrument, why);
+                    add_block(&mut capital_actions, instrument, why);
                 }
             }
             // A provisional capital action whose shares the broker has not delivered
@@ -12051,13 +12055,11 @@ impl Runner {
                 }
                 let instrument = lot.state().instrument_id().as_str();
                 if let Some(since) = lot.memory().ca_suspect_since() {
-                    add_block(
-                        &mut add_blocks,
-                        instrument,
-                        &format!(
-                            "CORPORATE_ACTION_SUSPECTED: this session's prices suspected of a capital action the lot has not taken (since {since})"
-                        ),
+                    let why = format!(
+                        "CORPORATE_ACTION_SUSPECTED: this session's prices suspected of a capital action the lot has not taken (since {since})"
                     );
+                    add_block(&mut add_blocks, instrument, &why);
+                    add_block(&mut capital_actions, instrument, &why);
                 }
                 let Some(session_start_ns) = session_start else {
                     continue;
@@ -12168,6 +12170,8 @@ impl Runner {
                     corporate_watch,
                     instruments,
                     sources,
+                    untradable,
+                    capital_actions,
                     new_risk_block,
                     add_blocks,
                     cash_available: Some(read.view.cash_available),

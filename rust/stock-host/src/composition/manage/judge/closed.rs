@@ -26,7 +26,7 @@ use super::effect::{self, Feed, Issuer, Sell, Under};
 use super::lot::LotCtx;
 use super::memory::{exit_state, rearm_state, set_exit_state, set_rearm_state};
 use super::request::{SellClass, SellOrigin, SellRequest};
-use super::rung::{RungCtx, RungRef, rungs};
+use super::rung::{RungRef, ladder_on};
 use super::{LotLanes, hold_unjudged, lot_sources, matrix};
 
 const EVENT: &str = "candidate_closed";
@@ -118,36 +118,18 @@ pub(in crate::composition::manage) fn closed_tick(
             None => None,
         };
         // The ladder: one subject per rung, its write-offs its own.
-        let (contexts, states): (Vec<RungCtx<'_>>, Vec<_>) = rungs(lot).into_iter().unzip();
+        let sources = lot_sources(judgment, Ladder::ID, EVENT, &lanes, calendar, now)?;
         let mut discards = Vec::new();
-        if !contexts.is_empty() {
-            let states: Vec<Subject<Ladder>> = states
-                .into_iter()
-                .map(|state| Subject {
-                    state,
-                    event: event(),
-                })
-                .collect();
-            let sources = lot_sources(judgment, Ladder::ID, EVENT, &lanes, calendar, now)?;
-            let judged = matrix(judgment, Ladder::ID, EVENT, &contexts, sources, now)?;
-            for (ctx, decided) in contexts.iter().zip(decide_batch(
-                &judgment.set().ladder,
-                &states,
-                &judged.atoms,
-            )?) {
-                let Outcome::Decided(decision) = &decided.chain else {
-                    continue;
-                };
-                for action in &decision.actions {
-                    match (action.verb, ctx.rung) {
-                        (Verb::DiscardRung, RungRef::Plan(index)) => discards.push(index),
-                        (other, _) => {
-                            return Err(ManageError::Judgment(format!(
-                                "ladder.{}: `{}` is not acted on a closed scenario",
-                                decision.row,
-                                other.spelling()
-                            )));
-                        }
+        for acted in ladder_on(judgment, lot, Some(package), EVENT, sources, now)? {
+            for action in &acted.actions {
+                match (action.verb, acted.rung) {
+                    (Verb::DiscardRung, RungRef::Plan(index)) => discards.push(index),
+                    (other, _) => {
+                        return Err(ManageError::Judgment(format!(
+                            "ladder.{}: `{}` is not acted on a closed scenario",
+                            acted.row,
+                            other.spelling()
+                        )));
                     }
                 }
             }

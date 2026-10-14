@@ -129,6 +129,15 @@ when = "unknown_recovery"
 do = ["hold(UNKNOWN_RECOVERY)"]
 code = "UNKNOWN_RECOVERY"
 
+# An add of a lot not Open or Reducing (leaving, or not yet holding its entry): main_step's
+# EXIT_WORKING, ladder_step's return.
+[[row]]
+id = "g2o"
+event = "request"
+when = "class_add AND NOT lot_open_or_reducing"
+do = ["hold(EXIT_WORKING)"]
+code = "EXIT_WORKING"
+
 # ── 3-4 the scenario and unknown buys (A) ─────────────────────────────────────
 
 [[row]]
@@ -422,54 +431,57 @@ do = ["record(NO_PRICE_STOP)"]
 code = "NO_PRICE_STOP"
 
 # ── 13 A11 disclosure, A16 designation, the instrument's add blocks (M9) ────────
+# An add holds NEW_RISK_BLOCKED, as add_gate held every add block; the row's code names which
+# block, and the effector writes the block's account beside it (the filing, the designation, the
+# capital action).
 
 [[row]]
 id = "g13a"
 event = "request"
 when = "class_add AND disclosure_blocked"
-do = ["hold(DISCLOSURE_BLOCK)"]
+do = ["hold(NEW_RISK_BLOCKED)"]
 code = "DISCLOSURE_BLOCK"
 
 [[row]]
 id = "g13b"
 event = "request"
 when = "class_add AND disclosure_unknown"
-do = ["hold(DISCLOSURE_UNKNOWN)"]
+do = ["hold(NEW_RISK_BLOCKED)"]
 code = "DISCLOSURE_UNKNOWN"
 
 [[row]]
 id = "g13c"
 event = "request"
 when = "class_add AND designation_blocked"
-do = ["hold(DESIGNATION_BLOCK)"]
+do = ["hold(NEW_RISK_BLOCKED)"]
 code = "DESIGNATION_BLOCK"
 
 [[row]]
 id = "g13d"
 event = "request"
 when = "class_add AND designation_unknown AND NOT (replay_mode AND designation_unobserved)"
-do = ["hold(DESIGNATION_UNKNOWN)"]
+do = ["hold(NEW_RISK_BLOCKED)"]
 code = "DESIGNATION_UNKNOWN"
 
 [[row]]
 id = "g13w"
 event = "request"
 when = "class_add AND warn_freeze"
-do = ["hold(DISCLOSURE_WARN_FREEZE)"]
+do = ["hold(NEW_RISK_BLOCKED)"]
 code = "DISCLOSURE_WARN_FREEZE"
 
 [[row]]
 id = "g13p"
 event = "request"
 when = "class_add AND paper_not_tradable"
-do = ["hold(PAPER_NOT_TRADABLE)"]
+do = ["hold(NEW_RISK_BLOCKED)"]
 code = "PAPER_NOT_TRADABLE"
 
 [[row]]
 id = "g13k"
 event = "request"
 when = "class_add AND ca_unresolved"
-do = ["hold(CORPORATE_ACTION_UNRESOLVED)"]
+do = ["hold(NEW_RISK_BLOCKED)"]
 code = "CORPORATE_ACTION_UNRESOLVED"
 
 [[row]]

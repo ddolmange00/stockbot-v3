@@ -40,6 +40,7 @@ mod human;
 mod kill;
 mod levels;
 mod lot;
+mod main;
 mod mark;
 mod memory;
 mod request;
@@ -73,6 +74,7 @@ pub(super) use drain::drain_tick;
 pub(super) use ext::ext_tick;
 pub(super) use human::human_tick;
 pub(super) use kill::kill_tick;
+pub(super) use main::main_tick;
 pub(super) use mark::mark_tick;
 
 /// The events of the exit table the host judges on so far (S6 slices: a print, a bar, the
@@ -222,6 +224,12 @@ impl Judgment {
             let predicates = set.extended.predicates_for(Some(event));
             let read = resolve::<lot::LotCtx<'static>>(catalogue, Extended::ID, event, predicates)?;
             reads.insert((Extended::ID, event), read);
+        }
+        // The main trigger and its sent main entry: each rung.
+        for event in ["main_trigger", "main_sent"] {
+            let predicates = set.ladder.predicates_for(Some(event));
+            let read = resolve::<rung::RungCtx<'static>>(catalogue, Ladder::ID, event, predicates)?;
+            reads.insert((Ladder::ID, event), read);
         }
         // The drain: each rung's working order.
         let predicates = set.ladder.predicates_for(Some("drain"));

@@ -1394,6 +1394,13 @@ pub struct AccountGates {
     /// (`Sources::subset`) and adds what its event carries (bars, the session's activity, an
     /// extended session's tape).
     pub sources: stock_features::Sources,
+    /// A paper account's instruments its tradable list does not hold: their adds hold
+    /// (`paper_not_tradable`, `PAPER_NOT_TRADABLE`); empty for a Shadow account.
+    pub untradable: BTreeSet<String>,
+    /// The account's instruments with a capital action of a held lot unresolved, or this
+    /// session's prices suspected of one (LIVE-12, 3b), and why: their adds hold
+    /// (`ca_unresolved`).
+    pub capital_actions: BTreeMap<String, String>,
     /// Why the account refuses new risk now — kill engaged or unreadable,
     /// paused, clock health, draining (the capital view's
     /// `blocks_new_risk`); `None` = it admits new risk. Only a planned add
@@ -4353,7 +4360,7 @@ impl ManageRuntime {
             let mut lot = work.take(&id)?;
             let result = contained(work, &mut lot, Cause::MainEntry, &what, |work, lot| {
                 same_market(calendar, lot.market())?;
-                main_step(work, lot, draft, session, gates, at, calendar)
+                judge::main_tick(work, lot, draft, session, gates, at, calendar)
             });
             work.put(lot);
             result
@@ -10847,147 +10854,6 @@ fn rearm_legs(
     let (link, _) = pm_link(work, lot, &decision, numeric)?;
     work.link(&lot.account, link);
     Ok(())
-}
-
-/// [`ManageRuntime::on_main_trigger`] for one lot: the trigger is the plan's
-/// breakout branch. The main entry goes out sized against what the 1R has
-/// left — every leg still live counted at its worst case — and the legs below
-/// are withdrawn: a resting one asked to cancel, a planned one discarded. A
-/// gate that holds the main releases the trigger instead, so a later view
-/// triggers again.
-fn main_step(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    draft: &EntryIntentDraft,
-    session: Option<SessionState>,
-    gates: &ManageGates,
-    at: Pit4,
-    calendar: &dyn MarketCalendar,
-) -> Result<(), ManageError> {
-    let now = at.decision_at_ns();
-    let account = gates_of(gates, lot)?;
-    let judge = Judge::new(gates, account, lot, session, now, calendar);
-    let candidate = draft.candidate_id.clone();
-    let held = if lot.memory.contradicted {
-        Some((HoldReason::LotContradiction, None))
-    } else if lot.state.phase() == PositionPhase::UnknownRecovery {
-        Some((HoldReason::UnknownRecovery, None))
-    } else if !matches!(
-        lot.state.phase(),
-        PositionPhase::Open | PositionPhase::Reducing
-    ) {
-        Some((HoldReason::ExitWorking, None))
-    } else {
-        add_gate(lot, account, &judge)
-    };
-    // A paper account's lot answers the trigger for its own account only.
-    let moves = moves_candidate(lot);
-    if let Some((reason, detail)) = held {
-        hold_with(work, lot, Cause::MainEntry, reason, detail);
-        if moves {
-            work.output(ManageOutput::Candidate(CandidateMove::TriggerReleased {
-                candidate,
-                reason: reason.code(),
-            }));
-        }
-        return Ok(());
-    }
-    let Some(index) = planned(lot, &[RungKind::Main]).first().copied() else {
-        return Err(ManageError::Internal(
-            "a main trigger for a lot with no planned main entry",
-        ));
-    };
-    let source_seq = draft
-        .decision
-        .item(StepKind::EntryPmIntent)
-        .map_or(0, |item| item.ordering().source_seq);
-    let decision = Decision {
-        cause: Cause::MainEntry,
-        actor: ActionActor::Auto,
-        facts: draft.decision.market_fact_ids().to_vec(),
-        class: PriorityClass::Position,
-        source_seq,
-        at_ns: now,
-        account,
-        context: judge.context(),
-    };
-    // A paper account's main entry carries its lot's account suffix: the
-    // Shadow account's main entry of the same trigger is the plain id.
-    let intent_id = format!(
-        "{}{}",
-        entry_intent_id(&candidate, now),
-        lot_suffix(lot.lot_id.as_str(), lot.account.account_id())
-    );
-    match emit_add(
-        work,
-        lot,
-        &decision,
-        AddRequest::Planned(index),
-        AddPrefix::Draft(draft),
-        intent_id,
-        Vec::new(),
-    )? {
-        Added::Sent(intent_id) => {
-            lot.memory.last_hold = None;
-            // WP8: the main entry goes out at its trigger.
-            lot.memory.trigger_entries.insert(intent_id.clone(), now);
-            if let Some(memory) = lot.memory.ladder.as_mut() {
-                memory.main_intent = Some(intent_id.clone());
-            }
-            if moves {
-                work.output(ManageOutput::Candidate(CandidateMove::Ordered {
-                    candidate,
-                    intent_id,
-                }));
-            }
-        }
-        Added::Held(reason, detail, evidence) => {
-            hold_evidenced(work, lot, Cause::MainEntry, reason, detail, evidence);
-            if moves {
-                work.output(ManageOutput::Candidate(CandidateMove::TriggerReleased {
-                    candidate,
-                    reason: reason.code(),
-                }));
-            }
-            return Ok(());
-        }
-        Added::NoBudget => {
-            discard_rungs(
-                work,
-                lot,
-                &recaused(&decision, Cause::LadderDiscard),
-                &[index],
-            )?;
-            if moves {
-                work.output(ManageOutput::Candidate(CandidateMove::TriggerReleased {
-                    candidate,
-                    reason: MAIN_NO_BUDGET,
-                }));
-            }
-            return Ok(());
-        }
-    }
-    // §4-1 "본진입(트리거 확인) 뒤에도 남은 leg 는 유지한다(총 1R 안)": an
-    // X-model plan was sized for every tranche at once, so the legs stay.
-    if work.package(lot)?.invalidation.is_some() {
-        return Ok(());
-    }
-    let resting: Vec<String> = lot
-        .state
-        .ladder()
-        .rungs()
-        .iter()
-        .filter(|rung| rung.kind() == RungKind::Ladder && rung.status() == RungStatus::Working)
-        .filter_map(|rung| {
-            rung.order()
-                .map(|order| order.order_id().as_str().to_owned())
-        })
-        .collect();
-    for intent in resting {
-        want_cancel(work, lot, &intent, CancelReason::MainWithdrawsLegs)?;
-    }
-    let legs = planned(lot, &[RungKind::Ladder]);
-    discard_rungs(work, lot, &recaused(&decision, Cause::LadderDiscard), &legs)
 }
 
 /// STR-31 v1.15-b (lead 46): a ladder profile lot holding no share yet whose

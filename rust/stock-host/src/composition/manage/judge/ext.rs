@@ -313,7 +313,8 @@ pub(in crate::composition::manage) fn ext_tick(
         structure_low: None,
         facts: read,
         source_seq: 0,
-        details: vec![(HoldReason::ExtSessionOrderUnsupported, closed)],
+        // g5x: the session's window closed, or the venue takes no extended order.
+        details: vec![("g5x", closed)],
         issuer: Issuer::Machine,
     };
     let under = Under {

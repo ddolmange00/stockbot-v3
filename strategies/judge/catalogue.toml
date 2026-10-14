@@ -220,11 +220,18 @@ owner = "8f"
 note = "the KRX VI state at now (vi.rs vi_hold): ACTIVE (a single-price call in force), RESUMING (one may have ended less than vi_resume 60 s ago), CLEAR (a market without VI included), or why it is unknown: NO_SOURCE, NO_OBSERVATION, STALE (newest row older than 30 s), UNREADABLE, LAKE_UNREADABLE"
 
 [[value]]
+name = "disclosure_gate"
+kind = "feature"
+type = "code"
+owner = "8f"
+note = "A11 for new risk (stock_strategy::disclosure::entry_gate_polled over the 90-day window, the instrument's disclosure input): CLEAR, BLOCKED (a block-grade filing - the filing in the explanation), UNKNOWN (the window cannot be shown clear - why in the explanation)"
+
+[[value]]
 name = "designation_state"
 kind = "feature"
 type = "code"
 owner = "8f"
-note = "the kr_status verdict of the decision date (A16; stock_data kr_status::classify_features over the admitted kr_status fields): BLOCKED (a HARD designation), CLEAR (no blocking designation; a market without designations included), UNKNOWN (an admitted answer with a field missing or a code outside the table), NO_SOURCE (no features lake or no master id), NO_OBSERVATION (no answer since the session began); the Replay exemption is the definition's (designation_unobserved := NO_SOURCE or NO_OBSERVATION), designation_detail not built yet"
+note = "the kr_status verdict of the decision date (A16; stock_data kr_status::classify_features over the admitted kr_status fields): BLOCKED (a HARD designation), CLEAR (no blocking designation; a market without designations included), UNKNOWN (an admitted answer with a field missing or a code outside the table), NO_SOURCE (no features lake or no master id), NO_OBSERVATION (no answer since the session began); the Replay exemption is the definition's (designation_unobserved := NO_SOURCE or NO_OBSERVATION)"
 
 [[value]]
 name = "compose_outcome"
@@ -1057,6 +1064,7 @@ note = "the lot's phase is Exiting or terminal (a sell owns its way out)"
 [[predicate]]
 name = "lot_open_or_reducing"
 unknown = "skip"
+under_not = "judgment state the host always has (the lot's phase): never unknown"
 owner = "de"
 note = "the lot's phase is Open or Reducing"
 
@@ -1499,15 +1507,17 @@ note = "the draft's scenario has a price stop"
 
 [[predicate]]
 name = "disclosure_blocked"
-unknown = "skip"
+definition = "disclosure_gate == 'BLOCKED'"
+unknown = "hold"
 owner = "de"
-note = "A11: a block-grade DART filing in the 90 days before the decision date (DisclosureGate::Blocked)"
+note = "A11: a block-grade filing in the 90 days before the decision date (DisclosureGate::Blocked); an unread input holds new risk"
 
 [[predicate]]
 name = "disclosure_unknown"
-unknown = "skip"
+definition = "disclosure_gate == 'UNKNOWN'"
+unknown = "hold"
 owner = "de"
-note = "A11 cannot show the window clear: no admissible snapshot, the instrument unlisted, the feed short (DisclosureGate::Unknown; a market without the rule passes)"
+note = "A11 cannot show the window clear: no admissible snapshot, the instrument unlisted, the feed short (DisclosureGate::Unknown); an unread input holds new risk"
 
 [[predicate]]
 name = "paper_not_tradable"
