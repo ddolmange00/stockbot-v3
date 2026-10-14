@@ -61,12 +61,23 @@ use stock_data::bar::{Bar, to_f64};
 use stock_data::intraday_levels::session_vwap;
 use stock_data::screen::patterns::bases_v2;
 use stock_data::screen::pyf::ohlcv_of;
+use stock_data::structure::level_engine::hold_score;
 use stock_data::structure::swings::{
     PivotTimeframe, SwingKind, detect_confirmed_swings, pivot_params,
 };
+use stock_domain::numeric::Price;
+use stock_domain::quality::Quality;
 use stock_strategy::playbook::score::{
-    BASE_VOLUME_DRYUP_RATIO, CAPITULATION_VOLUME_MULTIPLE, PULLBACK_VOLUME_RATIO,
+    BASE_VOLUME_DRYUP_RATIO, CAPITULATION_VOLUME_MULTIPLE, NEXT_RESISTANCE_R,
+    PULLBACK_VOLUME_RATIO, TIERS_ALIGNMENT_RANK, TREND_D1_HH_HL, TREND_W1_HH_HL,
+    ZONE_EVIDENCE_COUNT, ZONE_HOLD_AT_E, ZONE_TIMEFRAME_COUNT,
 };
+use stock_strategy::policy_params::PPM;
+
+use crate::score_geometry::{
+    NO_BAND_ABOVE, NO_BAND_AT_E, ZoneBand, hh_hl, next_resistance_r, tiers_alignment_rank, zone_at,
+};
+use crate::sources::FactSnapshot;
 
 /// Rule version of this module (bump on any change of a definition or a window).
 pub const SCORE_INPUTS_RULE: &str = "score-inputs.2026-10-13.4";
@@ -285,6 +296,344 @@ pub fn sector_leader_rank(
     Ok((1 + known.iter().filter(|peer| **peer > own).count()) as f64)
 }
 
+// ── the facts: the market axis, the structure, the bands at E (FEAT-SCORE-READINGS ②) ────────
+
+/// The market regime fact (af `derive_regime.rs` `REGIME`).
+pub const REGIME_FACT: &str = "REGIME.COMPOSITE";
+
+/// The market regime's bucket the score tables are chosen by (정민님 2026-10-13, lead 46): four,
+/// from `REGIME.COMPOSITE`'s labels (`stock_data::regime`) — volatility `elevated` or `panic` is
+/// [`REGIME_HIGH_VOL`] whatever the trend; else the trend `bull` [`REGIME_UPTREND`], `sideways`
+/// [`REGIME_RANGE`], `bear` [`REGIME_DOWNTREND`].
+pub const REGIME_UPTREND: &str = "UPTREND";
+/// See [`REGIME_UPTREND`].
+pub const REGIME_RANGE: &str = "RANGE";
+/// See [`REGIME_UPTREND`].
+pub const REGIME_DOWNTREND: &str = "DOWNTREND";
+/// See [`REGIME_UPTREND`].
+pub const REGIME_HIGH_VOL: &str = "HIGH_VOL";
+
+/// The market breadth fact (af `derive_regime.rs` `BREADTH`).
+pub const BREADTH_FACT: &str = "BREADTH.INTERNALS";
+/// The structure tiers fact (the host's `derive::TIERS`).
+pub const TIERS_FACT: &str = "STRUCTURE.TIERS";
+/// `STRUCTURE.CONFLUENCE`'s D1 trend code (the host's `derive::TREND_D1`).
+pub const TREND_D1: &str = "trend_d1";
+/// `STRUCTURE.CONFLUENCE`'s W1 trend code (the host's `derive::TREND_W1`).
+pub const TREND_W1: &str = "trend_w1";
+/// `STRUCTURE.TIERS`' alignment code (the host's `derive_tiers::TIERS_ALIGNMENT`).
+pub const TIERS_ALIGNMENT: &str = "tiers_alignment";
+/// `STRUCTURE.CONFLUENCE`'s pressure down (the host's `derive::HOLD_PRESSURE_DOWN`): the hold of
+/// the band holding the price is the kernel's over it.
+pub const HOLD_PRESSURE_DOWN: &str = "hold_pressure_down";
+
+/// The regime bucket of the instrument's market at the view (module doc's market axis), `regime`
+/// its `REGIME.COMPOSITE` fact as the view holds it: `Err` = `(cause, number)` — `NO_REGIME_FACT`,
+/// `REGIME_STALE` / `REGIME_MISSING` / `REGIME_NOT_USABLE`, `REGIME_BENCHMARK_SHORT` (number = the
+/// benchmark bars held), `REGIME_UNDECIDED` (a label the kernel left without a cause the bucket
+/// can read). Volatility undecided is no bucket: a high volatility market would be read as its
+/// trend.
+///
+/// # Errors
+///
+/// No bucket, and why (above).
+pub fn regime_bucket(
+    instrument: &str,
+    regime: Option<&FactSnapshot>,
+) -> Result<&'static str, (&'static str, i64)> {
+    let fact = usable_fact(
+        instrument,
+        regime,
+        REGIME_FACT,
+        "NO_REGIME_FACT",
+        ["REGIME_STALE", "REGIME_MISSING", "REGIME_NOT_USABLE"],
+    )
+    .map_err(|missing| (missing.code, missing.value))?;
+    let code = |key: &str| fact.codes.get(key).map(String::as_str).unwrap_or_default();
+    let undecided = |label: &str| {
+        if label.contains('/') {
+            ("REGIME_BENCHMARK_SHORT", first_number(label))
+        } else {
+            ("REGIME_UNDECIDED", 1)
+        }
+    };
+    let volatility = code("regime_volatility");
+    match volatility {
+        "elevated" | "panic" => return Ok(REGIME_HIGH_VOL),
+        "calm" | "normal" => {}
+        other => return Err(undecided(other)),
+    }
+    match code("regime_trend") {
+        "bull" => Ok(REGIME_UPTREND),
+        "sideways" => Ok(REGIME_RANGE),
+        "bear" => Ok(REGIME_DOWNTREND),
+        other => Err(undecided(other)),
+    }
+}
+
+/// `breadth_above_sma50_pct` (module doc's market axis) of the instrument's `BREADTH.INTERNALS`
+/// fact as the view holds it: the kernel's `breadth_cause` first (the members it held), then the
+/// fact's usability, then `above_ma50_pct` or the kernel's blank reasons.
+pub fn breadth_reading(instrument: &str, breadth: Option<&FactSnapshot>) -> Reading {
+    if let Some(cause) = breadth.and_then(|fact| fact.codes.get("breadth_cause")) {
+        // "표본 부족: <session> 등락 집계 종목 20개 미만 (봉 보유 <n>)": the members held.
+        let held = cause.rsplit("봉 보유").next().map_or(1, first_number);
+        return counted("BREADTH_TOO_FEW_MEMBERS", held, cause.clone());
+    }
+    let fact = usable_fact(
+        instrument,
+        breadth,
+        BREADTH_FACT,
+        "NO_BREADTH_FACT",
+        ["BREADTH_STALE", "BREADTH_MISSING", "BREADTH_NOT_USABLE"],
+    )?;
+    match fact.values.get("above_ma50_pct") {
+        Some(value) => Ok(to_f64(*value)),
+        None => missing(
+            "BREADTH_BLANK",
+            fact.codes
+                .get("breadth_blank_reasons")
+                .cloned()
+                .unwrap_or_default(),
+        ),
+    }
+}
+
+/// `fact` (of `capability`) when its capability is `HEALTHY` or `DEGRADED`, else the cause. The
+/// view's quality is the snapshot's `capability_quality` (the host's fill states `MISSING` for a
+/// fact without a capability state, where its own reader said `NOT_USABLE` — a case the truth
+/// view does not produce).
+fn usable_fact<'f>(
+    instrument: &str,
+    fact: Option<&'f FactSnapshot>,
+    capability: &str,
+    absent: &'static str,
+    below: [&'static str; 3],
+) -> Result<&'f FactSnapshot, Missing> {
+    let Some(fact) = fact else {
+        return Err(Missing {
+            code: absent,
+            value: 1,
+            detail: format!("{instrument} has no {capability} fact"),
+        });
+    };
+    match fact.capability_quality {
+        Quality::Healthy | Quality::Degraded => Ok(fact),
+        Quality::Stale => Err(Missing {
+            code: below[0],
+            value: 1,
+            detail: format!("{capability} stale"),
+        }),
+        Quality::Missing => Err(Missing {
+            code: below[1],
+            value: 1,
+            detail: format!("{capability} missing"),
+        }),
+        other => Err(Missing {
+            code: below[2],
+            value: 1,
+            detail: format!("{capability} {:?}", Some(other)),
+        }),
+    }
+}
+
+/// The first number of `text` (`"벤치마크 일봉 180/264"` → 180); `1` without one.
+fn first_number(text: &str) -> i64 {
+    text.split(|c: char| !c.is_ascii_digit())
+        .find(|part| !part.is_empty())
+        .and_then(|part| part.parse().ok())
+        .unwrap_or(1)
+}
+
+/// The fact when its capability is `HEALTHY` — the structure rows' gate (the host's
+/// `view_readings` and `confluence_zones`).
+fn healthy(fact: Option<&FactSnapshot>) -> Option<&FactSnapshot> {
+    fact.filter(|fact| fact.capability_quality == Quality::Healthy)
+}
+
+/// The structure rows (the host's runner `view_readings`, c2 STR-32 §0-2): `trend_d1_hh_hl` /
+/// `trend_w1_hh_hl` of `STRUCTURE.CONFLUENCE` and `tiers_alignment_rank` of `STRUCTURE.TIERS`,
+/// each fact read only when its capability is `HEALTHY`.
+pub fn structure_readings(
+    confluence: Option<&FactSnapshot>,
+    tiers: Option<&FactSnapshot>,
+) -> Vec<(&'static str, Reading)> {
+    let confluence = healthy(confluence);
+    let code = |key: &str| confluence.and_then(|fact| fact.codes.get(key).map(String::as_str));
+    let tiers = healthy(tiers).map(|fact| fact.codes.get(TIERS_ALIGNMENT).map(String::as_str));
+    let trend = |key: &str| -> Reading {
+        match confluence {
+            None => Err(Missing {
+                code: "NO_CONFLUENCE_FACT",
+                value: 1,
+                detail: String::new(),
+            }),
+            Some(_) => hh_hl(code(key)),
+        }
+    };
+    vec![
+        (TREND_D1_HH_HL, trend(TREND_D1)),
+        (TREND_W1_HH_HL, trend(TREND_W1)),
+        (TIERS_ALIGNMENT_RANK, tiers_alignment_rank(tiers)),
+    ]
+}
+
+/// The nearest `STRUCTURE.CONFLUENCE` resistance band's low (`res1_lo`, af 221b3f23) for the
+/// draft's `next_resistance_r` (the host's runner `resistance_above`): `Ok(None)` = the fact
+/// states no band above.
+///
+/// # Errors
+///
+/// `NO_CONFLUENCE_FACT`: no healthy fact.
+pub fn resistance_above(confluence: Option<&FactSnapshot>) -> Result<Option<Price>, &'static str> {
+    let Some(fact) = healthy(confluence) else {
+        return Err("NO_CONFLUENCE_FACT");
+    };
+    Ok(fact.values.get("res1_lo").copied())
+}
+
+/// One `STRUCTURE.CONFLUENCE` band: `(lo, hi, evidence_n, timeframes, hold, inside)` — the hold
+/// score (rule `.7`, [`crate::score_geometry::ZoneHold`]) or why it has none; `inside` = the band
+/// holding the price (`in_*`), whose hold is the kernel's over the pressure down (the host's
+/// `plan::Zone`).
+pub type Zone = (Price, Price, u32, u32, Result<f64, &'static str>, bool);
+
+/// Every `STRUCTURE.CONFLUENCE` band (`in_*`, `sup<k>_*`, `res<k>_*`, k = 1..5) as [`Zone`]s —
+/// the timeframes counted from its `*_tfs` code (`W1+D1+H1` = 3); a band missing a key is left
+/// out (the host's runner `confluence_zones`).
+///
+/// # Errors
+///
+/// `NO_CONFLUENCE_FACT`: no healthy fact.
+pub fn confluence_zones(confluence: Option<&FactSnapshot>) -> Result<Vec<Zone>, &'static str> {
+    let Some(fact) = healthy(confluence) else {
+        return Err("NO_CONFLUENCE_FACT");
+    };
+    let mut prefixes = vec!["in".to_owned()];
+    for k in 1..=5 {
+        prefixes.push(format!("sup{k}"));
+        prefixes.push(format!("res{k}"));
+    }
+    Ok(prefixes
+        .iter()
+        .filter_map(|prefix| {
+            let value = |field: &str| fact.values.get(&format!("{prefix}_{field}")).copied();
+            let (lo, hi, evidence) = (value("lo")?, value("hi")?, value("evidence_n")?);
+            let tfs = fact
+                .codes
+                .get(&format!("{prefix}_tfs"))
+                .map_or(0, |tfs| tfs.split('+').filter(|tf| !tf.is_empty()).count());
+            // af publishes no hold for the band holding the price (it has no side): PB-PULL
+            // buys it as a support, so its hold is the kernel's over the pressure down.
+            let hold = if prefix == "in" {
+                value("strength").and_then(|strength| {
+                    hold_score(
+                        to_f64(strength),
+                        fact.values
+                            .get(HOLD_PRESSURE_DOWN)
+                            .map(|pressure| to_f64(*pressure)),
+                    )
+                })
+            } else {
+                value("hold").map(to_f64)
+            };
+            Some((
+                lo,
+                hi,
+                u32::try_from(evidence.raw()).ok()?,
+                u32::try_from(tfs).ok()?,
+                hold.ok_or("HOLD_PRESSURE_UNSTATED"),
+                prefix == "in",
+            ))
+        })
+        .collect())
+}
+
+/// The draft's rows of the bands around its `E` ([`draft_bands`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DraftBands {
+    /// `next_resistance_r` when a band is above, and the zone at `E`'s three rows — values or
+    /// causes.
+    pub readings: Vec<(&'static str, Reading)>,
+    /// The known states `(id, code, f_ppm)`: [`NO_BAND_ABOVE`] (f = 1), [`NO_BAND_AT_E`] (f = 0).
+    pub states: Vec<(&'static str, &'static str, u32)>,
+    /// Which band `zone_hold_at_e` read: `in_band` · `side_band` (the card records it, rule .7).
+    pub hold_basis: Option<&'static str>,
+}
+
+/// The draft's rows of the bands around its `E` (the host's `plan::score_supply`), `h` its `H`
+/// (`E` when it has none): `next_resistance_r` — the room to `resistance` in R, or the known
+/// state that no band is above (f = 1), never a made-up R — and the zone at `E` within
+/// `(E − H)/2` of `zones`: its evidence, its timeframes and (rule .7, PB-PULL's) its hold, or the
+/// known state that no band lies there (f = 0) for each. The host's guard against a second
+/// producer of these ids goes: the runner never stated them, and the layer is the one producer.
+pub fn draft_bands(
+    e: f64,
+    h: f64,
+    resistance: Result<Option<Price>, &'static str>,
+    zones: &Result<Vec<Zone>, &'static str>,
+) -> DraftBands {
+    let resistance = next_resistance_r(&resistance.map(|band| band.map(to_f64)), e, h);
+    let mut states: Vec<(&'static str, &'static str, u32)> = match &resistance {
+        Ok(None) => vec![(NEXT_RESISTANCE_R, NO_BAND_ABOVE, PPM)],
+        _ => Vec::new(),
+    };
+    let mut readings: Vec<(&'static str, Reading)> = match resistance {
+        Ok(Some(r)) => vec![(NEXT_RESISTANCE_R, Ok(r))],
+        Ok(None) => Vec::new(),
+        Err(missing) => vec![(NEXT_RESISTANCE_R, Err(missing))],
+    };
+    let zone_ids = [ZONE_EVIDENCE_COUNT, ZONE_TIMEFRAME_COUNT, ZONE_HOLD_AT_E];
+    let mut hold_basis = None;
+    match zones {
+        Err(cause) => {
+            for &id in &zone_ids {
+                readings.push((
+                    id,
+                    Err(Missing {
+                        code: cause,
+                        value: 1,
+                        detail: "the level engine's bands".to_owned(),
+                    }),
+                ));
+            }
+        }
+        Ok(bands) => {
+            let bands: Vec<ZoneBand> = bands
+                .iter()
+                .map(|(lo, hi, evidence, tfs, hold, inside)| {
+                    (to_f64(*lo), to_f64(*hi), *evidence, *tfs, *hold, *inside)
+                })
+                .collect();
+            match zone_at(&bands, e, (e - h).max(0.0) / 2.0) {
+                Some((evidence, tfs, hold, inside)) => {
+                    readings.push((ZONE_EVIDENCE_COUNT, Ok(f64::from(evidence))));
+                    readings.push((ZONE_TIMEFRAME_COUNT, Ok(f64::from(tfs))));
+                    hold_basis = Some(if inside { "in_band" } else { "side_band" });
+                    readings.push((
+                        ZONE_HOLD_AT_E,
+                        hold.map_err(|code| Missing {
+                            code,
+                            value: 1,
+                            detail: "the band at E".to_owned(),
+                        }),
+                    ));
+                }
+                None => {
+                    for &id in &zone_ids {
+                        states.push((id, NO_BAND_AT_E, 0));
+                    }
+                }
+            }
+        }
+    }
+    DraftBands {
+        readings,
+        states,
+        hold_basis,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,5 +690,221 @@ mod tests {
             sector_leader_rank(None, Some(0.1), &[]).unwrap_err().code,
             "SECTOR_UNKNOWN"
         );
+    }
+
+    fn snapshot(
+        quality: Quality,
+        values: &[(&str, i64, u8)],
+        codes: &[(&str, &str)],
+    ) -> FactSnapshot {
+        FactSnapshot {
+            capability_quality: quality,
+            occurred_ns: 1,
+            available_ns: 1,
+            values: values
+                .iter()
+                .map(|(key, raw, scale)| {
+                    ((*key).to_owned(), Price::new(*raw, *scale).expect("value"))
+                })
+                .collect(),
+            codes: codes
+                .iter()
+                .map(|(key, code)| ((*key).to_owned(), (*code).to_owned()))
+                .collect(),
+            flags: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// The bucket is volatility first, then the trend; an undecided label says why — the
+    /// benchmark bars held when it counts them — and a fact below `DEGRADED` names its state.
+    #[test]
+    fn the_regime_bucket_reads_volatility_then_the_trend() {
+        let bucket = |quality, volatility, trend| {
+            let fact = snapshot(
+                quality,
+                &[],
+                &[("regime_volatility", volatility), ("regime_trend", trend)],
+            );
+            regime_bucket("KRX:005930", Some(&fact))
+        };
+        assert_eq!(
+            bucket(Quality::Healthy, "panic", "bull"),
+            Ok(REGIME_HIGH_VOL)
+        );
+        assert_eq!(
+            bucket(Quality::Degraded, "calm", "bull"),
+            Ok(REGIME_UPTREND)
+        );
+        assert_eq!(
+            bucket(Quality::Healthy, "normal", "sideways"),
+            Ok(REGIME_RANGE)
+        );
+        assert_eq!(
+            bucket(Quality::Healthy, "normal", "bear"),
+            Ok(REGIME_DOWNTREND)
+        );
+        assert_eq!(
+            bucket(Quality::Healthy, "normal", "벤치마크 일봉 180/264"),
+            Err(("REGIME_BENCHMARK_SHORT", 180))
+        );
+        assert_eq!(
+            bucket(Quality::Healthy, "unknown", "bull"),
+            Err(("REGIME_UNDECIDED", 1))
+        );
+        assert_eq!(
+            bucket(Quality::Stale, "calm", "bull"),
+            Err(("REGIME_STALE", 1))
+        );
+        assert_eq!(
+            bucket(Quality::Conflicted, "calm", "bull"),
+            Err(("REGIME_NOT_USABLE", 1))
+        );
+        assert_eq!(
+            regime_bucket("KRX:005930", None),
+            Err(("NO_REGIME_FACT", 1))
+        );
+    }
+
+    /// The kernel's own cause comes first (the members it held); then the value, or the blank
+    /// reasons.
+    #[test]
+    fn breadth_reads_the_kernels_cause_first() {
+        let short = snapshot(
+            Quality::Healthy,
+            &[("above_ma50_pct", 61_500, 3)],
+            &[(
+                "breadth_cause",
+                "표본 부족: 2026-10-14 등락 집계 종목 20개 미만 (봉 보유 12)",
+            )],
+        );
+        let cause = breadth_reading("KRX:005930", Some(&short)).expect_err("too few");
+        assert_eq!((cause.code, cause.value), ("BREADTH_TOO_FEW_MEMBERS", 12));
+        let read = snapshot(Quality::Degraded, &[("above_ma50_pct", 61_500, 3)], &[]);
+        assert_eq!(breadth_reading("KRX:005930", Some(&read)), Ok(61.5));
+        let blank = snapshot(
+            Quality::Healthy,
+            &[],
+            &[("breadth_blank_reasons", "no members")],
+        );
+        assert_eq!(
+            breadth_reading("KRX:005930", Some(&blank))
+                .expect_err("blank")
+                .code,
+            "BREADTH_BLANK"
+        );
+        assert_eq!(
+            breadth_reading("KRX:005930", None).expect_err("none").code,
+            "NO_BREADTH_FACT"
+        );
+    }
+
+    /// The structure rows read a `HEALTHY` fact only: a degraded confluence is no fact.
+    #[test]
+    fn the_structure_rows_read_healthy_facts_only() {
+        let confluence = snapshot(
+            Quality::Healthy,
+            &[],
+            &[(TREND_D1, "HH_HL"), (TREND_W1, "LH_LL")],
+        );
+        let tiers = snapshot(Quality::Healthy, &[], &[(TIERS_ALIGNMENT, "ALIGNED_UP")]);
+        let rows = structure_readings(Some(&confluence), Some(&tiers));
+        assert_eq!(
+            rows,
+            vec![
+                (TREND_D1_HH_HL, Ok(1.0)),
+                (TREND_W1_HH_HL, Ok(0.0)),
+                (TIERS_ALIGNMENT_RANK, Ok(3.0)),
+            ]
+        );
+        let degraded = snapshot(Quality::Degraded, &[], &[(TREND_D1, "HH_HL")]);
+        let rows = structure_readings(Some(&degraded), None);
+        assert_eq!(
+            rows[0].1.as_ref().expect_err("no fact").code,
+            "NO_CONFLUENCE_FACT"
+        );
+        assert_eq!(
+            rows[2].1.as_ref().expect_err("no fact").code,
+            "NO_TIERS_FACT"
+        );
+    }
+
+    /// The bands around E: a support band within (E − H)/2 is the zone at E with its own hold;
+    /// none there is the known state for each zone row; no band above is the known state of the
+    /// room, a band above its R.
+    #[test]
+    fn the_draft_reads_the_bands_around_its_entry() {
+        let confluence = snapshot(
+            Quality::Healthy,
+            &[
+                ("sup1_lo", 9_800, 0),
+                ("sup1_hi", 9_900, 0),
+                ("sup1_evidence_n", 4, 0),
+                ("sup1_hold", 700, 3),
+                ("res1_lo", 10_600, 0),
+                ("res1_hi", 10_700, 0),
+                ("res1_evidence_n", 2, 0),
+                ("res1_hold", 400, 3),
+            ],
+            &[("sup1_tfs", "W1+D1+H1"), ("res1_tfs", "D1")],
+        );
+        let zones = confluence_zones(Some(&confluence));
+        assert_eq!(zones.as_ref().map(Vec::len), Ok(2));
+        // E 10,000, H 9,800: risk 200, reach 100 — sup1's top 9,900 is 100 away.
+        let bands = draft_bands(
+            10_000.0,
+            9_800.0,
+            resistance_above(Some(&confluence)),
+            &zones,
+        );
+        assert_eq!(
+            bands.readings,
+            vec![
+                (NEXT_RESISTANCE_R, Ok(3.0)),
+                (ZONE_EVIDENCE_COUNT, Ok(4.0)),
+                (ZONE_TIMEFRAME_COUNT, Ok(3.0)),
+                (ZONE_HOLD_AT_E, Ok(0.7)),
+            ]
+        );
+        assert!(bands.states.is_empty());
+        assert_eq!(bands.hold_basis, Some("side_band"));
+        // E 10,300: no band within 100, none above the room's band missing — the states.
+        let none_above = snapshot(
+            Quality::Healthy,
+            &[
+                ("sup1_lo", 9_800, 0),
+                ("sup1_hi", 9_900, 0),
+                ("sup1_evidence_n", 4, 0),
+            ],
+            &[],
+        );
+        let zones = confluence_zones(Some(&none_above));
+        let bands = draft_bands(
+            10_300.0,
+            10_100.0,
+            resistance_above(Some(&none_above)),
+            &zones,
+        );
+        assert!(bands.readings.is_empty(), "{:?}", bands.readings);
+        assert_eq!(
+            bands.states,
+            vec![
+                (NEXT_RESISTANCE_R, NO_BAND_ABOVE, PPM),
+                (ZONE_EVIDENCE_COUNT, NO_BAND_AT_E, 0),
+                (ZONE_TIMEFRAME_COUNT, NO_BAND_AT_E, 0),
+                (ZONE_HOLD_AT_E, NO_BAND_AT_E, 0),
+            ]
+        );
+        // No healthy fact: every row's cause.
+        let bands = draft_bands(
+            10_000.0,
+            9_800.0,
+            resistance_above(None),
+            &confluence_zones(None),
+        );
+        assert!(bands.states.is_empty());
+        assert!(bands.readings.iter().all(
+            |(_, reading)| reading.as_ref().expect_err("no fact").code == "NO_CONFLUENCE_FACT"
+        ));
+        assert_eq!(bands.readings.len(), 4);
     }
 }
