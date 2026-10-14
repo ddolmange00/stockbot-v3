@@ -68,7 +68,8 @@
         if (h.code === 'HUMAN_STOP_REFUSED') return { text: `손절 올림이 거부됨 — ${codeWord(h.cause) ?? '거부'}`, warn: true, tip };
         // 취소 · 정정을 관리가 처리하지 못함(쓰기 펜스 · 순번 소진 등 — de 10-15, 드묾): 주문이 아니라 그 명령이 안 됨.
         if (receipt.kind === 'ORDER_CANCEL' || receipt.kind === 'ORDER_MODIFY') {
-          return { text: `러너가 ${receipt.kind === 'ORDER_CANCEL' ? '취소' : '정정'}를 하지 못함 — ${codeWord(h.cause) ?? codeWord(h.code) ?? '거부'} · 주문은 그대로`, warn: true, tip };
+          // 사람이 풀어야 하는 브레이크로 매수 정정이 취소 전에 거부된 경우도 같다(de 8c04bdf77 — HUMAN_ORDER_BLOCKED, 원주문 그대로).
+          return { text: `러너가 ${receipt.kind === 'ORDER_CANCEL' ? '취소를' : '정정을'} 하지 못함 — ${codeWord(h.cause) ?? codeWord(h.code) ?? '거부'} · 주문은 그대로`, warn: true, tip };
         }
         return { text: `러너가 주문을 내지 않음 — ${codeWord(h.code) ?? '거부'}${codeWord(h.cause) ? ` · ${codeWord(h.cause)}` : ''}`, warn: true, tip };
       case 'ISSUED':
@@ -102,6 +103,14 @@
         // 기한(명령 유효 시간) 안에 러너가 손대지 못함 — 진입 · 추가는 나가지 않았고, 취소 · 정정은 요청되지 않았고, 손절은 그대로.
         return { text: '기한 안에 러너가 처리하지 못해 만료 — 아무것도 바뀌지 않음', warn: true, tip };
       case 'WAITING':
+        if (receipt.kind === 'ORDER_MODIFY' && h.code !== 'MODIFY_REPLACE_REFUSED') {
+          // 매수 정정이 스스로 풀리는 브레이크를 기다림 — 아직 취소를 내지 않아 원주문은 그대로(de 8c04bdf77).
+          return {
+            text: `정정 대기 — 아직 원주문을 취소하지 않음(그대로): ${codeWord(h.cause) ?? '브레이크'} 풀리기를 기다림 · 시한 안에 풀리지 않으면 정정하지 않음`,
+            warn: false,
+            tip,
+          };
+        }
         if (h.code === 'MODIFY_REPLACE_REFUSED') {
           // 정정의 새 주문이 스스로 풀리는 브레이크를 기다린다 — 원주문은 이미 취소됐다(de 10-15).
           const brake = innerCause(h.cause);
