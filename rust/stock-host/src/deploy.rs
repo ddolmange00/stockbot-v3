@@ -3301,6 +3301,34 @@ fn live_identity(operator: &OperatorFile) -> Result<Option<String>> {
     )))
 }
 
+/// The broker view's token cache under the repository root — its default
+/// (`stock_broker_toss::auth::TOKEN_CACHE_REL`; the renderer passes it no
+/// `--token-cache-dir`).
+pub const BROKER_VIEW_TOKEN_CACHE_REL: &str = "data/state/toss_token";
+
+/// A `[[live]]` account naming the broker view's env file shares its client
+/// id, and Toss keeps one token per client id: it must name the broker view's
+/// token cache, or the two would take each other's token (safety audit MED).
+/// Accounts sharing one env file among themselves are held to one cache by
+/// `live_config::validated_live`.
+fn live_token_caches(operator: &OperatorFile) -> Result<()> {
+    let Some(reader) = &operator.broker_view else {
+        return Ok(());
+    };
+    let shared = operator.paths.repo.join(BROKER_VIEW_TOKEN_CACHE_REL);
+    for live in &operator.live {
+        if live.env_file == reader.env_file && live.token_cache_dir.as_ref() != Some(&shared) {
+            return Err(refuse(format!(
+                "[[live]] {} names the broker view's env file (one client id): its \
+                 token_cache_dir must be the broker view's, {}",
+                live.account_id,
+                shared.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Whether `sid` is a numeric Windows SID (`S-1-…`).
 fn numeric_sid(sid: &str) -> bool {
     sid.strip_prefix("S-1-").is_some_and(|rest| {
@@ -3372,6 +3400,7 @@ fn generate(operator: OperatorFile, now_ns: i64, staged: bool) -> Result<Generat
     if let Some(live) = live_identity(&operator)? {
         warnings.push(live);
     }
+    live_token_caches(&operator)?;
     if !operator.paper.is_empty() {
         warnings.push(format!(
             "[[paper]] declared: stock-execd.exe must be the kis-paper-order build \

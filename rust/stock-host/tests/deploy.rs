@@ -2560,6 +2560,32 @@ fn the_live_tables_need_the_isolated_identity_and_turn_nothing_on() {
         );
     }
 
+    // Safety audit MED: a live account on the broker view's env file shares its
+    // client id, so its token, only through the broker view's cache.
+    let broker_env = world.root.0.join("toss-credentials").join("toss.env");
+    let shared_env = live.replace(
+        &format!(
+            "env_file = '{}'",
+            world
+                .root
+                .0
+                .join("live-credentials")
+                .join("toss.env")
+                .display()
+        ),
+        &format!("env_file = '{}'", broker_env.display()),
+    );
+    assert_ne!(
+        shared_env, live,
+        "the live entry names the broker view's env file"
+    );
+    let error = init(
+        "operator-live-shared-client.toml",
+        text.clone() + &shared_env,
+    )
+    .expect_err("another token cache for one client id");
+    assert!(error.to_string().contains("token_cache_dir"), "{error}");
+
     let generated =
         init("operator-live.toml", text + &live).unwrap_or_else(|error| panic!("{error}"));
     assert!(

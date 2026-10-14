@@ -35,7 +35,11 @@
 //! named, the opening and the two caps at one money scale, the per-order cap
 //! within the daily, every period positive and the buffer inside (0, 100 %).
 //! Two accounts may name one env file: one Toss 종합매매 account trades KR and
-//! US, and its one client id shares one token through the cache file.
+//! US, and its one client id shares one token through the cache file — so
+//! accounts naming one env file must each name a `token_cache_dir`, the same
+//! one (safety audit MED: two caches, or none, would have each issue its own
+//! token and Toss keeps one per client id). One naming the broker view's env
+//! file must name the broker view's cache (`deploy`, which knows it).
 //!
 //! The declaration is the deployment's half of the live lock
 //! (`ApprovalEvidence::enable_trading`, with the order sender built); the
@@ -255,6 +259,17 @@ pub fn validated_live(
         }
         if live.approved_by.trim().is_empty() {
             return Err(refuse("live config: a live account names no approver"));
+        }
+        // One env file = one client id = one token: shared through one cache.
+        if declared.iter().any(|other| {
+            other.account_id != live.account_id
+                && other.env_file == live.env_file
+                && (live.token_cache_dir.is_none() || other.token_cache_dir != live.token_cache_dir)
+        }) {
+            return Err(refuse(
+                "live config: accounts naming one env_file share its client id: each must name \
+                 a token_cache_dir, the same one",
+            ));
         }
         let scale = live.opening_cash.scale();
         if live.opening_cash.raw() < 0
@@ -1148,6 +1163,71 @@ mod tests {
         let taken = BTreeSet::new();
         let markets: BTreeSet<&str> = ["KR"].into();
         assert!(validated_live(vec![decl(), decl()], &taken, &markets).is_err());
+    }
+
+    /// The broker view's cache the renderer holds a shared client id to is the
+    /// client's own default.
+    #[cfg(feature = "toss-live")]
+    #[test]
+    fn the_broker_views_token_cache_is_the_clients_default() {
+        assert_eq!(
+            crate::deploy::BROKER_VIEW_TOKEN_CACHE_REL,
+            stock_broker_toss::auth::TOKEN_CACHE_REL
+        );
+    }
+
+    /// Safety audit MED: two accounts on one env file share one client id and
+    /// so one token — only through one named cache.
+    #[test]
+    fn accounts_sharing_an_env_file_share_one_token_cache() {
+        let taken = BTreeSet::new();
+        let markets: BTreeSet<&str> = ["KR", "US"].into();
+        let cache = |dir: Option<&str>| dir.map(PathBuf::from);
+        let us = |token_cache_dir| LiveVenueDecl {
+            account_id: "US-LIVE-1".to_string(),
+            market: MarketId::Us,
+            currency: "USD".to_string(),
+            token_cache_dir,
+            ..decl()
+        };
+        let kr = |token_cache_dir| LiveVenueDecl {
+            token_cache_dir,
+            ..decl()
+        };
+        let shared = if cfg!(windows) {
+            "C:/stock/data/state/toss_token"
+        } else {
+            "/stock/data/state/toss_token"
+        };
+        let other = if cfg!(windows) {
+            "C:/stock/data/state/other"
+        } else {
+            "/stock/data/state/other"
+        };
+        for (why, pair) in [
+            ("no cache at all", vec![kr(None), us(None)]),
+            (
+                "one without a cache",
+                vec![kr(cache(Some(shared))), us(None)],
+            ),
+            (
+                "two caches",
+                vec![kr(cache(Some(shared))), us(cache(Some(other)))],
+            ),
+        ] {
+            assert!(
+                validated_live(pair, &taken, &markets).is_err(),
+                "must be refused: {why}"
+            );
+        }
+        assert!(
+            validated_live(
+                vec![kr(cache(Some(shared))), us(cache(Some(shared)))],
+                &taken,
+                &markets
+            )
+            .is_ok()
+        );
     }
 
     /// Every key is required: the token cache's explicit `null` included.
