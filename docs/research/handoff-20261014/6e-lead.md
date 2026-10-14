@@ -29,6 +29,8 @@
 
 - **3차 검수 결과(10-15 01:xx, 9ae7dba49)**: 전송은 fail-closed, 재검수 지적은 닫힘(채택 1건 부분). **HIGH-1** 매도 때 줄인 백업 손절이 되돌아오지 않음(backup_holds_sell 의 `?` 조기 반환 + committed_sells 무기한) → 전량 청산 거절·재진입 때 백업 없음 — 실거래 켜기 전 필수. MED-1 정정 422/분실 뒤 우리 옛 조건주문이 고아 · MED-2 목록 한 번 누락 = 중복 조건주문 · MED-3 킬이 venue 의 걸린 매수를 취소 안 함 + reap 취소가 가득 찬 링크에서 틱 전체 거부. LOW-1 30억 코드가 manage 에서 사라짐(무한 재계획) · LOW-2 바인딩 파일 삭제 = 조용한 재바인딩 · LOW-3 위조 상태 파일로 ReconcileOpen 우회(이미 신뢰된 주체만) · LOW-4 OFF 동안 계획이 일 한도를 씀 · LOW-5 US 일 한도가 KST 날짜(계약대로, 정민님 알림). 미확인: 토스 목록 일관성·WATCHING 조건주문의 매도가능 수량 점유·정정 422 뒤 상태(스펙 없음 — ON 뒤 실측). **수정**: venue 쪽 = 리드 coder 새 worktree `C:\t\6e-livefix`(wk/6e-livefix: HIGH-1·MED-1·MED-2·MED-3 venue 킬 스윕·LOW-2·LOW-5 주석) · de = MED-3 reap 취소 보류·LOW-1·LOW-4.
 
+- **자동매매 분석 페이지(84 4d36c5c1f, §9-6)**: ui.runtime_live_book.v1 `/api/v1/runtime/live-book?account=` — 실거래 lot(장부·개입 상태) 대 토스 스냅숏 대조(MATCH·QTY_DIFFERS·BOOK_ONLY·BROKER_ONLY), 주문·체결 대조, 수수료 대조, 손익(런타임 실현·미실현, 토스 FIFO 는 앱 매매까지 섞여 이름 붙은 공백), 종목별 백업 손절. 설치 확인: 데스크 계정이 `state\live-execd\` 읽기 가능 · 브로커 뷰와 실거래 execd 의 계좌 지문 일치(작업 중 — 다르면 ACCOUNT_MISMATCH). 판단 표(G13)만 de 메모리 뒤.
+
 ## 0-2. 실거래·수동 주문 트랙 (정민님 14:5x, STAGE-BOUNDARIES §9)
 - 짓기만, 켜기는 정민님(ON = 계좌별 LIVE_ENABLE 승인 이벤트). 근거 = 토스 Open API 공식 스펙 `docs/research/2026-10-14-toss-openapi/`(b7bf93ca2).
 - 배정: 리드 서브에이전트 ① `stock-broker-toss` crate(C:\t\6e-toss, wk/6e-toss — broker-view 의 토스 OAuth·요율을 이 crate 로 모음, 주문은 feature `order-submit`) ② execd 통합(C:\t\6e-livex, wk/6e-livex — venue 일반화·승인 증거 소비·집행 세대 8→9·토스 BrokerAdapter·별도 실거래 execd 인스턴스·`[[live]]`·브로커 백업 손절) · de = 사람 명령 evaluate(NEW_ENTRY·ADD·REDUCE·EXIT·LIVE_ENABLE·LIVE_DISABLE)·사람 lot(V4 축·stop_line·HUMAN_TP)·승인 이벤트 생산자 · 84 = 주문 팝업(종목분석 화면 위 접고 펴는 창, 차트 선)·명령 표면 확장·자동매매 페이지 ON 패널.
