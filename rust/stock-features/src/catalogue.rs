@@ -471,7 +471,7 @@ pub const CATALOGUE: &[ColumnSpec] = &[
         Kernel,
         "bars_d1",
         &[],
-        "the close leg of SE::x_broken: a D1 bar begun after ready closed under X less the buffer (close·10⁴ < X·(10⁴−b))",
+        "discovery's close leg: a D1 bar begun after ready closed under X less the buffer on X's scale (close·10⁴ < X·(10⁴−b))",
     ),
     col(
         "after_breakout_now",
@@ -479,7 +479,7 @@ pub const CATALOGUE: &[ColumnSpec] = &[
         Kernel,
         "bars_d1",
         &[],
-        "scan::after_breakout(setup, timing, E, detected_ns, D1 bars) over the bars completed now",
+        "breakout_confirmed(E, detected_ns, D1 bars completed now); the PB-BRK pair is the definition's",
     ),
     col(
         "after_breakout_at_ready",
@@ -487,7 +487,7 @@ pub const CATALOGUE: &[ColumnSpec] = &[
         Kernel,
         "bars_d1",
         &[],
-        "scan::after_breakout over the D1 bars completed by ready_ns",
+        "breakout_confirmed over the D1 bars ended by ready_ns; the PB-BRK pair is the definition's",
     ),
     col(
         "trigger_break_first",
