@@ -665,7 +665,9 @@ fn the_symbol_master_dataset_is_registered() {
             // RPT-N1: the SEC XBRL facts the US statements are made from.
             "sec_facts",
             // RPT-N3: the analysts' consensus.
-            "consensus"
+            "consensus",
+            // RPT-N5: who holds and trades the shares.
+            "ownership"
         ]
     );
     schema::check_schema_version("symbol_master", schema::SYMBOL_MASTER_V1)
