@@ -550,7 +550,8 @@ pub const INTRADAY_VOLUME_PARTIAL: &str = "INTRADAY_VOLUME_PARTIAL";
 /// The timings judged intraday (module doc, "Intraday setups").
 pub const INTRADAY_TIMINGS: [setups::Timing; 2] =
     [setups::Timing::LineCross, setups::Timing::LimitAtLine];
-/// No time-of-day RVOL before this far into the session (as the runner's `rvol_tod`, `[U]`).
+/// No time-of-day RVOL before this far into the session (as the feature layer's
+/// `score_inputs::rvol_tod`, `[U]`).
 pub const TOD_OPENING_FLOOR_NS: i64 = 5 * 60 * 1_000_000_000;
 
 /// Whether `hit` is on the judged day's WATCH list (module doc, "Setups"), with its `(E −
