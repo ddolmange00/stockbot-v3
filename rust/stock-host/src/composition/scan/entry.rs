@@ -11,7 +11,8 @@
 //!            mom_arm, mom_fire, mom_x_broken), the session RVOL, the chase record
 //! guards     each candidate's three guards on its EvalInput (super::assemble: a bar field, a
 //!            fact, the breakout geometry, the kernels' cells through kernel_slot) →
-//!            evaluate_entry; a refusal refuses the package (EVAL_REFUSED), never a verdict
+//!            evaluate_entry; a refusal is that candidate's data wait (EVAL_REFUSED), never
+//!            a verdict
 //! machine    the entry table over the verdicts (entry_invalidate, entry_can_arm,
 //!            entry_can_trigger: an undecidable verdict holds the row, the data wait), the
 //!            readiness (entry_required_ready), the markers (entry_fire_held,
@@ -24,8 +25,14 @@
 //! did — a setup input on a package whose rule or scope names no pair (`SETUP_PAIR_UNKNOWN`), a
 //! scenario or a package without its invalidation line, hard stop, buffer, cushion or anchor
 //! (`SETUP_SCENARIO_INCOMPLETE`, `MOM_SCENARIO_INCOMPLETE`), a V2 pair without a setup playbook
-//! (`PLAYBOOK_UNKNOWN`) (lead 6e 10-14 ⑤). A kernel's refusal of one candidate's numbers is that
-//! candidate's: its cell is undecidable, its slot `MISSING` (§7 F-7). A lane the bar store cannot
+//! (`PLAYBOOK_UNKNOWN`) (lead 6e 10-14 ⑤). A refusal of one candidate's numbers is that
+//! candidate's (§7 F-7: one candidate's error never blinds the others): a kernel's leaves its cell
+//! undecidable and its slot `MISSING`; the guard VM's (`evaluate_entry`'s `SCALE_OVERFLOW`, a
+//! scale its comparison cannot reach) is its data wait, `DATA_NOT_READY` with the refusal as the
+//! condition and `UNSUPPORTED` the quality — the value is there, the guard cannot use it. The
+//! guard VM's other refusals at evaluation are the package's configuration (an input typed
+//! otherwise than its guard reads it, programs not of the entry): `EVAL_REFUSED`, the package not
+//! ready for the view. A lane the bar store cannot
 //! serve reads empty for the feature layer; the bound lane still refuses `BAR_STORE_UNFIT`
 //! (`super::own_bar`).
 
@@ -48,7 +55,7 @@ use stock_judge::machines::{Entry, EntryState as Step};
 use stock_judge::{Cell, Decisions, Machine, Outcome};
 use stock_provider::orchestrator::health::worse_of;
 use stock_runtime::no_trade::NoTradeReason;
-use stock_strategy::eval::{EntryDecision, InputSlot, Value, Verdict, evaluate_entry};
+use stock_strategy::eval::{EntryDecision, EvalError, InputSlot, Value, Verdict, evaluate_entry};
 use stock_strategy::ir::NormalizedCapabilityRequirement;
 use stock_strategy::lifecycle::{CandidateRecord, ScenarioFactory};
 use stock_strategy::playbook::{self, Playbook};
@@ -123,9 +130,9 @@ enum FamilyRead {
 pub(in crate::composition) struct CandidateCtx {
     /// What the feature layer reads of it.
     subject: Subject,
-    /// Its guards' decision; `None` while the package's required capabilities are blocked:
-    /// nothing is evaluated then (`super`'s step 6).
-    decision: Option<EntryDecision>,
+    /// Its guards' decision, or why there is none: the package's required capabilities blocked
+    /// (nothing evaluated, `super`'s step 6), the guards refusing its numbers (`EVAL_REFUSED`).
+    decision: Result<EntryDecision, String>,
     /// The blocked required capabilities (`super`'s condition); `None` = none blocked.
     blocked: Option<String>,
     /// The Family gate on the view.
@@ -188,13 +195,10 @@ impl judge::Family for CandidateCtx {
     }
 }
 
-/// A guard's verdict as a column: an undecidable one names its inputs (the table holds its row:
-/// the data wait).
+/// A guard's verdict as a column: an undecidable one names its inputs, no decision its reason
+/// (the table holds its row: the data wait).
 fn verdict(ctx: &CandidateCtx, pick: fn(&EntryDecision) -> &Verdict) -> Cell<bool> {
-    let decision = ctx
-        .decision
-        .as_ref()
-        .ok_or_else(|| NOT_EVALUATED.to_owned())?;
+    let decision = ctx.decision.as_ref().map_err(Clone::clone)?;
     match pick(decision) {
         Verdict::True => Ok(true),
         Verdict::False => Ok(false),
@@ -629,7 +633,8 @@ pub(super) fn hold_pressed(
 
 /// One candidate's guards, evaluated (`super`'s step 7).
 struct Evaluated {
-    decision: EntryDecision,
+    /// The decision, or the guards' refusal (`EVAL_REFUSED: …`).
+    decision: Result<EntryDecision, String>,
     /// The worst slot quality.
     slot_quality: Quality,
     /// The entry verdict's records its slots read.
@@ -686,9 +691,13 @@ pub(super) fn plan_decisions(
         };
         let (input, slot_quality, read_records) =
             super::assemble(package, guards, record, context, &read.judgement, &kernels)?;
-        // A refusal is never a verdict: the package is not ready for the view.
-        let decision = evaluate_entry(&package.ir.entry, &guards.programs, &input)
-            .map_err(|error| refused("EVAL_REFUSED", error))?;
+        // A refusal is never a verdict: of the candidate's numbers, its data wait (§7 F-7); of
+        // the package's configuration, the package's.
+        let decision = match evaluate_entry(&package.ir.entry, &guards.programs, &input) {
+            Ok(decision) => Ok(decision),
+            Err(error) if numbers_refused(&error) => Err(format!("EVAL_REFUSED: {error}")),
+            Err(error) => return Err(refused("EVAL_REFUSED", error)),
+        };
         evaluated.push(Some(Evaluated {
             decision,
             slot_quality,
@@ -706,9 +715,10 @@ pub(super) fn plan_decisions(
         .zip(&holds)
         .map(|((subject, evaluated), hold)| CandidateCtx {
             subject,
-            decision: evaluated
-                .as_ref()
-                .map(|evaluated| evaluated.decision.clone()),
+            decision: evaluated.as_ref().map_or_else(
+                || Err(NOT_EVALUATED.to_owned()),
+                |evaluated| evaluated.decision.clone(),
+            ),
             blocked: blocked.as_ref().map(|(_, condition)| condition.clone()),
             family,
             hold_acts: hold.acts,
@@ -756,6 +766,16 @@ pub(super) fn plan_decisions(
         plans.push((record.id().clone(), plan));
     }
     Ok(plans)
+}
+
+/// Whether the guard VM refused the candidate's numbers — a comparison whose common scale leaves
+/// `i64` (`SCALE_OVERFLOW`), in whichever guard — rather than the package's configuration.
+fn numbers_refused(error: &EvalError) -> bool {
+    match error {
+        EvalError::InGuard { error, .. } => numbers_refused(error),
+        EvalError::ScaleOverflow { .. } => true,
+        _ => false,
+    }
 }
 
 /// The package's blocked required capabilities on the view (`super`'s step 6, "Readiness"): the
@@ -884,24 +904,39 @@ fn plan_one(
         }
         chain => (None, chain, from),
     };
-    let decision = &evaluated.decision;
     let finish = match last {
-        // A guard undecidable: the data wait, its inputs the condition; nothing moves.
+        // A guard undecidable, or refusing the candidate's numbers: the data wait; nothing moves.
         Outcome::Unjudged { .. } => {
             moves.push((at, at));
-            let reasons = decision.undecidable_reasons();
+            let (quality, condition) = match &evaluated.decision {
+                Ok(decision) => {
+                    let reasons = decision.undecidable_reasons();
+                    (
+                        undecidable_quality(&reasons),
+                        undecidable_condition(&reasons),
+                    )
+                }
+                Err(refusal) => (
+                    worse_of(evaluated.slot_quality, Quality::Unsupported),
+                    refusal.clone(),
+                ),
+            };
             waiting(
                 package,
                 record,
                 context,
                 read,
                 (NoTradeReason::DataNotReady, None),
-                undecidable_quality(&reasons),
-                undecidable_condition(&reasons),
+                quality,
+                condition,
                 &evaluated.records,
             )?
         }
         Outcome::Decided(row) => {
+            let decision = evaluated
+                .decision
+                .as_ref()
+                .map_err(|_| internal("an entry row decided over refused guards"))?;
             let next = domain_state(row.next);
             match row.row.as_str() {
                 INVALIDATE => {

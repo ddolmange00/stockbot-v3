@@ -296,10 +296,14 @@
 //!
 //! A view is planned before anything changes. Expiries are planned first and
 //! apply whatever else happens. A refusal while planning one package's
-//! decisions — guards refusing to evaluate, a bar store unfit for the package,
-//! a pin, row or step a constructor refuses — discards that package's
-//! decisions for the view and answers `PackageNotReady`; the other packages
-//! proceed. A caller error (an instant mismatch, a superseded view, a sequence
+//! decisions — a configuration it cannot trade on, guards refusing an input
+//! typed otherwise than they read it, a bar store unfit for the package, a pin,
+//! row or move a constructor refuses — discards that package's decisions for
+//! the view and answers `PackageNotReady`; the other packages proceed. Guards
+//! refusing one candidate's numbers (`SCALE_OVERFLOW`: a scale the comparison
+//! cannot reach) are that candidate's `DATA_NOT_READY` — condition
+//! `EVAL_REFUSED: …`, quality `UNSUPPORTED` — and never its package's (§7 F-7:
+//! one candidate's error never blinds the others). A caller error (an instant mismatch, a superseded view, a sequence
 //! regression) or an exhausted sequence refuses the whole view with nothing
 //! applied — for [`ScanRuntime::on_views`], the whole batch.
 //!
