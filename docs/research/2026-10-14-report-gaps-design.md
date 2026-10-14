@@ -310,12 +310,23 @@ US:
   - 빈 표의 원인: `RISK_SECTION_NO_ITEMS`(문서·절을 이름 대고 그 글을 인용), `RISK_FACTORS_STALE`(받기 창 — 증권신고서 365일·사업보고서 456일·10-K 550일 — 밖의 공시만 있음, 마지막 문서·날짜를 씀), `RISK_FACTORS_NOT_AVAILABLE`(그 시점까지 공시된 것 없음), `RISK_FACTORS_NOT_FETCHED`(범위 밖·다음 수집), `RISK_FACTORS_UNREADABLE`.
   - 배치 `report-layout.2026-10-15.1`: 구분 열을 넣고 표 제목을 고쳤습니다.
 
-**N8 `segments.v1`·`relations.v1`**
-- kr-relations 의 Python 표 해석(매출처·매입처)을 Rust `stock-filings dart-relations` 로 옮깁니다. relations.v1 은 이미 있는 계약에 `source=dart_business` 로 씁니다.
-- segments.v1 은 bbb04af6 초안(29열)을 이 브랜치에 가져와 컴파일 가능한 형태로 마칩니다:
-  - KR: 사업보고서 부문 표
-  - US: inline XBRL 차원 사실 — 지금 심층 분석 `segment_facts` 의 원천과 같은 4개 filing
-- kr-relations 브랜치 소유(그 세션)와 겹치지 않게 리드가 정해 주세요. → **결정 필요 ④**: 8f 가 가져와 마무리할지.
+**N8 `segments.v1`·`relations.v1`** — 회사가 공시한 부문 실적과 거래처 (구현 — a72ed1053 · df24350ab · 79eb6db8e · 2e0a711e9 · 95f86d459 · 리포트; 리드 결정 ④, 10-15 시장 전체)
+- 계약: `segments.v1`(bbb04af6a 를 stock-py 없이 가져옴, 계약 항목 `arrow.segments`, KNOWN·골든 포함). `relations.v1` 은 있던 계약에 `source=dart_business_table` 로 씁니다.
+- KR 받기 `stock-filings dart-business` — **시장 전체**(리드 10-15):
+  - list.json 을 corp_code 없이 분기 창(3개월 상한)으로, 사업보고서(A001)·최종본·Y/K/N, 1년 3개월 뒤까지. 끝난 지 7일 지난 분기의 목록은 `bizlist_<YYYYQn>_<cls>` 로 두고 다시 묻지 않습니다.
+  - 회사마다 최신 사업보고서를 최신 접수부터, 캐시에 `bizdoc_<rcept_no>` 가 없을 때만 document.xml 을 받습니다. 저장은 잘라 낸 조각만: II. 사업의 내용 2–4절, 모든 파일의 부문 XBRL 표 묶음, 표지. 같은 문서의 위험관리 절은 `riskdoc_<rcept_no>` 로도 둡니다(dart-risk 가 다시 받지 않음). 회사마다 무엇이 있었는지는 작은 `bizcorp_<corp_code>`(`relations_kr::Kept`)로 둡니다 — 리포트가 빈칸 원인을 한 번의 작은 읽기로 압니다.
+  - 실행마다 상한: 호출 600·수신 600 MB(기본). 닿지 못한 회사는 다음 실행으로. 실행마다 받은 바이트를 정확히 기록합니다.
+  - 캐시 버킷: `bizdoc` 1024 · `riskdoc` 256(쓰기는 버킷 통째 다시 쓰기라 16개면 20건마다 수백 MB). 생산자는 버킷 하나씩 읽습니다(`provider_cache::entries`).
+  - 첫 회 추정: 회사 ≈ 2,660(corp_code 있는 KR 종목). 호출 ≈ 2,660 문서 + 목록 ≈ 45 + 고유번호 1 ≈ 2,706 → 하루 600 호출이면 **5회(5일)**. 바이트: 문서 zip 이 평균 1 MB 이하면 호출이 먼저 걸림(zip 크기는 미측정 — 압축 해제 XML 중앙값 2.26 MB·p90 7.2 MB, 저장 문서 42건 실측; 첫 실행 기록으로 확정). 저장(조각)은 문서당 ≈ 200 KB(고정자료 6건) → ≈ 0.5 GB.
+- KR 거래처 `relations --market KR`(stock-analysis `relations_kr`): kr-relations 의 Python 규칙(`dart_business_tables`·`dart_business_relations`)을 그대로 옮김. II. 2–4절만 읽습니다(전체 II 를 읽으면 스왑 표의 은행이 공급사로 잡힘). 고정자료 4건(LG전자·디엘이앤씨·로킷헬스케어·지투파워)의 추출·정규화가 Python 결과와 같습니다(파서 표지만 다름). 상대 = DART 고유번호 사전의 정확한 정규화 이름 → 상장이면 접수일의 심볼 마스터 id. 익명(`A사`)은 `anonymous:`.
+- KR 부문 `segments --market KR`(`segments_kr`): 영업부문 주석의 XBRL 태그(ACODE·ACONTEXT·ADECIMAL·ANEGATED) — 연결/별도 축 필수, SegmentsAxis 필수, 조정 축은 OperatingSegmentsMember 만. 추적 계정 11개. 같은 값의 반복은 하나, 다른 값의 반복은 버림. 저장 사업보고서 42건 중 주 문서에 부문 태그가 있는 것 14건.
+- US 부문 `segments --market US`(`segments_us`): sec-10k 가 받는 10-K 의 inline XBRL — 사업 부문·제품/서비스·지역 축, 추적 계정 10개, 받는 김에 `segment_facts` 로 같이 저장. US 는 sec-10k 범위(관심·요청 종목). Apple 실측: 부문 매출 15·영업이익 15·원가 15, 제품 매출 21, 지역 9.
+- US 거래처는 있는 `sampoq_sc`(Sampoq, 10-K 의 제3자 언어 모델 추출, 품질 DEGRADED, CC BY 4.0) 그대로입니다. 10-K Item 1 고객 집중을 직접 읽는 1차 경로는 다음 항목.
+- 작업 `business_reports`(19:00 KST): dart-business → relations → segments → risk-factors(KR).
+- 리포트:
+  - `segments`: 연결 먼저, 매출이 있는 최신 회계연도, 축 하나(KR 영업부문, US 사업 부문 → 제품 → 지역), 매출·영업이익 계정은 가장 많은 부문이 쓴 것(`segments_lake::REVENUE`·`OPERATING_PROFIT`). 영업이익이 있는 부문이 둘 이상이면 그 부문들만(LG 처럼 매출을 다른 부문 목록으로 한 번 더 적는 주석). 매출 큰 순 12개. 비중 = 부문 매출 합계 대비(내부거래 포함 가능 — 주석에 씀), YoY = 같은 부문 전년, 이익률 = 부문 영업이익 / 매출. 시장 통화가 아니면 칸을 비우고 원인을 씀.
+  - `relations`: 회사 자신의 공시(src = 그 종목)만, 최신 공시의 거래처, 고객 먼저·비중 큰 순 12곳. KR 등급 A(사업보고서 표, 비중은 공시가 한 거래처에 한 값을 적었을 때만). US 등급 B — 모든 항목·주석에 Sampoq 출처 표기·`THIRD_PARTY_EXTRACTION`·품질.
+  - 빈 표의 원인(정확히): `SEGMENTS_NOT_FETCHED`/`RELATIONS_NOT_FETCHED`(고유번호 없음·수집이 아직 안 닿음·1년 3개월 안 보고서 없음 / US 10-K 범위 밖), `*_NOT_AVAILABLE`(받아 둔 최신 보고서가 그 시점 뒤 접수), `SEGMENTS_UNTAGGED`(부문 태그 표 없음 — KR 보고서·US 10-K 이름을 댐), `SEGMENTS_NOT_EXTRACTED`(태그 표는 있으나 행 없음), `SEGMENTS_NO_REVENUE`, `SEGMENTS_CURRENCY`(칸), `RELATIONS_SECTION_NOT_FOUND`, `RELATIONS_NONE_STATED`, `RELATIONS_NOT_IN_SOURCE`(US), `*_UNREADABLE`. 옛 `SEGMENTS_NOT_PRODUCED`·`RELATIONS_NOT_PRODUCED` 은 없어짐.
 
 **순서 (제안)**
 N3 → N7 → N5(KR) → N4 → N6 → N8. N3·N4 가 리포트 빈칸이 가장 많고, N7 은 칸 둘입니다.
