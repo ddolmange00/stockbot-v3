@@ -121,7 +121,8 @@ impl Taxonomy {
 
     /// The Korean name of the declared sector whose screener label is `label`.
     pub fn us_sector_name(&self, label: &str) -> Option<&str> {
-        self.us_sector(label.trim()).map(|i| self.sectors[i].name.as_str())
+        self.us_sector(label.trim())
+            .map(|i| self.sectors[i].name.as_str())
     }
 
     /// The Korean name of a NASDAQ screener industry label (the screener pads some labels

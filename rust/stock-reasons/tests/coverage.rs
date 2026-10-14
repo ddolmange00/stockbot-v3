@@ -9,10 +9,12 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use stock_reasons::{out_of_scope, Reason};
+use stock_reasons::{Reason, out_of_scope};
 
 fn research(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/research").join(name)
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/research")
+        .join(name)
 }
 
 /// RFC 4180 records (quoted fields may hold commas, quotes and newlines).
@@ -63,10 +65,16 @@ fn csv_field(text: &str) -> String {
 
 #[test]
 fn every_inventory_string_has_a_place() {
-    let inventory = std::fs::read_to_string(research("2026-10-14-reason-code-inventory.csv")).expect("inventory");
+    let inventory = std::fs::read_to_string(research("2026-10-14-reason-code-inventory.csv"))
+        .expect("inventory");
     let rows = parse_csv(&inventory);
     let header = &rows[0];
-    let col = |name: &str| header.iter().position(|h| h == name).unwrap_or_else(|| panic!("inventory column {name}"));
+    let col = |name: &str| {
+        header
+            .iter()
+            .position(|h| h == name)
+            .unwrap_or_else(|| panic!("inventory column {name}"))
+    };
     let (c_code, c_file, c_line) = (col("code"), col("file"), col("line"));
 
     let mut as_code: BTreeMap<&str, Vec<String>> = BTreeMap::new();
@@ -84,7 +92,13 @@ fn every_inventory_string_has_a_place() {
     let mut unmapped = Vec::new();
     for row in &rows[1..] {
         let code = row[c_code].as_str();
-        let hits: Vec<String> = as_code.get(code).into_iter().flatten().chain(as_alias.get(code).into_iter().flatten()).cloned().collect();
+        let hits: Vec<String> = as_code
+            .get(code)
+            .into_iter()
+            .flatten()
+            .chain(as_alias.get(code).into_iter().flatten())
+            .cloned()
+            .collect();
         let verdict = if as_code.contains_key(code) {
             "code"
         } else if as_alias.contains_key(code) {
@@ -95,7 +109,11 @@ fn every_inventory_string_has_a_place() {
             unmapped.push(code.to_owned());
             "unmapped"
         };
-        let why = if verdict == "out_of_scope" { oos[code] } else { "" };
+        let why = if verdict == "out_of_scope" {
+            oos[code]
+        } else {
+            ""
+        };
         let site = format!("{}:{}", row[c_file], row[c_line]);
         let fields = [code, site.as_str(), verdict, hits.join("|").as_str(), why].map(csv_field);
         mapping.push_str(&fields.join(","));
@@ -106,18 +124,35 @@ fn every_inventory_string_has_a_place() {
     if std::env::var_os("STOCK_REASONS_UPDATE").is_some() {
         std::fs::write(&path, &mapping).expect("write the mapping");
     } else {
-        let committed = std::fs::read_to_string(&path).expect("the mapping exists (STOCK_REASONS_UPDATE=1 writes it)");
-        assert_eq!(committed.replace("\r\n", "\n"), mapping, "reason-code-mapping.csv is stale — rerun with STOCK_REASONS_UPDATE=1");
+        let committed = std::fs::read_to_string(&path)
+            .expect("the mapping exists (STOCK_REASONS_UPDATE=1 writes it)");
+        assert_eq!(
+            committed.replace("\r\n", "\n"),
+            mapping,
+            "reason-code-mapping.csv is stale — rerun with STOCK_REASONS_UPDATE=1"
+        );
     }
     unmapped.sort();
     unmapped.dedup();
-    assert!(unmapped.is_empty(), "{} inventory strings have no place (code, alias or _out_of_scope.toml): {:?}", unmapped.len(), unmapped);
+    assert!(
+        unmapped.is_empty(),
+        "{} inventory strings have no place (code, alias or _out_of_scope.toml): {:?}",
+        unmapped.len(),
+        unmapped
+    );
 }
 
 #[test]
 fn csv_reader_reads_quoted_fields() {
     let rows = parse_csv("a,b\n\"x, y\",\"he said \"\"hi\"\"\"\n\"multi\nline\",z\n");
-    assert_eq!(rows, vec![vec!["a", "b"], vec!["x, y", "he said \"hi\""], vec!["multi\nline", "z"]]);
+    assert_eq!(
+        rows,
+        vec![
+            vec!["a", "b"],
+            vec!["x, y", "he said \"hi\""],
+            vec!["multi\nline", "z"]
+        ]
+    );
     assert_eq!(csv_field("x, y"), "\"x, y\"");
     assert_eq!(csv_field("plain"), "plain");
 }

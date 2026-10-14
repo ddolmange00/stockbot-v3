@@ -1399,8 +1399,7 @@ fn identity_json(doc: &Doc<'_>) -> Value {
 }
 
 /// Why the head has no US Korean names when the declared mapping is absent.
-const TAXONOMY_ABSENT: &str =
-    "선언 매핑 파일 없음(config/atlas_taxonomy.v1.json) — 미장 섹터·세부 업종의 한국어 이름을 정할 수 없음";
+const TAXONOMY_ABSENT: &str = "선언 매핑 파일 없음(config/atlas_taxonomy.v1.json) — 미장 섹터·세부 업종의 한국어 이름을 정할 수 없음";
 
 /// One watched taxonomy slot per repository root.
 type TaxonomySlots = std::sync::Mutex<BTreeMap<std::path::PathBuf, Watched<Taxonomy>>>;
@@ -1435,7 +1434,9 @@ fn sector_names(root: &Path, market: &str, head: &mut Map<String, Value>) -> Opt
         }
         return None;
     }
-    let mut slots = taxonomy_slots().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut slots = taxonomy_slots()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let slot = slots
         .entry(root.to_path_buf())
         .or_insert_with(|| Watched::new("atlas_taxonomy", "config/atlas_taxonomy.v1.json"));
@@ -1446,11 +1447,19 @@ fn sector_names(root: &Path, market: &str, head: &mut Map<String, Value>) -> Opt
     let names = [
         (
             "sector_name",
-            sector.as_deref().map(|l| (l, tax.and_then(|t| t.us_sector_name(l)), "섹터(sectors)")),
+            sector
+                .as_deref()
+                .map(|l| (l, tax.and_then(|t| t.us_sector_name(l)), "섹터(sectors)")),
         ),
         (
             "industry_name",
-            industry.as_deref().map(|l| (l, tax.and_then(|t| t.us_industry_name(l)), "세부 업종(us_industries)")),
+            industry.as_deref().map(|l| {
+                (
+                    l,
+                    tax.and_then(|t| t.us_industry_name(l)),
+                    "세부 업종(us_industries)",
+                )
+            }),
         ),
     ];
     for (key, found) in names {
@@ -1465,7 +1474,9 @@ fn sector_names(root: &Path, market: &str, head: &mut Map<String, Value>) -> Opt
                         "읽지 못함",
                     ),
                     None => blank::unjudgeable(
-                        format!("선언 매핑 {list} 에 스크리너 이름 {l} 이 없음 — 스크리너 이름 그대로 보임"),
+                        format!(
+                            "선언 매핑 {list} 에 스크리너 이름 {l} 이 없음 — 스크리너 이름 그대로 보임"
+                        ),
                         "config/atlas_taxonomy.v1.json",
                         "선언 없음",
                     ),
@@ -1473,7 +1484,9 @@ fn sector_names(root: &Path, market: &str, head: &mut Map<String, Value>) -> Opt
             ),
             None => (
                 Value::Null,
-                Some(blank::not_applicable("스크리너 분류가 비어 이름도 없음(그 칸의 사유 참조)")),
+                Some(blank::not_applicable(
+                    "스크리너 분류가 비어 이름도 없음(그 칸의 사유 참조)",
+                )),
             ),
         };
         if let Some(why) = why {

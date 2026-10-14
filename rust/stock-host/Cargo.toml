@@ -94,6 +94,9 @@ stock-strategy = { path = "../stock-strategy" }
 stock-data = { path = "../stock-data" }
 stock-execution = { path = "../stock-execution" }
 stock-position = { path = "../stock-position" }
+# The reason-code registry (STAGE-BOUNDARIES §5): the judgment layer's code catalogue the host
+# hands to the table loader, the desk dictionary, and the closed no-trade list the surface pins.
+stock-reasons = { path = "../stock-reasons" }
 # Stage-1 analysis of every instrument (plan/UI.md §19): the overview reads its lake rows.
 stock-analysis = { path = "../stock-analysis" }
 # The runner's DAT-24 inputs resolve their tickers through the committed

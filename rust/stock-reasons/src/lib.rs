@@ -498,10 +498,36 @@ pub struct ReasonDoc {
 pub fn registry_document() -> RegistryDocument {
     RegistryDocument {
         schema: DOCUMENT_SCHEMA,
-        owners: Owner::ALL.iter().map(|o| OwnerDoc { id: o.id(), ko: o.ko() }).collect(),
-        families: FAMILIES.iter().map(|f| FamilyDoc { id: f.id, ko: f.ko, detail: f.detail }).collect(),
-        inputs: INPUTS.iter().map(|i| InputDoc { id: i.id, ko: i.ko, source: i.source.to_vec() }).collect(),
-        fields: FIELDS.iter().map(|(path, owner)| FieldDoc { path, owner: owner.id() }).collect(),
+        owners: Owner::ALL
+            .iter()
+            .map(|o| OwnerDoc {
+                id: o.id(),
+                ko: o.ko(),
+            })
+            .collect(),
+        families: FAMILIES
+            .iter()
+            .map(|f| FamilyDoc {
+                id: f.id,
+                ko: f.ko,
+                detail: f.detail,
+            })
+            .collect(),
+        inputs: INPUTS
+            .iter()
+            .map(|i| InputDoc {
+                id: i.id,
+                ko: i.ko,
+                source: i.source.to_vec(),
+            })
+            .collect(),
+        fields: FIELDS
+            .iter()
+            .map(|(path, owner)| FieldDoc {
+                path,
+                owner: owner.id(),
+            })
+            .collect(),
         reasons: ENTRIES
             .iter()
             .map(|e| ReasonDoc {
@@ -516,13 +542,21 @@ pub fn registry_document() -> RegistryDocument {
                 input: e.input,
                 measure: e.measure.iter().map(|m| m.id()).collect(),
                 evidence: e.evidence.to_vec(),
-                args: e.args.iter().map(|(name, ty)| ArgDoc { name, ty }).collect(),
+                args: e
+                    .args
+                    .iter()
+                    .map(|(name, ty)| ArgDoc { name, ty })
+                    .collect(),
                 aliases: e.aliases.to_vec(),
                 same_as: e.same_as,
                 distinct: e.distinct,
                 markets: e.markets.to_vec(),
                 market_note: e.market_note,
-                retired: e.retired.map(|r| RetiredDoc { since: r.since, by: r.by, why: r.why }),
+                retired: e.retired.map(|r| RetiredDoc {
+                    since: r.since,
+                    by: r.by,
+                    why: r.why,
+                }),
                 legacy: e.legacy,
             })
             .collect(),
