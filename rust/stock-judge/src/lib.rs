@@ -40,6 +40,7 @@
 
 pub mod action;
 pub mod catalogue;
+pub mod columns;
 pub mod compose;
 pub mod decide;
 pub mod error;
@@ -53,6 +54,7 @@ pub mod tableset;
 
 pub use action::{Action, Verb};
 pub use catalogue::{Catalogue, CatalogueBuilder, CodeCatalogue, NameKind, UnknownMeaning};
+pub use columns::{Cell, MatrixInputBuilder};
 pub use compose::{
     ComposeOrder, Decided, LotPlan, MachineDecisions, PlannedAdd, PlannedRaise, PlannedSell,
     RaiseContext, RevisionKind, RowRef, Settled, check_sets, compose_add, machine_states, settle,

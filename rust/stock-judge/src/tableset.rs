@@ -183,6 +183,12 @@ impl TableSet {
         Ok(set)
     }
 
+    /// The shipped set against the reason registry (`stock_reasons::Registry`): what the host
+    /// boots on.
+    pub fn shipped() -> Result<TableSet, JudgeError> {
+        TableSet::load(&stock_reasons::Registry)
+    }
+
     fn tables(&self) -> [Loaded<'_>; 15] {
         [
             loaded(&self.arbitration),
