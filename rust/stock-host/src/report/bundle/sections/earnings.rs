@@ -729,8 +729,9 @@ fn estimate_cells(
     cells
 }
 
-/// The consensus now: target prices, firms and opinions, and the fiscal years' estimates with
-/// their history (N3).
+/// The consensus and its history (N3): the fiscal years' estimates; the target prices, the
+/// firms and the opinion counts — KR from the kept KIS opinions (`consensus.v1` TARGET), US the
+/// stored analysis's targets and the provider's monthly counts.
 fn consensus(b: &mut Builder, s: &Sources, periods: &[PeriodRow]) {
     let unit = currency(s.market);
     let Ok(doc) = &s.doc else {
@@ -738,12 +739,6 @@ fn consensus(b: &mut Builder, s: &Sources, periods: &[PeriodRow]) {
         return;
     };
     let at = doc_at(s);
-    let history = || {
-        Err(cause(
-            HISTORY_NOT_PRODUCED,
-            "전망치 as-of 이력(consensus.v1, N3)이 아직 없음",
-        ))
-    };
     let mut rows = Vec::new();
     let mut known = 0;
     for spec in [
@@ -761,81 +756,178 @@ fn consensus(b: &mut Builder, s: &Sources, periods: &[PeriodRow]) {
         known += usize::from(cells[0].is_ok());
         rows.push(row(spec.0, spec.1, cells));
     }
+    // The targets, the firms and the opinion counts: where the KR opinions are kept
+    // (consensus.v1 TARGET), every column from each firm's latest opinion of the
+    // [`RECENCY_DAYS`] up to that column's day (by the day it was issued); else the stored
+    // analysis's now, without history.
+    let day = i32::try_from(s.as_of_ns.div_euclid(86_400_000_000_000)).unwrap_or(i32::MAX);
+    let kept: Vec<&consensus_rows::ConsensusRow> = match &s.consensus {
+        Ok(rows) => consensus_rows::as_of(rows, s.as_of_ns)
+            .into_iter()
+            .filter(|row| row.kind == ConsensusKind::Target)
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    let on: Vec<KeptDay> = COLUMNS
+        .iter()
+        .map(|(_, back)| kept_on(&kept, day - back))
+        .collect();
+    let not_a_rate = || Err(cause("NOT_APPLICABLE", "의견 수에는 변화율을 쓰지 않음"));
     for (rid, key, label) in [
         ("target_price_avg", "target_price_avg", "목표가 평균"),
         ("target_price_high", "target_price_high", "목표가 최고"),
         ("target_price_low", "target_price_low", "목표가 최저"),
+        ("firms", "target_firm_count", "목표가 제시 증권사 수"),
     ] {
-        let now = doc_number(doc, &["consensus", key])
-            .and_then(|v| {
-                b.number(Num {
-                    id: format!("CON-{}-NOW", rid.to_ascii_uppercase()),
-                    input: "consensus",
-                    label: label.into(),
-                    value: v,
-                    unit,
-                    decimals: price_decimals(s.market),
-                    grade: Grade::B,
-                    source: "증권사 컨센서스 (저장 분석)".into(),
-                    available_ns: at,
+        let count = rid == "firms";
+        let row_label = if count { "증권사 수" } else { label };
+        if kept.is_empty() {
+            let now = doc_number(doc, &["consensus", key])
+                .or_else(|| doc_number(doc, &["consensus", "firm_count"]).filter(|_| count))
+                .and_then(|v| {
+                    b.number(Num {
+                        id: format!("CON-{}-NOW", rid.to_ascii_uppercase()),
+                        input: "consensus",
+                        label: label.into(),
+                        value: v,
+                        unit: if count { Unit::Count } else { unit },
+                        decimals: if count { 0 } else { price_decimals(s.market) },
+                        grade: Grade::B,
+                        source: "증권사 컨센서스 (저장 분석)".into(),
+                        available_ns: at,
+                    })
                 })
+                .ok_or_else(|| cause("CONSENSUS_MISSING", format!("{label} 없음")));
+            known += usize::from(now.is_ok());
+            let mut cells = vec![now];
+            cells.extend((0..3).map(|_| target_history(s)));
+            cells.push(if count {
+                not_a_rate()
+            } else {
+                target_history(s)
+            });
+            rows.push(row(rid, row_label, cells));
+            continue;
+        }
+        let mut cells: Vec<Result<String, Cause>> = COLUMNS
+            .iter()
+            .zip(&on)
+            .map(|((col, back), kept_day)| match kept_day.targets {
+                Some(targets) => b
+                    .number(Num {
+                        id: format!("CON-{}-{col}", rid.to_ascii_uppercase()),
+                        input: "consensus",
+                        label: if count {
+                            format!(
+                                "{label} ({} 기준 · {RECENCY_DAYS}일 안 증권사별 최근 의견)",
+                                stock_analysis::time::date_label(day - back)
+                            )
+                        } else {
+                            format!(
+                                "{label} ({} 기준 · 증권사 {}곳의 {RECENCY_DAYS}일 안 최근 목표가)",
+                                stock_analysis::time::date_label(day - back),
+                                targets.firms
+                            )
+                        },
+                        value: targets.of(rid),
+                        unit: if count { Unit::Count } else { unit },
+                        decimals: if count { 0 } else { price_decimals(s.market) },
+                        grade: Grade::B,
+                        source: KEPT_SOURCE.into(),
+                        available_ns: kept_day.available_ns,
+                    })
+                    .ok_or_else(|| cause("NOT_COMPUTABLE", label.to_owned())),
+                None => Err(cause(
+                    "CONSENSUS_NOT_OBSERVED",
+                    format!(
+                        "{label} — {} 까지 {RECENCY_DAYS}일 안에 목표가를 낸 증권사 없음",
+                        stock_analysis::time::date_label(day - back)
+                    ),
+                )),
             })
-            .ok_or_else(|| cause("CONSENSUS_MISSING", format!("{label} 없음")));
-        known += usize::from(now.is_ok());
-        let mut cells = vec![now];
-        cells.extend((0..4).map(|_| history()));
-        rows.push(row(rid, label, cells));
+            .collect();
+        known += usize::from(cells[0].is_ok());
+        cells.push(if count {
+            not_a_rate()
+        } else {
+            match (on[0].targets, on[2].targets) {
+                (Some(now), Some(before)) if before.of(rid) > 0.0 => b
+                    .number(Num {
+                        id: format!("CON-{}-CHG-M1", rid.to_ascii_uppercase()),
+                        input: "consensus",
+                        label: format!("{label} 1개월 변화율"),
+                        value: (now.of(rid) / before.of(rid) - 1.0) * 100.0,
+                        unit: Unit::Pct,
+                        decimals: 1,
+                        grade: Grade::A,
+                        source: "코드 계산 (현재 ÷ 1개월 전 − 1)".into(),
+                        available_ns: on[0].available_ns.max(on[2].available_ns),
+                    })
+                    .ok_or_else(|| cause("NOT_COMPUTABLE", format!("{label} 1개월 변화율"))),
+                _ => Err(cause(
+                    "CONSENSUS_NOT_OBSERVED",
+                    format!("{label} — 현재 또는 1개월 전 목표가가 없어 변화율 없음"),
+                )),
+            }
+        });
+        rows.push(row(rid, row_label, cells));
     }
-    let firms = doc_number(doc, &["consensus", "target_firm_count"])
-        .or_else(|| doc_number(doc, &["consensus", "firm_count"]))
-        .and_then(|v| {
-            b.number(Num {
-                id: "CON-FIRMS-NOW".into(),
-                input: "consensus",
-                label: "목표가 제시 증권사 수".into(),
-                value: v,
-                unit: Unit::Count,
-                decimals: 0,
-                grade: Grade::B,
-                source: "증권사 컨센서스 (저장 분석)".into(),
-                available_ns: at,
-            })
-        })
-        .ok_or_else(|| cause("CONSENSUS_MISSING", "증권사 수 없음"));
-    known += usize::from(firms.is_ok());
-    let not_a_rate = || Err(cause("NOT_APPLICABLE", "의견 수에는 변화율을 쓰지 않음"));
-    rows.push(row(
-        "firms",
-        "증권사 수",
-        vec![firms, history(), history(), history(), not_a_rate()],
-    ));
-    // Opinion counts: US = the provider's monthly recommendation counts (their own history);
-    // KR = each firm's latest opinion in the stored window.
-    let counts = opinion_counts(doc);
+    // Opinion counts: KR kept = each firm's latest opinion on each column's day (above); US = the
+    // provider's monthly recommendation counts (their own history); else each firm's latest
+    // opinion in the stored analysis's window.
+    let counts = if kept.is_empty() {
+        opinion_counts(doc)
+    } else {
+        Counts::Kept(on.clone())
+    };
     for (rid, label) in [
         ("buy", "매수 의견"),
         ("hold", "중립 의견"),
         ("sell", "매도 의견"),
     ] {
         let mut cells = Vec::new();
-        for (col, back) in [("NOW", 0usize), ("W1", usize::MAX), ("M1", 1), ("M3", 3)] {
+        for (i, (col, back)) in [("NOW", 0usize), ("W1", usize::MAX), ("M1", 1), ("M3", 3)]
+            .into_iter()
+            .enumerate()
+        {
             let value = match (&counts, back) {
+                (Counts::Kept(on), _) => on[i]
+                    .opinions
+                    .map(|c| {
+                        (
+                            format!(
+                                "{label} ({} 기준 · {RECENCY_DAYS}일 안 증권사별 최근 의견)",
+                                stock_analysis::time::date_label(day - COLUMNS[i].1)
+                            ),
+                            c.of(rid),
+                            on[i].available_ns,
+                        )
+                    })
+                    .ok_or_else(|| {
+                        cause(
+                            "CONSENSUS_NOT_OBSERVED",
+                            format!(
+                                "{label} — {} 까지 {RECENCY_DAYS}일 안에 의견을 낸 증권사 없음",
+                                stock_analysis::time::date_label(day - COLUMNS[i].1)
+                            ),
+                        )
+                    }),
                 (_, usize::MAX) => Err(cause(
                     "NOT_APPLICABLE",
                     "의견 수 원천은 주 단위 이력이 없음 (월 단위)",
                 )),
                 (Counts::Monthly(months), back) => months
                     .get(back)
-                    .map(|(period, c)| (format!("{label} ({period})"), c.of(rid)))
+                    .map(|(period, c)| (format!("{label} ({period})"), c.of(rid), at))
                     .ok_or_else(|| cause(HISTORY_NOT_PRODUCED, format!("{back}개월 전 집계 없음"))),
-                (Counts::Latest(c), 0) => Ok((label.to_owned(), c.of(rid))),
+                (Counts::Latest(c), 0) => Ok((label.to_owned(), c.of(rid), at)),
                 (Counts::Latest(_), _) => Err(cause(
                     HISTORY_NOT_PRODUCED,
                     "증권사 의견의 as-of 이력(consensus.v1, N3)이 아직 없음",
                 )),
                 (Counts::None(c), _) => Err(c.clone()),
             };
-            cells.push(value.and_then(|(text, n)| {
+            cells.push(value.and_then(|(text, n, available_ns)| {
                 b.number(Num {
                     id: format!("CON-{}-{col}", rid.to_ascii_uppercase()),
                     input: "consensus",
@@ -845,10 +937,11 @@ fn consensus(b: &mut Builder, s: &Sources, periods: &[PeriodRow]) {
                     decimals: 0,
                     grade: Grade::B,
                     source: match &counts {
+                        Counts::Kept(_) => KEPT_SOURCE.into(),
                         Counts::Monthly(_) => "증권사 투자의견 월별 집계 (Finnhub)".into(),
                         _ => "증권사별 최근 투자의견 (저장 분석 opinions)".into(),
                     },
-                    available_ns: at,
+                    available_ns,
                 })
                 .ok_or_else(|| cause("NOT_COMPUTABLE", label.to_owned()))
             }));
@@ -883,8 +976,104 @@ fn consensus(b: &mut Builder, s: &Sources, periods: &[PeriodRow]) {
     ));
 }
 
+/// The consensus table's history columns: (cell id suffix, days back).
+const COLUMNS: [(&str, i32); 4] = [("NOW", 0), ("W1", 7), ("M1", 30), ("M3", 90)];
+
+/// The days a firm's latest opinion stays current — the stored analysis's rule
+/// (`stockbot/shared/contracts/company_analysis.py` `CONSENSUS_TARGET_RECENCY_WINDOW_DAYS`: an
+/// older target is a record of its day, not the consensus now).
+const RECENCY_DAYS: i32 = 180;
+
+/// The source line of the kept KR opinions' cells.
+const KEPT_SOURCE: &str = "KIS 종목투자의견 (증권사별 최근 의견, 발표일 기준)";
+
+/// Why a stored-analysis consensus row has no history column.
+fn target_history(s: &Sources) -> Result<String, Cause> {
+    Err(cause(
+        HISTORY_NOT_PRODUCED,
+        match s.market {
+            stock_domain::market::MarketId::Kr => {
+                "목표가 이력 없음 — KIS 종목투자의견 보관(stock-filings kis-consensus → stock-analysis consensus --market KR) 전"
+            }
+            _ => "목표가 이력 원천 없음 — 저장 분석의 현재 목표가만 있음",
+        },
+    ))
+}
+
+/// The firms' targets on a day ([`kept_on`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Targets {
+    avg: f64,
+    high: f64,
+    low: f64,
+    firms: usize,
+}
+
+impl Targets {
+    /// The value of a target row (`target_price_*`, `firms`).
+    fn of(self, row: &str) -> f64 {
+        match row {
+            "target_price_high" => self.high,
+            "target_price_low" => self.low,
+            "firms" => self.firms as f64,
+            _ => self.avg,
+        }
+    }
+}
+
+/// The kept opinions on a day.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct KeptDay {
+    /// Over the firms whose latest opinion states a target; `None` without one.
+    targets: Option<Targets>,
+    /// The firms' latest rated opinions; `None` without one.
+    opinions: Option<OpinionCount>,
+    /// The latest receipt of the opinions read.
+    available_ns: i64,
+}
+
+/// The kept opinions (`kept` = TARGET rows already available) on `day` (Date32): each firm's
+/// latest opinion issued in the [`RECENCY_DAYS`] up to it — the stored analysis's rule, so a
+/// firm whose latest opinion has no target counts in no target.
+fn kept_on(kept: &[&consensus_rows::ConsensusRow], day: i32) -> KeptDay {
+    let mut latest: BTreeMap<&str, &consensus_rows::ConsensusRow> = BTreeMap::new();
+    for row in kept {
+        let Some(firm) = row.firm.as_deref() else {
+            continue;
+        };
+        if row.observed_on > day || row.observed_on < day - RECENCY_DAYS {
+            continue;
+        }
+        if latest.get(firm).is_none_or(|held| {
+            (row.observed_on, row.available_at_ns) > (held.observed_on, held.available_at_ns)
+        }) {
+            latest.insert(firm, row);
+        }
+    }
+    let values: Vec<f64> = latest.values().filter_map(|row| row.value).collect();
+    let mut opinions = OpinionCount::default();
+    let mut rated = false;
+    for text in latest.values().filter_map(|row| row.text.as_deref()) {
+        rated |= opinions.add(text);
+    }
+    KeptDay {
+        targets: (!values.is_empty()).then(|| Targets {
+            avg: values.iter().sum::<f64>() / values.len() as f64,
+            high: values.iter().copied().fold(f64::MIN, f64::max),
+            low: values.iter().copied().fold(f64::MAX, f64::min),
+            firms: values.len(),
+        }),
+        opinions: rated.then_some(opinions),
+        available_ns: latest
+            .values()
+            .map(|row| row.available_at_ns)
+            .max()
+            .unwrap_or(0),
+    }
+}
+
 /// Buy / hold / sell counts.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct OpinionCount {
     buy: u32,
     hold: u32,
@@ -899,9 +1088,43 @@ impl OpinionCount {
             _ => self.sell,
         }
     }
+
+    /// Counts a firm's opinion in its own words (KIS `invt_opnn`: BUY, 매수, Trading Buy,
+    /// 비중확대, 중립, Hold, ...); an unrated one is not counted (false).
+    fn add(&mut self, opinion: &str) -> bool {
+        let o = opinion.trim().to_uppercase();
+        let has = |words: &[&str]| words.iter().any(|w| o.contains(w));
+        if o.is_empty() || has(&["NOT RATED", "N/R", "투자의견없음", "없음"]) || o == "NR" {
+            return false;
+        }
+        if has(&[
+            "UNDERPERFORM",
+            "UNDERWEIGHT",
+            "SELL",
+            "REDUCE",
+            "매도",
+            "비중축소",
+        ]) {
+            self.sell += 1;
+        } else if has(&[
+            "BUY",
+            "OUTPERFORM",
+            "OVERWEIGHT",
+            "ACCUMULATE",
+            "매수",
+            "비중확대",
+        ]) {
+            self.buy += 1;
+        } else {
+            self.hold += 1;
+        }
+        true
+    }
 }
 
 enum Counts {
+    /// The kept KR opinions on the columns' days ([`COLUMNS`]).
+    Kept(Vec<KeptDay>),
     /// Newest month first: (period, counts).
     Monthly(Vec<(String, OpinionCount)>),
     /// The latest opinion of each firm.
@@ -946,36 +1169,95 @@ fn opinion_counts(doc: &serde_json::Map<String, Value>) -> Counts {
     if latest.is_empty() {
         return Counts::None(cause("CONSENSUS_MISSING", "저장 분석에 증권사 의견이 없음"));
     }
-    // The firms' own words (KIS `invt_opnn`: BUY, 매수, Trading Buy, 비중확대, 중립, Hold, ...);
-    // an unrated firm is not counted.
     let mut c = OpinionCount::default();
     for (_, opinion) in latest.values() {
-        let o = opinion.trim().to_uppercase();
-        let has = |words: &[&str]| words.iter().any(|w| o.contains(w));
-        if has(&["NOT RATED", "N/R", "투자의견없음", "없음"]) || o == "NR" {
-            continue;
-        }
-        if has(&[
-            "UNDERPERFORM",
-            "UNDERWEIGHT",
-            "SELL",
-            "REDUCE",
-            "매도",
-            "비중축소",
-        ]) {
-            c.sell += 1;
-        } else if has(&[
-            "BUY",
-            "OUTPERFORM",
-            "OVERWEIGHT",
-            "ACCUMULATE",
-            "매수",
-            "비중확대",
-        ]) {
-            c.buy += 1;
-        } else {
-            c.hold += 1;
-        }
+        c.add(opinion);
     }
     Counts::Latest(c)
+}
+
+#[cfg(test)]
+mod tests {
+    use stock_analysis::consensus::{ConsensusRow, Kind};
+
+    use super::{KeptDay, OpinionCount, Targets, kept_on};
+
+    fn d(text: &str) -> i32 {
+        stock_analysis::time::parse_date(text).expect("a date")
+    }
+
+    fn opinion(day: &str, firm: &str, target: Option<f64>, text: &str, seen: i64) -> ConsensusRow {
+        ConsensusRow {
+            instrument_id: "005930".into(),
+            market: "KR".into(),
+            kind: Kind::Target,
+            period_kind: None,
+            period_end: None,
+            metric: "target_price".into(),
+            stat: "VALUE".into(),
+            firm: Some(firm.into()),
+            value: target,
+            text: Some(text.into()),
+            observed_on: d(day),
+            available_at_ns: seen,
+            source_id: "kis_invest_opinion".into(),
+            source_revision: "opinions_005930".into(),
+            currency: target.map(|_| "KRW".into()),
+            rule_version: "t".into(),
+            computed_at_ns: 0,
+        }
+    }
+
+    /// Each firm's latest opinion of the 180 days up to the day (the first day included): a
+    /// firm's newer opinion replaces its older one, one without a target leaves the firm out of
+    /// the targets, an unrated one out of the counts; an older day reads the opinions as they
+    /// stood then.
+    #[test]
+    fn the_kept_opinions_read_each_firms_latest_of_the_window() {
+        let rows = [
+            opinion("2026-09-01", "A증권", Some(90_000.0), "매수", 20),
+            opinion("2026-10-10", "A증권", Some(100_000.0), "BUY", 50),
+            opinion("2026-08-01", "B증권", Some(80_000.0), "중립", 15),
+            opinion("2026-10-01", "B증권", None, "Not Rated", 40),
+            opinion("2026-04-17", "C증권", Some(70_000.0), "매도", 10),
+            opinion("2026-04-16", "D증권", Some(60_000.0), "Trading Buy", 5),
+            opinion("2026-10-15", "E증권", Some(1.0), "매수", 60),
+        ];
+        let kept: Vec<&ConsensusRow> = rows.iter().collect();
+        assert_eq!(
+            kept_on(&kept, d("2026-10-14")),
+            KeptDay {
+                targets: Some(Targets {
+                    avg: 85_000.0,
+                    high: 100_000.0,
+                    low: 70_000.0,
+                    firms: 2
+                }),
+                opinions: Some(OpinionCount {
+                    buy: 1,
+                    hold: 0,
+                    sell: 1
+                }),
+                available_ns: 50,
+            }
+        );
+        assert_eq!(
+            kept_on(&kept, d("2026-09-14")),
+            KeptDay {
+                targets: Some(Targets {
+                    avg: 75_000.0,
+                    high: 90_000.0,
+                    low: 60_000.0,
+                    firms: 4
+                }),
+                opinions: Some(OpinionCount {
+                    buy: 2,
+                    hold: 1,
+                    sell: 1
+                }),
+                available_ns: 20,
+            }
+        );
+        assert_eq!(kept_on(&kept, d("2025-01-01")), KeptDay::default());
+    }
 }

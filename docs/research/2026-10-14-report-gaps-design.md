@@ -229,9 +229,11 @@ US:
 **N3 `consensus.v1`** — 한 행 = 종목 × 관찰일 × 항목.
 - 항목: `ESTIMATE`(회계기간 · 계정 · 평균/최고/최저/증권사 수), `TARGET`(증권사 · 목표가 · 의견 · 직전 의견), `RECOMMENDATION`(US 월별 매수/중립/매도 수), `SURPRISE`(분기 · 실적 · 발표 직전 컨센서스 · 차이율).
 - KR:
-  - `stock-filings kis-consensus` 가 FHKST663300C0(+663400C0)·HHKST668300C0 를 종목마다 하루 1회 받습니다. 키는 `KIS_QUOTE_*` 이고 원문은 provider_cache `source=kis kind=consensus` 에 둡니다.
-  - 의견 행은 각 의견의 `stck_bsop_date` 가 관찰일입니다. 365일 창이라 목표가·의견 이력은 첫날부터 1년치가 있습니다.
-  - 추정실적 `dataN` 의미는 설치 때 실응답 1건으로 확정한 뒤 열 매핑을 고정합니다. 그전까지 행을 쓰지 않습니다.
+  - (구현 — 리드 승인 ①②③) `stock-filings kis-consensus` 가 FHKST663300C0 종목투자의견을 종목마다 하루 1회, 1년 창으로 받습니다. 예약은 장 마감 뒤입니다. 키는 데이터용(`KIS_QUOTE_2_*` 가 있으면 그쪽, 없으면 `KIS_QUOTE_*`), 토큰은 수집기 공유 캐시, 페이싱은 `KisRest` 규칙입니다. 회원사별 TR(663400C0)은 뺐습니다(③).
+  - 원문은 provider_cache `source=kis kind=opinions` 의 `opinions_<code>` 한 건입니다. 그 종목에서 본 의견 행의 합집합이고, 행마다 `first_seen_at_ns`(이 시스템이 처음 본 시각 = available_at)를 붙입니다. 읽을 때마다 새 행만 더하므로 크기가 의견 수를 따릅니다(날마다 1년치 원문을 복사하면 하루 수십 MB 씩 늘어 버렸습니다).
+  - `stock-analysis consensus --market KR` 이 TARGET 행(증권사 · 목표가 · 의견, 관찰일 = 의견의 `stck_bsop_date`)을 씁니다.
+  - 리포트의 목표가 평균·최고·최저 · 증권사 수 · 매수/중립/매도 수는 현재·1주·1개월·3개월 전 칸을 그날까지 180일 안 증권사별 최근 의견으로 채웁니다. 저장 분석의 `CONSENSUS_TARGET_RECENCY_WINDOW_DAYS` 규칙 그대로이며, 최근 의견에 목표가가 없는 증권사는 목표가 통계에서 빠집니다.
+  - 추정실적(HHKST668300C0)은 새로 받지 않고 open-data 의 features `kr_est` 를 다시 씁니다(①). `dataN` 열 의미는 설치 때 실응답 1건으로 확정한 뒤 고정하고, 그전까지 ESTIMATE 행을 쓰지 않습니다. dt 라벨이 숫자가 아니면 `kis_symbol_observe` 에 원문 보존 한 줄을 더합니다(남음).
   - KR 서프라이즈 = 잠정실적(공정공시) 접수 시각 직전 관찰일의 컨센서스 대비입니다. 잠정 수치는 dart_document_metrics 의 잠정실적 파서 결과(filing_documents)를 읽습니다.
 - US:
   - ESTIMATE·수정 추이는 `events.v1` alpha_vantage 원문을 읽기만 합니다(새 호출 없음).
