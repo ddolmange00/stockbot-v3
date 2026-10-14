@@ -11,10 +11,16 @@
 //! reconciled against it. An answer that was lost — a create, a modify, a
 //! cancel, a `404` of either — is never read as "gone": inside a create key's
 //! window the same create is asked again; otherwise only the list, received
-//! after the write settled, decides — one of our kind standing on the symbol is
-//! adopted, none clears the row, several go to an operator. A create is never
-//! made while the list shows one of our kind standing on the symbol that the
-//! ledger does not know.
+//! after the write settled, decides — the one standing on the symbol that is
+//! exactly the ledger row (our shape for certain, its shares, its trigger) is
+//! adopted, none clears the row, several go to an operator (re-audit 5: a lost
+//! answer never adopts a conditional by shape alone — the owner's own manual
+//! one would then be modified or cancelled). A create is never made while the
+//! list shows one of our kind standing on the symbol that the ledger does not
+//! know. At the boot's reconcile every conditional of our kind on a symbol with
+//! no ledger row and no live lot is stated for an operator
+//! ([`BackupOutcome::Foreign`]) and never touched: an order this venue did not
+//! place is never modified or cancelled.
 //!
 //! Before our own `SELL` on a symbol, the conditional is reduced to what the
 //! `SELL` leaves (`[U]` a `WATCHING` conditional reserves sellable quantity —
@@ -46,6 +52,9 @@ pub const BACKUP_SELL_HOLD_NS: i64 = 5 * 1_000_000_000;
 /// The prefix of an escalation for a conditional of our kind standing on a
 /// guarded symbol that the ledger does not know: never created beside.
 pub const BACKUP_STOP_ORPHAN: &str = "BACKUP_STOP_ORPHAN";
+/// The prefix of an operator notice for a conditional of our kind this venue
+/// did not place (re-audit 5): never modified or cancelled.
+pub const BACKUP_STOP_FOREIGN: &str = "BACKUP_STOP_FOREIGN";
 
 impl BackupState {
     /// The ledger spelling.
@@ -150,6 +159,19 @@ impl TossLiveVenue {
                 item.active && item.ours_shape && item.symbol.eq_ignore_ascii_case(symbol)
             })
             .collect()
+    }
+
+    /// Whether `item` is exactly what `row` states (re-audit 5): standing, our
+    /// shape for certain, the symbol, the shares and the trigger.
+    fn exactly(item: &TossConditional, row: &BackupStop) -> bool {
+        item.active
+            && item.shape_certain
+            && item.symbol.eq_ignore_ascii_case(&row.symbol)
+            && item.quantity.to_fixed(row.qty.scale()) == Some(row.qty)
+            && item
+                .trigger
+                .and_then(|trigger| trigger.to_fixed(row.trigger.scale()))
+                == Some(row.trigger)
     }
 
     /// The symbol `instrument` trades under here.
@@ -558,6 +580,41 @@ impl TossLiveVenue {
                 self.ledger_fault(written);
             }
         }
+        // Re-audit 5: the whole list — one of our kind on a symbol with no
+        // ledger row and no live lot is not this venue's: told, never touched.
+        let lot_symbols: BTreeSet<String> = self
+            .last_lots
+            .iter()
+            .filter_map(|lot| self.symbol_of_instrument(lot.instrument.as_str()))
+            .map(|symbol| symbol.to_ascii_uppercase())
+            .collect();
+        for item in list.iter().filter(|item| item.active && item.ours_shape) {
+            let ledgered = self
+                .backups
+                .keys()
+                .any(|symbol| symbol.eq_ignore_ascii_case(&item.symbol));
+            if ledgered || lot_symbols.contains(&item.symbol.to_ascii_uppercase()) {
+                continue;
+            }
+            self.foreign(&item.symbol, &item.conditional_id, "no ledger row and no live lot");
+        }
+    }
+
+    /// States a conditional this venue did not place for an operator, once
+    /// (re-audit 5): it is never modified or cancelled here.
+    fn foreign(&mut self, symbol: &str, conditional_id: &str, why: &str) {
+        let line = format!(
+            "{BACKUP_STOP_FOREIGN}: conditional {conditional_id} on {symbol} is of our kind but \
+             not this venue's ({why}) - never modified or cancelled here; an operator decides"
+        );
+        if self.notices.contains(&line) {
+            return;
+        }
+        self.notice(line);
+        self.note_backup(BackupOutcome::Foreign {
+            symbol: symbol.to_string(),
+            conditional_id: conditional_id.to_string(),
+        });
     }
 
     /// Re-audit 2: every whole `OPEN` list newer than the last one judged is
@@ -921,8 +978,22 @@ impl TossLiveVenue {
             }
             return false;
         };
-        let standing = Self::standing(&list, &symbol);
-        let outcome = match standing.as_slice() {
+        // Re-audit 5: only the conditional that is exactly the row is ours;
+        // any other of our kind on the symbol is stated and never touched.
+        let exact: Vec<TossConditional> = Self::standing(&list, &symbol)
+            .into_iter()
+            .filter(|item| Self::exactly(item, &row))
+            .cloned()
+            .collect();
+        let others: Vec<(String, String)> = Self::standing(&list, &symbol)
+            .into_iter()
+            .filter(|item| !Self::exactly(item, &row))
+            .map(|item| (item.symbol.clone(), item.conditional_id.clone()))
+            .collect();
+        for (on, id) in &others {
+            self.foreign(on, id, "not what the ledger row states");
+        }
+        let outcome = match exact.as_slice() {
             [] => {
                 let written = self.ledger_remove(ledger, &symbol);
                 self.ledger_fault(written);
@@ -932,20 +1003,6 @@ impl TossLiveVenue {
                 let mut adopted = row;
                 adopted.state = BackupState::Watching;
                 adopted.conditional_id = Some(item.conditional_id.clone());
-                if let Some(qty) = item
-                    .quantity
-                    .to_fixed(adopted.qty.scale())
-                    .filter(|qty| qty.raw() > 0)
-                {
-                    adopted.qty = qty;
-                }
-                if let Some(trigger) = item
-                    .trigger
-                    .and_then(|trigger| trigger.to_fixed(adopted.trigger.scale()))
-                    .filter(|trigger| trigger.raw() > 0)
-                {
-                    adopted.trigger = trigger;
-                }
                 adopted.at_ns = now_ns;
                 let conditional_id = item.conditional_id.clone();
                 let written = self.ledger_put(ledger, adopted);
@@ -958,8 +1015,8 @@ impl TossLiveVenue {
             }
             several => {
                 let reason = format!(
-                    "{BACKUP_STOP_UNKNOWN}: {} conditional SELL orders stand on {symbol} where \
-                     one of ours may - an operator decides which",
+                    "{BACKUP_STOP_UNKNOWN}: {} conditional SELL orders exactly like ours stand on \
+                     {symbol} where one of ours may - an operator decides which",
                     several.len()
                 );
                 self.escalate(&format!("backup:{symbol}"), &reason);

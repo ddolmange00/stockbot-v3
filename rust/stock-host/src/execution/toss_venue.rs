@@ -1118,6 +1118,9 @@ pub struct TossConditional {
     /// Of our kind — `SINGLE`, `MARKET`, its one leg a `SELL` — or of a shape
     /// this build does not know (counted as ours).
     pub ours_shape: bool,
+    /// Of our kind for certain: every code known and `SINGLE`, `MARKET`, one
+    /// `SELL` leg — the one shape a lost answer may adopt (re-audit 5).
+    pub shape_certain: bool,
     /// Its shares.
     pub quantity: TossDec,
     /// Its trigger.
@@ -1191,8 +1194,9 @@ pub enum BackupOutcome {
         /// The symbol.
         symbol: String,
     },
-    /// A lost answer settled from Toss's list: the one conditional of our kind
-    /// standing on the symbol is the ledger's.
+    /// A lost answer settled from Toss's list: the one conditional standing on
+    /// the symbol that is exactly the ledger row's — our shape for certain, its
+    /// shares and trigger — is the ledger's (re-audit 5).
     Adopted {
         /// The symbol.
         symbol: String,
@@ -1219,6 +1223,16 @@ pub enum BackupOutcome {
         /// The symbol.
         symbol: String,
         /// The conditional the ledger held.
+        conditional_id: String,
+    },
+    /// A conditional of our kind on Toss's list that this venue did not place
+    /// — no ledger row and no live lot on its symbol, or not the exact one a
+    /// lost answer was waiting for: an operator is told, and it is never
+    /// modified or cancelled (re-audit 5).
+    Foreign {
+        /// The symbol.
+        symbol: String,
+        /// The conditional.
         conditional_id: String,
     },
     /// A conditional fired after our own sale and its order was refused by
@@ -1290,6 +1304,11 @@ pub struct LiveVenueStatus {
     pub degraded: Vec<String>,
     /// Orders handed to an operator.
     pub manual_intervention: Vec<String>,
+    /// Lines an operator should read that hold nothing (re-audit 5, 6b): a
+    /// conditional of our kind this venue never placed and will never touch, a
+    /// protective sell withheld past the chain's resend window. Newest last,
+    /// bounded.
+    pub operator_notices: Vec<String>,
     /// The cash observation last published to the runner.
     pub broker_cash: Option<BrokerCashObservation>,
     /// Whether the `realtime-order` channel is connected.
@@ -1325,6 +1344,7 @@ impl LiveVenueStatus {
             new_risk_ready: false,
             degraded: vec![format!("{code}: {detail}")],
             manual_intervention: Vec::new(),
+            operator_notices: Vec::new(),
             broker_cash: None,
             channel_connected: None,
             account_truth: None,
@@ -1361,6 +1381,8 @@ impl LiveVenueStatus {
 
 /// Most backup outcomes a status keeps.
 const MAX_BACKUP_OUTCOMES: usize = 32;
+/// Most operator notices a status keeps.
+const MAX_OPERATOR_NOTICES: usize = 32;
 
 /// The Toss live venue (module doc).
 pub struct TossLiveVenue {
@@ -1413,6 +1435,8 @@ pub struct TossLiveVenue {
     gap: BTreeSet<String>,
     /// Orders handed to an operator.
     manual: BTreeMap<String, String>,
+    /// Operator lines that hold nothing ([`LiveVenueStatus::operator_notices`]).
+    notices: Vec<String>,
     /// Faults of the venue's own bookkeeping by kind.
     faults: BTreeMap<String, String>,
     /// The last cash observation the driver published.
@@ -1526,6 +1550,7 @@ impl TossLiveVenue {
             continuity_seen: None,
             gap: BTreeSet::new(),
             manual: BTreeMap::new(),
+            notices: Vec::new(),
             faults: BTreeMap::new(),
             published: None,
             new_risk_sent: BTreeMap::new(),
@@ -1822,6 +1847,18 @@ impl TossLiveVenue {
     /// Clears the fault of `kind`.
     pub fn clear_fault(&mut self, kind: &str) {
         self.faults.remove(kind);
+    }
+
+    /// States `line` for an operator once ([`LiveVenueStatus::operator_notices`]):
+    /// it holds nothing, unlike [`TossLiveVenue::escalate`].
+    pub fn notice(&mut self, line: String) {
+        if self.notices.contains(&line) {
+            return;
+        }
+        self.notices.push(line);
+        if self.notices.len() > MAX_OPERATOR_NOTICES {
+            self.notices.remove(0);
+        }
     }
 
     /// Marks `intent` as needing its broker row (execd refused a restatement).
@@ -2747,6 +2784,7 @@ impl TossLiveVenue {
             account_truth: Some(truth),
             backup_stops: self.backups.values().cloned().collect(),
             backup_outcomes: self.backup_outcomes.clone(),
+            operator_notices: self.notices.clone(),
         }
     }
 

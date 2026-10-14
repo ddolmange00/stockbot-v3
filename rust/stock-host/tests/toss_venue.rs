@@ -1209,6 +1209,7 @@ fn conditional_of_ours(id: &str, shares: i64, trigger: i64) -> TossConditional {
         symbol: SYMBOL.to_string(),
         active: true,
         ours_shape: true,
+        shape_certain: true,
         quantity: TossDec::new(shares.into(), 0),
         trigger: Some(TossDec::new(trigger.into(), 0)),
     }
@@ -1383,15 +1384,16 @@ fn a_restart_adopts_from_the_list_and_never_creates_beside_an_orphan() {
     );
 
     // A fresh venue, an empty ledger, and one of our kind standing at Toss.
+    // (Its own name: a local `venue` shadows the `venue` helper.)
     let io = ScriptIo::new();
-    let mut venue = venue(&io, 10_000_000);
+    let mut fresh = self::venue(&io, 10_000_000);
     let mut ledger = MemLedger::default();
-    venue.seat_backups(Vec::new(), 100);
+    fresh.seat_backups(Vec::new(), 100);
     broker_state(&io, 10, vec![conditional_of_ours("cond-x", 10, 970)], 200);
-    venue.sync_backup_stops(&[lot("pos-1", 10, 1_000)], &mut ledger, 300);
+    fresh.sync_backup_stops(&[lot("pos-1", 10, 1_000)], &mut ledger, 300);
     assert!(io.with(|s| s.conditional_creates.is_empty()));
     assert!(
-        venue
+        fresh
             .status(&[], 300)
             .manual_intervention
             .iter()
@@ -1629,6 +1631,139 @@ fn a_vanished_backup_stop_is_settled_from_the_list_and_placed_again() {
         "{outcomes:?}"
     );
     assert_eq!(io.with(|s| s.conditional_creates.len()), 2);
+}
+
+/// Re-audit 5: a lost answer adopts only the conditional that is exactly the
+/// ledger row — our shape, its shares, its trigger. The owner's own manual
+/// conditional on the symbol is stated for an operator and never adopted,
+/// modified or cancelled, and nothing is created beside it.
+#[test]
+fn a_lost_answer_adopts_only_the_exact_conditional_never_the_owners() {
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    venue.seat_backups(Vec::new(), WALL_NS);
+    broker_state(&io, 10, Vec::new(), WALL_NS + 1);
+    venue.sync_backup_stops(&[lot("pos-1", 10, 1_000)], &mut ledger, WALL_NS + 2);
+    // The stop rises and the modify's answer is lost: the row (10 at 1067)
+    // waits for the list.
+    io.with(|s| {
+        s.modify_answer = Some(TossSend::Unknown {
+            stage: "timeout".to_string(),
+        })
+    });
+    let raised = [lot("pos-1", 10, 1_100)];
+    venue.sync_backup_stops(&raised, &mut ledger, WALL_NS + 3);
+    assert_eq!(
+        ledger.writes.last(),
+        Some(&(SYMBOL.to_string(), Some(BackupState::Unknown)))
+    );
+    // The list after the write settled shows the owner's own conditional on
+    // the symbol (5 shares at 900) and nothing like the row: not adopted.
+    let owners = conditional_of_ours("cond-owner", 5, 900);
+    let settled = WALL_NS + 31_000_000_000;
+    broker_state(&io, 10, vec![owners.clone()], settled);
+    let outcomes = venue.sync_backup_stops(&raised, &mut ledger, settled + 1);
+    assert!(
+        outcomes
+            .iter()
+            .any(|outcome| matches!(outcome, BackupOutcome::Cleared { .. })),
+        "{outcomes:?}"
+    );
+    assert!(
+        !outcomes
+            .iter()
+            .any(|outcome| matches!(outcome, BackupOutcome::Adopted { .. })),
+        "{outcomes:?}"
+    );
+    let status = venue.status(&[], settled + 1);
+    assert!(
+        status
+            .operator_notices
+            .iter()
+            .any(|line| line.contains("BACKUP_STOP_FOREIGN") && line.contains("cond-owner")),
+        "{:?}",
+        status.operator_notices
+    );
+    // Nothing created beside it, and once the lot is gone it is not cancelled.
+    venue.sync_backup_stops(&raised, &mut ledger, settled + 2);
+    venue.sync_backup_stops(&[], &mut ledger, settled + 3);
+    assert_eq!(io.with(|s| s.conditional_creates.len()), 1);
+    assert!(
+        io.with(|s| !s.conditional_cancels.contains(&"cond-owner".to_string())
+            && !s.conditional_modifies.iter().any(|(id, _)| id == "cond-owner")),
+        "an order this venue did not place is never touched"
+    );
+
+    // The exact one beside the owner's: adopted; the owner's is stated.
+    let io = ScriptIo::new();
+    let mut second = self::venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    second.seat_backups(Vec::new(), WALL_NS);
+    broker_state(&io, 10, Vec::new(), WALL_NS + 1);
+    second.sync_backup_stops(&[lot("pos-1", 10, 1_000)], &mut ledger, WALL_NS + 2);
+    io.with(|s| {
+        s.modify_answer = Some(TossSend::Unknown {
+            stage: "timeout".to_string(),
+        })
+    });
+    second.sync_backup_stops(&raised, &mut ledger, WALL_NS + 3);
+    broker_state(
+        &io,
+        10,
+        vec![owners, conditional_of_ours("cond-new", 10, 1_067)],
+        settled,
+    );
+    let outcomes = second.sync_backup_stops(&raised, &mut ledger, settled + 1);
+    assert!(
+        outcomes.iter().any(|outcome| matches!(
+            outcome,
+            BackupOutcome::Adopted { conditional_id, .. } if conditional_id == "cond-new"
+        )),
+        "{outcomes:?}"
+    );
+    assert!(
+        second
+            .status(&[], settled + 1)
+            .operator_notices
+            .iter()
+            .any(|line| line.contains("cond-owner"))
+    );
+}
+
+/// Re-audit 5: at the boot's reconcile the whole conditional list is read; one
+/// of our kind on a symbol with no ledger row and no live lot is stated for an
+/// operator — a notice that holds nothing — and never touched.
+#[test]
+fn a_foreign_conditional_found_at_boot_is_stated_and_never_touched() {
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    venue.seat_backups(Vec::new(), WALL_NS);
+    let mut foreign = conditional_of_ours("cond-z", 3, 50_000);
+    foreign.symbol = "000660".to_string();
+    broker_state(&io, 10, vec![foreign], WALL_NS + 1);
+    assert!(
+        venue
+            .sync_backup_stops(&[], &mut ledger, WALL_NS + 2)
+            .is_empty()
+    );
+    let status = venue.status(&[], WALL_NS + 2);
+    assert!(
+        status
+            .operator_notices
+            .iter()
+            .any(|line| line.contains("BACKUP_STOP_FOREIGN") && line.contains("cond-z")),
+        "{:?}",
+        status.operator_notices
+    );
+    assert!(status.backup_outcomes.iter().any(|outcome| matches!(
+        outcome,
+        BackupOutcome::Foreign { conditional_id, .. } if conditional_id == "cond-z"
+    )));
+    assert!(status.manual_intervention.is_empty(), "it holds nothing");
+    assert!(ledger.writes.is_empty());
+    assert!(io.with(|s| s.conditional_cancels.is_empty() && s.conditional_modifies.is_empty()));
 }
 
 /// Without the order sender (a build without `toss-live-order`) nothing is

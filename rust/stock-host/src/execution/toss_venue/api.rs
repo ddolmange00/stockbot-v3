@@ -252,11 +252,17 @@ fn conditional(item: &model::ConditionalOrderDetailResponse) -> TossConditional 
     ) && !matches!(item.order_type, model::OrderType::Limit)
         && !matches!(item.first.order_side, model::Side::Buy)
         && item.second.is_none();
+    // The one shape a lost answer may adopt (re-audit 5): every code known.
+    let shape_certain = matches!(item.order_kind, model::ConditionalOrderType::Single)
+        && matches!(item.order_type, model::OrderType::Market)
+        && matches!(item.first.order_side, model::Side::Sell)
+        && item.second.is_none();
     TossConditional {
         conditional_id: item.conditional_order_id.clone(),
         symbol: item.symbol.clone(),
         active,
         ours_shape,
+        shape_certain,
         quantity: dec(&item.quantity),
         trigger: item.first.trigger_price.as_ref().map(dec),
     }
