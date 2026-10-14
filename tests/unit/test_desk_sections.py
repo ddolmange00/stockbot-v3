@@ -25,12 +25,9 @@ from pathlib import Path
 import pytest
 
 from stockbot.shared.utils.env_loader import Settings
-from stockbot.surface.desk_sections import build as desk_build
 from stockbot.surface.desk_sections.build import (
     LEGACY_FROZEN_SECTIONS,
-    NETWORK_AXES,
     PROJECTED_SECTIONS,
-    axis_due,
     build_kr_calendar,
     run_desk_collect,
 )
@@ -265,7 +262,7 @@ def test_a_run_publishes_the_job_facts_and_never_a_projected_section(tmp_path):
     store = DeskSectionStore(tmp_path / "observe" / "desk_sections.sqlite")
     seed_from_snapshot(_legacy_export(tmp_path / "surface_snapshot.json", _frozen_sections()), store)
     receipt = run_desk_collect(
-        settings, store=store, now=NOW, allow_network=False,
+        settings, store=store, now=NOW,
         calendar=_session_table("20260901", "20261031", {"20261002"}),
     )
     assert set(receipt.changed) == {"job_facts", "kr_calendar"}
@@ -286,7 +283,7 @@ def test_a_run_publishes_the_job_facts_and_never_a_projected_section(tmp_path):
     assert _meta(store.path)["generated_at_utc"] == NOW.isoformat()
     later = NOW + timedelta(minutes=2)
     again = run_desk_collect(
-        settings, store=store, now=later, allow_network=False,
+        settings, store=store, now=later,
         calendar=_session_table("20260901", "20261031", {"20261002"}),
     )
     # Only the facts' time moved: their row is rewritten, nothing else is.
@@ -297,65 +294,6 @@ def test_a_run_publishes_the_job_facts_and_never_a_projected_section(tmp_path):
         k: v for k, v in facts.items() if k != "fetched_at_utc"
     }
     assert _meta(store.path)["generated_at_utc"] == later.isoformat()
-
-
-def test_a_not_due_network_axis_is_not_fetched_again(tmp_path, monkeypatch):
-    settings = _settings(tmp_path)
-    store = DeskSectionStore(tmp_path / "observe" / "desk_sections.sqlite")
-    calls: list[str] = []
-
-    def fake(name, value):
-        def call(*_args, **_kwargs):
-            calls.append(name)
-            return value
-        return call
-
-    monkeypatch.setattr(desk_build.live_axes, "_us_futures_live", fake("us_futures", {
-        "rows": [{"symbol": "ES=F", "change_pct": 0.4}], "fetched_at_utc": NOW.isoformat(), "source": "yahoo"}))
-    monkeypatch.setattr(desk_build.live_axes, "_us_realtime_live", fake("us_realtime", {
-        "index_live": {"rows": [], "fetched_at_utc": NOW.isoformat()},
-        "sectors_live": {"rows": [], "fetched_at_utc": NOW.isoformat()}}))
-    monkeypatch.setattr(desk_build.live_axes, "_kr_index_live", fake("kr_index_live", {
-        "index": {"rows": []}, "kosdaq": {"rows": []}, "sectors": {"rows": []}}))
-    monkeypatch.setattr(desk_build.live_axes, "_kr_night_live", fake("kr_night_live", {
-        "status": "OBSERVED", "fetched_at_utc": NOW.isoformat()}))
-    monkeypatch.setattr(desk_build.live_axes, "_fx_live", fake("fx_live", {
-        "status": "OBSERVED", "usdkrw": 1400.0, "fetched_at_utc": NOW.isoformat()}))
-    monkeypatch.setattr(desk_build.live_axes, "_tokenized_markets_live", fake("tokenized_markets", {
-        "status": "OBSERVED", "rows": []}))
-    monkeypatch.setattr(desk_build.live_axes, "_stock_whale_live", fake("external_position_consensus", {
-        "status": "OBSERVED", "rows": []}))
-    table = _session_table("20260901", "20261031", set())
-
-    run_desk_collect(settings, store=store, now=NOW, allow_network=True, calendar=table)
-    assert sorted(calls) == sorted(NETWORK_AXES)
-    assert store.read_observations()["us_futures"]["source"] == "yahoo"
-    calls.clear()
-    # A minute later on a Saturday every axis is inside its TTL (the night axis, which works
-    # while KR is closed, at 90 s; the others at their 30-minute off-session TTL or longer).
-    receipt = run_desk_collect(
-        settings, store=store, now=NOW + timedelta(minutes=1), allow_network=True, calendar=table
-    )
-    # No axis row is rewritten; only the job's facts, whose time moves with every run.
-    assert calls == [] and receipt.changed == ("job_facts",)
-    # Two minutes on, only the night axis (90 s) is due again.
-    run_desk_collect(
-        settings, store=store, now=NOW + timedelta(minutes=2), allow_network=True, calendar=table
-    )
-    assert calls == ["kr_night_live"]
-
-
-def test_axis_due_follows_the_axis_ttl_and_the_session():
-    saturday = NOW
-    kr_session = datetime(2026, 10, 5, 1, 0, tzinfo=UTC)  # Monday 10:00 KST
-    kr_rule = NETWORK_AXES["kr_index_live"]
-    assert axis_due(kr_rule, None, saturday)
-    assert not axis_due(kr_rule, (saturday - timedelta(minutes=10)).isoformat(), saturday)
-    assert axis_due(kr_rule, (saturday - timedelta(minutes=31)).isoformat(), saturday)
-    assert axis_due(kr_rule, (kr_session - timedelta(seconds=61)).isoformat(), kr_session)
-    night = NETWORK_AXES["kr_night_live"]
-    assert axis_due(night, (saturday - timedelta(seconds=91)).isoformat(), saturday)
-    assert not axis_due(night, (kr_session - timedelta(minutes=10)).isoformat(), kr_session)
 
 
 def _rust_section_list(name: str) -> set[str]:
@@ -377,25 +315,3 @@ def test_the_section_lists_agree_with_the_rust_reader():
     assert set(LEGACY_FROZEN_SECTIONS) == _rust_section_list("FROZEN")
     assert set(PROJECTED_SECTIONS) == _rust_section_list("PROJECTED")
     assert "sector_flow" in PROJECTED_SECTIONS and "sector_flow" not in LEGACY_FROZEN_SECTIONS
-
-
-def test_the_fx_axis_states_the_rate_and_its_change_only_against_a_stated_close():
-    """USD/KRW axis (memo 2026-10-12 §1.3): the change is carried only when the source states the
-    previous close; a failed fetch is a reason, never a zero."""
-    live_axes = desk_build.live_axes
-    row = {"symbol": "KRW=X", "current": 1400.0, "prev_close": 1386.0, "market_time_utc": "2026-10-13T01:00:00+00:00"}
-    section = live_axes._fx_live(fetch=lambda _symbols: [row])
-    assert section["status"] == "OBSERVED" and section["usdkrw"] == 1400.0
-    assert section["change"] == 14.0 and section["change_pct"] == 1.01
-    assert section["market_time_utc"] == "2026-10-13T01:00:00+00:00" and section["blank_reason"] is None
-
-    no_close = live_axes._fx_live(fetch=lambda _symbols: [{**row, "prev_close": None}])
-    assert no_close["usdkrw"] == 1400.0 and no_close["change_pct"] is None
-    assert "전일 종가 없음" in no_close["blank_reason"]
-
-    def boom(_symbols):
-        raise TimeoutError("slow")
-
-    failed = live_axes._fx_live(fetch=boom)
-    assert failed["status"] == "UNAVAILABLE" and failed["usdkrw"] is None
-    assert "TimeoutError" in failed["blank_reason"]

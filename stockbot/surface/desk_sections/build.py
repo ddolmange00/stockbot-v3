@@ -1,14 +1,12 @@
-"""One desk collection run: fetch the due network axes and publish what was observed.
+"""One desk run's Python observations: the two rows only a Python process can state.
 
 Since ``desk_sections.v2`` this job does not project screen sections. The Rust desk
 (``stock-host`` ``legacy_import::desk_projection``) reads the durable sources the market-data axes
-write (``refresh_desk_market_data``) and this store, and builds every section the desk reads
-itself. What only a Python process can observe is published here as ``observation`` rows:
+write and this store, and builds every section the desk reads itself. The network axes (Yahoo,
+KIS, Bybit, Hyperliquid) and the five-minute market-data axes are collected by Rust
+(``stock-surface desk-collect``, lead 6e 2026-10-14 — the Python collection path is deleted).
+What only a Python process can observe is published here as ``observation`` rows:
 
-* the network axes (:data:`NETWORK_AXES`) — Yahoo/KIS/Bybit/Hyperliquid calls, each fetched only
-  when its TTL is due across one-shot runs (during its market's session at the axis TTL, outside
-  it every 30 minutes; the night axis is the reverse). The payload is the axis' own collected
-  value (``live_axes``) — the provider observation, never re-shaped for the screen;
 * ``job_facts`` — the trading mode, the redacted order-gate verdict and the roots this job
   resolved (the reader's §14 path check), stamped with the run's ``fetched_at_utc`` (the desk's
   ``system`` section is dated by it, not by the shared heartbeat). No credential or account
@@ -22,18 +20,14 @@ parity reference (``reference.py``) the Rust projection is checked against.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from stockbot.app.runtime.idle_policy import kr_session_open, us_session_open
 from stockbot.shared.paths import DATA_LEDGER_DIR, resolve_observe_dir, resolve_state_dir
 from stockbot.shared.utils.logging import get_logger
-from stockbot.shared.utils.time_utils import parse_iso_or_none as _parse_iso
 from stockbot.shared.utils.time_utils import utc_now
-from stockbot.surface.desk_sections import live_axes
 from stockbot.surface.desk_sections.common import (
     SURFACE_SNAPSHOT_SCHEMA,
     _project_order_capability,
@@ -86,46 +80,6 @@ PROJECTED_SECTIONS: tuple[str, ...] = (
     "section_health",
     "sector_flow",
 )
-
-
-@dataclass(frozen=True)
-class AxisRule:
-    """When a network axis is due: base TTL and which market's session shortens it."""
-
-    base_ttl_sec: float
-    market_open: Callable[[datetime], bool]
-
-
-def _kr_open(now: datetime) -> bool:
-    return kr_session_open(now)
-
-
-def _us_open(now: datetime) -> bool:
-    return us_session_open(now)
-
-
-#: The live functions' own TTLs and session gates (``live_axes``), kept across one-shot runs
-#: through the observation's ``fetched_at_utc``.
-NETWORK_AXES: Mapping[str, AxisRule] = {
-    "us_futures": AxisRule(live_axes._US_FUTURES_TTL_SEC, lambda now: _kr_open(now) or _us_open(now)),
-    "us_realtime": AxisRule(live_axes._US_INDEX_TTL_SEC, _us_open),
-    "kr_index_live": AxisRule(live_axes._KR_INDEX_TTL_SEC, _kr_open),
-    "kr_night_live": AxisRule(live_axes._KR_NIGHT_TTL_SEC, lambda now: not _kr_open(now)),
-    # USD/KRW (memo 2026-10-12 §1.3): every weekday at its own TTL — the night axis' 30-minute hold
-    # in the KR session left the rate frozen on the KR briefing. Saturday/Sunday UTC = FX closed.
-    "fx_live": AxisRule(live_axes._FX_TTL_SEC, lambda now: now.astimezone(UTC).weekday() < 5),
-    "tokenized_markets": AxisRule(live_axes._TOKENIZED_MARKETS_TTL_SEC, lambda _now: True),
-    "external_position_consensus": AxisRule(live_axes._STOCK_WHALE_TTL_SEC, lambda _now: True),
-}
-
-
-def axis_due(rule: AxisRule, fetched_at: str | None, now: datetime) -> bool:
-    """Whether a network axis should be fetched this run."""
-    at = _parse_iso(fetched_at)
-    if at is None:
-        return True
-    ttl = live_axes._live_ttl_sec(rule.base_ttl_sec, market_open=rule.market_open(now))
-    return (now - at).total_seconds() >= ttl
 
 
 def _absolute_or_none(path: str | Path) -> str | None:
@@ -223,20 +177,6 @@ def build_kr_calendar(calendar: Any = None) -> dict[str, Any]:
     }
 
 
-def not_requested(reason: str) -> dict[str, Any]:
-    return {
-        "status": "NOT_REQUESTED",
-        "rows": [],
-        "fetched_at_utc": None,
-        "source": None,
-        "blank_reason": reason,
-    }
-
-
-#: The legacy export's own reason for an axis this run did not fetch and never observed.
-NO_NETWORK = "one-shot durable surface refresh did not request network enrichment"
-
-
 @dataclass(frozen=True)
 class DeskCollect:
     observations: dict[str, Observation]
@@ -246,57 +186,16 @@ class DeskCollect:
 def collect_desk_observations(
     settings: Any,
     *,
-    store: DeskSectionStore,
     now: datetime | None = None,
-    allow_network: bool = True,
     calendar: Any = None,
 ) -> DeskCollect:
-    """Fetch the due axes and assemble this run's observations (no file is written here)."""
+    """This run's two observations (no file is written here)."""
     now = now or utc_now()
     cutoff = now.astimezone(UTC).isoformat()
-    state_dir = resolve_state_dir(settings)
-    prior = store.read_observations()
-    fetched_before = store.axis_fetched_at()
     observed: dict[str, Observation] = {
         "job_facts": Observation(build_job_facts(settings, fetched_at_utc=cutoff), cutoff),
         "kr_calendar": Observation(build_kr_calendar(calendar), cutoff),
     }
-
-    def due(axis: str) -> bool:
-        return allow_network and axis_due(NETWORK_AXES[axis], fetched_before.get(axis), now)
-
-    if due("us_futures"):
-        futures = live_axes._us_futures_live()
-        observed["us_futures"] = Observation(futures, cutoff)
-    else:
-        futures = prior.get("us_futures")
-    if due("us_realtime"):
-        observed["us_realtime"] = Observation(live_axes._us_realtime_live(settings), cutoff)
-    if due("kr_index_live"):
-        observed["kr_index_live"] = Observation(
-            live_axes._kr_index_live(settings, prior=prior.get("kr_index_live")), cutoff
-        )
-    if due("kr_night_live"):
-        pcts, observed_at = live_axes._us_futures_change_marks(futures)
-        observed["kr_night_live"] = Observation(
-            live_axes._kr_night_live(
-                settings, us_futures_pcts=pcts, us_futures_observed_at=observed_at
-            ),
-            cutoff,
-        )
-    if due("fx_live"):
-        observed["fx_live"] = Observation(live_axes._fx_live(), cutoff)
-    if due("tokenized_markets"):
-        observed["tokenized_markets"] = Observation(live_axes._tokenized_markets_live(), cutoff)
-    if due("external_position_consensus"):
-        watch = store.read_sections(["watchlist"]).get("watchlist")
-        watch = watch if isinstance(watch, dict) else {}
-        registration, _registration_error = live_axes._ownership_registration_rows(
-            watch.get("rows") or [], state_dir, kr_error=watch.get("error")
-        )
-        observed["external_position_consensus"] = Observation(
-            live_axes._stock_whale_live(registration), cutoff
-        )
     return DeskCollect(observations=observed, generated_at_utc=cutoff)
 
 
@@ -305,13 +204,10 @@ def run_desk_collect(
     *,
     store: DeskSectionStore,
     now: datetime | None = None,
-    allow_network: bool = True,
     calendar: Any = None,
 ) -> PublishReceipt:
     """Collect and publish one run; only rows whose content changed are rewritten."""
-    run = collect_desk_observations(
-        settings, store=store, now=now, allow_network=allow_network, calendar=calendar
-    )
+    run = collect_desk_observations(settings, now=now, calendar=calendar)
     return store.publish(
         generated_at_utc=run.generated_at_utc,
         surface_schema=SURFACE_SNAPSHOT_SCHEMA,
@@ -321,13 +217,9 @@ def run_desk_collect(
 
 __all__ = [
     "LEGACY_FROZEN_SECTIONS",
-    "NETWORK_AXES",
-    "NO_NETWORK",
     "PROJECTED_SECTIONS",
-    "axis_due",
     "build_job_facts",
     "build_kr_calendar",
     "collect_desk_observations",
-    "not_requested",
     "run_desk_collect",
 ]

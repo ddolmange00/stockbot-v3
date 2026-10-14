@@ -21,7 +21,7 @@ LLM 해석(세션 브리핑·전망 해설·공시/뉴스 다이제스트)을 �
 - **브리핑·매크로·해석 (9)**: `session_brief.py`·`session_brief_inputs.py`(세션 브리핑 `session_brief.v1`), `outlook_summary.py`(전망 해설), `interpretation_brief.py`, `macro_interpretation.py`, `us_market_brief.py`, `us_research_bundle.py`, `refresh_desk_market_data.py`(데스크 시장 데이터 축 새로고침), `llm_runtime.py`·`llm_prompt_budget.py`(로컬 LLM 런타임·토큰 예산)
 - **데스크 원천 (3)**: `desk_source_health_store.py`, `holding_events.py`(STR-9 수집 축 — KR 보유 종목 KIS 상태만 수집, 보유×이벤트 결합은 Rust `/api/v1/runtime/holding-events`), `linked_ideas.py`
 - **요청 트리거 (1)**: `core_screen_analysis_trigger.py`(`plan_analysis_triggers`) (외부 컨텍스트 판단 특징 `decision_feature_bundle.py`·정책 `external_context_policy.py` 는 Rust `stock_strategy::external_context` 로 이관·삭제(STR-25 (C)); 구 러너용 후보 지명·시나리오 평가 요청·Shadow 평가 준비 `nominate_candidate`·`evaluate_scenarios_jobs`·`prepare_shadow_evaluations` 는 소비자가 사라져 STR-25 S3 에서 삭제)
-- **외부 포지션·소유 구조 (5)**: `stock_whale_positions.py`, `tokenized_markets.py`, `public_figure_digest.py`, `public_figure_feed.py`, `public_figure_store.py`
+- **외부 포지션·소유 구조 (3)**: `public_figure_digest.py`, `public_figure_feed.py`, `public_figure_store.py` (토큰화 주식 · 대형 계좌 포지션 축은 Rust `stock-surface desk-collect`)
 
 구 데스크(9101)·그 export 전용이던 분석 뷰 빌더·어드바이저(`analyze_symbol`·`analysis_context`·`company_decision_packet`·
 `company_research_advisor`·`position_advisor`·`desk_trader_advisor`·`thesis_draft`·`explain_snapshot`·`build_*_view`·

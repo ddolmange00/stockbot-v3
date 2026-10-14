@@ -2,7 +2,7 @@
 """Desk market data + desk observations — one run (the desk's Python collector).
 
     C:\\stock\\venv-desk\\Scripts\\python.exe scripts\\ops\\data_jobs\\desk_sections.py
-        [--env-file env\\trade.env] [--no-market-data] [--no-network]
+        [--env-file env\\trade.env] [--no-market-data]
         [--runtime-state <dir> --shadow-config <file> ...]
 
 What one run does (collection only — the Rust desk projects the screen sections itself,
@@ -15,11 +15,12 @@ What one run does (collection only — the Rust desk projects the screen section
    targets of ``holding_events`` (KIS stock status) and the head of ``kr_earnings``; without them
    ``holding_events`` records NOT_CONFIGURED (the Rust holding-event join then shows the held
    symbols as not collected).
-2. ``run_desk_collect`` — fetches the network axes whose TTL is due (during their market's
-   session at the axis TTL, 60-900 s; outside it every 30 minutes) and publishes them, the job's
-   own facts (mode, order-gate verdict, resolved roots) and the XKRX holiday table as
-   ``observation`` rows of ``data/observe/desk_sections.sqlite`` (``desk_sections.v2``), rewriting
-   only the rows that changed, and moves the store's heartbeat.
+2. ``run_desk_collect`` — publishes the job's own facts (mode, order-gate verdict, resolved roots)
+   and the XKRX holiday table as ``observation`` rows of ``data/observe/desk_sections.sqlite``
+   (``desk_sections.v2``), rewriting only the rows that changed, and moves the store's heartbeat.
+
+The network axes and the five-minute market-data axes are Rust's (``stock-surface desk-collect``,
+lead 6e 2026-10-14); this job runs every 15 minutes for the slower axes it keeps.
 
 The sections whose producer is retired are seeded once from the last legacy export
 (``desk_sections_seed.py``).
@@ -56,11 +57,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-market-data",
         action="store_true",
         help="skip step 1 (publish only the observations; the durable files stay as they are)",
-    )
-    parser.add_argument(
-        "--no-network",
-        action="store_true",
-        help="do not fetch the network axes; their last stored observation is kept",
     )
     parser.add_argument(
         "--runtime-state",
@@ -116,9 +112,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         store = DeskSectionStore(desk_sections_path(resolve_observe_dir(settings)))
         try:
-            published = run_desk_collect(
-                settings, store=store, allow_network=not args.no_network
-            )
+            published = run_desk_collect(settings, store=store)
         except Exception as exc:
             log(f"[{JOB}] collection failed — {type(exc).__name__}")
             return EXIT_PROVIDER

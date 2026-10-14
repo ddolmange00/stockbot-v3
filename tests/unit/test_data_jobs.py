@@ -1357,7 +1357,7 @@ def test_desk_sections_publishes_under_rust_authority_without_the_legacy_export(
             "\n".join([
                 "import runpy, sys",
                 f"sys.argv = ['desk_sections.py', '--cwd', {str(tmp_path)!r}, '--env-file', "
-                f"{str(tmp_path / 'absent.env')!r}, '--no-market-data', '--no-network']",
+                f"{str(tmp_path / 'absent.env')!r}, '--no-market-data']",
                 "try:",
                 f"    runpy.run_path({str(_JOBS / 'desk_sections.py')!r}, run_name='__main__')",
                 "except SystemExit as exc:",
