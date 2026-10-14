@@ -8005,8 +8005,9 @@ impl Runner {
     /// deciding tick a `NEW_ENTRY` or an `ADD` is placed as the person asked
     /// ([`Runner::place_entry`], [`Runner::place_add`]) — `ISSUED`, `REFUSED` with its code, or
     /// held back, its wait stated ([`placed`]); an exits-first or catching-up tick places none,
-    /// and the handoff waits for the next, its TTL permitting. A `STOP_RAISE` and an
-    /// `ORDER_CANCEL` act on any tick ([`Runner::raise_stop`], [`Runner::cancel_order`]); an
+    /// and the handoff waits for the next, its TTL permitting. A `STOP_RAISE`, a `TP_LINE` and an
+    /// `ORDER_CANCEL` act on any tick ([`Runner::raise_stop`], [`Runner::apply_tp_line`],
+    /// [`Runner::cancel_order`]); an
     /// `ORDER_MODIFY` follows its own steps across ticks ([`Runner::correct_order`]). A handoff
     /// of an account this runner does not run is not its to resolve.
     #[allow(clippy::too_many_arguments)]
@@ -8146,6 +8147,28 @@ impl Runner {
                             gathered,
                             report,
                         )?
+                    };
+                    gathered.human.push(resolution);
+                }
+                // A person's take-profit line (audit #5 HIGH-2): risk-reducing — applied on any
+                // tick, its TTL permitting.
+                HumanHandoff::TpLine {
+                    command_id,
+                    position,
+                    line,
+                    expires_at_ns,
+                    ..
+                } => {
+                    let resolution = if now_ns > *expires_at_ns {
+                        timed_out(command_id.as_str(), position.position_id.clone(), None)
+                    } else {
+                        self.apply_tp_line(
+                            &account,
+                            (command_id.as_str(), &position.position_id, *line),
+                            at,
+                            gathered,
+                            report,
+                        )
                     };
                     gathered.human.push(resolution);
                 }
@@ -9156,6 +9179,81 @@ impl Runner {
                 HUMAN_STOP_REFUSED,
             ),
         })
+    }
+
+    /// A person's `TP_LINE` on a held lot of `account` (§9-3, audit #5 HIGH-2, lead 6e 10-15): the
+    /// lot's take-profit line set, moved or retired by management
+    /// ([`super::manage::ManageRuntime::on_human_tp_line`]) — `APPLIED` `HUMAN_TP_MOVED`, cause
+    /// `<from>-><to>` (`-` for none), or `TP_RETIRED`, cause `<from>->-`; a touch order at the old
+    /// line is withdrawn as management's own step — or left as it was, `REFUSED`
+    /// `HUMAN_TP_REFUSED` with management's code and what exactly. Risk-reducing: no gate holds
+    /// it.
+    fn apply_tp_line(
+        &mut self,
+        account: &str,
+        (command_id, position_id, line): (&str, &str, Option<Fixed>),
+        at: Pit4,
+        gathered: &mut Gathered,
+        report: &mut TickReport,
+    ) -> HumanResolution {
+        use super::human::{HUMAN_TP_MOVED, HUMAN_TP_REFUSED, TP_RETIRED};
+        use super::manage::TpLineOutcome;
+        let resolved =
+            |resolution: HumanResolutionKind, cause: String, code: &str| HumanResolution {
+                command_id: command_id.to_owned(),
+                position_id: position_id.to_owned(),
+                resolution,
+                cause,
+                code: Some(code.to_owned()),
+            };
+        let Ok(line) = line
+            .map(|line| Price::new(line.raw(), line.scale()))
+            .transpose()
+        else {
+            return resolved(
+                HumanResolutionKind::Refused,
+                "PRICE_SCALE: the line is no price".to_owned(),
+                HUMAN_TP_REFUSED,
+            );
+        };
+        let mut seq = self.seq;
+        let (batch, outcome) = match self
+            .manage
+            .on_human_tp_line(position_id, line, &mut seq, at)
+        {
+            Ok(decided) => decided,
+            Err(error) => {
+                return resolved(
+                    HumanResolutionKind::Refused,
+                    format!("{}: {error}", error.code()),
+                    HUMAN_TP_REFUSED,
+                );
+            }
+        };
+        self.seq = seq;
+        self.absorb(batch, account, at, gathered, report);
+        match outcome {
+            TpLineOutcome::Set { to } => resolved(
+                HumanResolutionKind::Applied,
+                format!("-->{}", to.raw()),
+                HUMAN_TP_MOVED,
+            ),
+            TpLineOutcome::Moved { from, to } => resolved(
+                HumanResolutionKind::Applied,
+                format!("{}->{}", from.raw(), to.raw()),
+                HUMAN_TP_MOVED,
+            ),
+            TpLineOutcome::Retired { from } => resolved(
+                HumanResolutionKind::Applied,
+                format!("{}->-", from.raw()),
+                TP_RETIRED,
+            ),
+            TpLineOutcome::Refused { code, detail } => resolved(
+                HumanResolutionKind::Refused,
+                format!("{code}: {detail}"),
+                HUMAN_TP_REFUSED,
+            ),
+        }
     }
 
     /// The quote of `instrument` on `read`'s account a person's order is judged on: the gates'
