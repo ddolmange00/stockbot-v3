@@ -1436,6 +1436,12 @@ owner = "de"
 note = "the host is draining: only protective exits are admitted"
 
 [[predicate]]
+name = "account_frames_held"
+unknown = "skip"
+owner = "de"
+note = "the account's frames are held: a live account while the live execd's outbox takes no frame (AccountGates::frames_held, STAGE-BOUNDARIES 9-5); false for an entry, which its link's room holds"
+
+[[predicate]]
 name = "new_risk_blocked"
 unknown = "skip"
 owner = "de"

@@ -805,6 +805,7 @@ impl Lot {
                     unquoted_adds: false,
                     order_capable: true,
                     extended_orders: true,
+                    frames_held: None,
                 },
             )]),
         };
@@ -2137,6 +2138,7 @@ fn the_starter_and_its_main_entry_commit_through_the_host() {
                 unquoted_adds: false,
                 order_capable: true,
                 extended_orders: true,
+                frames_held: None,
             },
         )]),
     };

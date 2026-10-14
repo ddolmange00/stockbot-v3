@@ -254,6 +254,66 @@ fn every_class_stops_at_its_gate_as_traced() {
     assert_eq!(next(&out[15]), Some(GateState::RefusedToday));
 }
 
+/// §9-5 (lead 6e 10-14): a live account's frames held while the live execd's outbox takes none
+/// (`account_frames_held`) - every request that sends a frame stops at g4l (LIVE_OUTBOX_FULL), a
+/// protective sell included, before its session; a raise sends none and goes on to its own rows;
+/// with the frames going, the same protective sell passes.
+///
+/// | # | class | frames held | row |
+/// |---|---|---|---|
+/// | 0 | P | T | g4l: LIVE_OUTBOX_FULL |
+/// | 1 | D | T | g4l |
+/// | 2 | R | T | g4l |
+/// | 3 | A leg | T | g4l |
+/// | 4 | S | T | default |
+/// | 5 | P | F | default |
+#[test]
+fn a_full_live_outbox_holds_every_request_that_sends_a_frame() {
+    let catalogue = catalogue();
+    let gate = Table::<Gate>::load(GATE, &catalogue, &Spelled).expect("gate");
+    let subjects = vec![
+        Subject {
+            state: GateState::Requested,
+            event: Some("request".to_owned()),
+        };
+        6
+    ];
+    let matched = Some("MATCHED");
+    let usable = Some("USABLE");
+    let clear = Some("CLEAR");
+    let columns = vec![
+        ("class_protective", pattern("TFFFFT")),
+        ("class_discretionary", pattern("FTFFFF")),
+        ("class_reduce", pattern("FFTFFF")),
+        ("class_add", pattern("FFFTFF")),
+        ("class_raise", pattern("FFFFTF")),
+        ("account_frames_held", pattern("TTTTTF")),
+        ("manage_window", pattern("TTTTTT")),
+        ("matching_window", pattern("TTTTTT")),
+        ("add_window_open", pattern("TTTTTT")),
+        ("lot_open_or_reducing", pattern("TTTTTT")),
+        ("session_regular", pattern("TTTTTT")),
+        ("session_known", pattern("TTTTTT")),
+        ("decision_data_actionable", pattern("TTTTTT")),
+        ("market_event_age_ns", Column::Number(vec![num(1); 6])),
+        ("market_stale_ns", Column::Number(vec![num(900); 6])),
+        ("truth_state", codes(&[matched; 6])),
+        ("quote_state", codes(&[usable; 6])),
+        ("vi_state", codes(&[clear; 6])),
+    ];
+    let input = MatrixInput {
+        columns: ColumnInput::new(6, columns).expect("columns"),
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &gate.predicates()).expect("atoms");
+    let out = decide_batch(&gate, &subjects, &atoms).expect("decided");
+    let rows: Vec<String> = out.iter().map(chain_row).collect();
+    assert_eq!(rows, ["g4l", "g4l", "g4l", "g4l", "default", "default"]);
+    for decided in &out[..4] {
+        assert_eq!(decision_actions(decided), ["Hold(LIVE_OUTBOX_FULL)"]);
+    }
+}
+
 /// A trigger refused for its score is released `WATCH_BELOW_THRESHOLD` by its row (H9, M12 - no
 /// prefix read); a starter's score refusal is its sizing family's (`CAPITAL_DENY`, written
 /// STARTER_REFUSED by the effector).

@@ -759,6 +759,7 @@ impl Lot {
                     unquoted_adds: false,
                     order_capable: true,
                     extended_orders: true,
+                    frames_held: None,
                 },
             )]),
         };

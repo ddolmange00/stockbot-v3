@@ -911,6 +911,17 @@ pub enum HoldReason {
     /// breach, recorded at each such refusal.
     #[serde(rename = "PROTECTIVE_SELL_GATE_BREACH")]
     ProtectiveSellGateBreach,
+    /// §9-5 (lead 6e 10-14, gate g4l): the account's frames travel the live execd's link and
+    /// its outbox takes none now ([`AccountGates::frames_held`]) — every request that would send
+    /// a frame, a protective sell included, is held: the frame could not be delivered, and one
+    /// sent would refuse the whole tick, every other account's with it. A breach still arms
+    /// the protection deadline and the sell goes on the first tick with room; the deadline's
+    /// sell still held is escalated, once. The broker-side backup stop (§9-4) stands
+    /// meanwhile. Not held here: a working buy's reap cancel (not a gate request) — on a full
+    /// link it still refuses the tick — and a link with room for fewer frames than the tick
+    /// sends (transient: the bound is 64 unacknowledged frames).
+    #[serde(rename = "LIVE_OUTBOX_FULL")]
+    LiveOutboxFull,
     /// The judgment layer could not decide: a row of a machine or of the gate stopped at an
     /// atom whose input is unknown (`hold` U meaning) — nothing sent, the causes named in the
     /// detail (`<machine>.<row>: <atom>=<cause>,…`).
@@ -920,7 +931,7 @@ pub enum HoldReason {
 
 impl HoldReason {
     /// Every reason, in declaration order.
-    pub const ALL: [HoldReason; 33] = [
+    pub const ALL: [HoldReason; 34] = [
         HoldReason::DataNotActionable,
         HoldReason::TruthNotFresh,
         HoldReason::ExitWorking,
@@ -953,6 +964,7 @@ impl HoldReason {
         HoldReason::NxtNotSupported,
         HoldReason::ExtAtrUnknown,
         HoldReason::ProtectiveSellGateBreach,
+        HoldReason::LiveOutboxFull,
         HoldReason::Unjudged,
     ];
 
@@ -991,6 +1003,7 @@ impl HoldReason {
             HoldReason::NxtNotSupported => "NXT_NOT_SUPPORTED",
             HoldReason::ExtAtrUnknown => "EXT_ATR_UNKNOWN",
             HoldReason::ProtectiveSellGateBreach => "PROTECTIVE_SELL_GATE_BREACH",
+            HoldReason::LiveOutboxFull => "LIVE_OUTBOX_FULL",
             HoldReason::Unjudged => "UNJUDGED",
         }
     }
@@ -1420,6 +1433,10 @@ pub struct AccountGates {
     /// stated, and arms the protection deadline the next regular session
     /// answers.
     pub extended_orders: bool,
+    /// Why the account's frames are held now (§9-5, gate g4l): a live account while the live
+    /// execd's outbox takes no frame — every request that would send one is held
+    /// ([`HoldReason::LiveOutboxFull`]); `None` = its frames go.
+    pub frames_held: Option<String>,
     /// Instruments whose new risk is refused now, and why — the A11
     /// disclosure gate (`disclosure::entry_gate`) blocked or unknown. Read by
     /// a planned add only.

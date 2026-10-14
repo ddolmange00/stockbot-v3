@@ -43,7 +43,7 @@
 
 [table]
 machine = "gate"
-version = "gate.2026-10-14.3"
+version = "gate.2026-10-14.4"
 events = ["request", "entry_rejected"]
 params = ["market_stale_ns"]
 classes = ["class_protective", "class_discretionary", "class_reduce", "class_raise", "class_add", "class_pyramid", "class_entry", "class_starter"]
@@ -162,6 +162,22 @@ event = "request"
 when = "class_add AND unknown_buy"
 do = ["hold(UNKNOWN_BUY)"]
 code = "UNKNOWN_BUY"
+
+# ── 4l the live link (§9-5, lead 6e 10-14): a live account's frames while the live execd's
+# outbox takes none - every request that sends one is held, a protective sell too (the frame
+# could not be delivered; one sent would refuse the whole tick, every account's). A breach still
+# arms the deadline (rule 11's feed) and the sell goes on the first tick with room; the deadline's
+# sell still held is escalated once. Known residuals: a working buy's reap cancel is no gate
+# request and still refuses the tick on a full link; a link with room for fewer frames than the
+# tick sends refuses that tick (transient, the bound is 64). An entry is held to its link's room
+# by the planner (OUTBOX_BACKPRESSURE). A raise sends no frame. ─────────────────────────────
+
+[[row]]
+id = "g4l"
+event = "request"
+when = "(class_protective OR class_discretionary OR class_reduce OR class_add) AND account_frames_held"
+do = ["hold(LIVE_OUTBOX_FULL)"]
+code = "LIVE_OUTBOX_FULL"
 
 # ── 5 the session (the window is the class's: S manage, P D R matching, A E regular - 60 s) ─
 

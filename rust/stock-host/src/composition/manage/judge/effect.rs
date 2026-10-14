@@ -765,6 +765,8 @@ fn gate(
             reason,
             detail: if reason == HoldReason::ReissueBackoff {
                 backoff
+            } else if reason == HoldReason::LiveOutboxFull {
+                live_outbox_detail(&request, under.account)
             } else {
                 details
                     .iter()
@@ -776,6 +778,25 @@ fn gate(
         None => Gated::Wait,
     };
     Ok((gated, unknowns))
+}
+
+/// The escalation of a protective sell the live outbox still holds at its deadline (§9-5,
+/// lead 6e 10-14): the deadline's own sell held says why, once (its cause's episode, `hold`), so
+/// the desk is told rather than the sell waiting silently; a breach held before the deadline is
+/// a plain hold — its price arms the deadline.
+fn live_outbox_detail(request: &Request, account: &AccountGates) -> Option<String> {
+    match request {
+        Request::Sell(SellRequest {
+            origin: SellOrigin::Fallback,
+            class: SellClass::Protective,
+            ..
+        }) => Some(format!(
+            "the protection deadline passed with the protective sell held: {} - it goes on the \
+             first tick the live outbox has room; the broker-side backup stop stands",
+            account.frames_held.as_deref().unwrap_or("LIVE_OUTBOX_FULL")
+        )),
+        _ => None,
+    }
 }
 
 /// What a request read: its facts and the source sequence its feed carries.

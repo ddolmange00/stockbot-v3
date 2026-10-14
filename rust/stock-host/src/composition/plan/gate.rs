@@ -318,6 +318,7 @@ impl Family for EntryCtx<'_> {
             | "unknown_buy"
             | "lot_kill_engaged"
             | "sell_working"
+            | "account_frames_held"
             | "reissue_backoff_holds"
             | "sell_ceiling_zero"
             | "ledger_lt_qty"
