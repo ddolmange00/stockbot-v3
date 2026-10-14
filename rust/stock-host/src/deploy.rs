@@ -2280,6 +2280,20 @@ fn host_deployment(operator: &OperatorFile) -> Value {
     if let Some(store) = &operator.deployment.legacy_task_store {
         document["legacy_task_store"] = json!(store);
     }
+    // A live deployment pins its two principals beside the command line that names them
+    // (re-audit 1c, `cutover::LiveIdentityPin`): the live execd holds its `--execd-sid`,
+    // its process token and its `--runtime-sid` to these (`live_identity` checked them).
+    if let Some(live_sid) = operator
+        .identities
+        .live_execd_sid
+        .as_ref()
+        .filter(|_| !operator.live.is_empty())
+    {
+        document["live_identity"] = json!({
+            "runtime_sid": operator.identities.runtime_sid,
+            "live_execd_sid": live_sid,
+        });
+    }
     document
 }
 

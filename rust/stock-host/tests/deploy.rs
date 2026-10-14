@@ -2715,6 +2715,20 @@ fn the_live_tables_need_the_isolated_identity_and_turn_nothing_on() {
     .expect("first boot");
     assert!(first.live_execd.is_none());
     assert!(!args(&first.runtime_args).contains(&"--live-pipe"));
+    // Re-audit 1c: the manifest pins both principals beside the command line
+    // that names them; the live execd holds its --execd-sid, its token and its
+    // --runtime-sid to the pin.
+    let manifest = read_json(&world.out().join(deploy::DEPLOYMENT_FILE));
+    assert_eq!(manifest["live_identity"]["live_execd_sid"], sid, "{manifest}");
+    assert_eq!(
+        manifest["live_identity"]["runtime_sid"],
+        "S-1-5-21-1-2-3-1001",
+        "{manifest}"
+    );
+    assert_eq!(
+        pair(&live_args, "--runtime-sid").as_deref(),
+        manifest["live_identity"]["runtime_sid"].as_str()
+    );
 }
 
 /// The US universe from a folder of versions (the §2 producer's,

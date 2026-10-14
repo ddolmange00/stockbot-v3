@@ -106,6 +106,44 @@ pub struct DeploymentManifest {
     /// Required whenever `rollback_from_revision` is set; meaningless otherwise.
     #[serde(default)]
     pub rollback_receipt: Option<RollbackReceiptRef>,
+    /// The principals a live deployment pins (`deploy.rs` `host_deployment`, written while
+    /// `[[live]]` is declared; re-audit 1c). Absent in every other deployment.
+    #[serde(default)]
+    pub live_identity: Option<LiveIdentityPin>,
+}
+
+/// The Windows principals of a live deployment, pinned in `host_deployment.json` beside the
+/// command line that names them: the live execd compares its `--execd-sid` and its own
+/// process token with [`LiveIdentityPin::live_execd_sid`] and its `--runtime-sid` with
+/// [`LiveIdentityPin::runtime_sid`] (`live_config::live_identity`), and admits the runtime's
+/// principal among the writers of its inputs (`live_config::live_inputs_unwritable`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveIdentityPin {
+    /// `identities.runtime_sid`: the runtime's (and the platform owner's) principal.
+    pub runtime_sid: String,
+    /// `identities.live_execd_sid`: the live execd's own principal.
+    pub live_execd_sid: String,
+}
+
+impl LiveIdentityPin {
+    /// Both numeric Windows SIDs (`S-1-…`), and two different ones.
+    fn verify(&self) -> Result<()> {
+        let numeric = |sid: &str| {
+            sid.strip_prefix("S-1-").is_some_and(|rest| {
+                !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+            })
+        };
+        if !numeric(&self.runtime_sid)
+            || !numeric(&self.live_execd_sid)
+            || self.runtime_sid == self.live_execd_sid
+        {
+            return Err(HostError::Contract(
+                "deployment live_identity: two different numeric Windows SIDs are required",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Where the rollback receipt is and what its bytes must hash to.
@@ -159,6 +197,9 @@ impl Deployment {
             ));
         }
         manifest.clock_sync.verify()?;
+        if let Some(pin) = &manifest.live_identity {
+            pin.verify()?;
+        }
         let release = ReleaseBundle::try_from(
             decode::<ReleaseBundleDraft>(&fs::read(&manifest.release_bundle)?)
                 .map_err(|_| HostError::Contract("release bundle manifest is not decodable"))?,
@@ -242,6 +283,11 @@ impl Deployment {
 
     pub fn max_age_ns(&self) -> i64 {
         self.manifest.observation_max_age_ns
+    }
+
+    /// The principals a live deployment pins ([`LiveIdentityPin`]); `None` in any other.
+    pub fn live_identity_pin(&self) -> Option<&LiveIdentityPin> {
+        self.manifest.live_identity.as_ref()
     }
 
     /// The declared authoritative time source. `local.rs` runs the SNTP producer

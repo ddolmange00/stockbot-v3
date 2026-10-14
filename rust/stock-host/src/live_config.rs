@@ -60,8 +60,10 @@
 //!
 //! Declared is not held (safety audit HIGH-1): the live execd opens no venue
 //! unless the OS says it runs as its own declared principal (`--execd-sid`,
-//! rendered from `identities.live_execd_sid` — [`live_identity`], else every
-//! venue `DISABLED` [`LIVE_IDENTITY_MISMATCH`]), and reads an env file only
+//! rendered from `identities.live_execd_sid`, and the same SID pinned in
+//! `host_deployment.json` `live_identity` with the runtime's — re-audit 1c;
+//! [`live_identity`], else every venue `DISABLED` [`LIVE_IDENTITY_MISMATCH`]),
+//! and reads an env file only
 //! when no principal but that one, `SYSTEM` and `Administrators` may read it or
 //! re-grant itself access ([`LIVE_ENV_EXPOSED`]). Its pipe admits the
 //! runtime's principal alone, and the runtime's end admits the live execd's
@@ -446,36 +448,70 @@ pub fn live_opener(
     }
 }
 
+/// The two principals a live execd's command line names: its own
+/// (`--execd-sid`) and the runtime's (`--runtime-sid`, its pipe's one peer).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeclaredLiveIdentity<'a> {
+    /// `--execd-sid`.
+    pub execd_sid: &'a str,
+    /// `--runtime-sid`.
+    pub runtime_sid: &'a str,
+}
+
 /// The principal this process runs as, when it is the live execd's declared
-/// own (`declared`, the command line's `--execd-sid`) — OS evidence, the
-/// process token, never a claim (HIGH-1). Why not, otherwise.
+/// own (`declared`, the command line) **and** the one `host_deployment.json`
+/// pins (`pinned`, re-audit 1c) — OS evidence, the process token, never a
+/// claim (HIGH-1). The command line's runtime principal (its pipe's one peer)
+/// must be the pinned one too: a command line edited to name another
+/// principal is refused before anything opens. Why not, otherwise.
 ///
 /// # Errors
 ///
-/// No principal declared, the token unreadable, another principal, or a
-/// platform without one.
-pub fn live_identity(declared: Option<&str>) -> std::result::Result<String, String> {
+/// No principal declared or pinned, the command line and the pin apart, the
+/// token unreadable, another principal, or a platform without one.
+pub fn live_identity(
+    declared: Option<DeclaredLiveIdentity<'_>>,
+    pinned: Option<&crate::cutover::LiveIdentityPin>,
+) -> std::result::Result<String, String> {
     let declared = declared.ok_or_else(|| {
         "the live execd's own principal is not declared (--pipe, --runtime-sid, --execd-sid)"
             .to_string()
     })?;
+    let pinned = pinned.ok_or_else(|| {
+        "host_deployment.json pins no live_identity: the live execd's principal is held to the \
+         deployment's pin, and a deployment without one runs no live venue (deploy init writes it \
+         while [[live]] is declared)"
+            .to_string()
+    })?;
+    if declared.execd_sid != pinned.live_execd_sid {
+        return Err(format!(
+            "--execd-sid ({}) is not the live_execd_sid host_deployment.json pins ({})",
+            declared.execd_sid, pinned.live_execd_sid
+        ));
+    }
+    if declared.runtime_sid != pinned.runtime_sid {
+        return Err(format!(
+            "--runtime-sid ({}) is not the runtime_sid host_deployment.json pins ({}): the live \
+             pipe would admit another principal",
+            declared.runtime_sid, pinned.runtime_sid
+        ));
+    }
     #[cfg(windows)]
     {
         let running = stock_ipc::windows::process_user_sid(None)
             .map_err(|error| format!("this process's principal cannot be read: {error}"))?;
-        if running == declared {
+        if running == pinned.live_execd_sid {
             Ok(running)
         } else {
-            Err(
-                "this process does not run as the live execd's declared principal (--execd-sid): \
-                 the isolated identity is declared, not held - start it as that account"
-                    .to_string(),
-            )
+            Err(format!(
+                "this process runs as {running}, not as the live execd's pinned principal \
+                 ({}): the isolated identity is declared, not held - start it as that account",
+                pinned.live_execd_sid
+            ))
         }
     }
     #[cfg(not(windows))]
     {
-        let _ = declared;
         Err("the live execd's principal is verified on Windows only".to_string())
     }
 }
@@ -1324,12 +1360,42 @@ mod tests {
             LIVE_CLIENT_ABSENT
         };
         assert_eq!(refused.code, expected, "{refused:?}");
+        let pin = crate::cutover::LiveIdentityPin {
+            runtime_sid: "S-1-5-21-1-2-3-1001".to_string(),
+            live_execd_sid: "S-1-5-21-1-2-3-999999".to_string(),
+        };
+        let declared = DeclaredLiveIdentity {
+            execd_sid: "S-1-5-21-1-2-3-999999",
+            runtime_sid: "S-1-5-21-1-2-3-1001",
+        };
         assert!(
-            live_identity(None).is_err(),
+            live_identity(None, Some(&pin)).is_err(),
             "nothing declared, nothing held"
         );
+        // Re-audit 1c: no pin, or a command line apart from the pin, is refused
+        // before the token is read.
+        let unpinned = live_identity(Some(declared), None).unwrap_err();
+        assert!(unpinned.contains("pins no live_identity"), "{unpinned}");
+        let other_execd = live_identity(
+            Some(DeclaredLiveIdentity {
+                execd_sid: "S-1-5-21-1-2-3-888888",
+                ..declared
+            }),
+            Some(&pin),
+        )
+        .unwrap_err();
+        assert!(other_execd.contains("--execd-sid"), "{other_execd}");
+        let other_runtime = live_identity(
+            Some(DeclaredLiveIdentity {
+                runtime_sid: "S-1-5-21-1-2-3-777777",
+                ..declared
+            }),
+            Some(&pin),
+        )
+        .unwrap_err();
+        assert!(other_runtime.contains("--runtime-sid"), "{other_runtime}");
         // Whatever this test runs as, it is not this principal.
-        assert!(live_identity(Some("S-1-5-21-1-2-3-999999")).is_err());
+        assert!(live_identity(Some(declared), Some(&pin)).is_err());
     }
 
     /// HIGH-1: the env file's readers. A file only this process's principal

@@ -787,7 +787,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         .pipe
         .as_ref()
         .filter(|_| live_role)
-        .map(|pipe| pipe.execd_sid.clone());
+        .map(|pipe| (pipe.execd_sid.clone(), pipe.runtime_sid.clone()));
     // An adopted live execd's control channel: its own pipe's principals on
     // the telemetry endpoint of its namespace.
     let control = options
@@ -1067,8 +1067,17 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             // live venue is DISABLED with that code and nothing is read.
             let ownership_ok = deployment.permits_live_credentials();
             // Declared is not held (HIGH-1): no venue opens unless the process
-            // token is the live execd's own principal.
-            let identity = crate::live_config::live_identity(live_sid.as_deref());
+            // token is the live execd's own principal — the one the command line
+            // names and host_deployment.json pins (re-audit 1c).
+            let identity = crate::live_config::live_identity(
+                live_sid
+                    .as_ref()
+                    .map(|(execd_sid, runtime_sid)| crate::live_config::DeclaredLiveIdentity {
+                        execd_sid: execd_sid.as_str(),
+                        runtime_sid: runtime_sid.as_str(),
+                    }),
+                deployment.live_identity_pin(),
+            );
             if let Err(why) = &identity {
                 eprintln!(
                     "{}",
