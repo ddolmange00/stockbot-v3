@@ -14,6 +14,7 @@ mod chart;
 mod cover;
 mod dilution;
 mod earnings;
+mod ksd;
 mod market;
 mod risks;
 mod shareholder;

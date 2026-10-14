@@ -7,13 +7,14 @@
 //! the dilution ledger's (`dilution.v1`, N4), blank with that cause until it is produced: a sum
 //! of decisions would overstate the overhang, so none is shown. US states its potential shares
 //! as filed — the diluted EPS denominator's increment over the basic one (SEC companyfacts) — a
-//! different measure, labelled as what it is.
+//! different measure, labelled as what it is. KR lockup releases are the depository's schedule
+//! (KSD 의무예치, [`super::ksd`]): the lockups table and the overhang's next release.
 
 use serde_json::Value;
 use stock_analysis::report::contract::{Cause, Grade, Unit};
 use stock_domain::market::MarketId;
 
-use super::{currency, doc_array, doc_at, governance_none, num_of, price_decimals, str_of};
+use super::{currency, doc_array, doc_at, governance_none, ksd, num_of, price_decimals, str_of};
 use crate::report::bundle::sources::{Sources, filed_instant_ns};
 use crate::report::bundle::{Builder, Num, cause, row, table};
 
@@ -28,8 +29,29 @@ pub(super) fn fill(b: &mut Builder, s: &Sources) {
     b.missing(
         "dilution",
         "DILUTION_LEDGER_NOT_PRODUCED",
-        "희석 원장(dilution.v1, N4)이 아직 생산되지 않음 — 발행 결정만 읽음",
+        "희석 원장(dilution.v1, N4)이 아직 생산되지 않음 — 발행 결정·예탁원 의무예치만 읽음",
     );
+    if s.market == MarketId::Kr {
+        let today = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(s.as_of_ns).date_naive();
+        let schedule = ksd::schedule(b, s, today);
+        lockups_kr(b, &schedule);
+        overhang_kr(b, &schedule);
+    } else {
+        let mut t = table(
+            "lockups",
+            "dilution",
+            "보호예수 해제 일정",
+            &["dilution", "calendar"],
+            lockup_columns(),
+            Vec::new(),
+            None,
+        );
+        t.blank = Some(cause(
+            "LOCKUP_NOT_READ",
+            "US 보호예수(lock-up) 해제일은 읽는 원천이 없음",
+        ));
+        b.table(t);
+    }
     let Ok(doc) = &s.doc else {
         return;
     };
@@ -362,9 +384,100 @@ fn overhang_us(b: &mut Builder, s: &Sources, doc: &serde_json::Map<String, Value
         "overhang",
         "dilution",
         "오버행",
-        &["dilution"],
+        &["dilution", "calendar"],
         vec![("value".into(), "값".into())],
         rows,
         Some("US 잠재 주식 = 희석 EPS 분모의 증가분(보고된 희석 효과) — KR 의 CB·BW 미전환 잔량과 다른 척도".into()),
+    ));
+}
+
+fn lockup_columns() -> Vec<(String, String)> {
+    vec![
+        ("released_on".into(), "해제일".into()),
+        ("holder_kind".into(), "예치 사유".into()),
+        ("shares".into(), "주식 수".into()),
+        ("share_of_listed".into(), "발행주식 대비".into()),
+    ]
+}
+
+/// KR: the depository's deposit releases ahead (KSD 의무예치), nearest first.
+fn lockups_kr(b: &mut Builder, schedule: &Result<ksd::Schedule, Cause>) {
+    let mut t = table(
+        "lockups",
+        "dilution",
+        "보호예수 해제 일정",
+        &["dilution", "calendar"],
+        lockup_columns(),
+        Vec::new(),
+        Some("예탁원 의무예치(KIS 예탁원 일정) — 해제일 = 예치 기간의 끝".into()),
+    );
+    match schedule {
+        Ok(schedule) => {
+            for release in schedule.releases.iter().take(12) {
+                t.rows.push(row(
+                    &release.key,
+                    &format!("{} 해제", release.on),
+                    vec![
+                        release.released_on.clone(),
+                        release.holder_kind.clone(),
+                        release.shares.clone(),
+                        release.share_of_listed.clone(),
+                    ],
+                ));
+            }
+            if t.rows.is_empty() {
+                t.blank = Some(cause(
+                    "NONE_SCHEDULED",
+                    "예탁원 일정에 앞으로의 의무보호예수 해제 없음",
+                ));
+            }
+        }
+        Err(c) => t.blank = Some(c.clone()),
+    }
+    b.table(t);
+}
+
+/// KR: the overhang — the potential shares and the next conversion are the ledger's (N4), the
+/// next lockup release the depository's.
+fn overhang_kr(b: &mut Builder, schedule: &Result<ksd::Schedule, Cause>) {
+    let next_lockup = match schedule {
+        Ok(schedule) => schedule
+            .releases
+            .first()
+            .map(|release| release.released_on.clone())
+            .unwrap_or_else(|| {
+                Err(cause(
+                    "NONE_SCHEDULED",
+                    "예탁원 일정에 앞으로의 의무보호예수 해제 없음",
+                ))
+            }),
+        Err(c) => Err(c.clone()),
+    };
+    let rows = vec![
+        row(
+            "potential_shares",
+            "잠재 주식",
+            vec![Err(ledger("미전환 잔량에서 나오는 잠재 주식"))],
+        ),
+        row(
+            "potential_dilution",
+            "잠재 희석률",
+            vec![Err(ledger("잠재 희석률"))],
+        ),
+        row(
+            "next_conversion_on",
+            "다음 전환 가능일",
+            vec![Err(ledger("다음 전환 가능일"))],
+        ),
+        row("next_lockup_on", "다음 보호예수 해제일", vec![next_lockup]),
+    ];
+    b.table(table(
+        "overhang",
+        "dilution",
+        "오버행",
+        &["dilution", "calendar"],
+        vec![("value".into(), "값".into())],
+        rows,
+        None,
     ));
 }

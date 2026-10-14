@@ -50,7 +50,7 @@ use serde_json::{Value, json};
 use super::contract::{Bundle, Cause, Cell, Column, Row, SECTIONS, Table, Unit};
 
 /// The layout's revision: bumped with any change of a table, a row or a column.
-pub const LAYOUT_REVISION: &str = "report-layout.2026-10-14.2";
+pub const LAYOUT_REVISION: &str = "report-layout.2026-10-14.3";
 
 /// The layout document's schema ([`document`]).
 pub const LAYOUT_SCHEMA: &str = "report_layout.v1";
@@ -1049,7 +1049,8 @@ pub const TABLES: &[TableSpec] = &[
         title: "오버행 요약",
         render: Render::Stats,
         markets: Markets::Both,
-        inputs: &["dilution"],
+        // The next lockup release is the KSD schedule's (G7), the lockups table's own fact.
+        inputs: &["dilution", "calendar"],
         columns: Columns::Fixed { columns: VALUE },
         rows: Rows::Fixed { rows: OVERHANG },
         kind: None,

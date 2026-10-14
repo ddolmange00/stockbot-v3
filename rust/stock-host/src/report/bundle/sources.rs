@@ -118,6 +118,119 @@ pub struct Sources {
     pub pattern: Result<Value, Cause>,
     /// The disclosure digest producer's state (G11).
     pub digests: DigestProducer,
+    /// The instrument's KSD corporate schedule known at the instant (KR; empty for US — the
+    /// depository is Korea's), or why none.
+    pub ksd: Result<Vec<KsdEvent>, Cause>,
+}
+
+/// One KSD corporate schedule event (`events.v1` `source=kis_ksd`, `CORPORATE_SCHEDULE`): its
+/// latest revision known at the instant.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KsdEvent {
+    /// The event's key (its kind and the source's hash, stable across revisions).
+    pub key: String,
+    /// The KSD schedule kind (`dividend`, `sharehld-meet`, `mand-deposit` …).
+    pub kind: String,
+    /// The kind in the source's words (`배당`, `주주총회`, `의무예치` …).
+    pub kind_ko: String,
+    /// The source row as published.
+    pub row: Map<String, Value>,
+    /// When this system knew it, UTC ns.
+    pub available_ns: i64,
+}
+
+/// The years of KSD partitions a schedule as of `as_of_ns` reads: the instant's and the one
+/// before (a release announced last year).
+fn ksd_years(as_of_ns: i64) -> [i32; 2] {
+    let year = date_of_ns(as_of_ns).year();
+    [year - 1, year]
+}
+
+/// `symbol`'s KSD corporate schedule as known at `as_of_ns` (module doc of [`KsdEvent`]): the
+/// depository's rows whose short code is the symbol, each at its latest revision. A partition with
+/// quarantined files refuses (a schedule read short would hide an event).
+fn read_ksd(canonical: &Path, symbol: &str, as_of_ns: i64) -> Result<Vec<KsdEvent>, Cause> {
+    use arrow::array::{Array, Int64Array, StringArray, UInt32Array};
+    let unreadable = |what: String| cause("KSD_SCHEDULE_UNREADABLE", what);
+    let mut latest: BTreeMap<String, (u32, KsdEvent)> = BTreeMap::new();
+    let mut read_any = false;
+    for year in ksd_years(as_of_ns) {
+        let partition = format!("market=KR/source=kis_ksd/period={year:04}");
+        let batches = match stock_analysis::ingest::read_committed(canonical, "events", &partition)
+        {
+            Ok(Some((_, batches))) => batches,
+            Ok(None) => continue,
+            Err(e) => return Err(unreadable(format!("{partition}: {e}"))),
+        };
+        read_any = true;
+        for batch in &batches {
+            let column = |name: &str| {
+                batch
+                    .column_by_name(name)
+                    .ok_or_else(|| unreadable(format!("{partition}: no column {name}")))
+            };
+            let ids = column("source_event_id")?;
+            let ids = ids
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .ok_or_else(|| unreadable("source_event_id is not Utf8".into()))?;
+            let available = column("available_at_ns")?;
+            let available = available
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .ok_or_else(|| unreadable("available_at_ns is not Int64".into()))?;
+            let revisions = column("revision")?;
+            let revisions = revisions
+                .as_any()
+                .downcast_ref::<UInt32Array>()
+                .ok_or_else(|| unreadable("revision is not UInt32".into()))?;
+            let payloads = column("payload_json")?;
+            let payloads = payloads
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .ok_or_else(|| unreadable("payload_json is not Utf8".into()))?;
+            for i in 0..batch.num_rows() {
+                if available.is_null(i) || available.value(i) > as_of_ns {
+                    continue;
+                }
+                let payload: Value = serde_json::from_str(payloads.value(i))
+                    .map_err(|e| unreadable(format!("{partition}: payload: {e}")))?;
+                let Some(row) = payload["row"].as_object() else {
+                    continue;
+                };
+                if row.get("sht_cd").and_then(Value::as_str).map(str::trim) != Some(symbol) {
+                    continue;
+                }
+                let id = ids.value(i);
+                let revision = revisions.value(i);
+                if latest.get(id).is_some_and(|(held, _)| *held >= revision) {
+                    continue;
+                }
+                let kind = payload["type"].as_str().unwrap_or("").to_owned();
+                let hash = id.rsplit(':').next().unwrap_or(id);
+                latest.insert(
+                    id.to_owned(),
+                    (
+                        revision,
+                        KsdEvent {
+                            key: format!("{kind}-{}", hash.chars().take(12).collect::<String>()),
+                            kind,
+                            kind_ko: payload["type_ko"].as_str().unwrap_or("").to_owned(),
+                            row: row.clone(),
+                            available_ns: available.value(i),
+                        },
+                    ),
+                );
+            }
+        }
+    }
+    if !read_any {
+        return Err(cause(
+            "KSD_SCHEDULE_NOT_COMMITTED",
+            "예탁원 일정(events.v1 kis_ksd)이 이 기간에 커밋되지 않음",
+        ));
+    }
+    Ok(latest.into_values().map(|(_, event)| event).collect())
 }
 
 /// The disclosure digest producer's output, below the repository root
@@ -188,6 +301,8 @@ pub struct Needs {
     pub dividends: bool,
     /// The desk pattern (the chart facts).
     pub pattern: bool,
+    /// The KSD corporate schedule (`events.v1` `kis_ksd`: dividends, meetings, lockups …).
+    pub ksd: bool,
 }
 
 impl Needs {
@@ -199,6 +314,7 @@ impl Needs {
         peers: true,
         dividends: true,
         pattern: true,
+        ksd: true,
     };
 
     /// What `sections` read — each one's own sources and those of the facts it cites (the cover
@@ -211,6 +327,7 @@ impl Needs {
             peers: false,
             dividends: false,
             pattern: false,
+            ksd: false,
         };
         for section in sections {
             match *section {
@@ -235,7 +352,11 @@ impl Needs {
                     needs.series = true;
                     needs.pattern = true;
                 }
-                "calendar" => needs.dividends = true,
+                "calendar" => {
+                    needs.dividends = true;
+                    needs.ksd = true;
+                }
+                "dilution" => needs.ksd = true,
                 _ => {}
             }
         }
@@ -447,6 +568,11 @@ impl Sources {
             dividends,
             pattern,
             digests: read_digest_producer(root),
+            ksd: match (needs.ksd, market_id) {
+                (false, _) => not_requested("예탁원 일정"),
+                (true, MarketId::Us) => Ok(Vec::new()),
+                (true, MarketId::Kr) => read_ksd(&canonical_lake(root), symbol, as_of_ns),
+            },
         })
     }
 }
