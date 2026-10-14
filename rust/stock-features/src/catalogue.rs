@@ -494,12 +494,28 @@ pub const CATALOGUE: &[ColumnSpec] = &[
         "scan weakened_link: the trigger lane's last completed bar is the first to close under the break line since the touch (E, from ready_ns)",
     ),
     col(
+        "mom_arm",
+        Bool,
+        Kernel,
+        "bars_trigger",
+        &[],
+        "PE MOM's arm: a close at or over E since the anchor (observation − timeframe width)",
+    ),
+    col(
         "mom_fire",
         Bool,
         Kernel,
         "bars_trigger",
         &[],
         "PE MOM: a close at or over E since the anchor (observation − timeframe width)",
+    ),
+    col(
+        "mom_x_broken",
+        Bool,
+        Kernel,
+        "bars_d1",
+        &[],
+        "SE::x_broken on the price lane cut at ready (no M15 merge) and D1: a D1 close under X less the buffer, or a low at or under H",
     ),
     col(
         "in_starter_band",
