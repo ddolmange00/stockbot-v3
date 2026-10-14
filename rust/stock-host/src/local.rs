@@ -1132,7 +1132,16 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                     })
                 );
             }
-            let mut opener = crate::live_config::live_opener(ownership_ok, identity, inputs);
+            let mut opener = crate::live_config::live_opener(
+                ownership_ok,
+                identity,
+                inputs,
+                crate::live_config::LiveOpenerContext {
+                    runtime_sid: deployment
+                        .live_identity_pin()
+                        .map(|pin| pin.runtime_sid.clone()),
+                },
+            );
             // An ON is ON for the declaration it was given for (safety audit
             // MED): the reader knows each live account's as this execd runs it.
             let declarations: Vec<(String, String)> = config

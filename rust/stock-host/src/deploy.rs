@@ -157,9 +157,12 @@
 //!
 //! With a `[broker_view]` table the Shadow `stockctl.toml` also supervises the
 //! Toss account reader (`stock-broker-view.exe --repo-root <paths.repo>
-//! --env-file … --salt-file … --account-seq …`): GET-only, into
-//! `<repo>/data/state/toss_account.sqlite`, the store the desk's account page
-//! reads. Its env and salt paths pass through like the collector's.
+//! --env-file … --salt-file … --account-seq … --token-cache-dir …`): GET-only,
+//! into `<repo>/data/state/toss_account.sqlite`, the store the desk's account
+//! page reads. Its env and salt paths pass through like the collector's; its
+//! token cache directory (`[broker_view] token_cache_dir`, else
+//! `<repo>/data/state/toss_token`) is always stated, and every `[[live]]`
+//! account must name the same one (re-audit 3).
 //!
 //! With `[[paper]]` tables (`shadow_config::PaperVenueDecl`, one per KIS
 //! 모의투자 account, every key required, `token_cache_dir` and
@@ -444,6 +447,12 @@ pub struct BrokerViewDecl {
     /// Toss `accountSeq`. Absent = 1.
     #[serde(default)]
     pub account_seq: Option<u32>,
+    /// The token cache directory the reader is started with (`--token-cache-dir`,
+    /// always rendered — [`broker_view_token_cache`]); absent = its own default,
+    /// `<paths.repo>/`[`BROKER_VIEW_TOKEN_CACHE_REL`]. Every `[[live]]` account names
+    /// this one (re-audit 3).
+    #[serde(default)]
+    pub token_cache_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2479,6 +2488,10 @@ fn stockctl_files(
                     text(&reader.salt_file),
                     "--account-seq".to_owned(),
                     reader.account_seq.unwrap_or(1).to_string(),
+                    // Always stated (re-audit 3): the directory every [[live]]
+                    // account is held to is the one the reader runs with.
+                    "--token-cache-dir".to_owned(),
+                    text(&broker_view_token_cache(operator, reader)),
                 ],
             });
         }
@@ -3204,7 +3217,9 @@ fn broker_view(decl: Option<&BrokerViewDecl>) -> Result<()> {
     let Some(decl) = decl else {
         return Ok(());
     };
-    for (name, path) in [("env_file", &decl.env_file), ("salt_file", &decl.salt_file)] {
+    let paths = [("env_file", &decl.env_file), ("salt_file", &decl.salt_file)];
+    let cache = decl.token_cache_dir.as_ref().map(|dir| ("token_cache_dir", dir));
+    for (name, path) in paths.into_iter().chain(cache) {
         if !path.is_absolute() {
             return Err(refuse(format!(
                 "broker_view.{name} must be absolute: {}",
@@ -3434,26 +3449,45 @@ fn live_identity(operator: &OperatorFile) -> Result<Option<String>> {
     )))
 }
 
-/// The broker view's token cache under the repository root — its default
-/// (`stock_broker_toss::auth::TOKEN_CACHE_REL`; the renderer passes it no
-/// `--token-cache-dir`).
+/// The broker view's default token cache under the repository root
+/// (`stock_broker_toss::auth::TOKEN_CACHE_REL`): its directory when `[broker_view]`
+/// names no `token_cache_dir`.
 pub const BROKER_VIEW_TOKEN_CACHE_REL: &str = "data/state/toss_token";
 
-/// A `[[live]]` account naming the broker view's env file shares its client
-/// id, and Toss keeps one token per client id: it must name the broker view's
-/// token cache, or the two would take each other's token (safety audit MED).
-/// Accounts sharing one env file among themselves are held to one cache by
-/// `live_config::validated_live`.
+/// The token cache directory the broker view is started with: `[broker_view]
+/// token_cache_dir`, else `<paths.repo>/`[`BROKER_VIEW_TOKEN_CACHE_REL`] — rendered
+/// as its `--token-cache-dir` either way, so the directory the live accounts are held
+/// to ([`live_token_caches`]) is the one it runs with, not an assumed default.
+fn broker_view_token_cache(operator: &OperatorFile, reader: &BrokerViewDecl) -> PathBuf {
+    reader
+        .token_cache_dir
+        .clone()
+        .unwrap_or_else(|| operator.paths.repo.join(BROKER_VIEW_TOKEN_CACHE_REL))
+}
+
+/// Toss keeps one token per client id and an issuance revokes the last: the broker view
+/// and a live account on one client id must share one token cache directory, or they
+/// revoke each other's token and every live write — a protective sell included — meets
+/// `401`s (safety audit MED, re-audit 3). Which env files hold one client id is not
+/// knowable here (a live account's env file is a private copy, never read by deploy), so
+/// whenever a broker view is declared every `[[live]]` account must name the directory the
+/// broker view is started with ([`broker_view_token_cache`]); two client ids in one
+/// directory keep two files (`toss_token.<fp16>.json`) and share nothing. The live execd
+/// checks the rest at venue open: accounts whose credentials are one client id name one
+/// directory (`live_config::LIVE_TOKEN_CACHE_SPLIT`), and only the live execd's principal,
+/// the runtime's (the broker view's), SYSTEM and Administrators may write it
+/// (`live_config::LIVE_TOKEN_CACHE_EXPOSED`).
 fn live_token_caches(operator: &OperatorFile) -> Result<()> {
     let Some(reader) = &operator.broker_view else {
         return Ok(());
     };
-    let shared = operator.paths.repo.join(BROKER_VIEW_TOKEN_CACHE_REL);
+    let shared = broker_view_token_cache(operator, reader);
     for live in &operator.live {
-        if live.env_file == reader.env_file && live.token_cache_dir.as_ref() != Some(&shared) {
+        if live.token_cache_dir.as_ref() != Some(&shared) {
             return Err(refuse(format!(
-                "[[live]] {} names the broker view's env file (one client id): its \
-                 token_cache_dir must be the broker view's, {}",
+                "[[live]] {} must name the broker view's token cache directory as its \
+                 token_cache_dir ({}): one client id keeps one token, shared through one \
+                 directory (re-audit 3)",
                 live.account_id,
                 shared.display()
             )));

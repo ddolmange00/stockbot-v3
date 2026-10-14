@@ -8,6 +8,7 @@
 //! | item | where |
 //! |---|---|
 //! | `config::TossCredentials::load(&Path)` | the account's explicit env file, nothing else |
+//! | `auth::fingerprint(client_id, client_secret)` | the non-secret client-id fingerprint ([`client_fingerprint_of`], re-audit 3 / 6c) |
 //! | `transport::ReqwestTransport::new(Duration)`, `client::TossClient::new(transport, credentials, Option<&Path>)` | the shared token cache dir (the broker view's) |
 //! | `TossClient::{access_token, accounts, holdings, buying_power, open_orders, closed_orders, order, conditional_orders_page}` | reads, `&mut self`, async |
 //! | `model::single_brokerage_account(&[Account])` | `accountSeq` at boot |
@@ -430,6 +431,20 @@ fn push_rows(shared: &Shared, rows: impl IntoIterator<Item = TossOrderRow>) {
     while state.rows.len() > MAX_QUEUED_ROWS {
         state.rows.pop_front();
     }
+}
+
+/// The client-id fingerprint of the credentials in `env_file`: the first 16 hex
+/// of `sha256("<client_id>:<client_secret>")` — the name its token cache file
+/// carries (`toss_token.<fp16>.json`), never a secret (re-audit 3, 6c). The file
+/// is read by that path and nothing else; nothing of it is printed.
+///
+/// # Errors
+///
+/// The credential file refused (file and key named, never a value).
+pub fn client_fingerprint_of(env_file: &Path) -> Result<String, String> {
+    let credentials = stock_broker_toss::config::TossCredentials::load(env_file)
+        .map_err(|error| error.to_string())?;
+    Ok(stock_broker_toss::auth::fingerprint(credentials.client_id(), credentials.client_secret()))
 }
 
 /// The production I/O (module doc).

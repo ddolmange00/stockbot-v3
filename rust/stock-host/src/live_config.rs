@@ -38,8 +38,16 @@
 //! US, and its one client id shares one token through the cache file — so
 //! accounts naming one env file must each name a `token_cache_dir`, the same
 //! one (safety audit MED: two caches, or none, would have each issue its own
-//! token and Toss keeps one per client id). One naming the broker view's env
-//! file must name the broker view's cache (`deploy`, which knows it).
+//! token and Toss keeps one per client id). Env paths alone cannot say which
+//! accounts share a client id — a live env file is a private copy — so
+//! (re-audit 3) whenever a broker view is declared every account names the
+//! directory the broker view is started with (`deploy`, which renders its
+//! `--token-cache-dir`), and at venue open the live execd compares the
+//! credentials' own fingerprints: two accounts of one client id in two
+//! directories, or none, are refused ([`LIVE_TOKEN_CACHE_SPLIT`]), and a
+//! directory another principal than the live execd's, the runtime's,
+//! `SYSTEM` and `Administrators` may write is not used
+//! ([`LIVE_TOKEN_CACHE_EXPOSED`]).
 //!
 //! The declaration is the deployment's half of the live lock
 //! (`ApprovalEvidence::enable_trading`, with the order sender built); the
@@ -122,6 +130,16 @@ pub const LIVE_INPUT_WRITABLE: &str = "LIVE_INPUT_WRITABLE";
 /// this execd runs (`LiveVenueDecl::declaration_sha256`): it reads OFF until a
 /// new `LIVE_ENABLE` names this one (safety audit MED).
 pub const LIVE_APPROVAL_DECLARATION_CHANGED: &str = "LIVE_APPROVAL_DECLARATION_CHANGED";
+/// The token cache directory of a live account may be written by a principal
+/// other than the live execd's, the runtime's (which runs the broker view),
+/// `SYSTEM` and `Administrators`, or its security cannot be read: whoever may
+/// write it may plant the token every process of the client id takes — not
+/// opened (re-audit 3).
+pub const LIVE_TOKEN_CACHE_EXPOSED: &str = "LIVE_TOKEN_CACHE_EXPOSED";
+/// Two live accounts hold one Toss client id (their credentials' fingerprint,
+/// not their env paths) but name different token cache directories, or none:
+/// each would revoke the other's token — the later one not opened (re-audit 3).
+pub const LIVE_TOKEN_CACHE_SPLIT: &str = "LIVE_TOKEN_CACHE_SPLIT";
 /// The well-known principals that may read a live env file beside the live
 /// execd's own: `SYSTEM`, `BUILTIN\Administrators`.
 pub const LIVE_ENV_TRUSTED_SIDS: [&str; 2] = ["S-1-5-18", "S-1-5-32-544"];
@@ -394,14 +412,32 @@ impl LiveVenueDecl {
     }
 }
 
+/// What the production opener holds beside the live execd's own principal.
+#[derive(Clone, Debug, Default)]
+pub struct LiveOpenerContext {
+    /// The runtime's principal (`host_deployment.json` `live_identity`): the
+    /// broker view runs as it and shares the live accounts' token cache
+    /// directory, so it may write that directory (re-audit 3).
+    pub runtime_sid: Option<String>,
+}
+
 /// The production opener: `toss_venue::api::TossService` over the account's
 /// env file and token cache, the env file read only when it is the live
-/// execd's alone ([`env_file_private`]).
+/// execd's alone ([`env_file_private`]), the token cache directory used only
+/// when no principal but the live execd's, the runtime's (the broker view's),
+/// `SYSTEM` and `Administrators` may write it ([`LIVE_TOKEN_CACHE_EXPOSED`]),
+/// and two accounts of one client id only through one directory
+/// ([`LIVE_TOKEN_CACHE_SPLIT`]) — re-audit 3.
 #[cfg(feature = "toss-live")]
 #[derive(Debug)]
 pub struct TossLiveOpener {
     /// The principal this process runs as, checked ([`live_identity`]).
     live_sid: String,
+    /// The rest of what it holds.
+    context: LiveOpenerContext,
+    /// Each opened account's client-id fingerprint (the non-secret `fp16` its
+    /// token cache file is named by) and token cache directory.
+    opened: BTreeMap<String, (String, Option<PathBuf>)>,
 }
 
 #[cfg(feature = "toss-live")]
@@ -416,14 +452,70 @@ impl LiveBrokerOpener for TossLiveOpener {
             env_file_private(&declared.env_file, &self.live_sid)
                 .map_err(|why| LiveOpenRefused::new(LIVE_ENV_EXPOSED, why))?;
         }
-        crate::execution::toss_venue::api::TossService::start(
+        // Re-audit 3: whoever may write the token cache directory may plant
+        // the token every process of the client id takes.
+        if let Some(dir) = &declared.token_cache_dir {
+            let mut writers = vec![self.live_sid.as_str()];
+            writers.extend(LIVE_ENV_TRUSTED_SIDS);
+            writers.extend(self.context.runtime_sid.as_deref());
+            directory_unwritable(dir, &writers)
+                .map_err(|why| LiveOpenRefused::new(LIVE_TOKEN_CACHE_EXPOSED, why))?;
+        }
+        // Re-audit 3: Toss keeps one token per client id and an issuance
+        // revokes the last, so accounts of one client id share one directory —
+        // judged by the credential itself, before this account's client could
+        // issue (the env paths of two private copies say nothing).
+        let fingerprint =
+            crate::execution::toss_venue::api::client_fingerprint_of(&declared.env_file)
+                .map_err(|why| LiveOpenRefused::new(LIVE_ENV_INVALID, why))?;
+        token_cache_split(&self.opened, declared, &fingerprint)?;
+        let service = crate::execution::toss_venue::api::TossService::start(
             &declared.env_file,
             declared.token_cache_dir.clone(),
             declared.market,
         )
-        .map(|service| Box::new(service) as Box<dyn TossBrokerIo + Send>)
-        .map_err(|why| LiveOpenRefused::new(LIVE_ENV_INVALID, why))
+        .map_err(|why| LiveOpenRefused::new(LIVE_ENV_INVALID, why))?;
+        self.opened.insert(
+            declared.account_id.clone(),
+            (fingerprint, declared.token_cache_dir.clone()),
+        );
+        Ok(Box::new(service))
     }
+}
+
+/// Whether `declared`, whose credentials' client-id fingerprint is
+/// `fingerprint`, may open beside the accounts already `opened` (account →
+/// fingerprint, token cache directory): one client id shares one token, so
+/// accounts of one fingerprint must name one directory — not none (re-audit 3).
+///
+/// # Errors
+///
+/// [`LIVE_TOKEN_CACHE_SPLIT`], naming both accounts and both directories.
+pub fn token_cache_split(
+    opened: &BTreeMap<String, (String, Option<PathBuf>)>,
+    declared: &LiveVenueDecl,
+    fingerprint: &str,
+) -> std::result::Result<(), LiveOpenRefused> {
+    let named = |dir: Option<&PathBuf>| {
+        dir.map_or_else(|| "none".to_string(), |dir| dir.display().to_string())
+    };
+    for (account, (other, dir)) in opened {
+        if other == fingerprint
+            && (declared.token_cache_dir.is_none() || *dir != declared.token_cache_dir)
+        {
+            return Err(LiveOpenRefused::new(
+                LIVE_TOKEN_CACHE_SPLIT,
+                format!(
+                    "{} and {account} hold one Toss client id but name the token caches {} and \
+                     {}: each would revoke the other's token - name one directory",
+                    declared.account_id,
+                    named(declared.token_cache_dir.as_ref()),
+                    named(dir.as_ref()),
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The opener a live execd uses: the Toss client when this build links it,
@@ -431,10 +523,12 @@ impl LiveBrokerOpener for TossLiveOpener {
 /// (`identity`, [`live_identity`]) and no principal outside the allowlist may
 /// write its inputs (`inputs`, [`live_inputs_unwritable`], re-audit 1b),
 /// otherwise a refusal that reads nothing (module doc, "The live execd").
+/// `context` is what the Toss opener holds beside ([`LiveOpenerContext`]).
 pub fn live_opener(
     isolated_identity: bool,
     identity: std::result::Result<String, String>,
     inputs: std::result::Result<(), String>,
+    context: LiveOpenerContext,
 ) -> Box<dyn LiveBrokerOpener> {
     if !TOSS_LIVE_LINKED {
         return Box::new(RefusingLiveOpener(LiveOpenRefused::new(
@@ -463,11 +557,15 @@ pub fn live_opener(
     }
     #[cfg(feature = "toss-live")]
     {
-        Box::new(TossLiveOpener { live_sid })
+        Box::new(TossLiveOpener {
+            live_sid,
+            context,
+            opened: BTreeMap::new(),
+        })
     }
     #[cfg(not(feature = "toss-live"))]
     {
-        let _ = live_sid;
+        let _ = (live_sid, context);
         Box::new(RefusingLiveOpener(LiveOpenRefused::new(
             LIVE_CLIENT_ABSENT,
             "this stock-execd was built without the toss-live feature",
@@ -1550,7 +1648,12 @@ mod tests {
     /// identity, opens nothing and reads no env file.
     #[test]
     fn the_live_opener_refuses_without_client_or_isolation() {
-        let mut opener = live_opener(false, Ok("S-1-5-21-1-2-3-1001".to_string()), Ok(()));
+        let mut opener = live_opener(
+            false,
+            Ok("S-1-5-21-1-2-3-1001".to_string()),
+            Ok(()),
+            LiveOpenerContext::default(),
+        );
         let refused = match opener.open(&decl()) {
             Err(why) => why,
             Ok(_) => panic!("a live venue must not open without the isolated identity"),
@@ -1560,7 +1663,12 @@ mod tests {
             "{refused:?}"
         );
         if !TOSS_LIVE_LINKED {
-            let mut opener = live_opener(true, Ok("S-1-5-21-1-2-3-1001".to_string()), Ok(()));
+            let mut opener = live_opener(
+                true,
+                Ok("S-1-5-21-1-2-3-1001".to_string()),
+                Ok(()),
+                LiveOpenerContext::default(),
+            );
             assert!(matches!(opener.open(&decl()), Err(why) if why.code == LIVE_CLIENT_ABSENT));
         }
     }
@@ -1569,7 +1677,12 @@ mod tests {
     /// is DISABLED with its own code, no env file read.
     #[test]
     fn the_live_opener_refuses_an_identity_not_held() {
-        let mut opener = live_opener(true, Err("another principal".to_string()), Ok(()));
+        let mut opener = live_opener(
+            true,
+            Err("another principal".to_string()),
+            Ok(()),
+            LiveOpenerContext::default(),
+        );
         let refused = match opener.open(&decl()) {
             Err(why) => why,
             Ok(_) => panic!("a live venue must not open as another principal"),
@@ -1628,6 +1741,7 @@ mod tests {
             true,
             Ok("S-1-5-21-1-2-3-1001".to_string()),
             Err(why.to_string()),
+            LiveOpenerContext::default(),
         );
         let refused = match opener.open(&decl()) {
             Err(why) => why,
@@ -1772,6 +1886,63 @@ mod tests {
         icacls(&dir, &["/remove:g", "*S-1-5-11"]);
         // Another runtime principal: this one is not allowed, and it owns them.
         assert!(live_inputs_unwritable(&inputs, "S-1-5-21-1-2-3-999999").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Re-audit 3: two accounts of one client id — by the credentials'
+    /// fingerprint, whatever their env files — open only through one token
+    /// cache directory; another client id shares nothing.
+    #[test]
+    fn accounts_of_one_client_id_open_only_through_one_token_cache() {
+        let shared = PathBuf::from(if cfg!(windows) {
+            "C:/stock/state/toss_token"
+        } else {
+            "/stock/state/toss_token"
+        });
+        let fingerprint = "0123456789abcdef";
+        let mut opened = BTreeMap::new();
+        opened.insert("KR-LIVE-1".to_string(), (fingerprint.to_string(), Some(shared.clone())));
+        let us = |token_cache_dir: Option<PathBuf>| LiveVenueDecl {
+            account_id: "US-LIVE-1".to_string(),
+            market: MarketId::Us,
+            currency: "USD".to_string(),
+            token_cache_dir,
+            ..decl()
+        };
+        assert_eq!(token_cache_split(&opened, &us(Some(shared.clone())), fingerprint), Ok(()));
+        let split = token_cache_split(&opened, &us(Some(shared.join("other"))), fingerprint)
+            .unwrap_err();
+        assert_eq!(split.code, LIVE_TOKEN_CACHE_SPLIT);
+        assert!(split.detail.contains("KR-LIVE-1"), "{split:?}");
+        assert!(token_cache_split(&opened, &us(None), fingerprint).is_err());
+        // Another client id: nothing is shared.
+        assert_eq!(token_cache_split(&opened, &us(None), "fedcba9876543210"), Ok(()));
+    }
+
+    /// Re-audit 3: a token cache directory another principal may write is
+    /// refused, naming it; one only the allowed principals may write passes.
+    #[cfg(windows)]
+    #[test]
+    fn a_token_cache_directory_another_principal_may_write_is_refused() {
+        let own = stock_ipc::windows::process_user_sid(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("live-cache-acl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let icacls = |args: &[&str]| {
+            let status = std::process::Command::new("icacls")
+                .arg(&dir)
+                .args(args)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "icacls {args:?}");
+        };
+        icacls(&["/inheritance:r"]);
+        icacls(&["/grant:r", &format!("*{own}:(OI)(CI)F")]);
+        icacls(&["/setowner", &format!("*{own}")]);
+        assert_eq!(directory_unwritable(&dir, &[own.as_str()]), Ok(()));
+        icacls(&["/grant", "*S-1-5-32-545:(OI)(CI)M"]);
+        let refused = directory_unwritable(&dir, &[own.as_str()]).unwrap_err();
+        assert!(refused.contains("S-1-5-32-545"), "{refused}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
