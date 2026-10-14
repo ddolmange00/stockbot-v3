@@ -479,6 +479,10 @@ struct Document {
     /// The paper venues (module doc, "Paper venues"); absent = none.
     #[serde(default)]
     paper: Vec<PaperVenueDecl>,
+    /// The live accounts (`crate::live_config`, `[[live]]`); absent = none.
+    /// Opened only by a live-role execd.
+    #[serde(default)]
+    live: Vec<crate::live_config::LiveVenueDecl>,
 }
 
 /// One object, or an array of them — one per market. The object's own
@@ -1374,6 +1378,8 @@ pub struct ShadowConfig {
     venues: Vec<VenueConfig>,
     /// The paper venues (module doc, "Paper venues"), as declared.
     paper: Vec<PaperVenueDecl>,
+    /// The live accounts (`crate::live_config`), as declared.
+    live: Vec<crate::live_config::LiveVenueDecl>,
 }
 
 impl core::fmt::Debug for ShadowConfig {
@@ -1684,6 +1690,17 @@ impl ShadowConfig {
             return Err(refuse("shadow config: a venue's market has no account"));
         }
         let paper = validated_paper(document.paper, &accounts, &venue_markets)?;
+        // The live accounts (`crate::live_config`): their labels no Shadow or
+        // paper account's, their fee schedules ones this build carries.
+        let taken: BTreeSet<String> = accounts
+            .iter()
+            .map(|account| account.key.account_id().to_owned())
+            .chain(paper.iter().map(|paper| paper.account_id.clone()))
+            .collect();
+        let live = crate::live_config::validated_live(document.live, &taken, &venue_markets)?;
+        for declared in &live {
+            fee_schedule(declared.market, &declared.fee_schedule)?;
+        }
         let mut venues = Vec::with_capacity(declared_venues.len());
         for venue in declared_venues {
             let fees = accounts
@@ -2207,6 +2224,7 @@ impl ShadowConfig {
             universe_as_of,
             venues,
             paper,
+            live,
         })
     }
 
@@ -2214,6 +2232,42 @@ impl ShadowConfig {
     /// venues"); empty for a Shadow-only deployment.
     pub fn paper_venues(&self) -> &[PaperVenueDecl] {
         &self.paper
+    }
+
+    /// The live accounts the deployment declares (`crate::live_config`);
+    /// empty without `[[live]]`.
+    pub fn live_venues(&self) -> &[crate::live_config::LiveVenueDecl] {
+        &self.live
+    }
+
+    /// What a live execd builds `declared`'s venue over: its fee schedule, its
+    /// market's Shadow venue lot and the market's instruments with their
+    /// symbols (`crate::live_config::open_live_venues`).
+    ///
+    /// # Errors
+    ///
+    /// A fee schedule this build does not carry, a market without a Shadow
+    /// venue.
+    pub fn live_inputs(
+        &self,
+        declared: &crate::live_config::LiveVenueDecl,
+    ) -> Result<crate::live_config::LiveVenueInputs> {
+        let lot_size = self
+            .venues
+            .iter()
+            .find(|venue| venue.market == declared.market)
+            .map(|venue| venue.lot_size)
+            .ok_or_else(|| refuse("shadow config: a live account's market has no Shadow venue"))?;
+        Ok(crate::live_config::LiveVenueInputs {
+            fees: fee_schedule(declared.market, &declared.fee_schedule)?,
+            lot_size,
+            symbols: self
+                .instruments
+                .iter()
+                .filter(|instrument| instrument.symbol.market() == declared.market)
+                .map(|instrument| (instrument.id.clone(), instrument.symbol.clone()))
+                .collect(),
+        })
     }
 
     /// What execd's `ShadowConfig::paper_venue` takes from this document
@@ -2692,6 +2746,56 @@ impl ShadowConfig {
         Ok(driver)
     }
 
+    /// A live execd's driver for `sessions` (`crate::live_config`, "The live
+    /// execd"): every market's Shadow venue for its tape alone — no Shadow
+    /// account booked, no Shadow pair registered.
+    fn tape_driver(&self, sessions: &[VenueSession]) -> Result<ExecdDriver> {
+        let mut driver: Option<ExecdDriver> = None;
+        for venue in &self.venues {
+            let session = sessions
+                .iter()
+                .find(|session| session.market == venue.market)
+                .copied()
+                .ok_or_else(|| refuse("shadow venue: a market has no session"))?;
+            let (adapter, feed, _) = self.venue(venue, session)?;
+            let none = ShadowAccountConfig::new();
+            driver = Some(match driver {
+                None => ExecdDriver::new(adapter, feed, &none).map_err(host_error)?,
+                Some(driver) => driver
+                    .with_venue(adapter, feed, &none)
+                    .map_err(host_error)?,
+            });
+        }
+        driver.ok_or_else(|| refuse("shadow config: no venue"))
+    }
+
+    /// `driver` with the live venues `lives`, every (live account, instrument)
+    /// of its market registered ([`ShadowConfig::with_papers`]'s rule).
+    fn with_lives(
+        &self,
+        mut driver: ExecdDriver,
+        lives: Vec<crate::execution::toss_venue::TossLiveVenue>,
+    ) -> Result<ExecdDriver> {
+        let mut accounts = Vec::with_capacity(lives.len());
+        for venue in lives {
+            accounts.push((venue.account_id().to_owned(), venue.market()));
+            driver = driver.with_live_venue(venue).map_err(|error| {
+                HostError::Domain(stock_domain::error::DomainError::InvalidField {
+                    field: "live_venue".to_owned(),
+                    reason: error.to_string(),
+                })
+            })?;
+        }
+        for (account, market) in &accounts {
+            for instrument in &self.instruments {
+                if instrument.symbol.market() == *market {
+                    driver.register(account, instrument.id.clone());
+                }
+            }
+        }
+        Ok(driver)
+    }
+
     /// One declared paper account's venue over `opened`: the authority
     /// (`KIS_PAPER`, the account's label, `[[paper]] submit`, the approver),
     /// the market's Shadow venue lot and Shadow account money scale, the
@@ -2829,6 +2933,13 @@ impl ShadowConfig {
             for paper in &self.paper {
                 if paper.market == instrument.symbol.market() {
                     pairs.push((paper.account_id.clone(), instrument.id.clone(), tier));
+                }
+            }
+            // A live account too (its holdings answer, `toss_venue`); an execd
+            // whose role books no live account leaves the pair out (no route).
+            for live in &self.live {
+                if live.market == instrument.symbol.market() {
+                    pairs.push((live.account_id.clone(), instrument.id.clone(), tier));
                 }
             }
         }
@@ -3059,6 +3170,10 @@ pub struct ShadowExecd {
     /// The declared paper venues not opened, with why (module doc, "Paper
     /// venues"), in declaration order.
     disabled: Vec<PaperVenueStatus>,
+    /// Which accounts this execd owns (`crate::live_config::ExecdRole`).
+    role: crate::live_config::ExecdRole,
+    /// The declared live venues a live execd did not open, with why.
+    disabled_live: Vec<crate::execution::toss_venue::LiveVenueStatus>,
     /// Where every venue's check 1 reads each account's kill switch
     /// ([`ShadowExecd::reading_kills`]); none until execd's composition names
     /// the runtime's database.
@@ -3188,8 +3303,93 @@ impl ShadowExecd {
             driver,
             demand: None,
             disabled,
+            role: crate::live_config::ExecdRole::Shadow,
+            disabled_live: Vec::new(),
             kills: Arc::new(NoKillSource),
         })
+    }
+
+    /// A live execd's composition (`crate::live_config`, "The live execd"):
+    /// each market's Shadow venue for its tape alone (no Shadow account, no
+    /// paper venue — no paper key in this process), and every declared live
+    /// account's venue opened through `opener`, its ON read from `approval`.
+    /// A venue the opener or the venue refuses is left out with its status
+    /// (`DISABLED` and the code, [`ShadowExecd::live_status`]); the
+    /// composition opens either way. `ownership_ok` is the deployment's
+    /// measured credential-ownership verdict for this process.
+    pub fn open_live(
+        config: ShadowConfig,
+        host: &HostService,
+        now: Time,
+        opener: &mut dyn crate::live_config::LiveBrokerOpener,
+        approval: &Arc<dyn crate::execution::live_approval::LiveApprovalSource>,
+        ownership_ok: bool,
+    ) -> Result<ShadowExecd> {
+        let book = host.execution_book()?;
+        let mut markets = Vec::with_capacity(config.venues.len());
+        for market in config.markets() {
+            let calendar = config.calendar(market)?;
+            let at = working_since(&config, &book, market).unwrap_or(now.unix_ns);
+            let session = venue_session(calendar.as_ref(), at)?;
+            let window = session_window(calendar.as_ref(), &session)?;
+            markets.push(MarketSession {
+                calendar,
+                session,
+                window,
+                held_at_mono: None,
+            });
+        }
+        let sessions: Vec<VenueSession> = markets.iter().map(|market| market.session).collect();
+        let driver = config.tape_driver(&sessions)?;
+        let (lives, disabled_live) = crate::live_config::open_live_venues(
+            &config.live,
+            opener,
+            approval,
+            ownership_ok,
+            &|declared| config.live_inputs(declared),
+        );
+        let driver = config.with_lives(driver, lives)?;
+        Ok(ShadowExecd {
+            config,
+            markets,
+            driver,
+            demand: None,
+            disabled: Vec::new(),
+            role: crate::live_config::ExecdRole::Live,
+            disabled_live,
+            kills: Arc::new(NoKillSource),
+        })
+    }
+
+    /// Which accounts this execd owns.
+    pub const fn role(&self) -> crate::live_config::ExecdRole {
+        self.role
+    }
+
+    /// Whether a live venue was opened — its Toss credentials read and kept.
+    pub fn live_opened(&self) -> bool {
+        self.driver.has_live_venues()
+    }
+
+    /// Every declared live venue's readiness at `now` (an opened one's from
+    /// its venue, a disabled one's `DISABLED` with its code), in account order.
+    /// Empty for an execd of the Shadow role.
+    pub fn live_status(&self, now: Time) -> Vec<crate::execution::toss_venue::LiveVenueStatus> {
+        let mut statuses = self.driver.live_status(now);
+        statuses.extend(self.disabled_live.iter().cloned());
+        statuses.sort_by(|a, b| a.account_id.cmp(&b.account_id));
+        statuses
+    }
+
+    /// Hands a live account's open lots to its backup stops
+    /// (`ExecdDriver::set_live_protection`): the runtime's `position_state`
+    /// rows of the account, parsed (`toss_venue::live_protection_from_rows`).
+    pub fn set_live_protection(
+        &mut self,
+        account_id: &str,
+        lots: Vec<crate::execution::toss_venue::LiveLotProtection>,
+    ) -> bool {
+        self.driver.set_live_protection(account_id, lots)
     }
 
     /// The composition re-checking each account's kill switch before a send
@@ -3317,12 +3517,17 @@ impl ShadowExecd {
             let session = venue_session(self.markets[index].calendar.as_ref(), now.unix_ns)?;
             let mut sessions = self.session();
             sessions[index] = session;
-            let driver = self.config.driver(&sessions)?;
-            // The paper venues are not session-bound: they move, broker
-            // services and all, to the new driver — taken only now that it
-            // is built, so a rollover that failed above leaves them working.
+            let driver = match self.role {
+                crate::live_config::ExecdRole::Shadow => self.config.driver(&sessions)?,
+                crate::live_config::ExecdRole::Live => self.config.tape_driver(&sessions)?,
+            };
+            // The paper and live venues are not session-bound: they move,
+            // broker services and all, to the new driver — taken only now that
+            // it is built, so a rollover that failed above leaves them working.
             let papers = self.driver.take_paper_venues();
-            let mut driver = self.config.with_papers(driver, papers)?;
+            let driver = self.config.with_papers(driver, papers)?;
+            let lives = self.driver.take_live_venues();
+            let mut driver = self.config.with_lives(driver, lives)?;
             for (account, instrument) in self.driver.watched() {
                 driver.register(&account, instrument);
             }
