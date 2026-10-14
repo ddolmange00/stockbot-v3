@@ -347,7 +347,7 @@
               <button type="button" class="submit" aria-disabled={!raiseGate.ok} onclick={fireRaise}>손절 올림 보내기</button>
               <button type="button" class="tb" onclick={() => (orderDraft.raise = null)}>제안 지우기</button>
             </div>
-            {#if raiseGate.why}<p class="why">{raiseGate.why}</p>{/if}
+            {#if raiseGate.why}<p class="why">{raiseGate.why}</p>{:else if raiseGate.ok}{@const note = acct?.commands.find((c) => c.kind === 'STOP_RAISE')?.notice}{#if note}<p class="sub">{note}</p>{/if}{/if}
             {#if raiseSend}
               {#if raiseSend.refused}<p class="why">보내지 않음 — {raiseSend.refused.message}</p>{/if}
               {#if raiseSend.unknown}<p class="why">결과 미확정 — 영수증 확인 {raiseSend.unknown === 'checking' ? '중' : '불가 — 명령 기록에서 다시 확인'}</p>{/if}

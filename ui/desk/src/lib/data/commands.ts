@@ -103,7 +103,8 @@ export interface OrderAccount {
   control: CommandControl | null;
   control_blank_reason: string | null;
   /** 지금 이 계좌로 보낼 수 있는 주문 명령(서버 판정 그대로). */
-  commands: { kind: string; allowed: boolean; block: string | null; blank_reason: string | null }[];
+  /** notice = 보낼 수 있는 브레이크(실거래 끄기 · 손절 올림)에 붙는 러너 상태 주의(서버 문장). 옛 서버는 null. */
+  commands: { kind: string; allowed: boolean; block: string | null; blank_reason: string | null; notice: string | null }[];
   commands_blank_reason: string | null;
 }
 
@@ -272,6 +273,7 @@ function orderAccount(value: unknown, path: string): OrderAccount {
         allowed: bool(has(co, 'allowed', p), `${p}.allowed`),
         block: strOrNull(has(co, 'block', p), `${p}.block`),
         blank_reason: strOrNull(has(co, 'blank_reason', p), `${p}.blank_reason`),
+        notice: strOrNull(opt(co, 'notice') ?? null, `${p}.notice`),
       };
     }),
     commands_blank_reason: strOrNull(has(o, 'commands_blank_reason', path), `${path}.commands_blank_reason`),
