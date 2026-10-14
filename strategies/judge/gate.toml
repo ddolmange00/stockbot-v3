@@ -443,7 +443,7 @@ code = "DESIGNATION_BLOCK"
 [[row]]
 id = "g13d"
 event = "request"
-when = "class_add AND designation_unknown"
+when = "class_add AND designation_unknown AND NOT (replay_mode AND designation_unobserved)"
 do = ["hold(DESIGNATION_UNKNOWN)"]
 code = "DESIGNATION_UNKNOWN"
 
@@ -495,7 +495,7 @@ code = "DESIGNATION_BLOCK"
 [[row]]
 id = "g13ed"
 event = "request"
-when = "class_entry AND designation_unknown"
+when = "class_entry AND designation_unknown AND NOT (replay_mode AND designation_unobserved)"
 next = "Requested"
 do = ["record(DESIGNATION_UNKNOWN)"]
 code = "DESIGNATION_UNKNOWN"

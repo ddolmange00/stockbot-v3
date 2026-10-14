@@ -1748,10 +1748,18 @@ note = "A16: a KRX HARD designation in the decision date's kr_status"
 
 [[predicate]]
 name = "designation_unknown"
-definition = "designation_state == 'UNKNOWN'"
+definition = "designation_state == 'UNKNOWN' OR designation_state == 'NO_SOURCE' OR designation_state == 'NO_OBSERVATION'"
 unknown = "skip"
 owner = "de"
-note = "A16 cannot decide (a replay with no observation passes by the account axis, 8f)"
+note = "A16 cannot decide: an observation it cannot read (UNKNOWN), or none at all - no source, no answer since the session began (DesignationGate::Unknown, observed or not)"
+
+[[predicate]]
+name = "designation_unobserved"
+definition = "designation_state == 'NO_SOURCE' OR designation_state == 'NO_OBSERVATION'"
+unknown = "skip"
+under_not = "an unknown designation state counts as observed: the replay exemption is not taken and designation_unknown refuses it"
+owner = "de"
+note = "no designation observation at all (DesignationGate::Unknown { observed: false }): a replay passes it, as plan.rs gate 3 and the runner's add blocks do"
 
 [[predicate]]
 name = "vi_unobserved"
