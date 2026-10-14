@@ -53,7 +53,10 @@
                   same way when it lies outside C:\stock); every folder under C:\stock holding a token, a credential
                   or a broker token cache (named by deploy.toml / shadow_config.json, or found by file name) loses Users
                   and its inherited entries and is held to SYSTEM, Administrators, the runtime and the principal that
-                  uses it (item B); then the whole tree read back - an explicit write grant to
+                  uses it (item B); every explicit write entry for Everyone, Authenticated Users, Users or Interactive
+                  anywhere under C:\stock is removed and logged (its read+execute put back where the object inherits
+                  nothing), a named non-broad writer (CodexSandboxUsers in a venv) only warned (item C); then the
+                  whole tree read back - an explicit write grant to
                   Everyone, Authenticated Users, Users, Interactive or the live account outside its own directories,
                   or a writer of bin / deploy / state other than SYSTEM, Administrators, TrustedInstaller and the
                   runtime, or a secret folder the live account (or a group it carries) may read - its own Toss token
@@ -2146,17 +2149,55 @@ $AclLiveGroupSids = $AclBroadSids + @('S-1-5-3', 'S-1-5-113', 'S-1-2-0', 'S-1-5-
 # nothing is opened: the KIS and Toss token caches' files, env files, salts.
 $SecretNamePatterns = @('kis_token*', 'toss_token*', '*.env', '*.salt')
 
-# The allow entries of $Path that write it (Get-AclWriteGrants: explicit only, or every one with -All), by SID.
+# The allow entries of $Path that write it (Get-AclWriteGrants: explicit only, or every one with -All), by SID - with
+# the entry's inheritance as icacls spells it, whether it also reads, and whether $Path inherits nothing (item C).
 function Get-AclWriteGrants([string]$Path, [bool]$IsDirectory, [switch]$All) {
     $section = [System.Security.AccessControl.AccessControlSections]::Access
     $acl = if ($IsDirectory) { [System.IO.Directory]::GetAccessControl($Path, $section) } else { [System.IO.File]::GetAccessControl($Path, $section) }
     foreach ($rule in $acl.GetAccessRules($true, [bool]$All, [System.Security.Principal.SecurityIdentifier])) {
         if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
-        if (([long]([int]$rule.FileSystemRights) -band $AclWriteMask) -eq 0) { continue }
+        $rights = [long]([int]$rule.FileSystemRights)
+        if (($rights -band $AclWriteMask) -eq 0) { continue }
+        $flags = ''
+        if (($rule.InheritanceFlags -band [System.Security.AccessControl.InheritanceFlags]::ObjectInherit) -ne 0) { $flags += '(OI)' }
+        if (($rule.InheritanceFlags -band [System.Security.AccessControl.InheritanceFlags]::ContainerInherit) -ne 0) { $flags += '(CI)' }
+        if (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { $flags += '(IO)' }
+        if (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::NoPropagateInherit) -ne 0) { $flags += '(NP)' }
         [pscustomobject]@{ Path = $Path; Sid = $rule.IdentityReference.Value; Rights = [string]$rule.FileSystemRights
-                           Inherited = $rule.IsInherited; IsDirectory = $IsDirectory }
+                           Inherited = $rule.IsInherited; IsDirectory = $IsDirectory; Flags = $flags
+                           Reads = (($rights -band $AclReadMask) -ne 0); Protected = $acl.AreAccessRulesProtected }
     }
 }
+
+# Item C (lead 6e 2026-10-14): every explicit write entry for Everyone, Authenticated Users, Users or Interactive under
+# C:\stock ($Scan, Get-TreeWriteGrants - old ones deep in venv-dev, venv-desk and tmp failed every read-back) is
+# removed, each logged. icacls /remove:g takes the principal's whole explicit grant on that object, so where the object
+# inherits nothing its read+execute is put back with the entry's own inheritance (the read was never the fault; where it
+# inherits, the root's Users read+execute reaches it). What cannot be removed is logged and left to the read-back,
+# which fails on it. -WhatIf logs every removal and changes nothing.
+function Repair-BroadWriteGrants($Scan) {
+    $done = @{}
+    $removed = 0
+    foreach ($g in @($Scan.Grants | Where-Object { $AclBroadSids -contains $_.Sid })) {
+        $key = "$($g.Path)|$($g.Sid)"
+        if ($done.ContainsKey($key)) { continue }
+        $done[$key] = $true
+        $readBack = if ($g.Protected -and $g.Reads) { "; its read+execute put back ($($g.Flags)RX, the object inherits nothing)" } else { '' }
+        Log "  $($g.Path): removing $($g.Sid)'s explicit write entry ($($g.Flags)$($g.Rights))$readBack"
+        Invoke-Change "icacls $($g.Path) /remove:g *$($g.Sid)$readBack" {
+            $r = Invoke-Native 'icacls.exe' @($g.Path, '/remove:g', "*$($g.Sid)")
+            if ($r.ExitCode -ne 0) { Log "  WARNING: $($g.Path): $($g.Sid)'s entry was not removed (icacls exit $($r.ExitCode): $($r.Text.Trim())) - the read-back fails on it"; return }
+            $script:BroadRemoved++
+            if ($readBack) {
+                $back = Invoke-Native 'icacls.exe' @($g.Path, '/grant', "*$($g.Sid):$($g.Flags)RX")
+                if ($back.ExitCode -ne 0) { Log "  WARNING: $($g.Path): $($g.Sid)'s read+execute was not put back (icacls exit $($back.ExitCode): $($back.Text.Trim()))" }
+            }
+        }
+        $removed++
+    }
+    Log ("broad write entries under {0}: {1} found, {2} removed" -f $StockRoot, $removed, $(if ($WhatIfPreference) { '0 (WhatIf)' } else { $script:BroadRemoved }))
+}
+$script:BroadRemoved = 0
 
 # Every explicit write grant under $Root (the root's own included; an inherited grant is checked where it is explicit),
 # the entries whose security did not read, and the files whose name says they hold a secret ($SecretNamePatterns,
@@ -2384,9 +2425,11 @@ function Set-StockAcl($Ctx) {
             if (Test-Path -LiteralPath $dir) { Invoke-Icacls $dir @('/grant:r', "*${PaperSid}:(OI)(CI)M") }
         }
     }
-    # Item B: the secret folders, by what the deployment names and what a name scan of C:\stock finds.
-    Log "scanning $StockRoot for secret folders (file names only) ..."
+    # Item C: the broad explicit write entries anywhere under C:\stock removed; item B: the secret folders, by what the
+    # deployment names and what a name scan of C:\stock finds. One walk of the tree serves both.
+    Log "scanning $StockRoot for broad write entries and secret folders (file names only) ..."
     $scan = Get-TreeWriteGrants $StockRoot
+    Repair-BroadWriteGrants $scan
     $Ctx.Secrets = @(Get-SecretFolders $Ctx $scan.Secrets)
     foreach ($folder in $Ctx.Secrets) { Protect-SecretFolder $folder $Runtime @($Ctx.LiveEnvs) }
 }
@@ -2410,6 +2453,7 @@ function Assert-StockAcl($Ctx) {
     $scan = Get-TreeWriteGrants $StockRoot
     $liveOwn = @($LiveExecdState) + @($TokenCaches | Where-Object { Test-PathUnder $_ @($StockRoot) })
     $inputs = @($Bin, $DeployDir, $State)
+    $named = @{}
     foreach ($g in $scan.Grants) {
         if ($AclBroadSids -contains $g.Sid) {
             [void]$problems.Add("$($g.Path): $($g.Sid) may write ($($g.Rights))")
@@ -2419,7 +2463,17 @@ function Assert-StockAcl($Ctx) {
                   ($inputs -contains $g.Path -or
                    (-not $g.IsDirectory -and $inputs -contains [System.IO.Path]::GetDirectoryName($g.Path)))) {
             [void]$problems.Add("$($g.Path): $($g.Sid) may write an input of the live execd ($($g.Rights))")
+        } elseif (($AclTrustedSids + @($Runtime, $LiveSid, $Ctx.PaperSid)) -notcontains $g.Sid) {
+            # Item C: a named principal that is not broad (CodexSandboxUsers in a venv, say) - told, not removed.
+            if (-not $named.ContainsKey($g.Sid)) { $named[$g.Sid] = New-Object System.Collections.ArrayList }
+            [void]$named[$g.Sid].Add("$($g.Path) ($($g.Rights))")
         }
+    }
+    foreach ($sid in $named.Keys) {
+        $name = try { ([System.Security.Principal.SecurityIdentifier]$sid).Translate([System.Security.Principal.NTAccount]).Value } catch { $sid }
+        $list = $named[$sid]
+        Log ("  WARNING: {0} ({1}) may write {2} entr(ies) under {3} - a named principal, left as it is: {4}{5}" -f $name, $sid,
+             $list.Count, $StockRoot, (@($list | Select-Object -First 5) -join '; '), $(if ($list.Count -gt 5) { '; ...' } else { '' }))
     }
     foreach ($f in $scan.Failed) {
         if (Test-PathUnder ($f -replace ': .*$', '') @($Bin, $DeployDir, $State)) { [void]$problems.Add("security does not read: $f") }
