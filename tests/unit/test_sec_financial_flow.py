@@ -175,13 +175,15 @@ def test_mutated_source_or_derived_receipts_are_rejected(change):
 
 
 def test_valuation_does_not_reintroduce_a_rejected_annual_cash_interest_ratio():
-    from tests.unit.test_company_analysis import _analysis
+    from tests.unit.test_company_analysis import _analysis, _completed
 
     analysis = flow_case("annual-duration-mismatch")
     annual = next(row for row in analysis.financial_periods if row.fiscal_year == 2025 and row.period_type == "ANNUAL")
     assert annual.operating_profit == 135e9 and annual.interest_paid == 8e9
     assert annual.interest_coverage is None
-    price = replace(_analysis().market_snapshot, price_currency="USD")
+    price = _completed(
+        replace(_analysis().market_snapshot, price_currency="USD"), market_code="US",
+    )
     assert compute_valuation(price, (annual,)).interest_coverage is None
 
 

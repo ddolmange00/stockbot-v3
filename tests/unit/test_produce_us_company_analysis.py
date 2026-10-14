@@ -671,17 +671,18 @@ def test_us_producer_wires_sec_fundamentals_and_derives_valuation(tmp_path) -> N
     # 각 period 의 source_revision 이 evidence 로 pin 돼야 계약이 통과한다.
     pinned = {fundamentals.revision, *fundamentals.member_revisions}
     assert all(p.source_revision in pinned for p in periods)
-    # 밸류 E/P(PER)는 연간 EPS + 현재가에서 자동 파생(통화 무관 · price 213.55 / eps 7.46).
+    # G4: 가격 = 완료 일봉의 마지막 종가(16:30 ET 기준 07-30 = $210.00 — 시세 213.55 가 아님),
+    # PER = 그것 ÷ 연간 EPS 7.46, BPS = 최신 재무상태표 자기자본 73e9 ÷ SEC 주식수 15e9.
     valuation = analysis.valuation
     assert valuation is not None
+    assert valuation.price == pytest.approx(210.0)
     assert valuation.eps == pytest.approx(7.46)
-    assert valuation.per == pytest.approx(213.55 / 7.46, rel=1e-3)
-    # B/P(PBR)는 SEC 정본에서 산출(SU-4): BPS = 최신 자기자본 73e9 ÷ 주식수 15e9 = $4.8667.
+    assert valuation.per == pytest.approx(210.0 / 7.46, rel=1e-3)
     assert valuation.bps == pytest.approx(73e9 / 15e9)
-    assert valuation.pbr == pytest.approx(213.55 / (73e9 / 15e9), rel=1e-3)
+    assert valuation.pbr == pytest.approx(210.0 / (73e9 / 15e9), rel=1e-3)
     assert valuation.shares_outstanding == pytest.approx(15e9)
     assert valuation.shares_basis == "SEC_DILUTED_WAVG"
-    assert valuation.bps_source == "sec" and valuation.pbr_source == "sec"
+    assert valuation.bps_source == "self" and valuation.pbr_source == "self"
 
 
 def test_us_producer_fundamentals_unsupported_when_cik_absent(tmp_path) -> None:
@@ -864,10 +865,10 @@ def test_us_producer_keeps_sec_priority_and_no_finnhub_pbr(tmp_path) -> None:
     valuation = analysis.valuation
     assert valuation is not None
     assert valuation.eps == pytest.approx(7.46)               # SEC EPS
-    assert valuation.per == pytest.approx(213.55 / 7.46, rel=1e-3)
-    # PBR 은 SEC 정본(자기자본/주식수)이고 Finnhub 연간 PBR(12.5)이 아니다 — provenance 통일.
-    assert valuation.pbr == pytest.approx(213.55 / (73e9 / 15e9), rel=1e-3)
-    assert valuation.pbr_source == "sec" and valuation.pbr != pytest.approx(12.5)
+    assert valuation.per == pytest.approx(210.0 / 7.46, rel=1e-3)
+    # PBR 은 기준(SEC 자기자본 ÷ 주식수)이고 Finnhub 연간 PBR(12.5)이 아니다 — provenance 통일.
+    assert valuation.pbr == pytest.approx(210.0 / (73e9 / 15e9), rel=1e-3)
+    assert valuation.pbr_source == "self" and valuation.pbr != pytest.approx(12.5)
 
 
 def test_us_producer_falls_back_to_finnhub_fundamentals_and_pbr_when_cik_absent(tmp_path) -> None:
@@ -888,10 +889,10 @@ def test_us_producer_falls_back_to_finnhub_fundamentals_and_pbr_when_cik_absent(
     period = analysis.financial_periods[0]
     assert period.currency == "USD" and period.eps == pytest.approx(4.8)
     assert period.roa_pct == pytest.approx(15.0) and period.revenue is None
-    # 밸류: PER = price/eps(Finnhub 연간) · PBR = Finnhub 연간 pb(폴백 경로에서만 보탬).
+    # 밸류: PER = 완료 종가/eps(Finnhub 연간) · PBR = Finnhub 연간 pb(재무상태표 없는 폴백에서만).
     valuation = analysis.valuation
     assert valuation is not None
-    assert valuation.per == pytest.approx(213.55 / 4.8, rel=1e-3)
+    assert valuation.per == pytest.approx(210.0 / 4.8, rel=1e-3)
     assert valuation.pbr == pytest.approx(12.5) and valuation.bps is None
     assert valuation.pbr_source == "finnhub" and valuation.bps_source is None
 

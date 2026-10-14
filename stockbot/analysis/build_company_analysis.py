@@ -403,21 +403,26 @@ def build_company_analysis(
         ("ownership",)
         if supply_snapshot is None and institutional_ownership is None else ()
     )
-    # 파생 밸류에이션(가격+최신 재무 → PER/PBR/BPS/순차입금). 리포트·자동매매 공용으로 여기서
-    # 계산·영속(UI 재계산 금지). 국장은 KIS 현재가 응답의 상장주식수로 BPS/PBR 을 자체 계산하고,
-    # 미장은 주입된 빌더가 Finnhub 사전계산 비율을 그대로 스탬프한다(SU-2 · 위 docstring).
+    # 파생 밸류에이션(완료 종가 + 최신 재무 → PER/PBR/BPS, 순차입금). 1단 분석·리포트·데스크와
+    # 같은 기준 하나(G4, Rust valuation::basis). 국장은 KIS 현재가 응답의 상장주식수, 미장은 주입된
+    # 빌더가 SEC 주식수를 분모로 넘긴다.
     valuation = (
         valuation_builder(market_snapshot, financial_periods)
         if valuation_builder is not None
         else compute_valuation(market_snapshot, financial_periods)
     )
-    # 상장주식수가 없어서(후보 pin 재분석처럼 KIS 시세를 부르지 않는 경로) BPS 를 못 낸 경우만
-    # 그 사실을 남긴다 — 총자본이 없어서 못 낸 경우까지 '주식수 부재'로 적으면 거짓 사유가 된다.
+    # 상장주식수가 없어서 BPS 를 못 낸 경우만 그 사실을 남긴다 — 총자본이 없어서 못 낸 경우까지
+    # '주식수 부재'로 적으면 거짓 사유가 된다. 완료 일봉 종가가 없으면(후보 pin 재분석처럼 일봉
+    # 시계열을 받지 않는 경로) 배수의 가격이 없어 밸류에이션 자체를 만들지 않는다(G4).
     valuation_missing = (
         ("valuation_shares_outstanding",)
         if valuation is not None
         and valuation.bps is None
         and valuation.shares_outstanding is None
+        else ("valuation_completed_close",)
+        if valuation is None
+        and market_snapshot is not None
+        and market_snapshot.completed_close is None
         else ()
     )
     # 회계품질 F-Score(파생 · 추가 조회 0). 게이트 미충족이면 사유 코드를 missing 으로 남긴다.

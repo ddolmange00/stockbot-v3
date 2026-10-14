@@ -30,32 +30,6 @@ fn typed<'a, T: 'static>(batch: &'a arrow::array::RecordBatch, name: &str) -> Re
     column::<T>(batch, name)
 }
 
-/// `symbol`'s last completed D1 close known at `known_at_ns`, as traded, with its session — the
-/// price every valuation multiple divides (`crate::valuation::basis`, G4). The month before the
-/// instant's date covers any run of closed sessions; `None` when no bar is known in it.
-///
-/// # Errors
-///
-/// As [`read_daily_panel`].
-pub fn last_close(
-    root: &Path,
-    market: MarketId,
-    symbol: &str,
-    known_at_ns: i64,
-) -> Result<Option<(NaiveDate, f64)>> {
-    let end = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(known_at_ns).date_naive();
-    let start = end - chrono::Duration::days(31);
-    let wanted = HashSet::from([symbol.to_owned()]);
-    let read = read_daily_panel(root, market, start, end, Some(wanted), Some(known_at_ns))?;
-    Ok(read
-        .panel
-        .bars
-        .get(symbol)
-        .and_then(|bars| bars.last())
-        .map(|bar| (bar.day, ticks_to_f64(bar.close, i64::from(bar.price_scale))))
-        .filter(|(_, close)| close.is_finite() && *close > 0.0))
-}
-
 /// What a panel read gave: the panel, the partitions read at their generations, and what the
 /// one-bar-per-session rule dropped.
 pub struct PanelRead {
