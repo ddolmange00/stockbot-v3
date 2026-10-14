@@ -1260,6 +1260,20 @@ impl ExecdDriver {
         }
     }
 
+    /// Every live account's lots as last handed in
+    /// ([`ExecdDriver::set_live_protection`]), in account order — what a
+    /// session roll hands the new driver with the venues.
+    pub fn live_protections(&self) -> Vec<(String, Vec<LiveLotProtection>)> {
+        self.lives
+            .iter()
+            .filter_map(|slot| {
+                slot.protection
+                    .clone()
+                    .map(|lots| (slot.venue.account_id().to_owned(), lots))
+            })
+            .collect()
+    }
+
     fn live_index(&self, account_id: &str) -> Option<usize> {
         self.lives
             .iter()

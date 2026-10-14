@@ -3540,8 +3540,14 @@ impl ShadowExecd {
             // it is built, so a rollover that failed above leaves them working.
             let papers = self.driver.take_paper_venues();
             let driver = self.config.with_papers(driver, papers)?;
+            let protections = self.driver.live_protections();
             let lives = self.driver.take_live_venues();
             let mut driver = self.config.with_lives(driver, lives)?;
+            // The backup stops' lots move with their venues: no pause in their
+            // sync for want of a fresh hand-in.
+            for (account, lots) in protections {
+                driver.set_live_protection(&account, lots);
+            }
             for (account, instrument) in self.driver.watched() {
                 driver.register(&account, instrument);
             }
