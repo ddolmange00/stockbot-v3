@@ -14,7 +14,7 @@ function g4(treasury: number): Json {
   const receipt = wrapper.receipt as Json;
   const metrics = receipt.metrics as Record<string, Json>;
   const listed = (metrics.bps.inputs as Json[])[1];
-  const ttm = { kind: 'STATEMENTS_TTM_EPS', field: 'eps', value: 0.02, label: 'TTM@2026Q2 (FY2025 + 2026 H1 − 2025 H1, 지배 기본 EPS)', through: '2026-06-30', rule: 'FY(N-1) + YTD(N,q) - YTD(N-1,q), filed parent EPS' };
+  const ttm = { kind: 'STATEMENTS_TTM_EPS', field: 'eps', value: 0.02, label: '최근 4분기(2026년 2분기까지: FY2025 + 2026 H1 − 2025 H1, 지배 기본 EPS)', through: '2026-06-30', rule: 'FY(N-1) + YTD(N,q) - YTD(N-1,q), filed parent EPS' };
   metrics.eps = { ...metrics.eps, method: 'TTM_EPS', value: 0.02, state: 'OBSERVED', inputs: [ttm] };
   metrics.per = { ...metrics.per, method: 'PRICE_OVER_TTM_EPS', inputs: [ttm] };
   const equity = { kind: 'STATEMENTS_EQUITY_CONTROLLING', field: 'equity_controlling', value: 320, as_of: '2026-06-30', source: '지배기업 소유주지분 · 접수 1' };
