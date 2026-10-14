@@ -1510,6 +1510,46 @@ const GIVEBACK_BAR: [i64; 4] = [1_550, 1_600, 1_540, 1_550];
 const BREACH_BAR: [i64; 4] = [1_450, 1_460, 1_390, 1_395];
 const STALL_BAR: [i64; 4] = [1_505, 1_515, 1_500, 1_510];
 
+/// ③.42's lot: the parity lot with its scenario's structure frozen at 1,450.
+fn reverse_lot(tag: &'static str) -> (Harness, Lot) {
+    filled(
+        &CANONICAL,
+        Open {
+            structure_lo: Some(1_450),
+            ..Open::parity(tag)
+        },
+    )
+}
+
+/// ③.42's bar on a [`reverse_lot`]: under the frozen 1,450 in the range's bottom third, the
+/// 1,500 VWAP above, RVOL 0.3 — an EXIT lean on a loser under its structure, a discretionary
+/// `MARKET` sell of the whole lot (`REVERSE_SIGNAL`, pm row v1): the one discretionary exit a
+/// `SWING_PM_V1` lot's machines still decide on a bar (K3 retired its grid's giveback,
+/// take-profits, trail and time rungs — `strategies/judge/pm.toml`).
+fn reverse_bar(day: u32, index: i64) -> BarSpec {
+    BarSpec {
+        activity: Some(Activity {
+            rvol_bp: 3_000,
+            turnover: 1_500_000,
+            volume: 1_000,
+        }),
+        ..BarSpec::at(day, index, [1_460, 1_460, 1_430, 1_440])
+    }
+}
+
+/// A lot of `open` whose person set a take-profit line at 1,700 (§9-3), its entry filled and the
+/// bid touching the line: the next clock call asks the touch order — a `LIMIT` `DAY` reduce of
+/// the whole lot at the line (`HUMAN_TP`), the take-profit that is left (K3) and, as the retired
+/// TP1 was, a sell of the gate's `REDUCE` class.
+fn take_profit_line_lot(open: Open<'static>) -> (Harness, Lot) {
+    let mut h = Harness::new(&CANONICAL);
+    h.take_profit = Some(1_700);
+    let lot = h.open(&CANONICAL, open);
+    h.fill_entry(&lot);
+    quote_at(&mut h, 1_700, 1_701);
+    (h, lot)
+}
+
 /// TP1 on bar 1 of day 0 and its fill at 09:30:05; returns its intent.
 fn take_tp1(h: &mut Harness) -> String {
     let tp1 = h.bar(0, 1, TP1_BAR);
@@ -2029,33 +2069,38 @@ fn a_full_exit_withdraws_the_working_entry_remainder() {
 
 // ── 8. stale market ─────────────────────────────────────────────────────────
 
+/// The take-profit is a person's line's touch order and the discretionary exit ③.42's (K3: no
+/// table emits `TAKE_PROFIT_1` or `GIVEBACK`); a market 15 minutes old still takes the profit,
+/// one 30 minutes old holds both (gate g14), never the protection.
 #[test]
 fn a_fifteen_minute_market_still_takes_profit_and_a_thirty_minute_one_holds_all_but_protection() {
-    let (mut h, _) = parity();
+    let (mut h, _) = take_profit_line_lot(Open::parity("TP_15"));
     h.market_age = 15 * MINUTE;
-    assert_eq!(
-        only_plan(&h.bar(0, 1, TP1_BAR)).0,
-        Cause::Rule(Rule::TakeProfit1)
-    );
+    let placed = take_profits(&h.clock(h.at(0, "09:20:00")));
+    assert_eq!(placed.len(), 1, "{placed:?}");
 
-    let (mut h, lot) = parity();
+    let (mut h, lot) = take_profit_line_lot(Open {
+        structure_lo: Some(1_450),
+        ..Open::parity("TP_30")
+    });
     h.market_age = 30 * MINUTE;
-    let batch = h.bar(0, 1, TP1_BAR);
+    let batch = h.clock(h.at(0, "09:20:00"));
     assert!(plans(&batch).is_empty());
     assert_eq!(
         held(&batch),
         vec![(
             lot.position_id.clone(),
-            Cause::Rule(Rule::TakeProfit1),
+            Cause::HumanTp,
             HoldReason::StaleEscalation
         )]
     );
-    let giveback = h.bar(0, 2, GIVEBACK_BAR);
+    let reverse = h.bar_with(reverse_bar(0, 1));
+    assert!(plans(&reverse).is_empty());
     assert_eq!(
-        held(&giveback),
+        held(&reverse),
         vec![(
             lot.position_id.clone(),
-            Cause::Rule(Rule::Giveback),
+            Cause::Rule(Rule::ReverseSignal),
             HoldReason::StaleEscalation
         )]
     );
@@ -2068,22 +2113,29 @@ fn a_fifteen_minute_market_still_takes_profit_and_a_thirty_minute_one_holds_all_
 
 // ── 9. truth not matched right after a fill ─────────────────────────────────
 
+/// The take-profit is a person's line's touch order (K3: no table emits `TAKE_PROFIT_1`): a
+/// `REDUCE`-class sell, held `TRUTH_NOT_FRESH` (gate g11) until the truth matches. A person's
+/// priced `REDUCE` would not show it — it takes the protective chain (`judge/human.rs`), as the
+/// breach below does.
 #[test]
 fn a_take_profit_waits_for_matched_truth_and_protection_does_not() {
-    let (mut h, lot) = parity();
+    let (mut h, lot) = take_profit_line_lot(Open::parity("TP_TRUTH"));
     h.instrument(INSTRUMENT).truth_fresh = false;
-    let batch = h.bar(0, 1, TP1_BAR);
+    let at = h.at(0, "09:30:00");
+    let batch = h.clock(at);
+    assert!(take_profits(&batch).is_empty());
     assert_eq!(
         held(&batch),
         vec![(
             lot.position_id.clone(),
-            Cause::Rule(Rule::TakeProfit1),
+            Cause::HumanTp,
             HoldReason::TruthNotFresh
         )]
     );
     h.instrument(INSTRUMENT).truth_fresh = true;
-    let matched = h.bar(0, 2, [1_600, 1_610, 1_595, 1_605]);
-    assert_eq!(only_plan(&matched).0, Cause::Rule(Rule::TakeProfit1));
+    let matched = take_profits(&h.clock(at + NS));
+    assert_eq!(matched.len(), 1, "{matched:?}");
+    assert_eq!(sell(&matched[0]), (Purpose::Reduce, 100, Some(1_700)));
 
     let (mut h, _) = parity();
     h.instrument(INSTRUMENT).truth_fresh = false;
@@ -2114,22 +2166,31 @@ fn an_execution_fact_no_lot_owns_changes_nothing() {
 
 // ── 11. restart ─────────────────────────────────────────────────────────────
 
-/// TP1 on bar 1, its fill, then TP2 on bar 2 — optionally restarted between.
-fn script(h: &mut Harness, restart_after_tp1_fill: bool) -> ManageBatch {
-    take_tp1(h);
-    if restart_after_tp1_fill {
+/// A person's priced `REDUCE` of 30 resting from 09:30 and filled at 09:30:05, then a breach on
+/// bar 2 — optionally restarted between (K3: no TP1 / TP2 to script).
+fn script(h: &mut Harness, lot: &Lot, restart_after_fill: bool) -> ManageBatch {
+    let at = h.at(0, "09:30:00");
+    let (_, resting) = resting_reduce(h, lot, at);
+    h.fill(&resting, "fill-reduce", 30, 1_600, at + 5 * NS);
+    if restart_after_fill {
         h.restart();
     }
-    h.bar(0, 2, [1_680, 1_710, 1_670, 1_700])
+    h.bar(0, 2, BREACH_BAR)
 }
 
 #[test]
 fn a_restored_runtime_decides_what_the_continuous_one_decides() {
-    let (mut continuous, _) = parity();
-    let (mut restarted, _) = parity();
-    let a = script(&mut continuous, false);
-    let b = script(&mut restarted, true);
-    assert_eq!(only_plan(&b).0, Cause::Rule(Rule::TakeProfit2));
+    let (mut continuous, lot_a) = parity();
+    let (mut restarted, lot_b) = parity();
+    let a = script(&mut continuous, &lot_a, false);
+    let b = script(&mut restarted, &lot_b, true);
+    let (cause, plan) = only_plan(&b);
+    assert_eq!(cause, Cause::Rule(Rule::ProtectiveStop));
+    assert_eq!(
+        sell(&plan),
+        (Purpose::ProtectiveExit, 70, None),
+        "100 − the 30 the person sold"
+    );
     assert_eq!(a, b, "the same plan, intent id, links and changed rows");
     assert_eq!(continuous.seq, restarted.seq);
     assert_eq!(
@@ -2220,16 +2281,14 @@ fn a_lot_the_lattice_cannot_size_is_still_protected_by_the_deadline() {
 #[test]
 fn a_lot_whose_broker_truth_is_unknown_is_frozen() {
     let (mut h, lot) = parity();
-    let tp1 = h.bar(0, 1, TP1_BAR);
-    let take_profit = intent_of(&only_plan(&tp1).1);
-    let at = h.at(0, "09:30:05");
-    h.submit(&take_profit, at);
+    let at = h.at(0, "09:30:00");
+    let (_, resting) = resting_reduce(&mut h, &lot, at);
     let lost = h.fact(
-        &take_profit,
+        &resting,
         OrderEvent::Unknown {
             reason: "TIMEOUT".to_owned(),
         },
-        at,
+        at + 2 * NS,
     );
     h.exec(&[lost]);
     assert_eq!(h.state(&lot).phase(), PositionPhase::UnknownRecovery);
@@ -2569,22 +2628,23 @@ fn a_human_command_protects_the_whole_lot_or_reduces_part_of_it() {
 
 // ── 14. phases recover ──────────────────────────────────────────────────────
 
+/// A person's priced `REDUCE` (the resting reduce there is, K3) filled settles `REDUCING` back;
+/// ③.42's discretionary exit the broker cancels settles `EXITING` back.
 #[test]
 fn reducing_and_exiting_settle_back_to_open() {
     let (mut h, lot) = parity();
-    let tp1 = h.bar(0, 1, TP1_BAR);
+    let at = h.at(0, "09:30:00");
+    let (_, intent) = resting_reduce(&mut h, &lot, at);
     assert_eq!(h.state(&lot).phase(), PositionPhase::Reducing);
-    let intent = intent_of(&only_plan(&tp1).1);
-    let at = h.at(0, "09:30:05");
-    h.submit(&intent, at);
-    h.fill(&intent, "fill-tp1", 40, 1_600, at);
+    h.fill(&intent, "fill-reduce", 30, 1_600, at + 2 * NS);
+    assert_eq!(h.state(&lot).qty(), shares(70), "100 − 30");
     assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
 
     // A discretionary exit the broker cancels hands the lattice back.
-    let (mut h, lot) = parity();
-    let giveback = h.bar(0, 1, GIVEBACK_BAR);
+    let (mut h, lot) = reverse_lot("REV_CANCEL");
+    let reverse = h.bar_with(reverse_bar(0, 1));
     assert_eq!(h.state(&lot).phase(), PositionPhase::Exiting);
-    let intent = intent_of(&only_plan(&giveback).1);
+    let intent = intent_of(&only_plan(&reverse).1);
     let at = h.at(0, "09:30:05");
     h.submit(&intent, at);
     let facts = [
@@ -2636,20 +2696,22 @@ fn a_protective_exit_refused_at_preflight_is_handed_back_and_fires_again() {
 
 // ── 15. cancel first ────────────────────────────────────────────────────────
 
+/// A person's priced `REDUCE` resting — the resting `LIMIT` sell there is (K3: no table emits
+/// `TAKE_PROFIT_1`) — under a breach is asked to cancel first (g17p); the protection waits for
+/// its answer and then sells the whole lot.
 #[test]
-fn a_breach_under_a_resting_take_profit_cancels_it_first_then_exits() {
+fn a_breach_under_a_persons_resting_sell_cancels_it_first_then_exits() {
     let (mut h, lot) = parity();
-    let tp1 = h.bar(0, 1, TP1_BAR);
-    let take_profit = intent_of(&only_plan(&tp1).1);
-    h.submit(&take_profit, h.at(0, "09:30:05"));
+    let at = h.at(0, "09:30:00");
+    let (_, resting) = resting_reduce(&mut h, &lot, at);
 
-    // The stop is at break-even now; 1,490 breaches it.
+    // No sale moved the stop: 1,390 breaches the 1,400.
     let breach_at = h.at(0, "10:00:00");
-    let breach = h.mark(INSTRUMENT, breach_at, 1_490);
+    let breach = h.mark(INSTRUMENT, breach_at, 1_390);
     assert!(plans(&breach).is_empty(), "no sell beside the resting one");
     assert_eq!(
         cancels(&breach),
-        vec![(take_profit.clone(), CancelReason::ProtectCancelFirst)]
+        vec![(resting.clone(), CancelReason::ProtectCancelFirst)]
     );
     assert_eq!(
         held(&breach),
@@ -2673,28 +2735,29 @@ fn a_breach_under_a_resting_take_profit_cancels_it_first_then_exits() {
         )]
     );
 
-    // The venue refuses the first attempt: the take-profit works on and the
+    // The venue refuses the first attempt: the person's sell works on and the
     // cancel is asked again rather than left to stall the protection.
     let t = breach_at + 3 * NS;
     let facts = [
-        h.fact(&take_profit, OrderEvent::CancelRequested, t),
-        h.fact(&take_profit, OrderEvent::CancelRejected, t),
+        h.fact(&resting, OrderEvent::CancelRequested, t),
+        h.fact(&resting, OrderEvent::CancelRejected, t),
     ];
     let refused = h.exec(&facts);
     assert!(plans(&refused).is_empty());
     assert_eq!(
         cancels(&refused),
-        vec![(take_profit.clone(), CancelReason::ProtectCancelFirst)]
+        vec![(resting.clone(), CancelReason::ProtectCancelFirst)]
     );
     assert_eq!(h.state(&lot).phase(), PositionPhase::Reducing);
 
+    // Its 30 shares acknowledged cancelled, nothing sold: 100 left.
     let t = breach_at + 4 * NS;
     let facts = [
-        h.fact(&take_profit, OrderEvent::CancelRequested, t),
+        h.fact(&resting, OrderEvent::CancelRequested, t),
         h.fact(
-            &take_profit,
+            &resting,
             OrderEvent::CancelAck {
-                cancelled_qty: shares(40),
+                cancelled_qty: shares(30),
             },
             t,
         ),
@@ -2896,10 +2959,23 @@ fn two_lots_breaching_together_exit_one_after_the_other() {
 
 // ── the order-intent pair and the tape ──────────────────────────────────────
 
+/// The exit plan here is a person's priced `REDUCE` (K3: no table emits `TAKE_PROFIT_1`); its
+/// decision is spelled as every sell's (`emit_exit`).
 #[test]
 fn every_exit_plan_is_paired_with_its_order_intent_link() {
     let (mut h, lot) = parity();
-    let batch = h.bar(0, 1, TP1_BAR);
+    let at = h.at(0, "09:30:00");
+    let request = ProtectRequest {
+        command_id: "cmd-limit".to_owned(),
+        position_id: lot.position_id.clone(),
+        quantity: shares(30),
+        expires_at_ns: at + MINUTE,
+        sell: Some(HumanSell {
+            limit: Some(price(1_600)),
+            tif: TimeInForce::Day,
+        }),
+    };
+    let batch = h.protect(&request, at);
     let (_, plan) = only_plan(&batch);
     let intent = intent_of(&plan);
     let pm = pm_link(&batch).expect("pm link");
@@ -2919,12 +2995,9 @@ fn every_exit_plan_is_paired_with_its_order_intent_link() {
         order.item.ordering(),
         "the intent is keyed as its link"
     );
-    assert_eq!(pm.item.id(), intent, "pm:<lot>:<RULE>:<decision_at_ns>");
+    assert_eq!(pm.item.id(), intent, "pm:<lot>:<CAUSE>:<decision_at_ns>");
     let lot_id = h.lot(&lot).lot_id().as_str().to_owned();
-    assert_eq!(
-        intent,
-        format!("pm:{lot_id}:TAKE_PROFIT_1:{}", h.at(0, "09:30:01"))
-    );
+    assert_eq!(intent, format!("pm:{lot_id}:HUMAN_REDUCE:{at}"));
     assert_eq!(pm.parent.as_deref(), Some(lot.scenario_link.as_str()));
     assert_eq!(
         pm.after,
@@ -2941,7 +3014,7 @@ fn every_exit_plan_is_paired_with_its_order_intent_link() {
     // Its fill hangs under that order link.
     let at = h.at(0, "09:30:05");
     h.submit(&intent, at);
-    let filled = h.fill(&intent, "fill-tp1", 40, 1_600, at);
+    let filled = h.fill(&intent, "fill-reduce", 30, 1_600, at);
     let fill = filled
         .links
         .iter()
@@ -2978,22 +3051,31 @@ fn a_lot_that_sells_out_ends_in_an_outcome_link() {
 
 // ── gates the others do not reach ───────────────────────────────────────────
 
+/// K3 left a `SWING_PM_V1` lot no raise and no take-profit on a bar, so the window is shown on
+/// a V4 lot's break-even raise (stage 1′): the close 1,650 is 150 = 1.5R over the 1,500 average
+/// (R 100), break-even 1,500 + ⌈1,500 × 0.003⌉ = 1,505. Inside the window it moves the stop; the
+/// same raise after 15:40 is held `SESSION_CLOSED` (gate g5s).
 #[test]
 fn the_manage_window_ends_at_15_40() {
-    let (mut h, lot) = parity();
     // Bar 25 closes 15:30 (the closing auction, inside); bar 26 closes 15:45.
-    let inside = h.bar(0, 25, [1_550, 1_580, 1_545, 1_570]);
+    let one_and_a_half_r = [1_640, 1_660, 1_635, 1_650];
+    let (mut h, lot) = ladder_lot("LADDER_WINDOW_IN");
+    let inside = h.bar(0, 25, one_and_a_half_r);
     assert_eq!(rung(&inside), Some(Rule::BreakevenArm));
-    let outside = h.bar(0, 26, TP1_BAR);
+    assert_eq!(h.state(&lot).stop(), Some(price(1_505)));
+
+    let (mut h, lot) = ladder_lot("LADDER_WINDOW_OUT");
+    let outside = h.bar(0, 26, one_and_a_half_r);
     assert!(plans(&outside).is_empty());
     assert_eq!(
         held(&outside),
         vec![(
             lot.position_id.clone(),
-            Cause::Rule(Rule::TakeProfit1),
+            Cause::Rule(Rule::BreakevenArm),
             HoldReason::SessionClosed
         )]
     );
+    assert_eq!(h.state(&lot).stop(), Some(price(1_400)), "unmoved");
 }
 
 #[test]
@@ -3015,16 +3097,19 @@ fn a_stale_trigger_bar_decides_nothing_but_its_breach_still_arms_the_deadline() 
     assert!(h.state(&lot).protection_due_ns().is_some());
 }
 
+/// The take-profit held is a person's line's touch order, a `REDUCE`-class sell (gate g8d; K3:
+/// no table emits `TAKE_PROFIT_1`).
 #[test]
 fn draining_admits_protective_exits_only() {
-    let (mut h, lot) = parity();
+    let (mut h, lot) = take_profit_line_lot(Open::parity("DRAIN"));
     h.gates.draining = true;
-    let tp1 = h.bar(0, 1, TP1_BAR);
+    let touch = h.clock(h.at(0, "09:30:00"));
+    assert!(take_profits(&touch).is_empty());
     assert_eq!(
-        held(&tp1),
+        held(&touch),
         vec![(
             lot.position_id.clone(),
-            Cause::Rule(Rule::TakeProfit1),
+            Cause::HumanTp,
             HoldReason::Draining
         )]
     );
@@ -3115,41 +3200,41 @@ fn an_entry_that_ends_unfilled_releases_its_candidate() {
 
 // ── audit round 1: cancels are decided once per call (S1-1) ─────────────────
 
-/// A take-profit resting under a breach, its first cancel sent.
-fn resting_take_profit_under_a_breach() -> (Harness, Lot, String, i64) {
+/// A person's priced `REDUCE` of 30 resting under a breach (1,390 under the 1,400 stop), its
+/// first cancel sent.
+fn resting_sell_under_a_breach() -> (Harness, Lot, String, i64) {
     let (mut h, lot) = parity();
-    let tp1 = h.bar(0, 1, TP1_BAR);
-    let take_profit = intent_of(&only_plan(&tp1).1);
-    h.submit(&take_profit, h.at(0, "09:30:05"));
+    let at = h.at(0, "09:30:00");
+    let (_, resting) = resting_reduce(&mut h, &lot, at);
     let breach_at = h.at(0, "10:00:00");
-    let breach = h.mark(INSTRUMENT, breach_at, 1_490);
+    let breach = h.mark(INSTRUMENT, breach_at, 1_390);
     assert_eq!(
         cancels(&breach),
-        vec![(take_profit.clone(), CancelReason::ProtectCancelFirst)]
+        vec![(resting.clone(), CancelReason::ProtectCancelFirst)]
     );
-    (h, lot, take_profit, breach_at)
+    (h, lot, resting, breach_at)
 }
 
 #[test]
 fn a_cancel_refused_then_filled_in_one_batch_is_not_asked_again() {
-    let (mut h, lot, take_profit, breach_at) = resting_take_profit_under_a_breach();
+    let (mut h, lot, resting, breach_at) = resting_sell_under_a_breach();
     let t = breach_at + NS / 2;
     let facts = [
-        h.fact(&take_profit, OrderEvent::CancelRequested, t),
-        h.fact(&take_profit, OrderEvent::CancelRejected, t),
-        h.fill_fact(&take_profit, "fill-tp-race", 40, 1_600, t),
+        h.fact(&resting, OrderEvent::CancelRequested, t),
+        h.fact(&resting, OrderEvent::CancelRejected, t),
+        h.fill_fact(&resting, "fill-reduce-race", 30, 1_600, t),
     ];
     let batch = h.exec(&facts);
     assert!(
         cancels(&batch).is_empty(),
         "the order ended FILLED: a cancel for it would refuse the whole tick"
     );
-    assert_eq!(h.state(&lot).qty(), shares(60));
+    assert_eq!(h.state(&lot).qty(), shares(70), "100 − the 30 it sold");
     // The breach is still unanswered: the deadline sells what is left.
     let missed = h.clock(breach_at + 2 * NS);
     assert_eq!(
         sell(&only_plan(&missed).1),
-        (Purpose::ProtectiveExit, 60, None)
+        (Purpose::ProtectiveExit, 70, None)
     );
 }
 
@@ -4358,28 +4443,40 @@ fn a_lot_ahead_of_its_durable_ledger_sells_only_what_the_ledger_holds() {
     assert!(held(&caught_up).is_empty());
 }
 
+/// ③.42's whole-lot exit waits for the ledger (g20d); a person's priced `REDUCE` the ledger
+/// covers goes (K3: no table emits `GIVEBACK` or `TAKE_PROFIT_1`).
 #[test]
-fn a_discretionary_exit_waits_for_the_durable_ledger_and_a_take_profit_it_covers_does_not() {
-    let (mut h, lot) = parity();
+fn a_discretionary_exit_waits_for_the_durable_ledger_and_a_persons_reduce_it_covers_does_not() {
+    let (mut h, lot) = reverse_lot("LEDGER_REV");
     h.pin_ledger(&lot, 60);
-    let giveback = h.bar(0, 1, GIVEBACK_BAR);
-    assert!(plans(&giveback).is_empty());
+    let reverse = h.bar_with(reverse_bar(0, 1));
+    assert!(plans(&reverse).is_empty());
     assert_eq!(
-        held(&giveback),
+        held(&reverse),
         vec![(
             lot.position_id.clone(),
-            Cause::Rule(Rule::Giveback),
+            Cause::Rule(Rule::ReverseSignal),
             HoldReason::LedgerBehind
         )]
     );
 
     let (mut h, lot) = parity();
     h.pin_ledger(&lot, 60);
-    let tp1 = h.bar(0, 1, TP1_BAR);
+    let at = h.at(0, "09:30:00");
+    let request = ProtectRequest {
+        command_id: "cmd-limit".to_owned(),
+        position_id: lot.position_id.clone(),
+        quantity: shares(30),
+        expires_at_ns: at + MINUTE,
+        sell: Some(HumanSell {
+            limit: Some(price(1_600)),
+            tif: TimeInForce::Day,
+        }),
+    };
     assert_eq!(
-        sell(&only_plan(&tp1).1),
-        (Purpose::Reduce, 40, Some(1_600)),
-        "40 of the 60 the ledger holds"
+        sell(&only_plan(&h.protect(&request, at)).1),
+        (Purpose::Reduce, 30, Some(1_600)),
+        "30 of the 60 the ledger holds"
     );
 }
 
@@ -4608,8 +4705,8 @@ fn a_lot_whose_books_contradict_the_broker_holds_every_decision_until_a_consiste
         )]
     );
     assert!(
-        plans(&h.bar(0, 5, TP1_BAR)).is_empty(),
-        "no take-profit either"
+        plans(&h.bar(0, 5, BREACH_BAR)).is_empty(),
+        "nor the lattice's breach on a bar"
     );
     // Its later facts wait for the truth too.
     let later = h.fact(&lot.entry, OrderEvent::CancelRequested, h.at(0, "10:30:02"));
@@ -4881,9 +4978,9 @@ fn every_decision_call_keeps_a_lots_refusal_to_that_lot() {
             .starts_with(&format!("PROTECT cmd-refused at {t}: "))
     );
 
-    // on_mark, cancel first: A's protective decision found B's take-profit
-    // resting and asked it to cancel before A's books refused — the request
-    // goes with the refusal.
+    // on_mark, cancel first: A's protective decision found B's resting sell (a
+    // person's priced REDUCE: K3 left no take-profit rung) and asked it to cancel
+    // before A's books refused — the request goes with the refusal.
     let mut h = Harness::new(&CANONICAL);
     let a = h.open(
         &CANONICAL,
@@ -4902,20 +4999,14 @@ fn every_decision_call_keeps_a_lots_refusal_to_that_lot() {
     );
     h.fill_entry(&a);
     h.fill_entry(&b);
-    let tp1 = h.bar(0, 1, [1_480, 1_505, 1_475, 1_500]);
-    let (cause, plan) = only_plan(&tp1);
-    assert_eq!(cause, Cause::Rule(Rule::TakeProfit1), "B's 1R");
-    let take_profit = intent_of(&plan);
-    h.submit(&take_profit, h.at(0, "09:30:05"));
+    let at = h.at(0, "09:30:00");
+    let (_, resting) = resting_reduce(&mut h, &b, at);
     books_ahead(&mut h, &a);
     let breach = h.mark(INSTRUMENT, t, 1_440);
     assert!(cancels(&breach).is_empty(), "{:?}", breach.outputs);
     assert!(plans(&breach).is_empty());
     assert_frozen(&breach, &a, Cause::Lattice);
-    assert_eq!(
-        h.lot(&b).memory().working_exits(),
-        vec![take_profit.as_str()]
-    );
+    assert_eq!(h.lot(&b).memory().working_exits(), vec![resting.as_str()]);
 
     // on_kill: the refused lot's working buy is still asked to cancel, in the
     // same call as the other lot's.
