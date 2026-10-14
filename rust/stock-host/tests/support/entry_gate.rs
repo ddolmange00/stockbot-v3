@@ -1,9 +1,10 @@
 //! The gate table's inputs of a planner test (`plan::GateInput`, S6 E4a): the tables the runtime
 //! boots, and the feature layer's inputs of the drafts' instruments, read off the facts the test
 //! states — each the same datum in the layer's shape: the quote, the last market event, the
-//! account's broker truth (its rows, else one `MATCHED` answer around the instant for each fresh
-//! instrument), the quote age limit, the market's sessions, and a disclosure feed that shows the
-//! A11 window clear (KR: an admissible snapshot's empty list; the US: an SEC receipt over it).
+//! account's broker truth (one `MATCHED` answer around the instant for each instrument the case
+//! states fresh, [`Raw::fresh`]; none for any other), the quote age limit, the market's sessions,
+//! and a disclosure feed that shows the A11 window clear (KR: an admissible snapshot's empty list;
+//! the US: an SEC receipt over it).
 //!
 //! A test of VI, A16 or A11 states the scenario at the input level too ([`Raw`]: [`vi_source`],
 //! [`designation_source`], [`disclosure_source`] — the answers that verdict is read from), so the
@@ -12,7 +13,7 @@
 
 #![allow(dead_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use chrono::{Days, NaiveDate};
@@ -47,6 +48,9 @@ pub struct Raw {
     pub designation: BTreeMap<String, DesignationSource>,
     /// Disclosure inputs (else the clear feed).
     pub disclosures: BTreeMap<String, DisclosureSource>,
+    /// The instruments whose broker truth is `MATCHED` and valid at the instant; any other has
+    /// no answer on record (`TRUTH_MISSING`).
+    pub fresh: BTreeSet<String>,
 }
 
 /// The local date of `at` in `market`.
@@ -65,30 +69,17 @@ pub fn sources(
     let of = account.account.market();
     let mut sources = Sources::default();
     sources.set_quote_max_age_ns(quote_max_age_ns);
-    match &account.broker_truth {
-        Some(rows) => sources.set_broker_truth(rows.iter().map(|(instrument, stamp)| {
-            (
-                of,
-                instrument.clone(),
-                TruthStamp {
-                    state: stamp.state.clone(),
-                    observed_ns: stamp.observed_at_ns,
-                    valid_until_ns: stamp.valid_until_ns,
-                },
-            )
-        })),
-        None => sources.set_broker_truth(account.fresh_instruments.iter().map(|instrument| {
-            (
-                of,
-                instrument.clone(),
-                TruthStamp {
-                    state: "MATCHED".to_owned(),
-                    observed_ns: at - S,
-                    valid_until_ns: at + 60 * S,
-                },
-            )
-        })),
-    }
+    sources.set_broker_truth(raw.fresh.iter().map(|instrument| {
+        (
+            of,
+            instrument.clone(),
+            TruthStamp {
+                state: "MATCHED".to_owned(),
+                observed_ns: at - S,
+                valid_until_ns: at + 60 * S,
+            },
+        )
+    }));
     // The session before the decision's date, and the decision's own.
     sources.set_sessions(
         of,
@@ -156,21 +147,19 @@ pub fn clear_disclosures(market: MarketId, at: i64) -> DisclosureSource {
 }
 
 /// The raw answers each instrument's stated verdicts are read from ([`vi_source`],
-/// [`designation_source`], [`disclosure_source`]) — for a case that states its scenario as the
-/// verdicts of its facts.
+/// [`designation_source`]) — for a case that states its scenario as the verdicts of its facts —
+/// each instrument's broker truth fresh, and the A11 window clear (a case states another by
+/// [`disclosure_source`]).
 pub fn raw_of(market: &PlanMarket, at: i64) -> Raw {
     let mut raw = Raw::default();
     for (instrument, facts) in &market.instruments {
+        raw.fresh.insert(instrument.clone());
         if let Some(vi) = vi_source(facts.vi, at) {
             raw.vi.insert(instrument.clone(), vi);
         }
         if let Some(designation) = designation_source(&facts.designation) {
             raw.designation.insert(instrument.clone(), designation);
         }
-        raw.disclosures.insert(
-            instrument.clone(),
-            disclosure_source(&facts.disclosure, facts.market, at),
-        );
     }
     raw
 }

@@ -285,9 +285,6 @@ fn facts(at: i64) -> InstrumentFacts {
         sector: None,
         family: Some(Family::F02BreakoutContinuation),
         hidden_gem_grade: None,
-        disclosure: DisclosureGate::Clear {
-            source: "KR/2026-09-18/1/fixture".into(),
-        },
         designation: DesignationGate::Clear { observed_ns: 0 },
         sizing: SizingContext::default(),
         macro_window: MacroDial::Inactive,
@@ -317,8 +314,6 @@ fn account() -> PlanAccount {
         paused: false,
         clock_blocks_new_risk: false,
         draining: false,
-        fresh_instruments: BTreeSet::from([INSTRUMENT.to_owned()]),
-        broker_truth: Default::default(),
         occupied_instruments: BTreeSet::new(),
         registered_intents: BTreeSet::new(),
         capital_base_evidence: Vec::new(),
@@ -348,6 +343,8 @@ struct Starter {
     account: PlanAccount,
     market: PlanMarket,
     started: BTreeSet<String>,
+    /// The instrument's A11 verdict, as the input it is read from; `None` = the window clear.
+    disclosure: Option<DisclosureGate>,
 }
 
 impl Starter {
@@ -367,6 +364,7 @@ impl Starter {
                 instruments: BTreeMap::from([(INSTRUMENT.to_owned(), facts(at))]),
             },
             started: BTreeSet::new(),
+            disclosure: None,
         }
     }
 
@@ -404,12 +402,19 @@ impl Starter {
         let active = active();
         let policy = policy();
         // The gate's inputs: the case's facts in the feature layer's shape, its verdicts' answers.
+        let mut raw = entry_gate::raw_of(&self.market, self.at);
+        if let Some(gate) = &self.disclosure {
+            raw.disclosures.insert(
+                INSTRUMENT.to_owned(),
+                entry_gate::disclosure_source(gate, MarketId::Kr, self.at),
+            );
+        }
         let sources = entry_gate::sources(
             &self.account,
             &self.market,
             policy.quote_max_age_ns,
             self.at,
-            &entry_gate::raw_of(&self.market, self.at),
+            &raw,
         );
         let batch = plan_starters(
             &StarterInput {
@@ -638,14 +643,9 @@ fn the_new_risk_gates_hold_the_starter() {
     );
 
     let mut starter = Starter::new();
-    starter
-        .market
-        .instruments
-        .get_mut(INSTRUMENT)
-        .expect("facts")
-        .disclosure = DisclosureGate::Unknown {
+    starter.disclosure = Some(DisclosureGate::Unknown {
         reason: "no admissible snapshot".to_owned(),
-    };
+    });
     let (code, detail) = starter.skipped();
     assert_eq!(code, "STARTER_REFUSED");
     assert!(detail.contains("DISCLOSURE_UNKNOWN"), "{detail}");

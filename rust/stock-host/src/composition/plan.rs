@@ -467,7 +467,6 @@ use stock_strategy::swing_ladder::{
     plan_profile_ladder_on, plan_setup_ladder_on, plan_starter_ladder,
 };
 
-use super::disclosure::DisclosureGate;
 use super::manage::{LadderOrigin, PlannedRung, StarterPlan};
 use super::scan::{EntryIntentDraft, read_set_refs};
 use super::setup_priority::{PriorityRow, PriorityStatus, SetupPriorityTable, planner_row};
@@ -716,12 +715,6 @@ pub struct PlanAccount {
     pub clock_blocks_new_risk: bool,
     /// The host is draining.
     pub draining: bool,
-    /// Instruments whose broker truth is `MATCHED` and valid now.
-    pub fresh_instruments: BTreeSet<String>,
-    /// The account's broker truth rows as stamped
-    /// ([`CapitalView::broker_truth`]): only the wording of a refusal on an
-    /// instrument outside `fresh_instruments`; `None` when not read.
-    pub broker_truth: Option<BTreeMap<String, BrokerTruthStamp>>,
     /// Instruments held or with a working BUY.
     pub occupied_instruments: BTreeSet<String>,
     /// Every intent id registered for the account.
@@ -838,8 +831,6 @@ impl PlanAccount {
             paused: view.paused,
             clock_blocks_new_risk: view.clock_blocks_new_risk,
             draining: view.draining,
-            fresh_instruments: view.fresh_instruments.clone(),
-            broker_truth: view.broker_truth.clone(),
             occupied_instruments: view.occupied_instruments.clone(),
             registered_intents: view.registered_intents.clone(),
             capital_base_evidence,
@@ -940,8 +931,6 @@ pub struct InstrumentFacts {
     /// The decided §3-2 grade (`HIDDEN_GEM.GRADE`) at the instant, when one
     /// is; sizes a `TARGET_WEIGHT` tranche.
     pub hidden_gem_grade: Option<Grade>,
-    /// The A11 disclosure gate at the instant (`disclosure::entry_gate`).
-    pub disclosure: DisclosureGate,
     /// The A16 designation gate at the instant (`runner_inputs.rs`).
     pub designation: DesignationGate,
     /// The `STRATEGY.md` §5-3 axes' inputs at the instant (module doc,
@@ -3284,7 +3273,7 @@ fn truth_base(instrument: &str, now: i64) -> String {
 
 /// Why the broker truth of `instrument` does not admit new risk at `now`, as
 /// a `SAFETY_DENY` condition — the wording only: the refusal itself is the
-/// instrument's absence from `fresh_instruments`. With the account's truth
+/// instrument's absence from [`CapitalView::fresh_instruments`]. With the account's truth
 /// rows read: `TRUTH_MISSING` (no answer on record), `TRUTH_LAPSED` (a
 /// `MATCHED` answer whose window `now` is outside), `TRUTH_DIVERGED` /
 /// `TRUTH_RECOVERING` (the row's state), the row's own `observed_at` and
