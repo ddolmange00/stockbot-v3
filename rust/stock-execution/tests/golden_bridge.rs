@@ -1465,3 +1465,55 @@ fn p0_8c0005_the_real_netted_result_keeps_its_digest_across_a_restart() {
     assert_eq!(again, intent);
     assert_eq!(again.idempotency_key().as_str(), digest);
 }
+
+/// §9-3 (lead 6e 10-14): a human command's high-value confirmation travels from its intent to the
+/// order and across both wires; an unconfirmed intent or order serializes without the field, so
+/// every document on file keeps its bytes and reads back unconfirmed.
+#[test]
+fn a_high_value_confirmation_travels_from_the_intent_to_the_order_and_its_wire() {
+    let intent = limited_intent(
+        "i-h1",
+        "W01",
+        Side::Buy,
+        10,
+        Some(price(70_000)),
+        1,
+        instrument(),
+    );
+    let plain = serde_json::to_string(&intent).expect("serialize");
+    assert!(!plain.contains("high_value_confirmed"), "{plain}");
+    assert!(!intent.high_value_confirmed());
+    let restored: StrategyIntent = serde_json::from_str(&plain).expect("deserialize");
+    assert_eq!(restored, intent);
+    let confirmed = intent.clone().with_high_value_confirmed();
+    assert!(confirmed.high_value_confirmed());
+    let json = serde_json::to_string(&confirmed).expect("serialize");
+    let back: StrategyIntent = serde_json::from_str(&json).expect("deserialize");
+    assert_eq!(back, confirmed);
+
+    let netted = solo_netting(
+        "i-h1",
+        "W01",
+        Side::Buy,
+        10,
+        Some(price(70_000)),
+        instrument(),
+    );
+    let order = OrderIntent::from_broker_order(
+        netted.broker_delta().expect("delta"),
+        &netted,
+        &intent_id("i-h1"),
+        1,
+        POSITION_REVISION,
+        TimeInForce::Day,
+    )
+    .expect("order intent");
+    let unset = serde_json::to_string(&order).expect("serialize");
+    assert!(!unset.contains("high_value_confirmed"), "{unset}");
+    assert!(!order.high_value_confirmed());
+    let order = order.with_high_value_confirmed(true);
+    let wire = serde_json::to_string(&order).expect("serialize");
+    let read: OrderIntent = serde_json::from_str(&wire).expect("deserialize");
+    assert_eq!(read, order);
+    assert!(read.high_value_confirmed());
+}
