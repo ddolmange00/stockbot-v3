@@ -127,6 +127,25 @@
 //! that may send — protective exits and cancels before new risk — and the
 //! Shadow loop is held up by one wait at most.
 //!
+//! # Live venues
+//!
+//! A live execd instance (`plan/impl/STAGE-BOUNDARIES.md` §9-5: live accounts
+//! in their own execd, holding no paper key) holds live venues
+//! ([`ExecdDriver::with_live_venue`], `toss_venue::TossLiveVenue`) the way a
+//! paper execd holds paper venues: one Toss account each, in a market whose
+//! Shadow venue's tape prices the live order's preflight (that Shadow venue
+//! books no account of its own). A live venue's intents go through
+//! `HostService::drive_live_execution` under the account's ON evidence (read
+//! by the venue from `human.sqlite` every drive), its fills are the cumulative
+//! steps of the broker's order rows against execd's record, its UNKNOWN sends
+//! are resolved by the key's in-window re-request or a unique list match, a
+//! working order the steps cannot speak for is restated from its row, its
+//! cash goes to the runtime as `Wire::BrokerCash`, and each tick keeps one
+//! broker-side backup stop per open lot the runtime holds
+//! ([`ExecdDriver::set_live_protection`]). Live sends share the paper sends'
+//! per-tick bound. Like a paper venue's, a live venue's trouble degrades that
+//! venue and never fails the tick.
+//!
 //! # Accounts no venue books
 //!
 //! execd's book may hold orders of an account no venue of this driver books
@@ -177,6 +196,9 @@ use super::kis_venue::{
     KisPaperVenue, PaperPreflight, PaperVenueStatus, UnknownVerdict, WorkingVerdict,
 };
 use super::market_feed::{FeedAdvance, FeedError, ShadowMarketFeed};
+use super::toss_venue::{
+    BackupOutcome, LiveLotProtection, LivePreflight, LiveVenueStatus, TossLiveVenue,
+};
 use super::{
     ArmResults, BookReconcile, CrashPoint, ExecutionAdapter, IntentHandoff, KillSource,
     PreflightInput, ShadowExecutionAdapter,
@@ -540,6 +562,14 @@ pub struct DriverReport {
     pub demand_fault: Option<String>,
     /// What each paper venue did this tick, in account order.
     pub paper: Vec<PaperTickReport>,
+    /// What each live venue did this tick, in account order (the paper venue's
+    /// report shape: rows for notices). Left out when empty, so a report of an
+    /// execd without live venues reads byte for byte as before.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub live: Vec<PaperTickReport>,
+    /// What the live venues' backup stops did this tick. Left out when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub backup_stops: Vec<BackupOutcome>,
     /// Accounts isolated because no venue books them, `account: why` (module
     /// doc, "Accounts no venue books"). The tick went on without them.
     pub isolated: Vec<String>,
@@ -717,6 +747,18 @@ struct PaperSlot {
     seated: bool,
 }
 
+/// One live venue of a driver and its bookkeeping.
+struct LiveSlot {
+    venue: TossLiveVenue,
+    /// execd's orders of the account were seated into the venue.
+    seated: bool,
+    /// The open lots its backup stops protect, as last handed in
+    /// ([`ExecdDriver::set_live_protection`]); `None` before any.
+    protection: Option<Vec<LiveLotProtection>>,
+    /// The venue's status at its last tick.
+    status: Option<LiveVenueStatus>,
+}
+
 /// Where an account's calls go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Route {
@@ -724,6 +766,8 @@ enum Route {
     Shadow(usize),
     /// The paper venue at this index.
     Paper(usize),
+    /// The live venue at this index.
+    Live(usize),
 }
 
 /// The venues as the chain sees them during one drive: every call is
@@ -893,6 +937,8 @@ pub struct ExecdDriver {
     venues: Venues,
     /// The paper venues, in account order (module doc).
     papers: Vec<PaperSlot>,
+    /// The live venues, in account order (module doc, "Live venues").
+    lives: Vec<LiveSlot>,
     pairs: BTreeMap<(String, String), Pair>,
     /// The runner's HOT demand, as pairs ([`ExecdDriver::set_demand`]).
     demand: BTreeSet<(String, String)>,
@@ -943,6 +989,7 @@ impl ExecdDriver {
         Ok(ExecdDriver {
             venues,
             papers: Vec::new(),
+            lives: Vec::new(),
             pairs: BTreeMap::new(),
             demand: BTreeSet::new(),
             demand_tiers: BTreeMap::new(),
@@ -988,7 +1035,7 @@ impl ExecdDriver {
                 None => return Ok(None),
             },
         };
-        if !matches!(self.route(&account), Some(Route::Paper(_))) {
+        if !matches!(self.route(&account), Some(Route::Paper(_) | Route::Live(_))) {
             return Ok(None);
         }
         let Some(order) = host.execution_order(intent_id)? else {
@@ -1023,13 +1070,12 @@ impl ExecdDriver {
         feed: ShadowMarketFeed,
         accounts: &ShadowAccountConfig,
     ) -> Result<ExecdDriver, DriverError> {
-        if accounts
-            .accounts()
-            .any(|(account_id, _)| self.paper_index(account_id).is_some())
-        {
+        if accounts.accounts().any(|(account_id, _)| {
+            self.paper_index(account_id).is_some() || self.live_index(account_id).is_some()
+        }) {
             return Err(DomainError::InvalidField {
                 field: "shadow_venue".to_string(),
-                reason: "an account is already a paper venue's".to_string(),
+                reason: "an account is already a paper or live venue's".to_string(),
             }
             .into());
         }
@@ -1070,7 +1116,10 @@ impl ExecdDriver {
             .into());
         }
         let account = venue.account_id().to_string();
-        if self.venues.accounts.contains_key(&account) || self.paper_index(&account).is_some() {
+        if self.venues.accounts.contains_key(&account)
+            || self.paper_index(&account).is_some()
+            || self.live_index(&account).is_some()
+        {
             return Err(refuse(format!("{account} is booked by two venues")).into());
         }
         let at = self
@@ -1122,17 +1171,120 @@ impl ExecdDriver {
             .position(|slot| slot.venue.account_id() == account_id)
     }
 
+    /// The driver with a live venue (module doc, "Live venues"): one Toss
+    /// account, in a market whose Shadow venue's tape prices its preflight.
+    ///
+    /// # Errors
+    ///
+    /// [`DriverError::Venue`] when the driver has no Shadow venue of the live
+    /// venue's market, or the account is already booked by another venue.
+    pub fn with_live_venue(mut self, venue: TossLiveVenue) -> Result<ExecdDriver, DriverError> {
+        let refuse = |reason: String| DomainError::InvalidField {
+            field: "live_venue".to_string(),
+            reason,
+        };
+        if self.venues.of_market(venue.market()).is_none() {
+            return Err(refuse(format!(
+                "a live venue needs the {} Shadow tape for its preflight",
+                venue.market().code()
+            ))
+            .into());
+        }
+        let account = venue.account_id().to_string();
+        if self.venues.accounts.contains_key(&account)
+            || self.paper_index(&account).is_some()
+            || self.live_index(&account).is_some()
+        {
+            return Err(refuse(format!("{account} is booked by two venues")).into());
+        }
+        let at = self
+            .lives
+            .partition_point(|slot| slot.venue.account_id() < account.as_str());
+        self.lives.insert(
+            at,
+            LiveSlot {
+                venue,
+                seated: false,
+                protection: None,
+                status: None,
+            },
+        );
+        Ok(self)
+    }
+
+    /// Takes the live venues out (a session roll hands them to the new driver:
+    /// each holds its broker I/O, which must not be started twice).
+    pub fn take_live_venues(&mut self) -> Vec<TossLiveVenue> {
+        std::mem::take(&mut self.lives)
+            .into_iter()
+            .map(|slot| slot.venue)
+            .collect()
+    }
+
+    /// The live venue of `account_id`, to declare symbols on it.
+    pub fn live_venue_mut(&mut self, account_id: &str) -> Option<&mut TossLiveVenue> {
+        let index = self.live_index(account_id)?;
+        Some(&mut self.lives[index].venue)
+    }
+
+    /// Every live venue's own readiness at its last tick, in account order
+    /// (before its first tick: stated on an empty book).
+    pub fn live_status(&self, now: Time) -> Vec<LiveVenueStatus> {
+        self.lives
+            .iter()
+            .map(|slot| {
+                slot.status
+                    .clone()
+                    .unwrap_or_else(|| slot.venue.status(&[], now.unix_ns))
+            })
+            .collect()
+    }
+
+    /// Whether a live venue is in place.
+    pub fn has_live_venues(&self) -> bool {
+        !self.lives.is_empty()
+    }
+
+    /// Hands `account_id`'s live venue the open lots its backup stops protect
+    /// (the seam the runtime's lot state feeds — `toss_venue::live_protection_from_rows`
+    /// over its `position_state` rows, or the composition's own producer).
+    /// Returns whether a live venue books the account. Until it is called the
+    /// venue places no backup stop and cancels none.
+    pub fn set_live_protection(&mut self, account_id: &str, lots: Vec<LiveLotProtection>) -> bool {
+        match self.live_index(account_id) {
+            Some(index) => {
+                self.lives[index].protection = Some(lots);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn live_index(&self, account_id: &str) -> Option<usize> {
+        self.lives
+            .iter()
+            .position(|slot| slot.venue.account_id() == account_id)
+    }
+
     /// Where `account_id`'s calls go, if anywhere (module doc).
     fn route(&self, account_id: &str) -> Option<Route> {
         if let Some(index) = self.venues.of_account(account_id) {
             return Some(Route::Shadow(index));
         }
-        self.paper_index(account_id).map(Route::Paper)
+        if let Some(index) = self.paper_index(account_id) {
+            return Some(Route::Paper(index));
+        }
+        self.live_index(account_id).map(Route::Live)
     }
 
     /// The Shadow venue whose tape a paper venue prices on.
     fn tape_of(&self, paper: usize) -> Option<usize> {
         self.venues.of_market(self.papers[paper].venue.market())
+    }
+
+    /// The Shadow venue whose tape a live venue prices on.
+    fn tape_of_live(&self, live: usize) -> Option<usize> {
+        self.venues.of_market(self.lives[live].venue.market())
     }
 
     /// Watches `(account_id, instrument)` outright: it is registered
@@ -1154,10 +1306,14 @@ impl ExecdDriver {
     /// (module doc). Returns whether the pair is new; an account no venue
     /// books (several venues, none of them its own) is not registered.
     pub fn register(&mut self, account_id: &str, instrument: InstrumentId) -> bool {
-        // A paper account's tape is its market's Shadow tape.
+        // A paper or live account's tape is its market's Shadow tape.
         let tape = match self.route(account_id) {
             Some(Route::Shadow(index)) => index,
             Some(Route::Paper(paper)) => match self.tape_of(paper) {
+                Some(index) => index,
+                None => return false,
+            },
+            Some(Route::Live(live)) => match self.tape_of_live(live) {
                 Some(index) => index,
                 None => return false,
             },
@@ -1223,13 +1379,21 @@ impl ExecdDriver {
         self.sessions.insert(market.code(), (open_ns, close_ns));
     }
 
-    /// The market of `account_id`: its Shadow venue's, else its paper
-    /// venue's.
+    /// The market of `account_id`: its Shadow venue's, else its paper or
+    /// live venue's.
     fn market_of(&self, account_id: &str) -> Option<MarketId> {
-        self.venues.accounts.get(account_id).copied().or_else(|| {
-            self.paper_index(account_id)
-                .map(|index| self.papers[index].venue.market())
-        })
+        self.venues
+            .accounts
+            .get(account_id)
+            .copied()
+            .or_else(|| {
+                self.paper_index(account_id)
+                    .map(|index| self.papers[index].venue.market())
+            })
+            .or_else(|| {
+                self.live_index(account_id)
+                    .map(|index| self.lives[index].venue.market())
+            })
     }
 
     /// Whether `market` is in session at `unix_ns` for the reconcile scope.
@@ -1310,6 +1474,7 @@ impl ExecdDriver {
                     .iter()
                     .flat_map(|slot| slot.venue.booked_pairs()),
             )
+            .chain(self.lives.iter().flat_map(|slot| slot.venue.booked_pairs()))
             .filter(|key| self.pairs.contains_key(key))
             .collect::<Vec<_>>();
         for key in booked {
@@ -1446,6 +1611,11 @@ impl ExecdDriver {
                 .or_default()
                 .extend(slot.venue.booked_pairs().into_iter().map(|(_, i)| i));
         }
+        for slot in &self.lives {
+            held.entry(slot.venue.market().code())
+                .or_default()
+                .extend(slot.venue.booked_pairs().into_iter().map(|(_, i)| i));
+        }
         for ((account, instrument), tier) in &self.demand_tiers {
             if *tier == ReconcileTier::Held
                 && let Some(market) = self.market_of(account)
@@ -1470,9 +1640,10 @@ impl ExecdDriver {
             for order in &book {
                 let index = match self.route(order.handoff.order.account_id()) {
                     Some(Route::Shadow(index)) => index,
-                    // A paper order is its broker's; its venue seats it from
-                    // execd's account book (`process_paper`).
-                    Some(Route::Paper(_)) => continue,
+                    // A paper or live order is its broker's; its venue seats
+                    // it from execd's account book (`process_paper`,
+                    // `process_live`).
+                    Some(Route::Paper(_) | Route::Live(_)) => continue,
                     // A sealed order of an account no venue books has
                     // nothing left to route; a working one is never seated
                     // into a book that is not its account's — the account is
@@ -1493,6 +1664,7 @@ impl ExecdDriver {
         // The brokers' news before anything is driven: fills move truth and
         // capital, and an ambiguous send may be named.
         self.process_paper(host, now, &mut report)?;
+        self.process_live(host, now, &mut report)?;
 
         let queue = host.drive_queue(now)?;
         report.queued = queue.len();
@@ -1623,7 +1795,8 @@ impl ExecdDriver {
         // (it is isolated, `ExecdDriver::isolated`).
         for order in book {
             let intent = order.record.intent();
-            if order.handoff.mode == stock_domain::exec_mode::ExecutionMode::Paper {
+            // A paper or live order is its broker's (the venue's own reconcile).
+            if order.handoff.mode.submits_to_broker() {
                 continue;
             }
             if order.record.order_id().is_some() && self.route(intent.account_id()).is_none() {
@@ -1674,6 +1847,9 @@ impl ExecdDriver {
         match account.as_deref().map(|a| (a, self.route(a))) {
             Some((_, Some(Route::Paper(paper)))) => {
                 return self.drive_paper(host, now, intent_id, paper, report);
+            }
+            Some((_, Some(Route::Live(live)))) => {
+                return self.drive_live_venue(host, now, intent_id, live, report);
             }
             // No venue books it: the chain refuses it below (no venue answers
             // it), and the account is isolated for the report.
@@ -1837,8 +2013,12 @@ impl ExecdDriver {
         key: &(String, String),
         report: &mut DriverReport,
     ) -> Result<bool, DriverError> {
-        if let Some(Route::Paper(paper)) = self.route(&key.0) {
-            return self.reconcile_paper(host, now, key, paper, report);
+        match self.route(&key.0) {
+            Some(Route::Paper(paper)) => {
+                return self.reconcile_paper(host, now, key, paper, report);
+            }
+            Some(Route::Live(live)) => return self.reconcile_live(host, now, key, live, report),
+            _ => {}
         }
         let Some(pair) = self.pairs.get_mut(key) else {
             return Ok(false);
@@ -2459,6 +2639,408 @@ impl ExecdDriver {
         }
         observation.observation_id = format!(
             "paper-reconcile:{}:{}:{}",
+            key.0,
+            instrument.as_str(),
+            observation.observed_at_ns
+        );
+        // (`reconcile_live` restates a live pair the same way.)
+        let observation_id = observation.observation_id.clone();
+        let market = self.market_of(&key.0);
+        match host.reconcile_execution(observation, now) {
+            Ok(()) => {
+                if let Some(pair) = self.pairs.get_mut(key) {
+                    if let (Some(market), Some(previous)) = (market, pair.reconciled_mono_ns) {
+                        report
+                            .revisits
+                            .push((market, now.monotonic_ns.saturating_sub(previous)));
+                    }
+                    pair.reconciled_mono_ns = Some(now.monotonic_ns);
+                    pair.dirty = false;
+                }
+                report.reconciled.push(Reconciled {
+                    account_id: key.0.clone(),
+                    instrument_id: instrument.as_str().to_string(),
+                    observation_id,
+                });
+                Ok(true)
+            }
+            Err(error @ (HostError::Contract(_) | HostError::Ipc(_))) => {
+                report.reconcile_refused.push(ReconcileRefusal {
+                    account_id: key.0.clone(),
+                    instrument_id: instrument.as_str().to_string(),
+                    reason: match error {
+                        HostError::Contract(reason) => reason.to_string(),
+                        other => other.to_string(),
+                    },
+                });
+                Ok(false)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    // ─────────────────────────────────────────────── the live venues
+
+    /// Each live venue's news (module doc, "Live venues"): seats execd's
+    /// orders at the first tick, takes the fill steps and refusals its order
+    /// rows bring, resolves every order in `UNKNOWN_RECOVERY` only from the
+    /// key's answer or a unique list match, restates a working order from its
+    /// row when the steps cannot say, sends the account's cash to the runtime,
+    /// and keeps the account's backup stops. A live venue's own trouble never
+    /// fails the tick; only a durable failure does.
+    fn process_live(
+        &mut self,
+        host: &mut HostService,
+        now: Time,
+        report: &mut DriverReport,
+    ) -> Result<(), DriverError> {
+        for live in 0..self.lives.len() {
+            let account = self.lives[live].venue.account_id().to_string();
+            let mut tick = PaperTickReport {
+                account_id: account.clone(),
+                ..PaperTickReport::default()
+            };
+            let book =
+                host.account_book(&account, now.unix_ns.saturating_sub(PAPER_SEAT_WINDOW_NS))?;
+            if !self.lives[live].seated {
+                self.lives[live].venue.seat(&book);
+                self.lives[live].seated = true;
+            }
+            for booked in &book {
+                self.register(&account, booked.handoff.order.instrument_id().clone());
+            }
+            let poll = self.lives[live].venue.poll(&book, now.unix_ns);
+            tick.orphans += poll.orphans;
+            tick.anomalies.extend(poll.anomalies);
+            for fill in poll.fills {
+                self.apply_live(
+                    host,
+                    now,
+                    live,
+                    &fill.intent_id,
+                    &fill.event_id,
+                    fill.event,
+                    &mut tick,
+                )?;
+            }
+            for (intent, event) in poll.refusals {
+                let id = format!("toss-refused:{intent}");
+                self.apply_live(host, now, live, &intent, &id, event, &mut tick)?;
+            }
+            for booked in &book {
+                if booked.record.state().is_terminal() {
+                    continue;
+                }
+                let intent = booked.handoff.order.intent_id();
+                let Some(current) = host.execution_order(intent)? else {
+                    continue;
+                };
+                match current.record.state() {
+                    OrderState::UnknownRecovery => {
+                        self.live_unknown(host, now, live, &current, &mut tick)?;
+                    }
+                    state
+                        if !state.is_terminal()
+                            && !matches!(state, OrderState::Intent | OrderState::Preflight) =>
+                    {
+                        self.live_working(host, now, live, &current, &mut tick)?;
+                    }
+                    _ => {}
+                }
+            }
+            let cash = self.lives[live].venue.cash_observation(now.unix_ns);
+            if self.lives[live].venue.cash_due(&cash) {
+                match host.publish_broker_cash(cash.clone(), now) {
+                    Ok(true) => {
+                        self.lives[live].venue.note_published(&cash);
+                        self.lives[live].venue.clear_fault(FAULT_CASH);
+                        tick.cash_published = true;
+                    }
+                    Ok(false) => {}
+                    Err(HostError::Contract(reason)) => {
+                        self.lives[live].venue.note_fault(
+                            FAULT_CASH,
+                            "execd refused the broker cash observation: the runner's copy ages",
+                        );
+                        tick.faults.push(format!("cash: {reason}"));
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            if let Some(lots) = self.lives[live].protection.clone() {
+                let outcomes = self.lives[live].venue.sync_backup_stops(&lots, now.unix_ns);
+                report.backup_stops.extend(outcomes);
+            }
+            self.lives[live].status = Some(self.lives[live].venue.status(&book, now.unix_ns));
+            report.live.push(tick);
+        }
+        Ok(())
+    }
+
+    /// One live order in `UNKNOWN_RECOVERY` (`TossLiveVenue::match_unknown`).
+    fn live_unknown(
+        &mut self,
+        host: &mut HostService,
+        now: Time,
+        live: usize,
+        current: &BookedOrder,
+        tick: &mut PaperTickReport,
+    ) -> Result<(), DriverError> {
+        let intent = current.handoff.order.intent_id();
+        let Some(attempt) = host.broker_attempt(intent)? else {
+            return Ok(());
+        };
+        match self.lives[live]
+            .venue
+            .match_unknown(&attempt, current, now.unix_ns)
+        {
+            UnknownVerdict::Resolved(resolution) => {
+                match host.resolve_broker_unknown(intent, &resolution, now) {
+                    Ok(()) => {
+                        tick.unknown_resolved += 1;
+                        self.touch(&current.handoff.order);
+                    }
+                    Err(HostError::Contract(reason)) => {
+                        tick.events_refused.push(format!("{intent}: {reason}"));
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            UnknownVerdict::Pending(_) => tick.unknown_pending += 1,
+            UnknownVerdict::ManualIntervention(reason) => {
+                tick.unknown_manual.push(format!("{intent}: {reason}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// One working live order (`TossLiveVenue::check_working`).
+    fn live_working(
+        &mut self,
+        host: &mut HostService,
+        now: Time,
+        live: usize,
+        current: &BookedOrder,
+        tick: &mut PaperTickReport,
+    ) -> Result<(), DriverError> {
+        let intent = current.handoff.order.intent_id();
+        match self.lives[live].venue.check_working(current, now.unix_ns) {
+            WorkingVerdict::Fine => {}
+            WorkingVerdict::Waiting(_) => tick.rows_waiting += 1,
+            WorkingVerdict::Resolve(resolution) => {
+                match host.resolve_broker_row(intent, &resolution, now) {
+                    Ok(()) => {
+                        tick.rows_resolved += 1;
+                        self.touch(&current.handoff.order);
+                    }
+                    Err(HostError::Contract(reason)) => {
+                        self.lives[live].venue.require_row(intent);
+                        tick.events_refused.push(format!("{intent}: {reason}"));
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            WorkingVerdict::Hold(reason) => match host.hold_broker_unknown(intent, &reason, now) {
+                Ok(()) => {
+                    tick.held_unknown.push(format!("{intent}: {reason}"));
+                    self.touch(&current.handoff.order);
+                }
+                Err(HostError::Contract(refusal)) => {
+                    tick.events_refused.push(format!("{intent}: {refusal}"));
+                }
+                Err(error) => return Err(error.into()),
+            },
+        }
+        Ok(())
+    }
+
+    /// Takes one broker event of a live order, judged against execd's record
+    /// first (`apply_paper`'s rule): a step the order cannot take is left to
+    /// its row; a refusal of an order in `UNKNOWN_RECOVERY` names it.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_live(
+        &mut self,
+        host: &mut HostService,
+        now: Time,
+        live: usize,
+        intent_id: &str,
+        event_id: &str,
+        event: OrderEvent,
+        tick: &mut PaperTickReport,
+    ) -> Result<(), DriverError> {
+        let Some(order) = host.execution_order(intent_id)? else {
+            tick.events_refused
+                .push(format!("{intent_id}: execd holds no such order"));
+            return Ok(());
+        };
+        if order.record.state() == OrderState::UnknownRecovery {
+            match event {
+                OrderEvent::Rejected { reason } => {
+                    self.refused_unknown(host, now, &order, &reason, tick)?;
+                }
+                other => tick.events_refused.push(format!(
+                    "{intent_id}: {other:?} of an order awaiting reconciliation"
+                )),
+            }
+            return Ok(());
+        }
+        if let Err(error) = stock_execution::reduce_order(&order.record, &event) {
+            if working_order(order.record.state()) {
+                self.lives[live].venue.require_row(intent_id);
+            }
+            tick.events_refused.push(format!("{intent_id}: {error}"));
+            return Ok(());
+        }
+        match host.intake_execution(event_id, intent_id, event, now, CrashPoint::None) {
+            Ok(()) => tick.events_applied += 1,
+            Err(HostError::Contract(reason)) => {
+                tick.events_refused.push(format!("{intent_id}: {reason}"));
+                return Ok(());
+            }
+            Err(error) => return Err(error.into()),
+        }
+        self.touch(&order.handoff.order);
+        Ok(())
+    }
+
+    /// Drives one live intent through `HostService::drive_live_execution`:
+    /// preflight on the market's Shadow tape and the venue's account answer,
+    /// the account's ON evidence as the venue reads it now, one send. An
+    /// account answer the venue cannot state degrades the venue and drives
+    /// nothing — the tick goes on.
+    fn drive_live_venue(
+        &mut self,
+        host: &mut HostService,
+        now: Time,
+        intent_id: &str,
+        live: usize,
+        report: &mut DriverReport,
+    ) -> Result<bool, DriverError> {
+        report.drives += 1;
+        let Some(tape) = self.tape_of_live(live) else {
+            report.refused.push(DriveRefusal {
+                intent_id: intent_id.to_string(),
+                reason: "the live venue has no Shadow tape".to_string(),
+            });
+            return Ok(true);
+        };
+        let Some(order) = host.execution_order(intent_id)? else {
+            return Ok(true);
+        };
+        let account = order.handoff.order.account_id().to_string();
+        let book = host.account_book(&account, now.unix_ns.saturating_sub(PAPER_SEAT_WINDOW_NS))?;
+        let seq = host.execution_event_seq()?;
+        let lots = match self.lot_cache.get(&account) {
+            Some((at, lots)) if *at == seq => lots.clone(),
+            _ => {
+                let lots = host.lot_revisions(&account)?;
+                self.lot_cache.insert(account.clone(), (seq, lots.clone()));
+                lots
+            }
+        };
+        let observed = match self.lives[live]
+            .venue
+            .account_snapshot(&book, lots, now.unix_ns)
+        {
+            Ok(observed) => {
+                self.lives[live].venue.clear_fault(FAULT_ACCOUNT);
+                observed
+            }
+            Err(error) => {
+                self.lives[live].venue.note_fault(
+                    FAULT_ACCOUNT,
+                    "the live account answer cannot be stated: nothing is driven",
+                );
+                report.refused.push(DriveRefusal {
+                    intent_id: intent_id.to_string(),
+                    reason: format!("the live account answer cannot be stated: {error}"),
+                });
+                return Ok(true);
+            }
+        };
+        let capability = self.lives[live].venue.order_capability().is_ok();
+        let lot_size = self.lives[live].venue.lot_size();
+        if matches!(
+            order.record.state(),
+            OrderState::Intent | OrderState::Preflight
+        ) {
+            report.intents_driven += 1;
+        }
+        let (approval, _) = self.lives[live].venue.approval_evidence();
+        let mut view = LivePreflight::new(
+            &self.venues.venues[tape].adapter,
+            observed,
+            capability,
+            lot_size,
+        );
+        let result = host.drive_live_execution(
+            intent_id,
+            &mut view,
+            &mut self.lives[live].venue,
+            &approval,
+            now,
+            CrashPoint::None,
+        );
+        self.touch(&order.handoff.order);
+        match report
+            .live
+            .iter_mut()
+            .find(|tick| tick.account_id == account)
+        {
+            Some(tick) => tick.drives += 1,
+            None => report.live.push(PaperTickReport {
+                account_id: account,
+                drives: 1,
+                ..PaperTickReport::default()
+            }),
+        }
+        match result {
+            Ok(()) => {}
+            Err(HostError::Contract(reason)) => report.refused.push(DriveRefusal {
+                intent_id: intent_id.to_string(),
+                reason: reason.to_string(),
+            }),
+            Err(error) => return Err(error.into()),
+        }
+        Ok(true)
+    }
+
+    /// A live pair's truth from its venue's holdings answer
+    /// (`TossLiveVenue::observe`), restated through `reconcile_execution`, or
+    /// left due while an order works on the pair or the holdings have not
+    /// caught up with its last send or fill.
+    fn reconcile_live(
+        &mut self,
+        host: &mut HostService,
+        now: Time,
+        key: &(String, String),
+        live: usize,
+        report: &mut DriverReport,
+    ) -> Result<bool, DriverError> {
+        let Some(pair) = self.pairs.get(key) else {
+            return Ok(false);
+        };
+        let instrument = pair.instrument.clone();
+        let book = host.account_book(&key.0, now.unix_ns.saturating_sub(PAPER_SEAT_WINDOW_NS))?;
+        let Some(mut observation) =
+            self.lives[live]
+                .venue
+                .observe(&instrument, &book, now.unix_ns, RECONCILE_VALIDITY_NS)
+        else {
+            report.reconcile_deferred += 1;
+            return Ok(false);
+        };
+        if host
+            .snapshot()
+            .unacked_frames
+            .saturating_add(reconcile_frames(&observation))
+            > EXECD_OUTSTANDING_FRAMES
+        {
+            report.reconcile_deferred += 1;
+            return Ok(false);
+        }
+        observation.observation_id = format!(
+            "live-reconcile:{}:{}:{}",
             key.0,
             instrument.as_str(),
             observation.observed_at_ns
