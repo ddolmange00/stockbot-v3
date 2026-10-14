@@ -125,6 +125,8 @@ pub(in crate::composition::manage) fn mark_tick(
             instrument: &instrument,
             price: Some(price),
             suspected,
+            bar: None,
+            close: None,
             now,
         };
         let lanes = LotLanes {
@@ -227,10 +229,10 @@ pub(in crate::composition::manage) fn mark_tick(
             )));
         }
     };
-    let feed = match cause {
-        Cause::Rule(Rule::ProtectiveStop) => Feed::Breach,
-        Cause::ExitByAvgStopLoss | Cause::ExitByAvgTakeProfit => Feed::EarlyExit,
-        _ => Feed::None,
+    let (feed, early) = match cause {
+        Cause::Rule(Rule::ProtectiveStop) => (Feed::Once, false),
+        Cause::ExitByAvgStopLoss | Cause::ExitByAvgTakeProfit => (Feed::Always, true),
+        _ => (Feed::None, false),
     };
     let (facts, source_seq) = match cause {
         Cause::ProtectionDeadline => (lot.memory.breach_facts.clone(), 0),
@@ -249,7 +251,10 @@ pub(in crate::composition::manage) fn mark_tick(
         },
         reason,
         feed,
+        early,
+        clock: cause == Cause::ProtectionDeadline,
         price: Some(price),
+        structure_low: None,
         facts,
         source_seq,
     };
@@ -260,7 +265,9 @@ pub(in crate::composition::manage) fn mark_tick(
         session: mark.session,
         calendar,
         now,
+        manage_ok: judge.session_ok,
+        matching_ok: judge.matching_ok,
         context: judge.context(),
     };
-    effect::sell(work, lot, judgment, &sell, &under)
+    effect::sell(work, lot, judgment, &sell, &under).map(|_| ())
 }

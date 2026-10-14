@@ -170,10 +170,10 @@ fn the_manage_regime_matches_the_legacy_kospi_feed() {
     );
 }
 
-/// §7-1 ③ 종가확정 이탈's judgement is the legacy `decide_support_lost` with
-/// `CloseConfirmParams.break_buffer_pct` 0.5: the runner calls the
-/// `stock-data` port of it, here against the original's answers (including a
-/// decimal level, where the threshold is not a whole price).
+/// The `stock-data` port of the legacy `decide_support_lost` against the original's answers
+/// (including a decimal level, where the threshold is not a whole price), at the fixture's
+/// `CloseConfirmParams.break_buffer_pct`. §7-1 ③'s close judgement of a lot without the X model
+/// that used it is retired with the V1-V3 grids (K3); the port stays the reaper's.
 #[test]
 fn the_close_confirm_judgement_is_the_legacy_support_lost_rule() {
     let fixture: Value = serde_json::from_str(PARITY).expect("fixture");
@@ -183,10 +183,6 @@ fn the_close_confirm_judgement_is_the_legacy_support_lost_rule() {
         .expect("repr")
         .parse()
         .expect("float");
-    assert_eq!(
-        buffer.to_bits(),
-        stock_host::composition::manage::CLOSE_CONFIRM_BUFFER_PCT.to_bits()
-    );
     let cents = |value: &Value| -> Price {
         let text = value.as_str().expect("repr");
         let parsed: f64 = text.parse().expect("float");

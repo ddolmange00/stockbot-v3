@@ -59,7 +59,7 @@ use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::manage::{
     AccountGates, CancelReason, CandidateMove, Cause, EntryOpening, ExecutionFact, ForecastContext,
     HoldReason, InstrumentGates, ManageBatch, ManageGates, ManageOutput, ManageRuntime, Mark,
-    QuoteState, StarterPlan, ViState, exit_by_avg, x_broken,
+    QuoteState, StarterPlan, ViState, x_broken,
 };
 use stock_host::composition::plan::{
     DesignationGate, InstrumentFacts, MacroDial, PlanAccount, PlanBatch, PlanInput, PlanMarket,
@@ -69,9 +69,7 @@ use stock_host::composition::plan::{
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::execution::{ExecutionPlan, KillView};
 use stock_position::arbitration::{AccountId, AccountSnapshot};
-use stock_position::{
-    ExitReason, FillId, OrderId, PositionPhase, Purpose, RungKind, RungStatus, Side,
-};
+use stock_position::{FillId, OrderId, PositionPhase, Purpose, RungKind, RungStatus, Side};
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_runtime::event::EventId;
 use stock_runtime::tape::{DecisionStep, StepItem, StepKind, TapeLink};
@@ -1150,18 +1148,11 @@ fn an_x_close_break_under_the_average_is_the_stop_loss_exit() {
 /// §4-1 ③, the other branch: the starter filled at 9,700 (a gap under its
 /// 10,000 limit), so the lot's average 9,700 is under X; the close 9,740 is
 /// under the line 9,751 and at or above the average — the take-profit /
-/// break-even exit, `EXIT_BY_AVG_TAKE_PROFIT`. The branch rule itself: under
-/// the average a stop-loss, at or above it a take-profit.
+/// break-even exit, `EXIT_BY_AVG_TAKE_PROFIT`. The branch rule itself (under the average a
+/// stop-loss, at or above it a take-profit) is the exit table's `close_window_print_lt_avg`
+/// (stock-judge `tables_exit`, the boundary subject).
 #[test]
 fn an_x_close_break_at_or_above_the_average_is_the_take_profit_exit() {
-    assert_eq!(
-        exit_by_avg(price(9_699), price(9_700)),
-        (Cause::ExitByAvgStopLoss, ExitReason::ThesisInvalidated)
-    );
-    assert_eq!(
-        exit_by_avg(price(9_700), price(9_700)),
-        (Cause::ExitByAvgTakeProfit, ExitReason::TakeProfit)
-    );
     let mut lot = Lot::starter_filled_at(&Starter::new(), 9_700);
     assert_eq!(lot.state().avg_price(), price(9_700));
     let exit = lot.close(9_740, kst(15, 22, 0));

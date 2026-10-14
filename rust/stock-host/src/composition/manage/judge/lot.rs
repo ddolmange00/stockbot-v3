@@ -1,15 +1,32 @@
-//! A held lot as a subject of its machines (`exit`, so far on a print): the event it is judged
-//! on and the host's arms for it — each predicate the catalogue says the host supplies, one Rust
-//! expression over the lot's books, memory and gates.
+//! A held lot as a subject of its machines (`exit` on a print and a bar, `pm` on a bar): the
+//! event it is judged on and the host's arms for it — each predicate the catalogue says the host
+//! supplies, one Rust expression over the lot's books, memory, package and gates, and on a bar
+//! over the bar's facts (`bar::BarFacts`: the forecast, the V4 structure, the playbook variant).
 
 use std::collections::BTreeMap;
 
+use stock_data::calendar::{local_datetime, market_tz};
+use stock_domain::market::MarketId;
+use stock_domain::numeric::{Fixed, Price, Qty};
 use stock_features::{DecisionPrice, Subject, SubjectAnchors, params};
-use stock_judge::columns::input_missing;
-use stock_position::PositionPhase;
+use stock_judge::Cell;
+use stock_judge::columns::{input_missing, input_unsupported};
+use stock_position::policies::LotGeometry;
+use stock_position::policies::giveback::{ReverseSignalInputs, should_reverse_signal_exit};
+use stock_position::policies::ladder::{
+    LadderParams, RaiseInputs, breakeven_stage, sized_add, structure_stage,
+};
+use stock_position::policies::pyramid::{PyramidInputs, PyramidRefusal, PyramidVerdict};
+use stock_position::{PositionError, PositionPhase, Sleeve, StrategyParams};
+use stock_strategy::playbook::pm::{AddTrigger, MovingAverage};
 
-use super::super::{Grid, InstrumentGates, ManagedLot, PmPackage, deadline_passed};
-use super::{Family, Number, StateArm, Truth, truth};
+use super::super::{
+    Grid, InstrumentGates, ManagedLot, PmPackage, deadline_passed, fixed_statistic,
+    ladder_legs_done, lot_playbook, playbook_risk, x_judged_on,
+};
+use super::bar::{BarFacts, EMPTY_LADDER_FACTS};
+use super::close::CloseFacts;
+use super::{Family, Number, StateArm, Truth, number, truth};
 
 /// One held lot judged on one event.
 pub(in crate::composition::manage) struct LotCtx<'a> {
@@ -24,15 +41,178 @@ pub(in crate::composition::manage) struct LotCtx<'a> {
     /// The observe step's LIVE-12 3b verdict: the event's price cannot be a trade on the lot's
     /// basis.
     pub(super) suspected: bool,
+    /// A bar's facts, on a bar.
+    pub(super) bar: Option<&'a BarFacts>,
+    /// A closing judgement's facts, on the close window (and x10's on a bar).
+    pub(super) close: Option<&'a CloseFacts>,
     /// The decision instant.
     pub(super) now: i64,
 }
 
-impl Family for LotCtx<'_> {
-    const FEATURES: &'static [&'static str] = &[];
+/// The cause of a bar fact an arm reads and does not find (or cannot compute).
+fn bars() -> String {
+    input_missing("bars_trigger")
+}
 
+/// A V4 raise stage (`ladder::structure_stage`, `ladder::breakeven_stage`).
+type Stage = fn(&RaiseInputs<'_>) -> Result<Option<Price>, PositionError>;
+
+impl LotCtx<'_> {
+    /// The package's §7-1 thresholds (a SWING grid).
+    fn strategy(&self) -> Option<&StrategyParams> {
+        match &self.package.grid {
+            Grid::Swing(params) => Some(params),
+            Grid::Accumulate => None,
+        }
+    }
+
+    /// The structural ladder's thresholds (`SWING_PM_V4`).
+    pub(super) fn v4(&self) -> Option<LadderParams> {
+        self.strategy().and_then(|params| params.ladder)
+    }
+
+    /// The bar's facts.
+    fn bar(&self) -> Cell<&BarFacts> {
+        self.bar.ok_or_else(bars)
+    }
+
+    /// The closing judgement's facts.
+    fn close(&self) -> Cell<&CloseFacts> {
+        self.close.ok_or_else(|| input_missing("quote"))
+    }
+
+    /// The lot's geometry at the event's price ([`LotGeometry::of`]): the memory's high water —
+    /// this bar's already counted — and risk anchor.
+    fn geometry(&self) -> Cell<Option<LotGeometry>> {
+        let price = self.price.ok_or_else(|| input_missing("quote"))?;
+        LotGeometry::of(
+            &self.lot.state,
+            price.price,
+            self.lot.memory.high_water,
+            self.lot.memory.risk_anchor,
+        )
+        .map_err(|_| input_unsupported("quote"))
+    }
+
+    /// Whether the V4 raise `stage` asks for its level (`walk_ladder`: the bar's structure, or
+    /// none known).
+    fn raise_ready(&self, stage: Stage) -> Cell<bool> {
+        let bar = self.bar()?;
+        let (Some(geometry), Some(params)) = (self.geometry()?, self.v4()) else {
+            return Ok(false);
+        };
+        let facts = bar.ladder.unwrap_or(EMPTY_LADDER_FACTS);
+        let mfe_numerator = geometry.mfe_numerator().map_err(|_| bars())?;
+        let inputs = RaiseInputs {
+            mark: geometry.mark,
+            avg: geometry.entry,
+            per_share_risk: geometry.per_share_risk,
+            mfe_numerator,
+            facts: &facts,
+            params: &params,
+        };
+        stage(&inputs)
+            .map(|level| level.is_some())
+            .map_err(|_| bars())
+    }
+
+    /// An add's inputs on `geometry` (`walk_ladder`'s `PyramidInputs`): `None` without a pyramid
+    /// book.
+    pub(super) fn add_inputs(&self, geometry: &LotGeometry) -> Cell<Option<PyramidInputs>> {
+        let bar = self.bar()?;
+        let state = &self.lot.state;
+        let Some(book) = state.pyramid_book() else {
+            return Ok(None);
+        };
+        let shares = |raw: i64| Qty::new(raw, 0).map_err(|_| bars());
+        Ok(Some(PyramidInputs {
+            market: self.lot.market(),
+            mark: geometry.mark,
+            prior_high_water: geometry.high_water,
+            entry: geometry.entry,
+            per_share_risk: geometry.per_share_risk,
+            current_stop: geometry.stop,
+            qty_open: state.qty(),
+            cost_basis: state.cost_basis(),
+            risk_1r: state.initial_risk_1r(),
+            base_qty: shares(book.base_qty)?,
+            last_add_qty: book.last_add_qty.map(shares).transpose()?,
+            adds_taken: book.adds_taken,
+            lean: Some(bar.forecast.lean),
+        }))
+    }
+
+    /// The lot's geometry at the event's price, for the effector's add.
+    pub(super) fn add_geometry(&self) -> Cell<Option<LotGeometry>> {
+        self.geometry()
+    }
+
+    /// The add's size and stop (`sized_add`) on the ladder's thresholds; `None` without them.
+    fn sized(&self) -> Cell<Option<PyramidVerdict>> {
+        let (Some(geometry), Some(params)) = (self.geometry()?, self.v4()) else {
+            return Ok(None);
+        };
+        let Some(inputs) = self.add_inputs(&geometry)? else {
+            return Ok(None);
+        };
+        sized_add(&inputs, &params).map(Some).map_err(|_| bars())
+    }
+
+    /// A playbook variant's MFE in R as ppm (`pm::raise`): the high water — none yet: the
+    /// average — over the plan's R; `None` without a defined R or off the lot's scale.
+    fn playbook_mfe_ppm(&self) -> Option<i128> {
+        let state = &self.lot.state;
+        let average = state.avg_price();
+        let risk = playbook_risk(state.initial_stop(), average)?;
+        let high_water = self.lot.memory.high_water.unwrap_or(average);
+        if risk.scale() != average.scale() || high_water.scale() != average.scale() {
+            return None;
+        }
+        let risk = i128::from(risk.raw());
+        (risk > 0)
+            .then(|| (i128::from(high_water.raw()) - i128::from(average.raw())) * 1_000_000 / risk)
+    }
+
+    /// `pm::raise`'s break-even step armed.
+    fn pb_breakeven_armed(&self) -> Cell<bool> {
+        let Some(playbook) = self.bar()?.playbook.as_ref() else {
+            return Ok(false);
+        };
+        let Some(mfe) = self.playbook_mfe_ppm() else {
+            return Ok(false);
+        };
+        let params = &playbook.params;
+        Ok(params.breakeven_r_ppm.is_some_and(|r| {
+            mfe >= i128::from(r)
+                && (!params.breakeven_after_all_legs || ladder_legs_done(&self.lot.state))
+        }))
+    }
+
+    /// The pyramid book's adds taken.
+    fn adds_taken(&self) -> Option<u32> {
+        self.lot.state.pyramid_book().map(|book| book.adds_taken)
+    }
+}
+
+impl Family for LotCtx<'_> {
+    fn features(machine: &str, event: &str) -> &'static [&'static str] {
+        match (machine, event) {
+            // The level functions and the V4 add's overheat line (levels.rs, the pm arms).
+            ("pm", "bar") => &[
+                "atr_14",
+                "ema10_d1",
+                "ema20_d1",
+                "ema21_d1",
+                "trail_swing_low",
+            ],
+            _ => &[],
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
     fn supplied(name: &str) -> Option<Truth<Self>> {
         match name {
+            // ── the lot ──
             "deadline_passed" => truth(|c, _| Ok(deadline_passed(c.lot, c.now))),
             "price_suspected" => truth(|c, _| Ok(c.suspected)),
             "lot_holds_shares" => truth(|c, _| Ok(c.lot.state.qty().raw() > 0)),
@@ -61,6 +241,189 @@ impl Family for LotCtx<'_> {
                         && entry_open)
                 })
             }
+            "playbook_lot" => truth(|c, _| {
+                Ok(c.package
+                    .ladder
+                    .and_then(|spec| spec.playbooks)
+                    .is_some_and(|rule| lot_playbook(c.lot, &rule).is_some()))
+            }),
+            // ── exit on a bar: the failed breakout, the anticipatory stop ──
+            "failed_breakout_applies" => truth(|c, _| {
+                Ok(c.package.invalidation.is_some()
+                    && c.lot.memory.breakout.is_some_and(|mark| mark.bar.is_some()))
+            }),
+            "bar_judgeable" => truth(|c, _| Ok(c.bar()?.judgeable)),
+            "x_focus" => truth(|c, _| Ok(c.bar()?.x_focus)),
+            "x_known" => truth(|c, _| Ok(c.lot.memory.entry_structure_lo.is_some())),
+            "below_streak_ge_confirm" => {
+                truth(|c, _| Ok(c.lot.memory.below_streak >= c.package.anticipatory.confirm))
+            }
+            // ── exit on the close window: the closing judgement of `X` (x_confirm_step) ──
+            "in_close_judgement_span" => truth(|c, _| Ok(c.close()?.in_span)),
+            "x_judged_once_a_day" => truth(|c, _| Ok(c.lot.market() == MarketId::Us)),
+            "x_judged_today" => truth(|c, _| {
+                Ok(c.close()?
+                    .date
+                    .is_some_and(|date| x_judged_on(&c.lot.memory, date)))
+            }),
+            "x_confirmed" => truth(|c, _| {
+                let close = c.close()?;
+                let Some(policy) = c.package.invalidation else {
+                    return Ok(false);
+                };
+                Ok(c.lot.memory.x_confirm.is_some_and(|confirm| {
+                    close.date == Some(confirm.date)
+                        && confirm.broken
+                        && confirm.closes_before.saturating_add(1) >= policy.confirm_bars
+                }))
+            }),
+            "x_close_to_record" => truth(|c, _| Ok(c.close()?.x_close_to_record)),
+            // ── pm: the V4 ladder (walk_ladder) ──
+            "reverse_signal_fires" => truth(|c, _| {
+                let bar = c.bar()?;
+                let (Some(geometry), Some(params)) = (c.geometry()?, c.strategy()) else {
+                    return Ok(false);
+                };
+                let structure_broken = c
+                    .lot
+                    .memory
+                    .entry_structure_lo
+                    .is_some_and(|level| geometry.mark.raw() < level.raw());
+                let mfe_numerator = geometry.mfe_numerator().map_err(|_| bars())?;
+                should_reverse_signal_exit(&ReverseSignalInputs {
+                    lean: Some(bar.forecast.lean),
+                    mfe_numerator,
+                    per_share_risk: geometry.per_share_risk,
+                    structure_broken,
+                    forecast_axes: bar.forecast.axes,
+                    min_mfe_r: params.reverse_signal_min_mfe_r,
+                    min_axes: params.reverse_signal_min_axes,
+                })
+                .map_err(|_| bars())
+            }),
+            "structure_raise_ready" => truth(|c, _| c.raise_ready(structure_stage)),
+            "breakeven_raise_ready" => truth(|c, _| c.raise_ready(breakeven_stage)),
+            "pyramid_enabled" => {
+                truth(|c, _| Ok(c.bar()?.pyramid_on && c.lot.state.pyramid_book().is_some()))
+            }
+            "sleeve_swing" => truth(|c, _| Ok(c.lot.state.sleeve() == Sleeve::Swing)),
+            "adds_lt_max" => truth(|c, _| {
+                Ok(c.v4()
+                    .zip(c.adds_taken())
+                    .is_some_and(|(params, taken)| taken < params.max_adds))
+            }),
+            "stop_ge_avg" => truth(|c, _| {
+                Ok(c.lot
+                    .state
+                    .stop()
+                    .is_some_and(|stop| stop.raw() >= c.lot.state.avg_price().raw()))
+            }),
+            "new_high_close_and_mark" => truth(|c, _| {
+                let bar = c.bar()?;
+                let Some(geometry) = c.geometry()? else {
+                    return Ok(false);
+                };
+                Ok(bar.ladder.and_then(|facts| facts.add).is_some_and(|add| {
+                    let high = add.prior_swing_high.raw();
+                    add.daily_close.raw() > high && geometry.mark.raw() > high
+                }))
+            }),
+            "overheat_known" => truth(|_, row| {
+                Ok(row.number("ema20_d1").is_some() && row.number("atr_14").is_some())
+            }),
+            "add_qty_ge_1" => truth(|c, _| {
+                Ok(c.sized()?.is_some_and(|verdict| {
+                    !matches!(
+                        verdict,
+                        PyramidVerdict::Refused(PyramidRefusal::AddQtyBelowOne)
+                    )
+                }))
+            }),
+            "projected_stop_lt_mark" => truth(|c, _| {
+                Ok(c.sized()?
+                    .is_some_and(|verdict| matches!(verdict, PyramidVerdict::Add { .. })))
+            }),
+            // ── pm: the playbook variants (playbook_stop, pm::raise) ──
+            "pb_risk_defined" => truth(|c, _| {
+                Ok(playbook_risk(c.lot.state.initial_stop(), c.lot.state.avg_price()).is_some())
+            }),
+            "pb_breakeven_armed" => truth(|c, _| c.pb_breakeven_armed()),
+            "pb_switched" => truth(|c, _| {
+                let Some(playbook) = c.bar()?.playbook.as_ref() else {
+                    return Ok(false);
+                };
+                let params = &playbook.params;
+                if params.switch_ma.is_none() {
+                    return Ok(false);
+                }
+                match params.switch_r_ppm {
+                    Some(r) => Ok(c.playbook_mfe_ppm().is_some_and(|mfe| mfe >= i128::from(r))),
+                    None => c.pb_breakeven_armed(),
+                }
+            }),
+            "switch_ma_known" => truth(|c, row| {
+                let Some(playbook) = c.bar()?.playbook.as_ref() else {
+                    return Ok(false);
+                };
+                let column = match playbook.params.switch_ma {
+                    Some(MovingAverage::D1Ema(10)) => "ema10_d1",
+                    Some(MovingAverage::D1Ema(21)) => "ema21_d1",
+                    _ => return Ok(false),
+                };
+                Ok(row.number(column).is_some())
+            }),
+            "legs_done" => truth(|c, _| Ok(ladder_legs_done(&c.lot.state))),
+            "trail_swing_low_known" => truth(|_, row| Ok(row.number("trail_swing_low").is_some())),
+            "mom_after_first_session" => truth(|c, _| {
+                let Some(playbook) = c.bar()?.playbook.as_ref() else {
+                    return Ok(false);
+                };
+                let Some(first) = c.lot.memory.first_fill_ns else {
+                    return Ok(false);
+                };
+                let tz = market_tz(c.lot.market());
+                Ok(playbook.params.after_close.is_some()
+                    && local_datetime(c.now, tz).date_naive()
+                        > local_datetime(first, tz).date_naive())
+            }),
+            "mom_day_low_known" => truth(|c, _| {
+                let scale = c.lot.state.avg_price().scale();
+                Ok(c.lot
+                    .memory
+                    .mom_day_low
+                    .is_some_and(|low| low.scale() == scale))
+            }),
+            "pb_add_pullback_high_break" => truth(|c, _| {
+                Ok(c.bar()?
+                    .playbook
+                    .as_ref()
+                    .is_some_and(|playbook| playbook.params.add == AddTrigger::PullbackHighBreak))
+            }),
+            "pb_add_new_high_on_volume" => truth(|c, _| {
+                Ok(c.bar()?
+                    .playbook
+                    .as_ref()
+                    .is_some_and(|playbook| playbook.params.add == AddTrigger::NewHighOnVolume))
+            }),
+            "pb_add_breakout_pullback_reclaim" => truth(|c, _| {
+                Ok(c.bar()?.playbook.as_ref().is_some_and(|playbook| {
+                    playbook.params.add == AddTrigger::BreakoutPullbackReclaim
+                }))
+            }),
+            "adds_lt_pb_max" => truth(|c, _| {
+                let Some(playbook) = c.bar()?.playbook.as_ref() else {
+                    return Ok(false);
+                };
+                Ok(c.adds_taken()
+                    .is_some_and(|taken| taken < playbook.params.max_adds))
+            }),
+            "brk_pb_reclaim_ready" => truth(|c, _| {
+                Ok(c.lot.memory.breakout.is_some()
+                    && c.bar()?
+                        .ladder
+                        .is_some_and(|facts| facts.daily_atr.is_some())
+                    && c.package.invalidation.is_some())
+            }),
             _ => None,
         }
     }
@@ -71,12 +434,36 @@ impl Family for LotCtx<'_> {
                 c.lot.state.stop().ok_or_else(|| input_missing("package"))
             })),
             "avg_price" => Some(StateArm::Number(|c, _| Ok(c.lot.state.avg_price()))),
+            // §7-1b: EMA20 plus `overheat_atr` D1 ATR, floored (propose_structural_add).
+            "overheat_line" => Some(StateArm::Number(|c, row| {
+                let params = c.v4().ok_or_else(|| input_missing("package"))?;
+                let ema20 = row
+                    .number("ema20_d1")
+                    .ok_or_else(|| input_missing("bars_d1"))?;
+                let atr = row
+                    .number("atr_14")
+                    .ok_or_else(|| input_missing("bars_d1"))?;
+                let atr = atr.normalize_to(ema20.scale()).map_err(|_| bars())?;
+                let lift = params
+                    .overheat_atr
+                    .mul_floor(atr.raw())
+                    .map_err(|_| bars())?;
+                let raw = ema20.raw().checked_add(lift).ok_or_else(bars)?;
+                Fixed::new(raw, ema20.scale()).map_err(|_| bars())
+            })),
             _ => None,
         }
     }
 
-    fn param(_name: &str) -> Option<Number<Self>> {
-        None
+    fn param(name: &str) -> Option<Number<Self>> {
+        match name {
+            // §7-1 ① and the playbook adds' RVOL floor: the package's (`Anticipatory::rvol_min`).
+            "rvol_min" | "anticipatory_rvol_min" => number(|c, _| {
+                fixed_statistic(c.package.anticipatory.rvol_min)
+                    .map_err(|_| input_unsupported("package"))
+            }),
+            _ => None,
+        }
     }
 
     fn subject(&self) -> Subject {
@@ -101,6 +488,7 @@ impl Family for LotCtx<'_> {
                 h: lot.state.initial_stop(),
                 pivot: lot.memory.breakout.map(|mark| mark.pivot),
                 decision_price: self.price,
+                trigger_tf: Some(self.package.trigger_tf),
                 ..SubjectAnchors::default()
             },
             params: subject_params,

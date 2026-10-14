@@ -283,3 +283,49 @@ fn the_starter_exit_is_wanted_until_a_sell_owns_the_way_out() {
     }
     assert_eq!(chain_row(&out[5]), "default");
 }
+
+/// The EXIT_BY_AVG branch at its boundary (`exit_by_avg`, now `close_window_print_lt_avg`):
+/// the confirmed break's print under the lot's average is the stop-loss exit, at the average the
+/// take-profit / break-even exit.
+///
+/// | # | close print | avg | row |
+/// |---|---|---|---|
+/// | 0 | 9,699 | 9,700 | x7l → XBrokenLoss |
+/// | 1 | 9,700 | 9,700 | x7t → XBrokenProfit |
+#[test]
+fn the_exit_by_avg_branch_splits_at_the_average() {
+    let catalogue = catalogue();
+    let exit = Table::<Exit>::load(EXIT, &catalogue, &Spelled).expect("exit");
+    let subjects = vec![
+        Subject {
+            state: ExitState::Holding,
+            event: Some("close_window".to_owned()),
+        };
+        2
+    ];
+    let columns = ColumnInput::new(
+        2,
+        [
+            (
+                "close_window_print",
+                Column::Number(vec![num(9_699), num(9_700)]),
+            ),
+            ("avg_price", Column::Number(vec![num(9_700); 2])),
+            ("in_close_judgement_span", pattern("TT")),
+            ("close_window_print_actionable", pattern("TT")),
+            ("x_confirmed", pattern("TT")),
+        ],
+    )
+    .expect("columns");
+    let input = MatrixInput {
+        columns,
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &exit.predicates()).expect("atoms");
+    let out = decide_batch(&exit, &subjects, &atoms).expect("decided");
+    assert_eq!(chain_row(&out[0]), "x7l");
+    assert_eq!(chain_row(&out[1]), "x7t");
+    if let Outcome::Decided(decision) = &out[1].chain {
+        assert_eq!(decision.next, ExitState::XBrokenProfit);
+    }
+}
