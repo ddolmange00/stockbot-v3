@@ -96,7 +96,6 @@ RETIRED_MODULES = frozenset({
 # the boundary are one inventory, not a convention.
 FENCED_MODULES = frozenset({
     "stockbot.scenario.scenario_queue",
-    "stockbot.scenario.scenario_intake",
     "stockbot.scenario.thesis_store",
 })
 

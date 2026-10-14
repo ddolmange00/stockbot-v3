@@ -99,7 +99,8 @@ def rescue_scenarioless_candidate(
     # 좌표 6필드를 재산출본으로 일괄 갱신 — entry/stop/target 만 바꾸고 rr/basis 를 스캔 시점 값(대개
     # None)으로 두면 candidate_view 표시가 어긋난다(§3-J latent coupling). plan 이 같은 산식으로 이미
     # 계산하므로 새 데이터 소스 도입 없이 정합 유지. gap_reason 은 재산출 결과 그대로 승계(예: 재산출 후
-    # rr_below_floor 면 scenario_intake 가 deny — 여기서 intake deny 를 재구현하지 않는다).
+    # rr_below_floor 면 deny 는 소비자 몫 — 여기서 재구현하지 않는다. 그 deny 를 하던 후보→시나리오
+    # 변환은 2026-10-14 삭제).
     return replace(
         item,
         scenario_entry=float(plan.entry_anchor),

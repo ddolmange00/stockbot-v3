@@ -9,7 +9,7 @@
 
 소비(ST2/ST3):
 - ``build_trade_plan`` → target_policy
-- ``scenario_intake._resolve_entry2`` → leg2_policy / leg2_range_frac
+- ``scenario_matcher._legs`` → leg2_policy / leg2_range_frac
 """
 from __future__ import annotations
 

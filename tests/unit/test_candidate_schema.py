@@ -1226,7 +1226,7 @@ class TestCandidateGradeContract:
 class TestDeprecatedCandidateTypeStrip:
     """INTRADAY_* candidate_types 와 style="DAY"는 폐기된 단타 축의 잔재. 생산자는 제거됐지만
     data/observe/candidates/KR_INTRADAY_*.json 등 이미 기록된 파일이 들고 있다. 화이트리스트에서
-    하드 제거하면 그 파일이 CandidateSchemaError -> scenario_intake schema_violation -> 당일 후보
+    하드 제거하면 그 파일이 CandidateSchemaError -> 파일 reader schema_violation -> 당일 후보
     전체 무시 + 측정 reader '손상' 오라벨이 되므로 activation_required 와 같은 규율로 strip 한다."""
 
     def _raw(self, types: list[str], style: str | None = None) -> dict:

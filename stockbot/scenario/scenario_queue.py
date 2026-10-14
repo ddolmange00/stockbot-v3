@@ -332,7 +332,7 @@ class ScenarioRecord:
     scan_strategy: str | None = None     # 1차 라벨(어떤 검색식/엔진이 뽑았나)
     entry_strategy: str | None = None    # 2차 라벨(진입 대기 상태)
     # W2-3(2026-09-05) **지평 1축**: 이 값은 셋업(primary playbook)의 ``resolve_horizon`` 파생이지
-    # 후보 union style 의 복사가 아니다(scenario_intake 단일 스탬프 지점). TTL·쿨다운·슬리브·목표
+    # 후보 union style 의 복사가 아니다(스탬프하던 후보→시나리오 변환은 2026-10-14 삭제). TTL·쿨다운·슬리브·목표
     # 정책이 전부 이 한 축에서 나온다.
     style: str | None = None             # ∈ STYLES (지평 1축 — TTL·쿨다운 라우팅)
     # 지평 파생 슬리브(``strategy_spec.resolve_sleeve``·∈ SLEEVES). CORE 는 원장 편입 경로 전용이라

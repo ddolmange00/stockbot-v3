@@ -65,7 +65,6 @@ __all__ = [
     "IMPROVEMENT_DIRNAME",
     "INBOX_PROCESSED_DIRNAME",
     "INBOX_REPORTS_DIRNAME",
-    "INTAKE_SUMMARY_FILENAME",
     "KIS_SECTOR_MASTER_FILENAME",
     "KIS_SECTOR_NAMES_FILENAME",
     "KR_LIQUIDITY_FLOOR_FILENAME",
@@ -174,7 +173,6 @@ __all__ = [
     "inbox_reports_dir",
     "inbox_reports_processed_dir",
     "index_history_cache_path",
-    "intake_summary_path",
     "kis_sector_master_cache_path",
     "kis_sector_names_cache_path",
     "kis_value_master_cache_path",
@@ -344,10 +342,6 @@ SHADOW_APPROVAL_CLAIMS_FILENAME = "shadow_scenario_claims.json"
 SECTOR_RS_SNAPSHOT_FILENAME_TMPL = "sector_rs_snapshot_{market}.json"
 SECTOR_FLOW_SNAPSHOT_FILENAME_TMPL = "sector_flow_snapshot_{market}.json"
 
-# W6-S4 후보→시나리오 전환 요약(scenario_intake_summary.v1). scenario_intake 가 매 스캔 산출하던 전환
-# 퍼널(후보 수·시나리오 적재 수·skip 사유 분포·entry2 소스 분포)을 로그로만 emit 하던 것을 durable 로도
-# 영속 — surface_export 가 읽어 대시보드 전환 퍼널에 투영(관측 전용·trade-inert). surface_snapshot 동거.
-INTAKE_SUMMARY_FILENAME = "scenario_intake_summary.json"
 WATCH_MARKS_FILENAME = "watch_marks.json"
 
 # W5-L2 armed-but-denied 진입 원장(entry_deny.jsonl). EntryAction.BLOCK/REJECT(진입 게이트가 would_trigger
@@ -1802,18 +1796,8 @@ def watchlist_disclosures_path(observe_dir: str | Path | None = None) -> Path:
     return root / WATCHLIST_DISCLOSURES_FILENAME
 
 
-def intake_summary_path(observe_dir: str | Path | None = None) -> Path:
-    """후보→시나리오 전환 요약 durable 파일 경로(W6-S4·:func:`surface_snapshot_path` 동형 규약).
-
-    ``observe_dir`` 미지정 시 :data:`DATA_OBSERVE_DIR` 기본. 러너는 env 오버라이드된 observe dir을
-    넘기고, 테스트는 tmp_path 를 넘겨 격리한다(전역 파일 미접촉).
-    """
-    root = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
-    return root / INTAKE_SUMMARY_FILENAME
-
-
 def watch_marks_path(observe_dir: str | Path | None = None) -> Path:
-    """워치리스트 EOD 종가 마크 파일 경로(감시 품질 슬라이스 — :func:`intake_summary_path` 동형 규약).
+    """워치리스트 EOD 종가 마크 파일 경로(감시 품질 슬라이스 — :func:`surface_snapshot_path` 동형 규약).
 
     스캔 큐레이션 훅이 universe bulk 에서 조인해 write(추가 API 콜 0) → surface_export 가
     워치리스트 행 current_price 폴백으로 read. ``observe_dir`` 미지정 시 :data:`DATA_OBSERVE_DIR`.

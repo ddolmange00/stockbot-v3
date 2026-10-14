@@ -51,7 +51,7 @@ CANDIDATE_TYPES = frozenset({
 
 # STR-3(2026-09-15 대표님 "삭제로 가") 단타 폐기 잔재. 생산자(candidate_type_classifier)는 더 이상
 # emit하지 않지만 이미 기록된 후보파일(data/observe/candidates/KR_INTRADAY_*.json)이 들고 있다.
-# 화이트리스트에서 하드 제거하면 그 파일이 CandidateSchemaError -> scenario_intake 가 당일 파일을
+# 화이트리스트에서 하드 제거하면 그 파일이 CandidateSchemaError -> 파일 reader 가 당일 파일을
 # schema_violation 으로 통째 무시 + 측정 reader 가 "손상"으로 오라벨하므로,
 # DEPRECATED_ACTIVATION_CONDITIONS 와 같은 규율로 **파싱 시 strip + 카운트 로그**한다.
 # strip 이라 재-stamp 돼도 자동 무력 = "다시 박히면 안 됨"과 정합. 진짜 미등록 토큰은 fail-loud.
@@ -97,8 +97,9 @@ PLAYBOOKS = frozenset(PLAYBOOK_ORDER)
 
 # 폐기된 단타 플레이북(STR-3) — DEPRECATED_CANDIDATE_TYPES 와 같은 이유·같은 규율.
 # 이 토큰들은 카탈로그에서 삭제됐지만 기록된 후보파일의 allowed_playbooks·playbook_levels 키에
-# 남아 있다. 파싱 시 strip 하며, 전부 strip 되어 비면 scenario_intake 가 이미 가진
-# ``no_primary_playbook`` skip 으로 후보 1건만 건너뛴다(파일 통째 reject 아님).
+# 남아 있다. 파싱 시 strip 하며, 전부 strip 되어 비면 primary playbook 이 없는 후보 1건이 될 뿐
+# 파일 통째 reject 는 아니다(그 후보를 ``no_primary_playbook`` 으로 건너뛰던 후보→시나리오 변환은
+# 2026-10-14 삭제).
 DEPRECATED_PLAYBOOKS = frozenset({
     "INTRADAY_ORB",
     "INTRADAY_VWAP_RECLAIM",

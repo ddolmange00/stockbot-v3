@@ -342,8 +342,9 @@ def classify_thesis(
         price=price, scan_strategy=scan_strategy,
     )
     # W3-5 CONFLICT deny: 돌파·유지 양쪽 강한 증거(coinflip) = 선별 결격. 좌표는 유효(표시 잔존)하나
-    # scenario_gap_reason 을 evidence_conflict 로 스탬프 → scenario_intake 가 큐 미적재(진입 대상 제외) +
-    # skipped_by_reason 원장 기록(deny 관측·검열 방지). 기존 기하 gap 은 CONFLICT deny 가 우선(강한 결격).
+    # scenario_gap_reason 을 evidence_conflict 로 스탬프 → ``scenario_matcher`` 가 그 후보의 셋업 가설을
+    # REJECTED(rejection_reason=evidence_conflict)로 둔다(deny 관측·검열 방지). 기존 기하 gap 은 CONFLICT
+    # deny 가 우선(강한 결격).
     approach_route = approach.route if approach.route in APPROACH_ROUTES else None
     if approach.route == APPROACH_ROUTE_CONFLICT:
         sc_gap = "evidence_conflict"

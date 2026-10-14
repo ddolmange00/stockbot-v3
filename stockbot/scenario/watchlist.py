@@ -86,7 +86,8 @@ __all__ = [
 WATCHLIST_SEED_TAG = "WATCHLIST_SEED"
 # SH-8.12 그룹 B 배선: KIS 실시간 순위 TR(거래량·등락률 상위 30)에서 온 seed. 워치리스트 seed 와
 # **반드시 다른 태그**여야 한다 — 같은 태그를 재사용하면 워치리스트에 등록된 적 없는 종목이
-# ``scenario_intake`` 에서 origin="watchlist" 로 보고돼 조용한 거짓 계보가 된다.
+# origin="watchlist" 로 보고돼 조용한 거짓 계보가 된다(이 태그로 시나리오 origin 을 매기던
+# 후보→시나리오 변환은 2026-10-14 삭제).
 REALTIME_SEED_TAG = "REALTIME_SEED"
 # 정상 universe/scout 후보가 KIS 실시간 순위에도 포착됐다는 additive provenance. seed-origin이
 # 아니므로 SEED_PROVENANCE_TAGS에 넣지 않는다(넣으면 writer top-N/forward 모집단이 오염됨).

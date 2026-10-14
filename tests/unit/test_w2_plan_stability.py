@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import ast
 import math
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import ClassVar
 
@@ -34,13 +33,6 @@ from stockbot.scenario.preentry_rescenario import (
     PreEntryAction,
     decide_preentry_rescenario,
 )
-from stockbot.scenario.scenario_intake import candidate_to_scenario
-from stockbot.scenario.scenario_queue import ScenarioQueueStore, ScenarioRecord
-from stockbot.shared.contracts.candidate_schema import (
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
-)
 from stockbot.shared.quant.risk_sizer import RiskSizer, SizingParams
 from stockbot.shared.quant.setup_geometry import (
     PLAN_FINGERPRINT_SCHEMA,
@@ -48,7 +40,6 @@ from stockbot.shared.quant.setup_geometry import (
     plan_coordinate_fingerprint,
     stop_atr_floor_distance,
 )
-from stockbot.strategies.strategy_spec import derive_setup_invalidation
 
 _REPO = Path(__file__).resolve().parents[2]
 
@@ -213,122 +204,6 @@ class TestPlanCoordinateFingerprint:
         assert PLAN_FINGERPRINT_SCHEMA == "plan_coords.v1"
 
 
-# ── W2-6 시나리오 좌표 안정(재스캔·재키잉·재기동) ────────────────────────────
-def _item(
-    *,
-    playbook: str = "SWING_BREAKOUT",
-    ladder_leg2: float | None = None,
-    entry: float = 10_000.0,
-    stop: float = 9_000.0,
-) -> CandidateItem:
-    return CandidateItem(
-        symbol="000001", rank=1,
-        context_score=1.0, intraday_potential_score=1.0, swing_context_score=1.0,
-        candidate_types=(), engine_family_scores=EngineFamilyScores(),
-        allowed_playbooks=(playbook,),
-        key_levels=KeyLevels(
-            support=9_100.0, resistance=10_000.0,
-            support_zone_lo=9_050.0, support_zone_hi=9_200.0, support_zone_count=2,
-            prior_high=10_000.0, prior_low=9_000.0,
-        ),
-        activation_required=(), risk_flags=(), engine_votes=(),
-        style="SWING", scenario_entry=entry, scenario_stop=stop,
-        atr_at_scan=200.0, capture_price=9_800.0,
-        ladder_leg2=ladder_leg2,
-        scan_strategy="SWING_BREAKOUT",
-    )
-
-
-_COORDS = ("entry1", "entry2", "stop", "target", "invalidation")
-
-
-def _coords(rec: ScenarioRecord) -> tuple:
-    return tuple(getattr(rec, f) for f in _COORDS)
-
-
-class TestScenarioCoordinatesSurviveRekeyAndRestart:
-    def test_rekeying_the_same_candidate_is_byte_identical(self) -> None:
-        item = _item()
-        a, b = candidate_to_scenario(item), candidate_to_scenario(item)
-        assert a is not None and b is not None
-        assert _coords(a) == _coords(b)
-        assert a.plan_fingerprint == b.plan_fingerprint != ""
-
-    def test_intake_stamps_the_fingerprint_of_its_own_coordinates(self) -> None:
-        rec = candidate_to_scenario(_item())
-        assert rec is not None
-        assert rec.plan_fingerprint == rec.current_plan_fingerprint
-        assert rec.plan_coords_drifted is False
-
-    def test_restart_round_trip_preserves_coordinates_and_fingerprint(self) -> None:
-        rec = candidate_to_scenario(_item())
-        assert rec is not None
-        back = ScenarioRecord.from_dict(rec.to_dict())
-        assert _coords(back) == _coords(rec)
-        assert back.plan_fingerprint == rec.plan_fingerprint
-        assert back.plan_coords_drifted is False
-
-    def test_legacy_record_without_fingerprint_is_undecidable_not_clean(self) -> None:
-        """지문 없는 구 레코드를 "안 갈렸다"로 낙하시키면 원장이 거짓 정상을 보고한다."""
-        rec = candidate_to_scenario(_item())
-        assert rec is not None
-        legacy = {k: v for k, v in rec.to_dict().items() if k != "plan_fingerprint"}
-        old = ScenarioRecord.from_dict(legacy)
-        assert old.plan_fingerprint == ""
-        assert old.plan_coords_drifted is None
-        assert _coords(old) == _coords(rec)
-
-    def test_reenqueueing_the_same_candidate_does_not_move_the_coordinates(
-        self, tmp_path: Path,
-    ) -> None:
-        store = ScenarioQueueStore(tmp_path / "queue.json")
-        now = datetime(2026, 9, 4, 0, 0, tzinfo=UTC)
-        rec = candidate_to_scenario(_item())
-        assert rec is not None
-        first = store.enqueue(rec, now=now)
-        assert first is not None
-        again = store.enqueue(candidate_to_scenario(_item()), now=now)
-        assert again is not None
-        assert _coords(again) == _coords(first)
-        assert again.scenario_id == first.scenario_id
-        assert again.plan_fingerprint == first.plan_fingerprint
-        assert again.plan_coords_drifted is False
-
-    def test_a_rewrite_leaves_the_divergence_visible_on_the_record(
-        self, tmp_path: Path,
-    ) -> None:
-        """지문은 좌표를 **바꾸는** 쪽이 갱신하지 않는다 — 갱신하면 갈림이 그 자리서 지워진다."""
-        store = ScenarioQueueStore(tmp_path / "queue.json")
-        now = datetime(2026, 9, 4, 0, 0, tzinfo=UTC)
-        rec = store.enqueue(candidate_to_scenario(_item()), now=now)
-        assert rec is not None and rec.plan_coords_drifted is False
-        moved = store.rewrite_preentry(rec.scenario_id, stop=9_100.0, now=now)
-        assert moved is not None and moved.stop == 9_100.0
-        assert moved.plan_fingerprint == rec.plan_fingerprint  # 계획 지문은 각인 그대로
-        assert moved.plan_coords_drifted is True
-
-    def test_band_transition_ledger_carries_both_fingerprints(
-        self, tmp_path: Path,
-    ) -> None:
-        """갈림은 레코드에만 있으면 안 된다 — 원장이 사후 분해의 유일한 출처다(§3-O)."""
-        store = ScenarioQueueStore(tmp_path / "queue.json")
-        now = datetime(2026, 9, 4, 0, 0, tzinfo=UTC)
-        rec = store.enqueue(candidate_to_scenario(_item()), now=now)
-        assert rec is not None
-        store.rewrite_preentry(rec.scenario_id, stop=9_100.0, now=now)
-        rows: list = []
-        store.advance_band(
-            lambda _s: 10_020.0,   # 돌파 셋업 = 트리거 위 진입 구간 도달(WATCH → IN_BAND)
-            now=now,
-            transition_sink=rows.extend,
-        )
-        assert rows, "전이 원장 행이 생성되지 않았다"
-        payload = rows[0].to_dict()
-        assert payload["plan_fingerprint"] == rec.plan_fingerprint
-        assert payload["coord_fingerprint"] != payload["plan_fingerprint"]
-        assert payload["coord_drifted"] is True
-
-
 # ── W2-6 C1: pre-entry 재유도가 호가 격자를 떠나지 않는다 ────────────────────
 def _snapshot(*, support: float | None = None, target: float | None = None):
     return PatternReevalSnapshot(
@@ -385,46 +260,6 @@ class TestPreEntryRewriteStaysOnTheKrxGrid:
             archetype="pullback", current_state="WATCH",
         )
         assert d.action is PreEntryAction.REWRITE and d.stop == 30_300.0
-
-
-# ── W2-6 C2: 사다리 2차 좌표의 격자 정렬 소유권 ──────────────────────────────
-class TestLadderLeg2StaysOnTheKrxGrid:
-    def test_raw_structure_leg2_is_snapped_at_intake(self) -> None:
-        rec = candidate_to_scenario(_item(ladder_leg2=9_512.37))
-        assert rec is not None and rec.entry2 is not None
-        assert rec.entry2 == float(round_to_kr_tick(9_512.37, "down"))
-        assert float(round_to_kr_tick(rec.entry2, "down")) == rec.entry2
-
-    def test_on_grid_structure_leg2_is_byte_identical(self) -> None:
-        rec = candidate_to_scenario(_item(ladder_leg2=9_500.0))
-        assert rec is not None and rec.entry2 == 9_500.0
-
-    def test_leg2_that_snaps_out_of_range_falls_back_not_drops(self) -> None:
-        """정렬이 후보를 range 밖으로 밀면 range_frac 형제가 받는다(2차 유실 금지)."""
-        rec = candidate_to_scenario(_item(ladder_leg2=9_000.4, stop=9_000.0))
-        assert rec is not None and rec.entry2 is not None
-        assert 9_000.0 < rec.entry2 < 10_000.0
-        assert float(round_to_kr_tick(rec.entry2, "down")) == rec.entry2
-
-    def test_every_scenario_coordinate_is_a_real_krx_price(self) -> None:
-        rec = candidate_to_scenario(_item(ladder_leg2=9_512.37))
-        assert rec is not None
-        for value in (rec.entry1, rec.entry2, rec.stop, rec.target):
-            if value is None:
-                continue
-            assert float(round_to_kr_tick(value, "down")) == value
-
-
-# ── 셋업 무효화 어휘가 지문 축에 실제로 실리는지(소비자 배선) ────────────────
-def test_setup_invalidation_is_part_of_the_stamped_fingerprint() -> None:
-    rec = candidate_to_scenario(_item(playbook="SWING_BREAKOUT"))
-    assert rec is not None
-    assert rec.invalidation == derive_setup_invalidation()["SWING_BREAKOUT"]
-    assert rec.plan_fingerprint == plan_coordinate_fingerprint(
-        setup="SWING_BREAKOUT",
-        entry1=rec.entry1, entry2=rec.entry2, stop=rec.stop, target=rec.target,
-        invalidation=rec.invalidation,
-    )
 
 
 def test_sizer_structure_floor_still_reports_its_provenance() -> None:

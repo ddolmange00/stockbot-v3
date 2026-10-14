@@ -1,42 +1,22 @@
-"""W7-1b: 장중 stop 재산출 rescue — 순수 함수 + orchestration + coord_source provenance + 배선.
+"""W7-1b: 장중 stop 재산출 rescue — 순수 함수.
 
 계약:
 - fixable gap(no_stop_level·stale_breakout·no_support_zone)만 rescue · deny 사유(rr_below_floor·
   evidence_conflict)는 절대 rescue 안 됨.
 - 재산출 stop == build_trade_plan 직접 호출 stop(SSOT parity·이원화 0).
-- coord_source 왕복·구 레코드 기본 scan·enqueue 멱등 갱신(scan→intraday_rescue 승격).
-- fail-soft(feed 예외 → 틱 생존).
 """
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import UTC, datetime
-from pathlib import Path
 
 import pytest
 
-from stockbot.scenario.scenario_intake import (
-    candidate_to_scenario,
-    rescue_scenarioless_candidates,
-)
-from stockbot.scenario.scenario_queue import (
-    ScenarioQueueStore,
-    ScenarioRecord,
-    ScenarioRecordError,
-)
 from stockbot.scenario.scenario_rescue import rescue_scenarioless_candidate
 from stockbot.shared.contracts.candidate_schema import (
-    SCHEMA_VERSION,
-    CandidateFile,
     CandidateItem,
-    DataQuality,
     EngineFamilyScores,
     KeyLevels,
 )
-from stockbot.shared.paths import candidates_dir
-from stockbot.shared.utils.atomic_json import write_json
-
-_NOW = datetime(2026, 7, 17, 4, 0, 0, tzinfo=UTC)
 
 # S03s_pullback_swing: 진입 앵커=paired.support(=100)·stop_source=support_zone_lo
 # → flat support/zone 부재면 no_stop_level. STR-3(2026-09-15): 그 gap 을 fresh
@@ -83,22 +63,7 @@ def _stale_breakout_cand(symbol="B"):
     )
 
 
-def _plain_cand(symbol="P"):
-    """좌표 완비 후보(scan 시나리오) — coord_source/멱등 테스트용."""
-    return CandidateItem(
-        symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=80.0, candidate_types=("SWING_BREAKOUT",),
-        engine_family_scores=EngineFamilyScores(),
-        allowed_playbooks=(_PULLBACK_PB,),
-        key_levels=KeyLevels(support=100.0),
-        activation_required=(), risk_flags=(), engine_votes=(),
-        style="SWING", atr_at_scan=5.0,
-        scenario_entry=100.0, scenario_stop=90.0, scenario_target=130.0,
-        scan_strategy="SCREENER_X", entry_strategy="PULLBACK_WAIT",
-    )
-
-
-# ── ① fixable gap + fresh price → 좌표 재산출·entry 불변·record 생성 ──────────────
+# ── ① fixable gap + fresh price → 좌표 재산출·entry 불변 ──────────────
 def test_scenarioless_candidate_rescued_with_fresh_price():
     cand = _no_stop_cand()
     fixed = rescue_scenarioless_candidate(
@@ -108,9 +73,6 @@ def test_scenarioless_candidate_rescued_with_fresh_price():
     assert fixed.scenario_stop is not None and fixed.scenario_stop > 0.0
     assert fixed.scenario_entry == 100.0  # entry 불변(재산출 전후 동일 앵커)
     assert fixed.scenario_stop < fixed.scenario_entry
-    # 재산출 후 시나리오 큐 record 가 실제로 생성된다(honest-skip 해소).
-    rec = candidate_to_scenario(fixed)
-    assert rec is not None and rec.symbol == "A"
 
 
 # ── ② fresh 가격 부재 → None(fresh 관측 없이 되살리지 않는다) ─────────────────────
@@ -186,149 +148,6 @@ def test_invalidation_preserved():
     )
     assert fixed is not None
     assert fixed.invalidation == ("support_break_intraday",)
-
-
-# ── ⑤ enqueue 멱등: scan → intraday_rescue 좌표 refresh·중복 레코드 0 ────────────────
-def test_enqueue_idempotent_scan_upgraded_to_rescue(tmp_path):
-    store = ScenarioQueueStore(path=tmp_path / "q.json")
-    scan_rec = candidate_to_scenario(_plain_cand("A"))
-    e0 = store.enqueue(scan_rec, data_quality="OK", now=_NOW)
-    assert e0.coord_source == "scan"
-    # 재산출 좌표(entry1 refresh) — incoming(rescue) 라벨 채택(W7 ⓐ: 좌표 출처와 라벨 일치).
-    rescue_rec = replace(scan_rec, coord_source="intraday_rescue", entry1=101.0)
-    e1 = store.enqueue(rescue_rec, data_quality="OK", now=_NOW)
-    assert e1.scenario_id == e0.scenario_id     # 동일 레코드(멱등)
-    assert e1.entry1 == 101.0                   # 좌표 refresh
-    assert e1.coord_source == "intraday_rescue"  # incoming 라벨(rescue) 채택
-    assert len(store.active_records()) == 1     # 중복 적재 0
-
-
-def test_enqueue_scan_over_rescue_takes_incoming_label(tmp_path):
-    """W7 ⓐ(라벨 정합): 이미 intraday_rescue 인 레코드에 scan re-enqueue → 좌표가 scan-fresh 이므로
-    coord_source 도 incoming(scan) 채택(구 승격-only 규칙은 좌표 scan·라벨 rescue = contract-lie·폐기).
-    rescue 후보는 파일 좌표가 무효라 re-intake 재적재 자체가 불가 → scan 갱신 = 유효한 새 좌표 = scan 정직."""
-    store = ScenarioQueueStore(path=tmp_path / "q.json")
-    base = candidate_to_scenario(_plain_cand("A"))
-    store.enqueue(replace(base, coord_source="intraday_rescue"), data_quality="OK", now=_NOW)
-    e1 = store.enqueue(replace(base, coord_source="scan"), data_quality="OK", now=_NOW)
-    assert e1.coord_source == "scan"
-
-
-# ── ⑥ coord_source 왕복 + 구 레코드 기본 scan ──────────────────────────────────────
-def test_coord_source_roundtrip_and_legacy_default():
-    base = candidate_to_scenario(_plain_cand("A"))
-    rec = replace(base, coord_source="intraday_rescue")
-    assert ScenarioRecord.from_dict(rec.to_dict()).coord_source == "intraday_rescue"
-    # 구 레코드(coord_source 키 부재) → "scan" 폴백.
-    d = rec.to_dict()
-    del d["coord_source"]
-    assert ScenarioRecord.from_dict(d).coord_source == "scan"
-
-
-def test_coord_source_invalid_domain_rejected():
-    base = candidate_to_scenario(_plain_cand("A"))
-    with pytest.raises(ScenarioRecordError):
-        replace(base, coord_source="bogus")
-
-
-# ── orchestration: 파일 → fixable 선별 → 재산출 → enqueue(coord_source 스탬프) ────────
-def _file_dict(items, *, status="OK", trading_date="2026-07-17", expires_at=None):
-    cf = CandidateFile(
-        schema_version=SCHEMA_VERSION, trading_date=trading_date, market="KR",
-        scan_mode="CLOSE", created_at_utc="2026-07-17T00:00:00+00:00",
-        expires_at=expires_at or "2026-07-17T08:00:00+00:00",
-        data_quality=DataQuality(status=status, provider="fake"),
-        candidates=tuple(items), scan_profile="close_daily",
-    )
-    return cf.to_dict()
-
-
-def _write_candidate_file(tmp_path: Path, items, *, name="KR_CLOSE_2026-07-17.json", **kw):
-    cdir = candidates_dir(tmp_path)
-    cdir.mkdir(parents=True, exist_ok=True)
-    write_json(cdir / name, _file_dict(items, **kw))
-
-
-def test_orchestration_rescues_and_stamps_coord_source(tmp_path):
-    _write_candidate_file(tmp_path, [_no_stop_cand("A")])
-    store = ScenarioQueueStore(path=tmp_path / "state" / "q.json")
-    summary = rescue_scenarioless_candidates(
-        store,
-        swing_low_fn=lambda s: 94.0,
-        confirmed_price_fn=lambda s: 101.0,
-        now=_NOW, trading_date="2026-07-17", observe_dir=tmp_path,
-    )
-    assert summary["attempted"] == 1
-    assert summary["rescued"] == 1
-    assert summary["enqueued_new"] == 1
-    recs = store.active_records()
-    assert len(recs) == 1
-    assert recs[0].symbol == "A"
-    assert recs[0].coord_source == "intraday_rescue"
-
-
-def test_orchestration_skips_already_queued_and_deny_reasons(tmp_path):
-    _write_candidate_file(
-        tmp_path,
-        [_no_stop_cand("A"), _no_stop_cand("D", gap_reason="rr_below_floor"), _plain_cand("Q")],
-    )
-    store = ScenarioQueueStore(path=tmp_path / "state" / "q.json")
-    # Q 를 미리 큐에 적재(활성) → rescue eligible 에서 제외돼야.
-    store.enqueue(candidate_to_scenario(_plain_cand("Q")), data_quality="OK", now=_NOW)
-    summary = rescue_scenarioless_candidates(
-        store,
-        swing_low_fn=lambda s: 94.0,
-        confirmed_price_fn=lambda s: 101.0,
-        now=_NOW, trading_date="2026-07-17", observe_dir=tmp_path,
-    )
-    # D(rr_below_floor=deny), Q(plain=fixable 아님·이미 활성) 둘 다 eligible 아님 → A 만.
-    assert summary["attempted"] == 1
-    assert summary["rescued"] == 1
-    assert {r.symbol for r in store.active_records()} == {"Q", "A"}
-
-
-def test_orchestration_no_file_is_noop(tmp_path):
-    store = ScenarioQueueStore(path=tmp_path / "state" / "q.json")
-    summary = rescue_scenarioless_candidates(
-        store, swing_low_fn=lambda s: 94.0, confirmed_price_fn=lambda s: 101.0,
-        now=_NOW, trading_date="2026-07-17", observe_dir=tmp_path,
-    )
-    assert summary["attempted"] == 0 and summary["noop_reason"] == "no_candidate_file"
-    assert store.active_records() == []
-
-
-# ── ⑨ fail-soft: feed 예외가 rescue 패스를 죽이지 않는다 ─────────────────────────────
-def test_orchestration_feed_exception_is_failsoft(tmp_path):
-    _write_candidate_file(tmp_path, [_no_stop_cand("A")])
-    store = ScenarioQueueStore(path=tmp_path / "state" / "q.json")
-
-    def _boom(_s):
-        raise RuntimeError("feed down")
-
-    summary = rescue_scenarioless_candidates(  # 예외 전파 없음(per-symbol 삼킴)
-        store, swing_low_fn=lambda s: 94.0, confirmed_price_fn=_boom,
-        now=_NOW, trading_date="2026-07-17", observe_dir=tmp_path,
-    )
-    # price 예외 → price=None → fresh 관측 부재로 재산출 불가 → rescue_failed(크래시 아님).
-    assert summary["skipped_by_reason"].get("rescue_failed") == 1
-    assert store.active_records() == []
-
-
-def test_orchestration_top_n_caps_feed_fetch(tmp_path):
-    _write_candidate_file(tmp_path, [_no_stop_cand(f"S{i}") for i in range(5)])
-    store = ScenarioQueueStore(path=tmp_path / "state" / "q.json")
-    fetched: list[str] = []
-
-    def _swing(sym):
-        fetched.append(sym)
-        return 94.0
-
-    summary = rescue_scenarioless_candidates(
-        store, swing_low_fn=_swing, confirmed_price_fn=lambda s: 101.0,
-        now=_NOW, trading_date="2026-07-17", observe_dir=tmp_path, top_n=2,
-    )
-    assert summary["attempted"] == 2
-    assert len(fetched) == 2  # TOP_N cap = feed 조회 예산 제한
 
 
 def test_entry_unreachable_never_rescued():

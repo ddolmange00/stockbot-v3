@@ -1,17 +1,12 @@
 """approach_router — 매물대 접근 돌파/유지 라우팅 (W3-5·A-6 후반).
 
 분기표(원칙 H): {재료 유/무/강약} x {4분류(BREAK/HOLD/NEUTRAL/CONFLICT)} x {재정렬 결과} +
-NEUTRAL byte-parity + CONFLICT deny(evidence_conflict) + classify_thesis 통합 발화 영향.
+NEUTRAL byte-parity + CONFLICT 스탬프(evidence_conflict) + classify_thesis 통합 발화 영향.
 """
 from __future__ import annotations
 
 import pytest
 
-from stockbot.scenario.scenario_intake import (
-    SKIP_EVIDENCE_CONFLICT,
-    SKIP_NO_ENTRY_OR_STOP,
-    _convert,
-)
 from stockbot.scenario.thesis_classifier import classify_thesis
 from stockbot.shared.contracts.candidate_schema import (
     APPROACH_ROUTE_BREAK_LEAN,
@@ -194,59 +189,6 @@ def test_missing_approach_facts_is_neutral_default():
     m = _thesis(("SWING_BREAKOUT",))  # af=None
     assert m.approach_route is None or m.approach_route == APPROACH_ROUTE_NEUTRAL
     assert m.allowed_playbooks == ("SWING_BREAKOUT",)
-
-
-# ── CONFLICT deny → scenario_intake 큐 미적재 + 사유 원장 ─────────────────────────
-def _conflict_item():
-    """CONFLICT 스탬프된 후보(좌표 유효)를 라운드트립으로 만든다."""
-    raw = {
-        "symbol": "005930", "rank": 1, "context_score": 1.0,
-        "intraday_potential_score": 1.0, "swing_context_score": 1.0,
-        "candidate_types": ["SWING_BREAKOUT"],
-        "engine_family_scores": {},
-        "allowed_playbooks": ["SWING_BREAKOUT"],
-        "key_levels": {}, "activation_required": [], "risk_flags": [], "engine_votes": [],
-        "scenario_entry": 80000.0, "scenario_stop": 78000.0,
-        "scenario_gap_reason": "evidence_conflict",
-        "approach_route": "CONFLICT",
-    }
-    return parse_candidate_item(raw)
-
-
-def test_conflict_candidate_not_enqueued_and_recorded():
-    item = _conflict_item()
-    rec, reason, primary, _e2 = _convert(item, scan_profile=None, trading_date=None)
-    assert rec is None                       # 큐 미적재
-    assert reason == SKIP_EVIDENCE_CONFLICT   # 사유 원장(deny 관측)
-    assert primary == "SWING_BREAKOUT"        # primary 는 resolve 됨(관측용)
-
-
-def test_valid_coords_without_conflict_still_convert():
-    raw = {
-        "symbol": "005930", "rank": 1, "context_score": 1.0,
-        "intraday_potential_score": 1.0, "swing_context_score": 1.0,
-        "candidate_types": ["SWING_BREAKOUT"], "engine_family_scores": {},
-        "allowed_playbooks": ["SWING_BREAKOUT"], "key_levels": {},
-        "activation_required": [], "risk_flags": [], "engine_votes": [],
-        "scenario_entry": 80000.0, "scenario_stop": 78000.0,
-    }
-    item = parse_candidate_item(raw)
-    rec, reason, _p, _e2 = _convert(item, scan_profile=None, trading_date=None)
-    assert rec is not None and reason is None
-
-
-def test_no_coords_reason_unaffected_by_route():
-    raw = {
-        "symbol": "005930", "rank": 1, "context_score": 1.0,
-        "intraday_potential_score": 1.0, "swing_context_score": 1.0,
-        "candidate_types": ["SWING_BREAKOUT"], "engine_family_scores": {},
-        "allowed_playbooks": ["SWING_BREAKOUT"], "key_levels": {},
-        "activation_required": [], "risk_flags": [], "engine_votes": [],
-        "approach_route": "BREAK_LEAN",
-    }
-    item = parse_candidate_item(raw)
-    _rec, reason, _p, _e2 = _convert(item, scan_profile=None, trading_date=None)
-    assert reason == SKIP_NO_ENTRY_OR_STOP  # 좌표 부재 사유(라우팅과 독립)
 
 
 # ── 스키마 라운드트립(approach_route provenance) ─────────────────────────────────

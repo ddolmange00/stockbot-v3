@@ -10,15 +10,12 @@ from stockbot.entry.entry_band import (
     resolve_leg_band,
     size_bands_worst_case_1r,
 )
-from stockbot.scenario.scenario_intake import candidate_to_scenario, scenarios_from_candidates
 from stockbot.scenario.scenario_queue import Archetype, ScenarioRecord, ScenarioRecordError
 from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-
-_PULLBACK_PB = "SWING_PULLBACK_BUY"
 
 
 def _view(symbol: str = "005930") -> CandidateItem:
@@ -27,25 +24,6 @@ def _view(symbol: str = "005930") -> CandidateItem:
         swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(), allowed_playbooks=(),
         key_levels=KeyLevels(), activation_required=(), risk_flags=(), engine_votes=(),
-    )
-
-
-def _cand(
-    symbol="A",
-    *,
-    entry=100.0,
-    stop=90.0,
-    ladder_leg2=None,
-    playbooks=(_PULLBACK_PB,),
-):
-    return CandidateItem(
-        symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=80.0, candidate_types=("SWING_BREAKOUT",),
-        engine_family_scores=EngineFamilyScores(), allowed_playbooks=tuple(playbooks),
-        key_levels=KeyLevels(support=90.0), activation_required=(), risk_flags=(),
-        engine_votes=(), style="SWING", scenario_entry=entry, scenario_stop=stop,
-        scenario_target=130.0, ladder_leg2=ladder_leg2, scan_strategy="SCREENER_X",
-        entry_strategy="PULLBACK_WAIT",
     )
 
 
@@ -142,42 +120,3 @@ def test_entry1_best_above_entry1_rejected():
             entry1=100.0, stop=90.0, candidate_view=_view(),
             entry1_best=105.0,
         )
-
-
-# ── intake ───────────────────────────────────────────────────────────────────
-def test_intake_stamps_point_bands_without_budget():
-    rec = candidate_to_scenario(_cand())
-    assert rec is not None
-    assert rec.entry1_best == rec.entry1 == 100.0
-    assert rec.entry2_best == rec.entry2  # 동적 leg2
-    assert rec.plan_qty_leg1 is None
-    assert rec.plan_risk_krw is None
-
-
-def test_intake_worst_case_1r_stamps_qty_when_budget_given():
-    rec = candidate_to_scenario(
-        _cand(entry=100.0, stop=90.0, ladder_leg2=95.0),
-        risk_budget_krw=50_000.0,
-        account_equity=10_000_000.0,
-    )
-    assert rec is not None
-    assert rec.plan_qty_leg1 is not None and rec.plan_qty_leg1 >= 1
-    assert rec.plan_risk_krw is not None and rec.plan_risk_krw > 0
-    # worst-case: risk uses entry1/entry2 not best
-    assert rec.plan_risk_krw <= 50_000.0 + 1e-6
-
-
-def test_intake_risk_budget_infeasible_skips():
-    rec = candidate_to_scenario(
-        _cand(entry=100_000.0, stop=1.0),
-        risk_budget_krw=10.0,
-        account_equity=100.0,
-    )
-    assert rec is None
-    # batch skip reason 집계
-    out = scenarios_from_candidates(
-        [_cand(entry=100_000.0, stop=1.0)],
-        risk_budget_krw=10.0,
-        account_equity=100.0,
-    )
-    assert out == []
