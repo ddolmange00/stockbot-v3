@@ -51,7 +51,7 @@ describe('사유 사전(rust/stock-reasons 생성본)', () => {
 
   it('소유 없는 철자는 한 소유만 가질 때만 옮긴다', () => {
     const holders = new Map<string, Set<string>>();
-    for (const r of doc.reasons) holders.set(r.code, (holders.get(r.code) ?? new Set()).add(r.owner));
+    for (const r of doc.reasons) holders.set(r.code, (holders.get(r.code) ?? new Set<string>()).add(r.owner));
     for (const [code, owners] of holders) {
       if (owners.size === 1) expect(reasonByCode(code)?.code, code).toBe(code);
       else expect(reasonByCode(code), code).toBeNull();

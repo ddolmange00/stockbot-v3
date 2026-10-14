@@ -7,7 +7,7 @@
  * "번역 없음" 툴팁을 단다(숨기지 않는다). 세션 이름은 format.ts `sessionLabel`, 사건 유형은 EventLine `EVENT_TYPE_LABEL` 이 정본이다.
  */
 
-import { reasonEntry, reasonTerm } from './reasons';
+import { reasonByCode, reasonTerm } from './reasons';
 
 export type Domain =
   | 'status'
@@ -3398,20 +3398,22 @@ const TAIL: Partial<Record<Domain, Domain>> = {
 };
 
 /**
- * 사유 레지스트리(`reasons.ts`, 정본 `rust/stock-reasons/registry`)가 정본인 사전 → 그 소유 id. 그 소유의 코드는 생성 사전에서 읽고,
- * 이 파일의 같은 이름 사전에는 레지스트리에 아직 없는 철자만 남긴다(대량 등록 뒤 비워진다).
+ * 사유 레지스트리(`reasons.ts`, 정본 `rust/stock-reasons/registry`)가 정본인 사전 → 그 칸에 사유를 쓰는 소유 id(앞이 이김 — 한 철자를
+ * 여러 소유가 다른 뜻으로 쓰면 이 순서가 이 칸의 뜻을 정한다). 그 소유의 코드는 생성 사전에서 읽고, 이 파일의 같은 이름 사전에는
+ * 레지스트리에 아직 없는 철자만 남긴다.
  */
-const REGISTRY_OWNER: Partial<Record<Domain, string>> = {
-  noTrade: 'no_trade',
+const REGISTRY_OWNER: Partial<Record<Domain, readonly string[]>> = {
+  noTrade: ['no_trade'],
 };
 
 export function term(domain: Domain, code: string | null | undefined): Term | null {
   if (code === null || code === undefined || code === '') return null;
   const [head, ...rest] = code.split(':');
-  const owner = REGISTRY_OWNER[domain];
-  if (owner !== undefined && reasonEntry(owner, head) !== null) {
+  const owners = REGISTRY_OWNER[domain];
+  const entry = owners === undefined ? null : reasonByCode(head, owners);
+  if (entry !== null) {
     const tail = rest.join(':');
-    const text = reasonTerm({ owner, code: head }).text;
+    const text = reasonTerm({ owner: entry.owner, code: head }).text;
     return { text: tail ? `${text} · ${tail}` : text, code, known: true };
   }
   const dict = [domain, ...(FALLBACK[domain] ?? [])].map((d) => DICT[d]).find((d) => Object.hasOwn(d, head));
