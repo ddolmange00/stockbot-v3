@@ -1252,7 +1252,11 @@ pub fn meta_of(record: &Value) -> Option<DocumentMeta> {
 }
 
 /// Every cache entry of `source` / `kind` of the analysis lake `lake`.
-fn cached(lake: &Path, source: &str, kind: &str) -> Result<Vec<crate::provider_cache::CacheRow>> {
+pub(crate) fn cached(
+    lake: &Path,
+    source: &str,
+    kind: &str,
+) -> Result<Vec<crate::provider_cache::CacheRow>> {
     let mut out = Vec::new();
     for bucket in 0..crate::provider_cache::buckets_of(kind) {
         let partition = format!("source={source}/kind={kind}/bucket={bucket:04}");

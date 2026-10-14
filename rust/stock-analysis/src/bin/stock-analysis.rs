@@ -82,6 +82,13 @@
 //!                        source=dart_business_table, one partition per period year; an unchanged
 //!                        edge is not written again, a changed one is its next revision; no network)
 //!
+//! stock-analysis segments --market KR --data-root <data> [--mode dry-run|commit] [--json <file>]
+//!                        [--lake-root <analysis>] [--ledger-root <canonical>]
+//!                        (RPT-N8: each segment's figures the 사업보고서's XBRL-tagged 영업부문 note
+//!                        states, of the table groups stock-filings dart-business keeps -> canonical
+//!                        segments.v1 source=dart_note_xbrl, one partition per fiscal-end year; an
+//!                        unchanged figure is not written again; no network)
+//!
 //! stock-analysis risk-factors --market KR|US --data-root <data> [--as-of-ns N]
 //!                        [--mode dry-run|commit] [--json <file>] [--lake-root <analysis>]
 //!                        (RPT-N6: what the company's own filings say could go wrong, of the
@@ -1911,6 +1918,68 @@ fn relations(args: &Args) -> Result<(), (u8, String)> {
     Ok(())
 }
 
+/// `segments --market KR` (module doc): the kept tagged segment tables -> canonical `segments.v1`.
+fn segments(args: &Args) -> Result<(), (u8, String)> {
+    use stock_analysis::segments_kr;
+    if args.market != "KR" {
+        return Err((1, format!("segments --market {}: KR", args.market)));
+    }
+    let started = Instant::now();
+    let lake = args.lake();
+    let canonical = args
+        .ledger_root
+        .clone()
+        .unwrap_or_else(|| args.data_root.join(CANONICAL_LAKE));
+    let commit = args.mode == "commit";
+    let run = segments_kr::produce(&lake, &canonical, commit).map_err(|e| (2, e.to_string()))?;
+    log(&format!(
+        "segments KR mode={} rule={}",
+        args.mode,
+        segments_kr::PARSER_REVISION
+    ));
+    log(&format!(
+        "  documents={} unreadable={:?} untagged={} filers_unresolved={} figures={} skipped={:?}",
+        run.documents,
+        run.unreadable,
+        run.untagged,
+        run.filers_unresolved,
+        run.figures,
+        run.skipped
+    ));
+    for write in &run.writes {
+        log(&format!(
+            "  {} offered={} added={} revised={} held={} generation={}",
+            write.partition,
+            write.offered,
+            write.added,
+            write.revised,
+            write.held,
+            write.generation
+        ));
+    }
+    if let Some(path) = &args.json_out {
+        let doc = serde_json::json!({
+            "market": "KR",
+            "mode": args.mode,
+            "parser_revision": segments_kr::PARSER_REVISION,
+            "documents": run.documents,
+            "unreadable": run.unreadable,
+            "untagged": run.untagged,
+            "filers_unresolved": run.filers_unresolved,
+            "figures": run.figures,
+            "skipped": run.skipped,
+            "writes": run.writes.iter().map(|w| serde_json::json!({
+                "partition": w.partition, "offered": w.offered, "added": w.added,
+                "revised": w.revised, "held": w.held, "generation": w.generation,
+            })).collect::<Vec<_>>(),
+        });
+        let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| (2, e.to_string()))?;
+        std::fs::write(path, bytes).map_err(|e| (2, format!("{}: {e}", path.display())))?;
+    }
+    log(&format!("  done ({:.2}s)", started.elapsed().as_secs_f64()));
+    Ok(())
+}
+
 /// `risk-factors` (module doc): the kept filing sections -> `risk_factors.v1`.
 fn risk_factors(args: &Args) -> Result<(), (u8, String)> {
     use stock_analysis::risk_factors;
@@ -2516,6 +2585,7 @@ fn main() -> ExitCode {
         "dilution" => dilution(&args),
         "risk-factors" => risk_factors(&args),
         "relations" => relations(&args),
+        "segments" => segments(&args),
         _ => return usage(),
     };
     if let Some(peak) = peak_memory_mib() {

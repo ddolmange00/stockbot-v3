@@ -59,6 +59,7 @@ pub mod risk_factors;
 pub mod scan_setups;
 pub mod scores;
 pub mod screen_inputs;
+pub mod segments_kr;
 pub mod sec_facts;
 pub mod selection;
 pub mod setup_events;
