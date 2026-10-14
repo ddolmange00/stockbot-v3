@@ -1278,6 +1278,10 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     x_line: '무효화선 X',
     // §9-3 X3(de U5e): 사람 주문 플레이북 진입의 무효선 — 러너 존 하단을 호가 단위에 맞춘 값(계좌 금액 자릿수).
     playbook_x: '플레이북 무효선 X',
+    // 사람의 추가 매수(de f29b8c378): 그 PM 링크가 남긴 수량과 로트의 위험 예산(1R) 전 · 후.
+    human_add_qty: '사람 추가 매수 수량',
+    risk_budget_from: '위험 예산(추가 전 1R)',
+    risk_budget_to: '위험 예산(추가 뒤 1R)',
     planned_qty: '계획 수량(3차까지)',
     planned_notional: '계획 금액(3차까지)',
     planned_risk: '계획 위험 금액(3차까지)',
