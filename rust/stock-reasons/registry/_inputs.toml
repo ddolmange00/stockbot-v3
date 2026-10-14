@@ -1,0 +1,102 @@
+# 입력 이름(registry design §2-6) — 입력 상태 가족의 `input` 과 데스크 원천 이름 사전(백엔드 공백 G8)을 겸한다.
+# `source` = 조회 모델·근거 구획이 내보내는 원천 id(그 입력을 채우는 것). 특징 레지스트리(8f)는 이 id 를 참조만 한다.
+
+[[input]]
+id = "company_profile"
+ko = "기업 정보"
+source = ["opendart_company", "kis_sector_taxonomy", "kis_daily_market_cap"]
+
+[[input]]
+id = "business_document"
+ko = "사업 내용"
+source = ["opendart_document"]
+
+[[input]]
+id = "financials"
+ko = "재무제표"
+source = ["opendart_full_financial", "opendart_multi_account", "sec_edgar_companyfacts", "sec_companyfacts_book", "sec_facts_compact"]
+
+[[input]]
+id = "disclosures"
+ko = "공시"
+source = ["opendart_disclosure_list", "structured_endpoints", "sec_edgar_submissions"]
+
+[[input]]
+id = "governance"
+ko = "지배구조 · 자본거래 공시"
+source = ["elestock", "majorstock", "tsstkAqDecsn", "tsstkDpDecsn", "cvbdIsDecsn", "bdwtIsDecsn", "piicDecsn"]
+
+[[input]]
+id = "news"
+ko = "뉴스"
+source = ["naver_news_search"]
+
+[[input]]
+id = "quote"
+ko = "시세"
+source = ["kis_quote_and_daily_history"]
+
+[[input]]
+id = "bars_d1"
+ko = "완료 일봉"
+source = ["derived_from_pinned_bars"]
+
+[[input]]
+id = "bars_m1"
+ko = "1분봉"
+source = ["lake_bars_m1"]
+
+[[input]]
+id = "bars_m5"
+ko = "5분봉"
+source = []
+
+[[input]]
+id = "m1_lane"
+ko = "1분봉 수집 레인"
+source = []
+
+[[input]]
+id = "kr_flow"
+ko = "국장 투자자 수급"
+source = ["investor_flows"]
+
+[[input]]
+id = "short_interest"
+ko = "공매도 잔고"
+source = ["krx_short_interest", "finra_short_interest"]
+
+[[input]]
+id = "short_flow"
+ko = "공매도 · 대차 흐름"
+source = ["FHPST04830000", "HHPST074500C0", "finra_short_volume"]
+
+[[input]]
+id = "credit_balance"
+ko = "신용잔고"
+source = ["kis_FHPST04760000"]
+
+[[input]]
+id = "kr_consensus"
+ko = "국장 컨센서스"
+source = ["FHKST663300C0", "FHKST663400C0"]
+
+[[input]]
+id = "valuation"
+ko = "밸류에이션 입력"
+source = ["kis_value_master", "krx_openapi_daily", "nasdaq_screener"]
+
+[[input]]
+id = "calendar"
+ko = "이벤트 일정"
+source = []
+
+[[input]]
+id = "package"
+ko = "전략 패키지"
+source = []
+
+[[input]]
+id = "broker_truth"
+ko = "브로커 잔고 · 주문 대조"
+source = []

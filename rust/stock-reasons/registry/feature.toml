@@ -1,0 +1,109 @@
+# 특징 층(8f stock-features) — 입력 상태 가족(registry design §2-6)과 특징 계산 품질.
+# 판단 층의 모름 원인(UNJUDGED 의 causes)이 이 코드다. 옛 철자(…_NOT_READ · …_MISSING …)는 각 소유 파일에
+# 철자 그대로 두고 family = "input_state" 로 묶는다.
+[owner]
+id = "feature"
+ko = "특징 층"
+
+[[reason]]
+code = "INPUT_MISSING"
+ko = "{input} 없음"
+detail = "생산자는 돌았는데 그 행이나 값이 없다"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+args = { input = "input", as_of = "ts?" }
+name_exempt = "입력 상태 가족 — 모든 소유가 함께 쓰는 원인 어휘(STAGE-BOUNDARIES §5)"
+
+[[reason]]
+code = "INPUT_NOT_PRODUCED"
+ko = "{input} 아직 안 만들어짐"
+detail = "생산자가 아직 돌지 않았거나 이 입력을 만들지 않는다"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "NOT_PRODUCED"
+args = { input = "input", producer = "text?" }
+name_exempt = "입력 상태 가족 — 모든 소유가 함께 쓰는 원인 어휘(STAGE-BOUNDARIES §5)"
+
+[[reason]]
+code = "INPUT_UNREADABLE"
+ko = "{input} 읽기 실패"
+detail = "파일 · 스키마 · 해석 오류로 읽지 못했다"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNREADABLE"
+args = { input = "input", error = "text?" }
+name_exempt = "입력 상태 가족 — 모든 소유가 함께 쓰는 원인 어휘(STAGE-BOUNDARIES §5)"
+
+[[reason]]
+code = "INPUT_STALE"
+ko = "{input} 늦음 — {as_of} 값"
+detail = "값은 있으나 기준 시각보다 오래됐다"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "STALE"
+args = { input = "input", as_of = "ts", limit = "text?" }
+name_exempt = "입력 상태 가족 — 모든 소유가 함께 쓰는 원인 어휘(STAGE-BOUNDARIES §5)"
+
+[[reason]]
+code = "INPUT_PARTIAL"
+ko = "{input} 일부만 — {have}/{want}"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+args = { input = "input", have = "u64", want = "u64" }
+name_exempt = "입력 상태 가족 — 모든 소유가 함께 쓰는 원인 어휘(STAGE-BOUNDARIES §5)"
+
+[[reason]]
+code = "INPUT_CONFLICT"
+ko = "{input} 원천끼리 어긋남"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+family = "input_state"
+input_state = "CONFLICT"
+args = { input = "input", sources = "[text]?" }
+name_exempt = "입력 상태 가족 — 모든 소유가 함께 쓰는 원인 어휘(STAGE-BOUNDARIES §5)"
+
+[[reason]]
+code = "INPUT_UNSUPPORTED"
+ko = "이 시장에는 {input} 원천이 없음"
+detail = "제도나 원천상 이 시장 · 종목에 없다(예: 미장 투자자별 수급) — 데이터 공백이 아니라 사실"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNSUPPORTED"
+args = { input = "input", market = "text", why = "text?" }
+name_exempt = "입력 상태 가족 — 모든 소유가 함께 쓰는 원인 어휘(STAGE-BOUNDARIES §5)"
+
+[[reason]]
+code = "FEATURE_WARMUP"
+ko = "{feature} 준비 봉 부족 — {have}/{need}"
+detail = "입력은 멀쩡한데 계산에 필요한 봉 수가 아직 모자라다"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "feature_quality"
+args = { feature = "text", have = "u64", need = "u64" }
+
+[[reason]]
+code = "FEATURE_UNDEFINED"
+ko = "정의되지 않는 값"
+detail = "분모가 0 이하이거나 유한하지 않은 값처럼, 입력은 있으나 값이 서지 않는다"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+family = "feature_quality"
+args = { feature = "text?", why = "text?" }
+legacy = true

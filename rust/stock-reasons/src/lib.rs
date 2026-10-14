@@ -1,0 +1,506 @@
+//! `stock-reasons` — one reason-code registry for the whole system.
+//!
+//! # The question this crate owns
+//!
+//! **What does a reason code mean, who owns it, and how bad is it?** Before this crate the
+//! answer lived in about 3,500 scattered strings (const definitions, enum renames, literals,
+//! a desk glossary with 2,000 keys) — the same meaning spelled seven ways, the same spelling
+//! meaning different things in thirteen places. Here every code is one row of
+//! `registry/<owner>.toml`:
+//!
+//! ```text
+//!   registry/*.toml ──build.rs──▶ Owner · Reason(u16) · <owner>::CODE · closed enums
+//!          │                             │
+//!          │                             └─▶ registry_document() ──▶ ui/desk/src/lib/generated/reasons.v1.json
+//!          └─ checks (fail the build): (owner, code) unique · Korean present · kind/severity/measure
+//!             vocabulary · family/input known · placeholders = args · same_as/distinct for shared strings
+//! ```
+//!
+//! Identity is **(owner, code)** and today's spellings are registered as they are (tapes and
+//! measurements keep reading them); synonyms are grouped by [`Entry::family`], never renamed.
+//! A spelling that does change keeps the old one as an alias (read-only). Design:
+//! `docs/research/2026-10-14-reason-code-registry.md` (84, agreed with de and 8f).
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
+use serde::Serialize;
+
+/// What a reason code is — where the desk draws it (registry design §2-3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    /// The reason of an action a table row chose.
+    Decision,
+    /// A condition not met yet — the normal waiting state.
+    Wait,
+    /// A gate, safety or capital refusal.
+    Refuse,
+    /// Judging stopped because an input was unknown (`UNJUDGED`).
+    Unjudged,
+    /// An input's state (missing, stale, unreadable, …).
+    DataGap,
+    /// A contract violation, a mismatch, an error.
+    Fault,
+    /// Recorded only (no action).
+    Record,
+}
+
+impl Kind {
+    /// The registry word.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Kind::Decision => "decision",
+            Kind::Wait => "wait",
+            Kind::Refuse => "refuse",
+            Kind::Unjudged => "unjudged",
+            Kind::DataGap => "data_gap",
+            Kind::Fault => "fault",
+            Kind::Record => "record",
+        }
+    }
+}
+
+/// How much attention a reason asks for — how the desk draws it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Severity {
+    /// Dim text.
+    Info,
+    /// Plain text.
+    Notice,
+    /// The warn mark and its cause.
+    Warn,
+    /// The critical mark, an icon and words; a caution-band candidate.
+    Critical,
+}
+
+impl Severity {
+    /// The registry word.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Severity::Info => "info",
+            Severity::Notice => "notice",
+            Severity::Warn => "warn",
+            Severity::Critical => "critical",
+        }
+    }
+}
+
+/// The measurement bundles a reason is counted in (measurement code reads this, it keeps no list of its own).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Measure {
+    /// No-trade attribution (`NoTradeReason` order contract).
+    NoTrade,
+    /// The entry funnel.
+    EntryFunnel,
+    /// Exit attribution.
+    ExitAttribution,
+    /// Position-management events.
+    PmEvents,
+    /// Data health.
+    DataHealth,
+    /// Operations alerts.
+    OpsAlert,
+}
+
+impl Measure {
+    /// The registry word.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Measure::NoTrade => "no_trade",
+            Measure::EntryFunnel => "entry_funnel",
+            Measure::ExitAttribution => "exit_attribution",
+            Measure::PmEvents => "pm_events",
+            Measure::DataHealth => "data_health",
+            Measure::OpsAlert => "ops_alert",
+        }
+    }
+}
+
+/// The state of an input (family `input_state`, registry design §2-6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum InputState {
+    /// The producer ran; the row or value is absent.
+    Missing,
+    /// The producer has not run, or does not make this input.
+    NotProduced,
+    /// Reading or parsing failed.
+    Unreadable,
+    /// Present but older than its reference time.
+    Stale,
+    /// Only part of it.
+    Partial,
+    /// Sources disagree.
+    Conflict,
+    /// The market or instrument has no such source (institutional or source limit).
+    Unsupported,
+}
+
+impl InputState {
+    /// The registry word.
+    pub const fn id(self) -> &'static str {
+        match self {
+            InputState::Missing => "MISSING",
+            InputState::NotProduced => "NOT_PRODUCED",
+            InputState::Unreadable => "UNREADABLE",
+            InputState::Stale => "STALE",
+            InputState::Partial => "PARTIAL",
+            InputState::Conflict => "CONFLICT",
+            InputState::Unsupported => "UNSUPPORTED",
+        }
+    }
+}
+
+/// A retired code — read in old records only, never emitted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RetiredRow {
+    /// Since when (date).
+    pub since: &'static str,
+    /// The code that replaces it (`owner:CODE`), if any.
+    pub by: Option<&'static str>,
+    /// Why (whose decision).
+    pub why: &'static str,
+}
+
+/// A family — one concept with several spellings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FamilyRow {
+    /// Family id.
+    pub id: &'static str,
+    /// Korean name.
+    pub ko: &'static str,
+    /// What the spellings share.
+    pub detail: Option<&'static str>,
+}
+
+/// An input name (also the source-name dictionary).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputRow {
+    /// Input id.
+    pub id: &'static str,
+    /// Korean name.
+    pub ko: &'static str,
+    /// Source ids that feed it (read models' `source` values).
+    pub source: &'static [&'static str],
+}
+
+/// One registry row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// Owning machine or stage.
+    pub owner: Owner,
+    /// The code as it is written.
+    pub code: &'static str,
+    /// One-line Korean (with `{arg}` places).
+    pub ko: &'static str,
+    /// The tooltip sentence.
+    pub detail: Option<&'static str>,
+    /// What it is.
+    pub kind: Kind,
+    /// How much attention it asks for.
+    pub severity: Severity,
+    /// The family grouping its other spellings.
+    pub family: Option<&'static str>,
+    /// For family `input_state`: the state.
+    pub input_state: Option<InputState>,
+    /// For family `input_state`: the fixed input (else an `input` argument).
+    pub input: Option<&'static str>,
+    /// Measurement bundles.
+    pub measure: &'static [Measure],
+    /// The predicate, feature or input names that produce it.
+    pub evidence: &'static [&'static str],
+    /// Argument names and types (`u64` … `row`, `[t]` lists, `?` optional).
+    pub args: &'static [(&'static str, &'static str)],
+    /// Old spellings read as this code.
+    pub aliases: &'static [&'static str],
+    /// The same meaning under another owner (`owner:CODE`).
+    pub same_as: Option<&'static str>,
+    /// Why the same string means something else under another owner.
+    pub distinct: Option<&'static str>,
+    /// One market only (empty = both).
+    pub markets: &'static [&'static str],
+    /// Why one market only.
+    pub market_note: Option<&'static str>,
+    /// Retired (read only).
+    pub retired: Option<RetiredRow>,
+    /// Today's spelling, exempt from the new-name rule.
+    pub legacy: bool,
+}
+
+include!(concat!(env!("OUT_DIR"), "/generated.rs"));
+
+/// A reason code — an index into the one generated table (`Copy`, two bytes). Build it from an
+/// owner module's constant (`stock_reasons::zone::PM_ZONE_BREAKOUT`), a closed enum, or
+/// [`Reason::parse`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Reason(u16);
+
+impl Reason {
+    /// Its registry row.
+    pub fn entry(self) -> &'static Entry {
+        &ENTRIES[usize::from(self.0)]
+    }
+
+    /// Owner.
+    pub fn owner(self) -> Owner {
+        self.entry().owner
+    }
+
+    /// The code as written.
+    pub fn code(self) -> &'static str {
+        self.entry().code
+    }
+
+    /// One-line Korean.
+    pub fn ko(self) -> &'static str {
+        self.entry().ko
+    }
+
+    /// Kind.
+    pub fn kind(self) -> Kind {
+        self.entry().kind
+    }
+
+    /// Severity.
+    pub fn severity(self) -> Severity {
+        self.entry().severity
+    }
+
+    /// Family.
+    pub fn family(self) -> Option<&'static str> {
+        self.entry().family
+    }
+
+    /// Measurement bundles.
+    pub fn measure(self) -> &'static [Measure] {
+        self.entry().measure
+    }
+
+    /// The reason `owner` writes as `code` (a code or an alias); `None` = not registered —
+    /// a table that names it is refused at load.
+    pub fn parse(owner: Owner, code: &str) -> Option<Reason> {
+        owner_from_code(owner, code)
+    }
+
+    /// Every reason, in registry order.
+    pub fn all() -> impl Iterator<Item = Reason> {
+        (0..ENTRIES.len()).map(|i| Reason(u16::try_from(i).unwrap_or(u16::MAX)))
+    }
+}
+
+/// A reason with its arguments — on the wire `{"owner","code","args"}` where a field mixes owners.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReasonRef {
+    /// The reason.
+    pub reason: Reason,
+    /// Its arguments by name (types per [`Entry::args`]).
+    pub args: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Serialize for ReasonRef {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut s = serializer.serialize_struct("ReasonRef", 3)?;
+        s.serialize_field("owner", self.reason.owner().id())?;
+        s.serialize_field("code", self.reason.code())?;
+        s.serialize_field("args", &self.args)?;
+        s.end()
+    }
+}
+
+/// Reads a string-only field: `CODE` or `CODE:tail` (the old composed form, also `CODE: tail`)
+/// of `owner` — the reason and the tail. `None` = not registered.
+pub fn parse_legacy(owner: Owner, text: &str) -> Option<(Reason, Option<&str>)> {
+    match text.split_once(':') {
+        Some((head, tail)) => Reason::parse(owner, head).map(|r| (r, Some(tail.trim_start()))),
+        None => Reason::parse(owner, text).map(|r| (r, None)),
+    }
+}
+
+/// Whether `code` is registered for `owner` (an owner id): under that owner (a code or an
+/// old spelling), or as the same meaning (`same_as`, either direction) under another owner.
+/// This is the judgment layer's code catalogue — a table naming a code this refuses is
+/// refused at load (`stock_judge::CodeCatalogue::knows`; the trait lives in stock-judge, which
+/// depends on this crate, so `impl CodeCatalogue for stock_reasons::Registry` sits there).
+pub fn knows(owner: &str, code: &str) -> bool {
+    let Some(o) = Owner::from_id(owner) else {
+        return false;
+    };
+    if Reason::parse(o, code).is_some() {
+        return true;
+    }
+    // `same_as` is `owner:CODE`; the build checks the target exists.
+    let link = |e: &Entry| e.same_as.and_then(|s| s.split_once(':'));
+    ENTRIES
+        .iter()
+        .filter(|other| other.owner != o && (other.code == code || other.aliases.contains(&code)))
+        .any(|other| {
+            // The other owner's row says it means one of ours …
+            link(other).is_some_and(|(lo, _)| lo == owner)
+                // … or one of ours says it means that row.
+                || ENTRIES.iter().any(|mine| mine.owner == o && link(mine).is_some_and(|(lo, lc)| lo == other.owner.id() && lc == other.code))
+        })
+}
+
+/// The registry as a value — for interfaces that take a catalogue object
+/// (`stock_judge::CodeCatalogue`). Every method reads the one generated table.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Registry;
+
+impl Registry {
+    /// [`knows`].
+    pub fn knows(&self, owner: &str, code: &str) -> bool {
+        knows(owner, code)
+    }
+
+    /// The reason `owner` (an owner id) writes as `code`; `None` = unknown owner or code.
+    pub fn lookup(&self, owner: &str, code: &str) -> Option<Reason> {
+        Owner::from_id(owner).and_then(|o| Reason::parse(o, code))
+    }
+}
+
+/// Schema of [`registry_document`].
+pub const DOCUMENT_SCHEMA: &str = "reasons.v1";
+
+/// The desk dictionary — every owner, family, input and reason, in registry order.
+#[derive(Clone, Debug, Serialize)]
+pub struct RegistryDocument {
+    /// [`DOCUMENT_SCHEMA`].
+    pub schema: &'static str,
+    /// Owners.
+    pub owners: Vec<OwnerDoc>,
+    /// Families.
+    pub families: Vec<FamilyDoc>,
+    /// Inputs.
+    pub inputs: Vec<InputDoc>,
+    /// Reasons.
+    pub reasons: Vec<ReasonDoc>,
+}
+
+/// One owner in the document.
+#[derive(Clone, Debug, Serialize)]
+pub struct OwnerDoc {
+    /// Id.
+    pub id: &'static str,
+    /// Korean name.
+    pub ko: &'static str,
+}
+
+/// One family in the document.
+#[derive(Clone, Debug, Serialize)]
+pub struct FamilyDoc {
+    /// Id.
+    pub id: &'static str,
+    /// Korean name.
+    pub ko: &'static str,
+    /// What the spellings share.
+    pub detail: Option<&'static str>,
+}
+
+/// One input in the document.
+#[derive(Clone, Debug, Serialize)]
+pub struct InputDoc {
+    /// Id.
+    pub id: &'static str,
+    /// Korean name.
+    pub ko: &'static str,
+    /// Source ids.
+    pub source: Vec<&'static str>,
+}
+
+/// One argument of a reason.
+#[derive(Clone, Debug, Serialize)]
+pub struct ArgDoc {
+    /// Name.
+    pub name: &'static str,
+    /// Type word.
+    #[serde(rename = "type")]
+    pub ty: &'static str,
+}
+
+/// A retired code in the document.
+#[derive(Clone, Debug, Serialize)]
+pub struct RetiredDoc {
+    /// Since.
+    pub since: &'static str,
+    /// Replaced by.
+    pub by: Option<&'static str>,
+    /// Why.
+    pub why: &'static str,
+}
+
+/// One reason in the document.
+#[derive(Clone, Debug, Serialize)]
+pub struct ReasonDoc {
+    /// Owner id.
+    pub owner: &'static str,
+    /// Code.
+    pub code: &'static str,
+    /// Korean.
+    pub ko: &'static str,
+    /// Tooltip.
+    pub detail: Option<&'static str>,
+    /// Kind word.
+    pub kind: &'static str,
+    /// Severity word.
+    pub severity: &'static str,
+    /// Family id.
+    pub family: Option<&'static str>,
+    /// Input state word.
+    pub input_state: Option<&'static str>,
+    /// Fixed input id.
+    pub input: Option<&'static str>,
+    /// Measure words.
+    pub measure: Vec<&'static str>,
+    /// Evidence names.
+    pub evidence: Vec<&'static str>,
+    /// Arguments.
+    pub args: Vec<ArgDoc>,
+    /// Old spellings.
+    pub aliases: Vec<&'static str>,
+    /// Same meaning elsewhere.
+    pub same_as: Option<&'static str>,
+    /// Different meaning elsewhere — why.
+    pub distinct: Option<&'static str>,
+    /// One market only.
+    pub markets: Vec<&'static str>,
+    /// Why one market.
+    pub market_note: Option<&'static str>,
+    /// Retired.
+    pub retired: Option<RetiredDoc>,
+    /// Today's spelling.
+    pub legacy: bool,
+}
+
+/// The desk dictionary (`ui/desk/src/lib/generated/reasons.v1.json` — a test keeps the
+/// committed file equal to this; `STOCK_REASONS_UPDATE=1` rewrites it).
+pub fn registry_document() -> RegistryDocument {
+    RegistryDocument {
+        schema: DOCUMENT_SCHEMA,
+        owners: Owner::ALL.iter().map(|o| OwnerDoc { id: o.id(), ko: o.ko() }).collect(),
+        families: FAMILIES.iter().map(|f| FamilyDoc { id: f.id, ko: f.ko, detail: f.detail }).collect(),
+        inputs: INPUTS.iter().map(|i| InputDoc { id: i.id, ko: i.ko, source: i.source.to_vec() }).collect(),
+        reasons: ENTRIES
+            .iter()
+            .map(|e| ReasonDoc {
+                owner: e.owner.id(),
+                code: e.code,
+                ko: e.ko,
+                detail: e.detail,
+                kind: e.kind.id(),
+                severity: e.severity.id(),
+                family: e.family,
+                input_state: e.input_state.map(InputState::id),
+                input: e.input,
+                measure: e.measure.iter().map(|m| m.id()).collect(),
+                evidence: e.evidence.to_vec(),
+                args: e.args.iter().map(|(name, ty)| ArgDoc { name, ty }).collect(),
+                aliases: e.aliases.to_vec(),
+                same_as: e.same_as,
+                distinct: e.distinct,
+                markets: e.markets.to_vec(),
+                market_note: e.market_note,
+                retired: e.retired.map(|r| RetiredDoc { since: r.since, by: r.by, why: r.why }),
+                legacy: e.legacy,
+            })
+            .collect(),
+    }
+}

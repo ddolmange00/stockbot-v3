@@ -1,0 +1,2222 @@
+{
+  "schema": "reasons.v1",
+  "owners": [
+    {
+      "id": "feature",
+      "ko": "특징 층"
+    },
+    {
+      "id": "judge",
+      "ko": "판단 층 공통"
+    },
+    {
+      "id": "no_trade",
+      "ko": "미진입 기록"
+    },
+    {
+      "id": "report",
+      "ko": "기업 리포트"
+    }
+  ],
+  "families": [
+    {
+      "id": "input_state",
+      "ko": "입력 상태",
+      "detail": "입력이 없음 · 안 만들어짐 · 못 읽음 · 늦음 · 일부만 · 원천끼리 어긋남 · 이 시장에 없음 — 사유는 상태와 어느 입력인지로 나뉜다"
+    },
+    {
+      "id": "feature_quality",
+      "ko": "특징 계산 품질",
+      "detail": "입력은 멀쩡한데 특징 값이 정의되지 않음 — 준비 봉 부족, 분모 0, 유한하지 않은 값"
+    },
+    {
+      "id": "session_window",
+      "ko": "세션 창",
+      "detail": "장 닫힘 · 진입·불타기·다리 창 닫힘 · 마감 임박"
+    },
+    {
+      "id": "truth",
+      "ko": "브로커 진실",
+      "detail": "브로커 잔고·주문 대조 값이 끊김 · 없음 · 회복 중 · 어긋남 · 못 읽음"
+    },
+    {
+      "id": "stale_market",
+      "ko": "시장 값 늦음",
+      "detail": "시세·사건이 기준 시간보다 오래됨"
+    },
+    {
+      "id": "vi",
+      "ko": "변동성 완화 장치",
+      "detail": "변동성 완화 장치 발동 · 미확인 · 해제 뒤 대기"
+    },
+    {
+      "id": "cancel",
+      "ko": "주문 취소 사유",
+      "detail": "관리가 취소한 사유와 원장이 거둔 계기 — 같은 취소를 두 어휘가 이름 붙인다"
+    },
+    {
+      "id": "thesis_invalidated",
+      "ko": "논지 무효",
+      "detail": "진입 전 · 보유 중 · 미진입 기록 · 후보 종결에서 같은 뜻"
+    },
+    {
+      "id": "protective",
+      "ko": "보호 매도",
+      "detail": "손절선 이탈 보호 매도 — 청산 사유 · 주문 목적 · 행동 · 규칙의 네 이름"
+    },
+    {
+      "id": "ladder",
+      "ko": "진입 사다리",
+      "detail": "다리 계획 · 버림 · 손절 아래 · 재무장 · 거둠"
+    },
+    {
+      "id": "entry_unfilled",
+      "ko": "진입 미체결",
+      "detail": "진입·본진입 주문이 체결 없이 끝남 · 같은 세션 재진입 금지"
+    },
+    {
+      "id": "refusal",
+      "ko": "거부",
+      "detail": "우리가 보내지 않음과 상대가 거절함 — 상태 메타로 가른다"
+    },
+    {
+      "id": "superseded",
+      "ko": "같은 틱 경합에서 밀림",
+      "detail": "같은 틱의 다른 결정에 밀려 내지 않은 행동"
+    }
+  ],
+  "inputs": [
+    {
+      "id": "company_profile",
+      "ko": "기업 정보",
+      "source": [
+        "opendart_company",
+        "kis_sector_taxonomy",
+        "kis_daily_market_cap"
+      ]
+    },
+    {
+      "id": "business_document",
+      "ko": "사업 내용",
+      "source": [
+        "opendart_document"
+      ]
+    },
+    {
+      "id": "financials",
+      "ko": "재무제표",
+      "source": [
+        "opendart_full_financial",
+        "opendart_multi_account",
+        "sec_edgar_companyfacts",
+        "sec_companyfacts_book",
+        "sec_facts_compact"
+      ]
+    },
+    {
+      "id": "disclosures",
+      "ko": "공시",
+      "source": [
+        "opendart_disclosure_list",
+        "structured_endpoints",
+        "sec_edgar_submissions"
+      ]
+    },
+    {
+      "id": "governance",
+      "ko": "지배구조 · 자본거래 공시",
+      "source": [
+        "elestock",
+        "majorstock",
+        "tsstkAqDecsn",
+        "tsstkDpDecsn",
+        "cvbdIsDecsn",
+        "bdwtIsDecsn",
+        "piicDecsn"
+      ]
+    },
+    {
+      "id": "news",
+      "ko": "뉴스",
+      "source": [
+        "naver_news_search"
+      ]
+    },
+    {
+      "id": "quote",
+      "ko": "시세",
+      "source": [
+        "kis_quote_and_daily_history"
+      ]
+    },
+    {
+      "id": "bars_d1",
+      "ko": "완료 일봉",
+      "source": [
+        "derived_from_pinned_bars"
+      ]
+    },
+    {
+      "id": "bars_m1",
+      "ko": "1분봉",
+      "source": [
+        "lake_bars_m1"
+      ]
+    },
+    {
+      "id": "bars_m5",
+      "ko": "5분봉",
+      "source": []
+    },
+    {
+      "id": "m1_lane",
+      "ko": "1분봉 수집 레인",
+      "source": []
+    },
+    {
+      "id": "kr_flow",
+      "ko": "국장 투자자 수급",
+      "source": [
+        "investor_flows"
+      ]
+    },
+    {
+      "id": "short_interest",
+      "ko": "공매도 잔고",
+      "source": [
+        "krx_short_interest",
+        "finra_short_interest"
+      ]
+    },
+    {
+      "id": "short_flow",
+      "ko": "공매도 · 대차 흐름",
+      "source": [
+        "FHPST04830000",
+        "HHPST074500C0",
+        "finra_short_volume"
+      ]
+    },
+    {
+      "id": "credit_balance",
+      "ko": "신용잔고",
+      "source": [
+        "kis_FHPST04760000"
+      ]
+    },
+    {
+      "id": "kr_consensus",
+      "ko": "국장 컨센서스",
+      "source": [
+        "FHKST663300C0",
+        "FHKST663400C0"
+      ]
+    },
+    {
+      "id": "valuation",
+      "ko": "밸류에이션 입력",
+      "source": [
+        "kis_value_master",
+        "krx_openapi_daily",
+        "nasdaq_screener"
+      ]
+    },
+    {
+      "id": "calendar",
+      "ko": "이벤트 일정",
+      "source": []
+    },
+    {
+      "id": "package",
+      "ko": "전략 패키지",
+      "source": []
+    },
+    {
+      "id": "broker_truth",
+      "ko": "브로커 잔고 · 주문 대조",
+      "source": []
+    }
+  ],
+  "reasons": [
+    {
+      "owner": "feature",
+      "code": "INPUT_MISSING",
+      "ko": "{input} 없음",
+      "detail": "생산자는 돌았는데 그 행이나 값이 없다",
+      "kind": "data_gap",
+      "severity": "warn",
+      "family": "input_state",
+      "input_state": "MISSING",
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "as_of",
+          "type": "ts?"
+        },
+        {
+          "name": "input",
+          "type": "input"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "feature",
+      "code": "INPUT_NOT_PRODUCED",
+      "ko": "{input} 아직 안 만들어짐",
+      "detail": "생산자가 아직 돌지 않았거나 이 입력을 만들지 않는다",
+      "kind": "data_gap",
+      "severity": "warn",
+      "family": "input_state",
+      "input_state": "NOT_PRODUCED",
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "input",
+          "type": "input"
+        },
+        {
+          "name": "producer",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "feature",
+      "code": "INPUT_UNREADABLE",
+      "ko": "{input} 읽기 실패",
+      "detail": "파일 · 스키마 · 해석 오류로 읽지 못했다",
+      "kind": "data_gap",
+      "severity": "warn",
+      "family": "input_state",
+      "input_state": "UNREADABLE",
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "error",
+          "type": "text?"
+        },
+        {
+          "name": "input",
+          "type": "input"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "feature",
+      "code": "INPUT_STALE",
+      "ko": "{input} 늦음 — {as_of} 값",
+      "detail": "값은 있으나 기준 시각보다 오래됐다",
+      "kind": "data_gap",
+      "severity": "warn",
+      "family": "input_state",
+      "input_state": "STALE",
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "as_of",
+          "type": "ts"
+        },
+        {
+          "name": "input",
+          "type": "input"
+        },
+        {
+          "name": "limit",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "feature",
+      "code": "INPUT_PARTIAL",
+      "ko": "{input} 일부만 — {have}/{want}",
+      "detail": null,
+      "kind": "data_gap",
+      "severity": "warn",
+      "family": "input_state",
+      "input_state": "PARTIAL",
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "have",
+          "type": "u64"
+        },
+        {
+          "name": "input",
+          "type": "input"
+        },
+        {
+          "name": "want",
+          "type": "u64"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "feature",
+      "code": "INPUT_CONFLICT",
+      "ko": "{input} 원천끼리 어긋남",
+      "detail": null,
+      "kind": "data_gap",
+      "severity": "warn",
+      "family": "input_state",
+      "input_state": "CONFLICT",
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "input",
+          "type": "input"
+        },
+        {
+          "name": "sources",
+          "type": "[text]?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "feature",
+      "code": "INPUT_UNSUPPORTED",
+      "ko": "이 시장에는 {input} 원천이 없음",
+      "detail": "제도나 원천상 이 시장 · 종목에 없다(예: 미장 투자자별 수급) — 데이터 공백이 아니라 사실",
+      "kind": "data_gap",
+      "severity": "info",
+      "family": "input_state",
+      "input_state": "UNSUPPORTED",
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "input",
+          "type": "input"
+        },
+        {
+          "name": "market",
+          "type": "text"
+        },
+        {
+          "name": "why",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "feature",
+      "code": "FEATURE_WARMUP",
+      "ko": "{feature} 준비 봉 부족 — {have}/{need}",
+      "detail": "입력은 멀쩡한데 계산에 필요한 봉 수가 아직 모자라다",
+      "kind": "data_gap",
+      "severity": "info",
+      "family": "feature_quality",
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "feature",
+          "type": "text"
+        },
+        {
+          "name": "have",
+          "type": "u64"
+        },
+        {
+          "name": "need",
+          "type": "u64"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "feature",
+      "code": "FEATURE_UNDEFINED",
+      "ko": "정의되지 않는 값",
+      "detail": "분모가 0 이하이거나 유한하지 않은 값처럼, 입력은 있으나 값이 서지 않는다",
+      "kind": "data_gap",
+      "severity": "notice",
+      "family": "feature_quality",
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "feature",
+          "type": "text?"
+        },
+        {
+          "name": "why",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "judge",
+      "code": "UNJUDGED",
+      "ko": "판정 못 함 — {row} 행에서 모르는 조건 {atoms}",
+      "detail": "이 행의 조건 중 참·거짓을 모르는 것이 있어 아래 행으로 내려가지 않고 멈췄다. 조건마다 모르는 원인은 원인 목록에",
+      "kind": "unjudged",
+      "severity": "warn",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "atoms",
+          "type": "[atom]"
+        },
+        {
+          "name": "causes",
+          "type": "[reason]"
+        },
+        {
+          "name": "machine",
+          "type": "text"
+        },
+        {
+          "name": "row",
+          "type": "row"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "judge",
+      "code": "TABLE_DOCUMENT",
+      "ko": "판단 표 문서를 읽지 못함 — 표 거부",
+      "detail": null,
+      "kind": "fault",
+      "severity": "critical",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "error",
+          "type": "text"
+        },
+        {
+          "name": "table",
+          "type": "text"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "judge",
+      "code": "MACHINE_MISMATCH",
+      "ko": "다른 기계의 판단 표 — 표 거부",
+      "detail": null,
+      "kind": "fault",
+      "severity": "critical",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "expected",
+          "type": "text"
+        },
+        {
+          "name": "found",
+          "type": "text"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "judge",
+      "code": "IN_ROW",
+      "ko": "판단 표 {row} 행이 거부됨",
+      "detail": "행 안의 거부 — 뒤에 붙은 원인 코드가 무엇이 틀렸는지 말한다",
+      "kind": "fault",
+      "severity": "critical",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "cause",
+          "type": "reason"
+        },
+        {
+          "name": "row",
+          "type": "row"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "judge",
+      "code": "IN_PREDICATE",
+      "ko": "술어 {predicate} 정의가 거부됨",
+      "detail": null,
+      "kind": "fault",
+      "severity": "critical",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "cause",
+          "type": "reason"
+        },
+        {
+          "name": "predicate",
+          "type": "atom"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "judge",
+      "code": "ROW_NOT_BOOLEAN",
+      "ko": "표 행 조건이 술어 이름의 참·거짓 식이 아님 — 표 거부",
+      "detail": null,
+      "kind": "fault",
+      "severity": "critical",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "judge",
+      "code": "NAME_COLLISION",
+      "ko": "한 이름이 목록 두 곳에 있음 — 표 거부",
+      "detail": "특징 · 매개변수 · 상태 값 · 술어는 이름 공간 하나를 쓴다",
+      "kind": "fault",
+      "severity": "critical",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "name",
+          "type": "text"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "judge",
+      "code": "PARAM_UNDECLARED",
+      "ko": "표가 선언하지 않은 매개변수 {name} 를 씀 — 표 거부",
+      "detail": null,
+      "kind": "fault",
+      "severity": "critical",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "name",
+          "type": "text"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "judge",
+      "code": "CODE_UNREGISTERED",
+      "ko": "사유 코드가 레지스트리에 없음 — 표 거부",
+      "detail": null,
+      "kind": "fault",
+      "severity": "critical",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "code",
+          "type": "text"
+        },
+        {
+          "name": "owner",
+          "type": "text"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "judge",
+      "code": "UNKNOWN_STATE",
+      "ko": "기계에 없는 상태 {name} — 표 거부",
+      "detail": null,
+      "kind": "fault",
+      "severity": "critical",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "machine",
+          "type": "text"
+        },
+        {
+          "name": "name",
+          "type": "text"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "judge",
+      "code": "UNKNOWN_EVENT",
+      "ko": "표 머리에 없는 사건 {name} — 표 거부",
+      "detail": null,
+      "kind": "fault",
+      "severity": "critical",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "name",
+          "type": "text"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "judge",
+      "code": "ACTION_REFUSED",
+      "ko": "행동 어휘에 없거나 인자가 맞지 않는 행동 — 표 거부",
+      "detail": null,
+      "kind": "fault",
+      "severity": "critical",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "text",
+          "type": "text"
+        },
+        {
+          "name": "why",
+          "type": "text"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "judge",
+      "code": "LEVEL_UNPROVIDED",
+      "ko": "제공되지 않는 수준 함수 {name} — 표 거부",
+      "detail": null,
+      "kind": "fault",
+      "severity": "critical",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "name",
+          "type": "text"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "judge",
+      "code": "DUPLICATE_ROW",
+      "ko": "행 id {row} 가 두 번 — 표 거부",
+      "detail": null,
+      "kind": "fault",
+      "severity": "critical",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "row",
+          "type": "row"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "judge",
+      "code": "NO_DEFAULT_ROW",
+      "ko": "마지막 행이 기본 행이 아님 — 표 거부",
+      "detail": "마지막 행은 모든 상태 · 모든 사건 · 참 · 변화 없음이어야 한다(성질 1 전체성)",
+      "kind": "fault",
+      "severity": "critical",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "judge",
+      "code": "PROPERTY_1",
+      "ko": "표 성질 1 전체성이 깨짐 — 표 거부",
+      "detail": "모든 상태 · 사건이 참인 행 하나 또는 판정 못 함으로 끝나야 한다",
+      "kind": "fault",
+      "severity": "critical",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "judge",
+      "code": "PROPERTY_2",
+      "ko": "표 성질 2 보호 우위가 깨짐 — 표 거부",
+      "detail": null,
+      "kind": "fault",
+      "severity": "critical",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "judge",
+      "code": "PROPERTY_3",
+      "ko": "표 성질 3 올리기만이 깨짐 — 표 거부",
+      "detail": "손절선은 올리기만 한다",
+      "kind": "fault",
+      "severity": "critical",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "judge",
+      "code": "PROPERTY_4",
+      "ko": "표 성질 4 결정성이 깨짐 — 표 거부",
+      "detail": null,
+      "kind": "fault",
+      "severity": "critical",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "judge",
+      "code": "PROPERTY_5",
+      "ko": "표 성질 5가 깨짐 — 보호 행이 판정 불가 조건을 거짓으로 읽을 근거가 없음",
+      "detail": "보호 행이 참 · 거짓이 서지 않는 조건을 거짓으로 읽으려면 그 술어에 정본 규칙 근거가 있어야 한다",
+      "kind": "fault",
+      "severity": "critical",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "judge",
+      "code": "PROPERTY_6",
+      "ko": "표 성질 6 이름 등록이 깨짐 — 표 거부",
+      "detail": null,
+      "kind": "fault",
+      "severity": "critical",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "judge",
+      "code": "PROPERTY_7",
+      "ko": "표 성질 7 매개변수 완전성이 깨짐 — 표 거부",
+      "detail": "축 매개변수가 배포된 패키지 묶음에서 풀려야 한다",
+      "kind": "fault",
+      "severity": "critical",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "judge",
+      "code": "PROPERTY_8",
+      "ko": "표 성질 8 — 닿지 않는 행이 있음",
+      "detail": "표는 적재된다 — 경고로 보고",
+      "kind": "fault",
+      "severity": "warn",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "judge",
+      "code": "PROPERTY_9",
+      "ko": "표 성질 9 — 보호 행의 판정 불가가 다른 보호 행을 막음",
+      "detail": null,
+      "kind": "fault",
+      "severity": "critical",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "judge",
+      "code": "PROPERTY",
+      "ko": "번호 없는 표 성질이 깨짐 — 표 거부",
+      "detail": null,
+      "kind": "fault",
+      "severity": "critical",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text"
+        },
+        {
+          "name": "number",
+          "type": "u64"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "judge",
+      "code": "MATRIX",
+      "ko": "이번 틱 입력이 원자 행렬 모양과 맞지 않음",
+      "detail": null,
+      "kind": "fault",
+      "severity": "critical",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "no_trade",
+      "code": "DATA_NOT_READY",
+      "ko": "데이터 준비 안 됨",
+      "detail": "결정 시각에 판단에 쓸 데이터가 늦거나 없거나 어긋났다",
+      "kind": "refuse",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "no_trade"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "no_trade",
+      "code": "FAMILY_MISMATCH",
+      "ko": "가격 행동 유형 불일치",
+      "detail": "후보가 이 패키지가 매매하는 가격 행동 유형이 아니었다",
+      "kind": "refuse",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "no_trade"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "no_trade",
+      "code": "ENTRY_NOT_TRIGGERED",
+      "ko": "진입 조건 미충족",
+      "detail": "진입 조건이 끝내 서지 않았다 — 셋업이 셋업으로 남음",
+      "kind": "wait",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "no_trade"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "no_trade",
+      "code": "SAFETY_DENY",
+      "ko": "안전 거부",
+      "detail": "안전 관문이 거부했다 — 킬 스위치 · 위험 관리 · 보호 규칙",
+      "kind": "refuse",
+      "severity": "warn",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "no_trade"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "no_trade",
+      "code": "CAPITAL_DENY",
+      "ko": "자본 거부",
+      "detail": "전략은 들어가려 했으나 계좌가 줄 자본이 없었다",
+      "kind": "refuse",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "no_trade"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "no_trade",
+      "code": "LIQUIDITY_DENY",
+      "ko": "유동성 거부",
+      "detail": "유동성이나 호가 간격 때문에 의도한 수량을 매매할 수 없었다",
+      "kind": "refuse",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "no_trade"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "no_trade",
+      "code": "EXPIRED",
+      "ko": "만료",
+      "detail": "진입 전에 후보의 유효기간이 끝났다",
+      "kind": "refuse",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "no_trade"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "no_trade",
+      "code": "COMPETING_OPPORTUNITY",
+      "ko": "다른 기회에 밀림",
+      "detail": "자본이 앞 순위의 다른 후보에게 갔다",
+      "kind": "refuse",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "no_trade"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "no_trade",
+      "code": "THESIS_INVALIDATED",
+      "ko": "진입 전 논지 무효",
+      "detail": "진입 전에 패키지의 무효 조건이 서서 후보가 닫혔다",
+      "kind": "refuse",
+      "severity": "notice",
+      "family": "thesis_invalidated",
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "no_trade"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "REPORT_NONE",
+      "ko": "아직 리포트 없음",
+      "detail": null,
+      "kind": "wait",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "REPORT_NOT_FOUND",
+      "ko": "고른 판의 리포트 없음",
+      "detail": null,
+      "kind": "data_gap",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "REPORT_STORE_UNREADABLE",
+      "ko": "리포트 저장소를 읽지 못함",
+      "detail": null,
+      "kind": "fault",
+      "severity": "warn",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "REPORT_UNREADABLE",
+      "ko": "저장된 리포트를 읽지 못함",
+      "detail": null,
+      "kind": "fault",
+      "severity": "warn",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "REPORT_WORKER_NEVER_RAN",
+      "ko": "리포트 작성기가 아직 한 번도 돌지 않음",
+      "detail": null,
+      "kind": "fault",
+      "severity": "warn",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "REPORT_WORKER_SILENT",
+      "ko": "리포트 작성기가 응답 없음",
+      "detail": null,
+      "kind": "fault",
+      "severity": "warn",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "REPORT_ENGINE_NOT_CONFIGURED",
+      "ko": "리포트 엔진 키가 설정되지 않음",
+      "detail": null,
+      "kind": "fault",
+      "severity": "warn",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "REPORT_ENGINE_AUTH_FAILED",
+      "ko": "리포트 엔진 키가 거부됨",
+      "detail": null,
+      "kind": "fault",
+      "severity": "warn",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "REPORT_ENGINE_FORBIDDEN",
+      "ko": "리포트 엔진 접근이 막힘",
+      "detail": null,
+      "kind": "fault",
+      "severity": "warn",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "REPORT_BILLING",
+      "ko": "결제 문제로 엔진 호출이 거부됨",
+      "detail": null,
+      "kind": "fault",
+      "severity": "warn",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "REPORT_RATE_LIMITED",
+      "ko": "엔진 호출 속도 제한",
+      "detail": null,
+      "kind": "fault",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "REPORT_SPEND_LIMIT",
+      "ko": "엔진 계정 지출 한도 도달",
+      "detail": null,
+      "kind": "fault",
+      "severity": "warn",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "REPORT_OVERLOADED",
+      "ko": "엔진 서버 과부하",
+      "detail": null,
+      "kind": "fault",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "REPORT_API_REJECTED",
+      "ko": "엔진이 요청을 거부함",
+      "detail": null,
+      "kind": "fault",
+      "severity": "warn",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "REPORT_API_ERROR",
+      "ko": "엔진 서버 오류",
+      "detail": null,
+      "kind": "fault",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "REPORT_API_UNREACHABLE",
+      "ko": "엔진에 닿지 못함(연결 · 시간 초과 · 응답 끊김)",
+      "detail": null,
+      "kind": "fault",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "REPORT_OUTPUT_TRUNCATED",
+      "ko": "출력이 길이 한도에서 잘림",
+      "detail": null,
+      "kind": "fault",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "REPORT_OUTPUT_REFUSED",
+      "ko": "모델이 작성을 거절함",
+      "detail": null,
+      "kind": "fault",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "REPORT_OUTPUT_INVALID",
+      "ko": "출력 형식이 계약과 다름",
+      "detail": null,
+      "kind": "fault",
+      "severity": "warn",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "REPORT_BUNDLE_FAILED",
+      "ko": "자료 묶음을 만들지 못함",
+      "detail": null,
+      "kind": "fault",
+      "severity": "warn",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "REPORT_BUDGET_EXHAUSTED",
+      "ko": "오늘 예산이 모자람",
+      "detail": null,
+      "kind": "refuse",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "REPORT_STORE_FAILED",
+      "ko": "리포트를 저장하지 못함",
+      "detail": null,
+      "kind": "fault",
+      "severity": "warn",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "REPORT_EXPIRED",
+      "ko": "처리되지 않고 만료됨",
+      "detail": "72시간 안에 끝나지 않았다(대기 또는 작성 중)",
+      "kind": "fault",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "DIGEST_PRODUCER_IDLE",
+      "ko": "공시 요지 작업이 주기를 넘겨 멈춤",
+      "detail": null,
+      "kind": "data_gap",
+      "severity": "warn",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "DIGEST_LLM_UNAVAILABLE",
+      "ko": "공시 요지 모델을 쓸 수 없음",
+      "detail": null,
+      "kind": "data_gap",
+      "severity": "warn",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "DIGEST_PAUSED",
+      "ko": "공시 요지 작업 정지",
+      "detail": null,
+      "kind": "data_gap",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "since",
+          "type": "ts?"
+        },
+        {
+          "name": "why",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "LAYOUT_NOT_BUILT",
+      "ko": "빌더가 아직 채우지 않음",
+      "detail": null,
+      "kind": "data_gap",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "NOT_APPLICABLE",
+      "ko": "해당 없음",
+      "detail": null,
+      "kind": "data_gap",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "PRIOR_PERIOD_MISSING",
+      "ko": "비교할 전기 값 없음",
+      "detail": null,
+      "kind": "data_gap",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "NOT_STATED",
+      "ko": "자료에 없음",
+      "detail": null,
+      "kind": "data_gap",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "NOT_ARMED",
+      "ko": "셋업이 서지 않아 가격 없음",
+      "detail": null,
+      "kind": "wait",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    },
+    {
+      "owner": "report",
+      "code": "SHARE_NOT_STATED",
+      "ko": "비중 미기재",
+      "detail": null,
+      "kind": "data_gap",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": true
+    }
+  ]
+}

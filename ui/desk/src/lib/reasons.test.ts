@@ -1,0 +1,60 @@
+import { describe, expect, it } from 'vitest';
+import doc from './generated/reasons.v1.json';
+import { NO_TRADE_REASONS } from './data/runtime';
+import { term } from './glossary';
+import { reportSay } from './glossary-report';
+import { inputName, REASON_COUNT, reasonByCode, reasonEntry, reasonTerm } from './reasons';
+
+describe('사유 사전(rust/stock-reasons 생성본)', () => {
+  it('스키마와 행을 읽었다', () => {
+    expect(doc.schema).toBe('reasons.v1');
+    expect(REASON_COUNT).toBe(doc.reasons.length);
+    expect(REASON_COUNT).toBeGreaterThan(0);
+  });
+
+  it('미진입 사유 와이어 목록 = 레지스트리 닫힌 목록(순서까지)', () => {
+    const registry = doc.reasons.filter((r) => r.owner === 'no_trade').map((r) => r.code);
+    expect(registry).toEqual([...NO_TRADE_REASONS]);
+  });
+
+  it('용어집 noTrade · 리포트 원인은 레지스트리를 읽는다', () => {
+    expect(term('noTrade', 'CAPITAL_DENY')).toEqual({ text: '자본 거부', code: 'CAPITAL_DENY', known: true });
+    expect(term('noTrade', 'ENTRY_HELD')?.known).toBe(true);
+    expect(reportSay('cause', 'REPORT_EXPIRED')).toEqual({ text: '처리되지 않고 만료됨', code: 'REPORT_EXPIRED', known: true });
+    expect(reportSay('cause', 'FEATURE_UNDEFINED').known).toBe(true);
+    expect(reportSay('cause', 'QUEUE_FULL').known).toBe(true);
+  });
+
+  it('인자 자리를 생산자 인자로 채운다 — 입력 이름 · 수 · 중첩 사유', () => {
+    expect(reasonTerm({ owner: 'feature', code: 'INPUT_PARTIAL', args: { input: 'kr_flow', have: 3, want: 5 } })).toMatchObject({
+      text: `${inputName('kr_flow')} 일부만 — 3/5`,
+      known: true,
+      complete: true,
+    });
+    const unjudged = reasonTerm({
+      owner: 'judge',
+      code: 'UNJUDGED',
+      args: { machine: 'exit', row: 'x2e', atoms: ['after_h_breach'], causes: [{ owner: 'feature', code: 'INPUT_MISSING', args: { input: 'bars_m1' } }] },
+    });
+    expect(unjudged.known).toBe(true);
+    expect(unjudged.text).toContain('x2e');
+    expect(unjudged.detail).toContain(`${inputName('bars_m1')} 없음`);
+  });
+
+  it('없는 인자는 숨기지 않고 드러낸다 · 모르는 코드는 원문 그대로', () => {
+    const t = reasonTerm({ owner: 'feature', code: 'INPUT_STALE', args: { input: 'quote' } });
+    expect(t.complete).toBe(false);
+    expect(t.text).toContain('(인자 없음)');
+    expect(reasonTerm({ owner: 'judge', code: 'NOT_A_CODE' })).toMatchObject({ text: 'NOT_A_CODE', known: false });
+    expect(reasonEntry('no_such_owner', 'UNJUDGED')).toBeNull();
+  });
+
+  it('소유 없는 철자는 한 소유만 가질 때만 옮긴다', () => {
+    const holders = new Map<string, Set<string>>();
+    for (const r of doc.reasons) holders.set(r.code, (holders.get(r.code) ?? new Set()).add(r.owner));
+    for (const [code, owners] of holders) {
+      if (owners.size === 1) expect(reasonByCode(code)?.code, code).toBe(code);
+      else expect(reasonByCode(code), code).toBeNull();
+    }
+  });
+});

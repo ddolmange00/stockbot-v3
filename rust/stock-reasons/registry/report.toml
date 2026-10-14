@@ -1,0 +1,244 @@
+# 기업 리포트(8f surface_http::company_report · stock_analysis::report) — 리포트 공백 · 작성기 · 엔진 · 공시 요지 · 배치 칸의 빈 원인.
+# 원인 문자열은 "CODE" 또는 "CODE: 세부"(옛 합성형 — parse_legacy 가 읽는다). 칸 빈 원인 중 생산 전 · 밸류에이션 입력 쪽은 대량 등록에서 더한다.
+[owner]
+id = "report"
+ko = "기업 리포트"
+
+[[reason]]
+code = "REPORT_NONE"
+ko = "아직 리포트 없음"
+kind = "wait"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "REPORT_NOT_FOUND"
+ko = "고른 판의 리포트 없음"
+kind = "data_gap"
+severity = "notice"
+legacy = true
+
+[[reason]]
+code = "REPORT_STORE_UNREADABLE"
+ko = "리포트 저장소를 읽지 못함"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "REPORT_UNREADABLE"
+ko = "저장된 리포트를 읽지 못함"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "REPORT_WORKER_NEVER_RAN"
+ko = "리포트 작성기가 아직 한 번도 돌지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "REPORT_WORKER_SILENT"
+ko = "리포트 작성기가 응답 없음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "REPORT_ENGINE_NOT_CONFIGURED"
+ko = "리포트 엔진 키가 설정되지 않음"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "REPORT_ENGINE_AUTH_FAILED"
+ko = "리포트 엔진 키가 거부됨"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "REPORT_ENGINE_FORBIDDEN"
+ko = "리포트 엔진 접근이 막힘"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "REPORT_BILLING"
+ko = "결제 문제로 엔진 호출이 거부됨"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "REPORT_RATE_LIMITED"
+ko = "엔진 호출 속도 제한"
+kind = "fault"
+severity = "notice"
+legacy = true
+
+[[reason]]
+code = "REPORT_SPEND_LIMIT"
+ko = "엔진 계정 지출 한도 도달"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "REPORT_OVERLOADED"
+ko = "엔진 서버 과부하"
+kind = "fault"
+severity = "notice"
+legacy = true
+
+[[reason]]
+code = "REPORT_API_REJECTED"
+ko = "엔진이 요청을 거부함"
+kind = "fault"
+severity = "warn"
+legacy = true
+
+[[reason]]
+code = "REPORT_API_ERROR"
+ko = "엔진 서버 오류"
+kind = "fault"
+severity = "notice"
+legacy = true
+
+[[reason]]
+code = "REPORT_API_UNREACHABLE"
+ko = "엔진에 닿지 못함(연결 · 시간 초과 · 응답 끊김)"
+kind = "fault"
+severity = "notice"
+legacy = true
+
+[[reason]]
+code = "REPORT_OUTPUT_TRUNCATED"
+ko = "출력이 길이 한도에서 잘림"
+kind = "fault"
+severity = "notice"
+legacy = true
+
+[[reason]]
+code = "REPORT_OUTPUT_REFUSED"
+ko = "모델이 작성을 거절함"
+kind = "fault"
+severity = "notice"
+legacy = true
+
+[[reason]]
+code = "REPORT_OUTPUT_INVALID"
+ko = "출력 형식이 계약과 다름"
+kind = "fault"
+severity = "warn"
+legacy = true
+
+[[reason]]
+code = "REPORT_BUNDLE_FAILED"
+ko = "자료 묶음을 만들지 못함"
+kind = "fault"
+severity = "warn"
+legacy = true
+
+[[reason]]
+code = "REPORT_BUDGET_EXHAUSTED"
+ko = "오늘 예산이 모자람"
+kind = "refuse"
+severity = "notice"
+legacy = true
+
+[[reason]]
+code = "REPORT_STORE_FAILED"
+ko = "리포트를 저장하지 못함"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+legacy = true
+
+[[reason]]
+code = "REPORT_EXPIRED"
+ko = "처리되지 않고 만료됨"
+detail = "72시간 안에 끝나지 않았다(대기 또는 작성 중)"
+kind = "fault"
+severity = "notice"
+legacy = true
+
+[[reason]]
+code = "DIGEST_PRODUCER_IDLE"
+ko = "공시 요지 작업이 주기를 넘겨 멈춤"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "DIGEST_LLM_UNAVAILABLE"
+ko = "공시 요지 모델을 쓸 수 없음"
+kind = "data_gap"
+severity = "warn"
+measure = ["data_health"]
+legacy = true
+
+[[reason]]
+code = "DIGEST_PAUSED"
+ko = "공시 요지 작업 정지"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+args = { since = "ts?", why = "text?" }
+legacy = true
+
+[[reason]]
+code = "LAYOUT_NOT_BUILT"
+ko = "빌더가 아직 채우지 않음"
+kind = "data_gap"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "NOT_APPLICABLE"
+ko = "해당 없음"
+kind = "data_gap"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "PRIOR_PERIOD_MISSING"
+ko = "비교할 전기 값 없음"
+kind = "data_gap"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "NOT_STATED"
+ko = "자료에 없음"
+kind = "data_gap"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "NOT_ARMED"
+ko = "셋업이 서지 않아 가격 없음"
+kind = "wait"
+severity = "info"
+legacy = true
+
+[[reason]]
+code = "SHARE_NOT_STATED"
+ko = "비중 미기재"
+kind = "data_gap"
+severity = "info"
+legacy = true

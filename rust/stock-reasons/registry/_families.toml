@@ -1,0 +1,67 @@
+# 같은 개념의 여러 철자(registry design §2-10). 철자는 바꾸지 않고 family 로 묶는다 —
+# 데스크는 family 로 묶어 보이고 측정은 family 단위로도 센다.
+
+[[family]]
+id = "input_state"
+ko = "입력 상태"
+detail = "입력이 없음 · 안 만들어짐 · 못 읽음 · 늦음 · 일부만 · 원천끼리 어긋남 · 이 시장에 없음 — 사유는 상태와 어느 입력인지로 나뉜다"
+
+[[family]]
+id = "feature_quality"
+ko = "특징 계산 품질"
+detail = "입력은 멀쩡한데 특징 값이 정의되지 않음 — 준비 봉 부족, 분모 0, 유한하지 않은 값"
+
+[[family]]
+id = "session_window"
+ko = "세션 창"
+detail = "장 닫힘 · 진입·불타기·다리 창 닫힘 · 마감 임박"
+
+[[family]]
+id = "truth"
+ko = "브로커 진실"
+detail = "브로커 잔고·주문 대조 값이 끊김 · 없음 · 회복 중 · 어긋남 · 못 읽음"
+
+[[family]]
+id = "stale_market"
+ko = "시장 값 늦음"
+detail = "시세·사건이 기준 시간보다 오래됨"
+
+[[family]]
+id = "vi"
+ko = "변동성 완화 장치"
+detail = "변동성 완화 장치 발동 · 미확인 · 해제 뒤 대기"
+
+[[family]]
+id = "cancel"
+ko = "주문 취소 사유"
+detail = "관리가 취소한 사유와 원장이 거둔 계기 — 같은 취소를 두 어휘가 이름 붙인다"
+
+[[family]]
+id = "thesis_invalidated"
+ko = "논지 무효"
+detail = "진입 전 · 보유 중 · 미진입 기록 · 후보 종결에서 같은 뜻"
+
+[[family]]
+id = "protective"
+ko = "보호 매도"
+detail = "손절선 이탈 보호 매도 — 청산 사유 · 주문 목적 · 행동 · 규칙의 네 이름"
+
+[[family]]
+id = "ladder"
+ko = "진입 사다리"
+detail = "다리 계획 · 버림 · 손절 아래 · 재무장 · 거둠"
+
+[[family]]
+id = "entry_unfilled"
+ko = "진입 미체결"
+detail = "진입·본진입 주문이 체결 없이 끝남 · 같은 세션 재진입 금지"
+
+[[family]]
+id = "refusal"
+ko = "거부"
+detail = "우리가 보내지 않음과 상대가 거절함 — 상태 메타로 가른다"
+
+[[family]]
+id = "superseded"
+ko = "같은 틱 경합에서 밀림"
+detail = "같은 틱의 다른 결정에 밀려 내지 않은 행동"

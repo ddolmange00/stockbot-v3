@@ -7,6 +7,8 @@
  * "번역 없음" 툴팁을 단다(숨기지 않는다). 세션 이름은 format.ts `sessionLabel`, 사건 유형은 EventLine `EVENT_TYPE_LABEL` 이 정본이다.
  */
 
+import { reasonEntry, reasonTerm } from './reasons';
+
 export type Domain =
   | 'status'
   | 'deskPatternCause'
@@ -753,18 +755,10 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     SUPERSEDED: '다른 후보로 대체',
     LOT_CLOSED: '포지션 종료',
   },
+  // 미진입 사유 9개의 정본 = 사유 레지스트리 `no_trade`(REGISTRY_OWNER) — 여기는 레지스트리에 아직 없는 철자만.
   noTrade: {
-    DATA_NOT_READY: '데이터 준비 안 됨',
-    FAMILY_MISMATCH: '가격 행동 유형 불일치',
-    ENTRY_NOT_TRIGGERED: '진입 조건 미충족',
     /** 후보 why_not 표지만(C3 사다리 0027a1d5) — 미진입 사유 코드는 ENTRY_NOT_TRIGGERED 그대로. */
     ENTRY_HELD: '진입 신호가 나왔지만 하락 압력이 강해 보류 중',
-    SAFETY_DENY: '안전 거부',
-    CAPITAL_DENY: '자본 거부',
-    LIQUIDITY_DENY: '유동성 거부',
-    EXPIRED: '만료',
-    COMPETING_OPPORTUNITY: '다른 기회에 밀림',
-    THESIS_INVALIDATED: '진입 전 논지 무효',
   },
   counterfactual: {
     POLICY_COUNTERFACTUAL: '정책 판단',
@@ -3403,9 +3397,23 @@ const TAIL: Partial<Record<Domain, Domain>> = {
   exclusion: 'factorFamily',
 };
 
+/**
+ * 사유 레지스트리(`reasons.ts`, 정본 `rust/stock-reasons/registry`)가 정본인 사전 → 그 소유 id. 그 소유의 코드는 생성 사전에서 읽고,
+ * 이 파일의 같은 이름 사전에는 레지스트리에 아직 없는 철자만 남긴다(대량 등록 뒤 비워진다).
+ */
+const REGISTRY_OWNER: Partial<Record<Domain, string>> = {
+  noTrade: 'no_trade',
+};
+
 export function term(domain: Domain, code: string | null | undefined): Term | null {
   if (code === null || code === undefined || code === '') return null;
   const [head, ...rest] = code.split(':');
+  const owner = REGISTRY_OWNER[domain];
+  if (owner !== undefined && reasonEntry(owner, head) !== null) {
+    const tail = rest.join(':');
+    const text = reasonTerm({ owner, code: head }).text;
+    return { text: tail ? `${text} · ${tail}` : text, code, known: true };
+  }
   const dict = [domain, ...(FALLBACK[domain] ?? [])].map((d) => DICT[d]).find((d) => Object.hasOwn(d, head));
   if (dict === undefined) return { text: code, code, known: false };
   const raw = rest.join(':');

@@ -9,6 +9,7 @@
  */
 import { kstHm } from './format';
 import { term, type Domain } from './glossary';
+import { reasonByCode, reasonTerm } from './reasons';
 
 export type ReportVocab =
   | 'check'
@@ -248,33 +249,11 @@ const DICT: Record<ReportVocab, Readonly<Record<string, string>>> = {
     'claude-opus-5-5': 'Claude Opus 5.5',
     'claude-sonnet-5': 'Claude Sonnet 5',
   },
-  /** 원인 코드 — 요청 실패·엔진·워커·리포트 공백·요청 거절, 묶음 표·칸·입력의 빈칸. 짧은 말(세부는 생산자 원문 툴팁). */
+  /**
+   * 원인 코드 — 요청 거절 · 화면 요청 계층 · 생산 전 · 묶음 표·칸·입력의 빈칸. 짧은 말(세부는 생산자 원문 툴팁).
+   * 리포트 공백 · 작성기 · 엔진 · 공시 요지 · 배치 칸 원인의 정본은 사유 레지스트리(`report` · `feature`, CAUSE_OWNERS) — 여기는 아직 등록 전 철자만.
+   */
   cause: {
-    // 리포트 공백 · 워커(surface_http::company_report)
-    REPORT_NONE: '아직 리포트 없음',
-    REPORT_NOT_FOUND: '고른 판의 리포트 없음',
-    REPORT_STORE_UNREADABLE: '리포트 저장소를 읽지 못함',
-    REPORT_UNREADABLE: '저장된 리포트를 읽지 못함',
-    REPORT_WORKER_NEVER_RAN: '리포트 작성기가 아직 한 번도 돌지 않음',
-    REPORT_WORKER_SILENT: '리포트 작성기가 응답 없음',
-    // 요청 실패(worker · engine, §3-3)
-    REPORT_ENGINE_NOT_CONFIGURED: '리포트 엔진 키가 설정되지 않음',
-    REPORT_ENGINE_AUTH_FAILED: '리포트 엔진 키가 거부됨',
-    REPORT_ENGINE_FORBIDDEN: '리포트 엔진 접근이 막힘',
-    REPORT_BILLING: '결제 문제로 호출이 거부됨',
-    REPORT_RATE_LIMITED: '엔진 호출 속도 제한',
-    REPORT_SPEND_LIMIT: '엔진 계정 지출 한도 도달',
-    REPORT_OVERLOADED: '엔진 서버 과부하',
-    REPORT_API_REJECTED: '엔진이 요청을 거부함',
-    REPORT_API_ERROR: '엔진 서버 오류',
-    REPORT_API_UNREACHABLE: '엔진에 닿지 못함(연결·시간 초과·응답 끊김)',
-    REPORT_OUTPUT_TRUNCATED: '출력이 길이 한도에서 잘림',
-    REPORT_OUTPUT_REFUSED: '모델이 작성을 거절함',
-    REPORT_OUTPUT_INVALID: '출력 형식이 계약과 다름',
-    REPORT_BUNDLE_FAILED: '자료 묶음을 만들지 못함',
-    REPORT_BUDGET_EXHAUSTED: '오늘 예산이 모자람',
-    REPORT_STORE_FAILED: '리포트를 저장하지 못함',
-    REPORT_EXPIRED: '처리되지 않고 만료됨',
     // 요청 거절(POST — company_report.rs · command::check_headers) · 화면 요청 계층(http.ts)
     RATE_LIMITED: '요청이 너무 잦음',
     QUEUE_FULL: '대기열이 가득 참',
@@ -293,18 +272,6 @@ const DICT: Record<ReportVocab, Readonly<Record<string, string>>> = {
     TIMEOUT: '응답 시간 초과',
     NETWORK: '데스크 서버에 연결되지 않음',
     CONTRACT: '응답을 화면이 읽지 못함',
-    // 공시 요지 상태(설계 2026-10-14-report-gaps-design §G11) · 배수 정의(§G4)
-    DIGEST_PRODUCER_IDLE: '공시 요지 작업이 주기를 넘겨 멈춤',
-    DIGEST_LLM_UNAVAILABLE: '공시 요지 모델을 쓸 수 없음',
-    DIGEST_PAUSED: '공시 요지 작업 정지',
-    FEATURE_UNDEFINED: '정의되지 않는 값(분모가 0 이하)',
-    // 배치(report::layout)
-    LAYOUT_NOT_BUILT: '빌더가 아직 채우지 않음',
-    NOT_APPLICABLE: '해당 없음',
-    PRIOR_PERIOD_MISSING: '비교할 전기 값 없음',
-    NOT_STATED: '자료에 없음',
-    NOT_ARMED: '셋업이 서지 않아 가격 없음',
-    SHARE_NOT_STATED: '비중 미기재',
     // 화면이 붙이는 원인(ReportTable — 칸이 열보다 적은 표 행; 배치 계약 위반을 숨기지 않는다)
     CELL_ABSENT: '칸 없음',
     // 생산 전(§4 새 생산자)
@@ -412,8 +379,15 @@ export interface ReportTerm {
   known: boolean;
 }
 
+/** 원인 코드의 정본 소유 — 사유 레지스트리(`reasons.ts`) 에서 이 순서로 찾고, 없으면 이 파일의 cause 사전. */
+const CAUSE_OWNERS = ['report', 'feature'] as const;
+
 /** 코드 한 개 → 화면 말(없으면 원문 그대로 `known: false`). */
 export function reportSay(kind: ReportVocab, code: string): ReportTerm {
+  if (kind === 'cause') {
+    const e = reasonByCode(code, CAUSE_OWNERS);
+    if (e !== null) return { text: reasonTerm({ owner: e.owner, code }).text, code, known: true };
+  }
   const dict = DICT[kind];
   return Object.hasOwn(dict, code) ? { text: dict[code], code, known: true } : { text: code, code, known: false };
 }
@@ -484,7 +458,8 @@ const SETUP_DOMAINS: readonly Domain[] = ['setup', 'setupTiming', 'setupArchetyp
 function lookup(code: string, kind: 'category' | 'value'): string | null {
   if (kind === 'category' && Object.hasOwn(DICT.category, code)) return DICT.category[code];
   if (Object.hasOwn(DICT.value, code)) return DICT.value[code];
-  if (Object.hasOwn(DICT.cause, code)) return DICT.cause[code];
+  const cause = reportSay('cause', code);
+  if (cause.known) return cause.text;
   for (const d of SETUP_DOMAINS) {
     const t = term(d, code);
     if (t?.known) return t.text;
