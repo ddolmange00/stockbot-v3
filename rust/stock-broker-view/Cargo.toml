@@ -20,7 +20,7 @@ default = ["net"]
 # The Toss client, the USD/KRW read, the credential loader and the service
 # loop. The desk (`stock-host`) depends on this crate without it: the store
 # reader only.
-net = ["dep:reqwest", "dep:tokio"]
+net = ["dep:reqwest", "dep:tokio", "dep:stock-broker-toss"]
 
 [dependencies]
 # The analysis lake (`analysis_deep` · `analysis_scores`) the buy-score freeze reads.
@@ -35,3 +35,7 @@ chrono-tz = { workspace = true }
 rusqlite = { workspace = true }
 reqwest = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
+# The Toss client id's one shared token and the HTTP boundary (lead decision
+# 2026-10-14: one client, one token). `net` only, never `order-submit`: this
+# process holds no code that can send an order.
+stock-broker-toss = { path = "../stock-broker-toss", features = ["net"], optional = true }
