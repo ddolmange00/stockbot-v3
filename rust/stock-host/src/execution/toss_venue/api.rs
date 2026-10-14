@@ -3,53 +3,51 @@
 //! `toss-live-order`, which turns on the client's `order-submit`). A change of
 //! the client's names touches this file and nothing else.
 //!
-//! # What this file assumes of `stock-broker-toss`
+//! # What this file uses of `stock-broker-toss` (wk/6e-toss 3f6beaa3e)
 //!
-//! Read in `C:\t\6e-toss` (2026-10-14, in progress) where it existed, assumed
-//! where it did not. Every item below is a call or a type this file uses; the
-//! ones marked *assumed* were not yet in the crate when this was written:
-//!
-//! | item | kind |
+//! | item | where |
 //! |---|---|
-//! | `TossCredentials::load(&Path) -> Result<TossCredentials, TossError>` | read (config.rs) |
-//! | `TossClient::connect(TossCredentials, Option<PathBuf>) -> Result<TossClient, TossError>` (async, token cache dir) | *assumed* |
-//! | `TossClient::accounts(&self) -> Result<Vec<Account>, TossError>` (async) + `single_brokerage_account(&[Account]) -> Result<i64, &str>` | *assumed* / read (model.rs) |
-//! | `TossClient::buying_power(&self, i64, Currency) -> Result<BuyingPowerResponse, TossError>` (async) | *assumed* |
-//! | `TossClient::holdings(&self, i64) -> Result<HoldingsOverview, TossError>` (async) | *assumed* |
-//! | `TossClient::orders(&self, i64, ListStatus) -> Result<Vec<Order>, TossError>` (async, every page) | *assumed* |
-//! | `TossClient::order(&self, i64, &str) -> Result<Order, TossError>` (async) | *assumed* |
-//! | `TossClient::order_events(&self, i64) -> Result<OrderEventStream, TossError>` (async; `OrderEventStream::next(&mut self) -> Option<Result<Order, TossError>>`, async — the `personal:order` snapshot) | *assumed* |
-//! | `TossClient::create_order(&self, i64, &OrderCreateRequest) -> Result<OrderResponse, TossError>` (async, `order-submit`) | *assumed* |
-//! | `TossClient::cancel_order(&self, i64, &str) -> Result<OrderOperationResponse, TossError>` (async, `order-submit`) | *assumed* |
-//! | `TossClient::create_conditional_order(&self, i64, &ConditionalOrderCreateRequest) -> Result<ConditionalOrderCreateResponse, TossError>` (async, `order-submit`) | *assumed* |
-//! | `TossClient::modify_conditional_order(&self, i64, &str, &ConditionalOrderModifyRequest) -> Result<ConditionalOrderResponse, TossError>` (async, `order-submit`) | *assumed* |
-//! | `TossClient::cancel_conditional_order(&self, i64, &str) -> Result<(), TossError>` (async, `order-submit`) | *assumed* |
-//! | `NewOrder`, `OrderSize`, `OrderCreateRequest::new`, `ClientOrderId::new`, `ConditionLeg`, `ConditionalOrderSpec`, `ConditionalOrderType`, `ConditionalOrderCreateRequest::new`, `ConditionalOrderModifyRequest::new` | read (request.rs) |
-//! | `Order`, `OrderStatus`, `OrderType`, `Side`, `TimeInForce`, `MarketCountry`, `Currency`, `ListStatus`, `HoldingsOverview`, `BuyingPowerResponse` | read (model.rs) |
-//! | `TossDecimal::{from_parts, units, scale}` | read (value.rs) |
-//! | `TossError::{submit_fate, code}`, `TossError::{Http, RateLimited}`, `SubmitFate` | read (error.rs) |
-//! | `OrderAttempt::of_request`, `match_order`, `Match`, `resend_is_idempotent`, `reconcile::ordered_at_ns` | read (reconcile.rs) |
-//!
-//! All of them re-exported at the crate root is assumed (`stock_broker_toss::X`).
+//! | `config::TossCredentials::load(&Path)` | the account's explicit env file, nothing else |
+//! | `transport::ReqwestTransport::new(Duration)`, `client::TossClient::new(transport, credentials, Option<&Path>)` | the shared token cache dir (the broker view's) |
+//! | `TossClient::{access_token, accounts, holdings, buying_power, open_orders, closed_orders, order}` | reads, `&mut self`, async |
+//! | `model::single_brokerage_account(&[Account])` | `accountSeq` at boot |
+//! | `order::TossOrderSender::new(&mut client)` → `create_order`, `cancel_order`, `create_conditional_order`, `modify_conditional_order`, `cancel_conditional_order` | writes, feature `order-submit` only |
+//! | `request::{NewOrder, OrderSize, OrderCreateRequest, ClientOrderId, ConditionLeg, ConditionalOrderSpec, ConditionalOrderCreateRequest, ConditionalOrderModifyRequest}`, `read::OrderFilter` | request bodies, built and validated by the client |
+//! | `model::{Order, OrderExecution, OrderStatus, OrderType, Side, TimeInForce, MarketCountry, Currency, ConditionalOrderType}`, `value::TossDecimal` | rows and decimals |
+//! | `TossError::{submit_fate, is_token_rejected, http_status, code}`, `SubmitFate` | UNKNOWN only by the client's rule (5xx, `409 request-in-progress`, `422 idempotency-key-conflict` = Unknown) |
+//! | `reconcile::{resend_is_idempotent, OrderAttempt::of_request, match_order, Match, ordered_at_ns}` | the window and the matcher |
+//! | `realtime::session::{connect, run_order_session, SessionEvent, SessionEnd}` | the `personal:order` session |
 //!
 //! # The service
 //!
-//! One thread owns the client and a current-thread runtime (the way
-//! `report::worker` runs its async client). The venue's calls never block on
-//! it but the writes, which wait at most their `wait`: a write the thread has
-//! not started by then is withdrawn — proven, never sent
+//! The client's futures are not `Send`, so — the way `stock-broker-kis`'s
+//! `PaperService` runs its client — one thread owns the client on a
+//! current-thread runtime, and nothing is `tokio::spawn`ed: the REST worker and
+//! the realtime session are two futures joined on that thread. The venue's
+//! calls never block on it but the writes, which wait at most their `wait`: a
+//! write the worker has not started by then is withdrawn — proven, never sent
 //! ([`TossSend::Withdrawn`]); one it started and did not finish is
-//! [`TossSend::Unknown`]. The account answers refresh every
-//! [`ACCOUNT_REFRESH`]; `realtime-order` rows and `GET` answers queue for
-//! [`TossBrokerIo::drain_rows`]. A read refused by the rate limiter is asked
-//! again on the next round; a write is never retried here.
+//! [`TossSend::Unknown`]. Writes go before any read. The account answers
+//! refresh every [`ACCOUNT_REFRESH`]; `realtime-order` rows and `GET` answers
+//! queue for [`TossBrokerIo::drain_rows`]. The realtime callback only queues
+//! (Toss drops a reader that stalls for two seconds); a session that ends is
+//! reconnected with backoff and the `OPEN` list re-read for the gap. A read the
+//! client refused is asked again on a later round; a write is never retried
+//! here. Tokens are the client's alone: it shares one per client id through the
+//! token cache file (the broker view uses the same directory).
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
+use stock_broker_toss::client::TossClient;
+use stock_broker_toss::model;
+use stock_broker_toss::transport::ReqwestTransport;
+use stock_broker_toss::value::TossDecimal;
+use stock_broker_toss::{SubmitFate, TossError};
 use stock_domain::market::MarketId;
 use stock_position::Side;
 
@@ -61,90 +59,97 @@ use super::{
 
 /// How often the buying power and the holdings are asked for.
 pub const ACCOUNT_REFRESH: Duration = Duration::from_secs(5);
+/// The HTTP timeout of one request (the client's prior, `[U]`).
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// How many `CLOSED` pages a list read follows at most.
+pub const CLOSED_MAX_PAGES: usize = 10;
+/// How far back the `CLOSED` list is read (days, KST dates).
+pub const CLOSED_LOOKBACK_DAYS: i64 = 2;
+/// The first and the longest wait before a realtime reconnect.
+const RECONNECT_FIRST: Duration = Duration::from_secs(1);
+const RECONNECT_MAX: Duration = Duration::from_secs(60);
 /// Most rows kept for the venue between two drains.
 const MAX_QUEUED_ROWS: usize = 10_000;
 
+type Client = TossClient<ReqwestTransport>;
+
 fn now_ns() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| i64::try_from(elapsed.as_nanos()).ok())
-        .unwrap_or(0)
+    stock_broker_toss::wall_clock_ns().unwrap_or(0)
 }
 
 // ───────────────────────────────────────────── conversions (this file only)
 
-fn dec(value: &stock_broker_toss::TossDecimal) -> TossDec {
+fn dec(value: &TossDecimal) -> TossDec {
     TossDec::new(value.units(), value.scale())
 }
 
-fn toss_decimal(value: TossDec) -> Option<stock_broker_toss::TossDecimal> {
-    stock_broker_toss::TossDecimal::from_parts(value.units, value.scale)
+fn toss_decimal(value: TossDec) -> Option<TossDecimal> {
+    TossDecimal::from_parts(value.units, value.scale)
 }
 
-fn market_country(market: MarketId) -> stock_broker_toss::MarketCountry {
-    match market {
-        MarketId::Kr => stock_broker_toss::MarketCountry::Kr,
-        MarketId::Us => stock_broker_toss::MarketCountry::Us,
+fn invalid(field: &'static str) -> TossError {
+    TossError::InvalidRequest {
+        field,
+        reason: "out of range".to_string(),
     }
 }
 
-fn currency(market: MarketId) -> stock_broker_toss::Currency {
+fn market_country(market: MarketId) -> model::MarketCountry {
     match market {
-        MarketId::Kr => stock_broker_toss::Currency::Krw,
-        MarketId::Us => stock_broker_toss::Currency::Usd,
+        MarketId::Kr => model::MarketCountry::Kr,
+        MarketId::Us => model::MarketCountry::Us,
     }
 }
 
-fn side(side: Side) -> stock_broker_toss::Side {
+fn currency(market: MarketId) -> model::Currency {
+    match market {
+        MarketId::Kr => model::Currency::Krw,
+        MarketId::Us => model::Currency::Usd,
+    }
+}
+
+fn side(side: Side) -> model::Side {
     match side {
-        Side::Buy => stock_broker_toss::Side::Buy,
-        Side::Sell => stock_broker_toss::Side::Sell,
+        Side::Buy => model::Side::Buy,
+        Side::Sell => model::Side::Sell,
     }
 }
 
-fn order_type(kind: TossOrderType) -> stock_broker_toss::OrderType {
+fn order_type(kind: TossOrderType) -> model::OrderType {
     match kind {
-        TossOrderType::Limit => stock_broker_toss::OrderType::Limit,
-        TossOrderType::Market => stock_broker_toss::OrderType::Market,
+        TossOrderType::Limit => model::OrderType::Limit,
+        TossOrderType::Market => model::OrderType::Market,
     }
 }
 
-fn tif(tif: TossTif) -> stock_broker_toss::TimeInForce {
+fn tif(tif: TossTif) -> model::TimeInForce {
     match tif {
-        TossTif::Day => stock_broker_toss::TimeInForce::Day,
-        TossTif::Cls => stock_broker_toss::TimeInForce::Cls,
-        TossTif::Opg => stock_broker_toss::TimeInForce::Opg,
+        TossTif::Day => model::TimeInForce::Day,
+        TossTif::Cls => model::TimeInForce::Cls,
+        TossTif::Opg => model::TimeInForce::Opg,
     }
 }
 
 /// The client's validated create body of `order`.
 fn create_request(
     order: &TossNewOrder,
-) -> Result<stock_broker_toss::OrderCreateRequest, stock_broker_toss::TossError> {
-    let quantity = toss_decimal(TossDec::of_fixed(order.quantity)).ok_or_else(|| {
-        stock_broker_toss::TossError::InvalidRequest {
-            field: "quantity",
-            reason: "out of range".to_string(),
-        }
-    })?;
+) -> Result<stock_broker_toss::request::OrderCreateRequest, TossError> {
+    let quantity =
+        toss_decimal(TossDec::of_fixed(order.quantity)).ok_or_else(|| invalid("quantity"))?;
     let price = match order.price {
-        Some(price) => Some(toss_decimal(TossDec::of_fixed(price)).ok_or_else(|| {
-            stock_broker_toss::TossError::InvalidRequest {
-                field: "price",
-                reason: "out of range".to_string(),
-            }
-        })?),
+        Some(price) => {
+            Some(toss_decimal(TossDec::of_fixed(price)).ok_or_else(|| invalid("price"))?)
+        }
         None => None,
     };
-    stock_broker_toss::OrderCreateRequest::new(&stock_broker_toss::NewOrder {
+    stock_broker_toss::request::OrderCreateRequest::new(&stock_broker_toss::request::NewOrder {
         market: market_country(order.market),
-        client_order_id: stock_broker_toss::ClientOrderId::new(&order.client_order_id)?,
+        client_order_id: stock_broker_toss::request::ClientOrderId::new(&order.client_order_id)?,
         symbol: order.symbol.clone(),
         side: side(order.side),
         order_type: order_type(order.order_type),
         time_in_force: Some(tif(order.tif)),
-        size: stock_broker_toss::OrderSize::Quantity(quantity),
+        size: stock_broker_toss::request::OrderSize::Quantity(quantity),
         price,
         confirm_high_value_order: None,
     })
@@ -154,20 +159,16 @@ fn create_request(
 #[cfg_attr(not(feature = "toss-live-order"), allow(dead_code))]
 fn conditional_spec(
     stop: &TossBackupStop,
-) -> Result<stock_broker_toss::ConditionalOrderSpec, stock_broker_toss::TossError> {
-    let invalid = |field: &'static str| stock_broker_toss::TossError::InvalidRequest {
-        field,
-        reason: "out of range".to_string(),
-    };
-    Ok(stock_broker_toss::ConditionalOrderSpec {
+) -> Result<stock_broker_toss::request::ConditionalOrderSpec, TossError> {
+    Ok(stock_broker_toss::request::ConditionalOrderSpec {
         market: market_country(stop.market),
-        kind: stock_broker_toss::ConditionalOrderType::Single,
+        kind: model::ConditionalOrderType::Single,
         quantity: toss_decimal(TossDec::of_fixed(stop.quantity))
             .ok_or_else(|| invalid("quantity"))?,
-        order_type: stock_broker_toss::OrderType::Market,
+        order_type: model::OrderType::Market,
         expire_date: stop.expire_date.clone(),
-        first: stock_broker_toss::ConditionLeg {
-            order_side: stock_broker_toss::Side::Sell,
+        first: stock_broker_toss::request::ConditionLeg {
+            order_side: model::Side::Sell,
             trigger_price: toss_decimal(TossDec::of_fixed(stop.trigger))
                 .ok_or_else(|| invalid("first.triggerPrice"))?,
             order_price: None,
@@ -177,8 +178,8 @@ fn conditional_spec(
     })
 }
 
-fn status(status: &stock_broker_toss::OrderStatus) -> TossOrderStatus {
-    use stock_broker_toss::OrderStatus as S;
+fn status(status: &model::OrderStatus) -> TossOrderStatus {
+    use model::OrderStatus as S;
     match status {
         S::Pending => TossOrderStatus::Pending,
         S::PendingCancel => TossOrderStatus::PendingCancel,
@@ -196,26 +197,22 @@ fn status(status: &stock_broker_toss::OrderStatus) -> TossOrderStatus {
 
 /// The venue's row of a client `Order`; `None` for a side, type or TIF code
 /// this build does not know (kept out rather than guessed).
-fn row(
-    order: &stock_broker_toss::Order,
-    received_at_ns: i64,
-    realtime: bool,
-) -> Option<TossOrderRow> {
+fn row(order: &model::Order, received_at_ns: i64, realtime: bool) -> Option<TossOrderRow> {
     let side = match order.side {
-        stock_broker_toss::Side::Buy => Side::Buy,
-        stock_broker_toss::Side::Sell => Side::Sell,
-        stock_broker_toss::Side::Unknown(_) => return None,
+        model::Side::Buy => Side::Buy,
+        model::Side::Sell => Side::Sell,
+        model::Side::Unknown(_) => return None,
     };
     let order_type = match order.order_type {
-        stock_broker_toss::OrderType::Limit => TossOrderType::Limit,
-        stock_broker_toss::OrderType::Market => TossOrderType::Market,
-        stock_broker_toss::OrderType::Unknown(_) => return None,
+        model::OrderType::Limit => TossOrderType::Limit,
+        model::OrderType::Market => TossOrderType::Market,
+        model::OrderType::Unknown(_) => return None,
     };
     let tif = match order.time_in_force {
-        stock_broker_toss::TimeInForce::Day => TossTif::Day,
-        stock_broker_toss::TimeInForce::Cls => TossTif::Cls,
-        stock_broker_toss::TimeInForce::Opg => TossTif::Opg,
-        stock_broker_toss::TimeInForce::Unknown(_) => return None,
+        model::TimeInForce::Day => TossTif::Day,
+        model::TimeInForce::Cls => TossTif::Cls,
+        model::TimeInForce::Opg => TossTif::Opg,
+        model::TimeInForce::Unknown(_) => return None,
     };
     Some(TossOrderRow {
         order_id: order.order_id.clone(),
@@ -238,27 +235,28 @@ fn row(
 }
 
 /// The client `Order` of a venue row (for the client's matcher).
-fn order_of(row: &TossOrderRow) -> Option<stock_broker_toss::Order> {
+fn order_of(row: &TossOrderRow) -> Option<model::Order> {
     let status = match &row.status {
-        TossOrderStatus::Pending => stock_broker_toss::OrderStatus::Pending,
-        TossOrderStatus::PendingCancel => stock_broker_toss::OrderStatus::PendingCancel,
-        TossOrderStatus::PendingReplace => stock_broker_toss::OrderStatus::PendingReplace,
-        TossOrderStatus::PartialFilled => stock_broker_toss::OrderStatus::PartialFilled,
-        TossOrderStatus::Filled => stock_broker_toss::OrderStatus::Filled,
-        TossOrderStatus::Canceled => stock_broker_toss::OrderStatus::Canceled,
-        TossOrderStatus::Rejected => stock_broker_toss::OrderStatus::Rejected,
-        TossOrderStatus::CancelRejected => stock_broker_toss::OrderStatus::CancelRejected,
-        TossOrderStatus::ReplaceRejected => stock_broker_toss::OrderStatus::ReplaceRejected,
-        TossOrderStatus::Replaced => stock_broker_toss::OrderStatus::Replaced,
-        TossOrderStatus::Unknown(code) => stock_broker_toss::OrderStatus::Unknown(code.clone()),
+        TossOrderStatus::Pending => model::OrderStatus::Pending,
+        TossOrderStatus::PendingCancel => model::OrderStatus::PendingCancel,
+        TossOrderStatus::PendingReplace => model::OrderStatus::PendingReplace,
+        TossOrderStatus::PartialFilled => model::OrderStatus::PartialFilled,
+        TossOrderStatus::Filled => model::OrderStatus::Filled,
+        TossOrderStatus::Canceled => model::OrderStatus::Canceled,
+        TossOrderStatus::Rejected => model::OrderStatus::Rejected,
+        TossOrderStatus::CancelRejected => model::OrderStatus::CancelRejected,
+        TossOrderStatus::ReplaceRejected => model::OrderStatus::ReplaceRejected,
+        TossOrderStatus::Replaced => model::OrderStatus::Replaced,
+        TossOrderStatus::Unknown(code) => model::OrderStatus::Unknown(code.clone()),
     };
-    // An `orderedAt` that did not parse stays unparseable: the client's matcher
-    // then keeps the order a candidate (it may only make the answer ambiguous).
+    // An `orderedAt` that did not parse stays unparseable: the client's
+    // matcher then keeps the order a candidate (it may only make the answer
+    // ambiguous).
     let ordered_at = row
         .ordered_at_ns
         .map(|ns| chrono::DateTime::from_timestamp_nanos(ns).to_rfc3339())
         .unwrap_or_default();
-    Some(stock_broker_toss::Order {
+    Some(model::Order {
         order_id: row.order_id.clone(),
         symbol: row.symbol.clone(),
         side: side(row.side),
@@ -269,11 +267,11 @@ fn order_of(row: &TossOrderRow) -> Option<stock_broker_toss::Order> {
         quantity: toss_decimal(row.quantity)?,
         order_amount: None,
         // Not compared by the matcher (symbol, side, type, TIF, size, price,
-        // time); the venue's market is the account's.
-        currency: stock_broker_toss::Currency::Krw,
+        // time).
+        currency: model::Currency::Krw,
         ordered_at,
         canceled_at: None,
-        execution: stock_broker_toss::OrderExecution {
+        execution: model::OrderExecution {
             filled_quantity: toss_decimal(row.filled_quantity)?,
             average_filled_price: row.average_filled_price.and_then(toss_decimal),
             filled_amount: row.filled_amount.and_then(toss_decimal),
@@ -285,15 +283,12 @@ fn order_of(row: &TossOrderRow) -> Option<stock_broker_toss::Order> {
     })
 }
 
-/// A write's answer as the venue reads it (`TossError::submit_fate`).
+/// A write's answer as the venue reads it — the client's
+/// `TossError::submit_fate` and nothing else.
 #[cfg_attr(not(feature = "toss-live-order"), allow(dead_code))]
-fn fate<T>(answer: Result<T, stock_broker_toss::TossError>) -> TossSend<T> {
-    use stock_broker_toss::{SubmitFate, TossError};
+fn fate<T>(answer: Result<T, TossError>) -> TossSend<T> {
     match answer {
         Ok(value) => TossSend::Accepted(value),
-        Err(TossError::RateLimited { retry_after_s, .. }) => {
-            TossSend::RateLimited { retry_after_s }
-        }
         Err(error) => match error.submit_fate() {
             SubmitFate::NotSent => TossSend::NotSent {
                 reason: error.to_string(),
@@ -302,6 +297,9 @@ fn fate<T>(answer: Result<T, stock_broker_toss::TossError>) -> TossSend<T> {
                 stage: error.to_string(),
             },
             SubmitFate::Refused => match &error {
+                TossError::RateLimited { retry_after_s, .. } => TossSend::RateLimited {
+                    retry_after_s: *retry_after_s,
+                },
                 TossError::Http {
                     status,
                     code,
@@ -313,7 +311,7 @@ fn fate<T>(answer: Result<T, stock_broker_toss::TossError>) -> TossSend<T> {
                     message: message.clone(),
                 },
                 other => TossSend::Refused {
-                    status: 0,
+                    status: other.http_status().unwrap_or(0),
                     code: other.code().unwrap_or("-").to_string(),
                     message: other.to_string(),
                 },
@@ -322,9 +320,20 @@ fn fate<T>(answer: Result<T, stock_broker_toss::TossError>) -> TossSend<T> {
     }
 }
 
+/// `YYYY-MM-DD` of the KST date `days` before `now_ns`.
+fn kst_iso_date(now_ns: i64, days: i64) -> String {
+    let compact = super::kst_date(now_ns.saturating_sub(days * 86_400 * 1_000_000_000));
+    format!(
+        "{}-{}-{}",
+        compact.get(0..4).unwrap_or("0000"),
+        compact.get(4..6).unwrap_or("00"),
+        compact.get(6..8).unwrap_or("00")
+    )
+}
+
 // ───────────────────────────────────────────── the service thread
 
-/// A write the thread has not started (`0`), started (`1`) or that its waiter
+/// A write the worker has not started (`0`), started (`1`) or that its waiter
 /// withdrew (`2`) — the proof [`TossSend::Withdrawn`] rests on.
 const PENDING: u8 = 0;
 const STARTED: u8 = 1;
@@ -344,122 +353,136 @@ enum WriteAnswer {
     Unit(TossSend<()>),
 }
 
-enum Command {
-    Write {
-        write: Write,
-        claim: Arc<AtomicU8>,
-        answer: mpsc::Sender<WriteAnswer>,
-    },
-    List(TossListStatus),
-    Detail(String),
+struct Job {
+    write: Write,
+    claim: Arc<AtomicU8>,
+    answer: mpsc::Sender<WriteAnswer>,
 }
 
 #[derive(Default)]
-struct Shared {
+struct State {
+    jobs: VecDeque<Job>,
+    lists: VecDeque<TossListStatus>,
+    details: VecDeque<String>,
     account: TossAccountCache,
     rows: VecDeque<TossOrderRow>,
     channel: TossChannel,
     open_at: Option<i64>,
     closed_at: Option<i64>,
-    capable: Option<String>,
+    /// Why the service cannot send (boot failed); `None` while it can.
+    broken: Option<String>,
+    /// The token the realtime handshake sends, refreshed by the worker.
+    token: Option<stock_broker_toss::secret::SecretString>,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    notify: tokio::sync::Notify,
+    stop: AtomicBool,
+}
+
+fn lock(shared: &Shared) -> MutexGuard<'_, State> {
+    shared
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn push_rows(shared: &Shared, rows: impl IntoIterator<Item = TossOrderRow>) {
+    let mut state = lock(shared);
+    for row in rows {
+        state.rows.push_back(row);
+    }
+    while state.rows.len() > MAX_QUEUED_ROWS {
+        state.rows.pop_front();
+    }
 }
 
 /// The production I/O (module doc).
 pub struct TossService {
-    commands: tokio::sync::mpsc::UnboundedSender<Command>,
-    shared: Arc<Mutex<Shared>>,
-    market: MarketId,
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
 }
 
 impl std::fmt::Debug for TossService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TossService")
-            .field("market", &self.market)
-            .finish_non_exhaustive()
+        f.debug_struct("TossService").finish_non_exhaustive()
     }
 }
 
 impl TossService {
     /// Loads the account's credentials from `env_file` (that path and nothing
     /// else — no process environment) and starts the service thread for the
-    /// one brokerage account they open. Nothing is printed of the file.
+    /// one brokerage account they open, its token shared through
+    /// `token_cache_dir` (the broker view's directory). Nothing of the file is
+    /// printed.
     ///
     /// # Errors
     ///
-    /// The credential file refused (file and key named, never a value), or
-    /// the thread not started.
+    /// The credential file refused (file and key named, never a value), the
+    /// transport or the thread not built.
     pub fn start(
         env_file: &Path,
         token_cache_dir: Option<PathBuf>,
         market: MarketId,
     ) -> Result<TossService, String> {
-        let credentials = stock_broker_toss::TossCredentials::load(env_file)
+        let credentials = stock_broker_toss::config::TossCredentials::load(env_file)
             .map_err(|error| error.to_string())?;
-        let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
-        let shared = Arc::new(Mutex::new(Shared::default()));
+        let transport =
+            ReqwestTransport::new(REQUEST_TIMEOUT).map_err(|error| error.to_string())?;
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State::default()),
+            notify: tokio::sync::Notify::new(),
+            stop: AtomicBool::new(false),
+        });
         let thread_shared = Arc::clone(&shared);
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("toss-live-io".to_string())
             .spawn(move || {
-                let runtime = match tokio::runtime::Builder::new_current_thread()
+                let client = Client::new(transport, credentials, token_cache_dir.as_deref());
+                match tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                 {
-                    Ok(runtime) => runtime,
+                    Ok(runtime) => runtime.block_on(run(thread_shared, client, market)),
                     Err(error) => {
-                        if let Ok(mut shared) = thread_shared.lock() {
-                            shared.capable =
-                                Some(format!("the I/O runtime did not start: {error}"));
-                        }
-                        return;
+                        lock(&thread_shared).broken =
+                            Some(format!("the I/O runtime did not start: {error}"));
                     }
-                };
-                runtime.block_on(run(
-                    credentials,
-                    token_cache_dir,
-                    market,
-                    receiver,
-                    thread_shared,
-                ));
+                }
             })
             .map_err(|error| error.to_string())?;
         Ok(TossService {
-            commands,
             shared,
-            market,
+            thread: Some(thread),
         })
     }
 
-    fn write(&mut self, write: Write, wait: Duration) -> Option<WriteAnswer> {
+    fn write(&mut self, write: Write, wait: Duration) -> WriteAnswer {
         let claim = Arc::new(AtomicU8::new(PENDING));
         let (answer, receiver) = mpsc::channel();
-        if self
-            .commands
-            .send(Command::Write {
-                write,
-                claim: Arc::clone(&claim),
-                answer,
-            })
-            .is_err()
-        {
-            return None;
-        }
+        lock(&self.shared).jobs.push_back(Job {
+            write,
+            claim: Arc::clone(&claim),
+            answer,
+        });
+        self.shared.notify.notify_one();
         match receiver.recv_timeout(wait) {
-            Ok(answer) => Some(answer),
+            Ok(answer) => answer,
+            // Withdrawn when the worker had not started it: then it never will.
             Err(_) => {
-                // Withdrawn if the thread had not started it: then it never will.
                 if claim
-                    .compare_exchange(PENDING, WITHDRAWN, Ordering::SeqCst, Ordering::SeqCst)
+                    .compare_exchange(PENDING, WITHDRAWN, Ordering::AcqRel, Ordering::Acquire)
                     .is_ok()
                 {
-                    Some(WriteAnswer::Id(TossSend::Withdrawn {
+                    WriteAnswer::Id(TossSend::Withdrawn {
                         reason: "the I/O thread did not start the request within the wait"
                             .to_string(),
-                    }))
+                    })
                 } else {
-                    Some(WriteAnswer::Id(TossSend::Unknown {
+                    WriteAnswer::Id(TossSend::Unknown {
                         stage: "the wait ran out after the request started".to_string(),
-                    }))
+                    })
                 }
             }
         }
@@ -467,23 +490,30 @@ impl TossService {
 
     fn id_write(&mut self, write: Write, wait: Duration) -> TossSend<String> {
         match self.write(write, wait) {
-            Some(WriteAnswer::Id(answer)) => answer,
-            Some(WriteAnswer::Unit(_)) | None => TossSend::NotSent {
-                reason: "the I/O thread is not running".to_string(),
+            WriteAnswer::Id(answer) => answer,
+            WriteAnswer::Unit(_) => TossSend::NotSent {
+                reason: "the I/O answered another write".to_string(),
             },
+        }
+    }
+}
+
+impl Drop for TossService {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Release);
+        self.shared.notify.notify_one();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
         }
     }
 }
 
 impl TossBrokerIo for TossService {
     fn order_capable(&self) -> Result<(), String> {
-        if !cfg!(feature = "toss-live-order") {
+        if !stock_broker_toss::ORDER_SUBMIT_COMPILED {
             return Err("execd was built without toss-live-order: no order sender".to_string());
         }
-        match self.shared.lock() {
-            Ok(shared) => shared.capable.clone().map_or(Ok(()), Err),
-            Err(_) => Err("the I/O state lock is poisoned".to_string()),
-        }
+        lock(&self.shared).broken.clone().map_or(Ok(()), Err)
     }
 
     fn create(&mut self, order: &TossNewOrder, wait: Duration) -> TossSend<String> {
@@ -512,53 +542,44 @@ impl TossBrokerIo for TossService {
 
     fn cancel_conditional(&mut self, conditional_id: &str, wait: Duration) -> TossSend<()> {
         match self.write(Write::CancelConditional(conditional_id.to_string()), wait) {
-            Some(WriteAnswer::Unit(answer)) => answer,
-            Some(WriteAnswer::Id(TossSend::Withdrawn { reason })) => TossSend::Withdrawn { reason },
-            Some(WriteAnswer::Id(TossSend::Unknown { stage })) => TossSend::Unknown { stage },
-            Some(WriteAnswer::Id(_)) | None => TossSend::NotSent {
-                reason: "the I/O thread is not running".to_string(),
+            WriteAnswer::Unit(answer) => answer,
+            WriteAnswer::Id(TossSend::Withdrawn { reason }) => TossSend::Withdrawn { reason },
+            WriteAnswer::Id(TossSend::Unknown { stage }) => TossSend::Unknown { stage },
+            WriteAnswer::Id(_) => TossSend::NotSent {
+                reason: "the I/O answered another write".to_string(),
             },
         }
     }
 
     fn account(&self) -> TossAccountCache {
-        self.shared
-            .lock()
-            .map(|shared| shared.account.clone())
-            .unwrap_or_default()
+        lock(&self.shared).account.clone()
     }
 
     fn drain_rows(&mut self) -> Vec<TossOrderRow> {
-        self.shared
-            .lock()
-            .map(|mut shared| shared.rows.drain(..).collect())
-            .unwrap_or_default()
+        lock(&self.shared).rows.drain(..).collect()
     }
 
     fn request_orders(&mut self, status: TossListStatus) {
-        let _ = self.commands.send(Command::List(status));
+        lock(&self.shared).lists.push_back(status);
+        self.shared.notify.notify_one();
     }
 
     fn request_order(&mut self, order_id: &str) {
-        let _ = self.commands.send(Command::Detail(order_id.to_string()));
+        lock(&self.shared).details.push_back(order_id.to_string());
+        self.shared.notify.notify_one();
     }
 
     fn lists_received_at(&self) -> Option<i64> {
-        self.shared.lock().ok().and_then(|shared| {
-            let (open, closed) = (shared.open_at?, shared.closed_at?);
-            Some(open.min(closed))
-        })
+        let state = lock(&self.shared);
+        Some(state.open_at?.min(state.closed_at?))
     }
 
     fn channel(&self) -> TossChannel {
-        self.shared
-            .lock()
-            .map(|shared| shared.channel)
-            .unwrap_or_default()
+        lock(&self.shared).channel
     }
 
     fn resend_is_idempotent(&self, first_sent_ns: i64, now_ns: i64) -> bool {
-        stock_broker_toss::resend_is_idempotent(first_sent_ns, now_ns)
+        stock_broker_toss::reconcile::resend_is_idempotent(first_sent_ns, now_ns)
     }
 
     fn match_order(
@@ -571,8 +592,11 @@ impl TossBrokerIo for TossService {
         let Ok(request) = create_request(order) else {
             return TossMatch::None;
         };
-        let attempt =
-            stock_broker_toss::OrderAttempt::of_request(&request, first_sent_ns, last_sent_ns);
+        let attempt = stock_broker_toss::reconcile::OrderAttempt::of_request(
+            &request,
+            first_sent_ns,
+            last_sent_ns,
+        );
         // A row the client's model cannot hold could be the attempt's: the
         // answer is then ambiguous, never a unique match by omission.
         let mut orders = Vec::with_capacity(rows.len());
@@ -582,204 +606,214 @@ impl TossBrokerIo for TossService {
                 None => return TossMatch::Ambiguous(vec![row.order_id.clone()]),
             }
         }
-        match stock_broker_toss::match_order(&attempt, &orders) {
-            stock_broker_toss::Match::Unique(order) => TossMatch::Unique(order.order_id.clone()),
-            stock_broker_toss::Match::None => TossMatch::None,
-            stock_broker_toss::Match::Ambiguous(orders) => {
-                TossMatch::Ambiguous(orders.into_iter().map(|o| o.order_id.clone()).collect())
+        match stock_broker_toss::reconcile::match_order(&attempt, &orders) {
+            stock_broker_toss::reconcile::Match::Unique(order) => {
+                TossMatch::Unique(order.order_id.clone())
             }
+            stock_broker_toss::reconcile::Match::None => TossMatch::None,
+            stock_broker_toss::reconcile::Match::Ambiguous(orders) => TossMatch::Ambiguous(
+                orders
+                    .into_iter()
+                    .map(|order| order.order_id.clone())
+                    .collect(),
+            ),
         }
     }
 }
 
-fn push_rows(shared: &Arc<Mutex<Shared>>, rows: impl IntoIterator<Item = TossOrderRow>) {
-    if let Ok(mut shared) = shared.lock() {
-        for row in rows {
-            shared.rows.push_back(row);
-        }
-        while shared.rows.len() > MAX_QUEUED_ROWS {
-            shared.rows.pop_front();
-        }
-    }
-}
-
-/// The service thread: the client, the account refresh, the order events,
-/// the queued requests (module doc).
-async fn run(
-    credentials: stock_broker_toss::TossCredentials,
-    token_cache_dir: Option<PathBuf>,
-    market: MarketId,
-    mut commands: tokio::sync::mpsc::UnboundedReceiver<Command>,
-    shared: Arc<Mutex<Shared>>,
-) {
-    let fail = |why: String| {
-        if let Ok(mut state) = shared.lock() {
-            state.capable = Some(why);
-        }
-    };
-    let client = match stock_broker_toss::TossClient::connect(credentials, token_cache_dir).await {
-        Ok(client) => client,
-        Err(error) => return fail(format!("the Toss client did not start: {error}")),
-    };
+/// The service thread: resolves `accountSeq`, then joins the REST worker and
+/// the realtime session (module doc). Nothing is spawned: the client's futures
+/// are not `Send`.
+async fn run(shared: Arc<Shared>, mut client: Client, market: MarketId) {
     let account_seq = match client.accounts().await {
-        Ok(accounts) => match stock_broker_toss::single_brokerage_account(&accounts) {
+        Ok(accounts) => match model::single_brokerage_account(&accounts) {
             Ok(seq) => seq,
-            Err(why) => return fail(why.to_string()),
-        },
-        Err(error) => return fail(format!("GET /api/v1/accounts: {error}")),
-    };
-    let mut refresh = tokio::time::interval(ACCOUNT_REFRESH);
-    let mut events = None;
-    loop {
-        if events.is_none() {
-            match client.order_events(account_seq).await {
-                Ok(stream) => {
-                    events = Some(stream);
-                    if let Ok(mut state) = shared.lock() {
-                        state.channel = TossChannel {
-                            connected: true,
-                            continuous_since_ns: Some(now_ns()),
-                        };
-                    }
-                    // A reconnect re-syncs from GET (asyncapi realtime-order).
-                    let _ = list(&client, account_seq, TossListStatus::Open, &shared).await;
-                }
-                Err(_) => {
-                    if let Ok(mut state) = shared.lock() {
-                        state.channel = TossChannel::default();
-                    }
-                }
+            Err(why) => {
+                lock(&shared).broken = Some(why.to_string());
+                return;
             }
+        },
+        Err(error) => {
+            lock(&shared).broken = Some(format!("GET /api/v1/accounts: {error}"));
+            return;
+        }
+    };
+    tokio::join!(
+        worker(&shared, &mut client, account_seq, market),
+        realtime(&shared, account_seq)
+    );
+}
+
+/// The REST worker: writes first, then queued list and detail reads, then the
+/// account refresh; idle until notified or the next refresh.
+async fn worker(shared: &Shared, client: &mut Client, account_seq: i64, market: MarketId) {
+    let mut next_refresh = tokio::time::Instant::now();
+    loop {
+        if shared.stop.load(Ordering::Acquire) {
+            return;
+        }
+        let job = lock(shared).jobs.pop_front();
+        if let Some(job) = job {
+            // Started only if its waiter has not withdrawn it: the proof a
+            // withdrawn write never leaves.
+            if job
+                .claim
+                .compare_exchange(PENDING, STARTED, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                let answer = write_once(client, account_seq, job.write).await;
+                let _ = job.answer.send(answer);
+            }
+            continue;
+        }
+        let list = lock(shared).lists.pop_front();
+        if let Some(status) = list {
+            read_list(shared, client, account_seq, status).await;
+            continue;
+        }
+        let detail = lock(shared).details.pop_front();
+        if let Some(order_id) = detail {
+            if let Ok(order) = client.order(account_seq, &order_id).await {
+                push_rows(shared, row(&order, now_ns(), false));
+            }
+            continue;
+        }
+        if tokio::time::Instant::now() >= next_refresh {
+            refresh(shared, client, account_seq, market).await;
+            next_refresh = tokio::time::Instant::now() + ACCOUNT_REFRESH;
+            continue;
         }
         tokio::select! {
-            command = commands.recv() => {
-                let Some(command) = command else { return };
-                handle(&client, account_seq, command, &shared).await;
-            }
-            _ = refresh.tick() => {
-                let at = now_ns();
-                let power = client.buying_power(account_seq, currency(market)).await;
-                let holdings = client.holdings(account_seq).await;
-                if let Ok(mut state) = shared.lock() {
-                    match power {
-                        Ok(power) => {
-                            state.account.buying_power = Some(Stamped {
-                                value: dec(&power.cash_buying_power),
-                                at_ns: at,
-                            });
-                        }
-                        Err(error) if error.is_token_rejected() => {
-                            state.account.auth_failed_at_ns = Some(at);
-                        }
-                        Err(_) => {}
-                    }
-                    if let Ok(holdings) = holdings {
-                        state.account.holdings = Some(Stamped {
-                            value: holdings
-                                .items
-                                .iter()
-                                .map(|item| TossHolding {
-                                    symbol: item.symbol.clone(),
-                                    quantity: dec(&item.quantity),
-                                })
-                                .collect(),
-                            at_ns: at,
-                        });
-                    }
-                }
-            }
-            event = async {
-                match events.as_mut() {
-                    Some(stream) => stream.next().await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                match event {
-                    Some(Ok(order)) => push_rows(&shared, row(&order, now_ns(), true)),
-                    Some(Err(_)) | None => {
-                        events = None;
-                        if let Ok(mut state) = shared.lock() {
-                            state.channel = TossChannel::default();
-                        }
-                    }
-                }
-            }
+            () = shared.notify.notified() => {}
+            () = tokio::time::sleep_until(next_refresh) => {}
         }
     }
 }
 
-async fn list(
-    client: &stock_broker_toss::TossClient,
-    account_seq: i64,
-    status: TossListStatus,
-    shared: &Arc<Mutex<Shared>>,
-) -> Result<(), String> {
-    let wanted = match status {
-        TossListStatus::Open => stock_broker_toss::ListStatus::Open,
-        TossListStatus::Closed => stock_broker_toss::ListStatus::Closed,
-    };
+async fn refresh(shared: &Shared, client: &mut Client, account_seq: i64, market: MarketId) {
+    // The token the realtime handshake sends: the client's own (shared
+    // through its cache file), never issued here.
+    if let Ok(token) = client.access_token().await {
+        lock(shared).token = Some(token);
+    }
     let at = now_ns();
-    let orders = client
-        .orders(account_seq, wanted)
-        .await
-        .map_err(|error| error.to_string())?;
+    let power = client.buying_power(account_seq, &currency(market)).await;
+    let holdings = client.holdings(account_seq, None).await;
+    let mut state = lock(shared);
+    match power {
+        Ok(power) => {
+            state.account.buying_power = Some(Stamped {
+                value: dec(&power.cash_buying_power),
+                at_ns: at,
+            });
+            state.account.auth_failed_at_ns = None;
+        }
+        Err(error) if error.is_token_rejected() => state.account.auth_failed_at_ns = Some(at),
+        Err(_) => {}
+    }
+    if let Ok(holdings) = holdings {
+        state.account.holdings = Some(Stamped {
+            value: holdings
+                .items
+                .iter()
+                .map(|item| TossHolding {
+                    symbol: item.symbol.clone(),
+                    quantity: dec(&item.quantity),
+                })
+                .collect(),
+            at_ns: at,
+        });
+    }
+}
+
+async fn read_list(shared: &Shared, client: &mut Client, account_seq: i64, status: TossListStatus) {
+    let at = now_ns();
+    let read = match status {
+        TossListStatus::Open => {
+            client
+                .open_orders(
+                    account_seq,
+                    &stock_broker_toss::read::OrderFilter::default(),
+                )
+                .await
+        }
+        TossListStatus::Closed => {
+            let filter = stock_broker_toss::read::OrderFilter {
+                from: Some(kst_iso_date(at, CLOSED_LOOKBACK_DAYS)),
+                ..stock_broker_toss::read::OrderFilter::default()
+            };
+            client
+                .closed_orders(account_seq, &filter, CLOSED_MAX_PAGES)
+                .await
+        }
+    };
+    let Ok(orders) = read else {
+        return;
+    };
     push_rows(
         shared,
         orders.iter().filter_map(|order| row(order, at, false)),
     );
-    if let Ok(mut state) = shared.lock() {
-        match status {
-            TossListStatus::Open => state.open_at = Some(at),
-            TossListStatus::Closed => state.closed_at = Some(at),
-        }
+    let mut state = lock(shared);
+    match status {
+        TossListStatus::Open => state.open_at = Some(at),
+        TossListStatus::Closed => state.closed_at = Some(at),
     }
-    Ok(())
 }
 
-async fn handle(
-    client: &stock_broker_toss::TossClient,
-    account_seq: i64,
-    command: Command,
-    shared: &Arc<Mutex<Shared>>,
-) {
-    match command {
-        Command::List(status) => {
-            let _ = list(client, account_seq, status, shared).await;
+/// The `personal:order` session, reconnected with backoff; each reconnect
+/// asks the worker to re-read the `OPEN` list for the gap. The callback only
+/// queues rows.
+async fn realtime(shared: &Shared, account_seq: i64) {
+    let mut backoff = RECONNECT_FIRST;
+    loop {
+        if shared.stop.load(Ordering::Acquire) {
+            return;
         }
-        Command::Detail(order_id) => {
-            if let Ok(order) = client.order(account_seq, &order_id).await {
-                push_rows(shared, row(&order, now_ns(), false));
-            }
-        }
-        Command::Write {
-            write,
-            claim,
-            answer,
-        } => {
-            // Started only if the waiter has not withdrawn it: the proof a
-            // withdrawn write never leaves.
-            if claim
-                .compare_exchange(PENDING, STARTED, Ordering::SeqCst, Ordering::SeqCst)
-                .is_err()
+        let token = lock(shared).token.clone();
+        if let Some(token) = token
+            && let Ok(socket) = stock_broker_toss::realtime::session::connect(&token).await
+        {
             {
-                return;
+                let mut state = lock(shared);
+                state.channel = TossChannel {
+                    connected: true,
+                    continuous_since_ns: Some(now_ns()),
+                };
+                state.lists.push_back(TossListStatus::Open);
             }
-            let reply = write_once(client, account_seq, write).await;
-            let _ = answer.send(reply);
+            shared.notify.notify_one();
+            let end = stock_broker_toss::realtime::session::run_order_session(
+                socket,
+                account_seq,
+                &shared.stop,
+                |event| {
+                    if let stock_broker_toss::realtime::session::SessionEvent::Order(event) = event
+                    {
+                        push_rows(shared, row(&event.order, now_ns(), true));
+                    }
+                },
+            )
+            .await;
+            lock(shared).channel = TossChannel::default();
+            match end {
+                Ok(stock_broker_toss::realtime::session::SessionEnd::Stopped) => return,
+                Ok(_) => backoff = RECONNECT_FIRST,
+                Err(_) => {}
+            }
         }
+        tokio::time::sleep(backoff).await;
+        backoff = (backoff * 2).min(RECONNECT_MAX);
     }
 }
 
 #[cfg(feature = "toss-live-order")]
-async fn write_once(
-    client: &stock_broker_toss::TossClient,
-    account_seq: i64,
-    write: Write,
-) -> WriteAnswer {
+async fn write_once(client: &mut Client, account_seq: i64, write: Write) -> WriteAnswer {
+    let mut sender = stock_broker_toss::order::TossOrderSender::new(client);
     match write {
         Write::Create(order) => match create_request(&order) {
             Ok(request) => WriteAnswer::Id(fate(
-                client
+                sender
                     .create_order(account_seq, &request)
                     .await
                     .map(|response| response.order_id),
@@ -789,22 +823,22 @@ async fn write_once(
             }),
         },
         Write::Cancel(order_id) => WriteAnswer::Id(fate(
-            client
+            sender
                 .cancel_order(account_seq, &order_id)
                 .await
                 .map(|response| response.order_id),
         )),
         Write::CreateConditional(stop) => {
             let request = conditional_spec(&stop).and_then(|spec| {
-                stock_broker_toss::ConditionalOrderCreateRequest::new(
+                stock_broker_toss::request::ConditionalOrderCreateRequest::new(
                     &stop.symbol,
-                    &stock_broker_toss::ClientOrderId::new(&stop.client_order_id)?,
+                    &stock_broker_toss::request::ClientOrderId::new(&stop.client_order_id)?,
                     &spec,
                 )
             });
             match request {
                 Ok(request) => WriteAnswer::Id(fate(
-                    client
+                    sender
                         .create_conditional_order(account_seq, &request)
                         .await
                         .map(|response| response.conditional_order_id),
@@ -815,11 +849,11 @@ async fn write_once(
             }
         }
         Write::ModifyConditional(id, stop) => {
-            match conditional_spec(&stop)
-                .and_then(|spec| stock_broker_toss::ConditionalOrderModifyRequest::new(&spec))
-            {
+            match conditional_spec(&stop).and_then(|spec| {
+                stock_broker_toss::request::ConditionalOrderModifyRequest::new(&spec)
+            }) {
                 Ok(request) => WriteAnswer::Id(fate(
-                    client
+                    sender
                         .modify_conditional_order(account_seq, &id, &request)
                         .await
                         .map(|response| response.conditional_order_id),
@@ -830,7 +864,7 @@ async fn write_once(
             }
         }
         Write::CancelConditional(id) => WriteAnswer::Unit(fate(
-            client.cancel_conditional_order(account_seq, &id).await,
+            sender.cancel_conditional_order(account_seq, &id).await,
         )),
     }
 }
@@ -838,11 +872,7 @@ async fn write_once(
 /// A build without `toss-live-order` holds no order sender: every write is
 /// refused before anything leaves.
 #[cfg(not(feature = "toss-live-order"))]
-async fn write_once(
-    _client: &stock_broker_toss::TossClient,
-    _account_seq: i64,
-    write: Write,
-) -> WriteAnswer {
+async fn write_once(_client: &mut Client, _account_seq: i64, write: Write) -> WriteAnswer {
     let reason = "execd was built without toss-live-order: no order sender".to_string();
     match write {
         Write::CancelConditional(_) => WriteAnswer::Unit(TossSend::NotSent { reason }),
@@ -854,11 +884,11 @@ async fn write_once(
 mod tests {
     use super::*;
 
-    /// The venue's key is one the client validates (`ClientOrderId::new`).
+    /// The venue's key is one the client validates.
     #[test]
     fn the_venue_key_is_a_client_order_id() {
         let key = super::super::client_order_id("IDEM-KR-LIVE-1:W01:intent-0001");
-        assert!(stock_broker_toss::ClientOrderId::new(&key).is_ok());
+        assert!(stock_broker_toss::request::ClientOrderId::new(&key).is_ok());
     }
 
     /// The venue's decimals round-trip through the client's.
@@ -867,5 +897,49 @@ mod tests {
         let value = TossDec::new(15_025, 2);
         let client = toss_decimal(value).expect("in range");
         assert_eq!(dec(&client), value);
+    }
+
+    /// The venue's create body is the client's, field for field: what the
+    /// would-submit payload records is what would be sent.
+    #[test]
+    fn the_venue_body_is_the_clients_body() {
+        let order = TossNewOrder {
+            client_order_id: super::super::client_order_id("k"),
+            market: MarketId::Kr,
+            symbol: "005930".to_string(),
+            side: Side::Buy,
+            order_type: TossOrderType::Limit,
+            tif: TossTif::Day,
+            quantity: stock_domain::numeric::Qty::new(10, 0).unwrap(),
+            price: Some(stock_domain::numeric::Price::new(71_500, 0).unwrap()),
+        };
+        let request = create_request(&order).expect("a valid request");
+        assert_eq!(request.body_json(), order.body());
+    }
+
+    /// The client's fate rule decides UNKNOWN: a 409 in progress and a 5xx are
+    /// UNKNOWN, a 400 is a refusal.
+    #[test]
+    fn unknown_is_the_clients_submit_fate() {
+        let http = |status: u16, code: &str| TossError::Http {
+            op: stock_broker_toss::endpoint::Operation::CreateOrder,
+            status,
+            code: code.to_string(),
+            message: String::new(),
+            request_id: None,
+            data: None,
+        };
+        assert!(matches!(
+            fate::<String>(Err(http(409, "request-in-progress"))),
+            TossSend::Unknown { .. }
+        ));
+        assert!(matches!(
+            fate::<String>(Err(http(503, "internal-error"))),
+            TossSend::Unknown { .. }
+        ));
+        assert!(matches!(
+            fate::<String>(Err(http(400, "invalid-request"))),
+            TossSend::Refused { status: 400, .. }
+        ));
     }
 }
