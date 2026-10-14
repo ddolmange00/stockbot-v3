@@ -62,9 +62,6 @@ pub mod params {
     pub const ZONE_PPM: &str = "zone_ppm";
     /// The run of lower closes a T4 pressure bar ends (`anticipatory_confirm_bars`).
     pub const FALLING_CLOSES: &str = "falling_closes";
-    /// The governing ladder profile holds the entry (`entry_hold = ON` for the pair in the
-    /// market): 1, else 0; a package without the ladder grammar states none.
-    pub const ENTRY_HOLD: &str = "entry_hold";
     /// The rule's chase cap in bp (its entry archetype's `cap_bp`, 0 without one). The layer
     /// takes 0 for a resting limit's table, as the scan does.
     pub const CHASE_BP: &str = "chase_bp";

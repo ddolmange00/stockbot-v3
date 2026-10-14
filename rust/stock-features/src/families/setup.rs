@@ -23,10 +23,14 @@
 //! * `entry_chase_exceeded` — the subject's entry verdict (PB-MOM's for a momentum anchor, else the
 //!   setup kernel's) held the fire back for the chase cap (`chase_exceeded`). The timing kernel
 //!   records none.
-//! * `setup_hold_pressure` — the T4 entry hold (`setup_entry::hold_pressure`) on the trigger lane
-//!   since the session's open or ready. It applies only to a resting limit with the governing
-//!   profile's hold on (`params::ENTRY_HOLD` = 1); a package without the ladder grammar states
-//!   none and is false. The zone is `(X − H)·zone / cushion`; the RVOL floor is the definition's.
+//! * `setup_hold_pressure` — the T4 entry hold's pressure (`setup_entry::hold_pressure`) on the
+//!   trigger lane since the session's open or ready, for a resting limit (another timing is
+//!   false) whether or not the hold acts: the scan's `hold_verdict` computes it either way, and a
+//!   pressure on a fire the hold does not hold back is the `SETUP_PRESS` note (de, 2026-10-14).
+//!   Whether the hold acts (the governing profile's `entry_hold = ON`) and the RVOL floor are the
+//!   definition's. The zone is `(X − H)·zone / cushion` (`params::ZONE_PPM`: the governing
+//!   profile's, 10⁶ outside one); a package without the ladder grammar states none — its input
+//!   missing, as the scan gives no verdict there.
 //! * `setup_x_broken` — `setup_entry::x_broken` on the trigger lane since ready and D1. An M1 lane
 //!   reads as the M15 lane, then the M1 bars after its last.
 //!
@@ -466,7 +470,7 @@ pub(super) fn setup_hold_pressure(ctx: &Ctx<'_>, _: usize, subject: &Subject) ->
 fn hold_pressure(ctx: &Ctx<'_>, subject: &Subject) -> Result<Value, Gap> {
     let setup = context(subject)?;
     let timing = timing(&setup)?;
-    if timing != Timing::LimitAtLine || subject.params.get(params::ENTRY_HOLD) != Some(&1) {
+    if timing != Timing::LimitAtLine {
         return Ok(Value::Bool(false));
     }
     let scenario = scenario(subject)?;
@@ -845,10 +849,11 @@ mod tests {
         );
     }
 
-    /// The T4 hold presses on falling trigger closes in the zone over E, only with the profile's
-    /// hold on and only at the line.
+    /// The T4 hold presses on falling trigger closes in the zone over E at the line, whether or not
+    /// the hold acts (the definition's); another timing is false, a package stating no zone its
+    /// input missing.
     #[test]
-    fn the_entry_hold_presses_only_where_the_profile_holds() {
+    fn the_entry_hold_presses_at_the_line_whether_or_not_it_acts() {
         let mut sources = market(&["000001"]);
         sources.set_bars(
             MarketId::Kr,
@@ -856,20 +861,23 @@ mod tests {
             Timeframe::M15,
             today(15 * MIN, &[10_300, 10_200, 10_100]),
         );
-        let held = |hold: i64, setup: SetupContext| {
+        let held = |setup: SetupContext| {
             let mut subject = candidate("000001", setup);
-            subject.params.extend([
-                (params::ENTRY_HOLD, hold),
-                (params::ZONE_PPM, 1_000_000),
-                (params::FALLING_CLOSES, 2),
-            ]);
+            subject
+                .params
+                .extend([(params::ZONE_PPM, 1_000_000), (params::FALLING_CLOSES, 2)]);
             subject
         };
-        let subjects = [held(1, pull_limit()), held(0, pull_limit()), held(1, brk())];
+        let ladderless = candidate("000001", pull_limit());
+        let subjects = [held(pull_limit()), held(brk()), ladderless];
         let supplied = supply(sources, &["setup_hold_pressure"], &subjects);
         assert_eq!(
             truths(&supplied, "setup_hold_pressure", 3),
-            ok(&[true, false, false])
+            [
+                Ok(true),
+                Ok(false),
+                Err("INPUT_MISSING{input=package}".to_owned())
+            ]
         );
     }
 
