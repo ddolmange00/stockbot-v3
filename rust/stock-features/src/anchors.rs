@@ -91,16 +91,16 @@ pub mod params {
 /// a score runs on is the layer's (the support's, else the pair's, PB-BRK confirmed = PB-BRK-PB).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SetupContext {
-    /// The setup pair its structural scope names (`rule.pair_of_scope`), the timing the
-    /// support's when the scenario is a support's (TRADING-PIPELINE §7-3); `None` = no pair (a
-    /// PB-MOM candidate).
+    /// The setup pair its structural scope names (`rule.pair_of_scope`): the catalog code and the
+    /// pair's own timing; `None` = no pair (a PB-MOM candidate).
     pub pair: Option<(&'static str, Timing)>,
-    /// The pair's playbook (`playbook::of_pair` on the pair's own timing; PB-MOM for an
-    /// intraday-momentum package).
-    pub pair_playbook: Option<Playbook>,
-    /// The support scenario's playbook (`playbook::support_of`, a code this build knows); `None` =
-    /// the pair's own scenario, or a support of an unknown code (traded as the pair's).
-    pub support: Option<Playbook>,
+    /// The scope the pair is judged on: `D1` (`D1_SETUP_*`, `STRUCTURE.SETUPS`) or `M15`
+    /// (`M15_SETUP_*`, the session's `STRUCTURE.SETUPS_M15`).
+    pub scope: Timeframe,
+    /// The support scenario's playbook and timing (`playbook::support_of`, codes this build
+    /// knows); `None` = the pair's own scenario, or a support of an unknown code (traded as the
+    /// pair's).
+    pub support: Option<(Playbook, Timing)>,
     /// The scenario is a support's (`coordinates.support()`, whatever its code) — the judgment
     /// layer's `has_support`; the layer's own reads take [`SetupContext::support`].
     pub has_support: bool,
@@ -112,6 +112,25 @@ pub struct SetupContext {
     /// The timeframe the package binds its setup inputs at (`entry.price_tf`, else the trigger
     /// timeframe): the price lane.
     pub price_tf: Timeframe,
+}
+
+impl SetupContext {
+    /// The timing the candidate fires by: a support scenario's own (TRADING-PIPELINE §7-3), else
+    /// its pair's.
+    pub fn timing(&self) -> Option<Timing> {
+        self.support
+            .map(|(_, timing)| timing)
+            .or(self.pair.map(|(_, timing)| timing))
+    }
+
+    /// The pair's playbook (`playbook::of_pair` on the pair's own timing); PB-MOM for a momentum
+    /// anchor without a pair (the planner's `draft_playbook`).
+    pub fn pair_playbook(&self) -> Option<Playbook> {
+        match self.pair {
+            Some((setup, timing)) => stock_strategy::playbook::of_pair(setup, timing),
+            None => self.anchor_observed_ns.map(|_| Playbook::Mom),
+        }
+    }
 }
 
 /// A candidate's playbook score readings as the host gathers them (`plan::playbook_card`).

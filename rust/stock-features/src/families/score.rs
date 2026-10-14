@@ -26,8 +26,8 @@ fn playbook(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Result<Option<Playboo
     let Some(setup) = subject.setup else {
         return Ok(None);
     };
-    Ok(match (setup.support, setup.pair_playbook) {
-        (Some(support), _) => Some(support),
+    Ok(match (setup.support, setup.pair_playbook()) {
+        (Some((support, _)), _) => Some(support),
         (None, Some(Playbook::Brk)) if ctx.truth("after_breakout_now", i)? => Some(Playbook::BrkPb),
         (None, pair) => pair,
     })
@@ -133,16 +133,25 @@ mod tests {
     use crate::anchors::{ScoreInputs, SetupContext, Subject};
     use crate::{AsOf, FeatureLayer, Sources, Supply};
 
-    /// A candidate of `pair_playbook` (E 10,000, detected on day 5) with `score` readings.
-    fn candidate(instrument: &str, pair_playbook: Playbook, score: Option<ScoreInputs>) -> Subject {
+    /// PB-PULL's, PB-EVT's and PB-BRK's pairs.
+    const PULL: (&str, Timing) = ("C4_SUPPORT_ZONE", Timing::LimitAtLine);
+    const EVT: (&str, Timing) = ("F1_EPISODIC_PIVOT", Timing::OpenRange);
+    const BRK: (&str, Timing) = ("A2_BOX_BREAKOUT", Timing::LineCross);
+
+    /// A candidate of `pair` (E 10,000, detected on day 5) with `score` readings.
+    fn candidate(
+        instrument: &str,
+        pair: (&'static str, Timing),
+        score: Option<ScoreInputs>,
+    ) -> Subject {
         let mut subject = lot(0);
         subject.instrument = instrument.to_owned();
         subject.anchors.first_fill_ns = None;
         subject.anchors.entry_e = Some(p(10_000));
         subject.anchors.detected_ns = Some(5 * DAY);
         subject.setup = Some(SetupContext {
-            pair: Some(("C4_SUPPORT_ZONE", Timing::LimitAtLine)),
-            pair_playbook: Some(pair_playbook),
+            pair: Some(pair),
+            scope: Timeframe::D1,
             support: None,
             has_support: false,
             setup_v2: true,
@@ -225,9 +234,9 @@ mod tests {
         let mut held = lot(0);
         held.instrument = "000004".to_owned();
         let subjects = [
-            candidate("000001", Playbook::Pull, Some(inputs)),
-            candidate("000002", Playbook::Pull, None),
-            candidate("000003", Playbook::Evt, None),
+            candidate("000001", PULL, Some(inputs)),
+            candidate("000002", PULL, None),
+            candidate("000003", EVT, None),
             held,
         ];
         let supplied = supply(sources, &subjects);
@@ -279,8 +288,8 @@ mod tests {
         sources.set_bars(MarketId::Kr, "000001", Timeframe::D1, d1);
         sources.set_bars(MarketId::Kr, "000002", Timeframe::D1, flat_days(10, 9_800));
         let subjects = [
-            candidate("000001", Playbook::Brk, Some(inputs.clone())),
-            candidate("000002", Playbook::Brk, Some(inputs)),
+            candidate("000001", BRK, Some(inputs.clone())),
+            candidate("000002", BRK, Some(inputs)),
         ];
         let supplied = supply(sources, &subjects);
         let playbook = |i: usize| {
