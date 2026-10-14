@@ -20,6 +20,7 @@
 //! | `SHADOW_REPLAY_STATE` | a directory that does not exist yet: the fresh state |
 //! | `SHADOW_REPLAY_BASE` | instead of `SHADOW_REPLAY_STATE`, a prepared state directory (a copy, `scripts/research/replay_compare.py prepare`): opened as it is, after its two files are brought to this build's generations ("Inherited state") |
 //! | `SHADOW_REPLAY_ACTIVATE` | `1`: with `SHADOW_REPLAY_BASE`, the operator's packages are registered where not yet registered and the set activated over the base's active revision ("Inherited state") |
+//! | `SHADOW_REPLAY_RETIRE` | with `SHADOW_REPLAY_ACTIVATE`, `STRATEGY_ID,…` whose deployed member goes `RETIRED` ("Inherited state") |
 //! | `SHADOW_REPLAY_MIGRATE_ONLY` | `1`: with `SHADOW_REPLAY_BASE` and `SHADOW_REPLAY_FROM`, bring the two files to this build's generations and stop — the step a lot-memory conversion runs after |
 //! | `SHADOW_REPLAY_FROM` / `SHADOW_REPLAY_UNTIL` | RFC 3339 instants (the boot, the last step) |
 //! | `SHADOW_REPLAY_STEP_MS` | the scripted clock's step (default 1000) |
@@ -82,8 +83,10 @@
 //! version's open candidates (a strategy with an open lot is refused, as the
 //! deployment refuses it), the targets not yet registered are registered, and
 //! the active set — every member kept in its state, the targets `ACTIVE` —
-//! is activated against the active revision. No member is retired here: the
-//! deployment's retire list is not in the operator file.
+//! is activated against the active revision. The deployment's retire list is
+//! not in the operator file: `SHADOW_REPLAY_RETIRE=<strategy_id>,…` names it
+//! (`package-set.ps1 -Retire`) — a deployed member of a listed strategy that
+//! no target replaces goes `RETIRED`.
 //!
 //! # The observer
 //!
@@ -409,6 +412,13 @@ fn activate_base(state: &Path, from: i64) {
             report.closed
         );
     }
+    let retire: BTreeSet<String> = std::env::var("SHADOW_REPLAY_RETIRE")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .collect();
     let mut placed = BTreeSet::new();
     let mut tokens = Vec::new();
     for (strategy, member_state) in &current {
@@ -422,6 +432,7 @@ fn activate_base(state: &Path, from: i64) {
                     tokens.push(format!("{}=ACTIVE", target.package));
                 }
             }
+            None if retire.contains(id) => tokens.push(format!("{strategy}=RETIRED")),
             None => tokens.push(format!("{strategy}={member_state}")),
         }
     }
