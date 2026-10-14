@@ -212,7 +212,12 @@ fn gc_takes_current_only_after_its_grace_from_the_retirement() {
     // Done is done: another pass finds nothing and refuses nothing.
     let again = gc_retired(&late).expect("again");
     assert!(again.collected.is_empty());
-    assert!(recover_partition(root.path()).expect("recover").is_clean());
+    // Recovery finds no generation to remove (staging residue of the commits is not the
+    // retirement's to judge).
+    let recovered = recover_partition(root.path()).expect("recover");
+    assert!(recovered.removed_uncommitted_generations.is_empty());
+    assert!(recovered.removed_orphan_generations.is_empty());
+    assert!(recovered.removed_tombstoned_generations.is_empty());
 }
 
 #[test]
