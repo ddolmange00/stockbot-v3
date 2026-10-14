@@ -14,6 +14,7 @@ legacy = true
 
 [[reason]]
 code = "DETECTION_SUPERSEDED"
+same_as = "candidate:DETECTION_SUPERSEDED"
 ko = "더 새로운 감지로 대체 — 닫음"
 kind = "decision"
 severity = "info"
@@ -23,6 +24,7 @@ legacy = true
 
 [[reason]]
 code = "HORIZON_EXPIRED"
+same_as = "candidate:HORIZON_EXPIRED"
 ko = "시나리오 유효기간 지남 — 닫음"
 kind = "decision"
 severity = "info"
@@ -31,6 +33,7 @@ legacy = true
 
 [[reason]]
 code = "INTRADAY_SETUP_EXPIRED"
+same_as = "candidate:INTRADAY_SETUP_EXPIRED"
 ko = "장중 셋업 후보의 세션이 체결 없이 끝남 — 닫음"
 kind = "decision"
 severity = "info"
@@ -39,6 +42,7 @@ legacy = true
 
 [[reason]]
 code = "SUPERSEDED_BY_D1"
+same_as = "candidate:SUPERSEDED_BY_D1"
 ko = "그 세션의 일봉 판정이 같은 쌍을 냄 — 장중 후보를 닫음"
 kind = "decision"
 severity = "info"
@@ -125,6 +129,15 @@ kind = "record"
 severity = "info"
 measure = ["entry_funnel"]
 legacy = true
+
+[[reason]]
+code = "SCENARIO_STRENGTHENED"
+ko = "보유분의 존 돌파로 시나리오를 강화해 개정"
+detail = "존 개정 연결(zone_revision_link)의 강화 — 짝은 시나리오 약화"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+name_exempt = "de 판단 층 scenario 표 철자(10-14) — 짝 SCENARIO_WEAKENED 와 같은 이름 규칙"
 
 [[reason]]
 code = "SCENARIO_REVISION_REFUSED"
@@ -843,4 +856,14 @@ kind = "decision"
 severity = "info"
 measure = ["entry_funnel"]
 args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "STRUCTURE_LOST"
+same_as = "candidate:STRUCTURE_LOST"
+ko = "구조 이탈"
+detail = "후보가 종결됐다 — 발견이 기댄 구조가 사라짐"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
 legacy = true

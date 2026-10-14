@@ -96,3 +96,44 @@ severity = "warn"
 measure = ["entry_funnel", "ops_alert"]
 args = { intent = "text?" }
 legacy = true
+
+[[reason]]
+code = "DATA_NOT_READY"
+same_as = "no_trade:DATA_NOT_READY"
+ko = "데이터 준비 안 됨"
+detail = "결정 시각에 판단에 쓸 데이터가 늦거나 없거나 어긋났다"
+kind = "refuse"
+severity = "notice"
+measure = ["no_trade"]
+legacy = true
+
+[[reason]]
+code = "ENTRY_NOT_TRIGGERED"
+same_as = "no_trade:ENTRY_NOT_TRIGGERED"
+ko = "진입 조건 미충족"
+detail = "진입 조건이 끝내 서지 않았다 — 셋업이 셋업으로 남음"
+kind = "wait"
+severity = "info"
+measure = ["no_trade"]
+legacy = true
+
+[[reason]]
+code = "FAMILY_MISMATCH"
+same_as = "no_trade:FAMILY_MISMATCH"
+ko = "가격 행동 유형 불일치"
+detail = "후보가 이 패키지가 매매하는 가격 행동 유형이 아니었다"
+kind = "refuse"
+severity = "info"
+measure = ["no_trade"]
+legacy = true
+
+[[reason]]
+code = "THESIS_INVALIDATED"
+same_as = "no_trade:THESIS_INVALIDATED"
+ko = "진입 전 논지 무효"
+detail = "진입 전에 패키지의 무효 조건이 서서 후보가 닫혔다"
+kind = "refuse"
+severity = "notice"
+measure = ["no_trade"]
+family = "thesis_invalidated"
+legacy = true

@@ -6,6 +6,7 @@ ko = "후보 기계"
 
 [[reason]]
 code = "WATCH_BELOW_THRESHOLD"
+same_as = "gate:WATCH_BELOW_THRESHOLD"
 ko = "점수가 진입 문턱 아래 — 관찰 목록에 남아 다음 트리거에 다시 점수"
 kind = "record"
 severity = "info"
@@ -125,6 +126,7 @@ legacy = true
 
 [[reason]]
 code = "STRUCTURE_LOST"
+same_as = "scenario:STRUCTURE_LOST"
 ko = "구조 이탈"
 detail = "후보가 종결됐다 — 발견이 기댄 구조가 사라짐"
 kind = "decision"
@@ -167,4 +169,52 @@ detail = "후보가 종결됐다 — 진입한 포지션이 끝나 기회가 소
 kind = "decision"
 severity = "info"
 measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "DETECTION_SUPERSEDED"
+same_as = "scenario:DETECTION_SUPERSEDED"
+ko = "더 새로운 감지로 대체 — 닫음"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+family = "superseded"
+legacy = true
+
+[[reason]]
+code = "HORIZON_EXPIRED"
+same_as = "scenario:HORIZON_EXPIRED"
+ko = "시나리오 유효기간 지남 — 닫음"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "INTRADAY_SETUP_EXPIRED"
+same_as = "scenario:INTRADAY_SETUP_EXPIRED"
+ko = "장중 셋업 후보의 세션이 체결 없이 끝남 — 닫음"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+legacy = true
+
+[[reason]]
+code = "SUPERSEDED_BY_D1"
+same_as = "scenario:SUPERSEDED_BY_D1"
+ko = "그 세션의 일봉 판정이 같은 쌍을 냄 — 장중 후보를 닫음"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+family = "superseded"
+legacy = true
+
+[[reason]]
+code = "EXPIRED"
+same_as = "no_trade:EXPIRED"
+ko = "만료"
+detail = "진입 전에 후보의 유효기간이 끝났다"
+kind = "refuse"
+severity = "info"
+measure = ["no_trade"]
 legacy = true

@@ -344,10 +344,10 @@ COMPATIBLE_PREDECESSOR_YTD_MISSING,stock-host/src/surface_http/analysis/financia
 COMPATIBLE_PREDECESSOR_YTD_MISSING,stockbot/analysis/financial_comparison.py:118,code,desk:COMPATIBLE_PREDECESSOR_YTD_MISSING,
 COMPATIBLE_PREDECESSOR_YTD_MISSING,stockbot/markets/us/sources/sec_edgar_client.py:911,code,desk:COMPATIBLE_PREDECESSOR_YTD_MISSING,
 COMPATIBLE_PREDECESSOR_YTD_MISSING,stockbot/shared/contracts/company_analysis.py:478,code,desk:COMPATIBLE_PREDECESSOR_YTD_MISSING,
-COMPETING_OPPORTUNITY,stock-host/src/surface_http/runtime.rs:116,code,no_trade:COMPETING_OPPORTUNITY,
-COMPETING_OPPORTUNITY,stock-host/src/surface_http/runtime/attribution/kernel.rs:1641,code,no_trade:COMPETING_OPPORTUNITY,
-COMPETING_OPPORTUNITY,stock-runtime/src/no_trade.rs:184,code,no_trade:COMPETING_OPPORTUNITY,
-COMPETING_OPPORTUNITY,stock-runtime/src/no_trade.rs:225,code,no_trade:COMPETING_OPPORTUNITY,
+COMPETING_OPPORTUNITY,stock-host/src/surface_http/runtime.rs:116,code,arbitration:COMPETING_OPPORTUNITY|no_trade:COMPETING_OPPORTUNITY,
+COMPETING_OPPORTUNITY,stock-host/src/surface_http/runtime/attribution/kernel.rs:1641,code,arbitration:COMPETING_OPPORTUNITY|no_trade:COMPETING_OPPORTUNITY,
+COMPETING_OPPORTUNITY,stock-runtime/src/no_trade.rs:184,code,arbitration:COMPETING_OPPORTUNITY|no_trade:COMPETING_OPPORTUNITY,
+COMPETING_OPPORTUNITY,stock-runtime/src/no_trade.rs:225,code,arbitration:COMPETING_OPPORTUNITY|no_trade:COMPETING_OPPORTUNITY,
 COMPILE_PROBE,stock-strategy/src/invariants.rs:79,out_of_scope,,집행 방식 이름 · 컴파일 탐침 표지
 COMPILE_REFUSED,stock-host/src/packages.rs:433,code,ops:COMPILE_REFUSED,
 COMPLETE,stock-strategy/src/accumulate/tranche.rs:88,out_of_scope,,축적 판정 · 계획 · 태그 상태 — 상태
@@ -430,11 +430,11 @@ DATA_ERROR,stock-data/src/adjust/verdict.rs:52,code,lake:DATA_ERROR,
 DATA_ERROR,stock-domain/src/canonical/break_verdicts.rs:76,code,lake:DATA_ERROR,
 DATA_NOT_ACTIONABLE,stock-host/src/composition/manage.rs:766,code,exit:DATA_NOT_ACTIONABLE|gate:DATA_NOT_ACTIONABLE,
 DATA_NOT_ACTIONABLE,stock-host/src/composition/manage.rs:961,code,exit:DATA_NOT_ACTIONABLE|gate:DATA_NOT_ACTIONABLE,
-DATA_NOT_READY,stock-host/src/surface_http/runtime.rs:109,code,gate:DATA_NOT_READY|no_trade:DATA_NOT_READY,
-DATA_NOT_READY,stock-host/src/surface_http/runtime/attribution/kernel.rs:1634,code,gate:DATA_NOT_READY|no_trade:DATA_NOT_READY,
-DATA_NOT_READY,stock-runtime/src/no_trade.rs:162,code,gate:DATA_NOT_READY|no_trade:DATA_NOT_READY,
-DATA_NOT_READY,stock-runtime/src/no_trade.rs:218,code,gate:DATA_NOT_READY|no_trade:DATA_NOT_READY,
-DATA_NOT_READY,stockbot/learning/measurement/package_requirements.py:334,code,gate:DATA_NOT_READY|no_trade:DATA_NOT_READY,
+DATA_NOT_READY,stock-host/src/surface_http/runtime.rs:109,code,entry:DATA_NOT_READY|gate:DATA_NOT_READY|no_trade:DATA_NOT_READY,
+DATA_NOT_READY,stock-host/src/surface_http/runtime/attribution/kernel.rs:1634,code,entry:DATA_NOT_READY|gate:DATA_NOT_READY|no_trade:DATA_NOT_READY,
+DATA_NOT_READY,stock-runtime/src/no_trade.rs:162,code,entry:DATA_NOT_READY|gate:DATA_NOT_READY|no_trade:DATA_NOT_READY,
+DATA_NOT_READY,stock-runtime/src/no_trade.rs:218,code,entry:DATA_NOT_READY|gate:DATA_NOT_READY|no_trade:DATA_NOT_READY,
+DATA_NOT_READY,stockbot/learning/measurement/package_requirements.py:334,code,entry:DATA_NOT_READY|gate:DATA_NOT_READY|no_trade:DATA_NOT_READY,
 DATA_STALE,stock-host/src/surface_http/models.rs:249,code,desk:DATA_STALE,
 DATA_VALIDITY,stock-domain/src/scenario.rs:60,out_of_scope,,무효 종류 이름(가격 손절 · 자본 계획 · 데이터 유효성)
 DAYS_MISMATCH,stock-data/src/screen/setups.rs:849,code,feature:DAYS_MISMATCH,
@@ -465,7 +465,7 @@ DESK_PATTERN_NOT_CONFIGURED,stock-host/src/report/bundle/sources.rs:230,code,rep
 DESK_PATTERN_PACKAGES_UNREADABLE,stock-host/src/report/bundle/chart.rs:44,code,report:DESK_PATTERN_PACKAGES_UNREADABLE,
 DESK_PATTERN_SYMBOL,stock-host/src/report/bundle/chart.rs:42,code,report:DESK_PATTERN_SYMBOL,
 DETECTION_SESSION_END_PLUS_5_TRADING_DAYS,stock-host/src/surface_http/scenario.rs:1850,out_of_scope,,기준 · 출처 · 범위 라벨(어떻게 셌나)
-DETECTION_SUPERSEDED,stock-host/src/composition/discovery.rs:270,code,scenario:DETECTION_SUPERSEDED,
+DETECTION_SUPERSEDED,stock-host/src/composition/discovery.rs:270,code,candidate:DETECTION_SUPERSEDED|scenario:DETECTION_SUPERSEDED,
 DETECTOR_ERROR,stock-data/src/screen/setups.rs:853,code,feature:DETECTOR_ERROR,
 DEV_PROFILE_NO_VOLUME,stock-data/src/structure/intraday_bands.rs:212,code,feature:DEV_PROFILE_NO_VOLUME,
 DILUTION_EMPTY,stock-host/src/report/bundle/sections.rs:1834,code,report:DILUTION_EMPTY,
@@ -554,10 +554,10 @@ ENTRY_LATENCY,stock-host/src/runner_observations.rs:123,out_of_scope,,러너 관
 ENTRY_MISMATCH,stock-strategy/src/eval/mod.rs:723,code,scenario:ENTRY_MISMATCH,
 ENTRY_NEAR_CANDIDATE,python/stockbot_io/jobs/poll_adverse_disclosures.py:126,out_of_scope,,"실시간 수집 수요 이유 — 수집 우선순위 표지(de: 소유 = 수집, 범위 밖)"
 ENTRY_NOT_POSITIVE,stock-host/src/composition/score_geometry.rs:289,code,feature:ENTRY_NOT_POSITIVE,
-ENTRY_NOT_TRIGGERED,stock-host/src/surface_http/runtime.rs:111,code,no_trade:ENTRY_NOT_TRIGGERED,
-ENTRY_NOT_TRIGGERED,stock-host/src/surface_http/runtime/attribution/kernel.rs:1636,code,no_trade:ENTRY_NOT_TRIGGERED,
-ENTRY_NOT_TRIGGERED,stock-runtime/src/no_trade.rs:168,code,no_trade:ENTRY_NOT_TRIGGERED,
-ENTRY_NOT_TRIGGERED,stock-runtime/src/no_trade.rs:220,code,no_trade:ENTRY_NOT_TRIGGERED,
+ENTRY_NOT_TRIGGERED,stock-host/src/surface_http/runtime.rs:111,code,entry:ENTRY_NOT_TRIGGERED|no_trade:ENTRY_NOT_TRIGGERED,
+ENTRY_NOT_TRIGGERED,stock-host/src/surface_http/runtime/attribution/kernel.rs:1636,code,entry:ENTRY_NOT_TRIGGERED|no_trade:ENTRY_NOT_TRIGGERED,
+ENTRY_NOT_TRIGGERED,stock-runtime/src/no_trade.rs:168,code,entry:ENTRY_NOT_TRIGGERED|no_trade:ENTRY_NOT_TRIGGERED,
+ENTRY_NOT_TRIGGERED,stock-runtime/src/no_trade.rs:220,code,entry:ENTRY_NOT_TRIGGERED|no_trade:ENTRY_NOT_TRIGGERED,
 ENTRY_PAUSED,stock-host/src/surface_http/safety.rs:58,code,desk:ENTRY_PAUSED,
 ENTRY_REFUSED,stock-host/src/composition/manage.rs:1980,code,position:ENTRY_REFUSED,
 ENTRY_REFUSED_THIS_SESSION,stock-host/src/composition/runner.rs:494,code,gate:ENTRY_REFUSED_THIS_SESSION,
@@ -620,14 +620,14 @@ EXPECTED_BARS_UNKNOWN,stock-data/src/integrity.rs:100,code,lake:EXPECTED_BARS_UN
 EXPECTED_BARS_UNKNOWN,stockbot/shared/contracts/bar_integrity.py:99,code,lake:EXPECTED_BARS_UNKNOWN,
 EXPECTED_OPERAND,stock-strategy/src/eval/mod.rs:624,code,scenario:EXPECTED_OPERAND,
 EXPECTED_REVISION_MISMATCH,stock-surface/src/command.rs:633,code,desk:EXPECTED_REVISION_MISMATCH,
-EXPIRED,stock-host/src/report/queue.rs:119,code,desk:EXPIRED|no_trade:EXPIRED,
-EXPIRED,stock-host/src/surface_http/analysis/chart/patterns.rs:250,code,desk:EXPIRED|no_trade:EXPIRED,
-EXPIRED,stock-host/src/surface_http/analysis/chart/setups.rs:149,code,desk:EXPIRED|no_trade:EXPIRED,
-EXPIRED,stock-host/src/surface_http/analysis_request.rs:281,code,desk:EXPIRED|no_trade:EXPIRED,
-EXPIRED,stock-host/src/surface_http/runtime.rs:115,code,desk:EXPIRED|no_trade:EXPIRED,
-EXPIRED,stock-host/src/surface_http/runtime/attribution/kernel.rs:1640,code,desk:EXPIRED|no_trade:EXPIRED,
-EXPIRED,stock-runtime/src/no_trade.rs:181,code,desk:EXPIRED|no_trade:EXPIRED,
-EXPIRED,stock-runtime/src/no_trade.rs:224,code,desk:EXPIRED|no_trade:EXPIRED,
+EXPIRED,stock-host/src/report/queue.rs:119,code,candidate:EXPIRED|desk:EXPIRED|no_trade:EXPIRED,
+EXPIRED,stock-host/src/surface_http/analysis/chart/patterns.rs:250,code,candidate:EXPIRED|desk:EXPIRED|no_trade:EXPIRED,
+EXPIRED,stock-host/src/surface_http/analysis/chart/setups.rs:149,code,candidate:EXPIRED|desk:EXPIRED|no_trade:EXPIRED,
+EXPIRED,stock-host/src/surface_http/analysis_request.rs:281,code,candidate:EXPIRED|desk:EXPIRED|no_trade:EXPIRED,
+EXPIRED,stock-host/src/surface_http/runtime.rs:115,code,candidate:EXPIRED|desk:EXPIRED|no_trade:EXPIRED,
+EXPIRED,stock-host/src/surface_http/runtime/attribution/kernel.rs:1640,code,candidate:EXPIRED|desk:EXPIRED|no_trade:EXPIRED,
+EXPIRED,stock-runtime/src/no_trade.rs:181,code,candidate:EXPIRED|desk:EXPIRED|no_trade:EXPIRED,
+EXPIRED,stock-runtime/src/no_trade.rs:224,code,candidate:EXPIRED|desk:EXPIRED|no_trade:EXPIRED,
 EXPIRED_DRAFT,stock-host/src/composition/plan.rs:2681,code,gate:EXPIRED_DRAFT,
 EXPIRY_NOT_AFTER_CREATION,stock-strategy/src/lifecycle/scenario.rs:147,code,scenario:EXPIRY_NOT_AFTER_CREATION,
 EXPORT_MARK,stock-host/src/surface_http/discover.rs:789,out_of_scope,,출처 · 반올림 · 기준 · 정렬 라벨
@@ -674,10 +674,10 @@ FAILED_TO_EXECUTE_PROTECTION,stock-host/src/composition/manage.rs:896,code,gate:
 FAILED_TO_EXECUTE_PROTECTION,stock-host/src/composition/manage.rs:988,code,gate:FAILED_TO_EXECUTE_PROTECTION,
 FAILING,stock-stream/src/live/store.rs:157,out_of_scope,,실시간 감시 상태 — 상태
 FALLBACK_PROTECTION,stock-domain/src/time.rs:189,out_of_scope,,마감 시한 종류 · 놓침 정책 이름
-FAMILY_MISMATCH,stock-host/src/surface_http/runtime.rs:110,code,no_trade:FAMILY_MISMATCH,
-FAMILY_MISMATCH,stock-host/src/surface_http/runtime/attribution/kernel.rs:1635,code,no_trade:FAMILY_MISMATCH,
-FAMILY_MISMATCH,stock-runtime/src/no_trade.rs:165,code,no_trade:FAMILY_MISMATCH,
-FAMILY_MISMATCH,stock-runtime/src/no_trade.rs:219,code,no_trade:FAMILY_MISMATCH,
+FAMILY_MISMATCH,stock-host/src/surface_http/runtime.rs:110,code,entry:FAMILY_MISMATCH|no_trade:FAMILY_MISMATCH,
+FAMILY_MISMATCH,stock-host/src/surface_http/runtime/attribution/kernel.rs:1635,code,entry:FAMILY_MISMATCH|no_trade:FAMILY_MISMATCH,
+FAMILY_MISMATCH,stock-runtime/src/no_trade.rs:165,code,entry:FAMILY_MISMATCH|no_trade:FAMILY_MISMATCH,
+FAMILY_MISMATCH,stock-runtime/src/no_trade.rs:219,code,entry:FAMILY_MISMATCH|no_trade:FAMILY_MISMATCH,
 FAMILY_NOT_ELIGIBLE,stock-host/src/surface_http/symbol_plan.rs:2520,code,desk:FAMILY_NOT_ELIGIBLE,
 FAMILY_REFUSED,stock-host/src/composition/discovery.rs:2285,code,scenario:FAMILY_REFUSED,
 FAMILY_REGRESSION,stock-host/src/composition/scan.rs:602,code,scan:FAMILY_REGRESSION,
@@ -854,8 +854,8 @@ HOLDING_LIMIT,stock-strategy/src/policy_params.rs:738,code,pm:HOLDING_LIMIT,
 HOLDOUT,stock-runtime/src/trial.rs:1193,out_of_scope,,연구 자료 역할 · 봉 상태 · 라벨 결과 이름
 HOLD_LOT_UNKNOWN,stock-host/src/composition/runner.rs:9173,code,ops:HOLD_LOT_UNKNOWN,
 HORIZON_CLOSE,stock-host/src/composition/valuation.rs:1010,out_of_scope,,앞날 라벨 결정 갈래(미체결 · 기간 끝 종가) — 라벨
-HORIZON_EXPIRED,stock-host/src/composition/discovery.rs:271,code,scenario:HORIZON_EXPIRED,
-HORIZON_EXPIRED,stock-host/src/surface_http/runtime.rs:99,code,scenario:HORIZON_EXPIRED,
+HORIZON_EXPIRED,stock-host/src/composition/discovery.rs:271,code,candidate:HORIZON_EXPIRED|scenario:HORIZON_EXPIRED,
+HORIZON_EXPIRED,stock-host/src/surface_http/runtime.rs:99,code,candidate:HORIZON_EXPIRED|scenario:HORIZON_EXPIRED,
 HORIZON_MISMATCH,stock-host/src/composition/scan.rs:597,code,scenario:HORIZON_MISMATCH,
 HORIZON_MISMATCH,stock-strategy/src/lifecycle/scenario.rs:143,code,scenario:HORIZON_MISMATCH,
 HORIZON_SCORES,stock-host/src/surface_http/outlook.rs:430,out_of_scope,,전망 원천 · 시나리오 상태 · 패턴 결론 — 상태
@@ -926,7 +926,7 @@ INSUFFICIENT_SAMPLE,stockbot/surface/desk_sections/common.py:55,out_of_scope,,�
 INTERIOR_BAR_MISSING,stock-data/src/integrity.rs:91,code,lake:INTERIOR_BAR_MISSING,
 INTERIOR_BAR_MISSING,stockbot/shared/contracts/bar_integrity.py:90,code,lake:INTERIOR_BAR_MISSING,
 INTRADAY_SEED_FAILED,stock-host/src/composition/runner.rs:6385,code,ops:INTRADAY_SEED_FAILED,
-INTRADAY_SETUP_EXPIRED,stock-host/src/composition/discovery.rs:273,code,scenario:INTRADAY_SETUP_EXPIRED,
+INTRADAY_SETUP_EXPIRED,stock-host/src/composition/discovery.rs:273,code,candidate:INTRADAY_SETUP_EXPIRED|scenario:INTRADAY_SETUP_EXPIRED,
 INTRADAY_VOLUME_PARTIAL,stock-host/src/composition/derive.rs:549,code,feature:INTRADAY_VOLUME_PARTIAL,
 INTRA_ERROR,stock-host/src/composition/derive.rs:4080,code,feature:INTRA_ERROR,
 INVALIDATED,stock-data/src/screen/setups.rs:3636,out_of_scope,,셋업 백테스트 결과 · 갭 · 블록 상태 — 상태
@@ -2205,7 +2205,7 @@ STRATEGY_NOTE_CAP,stockbot/analysis/knowledge_base.py:411,code,desk:STRATEGY_NOT
 STREAMING,stock-host/src/supervisor/health.rs:320,out_of_scope,,감독 · 수집기 · 브로커 조회 상태 낱말 — 상태
 STRUCTURAL_INVALIDATION_V1,stock-strategy/src/registry/policy.rs:1425,out_of_scope,,정책 · 공장 · 셋업 판 식별자
 STRUCTURAL_SCOPE,stock-host/src/surface_http/runtime/attribution.rs:544,out_of_scope,,출처 · 반올림 · 기준 · 정렬 라벨
-STRUCTURE_LOST,stock-host/src/surface_http/runtime.rs:100,code,candidate:STRUCTURE_LOST,
+STRUCTURE_LOST,stock-host/src/surface_http/runtime.rs:100,code,candidate:STRUCTURE_LOST|scenario:STRUCTURE_LOST,
 STRUCTURE_NOT_FORMED,stock-data/src/screen/setups.rs:852,code,feature:STRUCTURE_NOT_FORMED,
 SUBMITTED,stock-execution/src/order.rs:330,code,exec:SUBMITTED,
 SUBMITTED,stock-execution/src/order.rs:373,code,exec:SUBMITTED,
@@ -2216,7 +2216,7 @@ SUB_MIN_MEMBERS,stockbot/market_data/breadth_internals.py:62,code,feature:SUB_MI
 SUCCEEDED,stock-domain/src/sqlite/research.rs:625,out_of_scope,,연구 시도 상태 — 상태
 SUE_FALLBACK_ONLY,stock-data/src/screen/inputs.rs:76,code,feature:SUE_FALLBACK_ONLY,
 SUPERSEDED,stock-host/src/surface_http/runtime.rs:104,code,candidate:SUPERSEDED,
-SUPERSEDED_BY_D1,stock-host/src/composition/discovery.rs:275,code,scenario:SUPERSEDED_BY_D1,
+SUPERSEDED_BY_D1,stock-host/src/composition/discovery.rs:275,code,candidate:SUPERSEDED_BY_D1|scenario:SUPERSEDED_BY_D1,
 SUPPORT_TOO_RECENT,stock-data/src/screen/setups.rs:940,code,feature:SUPPORT_TOO_RECENT,
 SUPPORT_ZONE_INCONSISTENT,stock-strategy/src/lifecycle/factory.rs:582,code,scenario:SUPPORT_ZONE_INCONSISTENT,
 SURPRISE_NOT_PRODUCED,stock-host/src/report/bundle/sections.rs:509,code,report:SURPRISE_NOT_PRODUCED,
@@ -2246,13 +2246,13 @@ TARGET_WEIGHT_WITH_R_UNIT_FIELD,stock-strategy/src/error.rs:419,code,ops:TARGET_
 TERMINAL_CONTRADICTION,stock-execution/src/reconcile.rs:228,code,reconcile:TERMINAL_CONTRADICTION,
 THEME_SOURCE_MISSING,stock-data/src/screen/inputs.rs:62,code,feature:THEME_SOURCE_MISSING,
 THESIS_BREAK,stock-strategy/src/policy_params.rs:740,out_of_scope,,패키지 청산 우선순위 단 이름(작성 어휘)
-THESIS_INVALIDATED,stock-host/src/composition/manage.rs:1115,code,exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
-THESIS_INVALIDATED,stock-host/src/surface_http/runtime.rs:102,code,exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
-THESIS_INVALIDATED,stock-host/src/surface_http/runtime.rs:117,code,exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
-THESIS_INVALIDATED,stock-host/src/surface_http/runtime/attribution/kernel.rs:383,code,exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
-THESIS_INVALIDATED,stock-host/src/surface_http/runtime/attribution/kernel.rs:1642,code,exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
-THESIS_INVALIDATED,stock-runtime/src/no_trade.rs:194,code,exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
-THESIS_INVALIDATED,stock-runtime/src/no_trade.rs:226,code,exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
+THESIS_INVALIDATED,stock-host/src/composition/manage.rs:1115,code,entry:THESIS_INVALIDATED|exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
+THESIS_INVALIDATED,stock-host/src/surface_http/runtime.rs:102,code,entry:THESIS_INVALIDATED|exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
+THESIS_INVALIDATED,stock-host/src/surface_http/runtime.rs:117,code,entry:THESIS_INVALIDATED|exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
+THESIS_INVALIDATED,stock-host/src/surface_http/runtime/attribution/kernel.rs:383,code,entry:THESIS_INVALIDATED|exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
+THESIS_INVALIDATED,stock-host/src/surface_http/runtime/attribution/kernel.rs:1642,code,entry:THESIS_INVALIDATED|exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
+THESIS_INVALIDATED,stock-runtime/src/no_trade.rs:194,code,entry:THESIS_INVALIDATED|exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
+THESIS_INVALIDATED,stock-runtime/src/no_trade.rs:226,code,entry:THESIS_INVALIDATED|exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
 THESIS_INVALIDATED_BELOW_ANCHOR,stock-host/src/surface_http/symbol_plan.rs:4901,code,desk:THESIS_INVALIDATED_BELOW_ANCHOR,
 THIN_FLOAT_GAP_RISK,stockbot/analysis/horizon_scoring.py:441,code,desk:THIN_FLOAT_GAP_RISK,
 TIERS_CODE_UNKNOWN,stock-host/src/composition/score_geometry.rs:213,code,feature:TIERS_CODE_UNKNOWN,
@@ -2432,7 +2432,7 @@ WARN,stock-runtime/src/sla.rs:430,out_of_scope,,성능 지표 이름 · 측정 �
 WARN,stock-runtime/src/sla.rs:443,out_of_scope,,성능 지표 이름 · 측정 상태
 WARRANT,stock-migrate/src/us_history.rs:84,out_of_scope,,미장 증권 종류 이름(이관에서 빼는 종류)
 WATCH,stock-host/src/surface_http/runtime.rs:96,out_of_scope,,뉴스 반응 표지 · 패턴 · 진입 상태 — 상태
-WATCH_BELOW_THRESHOLD,stock-host/src/composition/plan.rs:539,code,candidate:WATCH_BELOW_THRESHOLD,
+WATCH_BELOW_THRESHOLD,stock-host/src/composition/plan.rs:539,code,candidate:WATCH_BELOW_THRESHOLD|gate:WATCH_BELOW_THRESHOLD,
 WATCH_INVALIDATED,stock-data/src/screen/setups.rs:3633,out_of_scope,,셋업 백테스트 결과 · 갭 · 블록 상태 — 상태
 WATCH_IS_ENTRY_STATE,stock-host/src/surface_http/runtime/measure.rs:745,code,desk:WATCH_IS_ENTRY_STATE,
 WATCH_OPEN,stock-data/src/screen/setups.rs:3634,out_of_scope,,셋업 백테스트 결과 · 갭 · 블록 상태 — 상태

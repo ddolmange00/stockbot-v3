@@ -394,6 +394,7 @@ legacy = true
 
 [[reason]]
 code = "INSTRUMENT_TAKEN"
+same_as = "arbitration:INSTRUMENT_TAKEN"
 ko = "같은 묶음에서 먼저 배정된 종목"
 kind = "refuse"
 severity = "info"
@@ -971,4 +972,14 @@ kind = "refuse"
 severity = "notice"
 measure = ["no_trade", "entry_funnel", "data_health"]
 args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "WATCH_BELOW_THRESHOLD"
+same_as = "candidate:WATCH_BELOW_THRESHOLD"
+ko = "점수가 진입 문턱 아래 — 관찰 목록에 남아 다음 트리거에 다시 점수"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+args = { marker = "text?" }
 legacy = true

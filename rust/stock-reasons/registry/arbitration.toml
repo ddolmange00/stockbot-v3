@@ -78,3 +78,23 @@ kind = "record"
 severity = "info"
 measure = ["entry_funnel"]
 legacy = true
+
+[[reason]]
+code = "COMPETING_OPPORTUNITY"
+same_as = "no_trade:COMPETING_OPPORTUNITY"
+ko = "다른 기회에 밀림"
+detail = "자본이 앞 순위의 다른 후보에게 갔다"
+kind = "refuse"
+severity = "info"
+measure = ["no_trade"]
+legacy = true
+
+[[reason]]
+code = "INSTRUMENT_TAKEN"
+same_as = "gate:INSTRUMENT_TAKEN"
+ko = "같은 묶음에서 먼저 배정된 종목"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+legacy = true

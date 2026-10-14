@@ -17,6 +17,7 @@ legacy = true
 
 [[reason]]
 code = "FAMILY_MISMATCH"
+same_as = "entry:FAMILY_MISMATCH"
 ko = "가격 행동 유형 불일치"
 detail = "후보가 이 패키지가 매매하는 가격 행동 유형이 아니었다"
 kind = "refuse"
@@ -26,6 +27,7 @@ legacy = true
 
 [[reason]]
 code = "ENTRY_NOT_TRIGGERED"
+same_as = "entry:ENTRY_NOT_TRIGGERED"
 ko = "진입 조건 미충족"
 detail = "진입 조건이 끝내 서지 않았다 — 셋업이 셋업으로 남음"
 kind = "wait"
@@ -75,6 +77,7 @@ legacy = true
 
 [[reason]]
 code = "COMPETING_OPPORTUNITY"
+same_as = "arbitration:COMPETING_OPPORTUNITY"
 ko = "다른 기회에 밀림"
 detail = "자본이 앞 순위의 다른 후보에게 갔다"
 kind = "refuse"
