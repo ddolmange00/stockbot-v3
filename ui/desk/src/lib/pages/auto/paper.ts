@@ -425,7 +425,8 @@ function parseVenue(value: unknown, path: string): VenueBlock {
   };
 }
 
-function parseBrokerCash(value: unknown, path: string): BrokerCash | null {
+/** `broker_cash`(execd 가 러너에 게시한 브로커 현금) — 모의 · 실거래 모델이 같은 모양(서버 `broker_cash_of`). */
+export function parseBrokerCash(value: unknown, path: string): BrokerCash | null {
   if (value === null) return null;
   const o = obj(value, path);
   return {

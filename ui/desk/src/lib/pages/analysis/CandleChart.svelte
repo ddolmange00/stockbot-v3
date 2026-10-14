@@ -23,6 +23,14 @@
     tone: 'wait' | 'stop' | 'runner';
   }
 
+  /** 주문 창의 선(§9-6 D8 가) — 값은 창의 칸, 차트는 그리고 끌기만 넘긴다. limit = 지정가 · stop = 손절 · tp = 익절. */
+  export interface OrderLine {
+    key: string;
+    price: number;
+    title: string;
+    tone: 'limit' | 'stop' | 'tp';
+  }
+
   /** 봉 위 핀(공시 등) — 날짜(거래일)로 붙는다. */
   export interface Mark {
     id: string;
@@ -88,6 +96,7 @@
     createChart,
     createSeriesMarkers,
     type CandlestickData,
+    type ChartOptions,
     type HistogramData,
     type IChartApi,
     type IPriceLine,
@@ -139,6 +148,8 @@
     onmark,
     onbreak,
     onolder,
+    orderLines = [],
+    onorderline,
   }: {
     bars: readonly Bar[];
     levels?: readonly Level[];
@@ -188,7 +199,18 @@
     onbreak?: (mark: BreakMark) => void;
     /** 보는 범위가 왼쪽 끝(첫 봉 근처)에 닿으면 — 지난 봉을 더 받을 수 있는 쪽(분봉)이 준다. 받아 붙인 봉 앞으로 보던 자리는 그대로. */
     onolder?: () => void;
+    /**
+     * 주문 창의 선(지정가 · 손절 · 익절 — STAGE-BOUNDARIES §9-6 D8 가). 값은 부모(창의 칸) 것: 차트는 그리고, 끌면 손 아래 가격을
+     * `onorderline(key, price)` 로 넘긴다(부모가 시장 자릿수로 맞춰 칸과 선을 함께 바꾼다). 끄는 동안 차트 이동 · 확대는 멈춘다.
+     */
+    orderLines?: readonly OrderLine[];
+    onorderline?: (key: string, price: number) => void;
   } = $props();
+
+  /** 주문 선을 잡는 거리(px) — 선 위아래. */
+  const ORDER_GRAB = 6;
+  let orderPriceLines: IPriceLine[] = [];
+  let dragKey: string | null = null;
 
   /** 왼쪽 끝에서 이만큼 봉 안쪽에 들어오면 지난 쪽을 청한다. */
   const OLDER_EDGE = 10;
@@ -897,9 +919,63 @@
     // 두 번 누르기 = 처음 범위(마지막 initialSpan 봉).
     const reset = () => interactive && showLast(initialSpan);
     box.addEventListener('dblclick', reset);
+    // 주문 선 끌기(§9-6 D8 가) — 손 가까이(ORDER_GRAB) 선이 있으면 차트의 끌기보다 먼저 잡는다(캡처 단계).
+    const localY = (e: PointerEvent) => e.clientY - box.getBoundingClientRect().top;
+    const nearLine = (y: number): string | null => {
+      if (!candles || !onorderline) return null;
+      let best: string | null = null;
+      let gap = ORDER_GRAB + 1;
+      for (const l of orderLines) {
+        const ly = candles.priceToCoordinate(l.price);
+        if (ly !== null && Math.abs(ly - y) < gap) {
+          gap = Math.abs(ly - y);
+          best = l.key;
+        }
+      }
+      return best;
+    };
+    let held: Pick<ChartOptions, 'handleScroll' | 'handleScale'> | null = null;
+    const down = (e: PointerEvent) => {
+      const key = nearLine(localY(e));
+      if (!key || !chart) return;
+      dragKey = key;
+      e.stopPropagation();
+      e.preventDefault();
+      box.setPointerCapture(e.pointerId);
+      const o = chart.options();
+      held = { handleScroll: o.handleScroll, handleScale: o.handleScale };
+      chart.applyOptions({ handleScroll: false, handleScale: false });
+    };
+    const move = (e: PointerEvent) => {
+      const y = localY(e);
+      if (dragKey) {
+        e.stopPropagation();
+        const p = candles?.coordinateToPrice(y);
+        if (p !== null && p !== undefined && Number.isFinite(p)) onorderline?.(dragKey, p);
+        return;
+      }
+      if (orderLines.length) box.style.cursor = nearLine(y) ? 'ns-resize' : '';
+    };
+    const up = (e: PointerEvent) => {
+      if (!dragKey) return;
+      dragKey = null;
+      if (box.hasPointerCapture(e.pointerId)) box.releasePointerCapture(e.pointerId);
+      if (held && chart) chart.applyOptions(held);
+      held = null;
+    };
+    box.addEventListener('pointerdown', down, true);
+    box.addEventListener('pointermove', move, true);
+    box.addEventListener('pointerup', up, true);
+    box.addEventListener('pointercancel', up, true);
     applyData();
+    applyOrderLines();
     return () => {
       box.removeEventListener('dblclick', reset);
+      box.removeEventListener('pointerdown', down, true);
+      box.removeEventListener('pointermove', move, true);
+      box.removeEventListener('pointerup', up, true);
+      box.removeEventListener('pointercancel', up, true);
+      orderPriceLines = [];
       ro.disconnect();
       chart?.remove();
       chart = null;
@@ -913,6 +989,28 @@
       rsiSeries = null;
       macdSeries = [];
     };
+  });
+
+  /** 주문 선 — 지정가 = 글자색 실선, 손절 = 경고색 점선, 익절 = 흐린 점선(축 표지에 이름 · 값). */
+  function applyOrderLines(): void {
+    if (!candles || !palette) return;
+    for (const l of orderPriceLines) candles.removePriceLine(l);
+    const c = palette;
+    orderPriceLines = orderLines.map((l) =>
+      candles!.createPriceLine({
+        price: l.price,
+        color: l.tone === 'stop' ? c.crit : l.tone === 'tp' ? c.ink2 : c.ink,
+        lineWidth: 2,
+        lineStyle: l.tone === 'limit' ? LineStyle.Solid : LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: l.title,
+      }),
+    );
+  }
+
+  $effect(() => {
+    void orderLines;
+    applyOrderLines();
   });
 
   $effect(() => {

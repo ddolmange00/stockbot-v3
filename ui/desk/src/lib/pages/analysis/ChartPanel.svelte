@@ -41,6 +41,7 @@
   import type { BreakMark, StructureZone } from '../../data/instrument';
   import { kstShort, priceText } from './view';
   import { mergeNearLevels } from './chartBudget';
+  import { orderDraft } from './orderDraft.svelte';
 
   let {
     env,
@@ -460,6 +461,8 @@
         {onlevel}
         {onmark}
         onolder={data.has_older === true ? loadOlder : undefined}
+        orderLines={orderDraft.linesFor(data.market, data.symbol)}
+        onorderline={(key, price) => orderDraft.drag(key, price)}
       >
         {#snippet legend(index)}
           {#each legendRows(ov, enabled, index, MA_UNIT[data.tf] ?? '봉', focusKey) as row (row.key)}
