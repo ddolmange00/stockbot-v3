@@ -122,6 +122,14 @@ pub struct RelationEdge {
     pub share_basis: Option<String>,
     /// The disclosure's own words about it (US first party: the sentence or table row).
     pub quote: Option<String>,
+    /// How its name was attached when the tagged fact names no one (`SAME_FILING_PERCENT_MATCH`:
+    /// another sentence of the same filing states the same share with the name).
+    pub named_by: Option<String>,
+    /// That sentence.
+    pub naming_quote: Option<String>,
+    /// The group it is one of, when the filing states only the group's share: (count, share as
+    /// printed, `REVENUE` · `PURCHASES`).
+    pub group: Option<(u64, String, String)>,
     /// The period the edge is stated for.
     pub period: String,
     /// The filing (DART receipt number, SEC accession).
@@ -495,6 +503,16 @@ fn edge_of(row: &RelationRow<'_>, attrs: &Value, available: i64) -> Option<Relat
             None
         }
     };
+    let named_by = text(&attrs["named_by"]);
+    let naming_quote = text(&attrs["naming_quote"]);
+    let group = match (
+        attrs["group"]["count"].as_u64(),
+        text(&attrs["group"]["share"]),
+        text(&attrs["group"]["share_basis"]),
+    ) {
+        (Some(count), Some(share), Some(basis)) => Some((count, share, basis)),
+        _ => None,
+    };
     let (name, filing, stated_on, ticker, share_pct, share_basis, quote, attribution) =
         match row.source_id {
             s if s == stock_analysis::relations_kr::SOURCE_ID => (
@@ -575,6 +593,9 @@ fn edge_of(row: &RelationRow<'_>, attrs: &Value, available: i64) -> Option<Relat
         share_pct,
         share_basis,
         quote,
+        named_by,
+        naming_quote,
+        group,
         period: row.period.to_owned(),
         filing: filing?,
         stated_on: stated_on?,

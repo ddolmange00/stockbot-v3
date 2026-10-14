@@ -29,6 +29,20 @@
 //!   when the filer has exactly one; two filers = ambiguous, none = `name:<as written>`. An
 //!   anonymous party is `anonymous:<filer cik>/<member>`. The filer itself is not its own
 //!   counterparty.
+//! * Naming (`named_by` = [`NAMED_BY`], lead 2026-10-15 — it links two statements of the same
+//!   filing, it invents nothing): the fetcher also keeps the filing's sentences that state a share
+//!   and speak of a customer or supplier ([`statements`]). An anonymous party's tagged share that
+//!   they state — the same printed number, the fiscal year when the sentence names years — with
+//!   exactly one name (a defined term, `Walmart, Inc. (“Walmart”), accounted for 24.2%`, or the
+//!   subject right before the verb when the sentence speaks of a customer or supplier or the name
+//!   is an SEC filer's — never a region's share that happens to equal it — and never in a
+//!   `respectively` sentence) is that name (`evidence` `NAMING_SENTENCE`), both sentences quoted;
+//!   several names leave it anonymous with them listed. A group's tagged share
+//!   that a sentence names as a list of exactly its count of parties (`three largest customers,
+//!   Walmart, Target, and Amazon, … accounted for approximately 42%`) is an edge to each, without
+//!   a weight (`evidence` `GROUP_NAMING_SENTENCE`) — the group's share stays whole in
+//!   `attrs.group`, never split. The filing's direct claims (`evidence` `TABLE_ROW` · `MEMBER`)
+//!   come first.
 //! * One edge per filer instrument, kind, counterparty and period (`source_edge_id`
 //!   `<accession>:<instrument>:<kind>:<period>:<dst>`), every fact of it in `attrs.locators`.
 //! * Observation only (weight 0): no selection, sizing or score reads it.
@@ -50,7 +64,7 @@ use crate::segments_kr::printed;
 pub const SOURCE_ID: &str = "sec_xbrl_concentration";
 
 /// The rules' revision.
-pub const PARSER_REVISION: &str = "sec-xbrl-concentration.2026-10-15.1";
+pub const PARSER_REVISION: &str = "sec-xbrl-concentration.2026-10-15.2";
 
 /// The commit's writer.
 pub const WRITER_ID: &str = "stock_analysis_customers_us";
@@ -107,37 +121,7 @@ fn floor_boundary(text: &str, at: usize) -> usize {
 pub fn sentence(before: &str, fact: &str, after: &str) -> String {
     let text = format!("{before} \u{27e6}{fact}\u{27e7} {after}");
     let at = before.len();
-    let mut starts = vec![0];
-    for (i, c) in text.char_indices() {
-        if !matches!(c, '.' | ';' | ':') {
-            continue;
-        }
-        let rest = &text[i + 1..];
-        let gap = rest.len() - rest.trim_start().len();
-        if gap == 0 {
-            continue;
-        }
-        let Some(next) = rest[gap..].chars().next() else {
-            continue;
-        };
-        if !(next.is_ascii_uppercase() || matches!(next, '(' | '\u{201c}' | '"')) {
-            continue;
-        }
-        if c == '.' {
-            let word_start = text[..i]
-                .char_indices()
-                .rev()
-                .find(|(_, ch)| !(ch.is_ascii_alphabetic() || *ch == '.'))
-                .map_or(0, |(j, ch)| j + ch.len_utf8());
-            let word = &text[word_start..i];
-            if !word.is_empty()
-                && (word.len() == 1 || ABBREVIATIONS.contains(&word.to_ascii_lowercase().as_str()))
-            {
-                continue;
-            }
-        }
-        starts.push(i + 1 + gap);
-    }
+    let starts = boundaries(&text);
     let begin = starts
         .iter()
         .copied()
@@ -708,9 +692,656 @@ fn row_label(fact: &Value) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
+/// What a relation's own share is of.
+fn own_basis(kind: &str) -> &'static str {
+    if kind == "CUSTOMER" {
+        "REVENUE"
+    } else {
+        "PURCHASES"
+    }
+}
+
+/// A fact as `attrs.locators` keeps it.
+fn locator(f: &Value) -> Value {
+    json!({
+        "concept": f["concept"],
+        "type": f["type"],
+        "benchmark": f["benchmark"],
+        "basis": basis(f["benchmark"].as_str()),
+        "other": f["other"],
+        "text": f["text"],
+        "percent": percent(f).map(|(raw, scale)| decimal(raw, scale)),
+        "quote": f["quote"],
+        "row": f["row"],
+    })
+}
+
+/// A fact's own words: its sentence, or its table row's cells.
+fn fact_words(f: &Value) -> Option<String> {
+    f["quote"].as_str().map(str::to_owned).or_else(|| {
+        f["row"].as_array().map(|cells| {
+            cells
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" | ")
+        })
+    })
+}
+
+// ── naming (SAME_FILING_PERCENT_MATCH) ────────────────────────────────────────────────────────
+
+/// The `named_by` of an edge whose name another statement of the same filing gives.
+pub const NAMED_BY: &str = "SAME_FILING_PERCENT_MATCH";
+
+/// The statements kept a filing at most.
+pub const STATEMENT_LIMIT: usize = 200;
+
+/// Words a statement about a customer or supplier has.
+const CUES: [&str; 10] = [
+    "customer",
+    "client",
+    "accounted for",
+    "represented",
+    "sales to",
+    "revenue from",
+    "revenues from",
+    "supplier",
+    "vendor",
+    "purchases from",
+];
+
+/// Words that make a sentence's subject a party (not a region or a product line).
+const PARTY_CUES: [&str; 8] = [
+    "customer",
+    "client",
+    "supplier",
+    "vendor",
+    "manufacturer",
+    "distributor",
+    "sales to",
+    "purchases from",
+];
+
+/// The verbs that state a share.
+const VERBS: [&str; 4] = ["accounted for", "represented", "comprised", "amounted to"];
+
+/// What may stand between the verb and the share.
+const APPROXIMATELY: [&str; 2] = ["approximately ", "about "];
+
+/// Corporate suffixes a name's run of capitalized words may end with.
+const SUFFIXES: [&str; 20] = [
+    "inc.",
+    "inc",
+    "corp.",
+    "corp",
+    "co.",
+    "ltd.",
+    "ltd",
+    "llc",
+    "l.p.",
+    "lp",
+    "plc",
+    "n.v.",
+    "s.a.",
+    "ag",
+    "se",
+    "limited",
+    "corporation",
+    "company",
+    "incorporated",
+    "co",
+];
+
+static HEADER: LazyLock<Regex> = LazyLock::new(|| re(r"(?is)<ix:header>.*?</ix:header>"));
+static HAS_PERCENT: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)[0-9]\s?(?:%|percent)"));
+static DEFINED: LazyLock<Regex> =
+    LazyLock::new(|| re("\\(\\s*(?:the\\s+)?[\u{201c}\"]([^\u{201d}\"]{1,40})[\u{201d}\"]\\s*\\)"));
+static GROUP_PHRASE: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"(?i)\b(two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|[0-9]{1,2})\s+(?:largest|biggest|top|major)\s+(?:[a-z]+\s+)?customers\b",
+    )
+});
+static LIST_SPLIT: LazyLock<Regex> = LazyLock::new(|| re(r",|\band\b"));
+static ITEM_CUT: LazyLock<Regex> = LazyLock::new(|| re(r"\s+(?:at|with)\s+|\$|[0-9]"));
+
+/// A count in words or digits (`three`, `10`).
+fn number_word(word: &str) -> Option<usize> {
+    let numbers = [
+        "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+    ];
+    let lower = word.to_ascii_lowercase();
+    numbers
+        .iter()
+        .position(|n| *n == lower)
+        .map(|i| i + 2)
+        .or_else(|| {
+            (!lower.is_empty() && lower.len() <= 2 && lower.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| lower.parse().ok())
+                .flatten()
+        })
+}
+
+/// The starts of `text`'s sentences (0 first): after a `.` `;` `:` followed by white space and
+/// an upper-case letter, `(` or a quote — the `.` not ending an abbreviation or a single letter.
+fn boundaries(text: &str) -> Vec<usize> {
+    let mut starts = vec![0];
+    for (i, c) in text.char_indices() {
+        if !matches!(c, '.' | ';' | ':') {
+            continue;
+        }
+        let rest = &text[i + 1..];
+        let gap = rest.len() - rest.trim_start().len();
+        if gap == 0 {
+            continue;
+        }
+        let Some(next) = rest[gap..].chars().next() else {
+            continue;
+        };
+        if !(next.is_ascii_uppercase() || matches!(next, '(' | '\u{201c}' | '"')) {
+            continue;
+        }
+        if c == '.' {
+            let word_start = text[..i]
+                .char_indices()
+                .rev()
+                .find(|(_, ch)| !(ch.is_ascii_alphabetic() || *ch == '.'))
+                .map_or(0, |(j, ch)| j + ch.len_utf8());
+            let word = &text[word_start..i];
+            if !word.is_empty()
+                && (word.len() == 1 || ABBREVIATIONS.contains(&word.to_ascii_lowercase().as_str()))
+            {
+                continue;
+            }
+        }
+        starts.push(i + 1 + gap);
+    }
+    starts
+}
+
+/// The sentences of a document set (outside the inline XBRL header) that state a share and
+/// speak of a customer or supplier, each once, at most [`STATEMENT_LIMIT`] — what the naming
+/// reads ([`drafts`]); the fetcher keeps them beside the tagged facts.
+pub fn statements(document: &str) -> Vec<String> {
+    let text = plain(&HEADER.replace_all(document, " "));
+    let mut starts = boundaries(&text);
+    starts.push(text.len());
+    let mut out: Vec<String> = Vec::new();
+    for pair in starts.windows(2) {
+        let s = text[pair[0]..pair[1]].trim();
+        if s.is_empty() || !HAS_PERCENT.is_match(s) {
+            continue;
+        }
+        let low = s.to_ascii_lowercase();
+        if !CUES.iter().any(|c| low.contains(c)) || out.iter().any(|o| o == s) {
+            continue;
+        }
+        out.push(s.to_owned());
+        if out.len() >= STATEMENT_LIMIT {
+            break;
+        }
+    }
+    out
+}
+
+/// `printed` at `at` of `s` as a whole number followed by `%` or `percent`: the end, or `None`.
+fn percent_at(s: &str, printed: &str, at: usize) -> Option<usize> {
+    if s[..at]
+        .chars()
+        .next_back()
+        .is_some_and(|p| p.is_ascii_digit() || p == '.')
+    {
+        return None;
+    }
+    let end = at + printed.len();
+    let rest = s.get(end..)?;
+    let gap = rest.len() - rest.trim_start_matches(' ').len();
+    let tail = &rest[gap..];
+    if tail.starts_with('%') {
+        return Some(end + gap + 1);
+    }
+    tail.get(..7)
+        .filter(|t| t.eq_ignore_ascii_case("percent"))
+        .map(|_| end + gap + 7)
+}
+
+/// `s` states `printed` as a share.
+fn percent_in(s: &str, printed: &str) -> bool {
+    !printed.is_empty()
+        && s.match_indices(printed)
+            .any(|(at, _)| percent_at(s, printed, at).is_some())
+}
+
+/// The years `s` names (four digits, 19xx or 20xx, not inside a longer number).
+fn years_in(s: &str) -> Vec<i32> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        let run = &s[start..i];
+        if run.len() == 4 && (run.starts_with("19") || run.starts_with("20")) {
+            if let Ok(year) = run.parse() {
+                out.push(year);
+            }
+        }
+    }
+    out
+}
+
+/// `s` names no year, or the fiscal year of `period` (`YYYY-MM-DD` end; a year ending in
+/// January or February may be named by the year before).
+fn year_fits(s: &str, period: &str) -> bool {
+    let years = years_in(s);
+    if years.is_empty() {
+        return true;
+    }
+    let (Some(year), Some(month)) = (
+        period.get(..4).and_then(|y| y.parse::<i32>().ok()),
+        period.get(5..7).and_then(|m| m.parse::<u32>().ok()),
+    ) else {
+        return false;
+    };
+    years.contains(&year) || (month <= 2 && years.contains(&(year - 1)))
+}
+
+/// At `at` of `s`: an optional comma, a verb ([`VERBS`]), an optional `approximately` or
+/// `about`, then `printed` as a share.
+fn verb_then(s: &str, at: usize, printed: &str) -> bool {
+    let rest = &s[at..];
+    let rest = rest
+        .strip_prefix(',')
+        .unwrap_or(rest)
+        .trim_start_matches(' ');
+    for verb in VERBS {
+        let head = format!("{verb} ");
+        if rest
+            .get(..head.len())
+            .is_some_and(|h| h.eq_ignore_ascii_case(&head))
+        {
+            let mut tail = &rest[head.len()..];
+            for a in APPROXIMATELY {
+                if tail
+                    .get(..a.len())
+                    .is_some_and(|h| h.eq_ignore_ascii_case(a))
+                {
+                    tail = &tail[a.len()..];
+                    break;
+                }
+            }
+            return tail.starts_with(printed) && percent_at(tail, printed, 0).is_some();
+        }
+    }
+    false
+}
+
+/// The run of capitalized words (and corporate suffixes) of `s` ending at `at`.
+fn name_before(s: &str, at: usize) -> String {
+    let mut run: Vec<&str> = Vec::new();
+    for w in s[..at].trim_end().split(' ').rev() {
+        let bare = w.trim_end_matches(',');
+        let Some(first) = bare.chars().next() else {
+            break;
+        };
+        if first.is_ascii_uppercase() || SUFFIXES.contains(&bare.to_ascii_lowercase().as_str()) {
+            run.push(w);
+        } else {
+            break;
+        }
+    }
+    run.reverse();
+    run.join(" ").trim_end_matches(',').trim().to_owned()
+}
+
+/// `name`'s words name one party.
+fn is_named(name: &str) -> bool {
+    let words: Vec<String> = name.split_whitespace().map(str::to_owned).collect();
+    !words.is_empty() && matches!(classify(&words), Party::Named(_))
+}
+
+/// The names `s` gives one party with the share `printed`, each with whether a defined term gives
+/// it: a defined term (`Walmart, Inc. (“Walmart”), accounted for 24.2%`), or a subject right
+/// before the verb (`Apple accounted for 22%`) — never in a `respectively` sentence, never two
+/// subjects joined by `and`.
+pub fn single_names(s: &str, printed: &str) -> Vec<(String, bool)> {
+    let mut out: Vec<(String, bool)> = Vec::new();
+    for d in DEFINED.captures_iter(s) {
+        let Some(whole) = d.get(0) else {
+            continue;
+        };
+        if !verb_then(s, whole.end(), printed) {
+            continue;
+        }
+        let before = name_before(s, whole.start());
+        let name = if before.is_empty() {
+            d[1].trim().to_owned()
+        } else {
+            before
+        };
+        if is_named(&name) {
+            out.push((name, true));
+        }
+    }
+    let low = s.to_ascii_lowercase();
+    if !low.contains("respectively") {
+        for verb in VERBS {
+            let needle = format!(" {verb} ");
+            for (at, _) in low.match_indices(&needle) {
+                if !verb_then(s, at + 1, printed) {
+                    continue;
+                }
+                let prefix = s[..at].trim_end();
+                if prefix.ends_with(')') {
+                    continue;
+                }
+                let before = prefix.trim_end_matches(',');
+                let name = name_before(before, before.len());
+                let head = before
+                    .strip_suffix(name.as_str())
+                    .unwrap_or(before)
+                    .trim_end();
+                if is_named(&name)
+                    && !head.to_ascii_lowercase().ends_with(" and")
+                    && !out.iter().any(|(n, _)| *n == name)
+                {
+                    out.push((name, false));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The names `s` gives the `count` parties of a group with the share `printed`: the list after
+/// `<count> largest customers` (in parentheses or between commas) and before the verb and the
+/// share — exactly `count` names, each one party, or none.
+pub fn group_names(s: &str, printed: &str, count: usize) -> Vec<Vec<String>> {
+    let low = s.to_ascii_lowercase();
+    let mut out = Vec::new();
+    for g in GROUP_PHRASE.captures_iter(s) {
+        let (Some(whole), Some(n)) = (g.get(0), g.get(1).and_then(|n| number_word(n.as_str())))
+        else {
+            continue;
+        };
+        if n != count {
+            continue;
+        }
+        let mut cut: Option<usize> = None;
+        for verb in VERBS {
+            let needle = format!(" {verb} ");
+            if let Some(at) = low[whole.end()..]
+                .match_indices(&needle)
+                .map(|(i, _)| whole.end() + i)
+                .find(|at| verb_then(s, at + 1, printed))
+            {
+                cut = Some(cut.map_or(at, |c| c.min(at)));
+            }
+        }
+        let Some(cut) = cut else {
+            continue;
+        };
+        let segment = s[whole.end()..cut].replace(['(', ')'], ",");
+        let names: Vec<String> = LIST_SPLIT
+            .split(&segment)
+            .filter_map(|item| {
+                let item = ITEM_CUT
+                    .split(item.trim())
+                    .next()
+                    .unwrap_or_default()
+                    .trim();
+                (item.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                    && item.split_whitespace().count() <= 6
+                    && is_named(item))
+                .then(|| item.to_owned())
+            })
+            .collect();
+        if names.len() == count {
+            out.push(names);
+        }
+    }
+    out
+}
+
+/// What a filing's statements name for one tagged share.
+enum Naming {
+    /// Nothing.
+    None,
+    /// One name, and the sentence that gives it.
+    One(String, String),
+    /// Several — none is chosen.
+    Several(Vec<String>),
+}
+
+/// The statements of the same filing stating `printed` for `period`.
+fn pool<'a>(statements: &'a [&'a str], printed: &str, period: &str) -> Vec<&'a str> {
+    statements
+        .iter()
+        .copied()
+        .filter(|s| percent_in(s, printed) && year_fits(s, period))
+        .collect()
+}
+
+/// The one party `statements` name with the share `printed` of `period` (module doc): a defined
+/// term's name, or a subject's when the sentence speaks of a customer or supplier
+/// ([`PARTY_CUES`]) or the name is an SEC filer's — never a region's or product line's share
+/// that happens to equal it.
+fn name_one(statements: &[&str], printed: &str, period: &str, registry: &Registry) -> Naming {
+    let mut names: Vec<(String, String)> = Vec::new();
+    for s in pool(statements, printed, period) {
+        let low = s.to_ascii_lowercase();
+        let party_sentence = PARTY_CUES.iter().any(|c| low.contains(c));
+        for (name, defined) in single_names(s, printed) {
+            let party =
+                defined || party_sentence || matches!(registry.resolve(&name), Resolved::Filer(..));
+            if party && !names.iter().any(|(n, _)| name_key(n) == name_key(&name)) {
+                names.push((name, s.to_owned()));
+            }
+        }
+    }
+    match names.len() {
+        0 => Naming::None,
+        1 => {
+            let (name, sentence) = names.remove(0);
+            Naming::One(name, sentence)
+        }
+        _ => Naming::Several(names.into_iter().map(|(n, _)| n).collect()),
+    }
+}
+
+/// The one list of `count` parties `statements` name with the share `printed` of `period`,
+/// and the sentence; `Err(lists)` when several differ.
+fn name_group(
+    statements: &[&str],
+    printed: &str,
+    period: &str,
+    count: usize,
+) -> std::result::Result<Option<(Vec<String>, String)>, usize> {
+    let mut lists: Vec<(Vec<String>, String)> = Vec::new();
+    for s in pool(statements, printed, period) {
+        for names in group_names(s, printed, count) {
+            let keys: Vec<String> = names.iter().map(|n| name_key(n)).collect();
+            if !lists
+                .iter()
+                .any(|(l, _)| l.iter().map(|n| name_key(n)).collect::<Vec<_>>() == keys)
+            {
+                lists.push((names, s.to_owned()));
+            }
+        }
+    }
+    match lists.len() {
+        0 => Ok(None),
+        1 => Ok(lists.pop()),
+        n => Err(n),
+    }
+}
+
+// ── edges ────────────────────────────────────────────────────────────────────────────────────
+
+/// The filing a kept 10-K's edges come from.
+struct Filing<'a> {
+    accession: &'a str,
+    form: &'a str,
+    filed: String,
+    accepted: Option<&'a str>,
+    available_at_ns: i64,
+    ingested_at_ns: i64,
+}
+
+/// One edge before its drafts.
+struct Edge {
+    kind: &'static str,
+    period: String,
+    party: Party,
+    member: String,
+    evidence: &'static str,
+    weight: Option<(i64, u8)>,
+    source_kind: Option<String>,
+    locators: Vec<Value>,
+    /// Attributes of how it was named (`named_by`, `naming_quote`, `naming`, `group`).
+    extra: serde_json::Map<String, Value>,
+}
+
+/// What [`push_edge`] did.
+enum Pushed {
+    /// Its drafts were made.
+    Made,
+    /// The counterparty is the filer.
+    Own,
+    /// The same kind, period and counterparty already has an edge.
+    Taken,
+}
+
+/// Pushes `edge`'s drafts (one per instrument of `filer`) onto `out` (module doc).
+fn push_edge(
+    out: &mut Vec<RelationDraft>,
+    taken: &mut std::collections::HashSet<String>,
+    filer: &Filer,
+    registry: &Registry,
+    filing: &Filing<'_>,
+    edge: Edge,
+) -> Pushed {
+    let member_local = edge
+        .member
+        .split_once(':')
+        .map_or(edge.member.as_str(), |(_, l)| l)
+        .to_owned();
+    let (as_written, anonymous) = match &edge.party {
+        Party::Named(name) => (name.clone(), false),
+        Party::Anonymous(name) => (name.clone(), true),
+        Party::Group => return Pushed::Taken,
+    };
+    let (dst_node, dst_cik, dst_instruments, status, reason) = if anonymous {
+        (
+            format!("anonymous:{}/{member_local}", filer.cik),
+            None,
+            Vec::new(),
+            "ANONYMOUS",
+            Some("공시가 이름을 밝히지 않았다".to_owned()),
+        )
+    } else {
+        match registry.resolve(&as_written) {
+            Resolved::Filer(cik, _) if cik == filer.cik => return Pushed::Own,
+            Resolved::Filer(cik, instruments) => {
+                let status = match instruments.len() {
+                    0 => "FILER_UNLISTED",
+                    1 => "LISTED",
+                    _ => "LISTED_SHARE_CLASSES",
+                };
+                (format!("sec:{cik}"), Some(cik), instruments, status, None)
+            }
+            Resolved::Ambiguous => (
+                format!("name:{as_written}"),
+                None,
+                Vec::new(),
+                "AMBIGUOUS",
+                Some("같은 정규화 이름의 SEC 제출사가 둘 이상 — 고르지 않는다".to_owned()),
+            ),
+            Resolved::Unknown => (
+                format!("name:{as_written}"),
+                None,
+                Vec::new(),
+                "NOT_IN_REGISTRY",
+                Some(
+                    "SEC 종목 목록에 정확히 같은 이름이 없다(미국 비상장·해외·표기 차이)"
+                        .to_owned(),
+                ),
+            ),
+        }
+    };
+    if !taken.insert(format!("{}|{}|{dst_node}", edge.kind, edge.period)) {
+        return Pushed::Taken;
+    }
+    let mut attrs = json!({
+        "basis": "XBRL_CONCENTRATION",
+        "provenance": "DISCLOSURE",
+        "disclosed_by": format!("sec:{}", filer.cik),
+        "filing": {
+            "market": "US",
+            "accession": filing.accession,
+            "form": filing.form,
+            "filed": filing.filed,
+            "accepted": filing.accepted,
+        },
+        "counterparty_as_written": as_written,
+        "member": edge.member,
+        "evidence": edge.evidence,
+        "resolution": {
+            "status": status,
+            "cik": dst_cik,
+            "tickers": dst_cik.map(|cik| registry.tickers(cik)),
+            "reason": reason,
+        },
+        "weight_unit": edge.weight.map(|_| "PERCENT"),
+        "share_basis": edge.weight.map(|_| own_basis(edge.kind)),
+        "locators": edge.locators,
+        "parser_revision": PARSER_REVISION,
+    });
+    if let Some(map) = attrs.as_object_mut() {
+        map.extend(edge.extra);
+    }
+    let attrs = attrs.to_string();
+    let dst_instrument = (dst_instruments.len() == 1).then(|| dst_instruments[0].clone());
+    for instrument in &filer.instruments {
+        out.push(RelationDraft {
+            source_id: SOURCE_ID,
+            source_edge_id: format!(
+                "{}:{instrument}:{}:{}:{dst_node}",
+                filing.accession, edge.kind, edge.period
+            ),
+            relation_kind: edge.kind,
+            source_relation_kind: edge.source_kind.clone(),
+            src_node: format!("sec:{}", filer.cik),
+            src_instrument_id: Some(instrument.clone()),
+            dst_node: dst_node.clone(),
+            dst_instrument_id: dst_instrument.clone(),
+            period: edge.period.clone(),
+            weight: edge.weight,
+            available_at_ns: Some(filing.available_at_ns),
+            available_date: None,
+            availability_policy: "EXACT",
+            ingested_at_ns: filing.ingested_at_ns,
+            attrs_json: attrs.clone(),
+        });
+    }
+    Pushed::Made
+}
+
 /// The edges of one kept 10-K (`record` = the `tenk_` entry's JSON: `accession`, `form`,
-/// `filed`, `accepted`, `customer_facts`) for each instrument of `filer`, and the facts not
-/// made into an edge, by why.
+/// `filed`, `accepted`, `customer_facts`, `customer_statements`) for each instrument of `filer`
+/// (module doc), and the facts not made into an edge, by why. An anonymous party's tagged share
+/// that one other statement of the filing names (the same printed share, the fiscal year when
+/// it says one) is that name (`named_by` = [`NAMED_BY`], both statements quoted); several names
+/// leave it anonymous with them. A group whose share one statement names as a list of exactly
+/// its count of parties is an edge to each, without a weight — the group's share stays whole in
+/// `attrs.group`. The filing's own direct claims come first: a name never takes a counterparty
+/// and period a direct claim has.
 pub fn drafts(
     record: &Value,
     filer: &Filer,
@@ -733,23 +1364,33 @@ pub fn drafts(
         *skipped.entry("RECORD").or_default() += 1;
         return (out, skipped);
     };
-    let available_at_ns = field("accepted")
-        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
-        .and_then(|t| t.timestamp_nanos_opt())
-        .unwrap_or_else(|| day_after_ns(filed_on));
-    let form = field("form").unwrap_or("10-K");
-    // Each counterparty's facts of each period and kind, in document order.
+    let filing = Filing {
+        accession,
+        form: field("form").unwrap_or("10-K"),
+        filed: crate::time::date_label(filed_on),
+        accepted: field("accepted"),
+        available_at_ns: field("accepted")
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            .and_then(|t| t.timestamp_nanos_opt())
+            .unwrap_or_else(|| day_after_ns(filed_on)),
+        ingested_at_ns,
+    };
+    let statements: Vec<&str> = record["customer_statements"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    // Each counterparty's facts of each period and kind, in document order; the groups apart.
     let mut claims: Vec<Claim<'_>> = Vec::new();
+    let mut groups: Vec<Claim<'_>> = Vec::new();
     for fact in record["customer_facts"].as_array().into_iter().flatten() {
         let Some(member) = fact["member"].as_str() else {
             *skipped.entry("RECORD").or_default() += 1;
             continue;
         };
         let label = row_label(fact);
-        if party(member, label) == Party::Group {
-            *skipped.entry("GROUP").or_default() += 1;
-            continue;
-        }
+        let group = party(member, label) == Party::Group;
         let words = format!(
             "{} {}",
             member_words(member).join(" "),
@@ -768,12 +1409,16 @@ pub fn drafts(
             *skipped.entry("PERIOD").or_default() += 1;
             continue;
         };
-        match claims
+        if group {
+            *skipped.entry("GROUP").or_default() += 1;
+        }
+        let into = if group { &mut groups } else { &mut claims };
+        match into
             .iter_mut()
             .find(|c| c.kind == kind && c.member == member && c.period == period)
         {
             Some(claim) => claim.facts.push(fact),
-            None => claims.push(Claim {
+            None => into.push(Claim {
                 kind,
                 member,
                 period: period.to_owned(),
@@ -781,144 +1426,131 @@ pub fn drafts(
             }),
         }
     }
-    let member_local = |member: &str| member.split_once(':').map_or(member, |(_, l)| l).to_owned();
+    // (rank, edge): the filing's direct claims, then those another statement names.
+    let mut edges: Vec<(u8, Edge)> = Vec::new();
     for claim in claims {
-        // The name a table row gives, else the member's.
         let label = claim.facts.iter().copied().find_map(row_label);
-        let party = party(claim.member, label);
-        let (as_written, evidence) = match &party {
-            Party::Named(name) | Party::Anonymous(name) => (
-                name.clone(),
-                if label.is_some() {
-                    "TABLE_ROW"
-                } else {
-                    "MEMBER"
-                },
-            ),
-            Party::Group => continue,
-        };
-        let (dst_node, dst_cik, dst_instruments, status, reason) = match &party {
-            Party::Anonymous(_) => (
-                format!("anonymous:{}/{}", filer.cik, member_local(claim.member)),
-                None,
-                Vec::new(),
-                "ANONYMOUS",
-                Some("공시가 이름을 밝히지 않았다".to_owned()),
-            ),
-            _ => match registry.resolve(&as_written) {
-                Resolved::Filer(cik, _) if cik == filer.cik => {
-                    *skipped.entry("OWN").or_default() += claim.facts.len();
-                    continue;
-                }
-                Resolved::Filer(cik, instruments) => {
-                    let status = match instruments.len() {
-                        0 => "FILER_UNLISTED",
-                        1 => "LISTED",
-                        _ => "LISTED_SHARE_CLASSES",
-                    };
-                    (format!("sec:{cik}"), Some(cik), instruments, status, None)
-                }
-                Resolved::Ambiguous => (
-                    format!("name:{as_written}"),
-                    None,
-                    Vec::new(),
-                    "AMBIGUOUS",
-                    Some("같은 정규화 이름의 SEC 제출사가 둘 이상 — 고르지 않는다".to_owned()),
-                ),
-                Resolved::Unknown => (
-                    format!("name:{as_written}"),
-                    None,
-                    Vec::new(),
-                    "NOT_IN_REGISTRY",
-                    Some(
-                        "SEC 종목 목록에 정확히 같은 이름이 없다(미국 비상장·해외·표기 차이)"
-                            .to_owned(),
-                    ),
-                ),
-            },
-        };
-        let own_basis = if claim.kind == "CUSTOMER" {
-            "REVENUE"
-        } else {
-            "PURCHASES"
-        };
+        let mut found = party(claim.member, label);
         // The weight: the relation's own benchmark, a fact without other dimensions first.
         let weight_fact = claim
             .facts
             .iter()
             .copied()
-            .filter(|f| basis(f["benchmark"].as_str()) == own_basis)
+            .filter(|f| basis(f["benchmark"].as_str()) == own_basis(claim.kind))
             .min_by_key(|f| f["other"].as_array().map_or(0, Vec::len));
         let weight = weight_fact.and_then(percent);
         if weight_fact.is_some() && weight.is_none() {
             *skipped.entry("NOT_A_NUMBER").or_default() += 1;
         }
-        let locators: Vec<Value> = claim
+        let mut evidence = if label.is_some() {
+            "TABLE_ROW"
+        } else {
+            "MEMBER"
+        };
+        let mut extra = serde_json::Map::new();
+        let mut rank = 0;
+        if matches!(found, Party::Anonymous(_))
+            && let Some(printed) = weight_fact.and_then(|f| f["text"].as_str())
+        {
+            match name_one(&statements, printed, &claim.period, registry) {
+                Naming::None => {}
+                Naming::One(name, sentence) => {
+                    found = Party::Named(name);
+                    evidence = "NAMING_SENTENCE";
+                    rank = 1;
+                    extra.insert("named_by".into(), json!(NAMED_BY));
+                    extra.insert("naming_quote".into(), json!(sentence));
+                }
+                Naming::Several(candidates) => {
+                    *skipped.entry("NAMING_AMBIGUOUS").or_default() += 1;
+                    extra.insert(
+                        "naming".into(),
+                        json!({"status": "AMBIGUOUS", "candidates": candidates}),
+                    );
+                }
+            }
+        }
+        edges.push((
+            rank,
+            Edge {
+                kind: claim.kind,
+                period: claim.period,
+                party: found,
+                member: claim.member.to_owned(),
+                evidence,
+                weight,
+                source_kind: claim.facts[0]["type"].as_str().map(str::to_owned),
+                locators: claim.facts.iter().copied().map(locator).collect(),
+                extra,
+            },
+        ));
+    }
+    // A group's share that one statement names as a list of its parties: an edge to each.
+    for group in groups {
+        let Some(fact) = group
             .facts
             .iter()
-            .map(|f| {
-                json!({
-                    "concept": f["concept"],
-                    "type": f["type"],
-                    "benchmark": f["benchmark"],
-                    "basis": basis(f["benchmark"].as_str()),
-                    "other": f["other"],
-                    "text": f["text"],
-                    "percent": percent(f).map(|(raw, scale)| decimal(raw, scale)),
-                    "quote": f["quote"],
-                    "row": f["row"],
-                })
-            })
-            .collect();
-        let attrs = json!({
-            "basis": "XBRL_CONCENTRATION",
-            "provenance": "DISCLOSURE",
-            "disclosed_by": format!("sec:{}", filer.cik),
-            "filing": {
-                "market": "US",
-                "accession": accession,
-                "form": form,
-                "filed": crate::time::date_label(filed_on),
-                "accepted": field("accepted"),
-            },
-            "counterparty_as_written": as_written,
-            "member": claim.member,
-            "evidence": evidence,
-            "resolution": {
-                "status": status,
-                "cik": dst_cik,
-                "tickers": dst_cik.map(|cik| registry.tickers(cik)),
-                "reason": reason,
-            },
-            "weight_unit": weight.map(|_| "PERCENT"),
-            "share_basis": weight.map(|_| own_basis),
-            "locators": locators,
-            "parser_revision": PARSER_REVISION,
-        })
-        .to_string();
-        let dst_instrument = (dst_instruments.len() == 1).then(|| dst_instruments[0].clone());
-        let source_kind = claim.facts[0]["type"].as_str().map(str::to_owned);
-        for instrument in &filer.instruments {
-            out.push(RelationDraft {
-                source_id: SOURCE_ID,
-                source_edge_id: format!(
-                    "{accession}:{instrument}:{}:{}:{dst_node}",
-                    claim.kind, claim.period
-                ),
-                relation_kind: claim.kind,
-                source_relation_kind: source_kind.clone(),
-                src_node: format!("sec:{}", filer.cik),
-                src_instrument_id: Some(instrument.clone()),
-                dst_node: dst_node.clone(),
-                dst_instrument_id: dst_instrument.clone(),
-                period: claim.period.clone(),
-                weight,
-                available_at_ns: Some(available_at_ns),
-                available_date: None,
-                availability_policy: "EXACT",
-                ingested_at_ns,
-                attrs_json: attrs.clone(),
-            });
+            .copied()
+            .find(|f| basis(f["benchmark"].as_str()) == own_basis(group.kind))
+        else {
+            continue;
+        };
+        let (Some(printed), Some(share)) = (fact["text"].as_str(), percent(fact)) else {
+            continue;
+        };
+        let label = row_label(fact);
+        let Some(count) = member_words(group.member)
+            .iter()
+            .map(String::as_str)
+            .chain(label.unwrap_or_default().split_whitespace())
+            .find_map(number_word)
+        else {
+            continue;
+        };
+        match name_group(&statements, printed, &group.period, count) {
+            Ok(None) => {}
+            Err(_) => *skipped.entry("GROUP_NAMING_AMBIGUOUS").or_default() += 1,
+            Ok(Some((names, sentence))) => {
+                for name in names {
+                    let mut extra = serde_json::Map::new();
+                    extra.insert("named_by".into(), json!(NAMED_BY));
+                    extra.insert("naming_quote".into(), json!(sentence));
+                    extra.insert(
+                        "group".into(),
+                        json!({
+                            "member": group.member,
+                            "count": count,
+                            "share": decimal(share.0, share.1),
+                            "share_basis": own_basis(group.kind),
+                            "quote": fact_words(fact),
+                        }),
+                    );
+                    edges.push((
+                        2,
+                        Edge {
+                            kind: group.kind,
+                            period: group.period.clone(),
+                            party: Party::Named(name),
+                            member: group.member.to_owned(),
+                            evidence: "GROUP_NAMING_SENTENCE",
+                            weight: None,
+                            source_kind: fact["type"].as_str().map(str::to_owned),
+                            locators: vec![locator(fact)],
+                            extra,
+                        },
+                    ));
+                }
+            }
+        }
+    }
+    edges.sort_by_key(|(rank, _)| *rank);
+    let mut taken = std::collections::HashSet::new();
+    for (_, edge) in edges {
+        let facts = edge.locators.len();
+        match push_edge(&mut out, &mut taken, filer, registry, &filing, edge) {
+            Pushed::Made => {}
+            Pushed::Own => *skipped.entry("OWN").or_default() += facts,
+            Pushed::Taken => *skipped.entry("TAKEN").or_default() += facts,
         }
     }
     (out, skipped)
