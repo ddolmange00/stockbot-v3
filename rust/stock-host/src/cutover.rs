@@ -437,6 +437,13 @@ impl Deployment {
         self.kind == ServiceKind::Execd && self.manifest.credentials.isolated_service_identity
     }
 
+    /// Whether the deployment declares `isolated_service_identity`, whatever service this is:
+    /// the runtime asks it to know whether execd runs as its own account behind the execution
+    /// pipe (`deploy::adopts_execd`, `local.rs` `execution_peer`; safety audit 4 LOW-5).
+    pub fn isolated_service_identity(&self) -> bool {
+        self.manifest.credentials.isolated_service_identity
+    }
+
     /// The ownership this process is held to, measured (see `credentials`), refused when
     /// violated. The read model calls it once at boot: it has no host sample that would.
     pub fn verify_credentials(&self) -> Result<()> {
