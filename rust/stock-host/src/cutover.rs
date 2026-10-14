@@ -190,6 +190,47 @@ impl LiveIdentityPin {
     }
 }
 
+/// `host_deployment.json` pins both identities and they cross (safety audit 4 LOW-4): the
+/// isolated paper execd's account is the live execd's — one account could then read both the
+/// paper env file and the Toss env file — or the runtime's, the live execd's account is the
+/// runtime's, or the two pins name two runtime principals (the runtime is one process, and
+/// each execd admits its pin's runtime among the writers of its inputs). Deploy init refuses
+/// the same at install (`deploy.rs` `live_identity`, `paper_execd_identity`); a document
+/// edited by hand is refused at load, by every service.
+pub const DEPLOYMENT_IDENTITY_PINS_CONFLICT: &str = "DEPLOYMENT_IDENTITY_PINS_CONFLICT";
+
+/// The two pins held apart ([`DEPLOYMENT_IDENTITY_PINS_CONFLICT`]): each pin keeps its own two
+/// principals apart ([`PaperIdentityPin::verify`], [`LiveIdentityPin::verify`]); this keeps the
+/// three of both apart — one runtime, two execd accounts that are neither it nor each other.
+fn identity_pins_apart(paper: &PaperIdentityPin, live: &LiveIdentityPin) -> Result<()> {
+    if paper.execd_sid == live.live_execd_sid {
+        return Err(HostError::Contract(
+            "DEPLOYMENT_IDENTITY_PINS_CONFLICT: paper_identity.execd_sid is \
+             live_identity.live_execd_sid - one account would read both the paper env file and \
+             the Toss env file",
+        ));
+    }
+    if paper.execd_sid == live.runtime_sid {
+        return Err(HostError::Contract(
+            "DEPLOYMENT_IDENTITY_PINS_CONFLICT: paper_identity.execd_sid is \
+             live_identity.runtime_sid - the paper execd's account is the runtime's",
+        ));
+    }
+    if live.live_execd_sid == paper.runtime_sid {
+        return Err(HostError::Contract(
+            "DEPLOYMENT_IDENTITY_PINS_CONFLICT: live_identity.live_execd_sid is \
+             paper_identity.runtime_sid - the live execd's account is the runtime's",
+        ));
+    }
+    if paper.runtime_sid != live.runtime_sid {
+        return Err(HostError::Contract(
+            "DEPLOYMENT_IDENTITY_PINS_CONFLICT: paper_identity and live_identity pin two runtime \
+             principals - the runtime is one",
+        ));
+    }
+    Ok(())
+}
+
 /// Where the rollback receipt is and what its bytes must hash to.
 ///
 /// The digest is what makes the receipt content-addressed: a deployment names one exact
@@ -270,6 +311,9 @@ impl Deployment {
         }
         if let Some(pin) = &manifest.paper_identity {
             pin.verify()?;
+        }
+        if let (Some(paper), Some(live)) = (&manifest.paper_identity, &manifest.live_identity) {
+            identity_pins_apart(paper, live)?;
         }
         let release = ReleaseBundle::try_from(
             decode::<ReleaseBundleDraft>(&fs::read(&manifest.release_bundle)?)
