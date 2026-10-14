@@ -66,6 +66,10 @@ def estimate_next_earnings(past_filings: list[date], today: date) -> dict[str, A
     (annual vs quarterly) 후 대상 분기의 버킷 중앙값을 쓴다(혼합 중앙값 = 계통 편향). 추정일은
     법정기한을 넘지 않게 클램프(기한 후 발표 = 규정 위반이라 prior 로 부정직). 대상 분기 =
     직전 분기말(이미 그 분기 공시가 관측됐으면 다음 분기말).
+
+    옛 데스크 캐시의 달력 분기 판이다. 종목 리포트 달력의 다음 정기보고서 제출일은 Rust
+    ``stock_analysis::fiscal_calendar`` 가 소유한다(결산월 기준 기간 끝 · 기간별 첫 접수일 ·
+    직전 접수 기간의 다음 기간 = 대상).
     """
     latest_q = quarter_end_on_or_before(today)
     target_q = latest_q

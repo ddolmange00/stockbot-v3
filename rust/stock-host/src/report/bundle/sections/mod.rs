@@ -51,6 +51,15 @@ fn price_decimals(market: MarketId) -> u32 {
     }
 }
 
+/// The fiscal year's last month (1–12) the stored analysis states (`identity.fiscal_month`).
+fn fiscal_month(s: &Sources) -> Option<u32> {
+    let doc = s.doc.as_ref().ok()?;
+    doc_path(doc, &["identity", "fiscal_month"])
+        .and_then(Value::as_u64)
+        .and_then(|m| u32::try_from(m).ok())
+        .filter(|m| (1..=12).contains(m))
+}
+
 /// A period's availability: the UTC midnight after its filing date, else its ingestion.
 fn period_available_ns(p: &PeriodRow) -> i64 {
     p.available_date.map_or(p.ingested_at_ns, day_after_ns)

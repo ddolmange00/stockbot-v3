@@ -30,6 +30,13 @@
 - **구현(2026-10-14, 081150986·dcd565a2e·c6985d612·8dddc4fd9)**: `stock_analysis::valuation::basis` 하나. 1단 compute.rs 가 읽고(가드 전부 보존 — KIS 마스터·SEC compact/book 근사는 재무 없을 때만, 주식수 시계는 BPS 만 막음), 리포트 valuation_basis·현재 배수·PBR 밴드(그날까지 공시된 최근 재무상태표 자본), 심층 분석은 `stockcore.valuation_basis` 로(Python 계산 없음). 가격 = 생산자가 이미 pin 한 완료 일봉 시계열의 마지막 종가(`MarketSnapshot.completed_close` — 별도 bars 바인딩 불필요), 없으면 밸류에이션 없음 + `valuation_completed_close`. `merge_deep` 은 valuation 을 늘 1단 것으로(KIS 참고 PBR·레버리지는 심층에서 따라옴, 괴리는 보이는 PBR 대비 — `reference_deviation`). **실측 차이**: TTM 불가(Q4 행 KR 0·US 0, 지배 순이익 열 없음 — RPT-N1). US 자본은 SEC StockholdersEquity(지배), KR 은 ifrs-full_Equity(비지배 포함) — 시장마다 라벨로 밝힘. BPS 는 최근 재무상태표(분기 포함).
 - 1단(compute.rs)의 '시가총액 ÷ 순이익(비지배 포함)'은 같은 함수로 바뀐다 — 값이 달라지는 종목은 비지배지분이 큰 지주·자회사 많은 종목. 1단 점수·판정이 이 값을 읽으므로 **의도된 변경**(재생 비교 목록에 넣음).
 
+## G7 KR 달력 — 구현
+
+- **KSD 일정(4a2568319)**: `events.v1` `kis_ksd` 11 종류 → `calendar`(배당 기준일·주총·권리·상장 …, 원장 배당과 같은 날은 한 번) · `lockups` · `overhang` 의 다음 해제일.
+- **다음 정기보고서 제출일(L3/L4, 요청 때 그 종목 하나)** = Rust `stock_analysis::fiscal_calendar`. 기간 끝은 시장 라벨대로 — DART 사업연도 = 기간이 끝나는 달력 연도(9월 결산 `2025 Q2` = 2025-03-31, 3월 결산 `2025 1Q` = 2025-06-30), SEC = 회계연도(AAPL `2026 Q1` = 2025-12). 기간별 첫 접수일(`fundamental_periods.available_date`, 1단 스냅샷의 모든 개정 중 가장 이른 날). 대상 = 마지막 접수 기간의 다음 기간(밀린 보고서는 행 대신 '기한 지남' 메모). 연간·분기 버킷 중앙값(최근 2년; 결산일 +120일 넘는 접수는 백필 날짜라 표본 제외 — 035720 의 2020–2022 연간이 모두 2024-03-20). 표본 2 미만·추정일 지남 → 법정 기한(`stock_data::event_windows` 상수). 등급 D(우리 추정), basis = '추정 (정기보고서 접수일 패턴, n표본)' / '추정 (법정 기한, 자본시장법 §159·§160)'. 실측: KR 결산 3월 22·6월 17·9월 15 종목 — 파이썬 `estimate_next_earnings` 의 달력 분기 규칙은 이들의 버킷·기한을 틀린다(옛 데스크 캐시 판으로 남김).
+- 밸류에이션 재무상태표 날짜도 같은 `period_end` — 옛 host 사본은 비12월 KR 분기를 1년 이르게 셌다(삭제).
+- L1(잠정실적)·L2(DART '기업설명회(IR)개최' 본문)는 lake 에 없음 → L2 생산자는 원장 RPT-G7-L2(`stock-filings`, `dart_list_poll` 누적분 입력).
+
 ## 순서·완료
 
 1. G9(작은 고침, Python 한 곳) → 2. G4 밸류에이션 함수 + 1단·심층·리포트 연결 → 3. 빌더 내용 단계(R1 절을 배치로, `COMPANY-REPORT.md` §8 — 최종 빌드 전 필수)와 함께 G15 진입점·데스크 경로 → 4. G7 L2 생산자·요청 때 L3/L4·KSD 일정 → 5. G11 요지 상태(정지 표지 포함).

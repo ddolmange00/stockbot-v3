@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use chrono::{Datelike, NaiveDate};
 use serde_json::Value;
 use stock_analysis::daily_view::ViewSeries;
+use stock_analysis::fiscal_calendar::period_end;
 use stock_analysis::report::contract::{Cause, Grade, Row, Unit};
 use stock_analysis::report::layout::grid_ids;
 use stock_analysis::staging::PeriodRow;
@@ -18,7 +19,7 @@ use stock_analysis::valuation::{
 };
 
 use super::{
-    Quote, amount, annual, b_id, currency, doc_path, period_available_ns, period_label,
+    Quote, amount, annual, b_id, currency, fiscal_month, period_available_ns, period_label,
     price_decimals,
 };
 use crate::report::bundle::sources::{PEERS_MAX, Sources};
@@ -60,28 +61,6 @@ fn weekly_returns(own: &ViewSeries, index: &ViewSeries, weeks: usize) -> (Vec<f6
         rm.push(m[q] / m[p] - 1.0);
     }
     (ra, rm)
-}
-
-/// The last day of `month` (1–12) of `year`.
-fn month_end(year: i32, month: u32) -> Option<NaiveDate> {
-    let next = if month == 12 {
-        NaiveDate::from_ymd_opt(year + 1, 1, 1)
-    } else {
-        NaiveDate::from_ymd_opt(year, month + 1, 1)
-    }?;
-    next.pred_opt()
-}
-
-/// The end of fiscal `year`'s quarter `quarter` (`None` = the year) for a fiscal year ending in
-/// `month`, which a fiscal year does in its own calendar year (a 52/53-week year's few days off
-/// are not read: the month's last day).
-fn period_end(year: i32, quarter: Option<i32>, month: u32) -> Option<NaiveDate> {
-    let back = 3 * (4 - quarter.unwrap_or(4));
-    let index = year * 12 + i32::try_from(month).ok()? - 1 - back;
-    month_end(
-        index.div_euclid(12),
-        u32::try_from(index.rem_euclid(12) + 1).ok()?,
-    )
 }
 
 #[allow(clippy::too_many_lines)]
@@ -162,11 +141,7 @@ pub(super) fn fill(
     let net_income = latest.and_then(|p| amount(p, "net_income"));
     let eps = base.eps.as_ref().ok().map(|f| f.value);
     let bps = base.bps.as_ref().ok().map(|f| f.value);
-    let fiscal_month = s.doc.as_ref().ok().and_then(|doc| {
-        doc_path(doc, &["identity", "fiscal_month"])
-            .and_then(Value::as_u64)
-            .and_then(|m| u32::try_from(m).ok())
-    });
+    let fiscal_month = fiscal_month(s);
     let figure_cell =
         |b: &mut Builder, id: &str, label: &str, figure: &Result<Figure, Gap>| match figure {
             Ok(f) => calc(
@@ -214,7 +189,7 @@ pub(super) fn fill(
         Ok(f) => {
             let p = &periods[f.period];
             fiscal_month
-                .and_then(|m| period_end(p.fiscal_year, p.fiscal_quarter, m))
+                .and_then(|m| period_end(s.market.code(), p.fiscal_year, p.fiscal_quarter, m))
                 .map(|d| d.to_string())
                 .ok_or_else(|| {
                     cause(

@@ -5,7 +5,7 @@ use serde_json::Value;
 use stock_analysis::report::contract::{Grade, Unit};
 use stock_domain::market::MarketId;
 
-use super::{doc_array, doc_at, doc_path, str_of};
+use super::{doc_array, doc_at, doc_path, fiscal_month, str_of};
 use crate::report::bundle::sources::Sources;
 use crate::report::bundle::{Builder, cause, row, table};
 
@@ -67,9 +67,7 @@ fn profile(b: &mut Builder, s: &Sources) {
         }
         .to_owned()
     });
-    let fiscal_month = identity("fiscal_month")
-        .and_then(Value::as_i64)
-        .map(|m| format!("{m}월"));
+    let fiscal_month = fiscal_month(s).map(|m| format!("{m}월"));
     let facts: Vec<&Value> = doc_array(doc, &["business_facts"]);
     // Every business fact stays citable on its own (PROF-FACT-<i>); the overview cell joins them.
     let mut overview = Vec::new();
