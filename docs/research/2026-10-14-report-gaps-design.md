@@ -307,7 +307,7 @@ US:
 - 리포트 표 `risk_factors`(구분 · 위험 요인 · 원문 발췌 · 출처 문서, 15행):
   - KR 은 1년 안 증권신고서의 투자위험요소, 없으면 사업보고서 위험관리 항목입니다. 이때는 줄마다 구분이 `재무위험 관리 · …` 이고, 주석이 "재무위험 관리 방법이며 사업 위험 요인 목록이 아님"이라고 말합니다. US 는 최신 10-K Item 1A 입니다.
   - 15개를 넘으면 구분마다 차례로 앞에서부터 고르고, 공시 순서로 보입니다. 주석에 'n개 중 15개'를 씁니다.
-  - 빈 표의 원인: `RISK_SECTION_NO_ITEMS`(문서·절을 이름 대고 그 글을 인용), `RISK_FACTORS_NOT_AVAILABLE`(그 시점까지 공시된 것 없음), `RISK_FACTORS_NOT_FETCHED`(범위 밖·다음 수집), `RISK_FACTORS_UNREADABLE`.
+  - 빈 표의 원인: `RISK_SECTION_NO_ITEMS`(문서·절을 이름 대고 그 글을 인용), `RISK_FACTORS_STALE`(받기 창 — 증권신고서 365일·사업보고서 456일·10-K 550일 — 밖의 공시만 있음, 마지막 문서·날짜를 씀), `RISK_FACTORS_NOT_AVAILABLE`(그 시점까지 공시된 것 없음), `RISK_FACTORS_NOT_FETCHED`(범위 밖·다음 수집), `RISK_FACTORS_UNREADABLE`.
   - 배치 `report-layout.2026-10-15.1`: 구분 열을 넣고 표 제목을 고쳤습니다.
 
 **N8 `segments.v1`·`relations.v1`**

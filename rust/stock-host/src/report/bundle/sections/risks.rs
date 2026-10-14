@@ -13,7 +13,7 @@
 
 use serde_json::Value;
 use stock_analysis::report::contract::{Cause, DisclosureDigest, Grade, Unit};
-use stock_analysis::risk_factors::{Kind, RiskRow};
+use stock_analysis::risk_factors::{ANNUAL_DAYS, Kind, REGISTRATION_DAYS, RiskRow, TENK_DAYS};
 use stock_domain::market::MarketId;
 use stock_strategy::disclosure::{Classification, classify, classify_8k};
 
@@ -82,9 +82,6 @@ fn digest_cause(producer: &DigestProducer, now_ns: i64) -> Option<Cause> {
         Some(_) => None,
     }
 }
-
-/// The days back a 증권신고서's risks are the report's (`stock-filings dart-risk`'s window).
-const REGISTRATION_DAYS: i32 = 365;
 
 /// The risks the table shows at most (the layout's).
 const SHOWN: usize = 15;
@@ -180,29 +177,54 @@ fn risk_factors(b: &mut Builder, s: &Sources) {
         .iter()
         .filter(|r| r.available_at_ns <= s.as_of_ns)
         .collect();
+    // The fetchers' windows: an older section is stale, its company no longer filing.
+    let today = stock_analysis::time::date32(local_today(s));
     let filing = match s.market {
         MarketId::Kr => {
-            let since = stock_analysis::time::date32(local_today(s)) - REGISTRATION_DAYS;
-            let registration = latest_filing(&known, Kind::InvestmentRisk, Some(since));
+            let registration = latest_filing(
+                &known,
+                Kind::InvestmentRisk,
+                Some(today - REGISTRATION_DAYS),
+            );
             if registration.is_empty() {
-                latest_filing(&known, Kind::FinancialRiskManagement, None)
+                latest_filing(
+                    &known,
+                    Kind::FinancialRiskManagement,
+                    Some(today - ANNUAL_DAYS),
+                )
             } else {
                 registration
             }
         }
-        MarketId::Us => latest_filing(&known, Kind::TenKRiskFactor, None),
+        MarketId::Us => latest_filing(&known, Kind::TenKRiskFactor, Some(today - TENK_DAYS)),
     };
     let Some(first) = filing.first().copied() else {
-        b.missing(
-            "risk_factors",
-            "RISK_FACTORS_NOT_AVAILABLE",
-            match s.market {
-                MarketId::Kr => {
-                    "위험 요인 원장에 이 시점까지 공시된 1년 안 증권신고서의 투자위험요소도, 사업보고서의 위험관리 절도 없음"
-                }
-                MarketId::Us => "위험 요인 원장에 이 시점까지 공시된 10-K Item 1A 가 없음",
-            },
-        );
+        let window = match s.market {
+            MarketId::Kr => {
+                "1년 안 증권신고서의 투자위험요소도, 1년 3개월 안 사업보고서의 위험관리 절도"
+            }
+            MarketId::Us => "550일 안 10-K Item 1A 가",
+        };
+        match known
+            .iter()
+            .max_by(|x, y| (x.filed_on, &x.receipt_no).cmp(&(y.filed_on, &y.receipt_no)))
+        {
+            Some(last) => b.missing(
+                "risk_factors",
+                "RISK_FACTORS_STALE",
+                format!(
+                    "위험 요인 원장에 {window} 없음 — 마지막은 {} {} ({})",
+                    last.document,
+                    stock_analysis::time::date_label(last.filed_on),
+                    last.receipt_no
+                ),
+            ),
+            None => b.missing(
+                "risk_factors",
+                "RISK_FACTORS_NOT_AVAILABLE",
+                format!("위험 요인 원장에 이 시점까지 공시된 {window} 없음"),
+            ),
+        }
         return;
     };
     let section = match first.kind {

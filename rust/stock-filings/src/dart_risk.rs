@@ -4,7 +4,7 @@
 //! `riskdoc_<rcept_no>`) for `stock-analysis risk-factors --market KR`.
 //!
 //! * Per company, OpenDART `list.json` (final reports only, newest first, page after page until
-//!   found): the issue filings (`pblntf_ty=C`) of the [`FILING_DAYS`] back — the latest
+//!   found): the issue filings (`pblntf_ty=C`) of the [`REGISTRATION_DAYS`] back — the latest
 //!   증권신고서(지분증권) or 증권신고서(채무증권), a correction being its own, later receipt. When
 //!   none (or its document has no 투자위험요소), the periodic filings (`pblntf_ty=A`) of the
 //!   [`ANNUAL_DAYS`] back — the latest 사업보고서.
@@ -26,8 +26,8 @@ use serde_json::{Value, json};
 use stock_analysis::docstore;
 use stock_analysis::provider_cache::{CACHE_SPEC, CacheRow, buckets_of, entry, put};
 use stock_analysis::risk_factors::{
-    INVESTMENT_RISKS_TITLE, RISK_MANAGEMENT_TITLE, SECTION_INVESTMENT_RISKS,
-    SECTION_RISK_MANAGEMENT, kr_section,
+    ANNUAL_DAYS, INVESTMENT_RISKS_TITLE, REGISTRATION_DAYS, RISK_MANAGEMENT_TITLE,
+    SECTION_INVESTMENT_RISKS, SECTION_RISK_MANAGEMENT, kr_section,
 };
 
 use crate::dart_statements::{Answer, DAILY_LIMIT, SPACING, ask};
@@ -35,10 +35,6 @@ use crate::ir_notices::{document_sha256, fetch_document, read_archive};
 
 /// The filings' list.
 pub const LIST_URL: &str = "https://opendart.fss.or.kr/api/list.json";
-/// The days back a 증권신고서 is read from (the lead's decision: the latest of a year).
-pub const FILING_DAYS: i64 = 365;
-/// The days back a 사업보고서 is read from (a year and a quarter: a late filer's included).
-pub const ANNUAL_DAYS: i64 = 456;
 /// The list's rows per page (OpenDART's limit).
 pub const PAGE_COUNT: &str = "100";
 /// The pages read per list (a securities firm files hundreds of derivative-linked
@@ -134,10 +130,10 @@ pub fn latest(payload: &Value, wanted: fn(&str) -> bool) -> (Option<Listed>, u32
 }
 
 /// The two places a company's risks are read from, in order.
-const STEPS: [(&str, i64, fn(&str) -> bool, &str, &str); 2] = [
+const STEPS: [(&str, i32, fn(&str) -> bool, &str, &str); 2] = [
     (
         "C",
-        FILING_DAYS,
+        REGISTRATION_DAYS,
         is_registration,
         INVESTMENT_RISKS_TITLE,
         SECTION_INVESTMENT_RISKS,
@@ -209,7 +205,7 @@ pub async fn run(
         let mut found_any = false;
         'steps: for (kind, days, wanted, title, section) in STEPS {
             // 1. The latest filing of the step's window.
-            let begin = (today - chrono::Duration::days(days))
+            let begin = (today - chrono::Duration::days(i64::from(days)))
                 .format("%Y%m%d")
                 .to_string();
             let mut chosen: Option<Listed> = None;

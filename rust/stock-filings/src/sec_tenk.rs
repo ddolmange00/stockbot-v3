@@ -23,15 +23,13 @@ use chrono::NaiveDate;
 use serde_json::{Value, json};
 use stock_analysis::docstore;
 use stock_analysis::provider_cache::{CACHE_SPEC, CacheRow, buckets_of, entry, put};
-use stock_analysis::risk_factors::item_1a;
+use stock_analysis::risk_factors::{TENK_DAYS, item_1a};
 
 use crate::sec_facts::{Throttle, get};
 use crate::sec_form4::{ARCHIVE_URL, Listed, SUBMISSIONS_URL, listed_forms, older_pages};
 
 /// The forms read.
 pub const FORMS: [&str; 2] = ["10-K", "10-K/A"];
-/// The days back a 10-K is read from (a year and a half: a late filer's included).
-pub const TENK_DAYS: i64 = 550;
 /// The documents read per filer at most (the latest filings first).
 pub const MAX_DOCUMENTS: usize = 3;
 /// The cache entries written per commit.
@@ -115,7 +113,7 @@ pub async fn run(
     today: NaiveDate,
     now_ns: impl Fn() -> i64,
 ) -> Result<Run, String> {
-    let floor = today - chrono::Duration::days(TENK_DAYS);
+    let floor = today - chrono::Duration::days(i64::from(TENK_DAYS));
     let mut run = Run {
         filers: ciks.len(),
         ..Run::default()
