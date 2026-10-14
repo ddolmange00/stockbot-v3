@@ -5,7 +5,7 @@
 //!
 //! Not a published capability: no package requires it and no route carries
 //! it. The runner reads it in two places — the §5-2 starter's grade and source
-//! (`runner.rs` `plan_account_starters`) and the display valuation's
+//! (`runner.rs` `starter_drafts`) and the display valuation's
 //! `SCENARIO` document (`candidate_grade`, read by the desk's 발굴 후보 card).
 //! Both ask the same function at their own instant.
 //!
