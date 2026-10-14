@@ -32,7 +32,7 @@ use super::super::{
     AddPrefix, Added, BP, Cause, Decision, HoldEvidence, HoldReason, Judge, LiveRoom, ManageError,
     ManagedLot, PyramidBar, SizedAdd, Work, actionable, cash_short, discard_rungs, emit_add,
     feed_price, fixed_statistic, hold_evidenced, live_add_room, observation, pyramid_size,
-    recaused, tape_error, want_cancel,
+    recaused, sizing_error_code, tape_error, want_cancel,
 };
 use super::effect::{self, AddGated, Under, add_details};
 use super::lanes_unread;
@@ -112,7 +112,7 @@ pub(in crate::composition::manage) fn pyramid_add(
                 live_shares = Some(shares);
                 live_note = Some((shares, binding));
             }
-            LiveRoom::Short(detail) => refusal = Some(detail),
+            LiveRoom::Short { code, detail } => refusal = Some((code, detail)),
         }
     }
     let sizing = if off_scale || refusal.is_some() {
@@ -121,7 +121,7 @@ pub(in crate::composition::manage) fn pyramid_add(
         match pyramid_size(lot, judge, account, add, cap_ppm, live_shares) {
             Ok(sizing) => Some(sizing),
             Err(error) => {
-                refusal = Some(error.to_string());
+                refusal = Some((sizing_error_code(&error), error.to_string()));
                 None
             }
         }
@@ -130,7 +130,7 @@ pub(in crate::composition::manage) fn pyramid_add(
         Some(Ok(sized)) => match cash_short(work, lot, account, sized.qty, add.limit) {
             Ok(short) => short,
             Err(error) => {
-                refusal = Some(error.to_string());
+                refusal = Some((sizing_error_code(&error), error.to_string()));
                 None
             }
         },
@@ -165,7 +165,7 @@ pub(in crate::composition::manage) fn pyramid_add(
         };
         details.push((row, detail.clone()));
     }
-    if let Some(refusal) = &refusal {
+    if let Some((_, refusal)) = &refusal {
         details.push(("g19r", format!("the add's sizing refused: {refusal}")));
     }
     if let Some((detail, _)) = &cash {
@@ -184,8 +184,13 @@ pub(in crate::composition::manage) fn pyramid_add(
                 reason,
                 detail,
             } if row != "g19w" => {
-                let evidence = match cash {
-                    Some((_, evidence)) if row == "g19c" => evidence,
+                // g19r's error as an argument: its registered code (lead 6e 10-14).
+                let evidence = match (cash, &refusal) {
+                    (Some((_, evidence)), _) if row == "g19c" => evidence,
+                    (_, Some((code, _))) if row == "g19r" => HoldEvidence {
+                        error: Some(*code),
+                        ..HoldEvidence::default()
+                    },
                     _ => HoldEvidence::default(),
                 };
                 hold_evidenced(work, lot, cause, reason, detail, evidence);

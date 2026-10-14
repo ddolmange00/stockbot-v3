@@ -1275,6 +1275,10 @@ pub struct HoldEvidence {
     pub intent_id: Option<String>,
     /// Named amounts (`needed`, `free`) at the account's money scale.
     pub amounts: Vec<(&'static str, Money)>,
+    /// The registered code of the error that refused it (gate `g19r`'s `error` argument, lead 6e
+    /// 10-14: `NUMERIC_OVERFLOW`, `SCALE_MISMATCH`, `STOP_OFF_TICK_GRID`, a live cap's) — the
+    /// desk words it from the registry; the hold's sentence is the log's.
+    pub error: Option<&'static str>,
 }
 
 /// Why a cancel is asked for.
@@ -2383,6 +2387,10 @@ pub enum ManageError {
         /// Why.
         reason: &'static str,
     },
+    /// The market's tick grid refuses a price the decision computed (an add's projected stop the
+    /// grid has no tick for at its scale): that decision's alone (`STOP_OFF_TICK_GRID`).
+    #[error("manage: tick grid: {0}")]
+    TickGrid(String),
     /// An internal contract broke — a defect of this module.
     #[error("manage: internal contract broken: {0}")]
     Internal(&'static str),
@@ -2424,6 +2432,7 @@ impl ManageError {
             Self::Snapshot(_) => "SNAPSHOT_INVALID",
             Self::OrphanLot { .. } => "ORPHAN_LOT",
             Self::ContractViolated { .. } => "CONTRACT_VIOLATED",
+            Self::TickGrid(_) => "STOP_OFF_TICK_GRID",
             Self::Internal(_) => "INTERNAL",
             Self::Judge(_) => "JUDGE_REFUSED",
             Self::Judgment(_) => "JUDGMENT_REFUSED",
@@ -8484,7 +8493,7 @@ fn reconcile(
             Quality::Healthy,
             &HoldPolicy,
         )?;
-        note_fills(lot, fact)?;
+        note_fills(lot, fact);
     }
     // An answer the books cannot state is escalated whether or not the lot is
     // frozen: an SB-50 lot whose buy is unknown stays open (its sells still
@@ -8583,9 +8592,10 @@ fn restate_reconcile(
 
 /// What the reducer's own order records now say the lot has traded, whether a
 /// fill event or a reconciliation said it: the entry's first bought share
-/// starts the bar high-water window, and a take-profit that sold shares moves
-/// the lot up the ladder — once, whichever way its fills arrived.
-fn note_fills(lot: &mut ManagedLot, fact: &ExecutionFact) -> Result<(), ManageError> {
+/// starts the bar high-water window. (The TP lattice's stage move is retired with
+/// it, K3: no judgment table takes a profit by `TAKE_PROFIT_1` / `_2`, and `stage`
+/// stays `INITIAL_RISK` — what the judgment layer's shape holds.)
+fn note_fills(lot: &mut ManagedLot, fact: &ExecutionFact) {
     let bought = lot
         .state
         .entry()
@@ -8593,27 +8603,6 @@ fn note_fills(lot: &mut ManagedLot, fact: &ExecutionFact) -> Result<(), ManageEr
     if bought && lot.memory.first_fill_ns.is_none() {
         lot.memory.first_fill_ns = Some(fact.occurred_at_ns);
     }
-    let order_id = OrderId::new(fact.intent_id.clone())?;
-    let sold = lot
-        .state
-        .exit_orders()
-        .get(&order_id)
-        .is_some_and(|exit| exit.filled().raw() > 0);
-    if sold {
-        let cause = lot
-            .memory
-            .exits
-            .get(&fact.intent_id)
-            .map(|ticket| ticket.cause);
-        lot.memory.stage = match (cause, lot.memory.stage) {
-            (Some(Cause::Rule(Rule::TakeProfit1)), LadderStage::InitialRisk) => {
-                LadderStage::Tp1Locked
-            }
-            (Some(Cause::Rule(Rule::TakeProfit2)), LadderStage::Tp1Locked) => LadderStage::Runner,
-            (_, stage) => stage,
-        };
-    }
-    Ok(())
 }
 
 /// A sell the broker, or preflight before it, will not work any further: the
@@ -8749,7 +8738,7 @@ fn apply_fill(
     // A fill of this lot: the venue works its orders again, so whatever a
     // re-issue backoff was waiting out is over.
     lot.memory.backoff = None;
-    note_fills(lot, fact)?;
+    note_fills(lot, fact);
     fill_links(work, lot, fact, fill_id, qty, price)
 }
 
@@ -10130,8 +10119,14 @@ enum LiveRoom {
     /// The add goes for these shares, held to the cap named (`live_cap_order`,
     /// `live_cap_daily`, `live_cap_ladder`).
     Clip { shares: i64, binding: &'static str },
-    /// Less than one share: `LIVE_ORDER_NOTIONAL_CAP` / `LIVE_DAILY_NEW_RISK_CAP: …`.
-    Short(String),
+    /// Less than one share: the cap's code (`LIVE_ORDER_NOTIONAL_CAP`, `LIVE_DAILY_NEW_RISK_CAP`)
+    /// and what exactly (`<CODE>: …`).
+    Short {
+        /// The cap's code.
+        code: &'static str,
+        /// What exactly.
+        detail: String,
+    },
 }
 
 /// What a live account's declared caps ([`AccountGates::live_caps`], `STAGE-BOUNDARIES.md`
@@ -10168,11 +10163,14 @@ fn live_add_room(
         } else {
             ("LIVE_DAILY_NEW_RISK_CAP", "daily new-risk cap", room)
         };
-        return Ok(LiveRoom::Short(format!(
-            "{code}: the account's {what} leaves {left} (raw, money scale {scale}), below one share \
-             at {}",
-            limit.raw()
-        )));
+        return Ok(LiveRoom::Short {
+            code,
+            detail: format!(
+                "{code}: the account's {what} leaves {left} (raw, money scale {scale}), below one \
+                 share at {}",
+                limit.raw()
+            ),
+        });
     }
     let ladder = lot.state.ladder();
     let by_ladder = planned
@@ -10376,6 +10374,7 @@ fn emit_add(
                 leg: Some(rung.to_string()),
                 intent_id: Some(intent_id),
                 amounts: Vec::new(),
+                error: None,
             },
         ));
     }
@@ -10391,7 +10390,7 @@ fn emit_add(
     let (transition, qty, limit, rung, evidence) =
         match live_add_room(account, lot, planned_index, live_spent, qty, limit)? {
             LiveRoom::Fits => (transition, qty, limit, rung, evidence),
-            LiveRoom::Short(detail) => {
+            LiveRoom::Short { code, detail } => {
                 return Ok(Added::Held(
                     HoldReason::AddRefused,
                     Some(detail),
@@ -10399,6 +10398,7 @@ fn emit_add(
                         leg: Some(rung.to_string()),
                         intent_id: Some(intent_id),
                         amounts: Vec::new(),
+                        error: Some(code),
                     },
                 ));
             }
@@ -10413,6 +10413,7 @@ fn emit_add(
                         leg: Some(rung.to_string()),
                         intent_id: Some(intent_id),
                         amounts: Vec::new(),
+                        error: None,
                     },
                 ));
             }
@@ -10443,6 +10444,7 @@ fn emit_add(
                                 leg: Some(rung.to_string()),
                                 intent_id: Some(intent_id),
                                 amounts: Vec::new(),
+                                error: None,
                             },
                         ));
                     }
@@ -10578,6 +10580,7 @@ fn emit_add(
                     ("needed", money_of(amount, account.money_scale)?),
                     ("free", money_of(free, account.money_scale)?),
                 ],
+                error: None,
             },
         ));
     }
@@ -10940,7 +10943,9 @@ fn pyramid_size(
         )?;
         required = i128::from(
             stock_data::tick::round_to_market_tick(lot.market(), exact, RoundMode::Up)
-                .map_err(|_| ManageError::Internal("a stop the tick grid refuses"))?
+                .map_err(|error| {
+                    ManageError::TickGrid(format!("the stop {} for the add: {error}", exact.raw()))
+                })?
                 .raw(),
         );
     }
@@ -11009,6 +11014,17 @@ fn cash_short(
             ..HoldEvidence::default()
         },
     )))
+}
+
+/// The registered code of the error an add's sizing refused its arithmetic with (gate `g19r`'s
+/// `error` argument, lead 6e 10-14): an overflow `NUMERIC_OVERFLOW`, a scale `SCALE_MISMATCH`, a
+/// stop the tick grid refuses `STOP_OFF_TICK_GRID`, anything else its own code.
+fn sizing_error_code(error: &ManageError) -> &'static str {
+    match error {
+        ManageError::Domain(DomainError::NumericOverflow) => "NUMERIC_OVERFLOW",
+        ManageError::ScaleMismatch(_) | ManageError::LotScaleMismatch { .. } => "SCALE_MISMATCH",
+        other => other.code(),
+    }
 }
 
 /// An amount the cash checks computed in `i128`, as money at `scale`.
@@ -11468,13 +11484,7 @@ fn human_add(
         .unwrap_or(0);
     match live_add_room(account, lot, None, spent, request.quantity, request.limit)? {
         LiveRoom::Fits => {}
-        LiveRoom::Short(detail) => {
-            let code = detail
-                .split_once(": ")
-                .map_or("LIVE_ORDER_NOTIONAL_CAP", |(code, _)| code)
-                .to_owned();
-            return refused(&code, detail);
-        }
+        LiveRoom::Short { code, detail } => return refused(code, detail),
         LiveRoom::Clip { shares, binding } => {
             let code = if binding == "live_cap_daily" {
                 "LIVE_DAILY_NEW_RISK_CAP"

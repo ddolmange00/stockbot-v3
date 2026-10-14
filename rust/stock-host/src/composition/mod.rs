@@ -16,7 +16,6 @@ pub mod derive_sector;
 pub mod derive_tiers;
 pub mod disclosure;
 pub mod discovery;
-mod dispatch;
 pub mod extended_tape;
 pub mod forecast_inputs;
 pub mod gate_preview;
@@ -59,10 +58,6 @@ pub use bars::{
 };
 pub use boot::{
     BootDocument, BootInputs, CalendarInput, KrCalendarInput, UsCalendarInput, session_revision,
-};
-pub use dispatch::{
-    DecisionEvidence, DryExecution, ExecutionEvidence, ExecutionInputs, ExecutionReadAdapter,
-    PlannedOrder, RunEvidence, StrategyDispatch, StrategyKernel, verify_parity,
 };
 pub use input::{RecordedInput, RuntimeInput};
 pub(crate) use source::at_market_scale;

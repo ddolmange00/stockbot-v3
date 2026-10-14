@@ -1853,7 +1853,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                             .apply(input, now)
                             .map_err(|e| HostError::Composition(e.to_string()))?;
                         // The process consumes exactly the same common-truth
-                        // path as StrategyDispatch; no surface-specific state.
+                        // path as the runner; no surface-specific state.
                         let views = runtime
                             .drain(now)
                             .map_err(|e| HostError::Composition(e.to_string()))?;

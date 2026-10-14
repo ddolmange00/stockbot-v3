@@ -9046,7 +9046,8 @@ fn a_full_live_outbox_never_holds_another_accounts_sell() {
 /// §9-1 (lead 6e 10-14): a live account's pyramid is held to its declared caps before it is
 /// sized (`pyramid_add`): the per-order cap 46,260 (30 shares at 1,542) takes the structural add
 /// of 50 down to 30, recorded on its PM link (`live_cap_shares`, `live_cap_order`); a cap under
-/// one share refuses its sizing (g19r, `ADD_REFUSED`) and nothing is sent or withdrawn.
+/// one share refuses its sizing (g19r, `ADD_REFUSED`) and nothing is sent or withdrawn — the cap's
+/// code its evidence's `error` argument (phase B 3), the sentence the log's.
 #[test]
 fn a_live_accounts_pyramid_is_held_to_its_declared_caps() {
     let caps = |per_order: i64| {
@@ -9093,6 +9094,23 @@ fn a_live_accounts_pyramid_is_held_to_its_declared_caps() {
             .any(|(_, detail)| detail.contains("LIVE_ORDER_NOTIONAL_CAP")),
         "{:?}",
         details(&refused)
+    );
+    let errors: Vec<Option<&str>> = refused
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Held {
+                reason: HoldReason::AddRefused,
+                evidence,
+                ..
+            } => Some(evidence.error),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        errors,
+        [Some("LIVE_ORDER_NOTIONAL_CAP")],
+        "g19r's error, an argument"
     );
 }
 
