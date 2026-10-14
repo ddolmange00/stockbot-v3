@@ -15,6 +15,11 @@
 //!      provider cache lacks, newest deadline first -> provider_cache source=dart; at most
 //!      --max-calls requests (capped at the daily limit); DART_API_KEY alone from the env file,
 //!      never printed; --dry-run plans, no call)
+//! stock-filings finnhub-earnings --data-root <data> --env-file <env> [--max-calls 600]
+//!     [--dry-run]
+//!     (RPT-N3: Finnhub /stock/earnings of the US instruments never read or read a week ago ->
+//!      provider_cache source=finnhub earnings_<ticker>_<day>; a request a 1.1 s;
+//!      FINNHUB_API_KEY alone from the env file, never printed; --dry-run plans, no call)
 //! stock-filings sec-facts --data-root <data> --env-file <env> [--max-calls 6000] [--dry-run]
 //!     (RPT-N1: the SEC XBRL companyfacts of the US filers with a periodic report in the last
 //!      days' form index, never read, or stale -> analysis sec_facts.v1, one bucket commit at a
@@ -37,7 +42,8 @@ const USAGE: &str = "stock-filings treasury-yields --data-root <data> [--years 2
                      [--days 7] [--max-calls 200] [--dry-run] | stock-filings dart-statements \
                      --data-root <data> --env-file <env> [--max-calls 2000] [--dry-run] | \
                      stock-filings sec-facts --data-root <data> --env-file <env> \
-                     [--max-calls 6000] [--dry-run]";
+                     [--max-calls 6000] [--dry-run] | stock-filings finnhub-earnings \
+                     --data-root <data> --env-file <env> [--max-calls 600] [--dry-run]";
 
 fn now_ns() -> i64 {
     std::time::SystemTime::now()
@@ -54,6 +60,7 @@ fn main() -> ExitCode {
         Some("ir-notices") => ir_notices(args),
         Some("dart-statements") => dart_statements(args),
         Some("sec-facts") => sec_facts(args),
+        Some("finnhub-earnings") => finnhub_earnings(args),
         Some(other) => {
             eprintln!("unknown command {other}; {USAGE}");
             ExitCode::from(1)
@@ -156,6 +163,118 @@ fn treasury_yields(mut args: impl Iterator<Item = String>) -> ExitCode {
             );
             ExitCode::from(3)
         }
+    }
+}
+
+/// `finnhub-earnings` (module doc, `stock_filings::finnhub_earnings`).
+fn finnhub_earnings(mut args: impl Iterator<Item = String>) -> ExitCode {
+    use stock_filings::finnhub_earnings::{TIMEOUT, held, plan, run};
+
+    let (mut data_root, mut env_file, mut max_calls, mut dry_run) =
+        (None::<PathBuf>, None::<PathBuf>, 600_usize, false);
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--data-root" => data_root = args.next().map(PathBuf::from),
+            "--env-file" => env_file = args.next().map(PathBuf::from),
+            "--max-calls" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
+                Some(value) if value > 0 => max_calls = value,
+                _ => {
+                    eprintln!("--max-calls needs a positive count; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--dry-run" => dry_run = true,
+            other => {
+                eprintln!("unknown flag {other}; {USAGE}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let Some(data_root) = data_root else {
+        eprintln!("--data-root required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    let lake = data_root.join("lake").join("analysis");
+    let now = now_ns();
+    let lake_error = |why: String| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "finnhub-earnings", "lake_error": why})
+        );
+        ExitCode::from(3)
+    };
+    let instruments: Vec<String> = match stock_analysis::statements::us::ciks(&lake, now) {
+        Ok(ciks) => ciks.into_keys().collect(),
+        Err(e) => return lake_error(e.to_string()),
+    };
+    let held = match held(&lake) {
+        Ok(held) => held,
+        Err(why) => return lake_error(why),
+    };
+    let today = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(now)
+        .with_timezone(&chrono_tz::America::New_York)
+        .date_naive();
+    let tickers = plan(&instruments, &held, today);
+    if dry_run || tickers.is_empty() {
+        println!(
+            "{}",
+            serde_json::json!({
+                "producer": "finnhub-earnings", "instruments": instruments.len(),
+                "held": held.len(), "planned": tickers.len(), "dry_run": dry_run,
+            })
+        );
+        return ExitCode::SUCCESS;
+    }
+    let source_error = |why: &str| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "finnhub-earnings", "error": why})
+        );
+        ExitCode::from(2)
+    };
+    let Some(env_file) = env_file else {
+        eprintln!("--env-file required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    // The key is read by name and goes into the query only — no line carries it.
+    let Ok(file) = stock_stream::config::EnvFile::read(&env_file) else {
+        return source_error("FINNHUB_ENV_FILE_UNREADABLE");
+    };
+    let Some(token) = file
+        .get("FINNHUB_API_KEY")
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+    else {
+        return source_error("FINNHUB_API_KEY_MISSING");
+    };
+    let runtime = match runtime() {
+        Ok(runtime) => runtime,
+        Err(code) => return code,
+    };
+    let Ok(client) = reqwest::Client::builder().timeout(TIMEOUT).build() else {
+        return source_error("FINNHUB_HTTP_CLIENT");
+    };
+    let outcome = runtime.block_on(run(
+        &lake, &client, token, &tickers, max_calls, today, now_ns,
+    ));
+    match outcome {
+        Ok(done) => {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "producer": "finnhub-earnings", "instruments": instruments.len(),
+                    "planned": done.planned, "calls": done.calls, "kept": done.kept,
+                    "empty": done.empty, "failed": done.failed, "stopped": done.stopped,
+                    "left": done.left,
+                })
+            );
+            if done.failed.is_empty() && done.stopped.is_none() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            }
+        }
+        Err(why) => lake_error(why),
     }
 }
 

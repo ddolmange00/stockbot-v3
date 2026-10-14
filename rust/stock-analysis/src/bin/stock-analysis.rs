@@ -54,6 +54,12 @@
 //!                        SEC facts the lake keeps, sec_facts.v1 (US) -> statements.v1, one partition
 //!                        per instrument bucket, replaced whole; no network)
 //!
+//! stock-analysis consensus --market US --data-root <data> [--as-of-ns N] [--mode dry-run|commit]
+//!                        [--json <file>] [--lake-root <analysis>]
+//!                        (RPT-N3: the analysts' consensus of the kept responses -> consensus.v1, one
+//!                        partition per instrument bucket, replaced whole; no network — US reads the
+//!                        Alpha Vantage estimates the open-data job keeps in events.v1)
+//!
 //! `--lake-root <dir>` writes/reads another analysis lake than `<data>/lake/analysis` (a conversion
 //! rehearsal reads the real old files and writes an isolated lake).
 //! ```
@@ -1658,6 +1664,61 @@ fn macro_window(args: &Args) -> Result<(), (u8, String)> {
     Ok(())
 }
 
+/// `consensus` (module doc): the analysts' consensus of the kept responses (`consensus.v1`).
+fn consensus(args: &Args) -> Result<(), (u8, String)> {
+    use stock_analysis::consensus;
+    if args.market != "US" {
+        return Err((
+            1,
+            format!(
+                "consensus --market {}: US now (KR follows the KIS consensus fetch)",
+                args.market
+            ),
+        ));
+    }
+    let started = Instant::now();
+    let lake = args.lake();
+    let canonical = args.data_root.join(CANONICAL_LAKE);
+    let now = args.as_of_ns.unwrap_or_else(now_ns);
+    let commit = args.mode == "commit";
+    let run =
+        consensus::produce_us(&canonical, &lake, now, commit).map_err(|e| (2, e.to_string()))?;
+    log(&format!(
+        "consensus US as_of_ns={now} mode={} rule={}",
+        args.mode,
+        consensus::RULE_VERSION
+    ));
+    log(&format!(
+        "  responses={} unresolved={} unreadable={} instruments={} rows={}",
+        run.responses, run.unresolved, run.unreadable, run.instruments, run.rows
+    ));
+    log(&format!(
+        "  commits={} written={}",
+        run.commits.len(),
+        run.commits.iter().filter(|c| c.written).count()
+    ));
+    if let Some(path) = &args.json_out {
+        let doc = serde_json::json!({
+            "market": "US",
+            "as_of_ns": now,
+            "mode": args.mode,
+            "rule_version": consensus::RULE_VERSION,
+            "responses": run.responses,
+            "unresolved": run.unresolved,
+            "unreadable": run.unreadable,
+            "instruments": run.instruments,
+            "rows": run.rows,
+            "commits": run.commits.iter().map(|c| serde_json::json!({
+                "partition": c.partition, "generation": c.generation, "written": c.written,
+            })).collect::<Vec<_>>(),
+        });
+        let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| (2, e.to_string()))?;
+        std::fs::write(path, bytes).map_err(|e| (2, format!("{}: {e}", path.display())))?;
+    }
+    log(&format!("  done ({:.2}s)", started.elapsed().as_secs_f64()));
+    Ok(())
+}
+
 /// `statements --market US`: the SEC facts the lake keeps (`sec_facts.v1`), one bucket at a time.
 fn statements_us(args: &Args) -> Result<(), (u8, String)> {
     use stock_analysis::statements::us;
@@ -2205,6 +2266,7 @@ fn main() -> ExitCode {
         "macro-window" => macro_window(&args),
         "core-screen" => core_screen_us(&args),
         "statements" => statements(&args),
+        "consensus" => consensus(&args),
         _ => return usage(),
     };
     if let Some(peak) = peak_memory_mib() {

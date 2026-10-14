@@ -36,6 +36,7 @@
 //! | `mover_capture` | `mover_capture.v1` | instrument (the partition replaced whole per run) | `market=<M>/date=<session>` |
 //! | `statements` | `statements.v1` | instrument · period end · quarter · basis · scope · line · source revision (the partition replaced whole per run) | `market=<M>/bucket=<NN>` (symbol hash, `stock_analysis::statements::bucket_of`) |
 //! | `sec_facts` | `sec_facts.v1` | instrument · taxonomy · tag · unit · period · accession (a filer's rows replaced whole per fetch) | `market=US/bucket=<NN>` (the statements' bucket of the instrument) |
+//! | `consensus` | `consensus.v1` | instrument · kind · period · metric · statistic · firm · observed day · source revision (the partition replaced whole per run) | `market=<M>/bucket=<NN>` (the statements' bucket of the instrument) |
 
 use arrow::datatypes::{DataType, Field, Schema};
 use std::sync::Arc;
@@ -97,6 +98,11 @@ pub const STATEMENTS_V1: &str = "statements.v1";
 pub const SEC_FACTS_DATASET: &str = "sec_facts";
 /// First contract of [`SEC_FACTS_DATASET`].
 pub const SEC_FACTS_V1: &str = "sec_facts.v1";
+/// The analysts' consensus the company report reads (`stock_analysis::consensus`, RPT-N3): one
+/// row per instrument × observation.
+pub const CONSENSUS_DATASET: &str = "consensus";
+/// First contract of [`CONSENSUS_DATASET`].
+pub const CONSENSUS_V1: &str = "consensus.v1";
 /// Deep (per-request) analyses, one row per instrument and analysis revision.
 pub const ANALYSIS_DEEP_DATASET: &str = "analysis_deep";
 /// First contract of [`ANALYSIS_DEEP_DATASET`].
@@ -686,6 +692,42 @@ pub fn sec_facts_schema_v1() -> Schema {
         utf8("accn", false),
         utf8("frame", true),
         Field::new("fetched_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// `consensus.v1` — the analysts' consensus (`stock_analysis::consensus`, RPT-N3): one row per
+/// instrument × observation, partition `market=<M>/bucket=<NN>`
+/// (`stock_analysis::statements::bucket_of` of the instrument).
+///
+/// * `kind`: `ESTIMATE` (a fiscal period's consensus of a metric), `TARGET` (one firm's target
+///   price and opinion), `RECOMMENDATION` (the counts of opinions), `SURPRISE` (a reported
+///   quarter against its consensus).
+/// * `period_kind` (`FY` · `FQ` · `MONTH`) and `period_end` the period the row is of (NULL for a
+///   target); `metric` (`eps`, `revenue`, `target_price`, `buy` …), `stat` (`AVERAGE`, `HIGH`,
+///   `LOW`, `COUNT`, `UP_7D` …, `VALUE`), `firm` the firm of a firm's row.
+/// * `value` the number, `text` an opinion's words as the source states them; one of the two.
+/// * `observed_on` the day the value describes (a source's "30 days ago" value is that day's),
+///   `available_at_ns` when this system received it — a reader takes, per row key, the value
+///   available by its instant with the latest receipt.
+pub fn consensus_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("instrument_id", false),
+        utf8("market", false),
+        utf8("kind", false),
+        utf8("period_kind", true),
+        Field::new("period_end", DataType::Date32, true),
+        utf8("metric", false),
+        utf8("stat", false),
+        utf8("firm", true),
+        Field::new("value", DataType::Float64, true),
+        utf8("text", true),
+        Field::new("observed_on", DataType::Date32, false),
+        Field::new("available_at_ns", DataType::Int64, false),
+        utf8("source_id", false),
+        utf8("source_revision", false),
+        utf8("currency", true),
+        utf8("rule_version", false),
+        Field::new("computed_at_ns", DataType::Int64, false),
     ])
 }
 

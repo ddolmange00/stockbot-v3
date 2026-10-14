@@ -15,10 +15,11 @@ use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
 use serde_json::Value;
+use stock_analysis::consensus::{self as consensus_rows, Kind as ConsensusKind};
 use stock_analysis::fiscal_calendar::period_end;
 use stock_analysis::report::contract::{Cause, Grade, Row, Unit};
 use stock_analysis::staging::PeriodRow;
-use stock_analysis::statements::{self, Basis as Covers, Line, Scope};
+use stock_analysis::statements::{self, Basis as Covers, Line, Scope, StatementRow};
 use stock_lake::analysis_schema::PERIOD_NUMBER_COLUMNS;
 
 use super::{
@@ -34,8 +35,29 @@ const HISTORY_NOT_PRODUCED: &str = "CONSENSUS_HISTORY_NOT_PRODUCED";
 
 pub(super) fn fill(b: &mut Builder, s: &Sources, periods: &[PeriodRow]) {
     results(b, s, periods);
-    consensus(b, s);
-    let mut surprises = table(
+    consensus(b, s, periods);
+    surprises(b, s);
+}
+
+/// A statements quarter of a consensus quarter: its end within this many days (a 52/53-week
+/// quarter ends days off its calendar month end).
+const QUARTER_END_SLACK_DAYS: i32 = 7;
+
+/// Whether a statements row is a quarter of `scope` ending within [`QUARTER_END_SLACK_DAYS`] of
+/// `end`.
+fn near(row: &StatementRow, scope: Scope, end: i32) -> bool {
+    row.scope == scope
+        && row.fiscal_quarter.is_some()
+        && (row.period_end - end).abs() <= QUARTER_END_SLACK_DAYS
+}
+
+/// The quarters' surprises (`consensus.v1` SURPRISE rows, N3), the latest eight a reader at the
+/// bundle's instant sees, newest first: the EPS as reported, the estimate it is measured against
+/// and the surprise over it (Finnhub's), the quarter's operating profit from the full statements
+/// (no source states its consensus), and the day the quarter's report was received (SEC 10-Q /
+/// 10-K — the earnings release, an 8-K, may come days before).
+fn surprises(b: &mut Builder, s: &Sources) {
+    let mut t = table(
         "earnings_surprises",
         "earnings",
         "실적 서프라이즈 (분기)",
@@ -44,11 +66,147 @@ pub(super) fn fill(b: &mut Builder, s: &Sources, periods: &[PeriodRow]) {
         Vec::new(),
         None,
     );
-    surprises.blank = Some(cause(
-        "SURPRISE_NOT_PRODUCED",
-        "발표 직전 컨센서스 대비 분기 실적(consensus.v1, N3)이 아직 없음",
-    ));
-    b.table(surprises);
+    let not_produced = || {
+        cause(
+            "SURPRISE_NOT_PRODUCED",
+            match s.market {
+                stock_domain::market::MarketId::Us => {
+                    "이 종목의 분기 서프라이즈 없음 — Finnhub 실적 읽기(stock-filings finnhub-earnings, 7일 순환) 전"
+                }
+                _ => {
+                    "국장 발표 직전 컨센서스 대비 분기 실적(consensus.v1, N3 — KIS 추정실적)이 아직 없음"
+                }
+            },
+        )
+    };
+    let Ok(rows) = &s.consensus else {
+        t.blank = Some(not_produced());
+        b.table(t);
+        return;
+    };
+    let seen: Vec<&consensus_rows::ConsensusRow> = consensus_rows::as_of(rows, s.as_of_ns)
+        .into_iter()
+        .filter(|row| row.kind == ConsensusKind::Surprise && row.metric == "eps")
+        .collect();
+    let mut ends: Vec<i32> = seen.iter().filter_map(|row| row.period_end).collect();
+    ends.sort_unstable_by(|a, b| b.cmp(a));
+    ends.dedup();
+    ends.truncate(8);
+    if ends.is_empty() {
+        t.blank = Some(not_produced());
+        b.table(t);
+        return;
+    }
+    let unit = currency(s.market);
+    let statement_rows: Vec<&StatementRow> = match &s.statements {
+        Ok(rows) => statements::as_of(rows, statements_cutoff_day(s.as_of_ns)),
+        Err(_) => Vec::new(),
+    };
+    let scope = stock_analysis::valuation::statements_scope(s.market.code(), &statement_rows);
+    let mut out = Vec::new();
+    for end in ends {
+        let key = stock_analysis::time::date_label(end);
+        let stat = |name: &str| {
+            seen.iter()
+                .copied()
+                .find(|row| row.period_end == Some(end) && row.stat == name)
+        };
+        let filed = statement_rows
+            .iter()
+            .filter(|row| near(row, scope, end) && row.basis != Covers::Derived3m)
+            .map(|row| row.available_date)
+            .min();
+        let announced = match filed {
+            Some(day) => b
+                .text(
+                    format!("SUR-{key}-FILED"),
+                    "financials_quarterly",
+                    "분기 보고서 접수일 (실적 발표보다 늦을 수 있음)".to_owned(),
+                    &stock_analysis::time::date_label(day),
+                    Unit::Date,
+                    Grade::A,
+                    match s.market {
+                        stock_domain::market::MarketId::Us => "SEC 10-Q·10-K 접수 (statements.v1)",
+                        _ => "DART 분기·사업보고서 접수 (statements.v1)",
+                    }
+                    .to_owned(),
+                    None,
+                    i64::from(day) * 86_400_000_000_000,
+                )
+                .ok_or_else(|| cause("NOT_COMPUTABLE", "분기 보고서 접수일")),
+            None => Err(cause(
+                "NOT_STATED",
+                "이 분기의 보고서 접수일 — 재무 전 계정에 이 분기 행 없음",
+            )),
+        };
+        let operating = statement_rows
+            .iter()
+            .filter(|row| {
+                near(row, scope, end)
+                    && row.line == Line::OperatingProfit
+                    && row.basis.is_three_months()
+            })
+            .max_by_key(|row| row.available_date)
+            .copied();
+        let operating_cell = match operating {
+            Some(row) => b
+                .number(Num {
+                    id: format!("SUR-{key}-OP"),
+                    input: "financials_quarterly",
+                    label: format!("영업이익 ({key} 종료 분기, 3개월)"),
+                    value: row.value,
+                    unit,
+                    decimals: 0,
+                    grade: Grade::A,
+                    source: "재무 전 계정 (statements.v1)".into(),
+                    available_ns: i64::from(row.available_date) * 86_400_000_000_000,
+                })
+                .ok_or_else(|| cause("NOT_COMPUTABLE", "영업이익")),
+            None => Err(cause(
+                "NOT_STATED",
+                "이 분기의 영업이익 — 재무 전 계정에 이 분기 행 없음",
+            )),
+        };
+        let no_consensus = || {
+            Err(cause(
+                "CONSENSUS_METRIC_NOT_STATED",
+                "영업이익 컨센서스 — 분기 서프라이즈 원천(Finnhub)은 EPS 만",
+            ))
+        };
+        let eps = |b: &mut Builder, name: &str, col: &str, label: &str, pct: bool| match stat(name)
+            .and_then(|row| row.value.map(|v| (row, v)))
+        {
+            Some((row, value)) => b
+                .number(Num {
+                    id: format!("SUR-{key}-{col}"),
+                    input: "consensus",
+                    label: format!("{label} ({key} 종료 분기)"),
+                    value,
+                    unit: if pct { Unit::Pct } else { unit },
+                    decimals: if pct { 1 } else { price_decimals(s.market) },
+                    grade: Grade::B,
+                    source: "Finnhub /stock/earnings".into(),
+                    available_ns: row.available_at_ns,
+                })
+                .ok_or_else(|| cause("NOT_COMPUTABLE", label.to_owned())),
+            None => Err(cause(
+                "NOT_STATED",
+                format!("{label} — 원천이 이 분기에 내지 않음"),
+            )),
+        };
+        let cells = vec![
+            announced,
+            operating_cell,
+            no_consensus(),
+            no_consensus(),
+            eps(b, "ACTUAL", "EPS", "EPS 실적", false),
+            eps(b, "ESTIMATE", "EPS-EST", "EPS 컨센서스", false),
+            eps(b, "SURPRISE_PCT", "EPS-SUR", "EPS 서프라이즈", true),
+        ];
+        out.push(row(&key, &format!("{key} 종료 분기"), cells));
+    }
+    t.rows = out;
+    b.table(t);
 }
 
 fn surprise_columns() -> Vec<(String, String)> {
@@ -404,8 +562,176 @@ fn yoy_label(p: &PeriodRow, field: &str, label: &str) -> String {
     }
 }
 
-/// The consensus now: target prices, firms and opinions; its history is N3.
-fn consensus(b: &mut Builder, s: &Sources) {
+/// A consensus observation this far back from the bundle's day stands for the day asked
+/// (a source observes on its own days).
+const OBSERVED_WITHIN_DAYS: i32 = 10;
+
+/// The fiscal-year estimates' rows (`consensus.v1`, N3): of `metric`, the fiscal year `ahead`
+/// years after the latest filed one (0 = the year in progress, the first fiscal year ending a
+/// month or more after it — a 52/53-week end beside its month end is the same year), its
+/// consensus average now, a week, a month and three months before (each the latest observation
+/// at most [`OBSERVED_WITHIN_DAYS`] before the day asked) and the change over the month.
+fn estimate_cells(
+    b: &mut Builder,
+    s: &Sources,
+    periods: &[PeriodRow],
+    (rid, label, metric, ahead): (&str, &str, &str, usize),
+) -> Vec<Result<String, Cause>> {
+    let rows = match &s.consensus {
+        Ok(rows) => rows,
+        Err(why) => return (0..5).map(|_| Err(why.clone())).collect(),
+    };
+    let seen: Vec<&consensus_rows::ConsensusRow> = consensus_rows::as_of(rows, s.as_of_ns)
+        .into_iter()
+        .filter(|row| {
+            row.kind == ConsensusKind::Estimate && row.period_kind.as_deref() == Some("FY")
+        })
+        .collect();
+    let of_metric: Vec<&consensus_rows::ConsensusRow> = seen
+        .iter()
+        .copied()
+        .filter(|row| row.metric == metric)
+        .collect();
+    if of_metric.is_empty() {
+        let why = if seen.is_empty() {
+            cause(
+                ESTIMATES_NOT_PRODUCED,
+                format!("{label} — 연도별 전망치 없음"),
+            )
+        } else {
+            cause(
+                "CONSENSUS_METRIC_NOT_STATED",
+                format!("{label} — 컨센서스 원천이 이 항목을 내지 않음"),
+            )
+        };
+        return (0..5).map(|_| Err(why.clone())).collect();
+    }
+    let day = i32::try_from(s.as_of_ns.div_euclid(86_400_000_000_000)).unwrap_or(i32::MAX);
+    let filed_end = fiscal_month(s).and_then(|month| {
+        annual(periods, 1)
+            .last()
+            .and_then(|p| period_end(s.market.code(), p.fiscal_year, None, month))
+            .map(stock_analysis::time::date32)
+    });
+    let mut years: Vec<i32> = of_metric.iter().filter_map(|row| row.period_end).collect();
+    years.sort_unstable();
+    years.dedup();
+    let ahead_years: Vec<i32> = years
+        .into_iter()
+        .filter(|end| filed_end.map_or(*end >= day, |filed| *end > filed + 31))
+        .collect();
+    let Some(target) = ahead_years.get(ahead).copied() else {
+        let why = cause(
+            "CONSENSUS_PERIOD_NOT_STATED",
+            format!("{label} — 이 회계연도의 전망치가 원천에 없음"),
+        );
+        return (0..5).map(|_| Err(why.clone())).collect();
+    };
+    let unit = currency(s.market);
+    let decimals = if metric == "eps" {
+        price_decimals(s.market)
+    } else {
+        0
+    };
+    let mut values: Vec<Option<f64>> = Vec::new();
+    let mut cells = Vec::new();
+    for (col, back) in [("NOW", 0), ("W1", 7), ("M1", 30), ("M3", 90)] {
+        let asked = day - back;
+        let found = of_metric
+            .iter()
+            .copied()
+            .filter(|row| {
+                row.period_end == Some(target)
+                    && row.stat == "AVERAGE"
+                    && row.observed_on <= asked
+                    && row.observed_on >= asked - OBSERVED_WITHIN_DAYS
+            })
+            .max_by_key(|row| row.observed_on);
+        values.push(found.and_then(|row| row.value));
+        let cell = match found.and_then(|row| row.value.map(|v| (row, v))) {
+            Some((row, value)) => {
+                let analysts = of_metric
+                    .iter()
+                    .find(|r| {
+                        r.period_end == Some(target)
+                            && r.stat == "COUNT"
+                            && r.observed_on == row.observed_on
+                    })
+                    .and_then(|r| r.value);
+                let observed = stock_analysis::time::date_label(row.observed_on);
+                let period = stock_analysis::time::date_label(target);
+                b.number(Num {
+                    id: format!("CON-{}-{col}", rid.to_ascii_uppercase()),
+                    input: "consensus",
+                    label: match analysts {
+                        Some(n) => format!(
+                            "{label} ({period} 종료 회계연도 · 평균 · {observed} 관찰 · 애널리스트 {n}명)"
+                        ),
+                        None => format!("{label} ({period} 종료 회계연도 · 평균 · {observed} 관찰)"),
+                    },
+                    value,
+                    unit,
+                    decimals,
+                    grade: Grade::B,
+                    source: match row.source_id.as_str() {
+                        consensus_rows::alpha_vantage::SOURCE => {
+                            "Alpha Vantage EARNINGS_ESTIMATES (애널리스트 평균)".to_owned()
+                        }
+                        other => other.to_owned(),
+                    },
+                    available_ns: row.available_at_ns,
+                })
+                .ok_or_else(|| cause("NOT_COMPUTABLE", label.to_owned()))
+            }
+            None => Err(cause(
+                "CONSENSUS_NOT_OBSERVED",
+                format!(
+                    "{label} — {}의 관찰 없음 (그날 이전 {OBSERVED_WITHIN_DAYS}일 안)",
+                    if back == 0 {
+                        "오늘".to_owned()
+                    } else {
+                        format!("{back}일 전")
+                    }
+                ),
+            )),
+        };
+        cells.push(cell);
+    }
+    cells.push(match (values[0], values[2]) {
+        (Some(now), Some(before)) if before > 0.0 => b
+            .number(Num {
+                id: format!("CON-{}-CHG-M1", rid.to_ascii_uppercase()),
+                input: "consensus",
+                label: format!("{label} 1개월 변화율"),
+                value: (now / before - 1.0) * 100.0,
+                unit: Unit::Pct,
+                decimals: 1,
+                grade: Grade::A,
+                source: "코드 계산 (현재 ÷ 1개월 전 − 1)".into(),
+                available_ns: s.as_of_ns.min(
+                    of_metric
+                        .iter()
+                        .map(|row| row.available_at_ns)
+                        .max()
+                        .unwrap_or(s.as_of_ns),
+                ),
+            })
+            .ok_or_else(|| cause("NOT_COMPUTABLE", format!("{label} 1개월 변화율"))),
+        (Some(_), Some(_)) => Err(cause(
+            "NOT_APPLICABLE",
+            format!("{label} — 1개월 전 값이 0 이하라 변화율을 쓰지 않음"),
+        )),
+        _ => Err(cause(
+            "CONSENSUS_NOT_OBSERVED",
+            format!("{label} — 현재 또는 1개월 전 관찰이 없어 변화율 없음"),
+        )),
+    });
+    cells
+}
+
+/// The consensus now: target prices, firms and opinions, and the fiscal years' estimates with
+/// their history (N3).
+fn consensus(b: &mut Builder, s: &Sources, periods: &[PeriodRow]) {
     let unit = currency(s.market);
     let Ok(doc) = &s.doc else {
         b.missing("consensus", "DEEP_ANALYSIS_MISSING", "저장 분석 없음");
@@ -418,23 +744,22 @@ fn consensus(b: &mut Builder, s: &Sources) {
             "전망치 as-of 이력(consensus.v1, N3)이 아직 없음",
         ))
     };
-    let estimate = |label: &str| {
-        Err::<String, Cause>(cause(
-            ESTIMATES_NOT_PRODUCED,
-            format!("{label} — 연도별 전망치(consensus.v1, N3)가 아직 없음"),
-        ))
-    };
     let mut rows = Vec::new();
     let mut known = 0;
-    for (rid, label) in [
-        ("revenue_fy1", "올해 매출 전망"),
-        ("operating_profit_fy1", "올해 영업이익 전망"),
-        ("eps_fy1", "올해 EPS 전망"),
-        ("eps_fy2", "내년 EPS 전망"),
+    for spec in [
+        ("revenue_fy1", "올해 매출 전망", "revenue", 0),
+        (
+            "operating_profit_fy1",
+            "올해 영업이익 전망",
+            "operating_profit",
+            0,
+        ),
+        ("eps_fy1", "올해 EPS 전망", "eps", 0),
+        ("eps_fy2", "내년 EPS 전망", "eps", 1),
     ] {
-        let mut cells = vec![estimate(label)];
-        cells.extend((0..4).map(|_| history()));
-        rows.push(row(rid, label, cells));
+        let cells = estimate_cells(b, s, periods, spec);
+        known += usize::from(cells[0].is_ok());
+        rows.push(row(spec.0, spec.1, cells));
     }
     for (rid, key, label) in [
         ("target_price_avg", "target_price_avg", "목표가 평균"),
