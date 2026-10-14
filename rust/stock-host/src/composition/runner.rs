@@ -6400,6 +6400,7 @@ impl Runner {
             || !gathered.exits.is_empty()
             || !gathered.entries.is_empty()
             || !gathered.cancels.is_empty()
+            || !gathered.human.is_empty()
             || !openings.is_empty();
         if needed {
             let mut journal = self.pending_steps.clone();
@@ -7838,10 +7839,13 @@ impl Runner {
             }
         };
         let now_ns = at.decision_at_ns();
+        // The active HUMAN_MANUAL's version, as `place_entry` reads it: the lot an expired
+        // entry names is the one its placing would have opened.
         let version = self
             .active
             .members
             .get(super::human::HUMAN_MANUAL)
+            .filter(|member| member.runtime_state == stock_strategy::ir::RuntimeState::Active)
             .map(|member| member.verified.compiled.frozen.ir.identity.version.clone())
             .unwrap_or_default();
         for handoff in handoffs {
@@ -8019,19 +8023,24 @@ impl Runner {
                 "PRICE_SCALE: the order's amounts are no price or quantity".to_owned(),
             )));
         };
-        // A market buy's reservation: the best ask the gates read (`quote_state`).
-        let ask = match self.quotes.quote(market, instrument_id, now_ns) {
-            Ok(quote) => match (
-                quote_state(quote, now_ns, read.policy.quote_max_age_ns),
-                quote,
-            ) {
-                (QuoteState::Usable, Some(quote)) => Ok(quote.ask()),
-                (QuoteState::Unusable, _) => Err(QUOTE_UNUSABLE),
-                _ => Err(QUOTE_ABSENT),
-            },
-            Err(error) => {
-                report.refuse("human_orders", "QUOTE_NOT_READ", &error);
-                Err(QUOTE_UNUSABLE)
+        // A market buy's reservation: the best ask the gates read (`quote_state`). A `LIMIT`
+        // buy reserves on its limit and reads none.
+        let ask = if limit.is_some() {
+            Err(QUOTE_ABSENT)
+        } else {
+            match self.quotes.quote(market, instrument_id, now_ns) {
+                Ok(quote) => match (
+                    quote_state(quote, now_ns, read.policy.quote_max_age_ns),
+                    quote,
+                ) {
+                    (QuoteState::Usable, Some(quote)) => Ok(quote.ask()),
+                    (QuoteState::Unusable, _) => Err(QUOTE_UNUSABLE),
+                    _ => Err(QUOTE_ABSENT),
+                },
+                Err(error) => {
+                    report.refuse("human_orders", "QUOTE_NOT_READ", &error);
+                    Err(QUOTE_UNUSABLE)
+                }
             }
         };
         // The cash the account has free after the tick's earlier buys (`spent`).
@@ -8053,7 +8062,13 @@ impl Runner {
         let terms = EntryTerms {
             package: &package,
             account: &read.key,
-            instrument_market: self.markets.get(instrument_id).copied(),
+            // The person names the instrument: the views' market, else the deployment's
+            // declared one (an instrument no view has shown since the boot is still theirs).
+            instrument_market: self
+                .markets
+                .get(instrument_id)
+                .or_else(|| self.declared_markets.get(instrument_id))
+                .copied(),
             mode: read.mode,
             fees: &read.policy.fees,
             account_revision: view.account_revision,
