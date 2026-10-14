@@ -10,9 +10,8 @@ use stock_analysis::report::contract::{Cause, Grade, Row, Unit};
 use stock_analysis::staging::PeriodRow;
 
 use super::{
-    amount, annual, computed_cell, currency, doc_array, doc_at, doc_number, num_of,
-    period_available_ns, period_cell, period_label, price_decimals, prior_year, quarters, str_of,
-    unnumbered_quarters,
+    amount, annual, computed_cell, currency, doc_array, doc_at, doc_number, num_of, period_cell,
+    period_label, price_decimals, prior_year, quarters, str_of, unnumbered_quarters,
 };
 use crate::report::bundle::sources::Sources;
 use crate::report::bundle::{Builder, Num, cause, row, table};
@@ -185,7 +184,7 @@ fn results(b: &mut Builder, s: &Sources, periods: &[PeriodRow]) {
                     decimals: 1,
                     grade: Grade::A,
                     source: "공시 재무에서 코드 계산".into(),
-                    available_ns: period_available_ns(p),
+                    available_ns: p.available_ns(),
                 })
                 .ok_or_else(|| cause("NOT_COMPUTABLE", "EPS YoY"))
             })

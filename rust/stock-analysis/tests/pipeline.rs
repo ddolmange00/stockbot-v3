@@ -12,7 +12,7 @@ use stock_analysis::compute::{
     self, Inputs, commit_outputs, lake_closes, read_periods, read_references,
 };
 use stock_analysis::ingest::{ingest_periods, ingest_reference};
-use stock_analysis::read::{Snapshot, merge_deep};
+use stock_analysis::read::{Snapshot, merge_deep, periods_for};
 use stock_analysis::staging::{
     PeriodReceipt, PeriodRow, ReferenceRow, period_batch, period_rows, read_staging,
 };
@@ -554,6 +554,18 @@ fn selected_provider_receipts_survive_native_staging_parquet_and_stage1_document
                 .entry(row.instrument_id.as_str())
                 .or_default()
                 .push(row);
+        }
+        // A few instruments' read gives the same rows, in the same order, of every instrument.
+        let symbols: Vec<&str> = grouped.keys().copied().collect();
+        let (_, picked) = periods_for(&lake, market, &symbols)
+            .expect("periods_for")
+            .expect("committed");
+        for (symbol, eager) in &grouped {
+            assert_eq!(
+                picked[*symbol].iter().collect::<Vec<_>>(),
+                *eager,
+                "{market} {symbol}"
+            );
         }
         for (symbol, eager) in &grouped {
             let lazy = snapshot.periods_of(symbol).expect("decode on request");

@@ -30,7 +30,7 @@ use stock_analysis::report::contract::{Cause, Grade, Unit};
 use stock_analysis::staging::PeriodRow;
 use stock_domain::market::MarketId;
 
-use super::sources::{Sources, day_after_ns};
+use super::sources::Sources;
 use super::{Builder, Num, cause};
 use crate::report::config::ReportConfig;
 
@@ -58,11 +58,6 @@ fn fiscal_month(s: &Sources) -> Option<u32> {
         .and_then(Value::as_u64)
         .and_then(|m| u32::try_from(m).ok())
         .filter(|m| (1..=12).contains(m))
-}
-
-/// A period's availability: the UTC midnight after its filing date, else its ingestion.
-fn period_available_ns(p: &PeriodRow) -> i64 {
-    p.available_date.map_or(p.ingested_at_ns, day_after_ns)
 }
 
 /// A period's column id: `2025A`, `2025Q2`.
@@ -334,7 +329,7 @@ fn quote(b: &mut Builder, s: &Sources) -> Option<Quote> {
 fn pit_periods(s: &Sources) -> Vec<PeriodRow> {
     let mut by_key: BTreeMap<(String, i32, Option<i32>), PeriodRow> = BTreeMap::new();
     for p in &s.periods {
-        if period_available_ns(p) > s.as_of_ns {
+        if p.available_ns() > s.as_of_ns {
             continue;
         }
         let key = (p.period_type.clone(), p.fiscal_year, p.fiscal_quarter);
@@ -431,7 +426,7 @@ fn period_cell(
         decimals,
         grade: A,
         source: format!("{} {}", p.source_id, p.source_revision),
-        available_ns: period_available_ns(p),
+        available_ns: p.available_ns(),
     })
     .ok_or_else(|| {
         cause(
@@ -483,7 +478,7 @@ fn computed_cell(
         decimals: if unit == Unit::Pct { 1 } else { 2 },
         grade: A,
         source: "공시 재무에서 코드 계산".into(),
-        available_ns: period_available_ns(p),
+        available_ns: p.available_ns(),
     })
     .ok_or_else(|| cause("NOT_COMPUTABLE", format!("{} {label}", period_label(p))))
 }

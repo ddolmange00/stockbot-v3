@@ -6,12 +6,11 @@
 //! preliminary results (잠정실적) and IR notices are not read; the note says so.
 
 use chrono::{Duration, NaiveDate};
-use stock_analysis::fiscal_calendar::{self, Basis};
+use stock_analysis::fiscal_calendar::{Basis, KrFiling, next_kr_filing};
 use stock_analysis::report::contract::{Cause, Grade, Unit};
-use stock_analysis::staging::PeriodRow;
 use stock_domain::market::MarketId;
 
-use super::{doc_at, doc_path, fiscal_month, ksd, num_of, period_available_ns, str_of};
+use super::{doc_at, doc_path, fiscal_month, ksd, num_of, str_of};
 use crate::report::bundle::sources::Sources;
 use crate::report::bundle::{Builder, cause, row, table};
 
@@ -56,7 +55,7 @@ fn dated(
     .ok_or_else(|| cause("NOT_STATED", format!("{what} 날짜 없음")))
 }
 
-/// KR: the next periodic report's filing day ([`fiscal_calendar`]) — ours either way (grade D):
+/// KR: the next periodic report's filing day ([`next_kr_filing`]) — ours either way (grade D):
 /// the receipts' pattern, or the deadline the company files by at the latest. An overdue report
 /// is a note, not a row (its day is not ahead).
 fn kr_filing(
@@ -70,28 +69,28 @@ fn kr_filing(
         notes.push("결산월이 없어 정기보고서 제출일을 추정하지 않음".into());
         return;
     };
-    let known: Vec<&PeriodRow> = s
-        .periods
-        .iter()
-        .filter(|p| period_available_ns(p) <= s.as_of_ns)
-        .collect();
-    let filings = fiscal_calendar::filings(&known, fiscal_month);
-    let Some(next) = fiscal_calendar::next_filing(&filings, fiscal_month, today) else {
-        notes.push("접수된 정기보고서가 없어 다음 제출일을 추정하지 않음".into());
-        return;
-    };
-    let report = match next.quarter {
+    let report = |quarter: u32| match quarter {
         0 => "사업보고서".to_owned(),
         2 => "반기보고서".to_owned(),
         q => format!("분기보고서 ({q}분기)"),
     };
-    if next.deadline < today {
-        notes.push(format!(
-            "{report}({} 결산분) 법정 기한 {} 지남 — 이 시점까지 접수 없음",
-            next.period_end, next.deadline
-        ));
-        return;
-    }
+    let next = match next_kr_filing(&s.periods, fiscal_month, s.as_of_ns, today) {
+        KrFiling::Ahead(next) => next,
+        KrFiling::Overdue(next) => {
+            notes.push(format!(
+                "{}({} 결산분) 법정 기한 {} 지남 — 이 시점까지 접수 없음",
+                report(next.quarter),
+                next.period_end,
+                next.deadline
+            ));
+            return;
+        }
+        KrFiling::NoFilings => {
+            notes.push("접수된 정기보고서가 없어 다음 제출일을 추정하지 않음".into());
+            return;
+        }
+    };
+    let report = report(next.quarter);
     let bucket = if next.quarter == 0 {
         "사업보고서"
     } else {
