@@ -136,6 +136,9 @@ pub enum Line {
     /// 자기주식 취득 및 처분 현황 `tesstkAcqsDspsSttus`, 보통주 총계 기말 수량) — the BPS denominator is the
     /// listed shares less these (G4).
     TreasurySharesCommon,
+    /// The common shares retired over a fiscal year (KR: the annual business report's treasury-stock
+    /// table, 보통주 총계 소각 `change_qy_incnr`), a count (`SHARES`), scope `ISSUER`.
+    TreasuryRetiredCommon,
 }
 
 /// What a line's values measure.
@@ -147,13 +150,14 @@ pub enum LineKind {
     PerShare,
     /// At a period's end.
     Balance,
-    /// A count at a period's end (shares).
+    /// A count of shares: at a period's end (a balance basis) or over a fiscal year (an annual
+    /// basis — the shares retired); never derived into quarters.
     Count,
 }
 
 impl Line {
     /// Every line, in the statements' order.
-    pub const ALL: [Line; 32] = [
+    pub const ALL: [Line; 33] = [
         Line::Revenue,
         Line::CostOfSales,
         Line::Sga,
@@ -186,6 +190,7 @@ impl Line {
         Line::Payables,
         Line::EquityControlling,
         Line::TreasurySharesCommon,
+        Line::TreasuryRetiredCommon,
     ];
 
     /// Its `line` code.
@@ -223,6 +228,7 @@ impl Line {
             Line::Payables => "payables",
             Line::EquityControlling => "equity_controlling",
             Line::TreasurySharesCommon => "treasury_shares_common",
+            Line::TreasuryRetiredCommon => "treasury_retired_common",
         }
     }
 
@@ -235,7 +241,7 @@ impl Line {
     pub fn kind(self) -> LineKind {
         match self {
             Line::EpsBasic | Line::EpsDiluted => LineKind::PerShare,
-            Line::TreasurySharesCommon => LineKind::Count,
+            Line::TreasurySharesCommon | Line::TreasuryRetiredCommon => LineKind::Count,
             Line::Receivables
             | Line::Inventory
             | Line::CurrentAssets

@@ -9,13 +9,16 @@ use serde_json::Value;
 use stock_analysis::ownership::{Kind as OwnershipKind, OwnershipRow};
 use stock_analysis::report::contract::{Cause, Grade, Row, Unit};
 use stock_analysis::staging::PeriodRow;
+use stock_analysis::statements::{self, Basis, Line, Scope, StatementRow};
 use stock_domain::market::MarketId;
 
 use super::{
     Quote, amount, currency, doc_array, doc_at, doc_path, governance_none, num_of, price_decimals,
     str_of,
 };
-use crate::report::bundle::sources::{Sources, filed_instant_ns};
+use crate::report::bundle::sources::{
+    Sources, day_after_ns, filed_instant_ns, statements_cutoff_day,
+};
 use crate::report::bundle::{Builder, Num, cause, row, table};
 
 const A: Grade = Grade::A;
@@ -91,6 +94,20 @@ fn dividends(b: &mut Builder, s: &Sources, periods: &[PeriodRow], quote: Option<
     }
     let years: Vec<i32> = per_year.keys().rev().take(5).rev().copied().collect();
     let buybacks = Buybacks::of(s);
+    // The common shares retired per fiscal year (KR, statements.v1 — the annual business report's
+    // treasury table), as known at the bundle's instant.
+    let retired: BTreeMap<i32, &StatementRow> = match &s.statements {
+        Ok(rows) => statements::as_of(rows, statements_cutoff_day(s.as_of_ns))
+            .into_iter()
+            .filter(|row| {
+                row.line == Line::TreasuryRetiredCommon
+                    && row.basis == Basis::FiledAnnual
+                    && row.scope == Scope::Issuer
+            })
+            .map(|row| (row.fiscal_year, row))
+            .collect(),
+        Err(_) => BTreeMap::new(),
+    };
     let mut rows: Vec<Vec<Result<String, Cause>>> = vec![Vec::new(); 7];
     for year in &years {
         let dps = per_year[year];
@@ -197,10 +214,47 @@ fn dividends(b: &mut Builder, s: &Sources, periods: &[PeriodRow], quote: Option<
             Err(c) => Err(c.clone()),
         });
         let buyback = buyback.map(|(v, _, _)| v);
-        rows[5].push(Err(cause(
-            "TREASURY_CANCELLATION_NOT_READ",
-            "자기주식 소각 결정(DART)을 아직 읽지 않음 — 취득·처분 결정만",
-        )));
+        // The shares retired, valued at the year's last close — the table's own rule for a
+        // year's amount (the dividends' total is DPS × the year-end shares); not the price the
+        // shares were retired at.
+        rows[5].push(match s.market {
+            MarketId::Us => Err(cause(
+                "TREASURY_CANCELLATION_NOT_READ",
+                "미장 자기주식 소각액은 아직 읽지 않음 — SEC companyfacts 의 소각 항목을 연결하지 않음",
+            )),
+            MarketId::Kr => match (retired.get(year), close) {
+                (Some(row), Some(c)) if c > 0.0 => b
+                    .number(Num {
+                        id: format!("DIV-{year}-BUYBACK_CANCELLED"),
+                        input: "ownership",
+                        label: format!(
+                            "{year} 자기주식 소각 {:.0}주 × 그해 마지막 종가",
+                            row.value
+                        ),
+                        value: row.value * c,
+                        unit,
+                        decimals: 0,
+                        grade: A,
+                        source: "사업보고서 자기주식 취득 및 처분 현황 소각 수량 (statements.v1) × 원주가 종가 — 코드 계산"
+                            .into(),
+                        available_ns: day_after_ns(row.available_date),
+                    })
+                    .ok_or_else(|| cause("NOT_COMPUTABLE", "자기주식 소각")),
+                (Some(_), _) => Err(cause(
+                    "YEAR_END_CLOSE_MISSING",
+                    "그해 마지막 종가 없음 — 소각 수량은 있음",
+                )),
+                (None, _) => Err(match &s.statements {
+                    Err(c) => c.clone(),
+                    Ok(_) => cause(
+                        "NOT_STATED",
+                        format!(
+                            "{year} 사업보고서에 보통주 소각 수량이 없음 (자기주식 취득 및 처분 현황)"
+                        ),
+                    ),
+                }),
+            },
+        });
         let market_cap = shares.zip(close).map(|(sh, c)| sh * c);
         rows[6].push(number(
             b,

@@ -434,6 +434,9 @@ pub fn accounts_of(line: Line) -> Vec<&'static str> {
     if line == Line::TreasurySharesCommon {
         return vec!["tesstkAcqsDspsSttus 보통주 총계 기말 수량"];
     }
+    if line == Line::TreasuryRetiredCommon {
+        return vec!["tesstkAcqsDspsSttus 보통주 총계 소각 수량 (사업보고서)"];
+    }
     if line == Line::BorrowingNet {
         let b = &BORROWINGS;
         return [
@@ -788,6 +791,9 @@ pub struct Treasury {
     pub settled: Option<i32>,
     /// The common shares held at the period's end.
     pub common: f64,
+    /// The common shares retired over the report's period (the common total's `change_qy_incnr`;
+    /// `None` when not stated, `-` included, or two totals state two).
+    pub retired_common: Option<f64>,
 }
 
 /// The cache key of a treasury-stock report.
@@ -819,6 +825,7 @@ struct TreasuryRow {
     acqs_mth1: Option<String>,
     stock_knd: Option<String>,
     trmend_qy: Option<String>,
+    change_qy_incnr: Option<String>,
     stlm_dt: Option<String>,
 }
 
@@ -895,6 +902,14 @@ pub fn parse_treasury(key: &str, record: &str) -> std::result::Result<TreasuryRe
         }
         _ => return Err("treasury_total"),
     };
+    let retired: Vec<f64> = totals
+        .iter()
+        .filter_map(|row| amount(row.change_qy_incnr.as_deref()))
+        .collect();
+    let retired_common = match retired.as_slice() {
+        [first, rest @ ..] if rest.iter().all(|count| count == first) => Some(*first),
+        _ => None,
+    };
     let settled = rows
         .iter()
         .find_map(|row| row.stlm_dt.as_deref())
@@ -908,6 +923,7 @@ pub fn parse_treasury(key: &str, record: &str) -> std::result::Result<TreasuryRe
         received,
         settled,
         common,
+        retired_common,
     }))
 }
 
@@ -1210,36 +1226,67 @@ pub fn filed_values(filings: &Filings, fiscal_month: u32, run: &mut KrRun) -> Ve
 }
 
 /// The treasury-stock counts of a filer's reports: each at its settlement date (else the report's
-/// period end by the fiscal month), available from its receipt.
+/// period end by the fiscal month), available from its receipt; and an annual report's common
+/// shares retired over its fiscal year (a quarterly report's period is not read for it).
 fn treasury_values(treasury: &[Treasury], fiscal_month: u32) -> Vec<Filed> {
-    treasury
-        .iter()
-        .filter_map(|report| {
-            let quarter = report.kind.quarter();
-            let end = match report.settled {
-                Some(day) => day,
-                None => date32(period_end("KR", report.year, quarter, fiscal_month)?),
-            };
-            Some(Filed {
-                fiscal_year: report.year,
-                quarter,
-                start: None,
-                end,
-                basis: Basis::Balance,
-                scope: Scope::Issuer,
-                line: Line::TreasurySharesCommon,
-                value: report.common,
-                account: "tesstkAcqsDspsSttus:보통주:총계:trmend_qy".to_owned(),
-                receipt: report.receipt.clone(),
-                available: report.received,
-                restated: false,
-                term: None,
-                source_end: end,
-                source_term: None,
-                derivation: None,
-            })
+    let retired = treasury.iter().filter_map(|report| {
+        let value = report.retired_common?;
+        if report.kind != ReportKind::Annual {
+            return None;
+        }
+        let end = match report.settled {
+            Some(day) => day,
+            None => date32(period_end("KR", report.year, None, fiscal_month)?),
+        };
+        let start = crate::fiscal_calendar::months_after(
+            chrono::DateTime::from_timestamp(i64::from(end) * 86_400, 0)?.date_naive(),
+            -12,
+        )?;
+        Some(Filed {
+            fiscal_year: report.year,
+            quarter: None,
+            start: Some(date32(start) + 1),
+            end,
+            basis: Basis::FiledAnnual,
+            scope: Scope::Issuer,
+            line: Line::TreasuryRetiredCommon,
+            value,
+            account: "tesstkAcqsDspsSttus:보통주:총계:change_qy_incnr".to_owned(),
+            receipt: report.receipt.clone(),
+            available: report.received,
+            restated: false,
+            term: None,
+            source_end: end,
+            source_term: None,
+            derivation: None,
         })
-        .collect()
+    });
+    let held = treasury.iter().filter_map(|report| {
+        let quarter = report.kind.quarter();
+        let end = match report.settled {
+            Some(day) => day,
+            None => date32(period_end("KR", report.year, quarter, fiscal_month)?),
+        };
+        Some(Filed {
+            fiscal_year: report.year,
+            quarter,
+            start: None,
+            end,
+            basis: Basis::Balance,
+            scope: Scope::Issuer,
+            line: Line::TreasurySharesCommon,
+            value: report.common,
+            account: "tesstkAcqsDspsSttus:보통주:총계:trmend_qy".to_owned(),
+            receipt: report.receipt.clone(),
+            available: report.received,
+            restated: false,
+            term: None,
+            source_end: end,
+            source_term: None,
+            derivation: None,
+        })
+    });
+    held.chain(retired).collect()
 }
 
 /// One instrument's rows from its filer's filings.

@@ -559,6 +559,7 @@ impl Needs {
                     needs.shares = true;
                     needs.dividends = true;
                     needs.ownership = true;
+                    needs.statements = true;
                 }
                 "market" => {
                     needs.series = true;
