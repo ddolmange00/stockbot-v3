@@ -17,7 +17,7 @@ use stock_stream::tape::QuoteApi;
 
 use super::{DeskContext, PublicJson};
 use crate::legacy_import::desk_projection::pyv::{float_value, from_timestamp, isoformat_utc};
-use crate::legacy_import::py::{py_round, truthy};
+use crate::legacy_import::py::{py_round, truthy as py_truthy};
 
 /// `night_market.YAHOO_CHART_URL` (the symbol goes in the path).
 pub const YAHOO_CHART_URL: &str = "https://query1.finance.yahoo.com/v8/finance/chart/";
@@ -78,12 +78,12 @@ fn chart_meta(payload: &Value) -> Result<Map<String, Value>, PublicHttpError> {
     let chart = match payload.get("chart") {
         None | Some(Value::Null) => return Ok(Map::new()),
         Some(Value::Object(chart)) => chart,
-        Some(other) if !truthy(other) => return Ok(Map::new()),
+        Some(other) if !py_truthy(other) => return Ok(Map::new()),
         Some(_) => return Err(raise("chart is not a mapping")),
     };
     let first = match chart.get("result") {
         Some(Value::Array(items)) if !items.is_empty() => &items[0],
-        Some(other) if truthy(other) => {
+        Some(other) if py_truthy(other) => {
             return Err(raise("result is not a list"));
         }
         _ => return Ok(Map::new()),
@@ -93,7 +93,7 @@ fn chart_meta(payload: &Value) -> Result<Map<String, Value>, PublicHttpError> {
     };
     match first.get("meta") {
         Some(Value::Object(meta)) => Ok(meta.clone()),
-        Some(other) if truthy(other) => Err(raise("meta is not a mapping")),
+        Some(other) if py_truthy(other) => Err(raise("meta is not a mapping")),
         _ => Ok(Map::new()),
     }
 }
