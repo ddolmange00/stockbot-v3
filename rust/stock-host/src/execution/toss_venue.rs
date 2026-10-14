@@ -97,6 +97,7 @@ use stock_position::{FillId, OrderId, Purpose, Side};
 use super::driver::BookedOrder;
 use super::kis_venue::{UnknownVerdict, WorkingVerdict, kst_date};
 use super::live_approval::{LiveApprovalRead, LiveApprovalSource, LiveOnBlocker};
+use super::live_caps;
 use super::shadow_adapter::{AccountObservation, ShadowExecutionAdapter};
 use super::{
     BrokerAdapter, BrokerBalanceFacts, BrokerCancelOutcome, BrokerCashObservation, BrokerRefusal,
@@ -1124,6 +1125,16 @@ struct RowNeed {
     first_ns: i64,
 }
 
+/// A `BUY` counted in the new risk that left (HIGH-3): what
+/// [`live_caps::day_new_risk`] reads — the order, its plan's reservation
+/// price (a `MARKET` order's bound), and the instant it counts at.
+#[derive(Clone, Debug)]
+struct CountedNewRisk {
+    order: OrderIntent,
+    reservation: Option<Price>,
+    at_ns: i64,
+}
+
 /// One fill the venue turned a row step into.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveFill {
@@ -1581,12 +1592,11 @@ pub struct TossLiveVenue {
     faults: BTreeMap<String, String>,
     /// The last cash observation the driver published.
     published: Option<BrokerCashObservation>,
-    /// New-risk notional that left per KST trade date (raw, money scale):
-    /// every `BUY` that may stand — accepted or UNKNOWN — at its send, and
-    /// rebuilt from execd's book when a restarted venue seats (HIGH-3).
-    new_risk_sent: BTreeMap<String, i128>,
-    /// The intents already in [`Self::new_risk_sent`] (each counted once).
-    new_risk_counted: BTreeSet<String>,
+    /// The new risk that left, by intent (each counted once): every `BUY`
+    /// that may stand — accepted or UNKNOWN — at its send, and rebuilt from
+    /// execd's book when a restarted venue seats (HIGH-3). A KST trade date's
+    /// total is [`live_caps::day_new_risk`] over it, the planner's measure.
+    new_risk_counted: BTreeMap<String, CountedNewRisk>,
     /// The reservation price each `MARKET` new-risk intent was admitted at
     /// ([`BrokerAdapter::admit_planned`], `&self`), for the daily tally when
     /// it leaves (taken then).
@@ -1696,8 +1706,7 @@ impl TossLiveVenue {
             notices: Vec::new(),
             faults: BTreeMap::new(),
             published: None,
-            new_risk_sent: BTreeMap::new(),
-            new_risk_counted: BTreeSet::new(),
+            new_risk_counted: BTreeMap::new(),
             reserved_at: std::sync::Mutex::new(BTreeMap::new()),
             clock_ns: 0,
             ownership_ok: false,
@@ -1846,64 +1855,52 @@ impl TossLiveVenue {
         })
     }
 
-    /// The new-risk notional of `order` at the account's money scale: its
-    /// limit — for a `MARKET` order the plan's reservation price, the bound its
-    /// cash was reserved at — times its quantity. A `MARKET` order with no
-    /// reservation price stated has no notional to hold to the caps.
-    fn new_risk_notional(
-        &self,
-        order: &OrderIntent,
-        reservation_price: Option<Price>,
-    ) -> Result<i128, String> {
-        let price = order
-            .limit_price()
-            .or(reservation_price)
-            .ok_or("a new-risk MARKET order without its reservation price has no notional")?;
-        let notional = i128::from(price.raw())
-            .checked_mul(i128::from(order.qty().raw()))
-            .ok_or("the notional overflows")?;
-        TossDec::new(notional, price.scale().saturating_add(order.qty().scale()))
-            .units_at(self.config.money_scale)
-            .or_else(|| {
-                // Finer than the money scale: rounded up, the conservative side
-                // for a cap.
-                let scale = price.scale().saturating_add(order.qty().scale());
-                let down = scale.checked_sub(self.config.money_scale)?;
-                let factor = 10_i128.checked_pow(u32::from(down))?;
-                Some((notional + factor - 1) / factor)
-            })
-            .ok_or_else(|| "the notional cannot be stated at the money scale".to_string())
-    }
-
     fn cap_raw(&self, cap: Money) -> Option<i128> {
         TossDec::of_fixed(cap).units_at(self.config.money_scale)
     }
 
-    /// Adds `order`'s notional to the new risk of the KST trade date of
-    /// `at_ns`, once per intent (HIGH-3). A `BUY` whose notional cannot be
-    /// stated closes the day's new risk (fail-closed for new entries only —
-    /// the cap never holds a protective exit).
+    /// Counts `order` in the new risk of the KST trade date of `at_ns`, once
+    /// per intent (HIGH-3); the day's total is [`live_caps::day_new_risk`]
+    /// over what was counted ([`Self::day_new_risk`]). A `BUY` whose notional
+    /// cannot be stated ([`live_caps::new_risk_notional`]) closes the day's
+    /// new risk and is said as a fault (fail-closed for new entries only — the
+    /// cap never holds a protective exit).
     fn count_new_risk(&mut self, order: &OrderIntent, reservation: Option<Price>, at_ns: i64) {
-        if order.side() != Side::Buy || !self.new_risk_counted.insert(order.intent_id().to_string())
-        {
+        if order.side() != Side::Buy || self.new_risk_counted.contains_key(order.intent_id()) {
             return;
         }
-        let day = kst_date(at_ns);
-        let notional = match self.new_risk_notional(order, reservation) {
-            Ok(notional) => notional,
-            Err(reason) => {
-                self.note_fault(
-                    "new-risk-tally",
-                    &format!(
-                        "{}: {reason} - the day's new risk is closed",
-                        order.intent_id()
-                    ),
-                );
-                i128::MAX
-            }
-        };
-        let total = self.new_risk_sent.entry(day).or_insert(0);
-        *total = total.saturating_add(notional);
+        if let Err(reason) =
+            live_caps::new_risk_notional(order, reservation, self.config.money_scale)
+        {
+            self.note_fault(
+                "new-risk-tally",
+                &format!(
+                    "{}: {reason} - the day's new risk is closed",
+                    order.intent_id()
+                ),
+            );
+        }
+        self.new_risk_counted.insert(
+            order.intent_id().to_string(),
+            CountedNewRisk {
+                order: order.clone(),
+                reservation,
+                at_ns,
+            },
+        );
+    }
+
+    /// The new risk that left on KST trade date `day` (raw, money scale):
+    /// [`live_caps::day_new_risk`] over every counted `BUY`, the measure the
+    /// planner clips to.
+    fn day_new_risk(&self, day: &str) -> i128 {
+        live_caps::day_new_risk(
+            self.new_risk_counted
+                .values()
+                .map(|counted| (&counted.order, counted.reservation, counted.at_ns)),
+            day,
+            self.config.money_scale,
+        )
     }
 
     /// Binds `intent` to Toss's `order_id`.
@@ -3199,9 +3196,9 @@ impl BrokerAdapter for TossLiveVenue {
         if !adds_risk {
             return Ok(());
         }
-        let notional = self
-            .new_risk_notional(order, reservation_price)
-            .map_err(|reason| VenueDeny::new("VENUE_NEW_RISK_UNPRICED", reason, false))?;
+        let notional =
+            live_caps::new_risk_notional(order, reservation_price, self.config.money_scale)
+                .map_err(|reason| VenueDeny::new("VENUE_NEW_RISK_UNPRICED", reason, false))?;
         let per_order = self.cap_raw(self.config.order_notional_cap);
         if per_order.is_none_or(|cap| notional > cap) {
             return Err(VenueDeny::new(
@@ -3215,8 +3212,7 @@ impl BrokerAdapter for TossLiveVenue {
                 false,
             ));
         }
-        let today = kst_date(self.clock_ns);
-        let sent = self.new_risk_sent.get(&today).copied().unwrap_or(0);
+        let sent = self.day_new_risk(&live_caps::trade_date(self.clock_ns));
         let daily = self.cap_raw(self.config.daily_new_risk_cap);
         if daily.is_none_or(|cap| sent.saturating_add(notional) > cap) {
             return Err(VenueDeny::new(
