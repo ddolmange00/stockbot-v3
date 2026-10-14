@@ -8042,6 +8042,29 @@ impl Runner {
                         placed(gathered, command_id.as_str(), waited, placing);
                     }
                 }
+                // A person's stop raise (U8): a brake — applied on any tick, its TTL permitting.
+                HumanHandoff::StopRaise {
+                    command_id,
+                    position,
+                    stop,
+                    expires_at_ns,
+                    ..
+                } => {
+                    let resolution = if now_ns > *expires_at_ns {
+                        timed_out(command_id.as_str(), position.position_id.clone(), None)
+                    } else {
+                        self.raise_stop(
+                            host,
+                            reads,
+                            read,
+                            (command_id.as_str(), &position.position_id, *stop),
+                            at,
+                            gathered,
+                            report,
+                        )?
+                    };
+                    gathered.human.push(resolution);
+                }
                 // A person's cancel and correction: placed by their own steps; past the TTL with
                 // none of them acting, `EXPIRY`.
                 HumanHandoff::Cancel {
@@ -8324,6 +8347,93 @@ impl Runner {
         gathered.accounts.insert(account);
         gathered.entries.push(entry.plan);
         Ok(Placing::Resolved(issued))
+    }
+
+    /// A person's `STOP_RAISE` of a held lot on `read`'s account (§9-3, U8; lead 6e 10-15): the
+    /// stop moved by management ([`super::manage::ManageRuntime::on_human_stop_raise`], on the
+    /// tick's gates) — `APPLIED` `HUMAN_STOP_RAISED`, cause `<from>-><to>` — or left as it was,
+    /// `REFUSED` `HUMAN_STOP_REFUSED` with management's code and what exactly (`STOP_NOT_ABOVE`:
+    /// raise-only). A brake: no new-risk gate, no session holds it.
+    #[allow(clippy::too_many_arguments)]
+    fn raise_stop(
+        &mut self,
+        host: &HostService,
+        reads: &[AccountRead],
+        read: &AccountRead,
+        (command_id, position_id, stop): (&str, &str, Fixed),
+        at: Pit4,
+        gathered: &mut Gathered,
+        report: &mut TickReport,
+    ) -> Result<HumanResolution> {
+        use super::human::{HUMAN_STOP_RAISED, HUMAN_STOP_REFUSED};
+        use super::manage::{StopRaiseOutcome, StopRaiseRequest};
+        let now_ns = at.decision_at_ns();
+        let market = read.key.market();
+        let account = read.key.account_id().to_owned();
+        let resolved =
+            |resolution: HumanResolutionKind, cause: String, code: &str| HumanResolution {
+                command_id: command_id.to_owned(),
+                position_id: position_id.to_owned(),
+                resolution,
+                cause,
+                code: Some(code.to_owned()),
+            };
+        let Ok(stop) = Price::new(stop.raw(), stop.scale()) else {
+            return Ok(resolved(
+                HumanResolutionKind::Refused,
+                "PRICE_SCALE: the stop is no price".to_owned(),
+                HUMAN_STOP_REFUSED,
+            ));
+        };
+        let gates = self.gates(host, reads, now_ns)?;
+        let session = self
+            .composition
+            .boot
+            .calendar(market)
+            .session_state(now_ns)
+            .ok();
+        let request = StopRaiseRequest {
+            command_id: command_id.to_owned(),
+            position_id: position_id.to_owned(),
+            stop,
+        };
+        let mut seq = self.seq;
+        let result = self.manage.on_human_stop_raise(
+            &request,
+            session,
+            self.composition.boot.calendar(market),
+            &gates,
+            &mut seq,
+            at,
+        );
+        let (batch, outcome) = match result {
+            Ok(decided) => decided,
+            Err(error) => {
+                return Ok(resolved(
+                    HumanResolutionKind::Refused,
+                    format!("{}: {error}", error.code()),
+                    HUMAN_STOP_REFUSED,
+                ));
+            }
+        };
+        self.seq = seq;
+        self.absorb(batch, &account, at, gathered, report);
+        Ok(match outcome {
+            StopRaiseOutcome::Raised { from } => resolved(
+                HumanResolutionKind::Applied,
+                format!(
+                    "{}->{}",
+                    from.map_or_else(|| "-".to_owned(), |from| from.raw().to_string()),
+                    stop.raw()
+                ),
+                HUMAN_STOP_RAISED,
+            ),
+            StopRaiseOutcome::Refused { code, detail } => resolved(
+                HumanResolutionKind::Refused,
+                format!("{code}: {detail}"),
+                HUMAN_STOP_REFUSED,
+            ),
+        })
     }
 
     /// A person's market buy's reservation on `read`'s account: the best ask of `instrument` the

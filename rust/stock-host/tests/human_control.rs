@@ -2326,3 +2326,59 @@ fn a_persons_playbook_is_spelled_as_the_strategy_layers() {
     }
     assert_eq!(HumanPlaybook::from_code("PB-PULL"), None);
 }
+
+/// §9-3 U8 (lead 6e 10-15): a person's `STOP_RAISE` of a held lot is a `StopRaise` handoff — the
+/// lot as read and the new stop — taken at a moved revision as every brake is (a stop only rises),
+/// recorded for the runner, and it moves no account control row. A stop that is not positive, a
+/// key beside `stop`, or no stop at all is refused, nothing handed off.
+#[test]
+fn a_stop_raise_is_handed_to_the_runner_at_a_moved_revision() {
+    let stop_raise = |id: &str, revision: u64, entries: &[(&str, PayloadValue)]| {
+        let mut req = request(id, "KR", reducing(RiskReducing::StopRaise), revision);
+        req.command = HumanCommand::new(
+            req.command.command_id().clone(),
+            auth().actor().clone(),
+            reducing(RiskReducing::StopRaise),
+            EntityRef::new(EntityKind::Position, EntityId::new("lot").unwrap()).unwrap(),
+            revision,
+            now(1).unix_ns,
+            now(100).unix_ns,
+            payload(entries),
+        )
+        .unwrap();
+        req
+    };
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    seed_position(&temp.db("runtime.sqlite"));
+    // The lot is at revision 1; the person's screen read 0.
+    let raise = stop_raise("raise", 0, &[("stop", amount(9_500))]);
+    let receipt = applied(&mut surface, &mut runtime, &raise, 3);
+    let Ok(HumanEffect::Handoff(HumanHandoff::StopRaise { position, stop, .. })) = &receipt.result
+    else {
+        panic!("a StopRaise handoff: {receipt:?}");
+    };
+    assert_eq!(position.position_id, "lot");
+    assert_eq!(*stop, Fixed::new(9_500, 0).unwrap());
+    assert_eq!(receipt.control_after, None, "no control row moves");
+    let runtime_db = temp.db("runtime.sqlite");
+    assert_eq!(count(&runtime_db, "human_execution_handoffs"), 1);
+    assert_eq!(count(&runtime_db, "human_account_control"), 0);
+
+    for (id, entries) in [
+        ("zero", vec![("stop", amount(0))]),
+        ("beside", vec![("stop", amount(9_500)), ("qty", amount(1))]),
+        ("none", Vec::new()),
+    ] {
+        let req = stop_raise(id, 1, &entries);
+        let receipt = applied(&mut surface, &mut runtime, &req, 5);
+        let rejection = receipt.result.expect_err(id);
+        assert_eq!(rejection.reason(), RejectReason::RuntimeRefused, "{id}");
+    }
+    assert_eq!(
+        count(&runtime_db, "human_execution_handoffs"),
+        1,
+        "nothing more handed off"
+    );
+}

@@ -233,6 +233,10 @@ pub enum HumanResolutionKind {
     /// Fills ended it (a correction's order filled before its replacement).
     #[serde(rename = "FILL")]
     Fill,
+    /// The runner applied a command that sends no order — a person's stop raise (lead 6e
+    /// 10-15).
+    #[serde(rename = "APPLIED")]
+    Applied,
 }
 
 impl HumanResolutionKind {
@@ -243,6 +247,7 @@ impl HumanResolutionKind {
             HumanResolutionKind::Refused => "REFUSED",
             HumanResolutionKind::Expiry => "EXPIRY",
             HumanResolutionKind::Fill => "FILL",
+            HumanResolutionKind::Applied => "APPLIED",
         }
     }
 }

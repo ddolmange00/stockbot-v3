@@ -160,18 +160,9 @@ fn account(
     Ok(Some(result))
 }
 
-/// The lot a protective command targets, at the revision it is being judged
-/// against.
-///
-/// `revision` is `state_revision`, the counter the writer advances with every
-/// authoritative mutation — not `updated_at_ns`. Wall time repeats and steps
-/// backwards, and an operator card holding a repeated or superseded instant
-/// would read as current again (`GPT-AUTO-CHECK-0056` P0-3).
 /// The order an `ORDER` command targets (§9-3 `ORDER_CANCEL`, `ORDER_MODIFY`) as this
-/// transaction reads it: its intent and record, whether a cancel of it is in flight (an attempt
-/// the venue has not refused, `DurableExecution::working_orders`' rule), and whether its plan is
-/// a person's (`ActionActor::Human` on every intent). `None` for another target, or an id this
-/// runtime holds no order of.
+/// transaction reads it ([`order_of`]). `None` for another target, or an id this runtime holds
+/// no order of.
 fn order(
     conn: &Connection,
     request: &HumanRequest,
@@ -179,7 +170,18 @@ fn order(
     if request.command.target().kind() != EntityKind::Order {
         return Ok(None);
     }
-    let id = request.command.target().id().as_str();
+    Ok(order_of(conn, request.command.target().id().as_str())?.map(|(order, _)| order))
+}
+
+/// The order of intent `id` as this transaction reads it: its intent and record, whether a
+/// cancel of it is in flight (an attempt the venue has not refused,
+/// `DurableExecution::working_orders`' rule — returned beside it), and whether its plan is a
+/// person's (`ActionActor::Human` on every intent). `None` for an id this runtime holds no order
+/// of.
+fn order_of(
+    conn: &Connection,
+    id: &str,
+) -> std::result::Result<Option<(OrderControl, bool)>, DomainError> {
     let held: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM execution_intents WHERE intent_id=?1)",
         [id],
@@ -214,30 +216,82 @@ fn order(
         .and_then(|intent| intent.lot_id())
         .ok_or_else(|| invalid("an order's plan names no lot"))?;
     let filled = record.cumulative_filled();
-    Ok(Some(OrderControl {
-        intent_id: id.to_owned(),
-        account: AccountId::new(order.account_id()).map_err(invalid)?,
-        instrument_id: order.instrument_id().as_str().to_owned(),
-        position_id: format!("{}:{}", order.account_id(), lot.as_str()),
-        side: match order.side() {
-            Side::Buy => HumanSide::Buy,
-            Side::Sell => HumanSide::Sell,
+    Ok(Some((
+        OrderControl {
+            intent_id: id.to_owned(),
+            account: AccountId::new(order.account_id()).map_err(invalid)?,
+            instrument_id: order.instrument_id().as_str().to_owned(),
+            position_id: format!("{}:{}", order.account_id(), lot.as_str()),
+            side: match order.side() {
+                Side::Buy => HumanSide::Buy,
+                Side::Sell => HumanSide::Sell,
+            },
+            order_type: match order.kind() {
+                OrderKind::Market => HumanOrderType::Market,
+                OrderKind::Limit => HumanOrderType::Limit,
+            },
+            limit_price: order
+                .limit_price()
+                .map(|limit| Fixed::new(limit.raw(), limit.scale()))
+                .transpose()?,
+            quantity: Fixed::new(order.qty().raw(), order.qty().scale())?,
+            filled: Fixed::new(filled.raw(), filled.scale())?,
+            working,
+            human,
         },
-        order_type: match order.kind() {
-            OrderKind::Market => HumanOrderType::Market,
-            OrderKind::Limit => HumanOrderType::Limit,
-        },
-        limit_price: order
-            .limit_price()
-            .map(|limit| Fixed::new(limit.raw(), limit.scale()))
-            .transpose()?,
-        quantity: Fixed::new(order.qty().raw(), order.qty().scale())?,
-        filled: Fixed::new(filled.raw(), filled.scale())?,
-        working,
-        human,
-    }))
+        cancelling,
+    )))
 }
 
+/// One order of [`human_orders`].
+#[derive(Clone, Debug)]
+pub(crate) struct HumanOrderRow {
+    /// The order as an `ORDER` command is evaluated against ([`order_of`]).
+    pub(crate) order: OrderControl,
+    /// A cancel of it is in flight: an attempt the venue has not refused.
+    pub(crate) cancelling: bool,
+}
+
+/// The orders of `account_id` on `instrument_id` not ended — not `FILLED`, `CANCELLED` or
+/// `REJECTED` — in intent order, each read by the rule an `ORDER_CANCEL` / `ORDER_MODIFY` is
+/// evaluated by ([`order_of`]): for the desk's cancel / modify popup (84, §9-3 U8), which offers
+/// one that is a person's (`human`), `working` and not `cancelling`. Read-only.
+pub(crate) fn human_orders(
+    conn: &Connection,
+    account_id: &str,
+    instrument_id: &str,
+) -> std::result::Result<Vec<HumanOrderRow>, DomainError> {
+    let ids: Vec<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT intent_id FROM execution_intents \
+             WHERE account_id=?1 AND instrument_id=?2 ORDER BY intent_id",
+        )?;
+        stmt.query_map(params![account_id, instrument_id], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?
+    };
+    let mut rows = Vec::new();
+    for id in ids {
+        let (_, record) = crate::execution::load(conn, &id)?;
+        if matches!(
+            record.state(),
+            OrderState::Filled | OrderState::Cancelled | OrderState::Rejected
+        ) {
+            continue;
+        }
+        if let Some((order, cancelling)) = order_of(conn, &id)? {
+            rows.push(HumanOrderRow { order, cancelling });
+        }
+    }
+    Ok(rows)
+}
+
+/// The lot a protective command targets, at the revision it is being judged
+/// against.
+///
+/// `revision` is `state_revision`, the counter the writer advances with every
+/// authoritative mutation — not `updated_at_ns`. Wall time repeats and steps
+/// backwards, and an operator card holding a repeated or superseded instant
+/// would read as current again (`GPT-AUTO-CHECK-0056` P0-3).
 fn position(
     conn: &Connection,
     request: &HumanRequest,
@@ -404,7 +458,7 @@ impl DurableExecution {
             // asked it for. The receipt is the whole durable record.
             // A person's order (§9-3) moves no account control state either: the runner places
             // it, and the account's brakes stay what they were.
-            let order_handoff=matches!(&receipt.result,Ok(HumanEffect::Handoff(HumanHandoff::Entry{..}|HumanHandoff::Add{..}|HumanHandoff::Cancel{..}|HumanHandoff::Modify{..})));
+            let order_handoff=matches!(&receipt.result,Ok(HumanEffect::Handoff(HumanHandoff::Entry{..}|HumanHandoff::Add{..}|HumanHandoff::Cancel{..}|HumanHandoff::Modify{..}|HumanHandoff::StopRaise{..})));
             if let Ok(effect)=&receipt.result && !order_handoff && !matches!(effect,HumanEffect::Drain|HumanEffect::Stop|HumanEffect::LiveEnable{..}|HumanEffect::LiveDisable{..}) {
                 // STRATEGY.md §8 부재=inactive: an account nobody ever put a
                 // control on is at its open state — kill off, no pause — and
@@ -428,7 +482,7 @@ impl DurableExecution {
                     HumanEffect::Handoff(HumanHandoff::Reconcile {..})=>control.reconcile_requested=true,
                     HumanEffect::Handoff(HumanHandoff::Protect {..})=>{}
                     // Excluded above (`order_handoff`); no control row is written.
-                    HumanEffect::Handoff(HumanHandoff::Entry{..}|HumanHandoff::Add{..}|HumanHandoff::Cancel{..}|HumanHandoff::Modify{..})=>{}
+                    HumanEffect::Handoff(HumanHandoff::Entry{..}|HumanHandoff::Add{..}|HumanHandoff::Cancel{..}|HumanHandoff::Modify{..}|HumanHandoff::StopRaise{..})=>{}
                     // Excluded by the guard above; no control row is written.
                     HumanEffect::Drain|HumanEffect::Stop|HumanEffect::LiveEnable{..}|HumanEffect::LiveDisable{..}=>{}
                 }
