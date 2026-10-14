@@ -120,6 +120,8 @@ pub struct Table<M: Machine> {
     version: String,
     params: BTreeSet<String>,
     events: BTreeSet<String>,
+    classes: Vec<String>,
+    sell_classes: Vec<String>,
     rows: Vec<Row<M>>,
     hash: TableHash,
 }
@@ -140,6 +142,13 @@ struct HeaderDoc {
     params: Vec<String>,
     #[serde(default)]
     events: Vec<String>,
+    /// A request table's class atoms (the gate's `class_*`): property 12 reads which rows a
+    /// class can reach.
+    #[serde(default)]
+    classes: Vec<String>,
+    /// The classes that sell (property 12).
+    #[serde(default)]
+    sell_classes: Vec<String>,
 }
 
 /// One event or a list of them.
@@ -206,6 +215,23 @@ impl<M: Machine> Table<M> {
             }
         }
         let events: BTreeSet<String> = doc.table.events.iter().cloned().collect();
+        for class in doc.table.classes.iter().chain(&doc.table.sell_classes) {
+            if catalogue.predicate(class).is_none() {
+                return Err(JudgeError::Document(format!(
+                    "the table declares the class `{class}`, which is no catalogue predicate"
+                )));
+            }
+        }
+        if let Some(class) = doc
+            .table
+            .sell_classes
+            .iter()
+            .find(|class| !doc.table.classes.contains(class))
+        {
+            return Err(JudgeError::Document(format!(
+                "the sell class `{class}` is not one of the table's classes"
+            )));
+        }
         let owner = owner_of(M::ID);
         let mut seen = BTreeSet::new();
         let mut rows = Vec::with_capacity(doc.row.len());
@@ -227,6 +253,8 @@ impl<M: Machine> Table<M> {
             version: doc.table.version.clone(),
             params,
             events,
+            classes: doc.table.classes.clone(),
+            sell_classes: doc.table.sell_classes.clone(),
             rows,
             hash: table_hash(&doc),
         };
@@ -247,6 +275,16 @@ impl<M: Machine> Table<M> {
     /// The events the table declares.
     pub fn events(&self) -> &BTreeSet<String> {
         &self.events
+    }
+
+    /// A request table's class atoms (empty for a machine's table).
+    pub fn classes(&self) -> &[String] {
+        &self.classes
+    }
+
+    /// The classes that sell (property 12).
+    pub fn sell_classes(&self) -> &[String] {
+        &self.sell_classes
     }
 
     /// The rows, in priority order; the last is the default row.
@@ -373,6 +411,13 @@ fn table_hash(doc: &TableDoc) -> TableHash {
         params.join("\u{1d}"),
         events.join("\u{1d}")
     ));
+    if !doc.table.classes.is_empty() {
+        hasher.update(format!(
+            "classes\u{1f}{}\u{1f}{}\u{1e}",
+            doc.table.classes.join("\u{1d}"),
+            doc.table.sell_classes.join("\u{1d}")
+        ));
+    }
     for row in &doc.row {
         let refusals: Vec<String> = row
             .refusal_codes

@@ -162,7 +162,7 @@ impl Family for RequestCtx<'_> {
             "reduce_qty_gt_ledger" => {
                 truth(|c, _| Ok(c.sell().qty.is_some_and(|qty| qty.raw() > c.ledger())))
             }
-            "pm_inputs_ready" => truth(|c, _| {
+            "pm_no_positive_r" => truth(|c, _| {
                 let Some(price) = c.price else {
                     return Err(input_missing("quote"));
                 };
@@ -172,7 +172,7 @@ impl Family for RequestCtx<'_> {
                     c.lot.memory.high_water,
                     c.lot.memory.risk_anchor,
                 )
-                .map(|geometry| geometry.is_some())
+                .map(|geometry| geometry.is_none())
                 .map_err(|_| input_unsupported("quote"))
             }),
             "decision_data_actionable" => truth(|c, _| {

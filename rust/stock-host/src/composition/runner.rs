@@ -9173,7 +9173,7 @@ impl Runner {
                     match self.hold_record(
                         &position_id,
                         cause,
-                        reason,
+                        reason.code(),
                         detail.as_deref(),
                         &evidence,
                         at.decision_at_ns(),
@@ -9198,6 +9198,32 @@ impl Runner {
                             reason,
                             detail,
                         });
+                    }
+                }
+                ManageOutput::Recorded {
+                    position_id,
+                    cause,
+                    code,
+                    detail,
+                } => {
+                    match self.hold_record(
+                        &position_id,
+                        cause,
+                        &code,
+                        detail.as_deref(),
+                        &HoldEvidence::default(),
+                        at.decision_at_ns(),
+                        gathered,
+                    ) {
+                        Some(record) => gathered.holds.push(record),
+                        None => report.refuse(
+                            "manage.recorded",
+                            "HOLD_LOT_UNKNOWN",
+                            format!(
+                                "{position_id}: {} {code} names no managed lot",
+                                cause.code()
+                            ),
+                        ),
                     }
                 }
                 ManageOutput::Candidate(CandidateMove::Active { candidate }) => {
@@ -12358,7 +12384,7 @@ impl Runner {
         &self,
         position_id: &str,
         cause: Cause,
-        reason: HoldReason,
+        reason: &str,
         text: Option<&str>,
         evidence: &HoldEvidence,
         decided_at_ns: i64,
@@ -12409,7 +12435,7 @@ impl Runner {
             decided_at_ns,
             ordinal: u32::try_from(ordinal).unwrap_or(u32::MAX),
             cause: cause.code().to_owned(),
-            reason: reason.code().to_owned(),
+            reason: reason.to_owned(),
             detail: detail.into(),
         })
     }

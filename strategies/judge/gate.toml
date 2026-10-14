@@ -38,6 +38,8 @@ machine = "gate"
 version = "gate.2026-10-14.1"
 events = ["request", "entry_rejected"]
 params = ["market_stale_ns"]
+classes = ["class_protective", "class_discretionary", "class_reduce", "class_raise", "class_add", "class_pyramid", "class_entry", "class_starter"]
+sell_classes = ["class_protective", "class_discretionary", "class_reduce"]
 
 # ── the session's refusal latch (review C X2) ─────────────────────────────────
 
@@ -767,7 +769,7 @@ when = "class_reduce AND reduce_qty_gt_ledger"
 [[row]]
 id = "g20i"
 event = "request"
-when = "class_protective AND request_stop_breach AND NOT pm_inputs_ready"
+when = "class_protective AND request_stop_breach AND pm_no_positive_r"
 
 # ── passed ──────────────────────────────────────────────────────────────────────
 
