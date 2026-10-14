@@ -108,8 +108,12 @@
 //! function and hands it down into its state directory ([`handoff`]) before
 //! every run of an adopted execd's task, and renews it while it runs; the
 //! task is not run when the handoff cannot be written
-//! (`EXECD_INVENTORY_HANDOFF_NOT_WRITTEN`, the role's boot refusal or red row
-//! as a failed run is). A spawned execd is handed nothing.
+//! (`EXECD_INVENTORY_HANDOFF_NOT_WRITTEN`, at boot the role's boot refusal as a
+//! failed run is). Serving, an adopted execd that went down and whose handoff
+//! cannot be written is held down instead — no run, no restart budget spent —
+//! while the renewal retries the write on its cadence, and its task runs once
+//! one is written (`EXECD_INVENTORY_HANDOFF_PENDING`, its health row's reason
+//! meanwhile; safety audit 4 LOW-6). A spawned execd is handed nothing.
 
 pub mod adopt;
 pub mod attestation;
@@ -282,6 +286,11 @@ struct Managed {
     adopted_up: bool,
     /// Until when a task just run may take to connect its control pipe.
     adopt_deadline: Option<Instant>,
+    /// Since when this adopted child, down, is held for its cold-boot inventory
+    /// (`EXECD_INVENTORY_HANDOFF_PENDING`, safety audit 4 LOW-6): its task is
+    /// not run and no restart is counted until the renewal writes one after
+    /// this instant ([`Supervisor::refresh_handoff`]).
+    handoff_held: Option<Instant>,
 }
 
 impl Managed {
@@ -322,6 +331,7 @@ impl Managed {
             adoption: None,
             adopted_up: false,
             adopt_deadline: None,
+            handoff_held: None,
         }
     }
 
@@ -393,6 +403,37 @@ impl Managed {
             self.fault = Some(fault);
         }
         self.adopt_deadline = Some(Instant::now() + start_timeout);
+    }
+
+    /// Holds this adopted child down, serving, because its cold-boot inventory
+    /// could not be written (`why`, safety audit 4 LOW-6): its task is not run
+    /// and no restart is counted — the restart that brought it here is counted
+    /// when its task does run — and its health row says so
+    /// ([`handoff::EXECD_INVENTORY_HANDOFF_PENDING`]) until the renewal, every
+    /// `every`, writes one. Said once per hold.
+    fn hold_for_handoff(&mut self, why: &str, every: Duration) {
+        let task = self.adoption.as_ref().map_or("", adopt::Adoption::task);
+        let fault = format!(
+            "{}: {task} is not run and no restart is counted until its cold-boot inventory is \
+             written (retried every {}ms) - {}: {why}",
+            handoff::EXECD_INVENTORY_HANDOFF_PENDING,
+            every.as_millis(),
+            handoff::EXECD_INVENTORY_HANDOFF_NOT_WRITTEN,
+        );
+        if self.handoff_held.is_none() {
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "event": handoff::EXECD_INVENTORY_HANDOFF_PENDING,
+                    "service": self.child.code(),
+                    "detail": fault,
+                })
+            );
+        }
+        self.handoff_held = Some(Instant::now());
+        self.adopt_deadline = None;
+        self.restart_at = None;
+        self.fault = Some(fault);
     }
 
     /// Why a boot-gating adopted child ([`Managed::gates_handshake`]) is not
@@ -878,6 +919,10 @@ pub struct Supervisor {
     /// renewed ([`handoff::Taken::renew_every`], known once one was taken).
     handoff_at: Option<Instant>,
     handoff_every: Option<Duration>,
+    /// When the handoff was last written: an adopted child held for it
+    /// ([`Managed::hold_for_handoff`]) has its task run once one is written
+    /// after its hold began.
+    handoff_written_at: Option<Instant>,
     /// The last renewal refusal said on stderr, said once.
     handoff_said: Option<String>,
 }
@@ -1029,6 +1074,7 @@ impl Supervisor {
             take: handoff::take,
             handoff_at: None,
             handoff_every: None,
+            handoff_written_at: None,
             handoff_said: None,
         })
     }
@@ -1063,10 +1109,20 @@ impl Supervisor {
         let every = taken.renew_every();
         handoff::write(&self.state_dir, taken.inventory)
             .map_err(|error| format!("{}: {error}", handoff::path(&self.state_dir).display()))?;
-        self.handoff_at = Some(Instant::now());
+        let written = Instant::now();
+        self.handoff_at = Some(written);
+        self.handoff_written_at = Some(written);
         self.handoff_every = Some(every);
         self.handoff_said = None;
         Ok(())
+    }
+
+    /// How often the handed-down inventory is renewed, or a refused one retried
+    /// ([`Supervisor::refresh_handoff`]): a service's resample cadence once one was
+    /// taken, the legacy scan's interval until then.
+    fn handoff_cadence(&self) -> Duration {
+        self.handoff_every
+            .unwrap_or(Duration::from_millis(self.config.legacy_scan_interval_ms))
     }
 
     /// Renews the handed-down inventory while an adopted execd may be reading
@@ -1081,9 +1137,7 @@ impl Supervisor {
         if !self.adopts() {
             return;
         }
-        let every = self
-            .handoff_every
-            .unwrap_or(Duration::from_millis(self.config.legacy_scan_interval_ms));
+        let every = self.handoff_cadence();
         if self.handoff_at.is_some_and(|at| at.elapsed() < every) {
             return;
         }
@@ -1560,6 +1614,7 @@ impl Supervisor {
         let start_timeout = Duration::from_millis(self.config.start_timeout_ms);
         let mut restart = Vec::new();
         let mut rerun = Vec::new();
+        let handoff_written_at = self.handoff_written_at;
         for (index, service) in self.services.iter_mut().enumerate() {
             if service.exhausted {
                 continue;
@@ -1571,6 +1626,17 @@ impl Supervisor {
             if let Some(role) = service.adopted_role()
                 && !service.up()
             {
+                // Held for its inventory (safety audit 4 LOW-6): no run and no
+                // restart counted until the renewal (`refresh_handoff`, on its own
+                // cadence) writes one after the hold began; then its task runs.
+                if let Some(since) = service.handoff_held {
+                    if handoff_written_at.is_some_and(|written| written > since) {
+                        service.handoff_held = None;
+                        service.fault = None;
+                        rerun.push(index);
+                    }
+                    continue;
+                }
                 if let Some(deadline) = service.adopt_deadline {
                     if Instant::now() < deadline {
                         continue;
@@ -1588,8 +1654,8 @@ impl Supervisor {
                 match service.restart_at {
                     Some(at) if Instant::now() >= at => {
                         service.restart_at = None;
-                        service.restarts += 1;
-                        service.restarts_total = service.restarts_total.saturating_add(1);
+                        // Counted below, when its task is run: a run its inventory
+                        // holds back spends no budget (safety audit 4 LOW-6).
                         rerun.push(index);
                     }
                     Some(_) => {}
@@ -1664,8 +1730,21 @@ impl Supervisor {
         }
         for index in rerun {
             // A restart is a start: a fresh inventory before its task runs again.
-            let handed_down = self.hand_down();
-            self.services[index].start_adopted(start_timeout, handed_down);
+            // One that cannot be written holds the execd down instead - its task
+            // not run, no restart counted - and the renewal retries the write on
+            // its cadence (safety audit 4 LOW-6): a handoff stockctl cannot write
+            // neither exhausts the live execd nor fails the platform.
+            if let Err(why) = self.hand_down() {
+                let every = self.handoff_cadence();
+                self.handoff_at = Some(Instant::now());
+                self.services[index].hold_for_handoff(&why, every);
+                self.handoff_said = Some(why);
+                continue;
+            }
+            let service = &mut self.services[index];
+            service.restarts += 1;
+            service.restarts_total = service.restarts_total.saturating_add(1);
+            service.start_adopted(start_timeout, Ok(()));
             // The adopted Shadow / paper execd must re-establish the execution
             // handshake inside the cold boot's budget, as a respawned execd
             // must. No relink deadline for the live execd: it is no gate.
@@ -2669,6 +2748,92 @@ mod tests {
             "{:?}",
             supervisor.handoff_said
         );
+        supervisor.release();
+    }
+
+    /// How often [`task_counts_runs`] ran.
+    static HELD_TASK_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// A task that runs, counted.
+    fn task_counts_runs(_: &str) -> std::result::Result<(), String> {
+        HELD_TASK_RUNS.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Safety audit 4 LOW-6: serving, an adopted execd that went down whose
+    /// handoff cannot be written is held — its task not run and no restart
+    /// counted however long it lasts, so its budget (one run here) is never
+    /// spent and the platform never fails on it — its health row saying
+    /// `EXECD_INVENTORY_HANDOFF_PENDING`; the renewal retries the write on its
+    /// cadence, and once one is written the task runs, the restart counted then,
+    /// once.
+    #[test]
+    fn an_execd_whose_handoff_cannot_be_written_is_held_without_spending_its_budget() {
+        let scratch = Scratch::new("handoff-held");
+        let state_dir = scratch.0.clone();
+        let mut supervisor = Supervisor::new(&state_dir, stockctl_toml(&state_dir, true))
+            .expect("owns the directory");
+        let _pipe = stand_in(&mut supervisor, task_counts_runs);
+        HELD_TASK_RUNS.store(0, Ordering::SeqCst);
+        // Serving; the other children are not this test's.
+        supervisor.phase = Phase::Serving;
+        supervisor.services[0].exhausted = true;
+        supervisor.services[2].exhausted = true;
+        assert_eq!(supervisor.config.restart_limit, 1);
+        // Execd went down and its restart is due; its inventory cannot be taken.
+        supervisor.services[1].restart_at = Some(Instant::now());
+        supervisor.take = take_refused;
+        for _ in 0..5 {
+            supervisor.supervise_children().expect("serving");
+            // The renewal's own retry on its cadence fails too.
+            supervisor.handoff_at = None;
+            supervisor.refresh_handoff();
+        }
+        assert_eq!(supervisor.phase, Phase::Serving, "{:?}", supervisor.fault);
+        assert_eq!(
+            HELD_TASK_RUNS.load(Ordering::SeqCst),
+            0,
+            "its task is not run"
+        );
+        let execd = &supervisor.services[1];
+        assert!(execd.handoff_held.is_some());
+        assert!(!execd.exhausted);
+        assert_eq!((execd.restarts, execd.restarts_total), (0, 0));
+        assert_eq!(execd.adopt_deadline, None);
+        let reason = execd
+            .meta(0, 1, 1_000)
+            .fault
+            .expect("its health row's reason");
+        assert!(
+            reason.starts_with(handoff::EXECD_INVENTORY_HANDOFF_PENDING),
+            "{reason}"
+        );
+        assert!(
+            reason.contains(handoff::EXECD_INVENTORY_HANDOFF_NOT_WRITTEN)
+                && reason.contains("autostart registry hive"),
+            "{reason}"
+        );
+        assert!(!handoff::path(&state_dir).exists());
+        assert_eq!(supervisor.relink_deadline, None);
+
+        // The inventory can be taken again: the renewal writes it, and the task
+        // runs right after - the restart counted then, once.
+        supervisor.take = taken_now;
+        supervisor.handoff_at = None;
+        supervisor.refresh_handoff();
+        assert!(handoff::path(&state_dir).exists());
+        supervisor.supervise_children().expect("serving");
+        assert_eq!(HELD_TASK_RUNS.load(Ordering::SeqCst), 1, "its task runs");
+        let execd = &supervisor.services[1];
+        assert_eq!(execd.handoff_held, None);
+        assert_eq!((execd.restarts, execd.restarts_total), (1, 1));
+        assert!(execd.adopt_deadline.is_some());
+        assert_eq!(execd.fault, None);
+        assert!(
+            supervisor.relink_deadline.is_some(),
+            "the boot gate's relink"
+        );
+        assert_eq!(supervisor.phase, Phase::Serving);
         supervisor.release();
     }
 

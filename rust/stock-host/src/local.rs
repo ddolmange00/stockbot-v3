@@ -23,7 +23,10 @@
 //! --stockctl-config`, `[execd_task]`, `logs/paper-execd.log`), and that execd
 //! opens no paper venue unless its token and command line are the principals
 //! `host_deployment.json` pins (`PAPER_IDENTITY_MISMATCH`) and its inputs are
-//! written by the trusted principals alone (`PAPER_INPUT_WRITABLE`). Either
+//! written by the trusted principals alone (`PAPER_INPUT_WRITABLE`), and reads
+//! a paper env file only when it is private to it (`PAPER_ENV_EXPOSED`). Its
+//! execution pipe then admits the runtime's principal alone, and the runtime's
+//! end admits execd's alone, as the live execd's do (`execution_peer`). Either
 //! adopted execd's cold-boot inventory is the one the elevated stockctl took
 //! and handed down before it ran the task (`supervisor::handoff`,
 //! `EXECD_INVENTORY_HANDOFF_*`): its own account cannot list the
@@ -900,12 +903,32 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             "an adopted execd needs its pipe for its control channel",
         ));
     }
+    // The deployment manifest, read before any transport: whether it isolates
+    // execd decides whom the runtime's execution pipe talks to (below). A read
+    // only — no state is created and nothing is claimed.
+    let mut open_stages = HostOpenStages::new(kind);
+    let deployment = Deployment::load(
+        &options.directory,
+        &options.authority_root,
+        &options.deployment,
+        kind,
+    )?;
     // Validate ACL/endpoints before creating state or claiming ownership. The
     // live execd's pipe serves the runtime's principal alone, by the OS's
-    // word for the connected peer, not the ACL alone (HIGH-1).
+    // word for the connected peer, not the ACL alone (HIGH-1); so does an
+    // adopted execd's (`[execd_task]`), and the runtime then talks only to a
+    // server running as execd's own principal (safety audit 4 LOW-5,
+    // [`execution_peer`]). Without the isolation: the pipe's ACL alone, as
+    // before.
     let transport = match options.pipe {
         Some(pipe) => {
-            let peer = live_role.then(|| pipe.runtime_sid.clone());
+            let peer = execution_peer(
+                kind,
+                live_role || options.adopted,
+                deployment.isolated_service_identity(),
+                shadow.is_some(),
+                &pipe,
+            );
             Some(pipe_worker(kind, pipe, origin, peer)?)
         }
         None => None,
@@ -923,13 +946,6 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     };
     let mut clock = OsClock(origin);
     let now = clock.sample()?;
-    let mut open_stages = HostOpenStages::new(kind);
-    let deployment = Deployment::load(
-        &options.directory,
-        &options.authority_root,
-        &options.deployment,
-        kind,
-    )?;
     // The measured credential ownership, before the cutover and before any database
     // opens: a broker credential variable in this process's own environment is judged
     // here (`Deployment::with_paper_venues`). A declared paper venue changes nothing yet —
@@ -1413,7 +1429,6 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             // the order sender, or a deployment with neither the isolated service identity
             // nor 대표님's paper identity exemption, reads no env file: every declared venue
             // is DISABLED with that code.
-            let mut kis = KisPaperOpener::new();
             let mut refusing;
             // Declared is not held (item A, the live execd's HIGH-1 rule): where the
             // deployment declares the isolated service identity, a paper venue opens
@@ -1439,6 +1454,14 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                     })
                 );
             }
+            // Held, the isolation's opener reads an env file only when it is private to
+            // that principal, SYSTEM and Administrators (PAPER_ENV_EXPOSED, the live execd's
+            // env_file_private) - at every open, not only at step p. Without the isolation
+            // (the paper identity exemption) the opener is the one it always was.
+            let mut kis = match &paper_identity {
+                Some(Ok(execd_sid)) => KisPaperOpener::private_to(execd_sid.clone()),
+                _ => KisPaperOpener::new(),
+            };
             // The runtime's directory: `--shared-state` when execd runs in its own
             // (item A), else execd's, the same one.
             let runtime_state = options
@@ -2691,6 +2714,40 @@ impl PipeWorker {
     }
 }
 
+/// The one principal the other end of the execution pipe `pipe` may run as —
+/// [`pipe_worker`]'s `peer` — for a service of `kind`:
+///
+/// * execd's server, when execd runs as its own account (`execd_own_account`:
+///   the live execd, HIGH-1, or one adopted through `[execd_task]`, owner
+///   decision 7): the runtime's principal (`--runtime-sid`) alone — safety
+///   audit 4 LOW-5, the live execd's rule;
+/// * the runtime's client, when the deployment adopts execd (the isolated
+///   service identity and a Shadow config: `deploy::adopts_execd`, the same
+///   decision `deploy init` renders `[execd_task]` by): a server running as
+///   execd's principal (`--execd-sid`) alone, as the live link talks only to
+///   the live execd's. The first boot's file has no Shadow config and spawns
+///   execd as the deploy user, so it is not held to it.
+///
+/// `None` otherwise — every deployment without the isolation, exactly as
+/// before: the pipe's ACL alone.
+fn execution_peer(
+    kind: ServiceKind,
+    execd_own_account: bool,
+    isolated_service_identity: bool,
+    shadow_config: bool,
+    pipe: &PipeOptions,
+) -> Option<String> {
+    match kind {
+        ServiceKind::Execd if execd_own_account => Some(pipe.runtime_sid.clone()),
+        ServiceKind::Runtime
+            if crate::deploy::adopts_execd(isolated_service_identity, !shadow_config) =>
+        {
+            Some(pipe.execd_sid.clone())
+        }
+        _ => None,
+    }
+}
+
 /// How long a pipe client waits before it opens a server again whose
 /// principal it refused (`EXECUTION_PEER_REFUSED`).
 #[cfg(windows)]
@@ -2723,7 +2780,8 @@ fn pipe_worker(
 /// — stays the host's, on the loop.
 ///
 /// `peer`: the only principal the other end may run as (the live pipe's,
-/// HIGH-1), by the OS's word rather than its process token, which a process of
+/// HIGH-1; an isolated execd's pipe, [`execution_peer`]), by the OS's word
+/// rather than its process token, which a process of
 /// another account may not open: the server impersonates its client once it
 /// has read from it, before anything the client sent reaches the host
 /// (`PEER_REFUSED` closes the connection); the client reads the pipe object's
@@ -2989,4 +3047,71 @@ async fn serve_pipe<
         })
     );
     let _ = events.send(PipeEvent::Disconnected(epoch)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PipeOptions, execution_peer};
+    use stock_runtime::lifecycle::ServiceKind;
+
+    const RUNTIME_SID: &str = "S-1-5-21-1-2-3-1001";
+    const EXECD_SID: &str = "S-1-5-21-1-2-3-1002";
+
+    /// Safety audit 4 LOW-5: where execd runs as its own account, its execution
+    /// pipe admits the runtime's principal alone — the live execd's (HIGH-1)
+    /// and an adopted execd's (`[execd_task]`) alike — and the runtime talks
+    /// only to a server running as execd's principal where the deployment
+    /// adopts execd (the isolation and a Shadow config). The first boot under
+    /// the isolation (no Shadow config: execd spawned as the deploy user) and
+    /// every deployment without it keep the pipe's ACL alone, as before.
+    #[test]
+    fn the_execution_pipe_is_held_to_one_principal_only_where_execd_is_isolated() {
+        let pipe = PipeOptions {
+            namespace: "stockbot-test".to_owned(),
+            runtime_sid: RUNTIME_SID.to_owned(),
+            execd_sid: EXECD_SID.to_owned(),
+        };
+        let runtime = Some(RUNTIME_SID.to_owned());
+        let execd = Some(EXECD_SID.to_owned());
+        for isolated in [true, false] {
+            for shadow in [true, false] {
+                // Execd's server: an execd of its own account admits the
+                // runtime alone; a spawned one, the ACL alone.
+                assert_eq!(
+                    execution_peer(ServiceKind::Execd, true, isolated, shadow, &pipe),
+                    runtime,
+                    "own account, isolated {isolated}, shadow {shadow}"
+                );
+                assert_eq!(
+                    execution_peer(ServiceKind::Execd, false, isolated, shadow, &pipe),
+                    None,
+                    "spawned, isolated {isolated}, shadow {shadow}"
+                );
+                // The read model has no execution transport to hold.
+                assert_eq!(
+                    execution_peer(ServiceKind::Surface, true, isolated, shadow, &pipe),
+                    None
+                );
+            }
+        }
+        // The runtime's client: the isolated Shadow deployment's execd.
+        assert_eq!(
+            execution_peer(ServiceKind::Runtime, false, true, true, &pipe),
+            execd
+        );
+        // The first boot under the isolation: execd spawned, not held.
+        assert_eq!(
+            execution_peer(ServiceKind::Runtime, false, true, false, &pipe),
+            None
+        );
+        // No isolation: exactly as before.
+        assert_eq!(
+            execution_peer(ServiceKind::Runtime, false, false, true, &pipe),
+            None
+        );
+        assert_eq!(
+            execution_peer(ServiceKind::Runtime, false, false, false, &pipe),
+            None
+        );
+    }
 }

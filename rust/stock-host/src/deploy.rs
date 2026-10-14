@@ -3457,7 +3457,12 @@ pub const PAPER_EXECD_TASK_FILE: &str = "paper_execd_task.xml";
 ///   stockctl — only its task ended through `schtasks /End`, which step o has
 ///   never exercised — and a process of another account left running keeps
 ///   step o waiting on it.
-fn adopts_execd(isolated_service_identity: bool, first_boot: bool) -> bool {
+///
+/// The runtime takes the same decision from its own inputs (the manifest's
+/// isolation, its `--shadow-config`) to know whether the execution pipe's
+/// server must run as `identities.execd_sid` (`local.rs` `execution_peer`,
+/// safety audit 4 LOW-5): the first boot's spawned execd is not held to it.
+pub(crate) fn adopts_execd(isolated_service_identity: bool, first_boot: bool) -> bool {
     isolated_service_identity && !first_boot
 }
 
@@ -3732,7 +3737,7 @@ fn paper_execd_identity(operator: &OperatorFile) -> Result<Option<String>> {
             warning,
             "; [[paper]] {} env_file {} is read as that account: place a copy readable by it, \
              SYSTEM and Administrators alone and name it in env_file (step p refuses any other \
-             reader)",
+             reader, and execd reads no other: its venue is DISABLED, PAPER_ENV_EXPOSED)",
             paper.account_id,
             paper.env_file.display()
         );

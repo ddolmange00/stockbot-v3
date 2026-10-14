@@ -362,7 +362,8 @@
 //! [`PAPER_ORDER_FEATURE_ABSENT`] (an execd built without `kis-paper-order`),
 //! [`PAPER_ISOLATION_REQUIRED`] (a deployment with neither the isolated service
 //! identity nor the paper identity exemption), [`PAPER_ENV_MISSING`], [`PAPER_ENV_FORBIDDEN_KEY`],
-//! [`PAPER_ENV_INVALID`] (the env file), [`PAPER_DUPLICATE_ACCOUNT`] (one
+//! [`PAPER_ENV_INVALID`] (the env file), [`PAPER_ENV_EXPOSED`] (an isolated
+//! execd's env file another principal may read), [`PAPER_DUPLICATE_ACCOUNT`] (one
 //! broker account under two labels: both), [`PAPER_SERVICE_START_FAILED`],
 //! [`PAPER_VENUE_REFUSED`], [`PAPER_SUBMIT_OFF_WITH_HOLDINGS`] (sends off while
 //! execd's book holds orders or shares of the account — `SUBMIT=0` is the
@@ -1041,6 +1042,14 @@ pub const PAPER_IDENTITY_MISMATCH: &str = "PAPER_IDENTITY_MISMATCH";
 /// (`live_config::LIVE_INPUT_WRITABLE`, `live_inputs_unwritable`), held where
 /// the deployment declares the isolated service identity only.
 pub const PAPER_INPUT_WRITABLE: &str = "PAPER_INPUT_WRITABLE";
+/// A paper account's env file may be read or written (or its access
+/// re-granted) by a principal other than the isolated paper execd's own,
+/// `SYSTEM` and `Administrators`, or is owned by one, or its security cannot be
+/// read: not read (safety audit 4 LOW-3). The live execd's rule and check
+/// (`live_config::LIVE_ENV_EXPOSED`, `env_file_private`), held at every open
+/// where the deployment declares the isolated service identity — not only by
+/// the install's step p — so a copy whose ACL was widened later is refused.
+pub const PAPER_ENV_EXPOSED: &str = "PAPER_ENV_EXPOSED";
 
 /// The principal this execd runs as, when the isolated service identity the
 /// deployment declares is held ([`PAPER_IDENTITY_MISMATCH`]): its command line
@@ -1260,11 +1269,18 @@ pub fn paper_account_fingerprint(cano: &str, product_code: &str) -> String {
 /// `KIS_PAPER_HTS_ID` starts no notice session: the venue then reports its
 /// notices as not connected and its account truth degraded. A build without
 /// `kis-paper-order` ([`PAPER_ORDER_LINKED`]) refuses every venue with
-/// [`PAPER_ORDER_FEATURE_ABSENT`] before reading anything.
+/// [`PAPER_ORDER_FEATURE_ABSENT`] before reading anything. The isolated paper
+/// execd's opener ([`KisPaperOpener::private_to`]) reads an env file only when
+/// it is private to that execd's principal ([`PAPER_ENV_EXPOSED`]).
 #[derive(Default)]
 pub struct KisPaperOpener {
     /// Credentials read by `identify`, by account label, until `open`.
     read: BTreeMap<String, stock_broker_kis::config::PaperCredentials>,
+    /// The principal an env file must be private to before it is read — the
+    /// isolated paper execd's own, held ([`paper_identity`]); `None` where the
+    /// deployment does not declare the isolation (the paper identity
+    /// exemption: the env file is the runtime account's own).
+    private_to: Option<String>,
 }
 
 impl KisPaperOpener {
@@ -1273,7 +1289,22 @@ impl KisPaperOpener {
         KisPaperOpener::default()
     }
 
+    /// The isolated paper execd's opener (safety audit 4 LOW-3): an env file
+    /// that exists is read only when no principal but `execd_sid` — this
+    /// process's own, held ([`paper_identity`]) — `SYSTEM` and
+    /// `Administrators` may read it, write it or re-grant itself access, and
+    /// its owner is one of them (`live_config::env_file_private`, the live
+    /// execd's rule); otherwise its venue is `DISABLED` with
+    /// [`PAPER_ENV_EXPOSED`]. A missing file stays [`PAPER_ENV_MISSING`].
+    pub fn private_to(execd_sid: String) -> KisPaperOpener {
+        KisPaperOpener {
+            read: BTreeMap::new(),
+            private_to: Some(execd_sid),
+        }
+    }
+
     fn credentials(
+        &self,
         declared: &PaperVenueDecl,
     ) -> std::result::Result<stock_broker_kis::config::PaperCredentials, PaperOpenRefused> {
         if !PAPER_ORDER_LINKED {
@@ -1281,6 +1312,14 @@ impl KisPaperOpener {
                 PAPER_ORDER_FEATURE_ABSENT,
                 "this stock-execd was built without the kis-paper-order feature",
             ));
+        }
+        // A missing file is the loader's to name (PAPER_ENV_MISSING); one that
+        // exists is read only when it is private to this principal.
+        if let Some(execd_sid) = &self.private_to
+            && declared.env_file.exists()
+        {
+            crate::live_config::env_file_private(&declared.env_file, execd_sid)
+                .map_err(|why| PaperOpenRefused::new(PAPER_ENV_EXPOSED, why))?;
         }
         stock_broker_kis::config::PaperCredentials::load(&declared.env_file)
             .map_err(|error| PaperOpenRefused::of_env(&error))
@@ -1292,7 +1331,7 @@ impl PaperBrokerOpener for KisPaperOpener {
         &mut self,
         declared: &PaperVenueDecl,
     ) -> std::result::Result<String, PaperOpenRefused> {
-        let credentials = KisPaperOpener::credentials(declared)?;
+        let credentials = self.credentials(declared)?;
         let account = credentials.account();
         let fingerprint =
             paper_account_fingerprint(account.cano().expose(), account.product_code());
@@ -1309,7 +1348,7 @@ impl PaperBrokerOpener for KisPaperOpener {
 
         let credentials = match self.read.remove(&declared.account_id) {
             Some(credentials) => credentials,
-            None => KisPaperOpener::credentials(declared)?,
+            None => self.credentials(declared)?,
         };
         let credentials = deployment_credentials(credentials, declared);
         let buying_power_probe = match &declared.buying_power_probe {

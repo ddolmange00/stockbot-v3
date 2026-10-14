@@ -1287,6 +1287,94 @@ fn deployment_documents_out_of_contract_are_refused_before_any_observation() {
     assert!(bundle.exists());
 }
 
+/// Safety audit 4 LOW-4: the two identity pins are held apart at load, not only by deploy
+/// init. A `host_deployment.json` edited by hand whose paper execd is the live execd's account
+/// (one account reading both the paper env file and the Toss env file) or the runtime's, whose
+/// live execd is the runtime's, or whose two pins name two runtimes is refused with
+/// `DEPLOYMENT_IDENTITY_PINS_CONFLICT`, by every service; three different principals load, and
+/// so does either pin alone.
+#[test]
+fn identity_pins_that_cross_are_refused_at_load() {
+    use stock_host::cutover::DEPLOYMENT_IDENTITY_PINS_CONFLICT;
+    let fixture = Fixture::new(None);
+    let runtime = "S-1-5-21-1-2-3-1001";
+    let paper = "S-1-5-21-1-2-3-1002";
+    let live = "S-1-5-21-1-2-3-1003";
+    // `paper_pin` = (runtime_sid, execd_sid), `live_pin` = (runtime_sid, live_execd_sid).
+    let write = |tag: &str, paper_pin: Option<(&str, &str)>, live_pin: Option<(&str, &str)>| {
+        let mut document: serde_json::Value =
+            serde_json::from_slice(&fs::read(&fixture.deployment).unwrap()).unwrap();
+        if let Some((runtime_sid, execd_sid)) = paper_pin {
+            document["paper_identity"] =
+                serde_json::json!({"runtime_sid": runtime_sid, "execd_sid": execd_sid});
+        }
+        if let Some((runtime_sid, live_execd_sid)) = live_pin {
+            document["live_identity"] =
+                serde_json::json!({"runtime_sid": runtime_sid, "live_execd_sid": live_execd_sid});
+        }
+        let path = fixture.temp.0.join(format!("deployment-pins-{tag}.json"));
+        fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+        path
+    };
+    let load =
+        |path: &Path, kind: K| Deployment::load(&fixture.temp.0, &fixture.temp.0, path, kind);
+    let apart = write("apart", Some((runtime, paper)), Some((runtime, live)));
+    for kind in [K::Runtime, K::Execd, K::Surface] {
+        let loaded = load(&apart, kind).unwrap_or_else(|error| panic!("{kind:?}: {error}"));
+        assert_eq!(
+            loaded
+                .paper_identity_pin()
+                .map(|pin| pin.execd_sid.as_str()),
+            Some(paper)
+        );
+        assert_eq!(
+            loaded
+                .live_identity_pin()
+                .map(|pin| pin.live_execd_sid.as_str()),
+            Some(live)
+        );
+    }
+    assert!(
+        load(
+            &write("paper-alone", Some((runtime, paper)), None),
+            K::Execd
+        )
+        .is_ok()
+    );
+    assert!(load(&write("live-alone", None, Some((runtime, live))), K::Execd).is_ok());
+    let crossed = [
+        ("one-execd-account", (runtime, paper), (runtime, paper)),
+        (
+            "paper-execd-is-the-runtime",
+            (live, runtime),
+            (runtime, paper),
+        ),
+        (
+            "live-execd-is-the-runtime",
+            (runtime, paper),
+            (live, runtime),
+        ),
+        (
+            "two-runtimes",
+            (runtime, paper),
+            ("S-1-5-21-1-2-3-1004", live),
+        ),
+    ];
+    for (tag, paper_pin, live_pin) in crossed {
+        let path = write(tag, Some(paper_pin), Some(live_pin));
+        for kind in [K::Runtime, K::Execd, K::Surface] {
+            let refused = match load(&path, kind) {
+                Ok(_) => panic!("{tag} {kind:?}: loaded"),
+                Err(error) => error.to_string(),
+            };
+            assert!(
+                refused.contains(DEPLOYMENT_IDENTITY_PINS_CONFLICT),
+                "{tag} {kind:?}: {refused}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_clean_sample_reports_measured_disk_and_the_selected_bundle() {
     let _serial = serial();
