@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Datelike, NaiveDate};
+use sha2::{Digest, Sha256};
 use stock_data::bar::Bar;
 use stock_data::calendar::{MarketCalendar, TradingDaySet, UsRuleCalendar};
 use stock_data::feature_registry::MissingReason;
@@ -26,10 +27,11 @@ use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, Price};
 use stock_domain::quality::Quality;
-use stock_features::lanes::{Admitted, BarRejected, BarStore, BarsUnavailable, WarmupState};
-use stock_provider::orchestrator::registry::ProviderId;
+use stock_domain::time::Pit4;
+use stock_features::lanes::{
+    Admitted, BarFact, BarRejected, BarStore, BarsUnavailable, WarmupState,
+};
 use stock_strategy::registry::capability::{CapabilityId, builtin};
-use stock_stream::facts::NormalizedFact;
 
 const NS: i64 = 1_000_000_000;
 const MINUTE: i64 = 60 * NS;
@@ -51,6 +53,93 @@ fn p(raw: i64) -> Price {
 
 fn m1() -> CapabilityId {
     CapabilityId("OHLCV.M1".into())
+}
+
+/// The stream's normalized fact as these fixtures write it — its fields by their names — read
+/// by the lanes through [`BarFact`]: the entry check is the stream's PIT-4 clock check (its
+/// message `invalid PIT clocks: …`; the stream's shape checks are its own and no fixture here
+/// reaches them), and the identity the host's `fact_digest` framing, receipt clock left out.
+#[derive(Clone, Debug, PartialEq)]
+struct TestFact {
+    provider: String,
+    route: String,
+    instrument: String,
+    market: MarketId,
+    occurred_at_ns: i64,
+    available_at_ns: i64,
+    ingested_at_ns: i64,
+    revision: u32,
+    quality: Quality,
+    values: BTreeMap<String, Fixed>,
+    codes: BTreeMap<String, String>,
+    flags: BTreeMap<String, bool>,
+}
+
+impl BarFact for TestFact {
+    fn instrument(&self) -> &str {
+        &self.instrument
+    }
+    fn market(&self) -> MarketId {
+        self.market
+    }
+    fn occurred_at_ns(&self) -> i64 {
+        self.occurred_at_ns
+    }
+    fn available_at_ns(&self) -> i64 {
+        self.available_at_ns
+    }
+    fn ingested_at_ns(&self) -> i64 {
+        self.ingested_at_ns
+    }
+    fn revision(&self) -> u32 {
+        self.revision
+    }
+    fn quality(&self) -> Quality {
+        self.quality
+    }
+    fn value(&self, name: &str) -> Option<Fixed> {
+        self.values.get(name).copied()
+    }
+    fn flag(&self, name: &str) -> Option<bool> {
+        self.flags.get(name).copied()
+    }
+    fn validate(&self, decision_at_ns: i64) -> Result<(), String> {
+        Pit4::new(
+            self.occurred_at_ns,
+            self.available_at_ns,
+            self.ingested_at_ns,
+            decision_at_ns,
+        )
+        .map(|_| ())
+        .map_err(|error| format!("invalid PIT clocks: {error}"))
+    }
+    fn identity(&self) -> [u8; 32] {
+        let mut datum = String::new();
+        let mut field = |name: &str, value: &str| {
+            datum.push_str(&format!("{name}={}:{value}\n", value.len()));
+        };
+        field("provider", &self.provider);
+        field("route", &self.route);
+        field("instrument", &self.instrument);
+        field("market", self.market.code());
+        field("occurred_at_ns", &self.occurred_at_ns.to_string());
+        field("available_at_ns", &self.available_at_ns.to_string());
+        field("revision", &self.revision.to_string());
+        field("quality", self.quality.code());
+        for (name, value) in &self.values {
+            field(
+                "value",
+                &format!("{}:{name}={}/{}", name.len(), value.raw(), value.scale()),
+            );
+        }
+        for (name, code) in &self.codes {
+            field("code", &format!("{}:{name}={code}", name.len()));
+        }
+        for (name, flag) in &self.flags {
+            field("flag", &format!("{}:{name}={flag}", name.len()));
+        }
+        Sha256::digest(datum.as_bytes()).into()
+    }
 }
 
 fn warm_store() -> BarStore {
@@ -144,10 +233,10 @@ fn fixture_bar(index: i64, open: i64, high: i64, low: i64, close: i64, volume: i
 /// The same bar as a normalized fact: `occurred_at_ns` is the interval **end**
 /// (`NormalizedFact::from_bar`), published at the close and received a second
 /// later, so delivery lag is part of every fixture rather than an afterthought.
-fn bar_fact(index: i64, open: i64, high: i64, low: i64, close: i64, volume: i64) -> NormalizedFact {
+fn bar_fact(index: i64, open: i64, high: i64, low: i64, close: i64, volume: i64) -> TestFact {
     let end = start() + (index + 1) * MINUTE;
-    NormalizedFact {
-        provider: ProviderId::new("KIS_WS").expect("registered provider id"),
+    TestFact {
+        provider: "KIS_WS".into(),
         route: "kr-bars".into(),
         instrument: INSTRUMENT.into(),
         market: MarketId::Kr,
@@ -595,7 +684,7 @@ fn w1() -> CapabilityId {
 
 /// A calendar-bounded bar fact of `market` ending at `end_ns`, published then
 /// and received a second later.
-fn session_fact(market: MarketId, end_ns: i64, close: i64, volume: i64) -> NormalizedFact {
+fn session_fact(market: MarketId, end_ns: i64, close: i64, volume: i64) -> TestFact {
     let mut fact = bar_fact(0, close, close + 5, close - 5, close, volume);
     fact.market = market;
     fact.occurred_at_ns = end_ns;
@@ -619,7 +708,7 @@ fn calendar_store() -> BarStore {
 fn admit(
     store: &mut BarStore,
     capability: &CapabilityId,
-    fact: &NormalizedFact,
+    fact: &TestFact,
 ) -> Result<Admitted, BarRejected> {
     store.admit(capability, fact, fact.ingested_at_ns)
 }
@@ -843,7 +932,7 @@ fn h1() -> CapabilityId {
 
 /// The `session_truncated` flag a derived lane writes on a bar it cut at a
 /// session close (`composition/bars.rs`, "Session close").
-fn cut_fact(market: MarketId, end_ns: i64) -> NormalizedFact {
+fn cut_fact(market: MarketId, end_ns: i64) -> TestFact {
     let mut fact = session_fact(market, end_ns, 100, 3);
     fact.flags.insert("session_truncated".into(), true);
     fact

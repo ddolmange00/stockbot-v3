@@ -30,6 +30,12 @@
 //! `FEATURE_NOT_BUILT{feature=<name>}` — a gap that says what it is, never a value. Which columns
 //! are built is the families' dispatch (`families::make`).
 //!
+//! # Lanes
+//!
+//! The completed-bar history the kernels read ([`lanes`]: the bar store, the derived and weekly
+//! lanes) takes its facts through [`lanes::BarFact`] — what the lanes read of a fact, which the
+//! host implements over its stream facts — so the layer never names the stream's types.
+//!
 //! # What is not here
 //!
 //! No comparison of a predicate (the judgment layer's definitions), no judgment-layer state (its

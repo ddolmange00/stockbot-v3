@@ -23,7 +23,8 @@
 //!   completes.
 //! * **PIT-4 unchanged** — the three source clocks of the fact are stored as
 //!   they arrived; a fact that would be look-ahead at `decision_at_ns` is
-//!   refused by [`NormalizedFact::validate`], not clamped.
+//!   refused by the fact's own entry check ([`BarFact::validate`] — the
+//!   stream's `NormalizedFact::validate`), not clamped.
 //! * **deterministic corrections** — a late revision of an interval already
 //!   held replaces it only when its `revision` is strictly higher, and the
 //!   replacement is written to an audit log ([`BarStore::revisions`]). A
@@ -212,6 +213,7 @@ use std::sync::Arc;
 
 use chrono::{Datelike, Duration, NaiveDate};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use stock_data::bar::Bar;
 use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
 use stock_data::error::KernelError;
@@ -222,12 +224,9 @@ use stock_data::resample::{
 };
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
-use stock_domain::numeric::{Fixed, Price};
-use stock_domain::quality::Quality;
-use stock_provider::orchestrator::health::worse_of;
-use stock_provider::orchestrator::registry::ProviderId;
+use stock_domain::numeric::Fixed;
+use stock_domain::quality::{Quality, worse_of};
 use stock_strategy::registry::capability::{CapabilityId, CapabilityRegistry, OHLCV_FAMILY};
-use stock_stream::facts::NormalizedFact;
 
 /// The roll-up lanes' checkpoint: what a restart restores, validated.
 pub mod checkpoint;
@@ -260,6 +259,60 @@ const SEEN_DAY_NS: i64 = 86_400_000_000_000;
 const REQUIRED_FIELDS: [&str; 5] = ["open", "high", "low", "close", "volume"];
 /// Optional traded value.
 const TURNOVER: &str = "turnover";
+
+/// What the lanes read of one bar fact (STAGE-BOUNDARIES §1: the feature layer imports neither
+/// the stream nor the host). The host hands its stream facts (`stock_stream::facts::NormalizedFact`)
+/// through a zero-copy newtype implementing this: [`BarFact::validate`] forwards to
+/// `NormalizedFact::validate`, so PIT-4 stays the fact's entry check, and [`BarFact::identity`] to
+/// its common-truth digest (the host's `composition/identity.rs` `fact_digest`).
+pub trait BarFact {
+    /// Permanent instrument identity.
+    fn instrument(&self) -> &str;
+    /// The market whose calendar applies.
+    fn market(&self) -> MarketId;
+    /// Event clock: a bar's interval end.
+    fn occurred_at_ns(&self) -> i64;
+    /// First availability.
+    fn available_at_ns(&self) -> i64;
+    /// Instant this process received it.
+    fn ingested_at_ns(&self) -> i64;
+    /// Correction revision within the event clock.
+    fn revision(&self) -> u32;
+    /// Datum quality.
+    fn quality(&self) -> Quality;
+    /// The named fixed-point field `name` — a bar's in [`bar_values`]' spelling.
+    fn value(&self, name: &str) -> Option<Fixed>;
+    /// The named flag `name` ([`SESSION_TRUNCATED`]).
+    fn flag(&self, name: &str) -> Option<bool>;
+    /// The fact's entry check at `decision_at_ns` — its shape and its PIT-4 clocks — with the
+    /// refusal as the check words it.
+    ///
+    /// # Errors
+    ///
+    /// The refusal, which the store reports as [`BarRejected::Pit`].
+    fn validate(&self, decision_at_ns: i64) -> Result<(), String>;
+    /// The fact's identity, its receipt clock left out (a re-received datum keeps it): what a
+    /// stored bar's lineage keeps and [`BarStore::input_digest`] folds.
+    fn identity(&self) -> [u8; 32];
+}
+
+/// Ordered, fixed-width input identities as one: counts and a `domain` separate a bar window
+/// from a composition of windows or an H1 re-anchor — the read-set identity (moved from the
+/// host's `composition/identity.rs` `input_digest` with the store; the host's other read sets
+/// fold with this one after the switch).
+pub fn read_set_digest(domain: &str, inputs: impl IntoIterator<Item = [u8; 32]>) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(b"bar_read_set.v1\0");
+    hash.update((domain.len() as u64).to_be_bytes());
+    hash.update(domain.as_bytes());
+    let mut count = 0_u64;
+    for input in inputs {
+        hash.update(input);
+        count += 1;
+    }
+    hash.update(count.to_be_bytes());
+    hash.finalize().into()
+}
 
 /// The timeframe a capability id names, when it is a bar capability.
 ///
@@ -310,8 +363,9 @@ pub struct BarProvenance {
 /// The fact flag of a bar cut at its session's close
 /// ([`BarProvenance::session_truncated`]), in the same spelling family as the
 /// value names above. Written only when true — a bar that ends on its own
-/// grid carries no flag, so its fact is unchanged.
-const SESSION_TRUNCATED: &str = "session_truncated";
+/// grid carries no flag, so its fact is unchanged. The host's `derived_fact` writes it, with
+/// [`bar_values`], on a derived bar's fact.
+pub const SESSION_TRUNCATED: &str = "session_truncated";
 
 /// Clocks and worst datum quality of a non-empty, explicitly selected bar window.
 /// This aggregates the existing whole-bar quality; it does not assert that an
@@ -750,11 +804,11 @@ impl BarStore {
 
     /// Admits every bar fact of a drained view: its `facts` (capability → fact) judged at its
     /// `decision_at_ns`, so a view and the history behind it always agree on what was knowable
-    /// (the host's `TruthView` hands its `facts` and `decision_at_ns`). Non-bar capabilities are
-    /// skipped, not reported as failures.
-    pub fn observe<'a>(
+    /// (the host's `TruthView` hands its `facts`, each through its [`BarFact`] newtype, and
+    /// `decision_at_ns`). Non-bar capabilities are skipped, not reported as failures.
+    pub fn observe<'a, F: BarFact>(
         &mut self,
-        facts: impl IntoIterator<Item = (&'a CapabilityId, &'a NormalizedFact)>,
+        facts: impl IntoIterator<Item = (&'a CapabilityId, F)>,
         decision_at_ns: i64,
     ) -> Vec<(CapabilityId, Result<Admitted, BarRejected>)> {
         let mut outcomes = Vec::new();
@@ -762,17 +816,17 @@ impl BarStore {
             if bar_timeframe(capability).is_none() {
                 continue;
             }
-            let outcome = self.admit(capability, fact, decision_at_ns);
+            let outcome = self.admit(capability, &fact, decision_at_ns);
             outcomes.push((capability.clone(), outcome));
         }
         outcomes
     }
 
     /// Admits one bar fact.
-    pub fn admit(
+    pub fn admit<F: BarFact + ?Sized>(
         &mut self,
         capability: &CapabilityId,
-        fact: &NormalizedFact,
+        fact: &F,
         decision_at_ns: i64,
     ) -> Result<Admitted, BarRejected> {
         let timeframe = bar_timeframe(capability)
@@ -781,7 +835,7 @@ impl BarStore {
             Some(width) => Boundary::Width(width),
             None => Boundary::Calendar(
                 self.calendars
-                    .get(fact.market.code())
+                    .get(fact.market().code())
                     .ok_or(BarRejected::CalendarBoundedTimeframe(timeframe))?
                     .clone(),
             ),
@@ -795,7 +849,7 @@ impl BarStore {
         // store is also reachable from a replay driver whose rows have not been
         // through `RuntimeComposition::enqueue`.
         fact.validate(decision_at_ns).map_err(BarRejected::Pit)?;
-        match fact.quality {
+        match fact.quality() {
             // A degraded bar is still a bar that closed: the aggregator marks
             // the second degraded when a confirmed outage overlapped it, and
             // dropping it would leave a hole indistinguishable from no-trade.
@@ -805,7 +859,7 @@ impl BarStore {
         // PIT-4 already proves the interval closed before the decision:
         // `occurred <= available <= ingested <= decision`. A separate
         // "is it finished" check here would be unreachable by construction.
-        let end_ns = fact.occurred_at_ns;
+        let end_ns = fact.occurred_at_ns();
         let session_truncated = claims_cut(fact);
         let start_ns = match (boundary, session_truncated) {
             (Boundary::Width(width), false) => end_ns
@@ -816,7 +870,7 @@ impl BarStore {
             (Boundary::Width(_), true) => {
                 let calendar = self
                     .calendars
-                    .get(fact.market.code())
+                    .get(fact.market().code())
                     .ok_or(BarRejected::CalendarBoundedTimeframe(timeframe))?;
                 cut_start(timeframe, calendar.0.as_ref(), end_ns)?
             }
@@ -832,15 +886,15 @@ impl BarStore {
         let bar = build_bar(fact, start_ns)?;
         let meta = BarProvenance {
             occurred_at_ns: end_ns,
-            available_at_ns: fact.available_at_ns,
-            ingested_at_ns: fact.ingested_at_ns,
-            revision: fact.revision,
-            quality: fact.quality,
+            available_at_ns: fact.available_at_ns(),
+            ingested_at_ns: fact.ingested_at_ns(),
+            revision: fact.revision(),
+            quality: fact.quality(),
             session_truncated,
         };
         let lane = self
             .lanes
-            .entry(fact.instrument.clone())
+            .entry(fact.instrument().to_owned())
             .or_default()
             .entry(timeframe.code())
             .or_default();
@@ -851,12 +905,12 @@ impl BarStore {
         let outcome = match lane.position(end_ns) {
             Ok(at) => {
                 let held = lane.meta[at];
-                if fact.revision < held.revision {
+                if fact.revision() < held.revision {
                     return Ok(Admitted::Superseded {
                         stored: held.revision,
                     });
                 }
-                if fact.revision == held.revision {
+                if fact.revision() == held.revision {
                     // A published revision is closed; a decision may already
                     // have read it. Identical values are a retransmit.
                     if lane.bars[at] == bar
@@ -867,13 +921,13 @@ impl BarStore {
                     }
                     return Err(BarRejected::RevisionConflict {
                         occurred_at_ns: end_ns,
-                        revision: fact.revision,
+                        revision: fact.revision(),
                     });
                 }
-                lane.replace(at, bar, meta, super::identity::fact_digest(fact));
+                lane.replace(at, bar, meta, fact.identity());
                 Admitted::Revised {
                     from: held.revision,
-                    to: fact.revision,
+                    to: fact.revision(),
                 }
             }
             Err(at) => {
@@ -883,7 +937,7 @@ impl BarStore {
                         capacity,
                     });
                 }
-                lane.insert(at, bar, meta, super::identity::fact_digest(fact));
+                lane.insert(at, bar, meta, fact.identity());
                 lane.trim_front(capacity);
                 Admitted::Appended
             }
@@ -892,20 +946,20 @@ impl BarStore {
         // A converting row of a refused session lifts its refusal (module
         // doc, "Refused sessions").
         if timeframe == Timeframe::D1 {
-            self.release_by(&fact.instrument, end_ns, fact.revision);
-            self.fill_hole(&fact.instrument, end_ns);
+            self.release_by(fact.instrument(), end_ns, fact.revision());
+            self.fill_hole(fact.instrument(), end_ns);
         }
         if let Admitted::Revised { from, to } = outcome {
             // Bounded by the widest lane: a correction log is evidence, not a
             // second unbounded history.
             let bound = self.capacity.values().copied().max().unwrap_or(0);
             self.revisions.push_back(RevisionRecord {
-                instrument: fact.instrument.clone(),
+                instrument: fact.instrument().to_owned(),
                 timeframe,
                 occurred_at_ns: end_ns,
                 from_revision: from,
                 to_revision: to,
-                observed_at_ns: fact.ingested_at_ns,
+                observed_at_ns: fact.ingested_at_ns(),
             });
             while self.revisions.len() > bound {
                 self.revisions.pop_front();
@@ -1265,10 +1319,7 @@ impl BarStore {
         if origins.is_empty() {
             return None;
         }
-        Some(super::identity::input_digest(
-            timeframe.code(),
-            origins.iter().copied(),
-        ))
+        Some(read_set_digest(timeframe.code(), origins.iter().copied()))
     }
 
     /// Every completed bar of a lane with its provenance, oldest first; empty
@@ -1313,21 +1364,21 @@ impl BarStore {
 ///
 /// Every geometry rule (`low <= min(open, close)`, one price scale, no negative
 /// volume) is `Bar::with_turnover`'s, so there is no second bar validator here.
-fn build_bar(fact: &NormalizedFact, start_ns: i64) -> Result<Bar, BarRejected> {
-    let missing: Vec<&str> = REQUIRED_FIELDS
-        .iter()
-        .copied()
-        .filter(|field| !fact.values.contains_key(*field))
-        .collect();
-    if !missing.is_empty() {
+fn build_bar<F: BarFact + ?Sized>(fact: &F, start_ns: i64) -> Result<Bar, BarRejected> {
+    let fields = REQUIRED_FIELDS.map(|field| fact.value(field));
+    let [Some(open), Some(high), Some(low), Some(close), Some(volume)] = fields else {
+        let missing: Vec<&str> = REQUIRED_FIELDS
+            .iter()
+            .zip(fields)
+            .filter(|(_, value)| value.is_none())
+            .map(|(field, _)| *field)
+            .collect();
         return Err(BarRejected::Incomplete(format!(
             "fact carries no {}",
             missing.join(", ")
         )));
-    }
-    let price = |field: &str| -> Price { fact.values[field] };
-    let count = |field: &str| -> Result<i64, BarRejected> {
-        let value = fact.values[field];
+    };
+    let count = |field: &str, value: Fixed| -> Result<i64, BarRejected> {
         if value.scale() != 0 {
             return Err(BarRejected::Malformed(format!(
                 "{field} is a count and must carry scale 0, not {}",
@@ -1336,9 +1387,9 @@ fn build_bar(fact: &NormalizedFact, start_ns: i64) -> Result<Bar, BarRejected> {
         }
         Ok(value.raw())
     };
-    let turnover = match fact.values.get(TURNOVER) {
+    let turnover = match fact.value(TURNOVER) {
         None => None,
-        Some(value) if value.scale() == price("close").scale() => Some(value.raw()),
+        Some(value) if value.scale() == close.scale() => Some(value.raw()),
         Some(value) => {
             return Err(BarRejected::Malformed(format!(
                 "turnover scale {} does not match the price scale",
@@ -1348,11 +1399,11 @@ fn build_bar(fact: &NormalizedFact, start_ns: i64) -> Result<Bar, BarRejected> {
     };
     Bar::with_turnover(
         start_ns,
-        price("open"),
-        price("high"),
-        price("low"),
-        price("close"),
-        count("volume")?,
+        open,
+        high,
+        low,
+        close,
+        count("volume", volume)?,
         turnover,
     )
     .map_err(|error| BarRejected::Malformed(error.to_string()))
@@ -1377,8 +1428,8 @@ fn session_start(
 
 /// Does the fact say its bar was cut at a session close
 /// ([`SESSION_TRUNCATED`])?
-fn claims_cut(fact: &NormalizedFact) -> bool {
-    fact.flags.get(SESSION_TRUNCATED) == Some(&true)
+fn claims_cut<F: BarFact + ?Sized>(fact: &F) -> bool {
+    fact.flag(SESSION_TRUNCATED) == Some(true)
 }
 
 /// The interval start of a fixed-width bar cut at a session close ending at
@@ -1457,8 +1508,13 @@ fn kernel_refusal(error: KernelError) -> BarRejected {
 }
 
 /// The named values [`build_bar`] reads back — the spelling
-/// `NormalizedFact::from_bar` writes.
-fn bar_values(bar: &Bar) -> Result<BTreeMap<String, Fixed>, BarRejected> {
+/// `NormalizedFact::from_bar` writes: what the host's `derived_fact` puts on a derived bar's
+/// fact (the host writes that fact into its truth view; the spelling is the lanes').
+///
+/// # Errors
+///
+/// A volume or turnover that is no fixed-point value.
+pub fn bar_values(bar: &Bar) -> Result<BTreeMap<String, Fixed>, BarRejected> {
     let fixed = |raw: i64, scale: u8| {
         Fixed::new(raw, scale).map_err(|error| BarRejected::Malformed(error.to_string()))
     };
@@ -1493,8 +1549,8 @@ impl HeldBar {
     /// A drained `OHLCV.S1` fact as a lane's source bar. Only a whole bar of a
     /// datum that is an observation (`HEALTHY`, `DEGRADED`) is taken — the
     /// store's own admission rule.
-    pub fn from_s1(fact: &NormalizedFact) -> Result<HeldBar, BarRejected> {
-        match fact.quality {
+    pub fn from_s1<F: BarFact + ?Sized>(fact: &F) -> Result<HeldBar, BarRejected> {
+        match fact.quality() {
             Quality::Healthy | Quality::Degraded => {}
             other => return Err(BarRejected::Quality(other)),
         }
@@ -1504,16 +1560,16 @@ impl HeldBar {
             ));
         }
         let start_ns = interval_ns(Timeframe::S1)
-            .and_then(|width| fact.occurred_at_ns.checked_sub(width))
+            .and_then(|width| fact.occurred_at_ns().checked_sub(width))
             .ok_or_else(|| BarRejected::Malformed("interval start underflows".into()))?;
         Ok(HeldBar {
             bar: build_bar(fact, start_ns)?,
             provenance: BarProvenance {
-                occurred_at_ns: fact.occurred_at_ns,
-                available_at_ns: fact.available_at_ns,
-                ingested_at_ns: fact.ingested_at_ns,
-                revision: fact.revision,
-                quality: fact.quality,
+                occurred_at_ns: fact.occurred_at_ns(),
+                available_at_ns: fact.available_at_ns(),
+                ingested_at_ns: fact.ingested_at_ns(),
+                revision: fact.revision(),
+                quality: fact.quality(),
                 session_truncated: false,
             },
         })
@@ -1522,8 +1578,8 @@ impl HeldBar {
     /// A drained `OHLCV.M1` fact — the minute tape's completed bar — as a
     /// lane's source bar ("Minute intake"): the store's admission rule, a
     /// minute's width.
-    pub fn from_m1(fact: &NormalizedFact) -> Result<HeldBar, BarRejected> {
-        match fact.quality {
+    pub fn from_m1<F: BarFact + ?Sized>(fact: &F) -> Result<HeldBar, BarRejected> {
+        match fact.quality() {
             Quality::Healthy | Quality::Degraded => {}
             other => return Err(BarRejected::Quality(other)),
         }
@@ -1533,16 +1589,16 @@ impl HeldBar {
             ));
         }
         let start_ns = interval_ns(Timeframe::M1)
-            .and_then(|width| fact.occurred_at_ns.checked_sub(width))
+            .and_then(|width| fact.occurred_at_ns().checked_sub(width))
             .ok_or_else(|| BarRejected::Malformed("interval start underflows".into()))?;
         Ok(HeldBar {
             bar: build_bar(fact, start_ns)?,
             provenance: BarProvenance {
-                occurred_at_ns: fact.occurred_at_ns,
-                available_at_ns: fact.available_at_ns,
-                ingested_at_ns: fact.ingested_at_ns,
-                revision: fact.revision,
-                quality: fact.quality,
+                occurred_at_ns: fact.occurred_at_ns(),
+                available_at_ns: fact.available_at_ns(),
+                ingested_at_ns: fact.ingested_at_ns(),
+                revision: fact.revision(),
+                quality: fact.quality(),
                 session_truncated: false,
             },
         })
@@ -1555,11 +1611,11 @@ impl HeldBar {
     /// stores a `D1` bar. A day the calendar does not know is
     /// [`BarRejected::CalendarUnknown`], an end that is not a session close
     /// [`BarRejected::NotASessionClose`].
-    pub fn from_d1(
-        fact: &NormalizedFact,
+    pub fn from_d1<F: BarFact + ?Sized>(
+        fact: &F,
         calendar: &dyn MarketCalendar,
     ) -> Result<HeldBar, BarRejected> {
-        match fact.quality {
+        match fact.quality() {
             Quality::Healthy | Quality::Degraded => {}
             other => return Err(BarRejected::Quality(other)),
         }
@@ -1568,58 +1624,19 @@ impl HeldBar {
                 "a D1 bar ends at a session's own close and is never cut".into(),
             ));
         }
-        let start_ns = session_start(Timeframe::D1, calendar, fact.occurred_at_ns)?;
+        let start_ns = session_start(Timeframe::D1, calendar, fact.occurred_at_ns())?;
         Ok(HeldBar {
             bar: build_bar(fact, start_ns)?,
             provenance: BarProvenance {
-                occurred_at_ns: fact.occurred_at_ns,
-                available_at_ns: fact.available_at_ns,
-                ingested_at_ns: fact.ingested_at_ns,
-                revision: fact.revision,
-                quality: fact.quality,
+                occurred_at_ns: fact.occurred_at_ns(),
+                available_at_ns: fact.available_at_ns(),
+                ingested_at_ns: fact.ingested_at_ns(),
+                revision: fact.revision(),
+                quality: fact.quality(),
                 session_truncated: false,
             },
         })
     }
-}
-
-/// The fact of a derived bar: the identity of the source bars it came from —
-/// their provider, instrument and market — on the derived `route`, with the
-/// derived bar's own clocks, revision, quality and values, and the
-/// [`SESSION_TRUNCATED`] flag when it was cut at a session close.
-pub fn derived_fact(
-    derived: &HeldBar,
-    provider: &ProviderId,
-    instrument: &str,
-    market: MarketId,
-    route: &str,
-) -> Result<NormalizedFact, BarRejected> {
-    let BarProvenance {
-        occurred_at_ns,
-        available_at_ns,
-        ingested_at_ns,
-        revision,
-        quality,
-        session_truncated,
-    } = derived.provenance;
-    let mut flags = BTreeMap::new();
-    if session_truncated {
-        flags.insert(SESSION_TRUNCATED.to_string(), true);
-    }
-    Ok(NormalizedFact {
-        provider: provider.clone(),
-        route: route.to_string(),
-        instrument: instrument.to_string(),
-        market,
-        occurred_at_ns,
-        available_at_ns,
-        ingested_at_ns,
-        revision,
-        quality,
-        values: bar_values(&derived.bar)?,
-        codes: BTreeMap::new(),
-        flags,
-    })
 }
 
 /// Ascending width, for a stable lane order.

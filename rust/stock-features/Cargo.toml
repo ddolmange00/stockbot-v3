@@ -18,11 +18,10 @@ stock-domain = { path = "../stock-domain" }
 stock-data = { path = "../stock-data" }
 stock-strategy = { path = "../stock-strategy" }
 stock-reasons = { path = "../stock-reasons" }
-# The lanes (feature-layer design §11 1-b): their input is the stream's normalized fact, their
-# provider the orchestrator's id — the bar store's own types, moved with it.
-stock-provider = { path = "../stock-provider" }
-stock-stream = { path = "../stock-stream" }
 chrono = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+# The lanes' read-set identity (`lanes::read_set_digest`, moved from the host with the bar store):
+# already in the tree through stock-domain, stock-data and stock-strategy.
+sha2 = { workspace = true }
