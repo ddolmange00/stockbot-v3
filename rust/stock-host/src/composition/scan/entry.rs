@@ -61,7 +61,7 @@ use stock_strategy::lifecycle::{CandidateRecord, ScenarioFactory};
 use stock_strategy::playbook::{self, Playbook};
 use stock_strategy::policy_params::{EntryHold, PositionPolicyParams};
 use stock_strategy::registry::capability::CapabilityId;
-use stock_strategy::registry::policy::DiscoveryRule;
+use stock_strategy::registry::policy::{DiscoveryKind, DiscoveryRule};
 
 use super::super::derive::{SESSION_TURNOVER, SESSION_VOLUME, TICK_RVOL};
 use super::super::manage::judge::{
@@ -303,6 +303,10 @@ pub(super) fn subject(
             anchor_observed_ns: coordinates
                 .and_then(|coordinates| coordinates.anchor_observed_at_ns()),
             price_tf: ir.entry.price_timeframe(),
+            // An intraday momentum package's candidate is PB-MOM's with or without its anchor
+            // (the tag's draft_playbook; 8f ce8674c0d).
+            intraday_momentum: rule
+                .is_some_and(|rule| rule.kind() == DiscoveryKind::IntradayMomentum),
         }),
         score: None,
     }

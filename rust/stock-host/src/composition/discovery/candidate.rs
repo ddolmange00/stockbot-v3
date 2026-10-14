@@ -204,6 +204,8 @@ pub(super) fn subject(
             setup_v2: ScenarioFactory::of(ir) == Ok(ScenarioFactory::SetupV2),
             anchor_observed_ns: None,
             price_tf: ir.entry.price_timeframe(),
+            // Only a setup rule's identity carries a setup context here.
+            intraday_momentum: false,
         }),
         score: None,
     }
