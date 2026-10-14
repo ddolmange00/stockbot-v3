@@ -145,7 +145,7 @@ fn treasury_yields(mut args: impl Iterator<Item = String>) -> ExitCode {
 /// `ir-notices` (module doc, `stock_filings::ir_notices`).
 fn ir_notices(mut args: impl Iterator<Item = String>) -> ExitCode {
     use stock_filings::ir_notices::{
-        commit, event, fetch_document, held, notice_of, polled, read_archive,
+        commit, document_sha256, event, fetch_document, held, notice_of, polled, read_archive,
     };
 
     const DAY_NS: i64 = 86_400_000_000_000;
@@ -232,14 +232,14 @@ fn ir_notices(mut args: impl Iterator<Item = String>) -> ExitCode {
     };
     // The key is read by name and goes into the request only — no line carries it.
     let Ok(file) = stock_stream::config::EnvFile::read(&env_file) else {
-        return source_error("ENV_FILE_UNREADABLE");
+        return source_error("DISCLOSURE_ENV_FILE_UNREADABLE");
     };
     let Some(key) = file
         .get("DART_API_KEY")
         .map(str::trim)
         .filter(|key| !key.is_empty())
     else {
-        return source_error("DART_API_KEY_MISSING");
+        return source_error("DISCLOSURE_DART_API_KEY_MISSING");
     };
     let runtime = match runtime() {
         Ok(runtime) => runtime,
@@ -249,7 +249,7 @@ fn ir_notices(mut args: impl Iterator<Item = String>) -> ExitCode {
         .timeout(Duration::from_secs(60))
         .build()
     else {
-        return source_error("HTTP_CLIENT");
+        return source_error("DISCLOSURE_HTTP_CLIENT");
     };
     let mut events = Vec::new();
     let mut failed: BTreeMap<String, usize> = BTreeMap::new();
@@ -264,11 +264,15 @@ fn ir_notices(mut args: impl Iterator<Item = String>) -> ExitCode {
             }
             calls += 1;
             let read = match fetch_document(&client, key, &notice.rcept_no).await {
-                Ok(bytes) => read_archive(&bytes).map(|files| (files, now_ns())),
+                Ok(bytes) => {
+                    read_archive(&bytes).map(|files| (files, document_sha256(&bytes), now_ns()))
+                }
                 Err(why) => Err(why),
             };
             match read {
-                Ok((files, received)) => events.push(event(notice, &notice_of(&files), received)),
+                Ok((files, digest, received)) => {
+                    events.push(event(notice, &notice_of(&files), &digest, received))
+                }
                 Err(why) => *failed.entry(why).or_default() += 1,
             }
         }

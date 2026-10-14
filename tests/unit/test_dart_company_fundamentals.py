@@ -614,3 +614,27 @@ def test_same_named_lines_it_cannot_separate_still_refuse_the_period() -> None:
             _row("BS", 43, _NO_CODE, "사채", 10),
             _row("BS", 44, _NO_CODE, "사채", 20),
         ])
+
+
+def test_dart_normalizer_reads_capex_under_the_investing_activities_ids_dart_files() -> None:
+    """DART files capex as ``…ClassifiedAsInvestingActivities`` (2026-10-14, 2025 annual sample:
+    294 PP&E · 273 intangible, the bare ids 0) — read those first, or every KR FCF stays empty."""
+
+    def row(account_id, current, prior, sj_div):
+        return {
+            "rcept_no": "20260331000123", "reprt_code": "11011", "bsns_year": "2025",
+            "corp_code": "00126380", "sj_div": sj_div, "sj_nm": sj_div,
+            "account_id": account_id, "account_nm": account_id, "account_detail": "-",
+            "thstrm_amount": str(current), "frmtrm_amount": str(prior),
+            "ord": "1", "currency": "KRW",
+        }
+
+    report = parse_full_financial_statements({"status": "000", "list": [
+        row("ifrs-full_CashFlowsFromUsedInOperatingActivities", 800, 700, "CF"),
+        row("ifrs-full_PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities",
+            200, 180, "CF"),
+        row("dart_PurchaseOfIntangibleAssetsOtherThanGoodwill", 50, 40, "CF"),
+    ]}, requested_fs_div="CFS")
+
+    assert report is not None
+    assert normalize_dart_annual_report(report, unit=1).free_cash_flow == 550.0

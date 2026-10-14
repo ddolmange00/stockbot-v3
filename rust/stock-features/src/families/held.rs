@@ -21,7 +21,14 @@
 //!   latest bar;
 //! * `breakout_failed` — PB-BRK's failed breakout (`confirm::failed_breakout`) over the completed
 //!   M15 bars begun at or after the frozen breakout bar's end, the `X` buffer;
-//! * `m15_close` — the latest completed M15 bar's close.
+//! * `m15_close` — the latest completed M15 bar's close;
+//! * `session_structure_low_m3` — PB-MOM's structure low of its first session (A10, the host's
+//!   `mom_day_low`; STR-32 §2 "마감 뒤에는 그날 구조 저점을 H 로 하는 스윙 관리"): once that session
+//!   ended, the latest confirmed M3 fractal low (`pivot_bars` each side) of its M1 lane rolled to
+//!   M3 ([`rolled_m1`], buckets begun at or after the fill, that session's), else its lowest M3
+//!   low; a session with no M1 bar since the fill is the tag's `MOM_DAY_LOW` unjudged note
+//!   (`INPUT_MISSING{bars_m1}`). The freeze and the playbook it applies to are the judgment
+//!   layer's.
 //!
 //! The lot's playbook is the host's (`SubjectAnchors::playbook`, the runner's `lot_playbook`).
 
@@ -46,36 +53,45 @@ use crate::anchors::{Subject, params};
 /// The M1 lane rolled into `minutes`-wide buckets (lead 6e V7 2026-10-14,
 /// `stock_data::resample::minute_buckets`): each regular session's minutes from its open
 /// (`Sources::set_sessions`; the lane holds the regular session's minutes only), only the buckets
-/// ended by the instant. A minute without a bar is read by the lane's receipt
-/// (`Sources::set_m1_received_through`, lead 6e decision):
+/// ended by the instant. A minute without a bar is read by its session's receipt
+/// (`Sources::set_m1_received_through`, by the session's local date — lead 6e decision):
 ///
 /// * with a receipt, a minute missing before it traded nothing, so its bucket stands of the
 ///   minutes there are; a bucket ended by now past it is not known yet — `INPUT_STALE{m1_lane}`
-///   from the receipt, never a bucket of part of its minutes;
-/// * without one (a day before the collector wrote its coverage, the replay), the tag's rule
-///   (`roll_minutes`): a bucket missing a minute is left out.
+///   from that session's receipt, never a bucket of part of its minutes. That holds for every
+///   session the reader reads from `from_ns` (the lot's first fill) on — yesterday's the collector
+///   left part-way as much as today's; a session ended by `from_ns` is the reader's left context
+///   only (a pivot's bars before the fill) and stands of the buckets its receipt covers, the rest
+///   left out as the tag leaves out a bucket missing a minute — a gap there never turns today's
+///   trail unknown;
+/// * a session without one (a day before the collector wrote its coverage, the replay), the
+///   tag's rule (`roll_minutes`): a bucket missing a minute is left out.
 pub(crate) fn rolled_m1(
     ctx: &Ctx<'_>,
     subject: &Subject,
     minutes: u32,
+    from_ns: i64,
 ) -> Result<Vec<Bar>, String> {
     let m1 = ctx.bars(subject, Timeframe::M1, "bars_m1")?;
-    let received = ctx
-        .sources
-        .m1_received_through(subject.market, &subject.instrument);
+    let tz = market_tz(subject.market);
     let sessions = ctx
         .sources
         .sessions(subject.market)
         .ok_or_else(|| missing("sessions"))?;
     let width = i64::from(minutes) * 60_000_000_000;
     let whole = usize::try_from(minutes).unwrap_or(usize::MAX);
-    let through = received.map_or(ctx.as_of, |received| received.min(ctx.as_of));
     let mut out = Vec::new();
     for &(open, end) in sessions {
         if open >= ctx.as_of {
             break;
         }
-        if let Some(received) = received {
+        let received = ctx.sources.m1_received_through(
+            subject.market,
+            &subject.instrument,
+            local_datetime(open, tz).date_naive(),
+        );
+        let through = received.map_or(ctx.as_of, |received| received.min(ctx.as_of));
+        if let Some(received) = received.filter(|_| end > from_ns) {
             let ended = open + (ctx.as_of.min(end) - open) / width * width;
             if ended > open && ended > received {
                 return Err(
@@ -119,8 +135,13 @@ fn first_fill(subject: &Subject, feature: &str) -> Result<i64, String> {
 }
 
 /// The completed bars of a `minutes` lane: M15 the M15 lane, else the M1 lane rolled
-/// ([`rolled_m1`]).
-fn minute_lane(ctx: &Ctx<'_>, subject: &Subject, minutes: u32) -> Result<Vec<Bar>, String> {
+/// ([`rolled_m1`]) for a reader from the lot's first fill `first`.
+fn minute_lane(
+    ctx: &Ctx<'_>,
+    subject: &Subject,
+    minutes: u32,
+    first: i64,
+) -> Result<Vec<Bar>, String> {
     let bars = |timeframe: Timeframe, input: &str| -> Result<Vec<Bar>, String> {
         Ok(ctx
             .bars(subject, timeframe, input)?
@@ -131,7 +152,7 @@ fn minute_lane(ctx: &Ctx<'_>, subject: &Subject, minutes: u32) -> Result<Vec<Bar
     if minutes == 15 {
         bars(Timeframe::M15, "bars_m15")
     } else {
-        rolled_m1(ctx, subject, minutes)
+        rolled_m1(ctx, subject, minutes, first)
     }
 }
 
@@ -149,7 +170,10 @@ fn trail(ctx: &Ctx<'_>, subject: &Subject, feature: &str) -> Result<(Vec<Bar>, i
         Some(after) if day(ctx.as_of) > day(first) => after.trail_tf,
         _ => params.trail_tf,
     };
-    Ok((minute_lane(ctx, subject, timeframe.minutes())?, first))
+    Ok((
+        minute_lane(ctx, subject, timeframe.minutes(), first)?,
+        first,
+    ))
 }
 
 /// The trail bars begun at or after the first fill.
@@ -258,7 +282,7 @@ pub(super) fn brk_pb_reclaim(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell
         .ok()
         .and_then(|raw| Price::new(raw, pivot.scale()).ok())
         .ok_or_else(|| undefined(F, "band_out_of_range"))?;
-    let m5 = minute_lane(ctx, subject, 5)?;
+    let m5 = minute_lane(ctx, subject, 5, first)?;
     let held = since(&m5, first);
     let Some(at) = held.iter().position(|bar| {
         raw_at(bar.low(), pivot.scale(), F).is_ok_and(|low| i128::from(low) <= touch)
@@ -312,10 +336,49 @@ pub(super) fn m15_close(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
     at_scale(bar.close(), subject, F)
 }
 
+/// `session_structure_low_m3` (module doc).
+pub(super) fn session_structure_low_m3(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+    const F: &str = "session_structure_low_m3";
+    let first = first_fill(subject, F)?;
+    let pivot_bars = subject
+        .params
+        .get(params::PIVOT_BARS)
+        .copied()
+        .ok_or_else(|| missing("package"))?;
+    let pivot_bars = usize::try_from(pivot_bars).map_err(|_| undefined(F, "param_out_of_range"))?;
+    let tz = market_tz(subject.market);
+    let day = |at: i64| local_datetime(at, tz).date_naive();
+    let first_day = day(first);
+    if day(ctx.as_of) <= first_day {
+        return Err(undefined(F, "first_session_not_ended"));
+    }
+    let in_session = |ts: i64| ts >= first && day(ts) == first_day;
+    if !ctx
+        .bars(subject, Timeframe::M1, "bars_m1")?
+        .iter()
+        .any(|(bar, _)| in_session(bar.ts_ns()))
+    {
+        return Err(missing("bars_m1"));
+    }
+    let m3: Vec<Bar> = rolled_m1(ctx, subject, 3, first)?
+        .into_iter()
+        .filter(|bucket| in_session(bucket.ts_ns()))
+        .collect();
+    let low = fractal_pivots(&m3, pivot_bars)
+        .into_iter()
+        .rfind(|pivot| pivot.kind == SwingKind::Low)
+        .map(|pivot| pivot.price)
+        .or_else(|| m3.iter().map(Bar::low).min_by_key(|low| low.raw()))
+        .ok_or_else(|| warmup(F, 0, 1))?;
+    at_scale(low, subject, F)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
+    use chrono::NaiveDate;
+    use stock_data::calendar::session::{local_datetime, market_tz};
     use stock_domain::arrow_schema::Timeframe;
     use stock_domain::market::MarketId;
     use stock_domain::numeric::Fixed;
@@ -351,14 +414,24 @@ mod tests {
             .collect()
     }
 
-    /// The KR regular sessions of `days` (390 minutes from each day's start) and instrument
-    /// `000001`'s M1 lane received through `received`.
+    /// The KR local date of `at`, a session's receipt key.
+    fn kr_day(at: i64) -> NaiveDate {
+        local_datetime(at, market_tz(MarketId::Kr)).date_naive()
+    }
+
+    /// The KR regular sessions of `days` (390 minutes from each day's start), each of instrument
+    /// `000001`'s received through `received` or its end, the earlier.
     fn market(sources: &mut Sources, days: std::ops::RangeInclusive<i64>, received: i64) {
         sources.set_sessions(
             MarketId::Kr,
-            days.map(|d| (d * DAY, d * DAY + 390 * MIN)).collect(),
+            days.clone()
+                .map(|d| (d * DAY, d * DAY + 390 * MIN))
+                .collect(),
         );
-        sources.set_m1_received_through(MarketId::Kr, "000001", received);
+        for d in days {
+            let through = received.min(d * DAY + 390 * MIN);
+            sources.set_m1_received_through(MarketId::Kr, "000001", kr_day(d * DAY), through);
+        }
     }
 
     fn supply(sources: Sources, names: &[&str], subjects: &[Subject], at: i64) -> Supply {
@@ -416,11 +489,117 @@ mod tests {
         assert_eq!(cell(&received, "trail_close", 0), Ok(10_050));
         assert_eq!(cell(&received, "trail_high_before_last", 0), Ok(10_025));
         let behind_by = 10 * DAY + 4 * MIN;
-        sources.set_m1_received_through(MarketId::Kr, "000001", behind_by);
+        sources.set_m1_received_through(MarketId::Kr, "000001", kr_day(10 * DAY), behind_by);
         let behind = supply(sources, &names, &lot, now);
         assert_eq!(
             cell(&behind, "trail_close", 0),
             Err(format!("INPUT_STALE{{input=m1_lane,as_of={behind_by}}}"))
+        );
+    }
+
+    /// The receipt is per session (lead 6e, de 5f61b39da): yesterday's session the collector
+    /// left at minute 7 is not known past it for a lot that reads it (PM-BRK's M5 since a fill
+    /// yesterday), though today's was received through now — one receipt for the lane would read
+    /// yesterday's missing minutes as no trade. A session stated none is the tag's rule. For a lot
+    /// filled today yesterday is left context only: its gap leaves its buckets out, today's
+    /// trail stands.
+    #[test]
+    fn a_session_received_part_way_is_stale_past_its_own_receipt() {
+        let first = 20 * DAY;
+        let now = 21 * DAY + 10 * MIN;
+        // Yesterday: three 5-minute buckets, each of five minutes (the breakout lot's test).
+        let yesterday: Vec<HeldBar> = [
+            (10_015, 10_030, 10_005),
+            (10_040, 10_050, 10_020),
+            (10_060, 10_070, 10_050),
+        ]
+        .iter()
+        .enumerate()
+        .flat_map(|(bucket, &(close, high, low))| {
+            (0..5).map(move |k| {
+                let ts = first + (i64::try_from(bucket).expect("bucket") * 5 + k) * MIN;
+                (bar(ts, close, high, low, close, 10), ts + MIN)
+            })
+        })
+        .collect();
+        // Today: minutes 0–5, closes 11,000 + 10k.
+        let today = (0..6).map(|k| {
+            let close = 11_000 + k * 10;
+            let ts = 21 * DAY + k * MIN;
+            (bar(ts, close, close + 5, close - 5, close, 10), ts + MIN)
+        });
+        let mut sources = Sources::default();
+        sources.set_sessions(
+            MarketId::Kr,
+            vec![
+                (20 * DAY, 20 * DAY + 390 * MIN),
+                (21 * DAY, 21 * DAY + 390 * MIN),
+            ],
+        );
+        sources.set_bars(MarketId::Kr, "000001", Timeframe::D1, flat_days(20, 9_800));
+        sources.set_bars(
+            MarketId::Kr,
+            "000001",
+            Timeframe::M1,
+            yesterday.into_iter().chain(today).collect(),
+        );
+        sources.set_m1_received_through(MarketId::Kr, "000001", kr_day(21 * DAY), now);
+        let mut brk = held(Playbook::Brk, first);
+        brk.anchors.pivot = Some(p(10_000));
+        let mom = held(Playbook::Mom, 21 * DAY);
+        let subjects = [brk, mom];
+        let names = ["brk_pb_reclaim", "trail_close"];
+        // Yesterday stated none: the tag's rule keeps its whole buckets; the reclaim confirmed on
+        // yesterday's second bucket is not the latest.
+        let tag = supply(sources.clone(), &names, &subjects, now);
+        assert_eq!(cell(&tag, "brk_pb_reclaim", 0), Ok(0));
+        assert_eq!(cell(&tag, "trail_close", 1), Ok(11_050));
+        let part_way = 20 * DAY + 7 * MIN;
+        sources.set_m1_received_through(MarketId::Kr, "000001", kr_day(20 * DAY), part_way);
+        let stale = supply(sources, &names, &subjects, now);
+        assert_eq!(
+            cell(&stale, "brk_pb_reclaim", 0),
+            Err(format!("INPUT_STALE{{input=m1_lane,as_of={part_way}}}"))
+        );
+        assert_eq!(cell(&stale, "trail_close", 1), Ok(11_050));
+    }
+
+    /// PB-MOM's day structure low (A10): once the first session ended, the latest confirmed M3
+    /// fractal low of its M1 lane since the fill (k = 1: 1,003, not the lowest 1,000); none while
+    /// that session is open; a first session with no M1 bar since the fill says so.
+    #[test]
+    fn the_day_structure_low_is_the_first_sessions_latest_m3_swing_low() {
+        let first = 10 * DAY;
+        let mut sources = Sources::default();
+        market(&mut sources, 10..=11, 12 * DAY);
+        let m1: Vec<HeldBar> = [1_010, 1_000, 1_006, 1_003, 1_008]
+            .iter()
+            .enumerate()
+            .flat_map(|(bucket, &low)| {
+                (0..3).map(move |k| {
+                    let ts = first + (i64::try_from(bucket).expect("bucket") * 3 + k) * MIN;
+                    (bar(ts, low + 5, low + 10, low, low + 5, 10), ts + MIN)
+                })
+            })
+            .collect();
+        sources.set_bars(MarketId::Kr, "000001", Timeframe::M1, m1);
+        let name = "session_structure_low_m3";
+        let mom = [held(Playbook::Mom, first)];
+        let open = supply(sources.clone(), &[name], &mom, first + 30 * MIN);
+        assert_eq!(
+            cell(&open, name, 0),
+            Err(
+                "FEATURE_UNDEFINED{feature=session_structure_low_m3,why=first_session_not_ended}"
+                    .to_owned()
+            )
+        );
+        let next_day = supply(sources.clone(), &[name], &mom, 11 * DAY + MIN);
+        assert_eq!(cell(&next_day, name, 0), Ok(1_003));
+        let filled_after = [held(Playbook::Mom, first + 20 * MIN)];
+        let empty = supply(sources, &[name], &filled_after, 11 * DAY + MIN);
+        assert_eq!(
+            cell(&empty, name, 0),
+            Err("INPUT_MISSING{input=bars_m1}".to_owned())
         );
     }
 

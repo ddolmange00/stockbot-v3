@@ -42,7 +42,7 @@
   - 키: `--env-file` 의 `DART_API_KEY` 하나만.
 - **L1 잠정실적**: 원문이 필요 없습니다. 리포트가 `dart_list_poll` 의 영업(잠정)실적(공정공시) 접수일을 '직전 실적 발표'로 읽습니다.
 - **리포트 calendar(5c76325b4)**: 실적 IR 은 '실적 발표 (IR)' 확정(A)이고, 그 밖의 IR 은 '기업설명회 (IR)'입니다. 정정은 원 공시를 대체합니다. 직전 잠정실적은 메모로 둡니다. 종목은 payload `stock_code` 로 맞춥니다.
-- **남은 것**: 리드 설치 때 예약입니다(제안: 매일 08:00·19:00 KST, `--days 7 --max-calls 200`). 첫 실가동의 unread 원인 분포(UTF-8 만 읽음 — 파이썬 클라이언트는 CP949 대체)를 확인해야 합니다.
+- **남은 것**: 리드 설치 때 예약입니다(제안: 매일 08:00·19:00 KST, `--days 7 --max-calls 200`). 첫 실가동의 unread 원인 분포를 확인해야 합니다. 디코드는 UTF-8 → EUC-KR 순서이고, 대체 문자는 DISCLOSURE_DOCUMENT_DECODED_LOSSY 로 기록합니다(encoding_rs =0.8.35, 리드 승인). fixture 는 리드가 받은 OpenDART 실응답 zip 4건(zip 안은 거래소 서식 HTML, UTF-8)입니다. 정정 XML 에는 원 rcept_no 가 없어서, 정정 짝은 '정정관련 공시서류제출일'로 맞춥니다(알려진 한계: 같은 날 IR 공시가 둘인 종목).
 
 ## RPT-FYE 결산월 — 구현 (7d1d32dce · 935129bef)
 
@@ -53,7 +53,144 @@
 - `read::fiscal_months_for`(84 데스크 kr_earnings) = 1단과 같은 입장 규칙(시장 날짜까지의 참조 행, select_periods_for).
 - 설치 순서: KIS 마스터 갱신(두 시장 모두 성공해야 채택) → 유니버스 작업 → 1단 재계산. 1단 출력은 열 하나·버전 문자열만 달라짐(기존 값 불변).
 
+## RPT-N1 재무 전 계정 `statements.v1` — 설계 (10-14)
+
+**실측 (live lake 읽기 전용)**
+
+KR 원천:
+- analysis lake `provider_cache.v1`, `source=dart/kind=financial`. fnlttSinglAcntAll 응답이 그대로 들어 있고, 키는 `financial_<corp>_<year>_<reprt>_<CFS|OFS>` 입니다.
+- 범위:
+  - 연간(11011): 2,624 사, 2019–2025.
+  - 분기(11013 1Q · 11012 반기 · 11014 3Q): 823 사, 2024–2026 뿐입니다.
+- 행에는 기간 날짜가 없습니다. 있는 것은 `bsns_year`, `reprt_code`, 그리고 기수 라벨(`thstrm_nm` = `제 50 기 3분기말`, 연간은 `제 50 기`)입니다.
+
+KR 기간 basis:
+- 손익: `thstrm_amount` = 3개월, `thstrm_add_amount` = 누적.
+- 현금흐름: `thstrm_amount` = 누적(1Q = 3개월).
+- 재무상태: 기말.
+- 연간 보고서에는 직전·전전 기(`frmtrm_*`·`bfefrmtrm_*`)도 함께 실립니다. 재작성된 비교 수치입니다.
+
+US:
+- companyfacts 원본을 보관하지 않습니다. 정규화한 뒤 버립니다.
+- FSDS lake 는 132 종목, 핵심 태그만 있고 9개월 누적 사실을 버려 Q4 현금흐름을 만들 수 없습니다.
+- US GAAP `NetIncomeLoss`·`StockholdersEquity` 는 지배주주 값입니다.
+
+그래서 지금은:
+- `fundamental_periods` 에 Q4 행이 KR 0 · US 0 입니다(US 는 sec_edgar_client.py:1309 가 Q4 를 명시적으로 뺍니다).
+- 지배주주 순이익·자본 열이 없습니다.
+- 리포트 statements 절의 27 줄이 `STATEMENT_LINE_NOT_PRODUCED` 입니다.
+- G4 TTM 이 불가능합니다.
+
+조사 중 결함 하나를 고쳤습니다(8896f8e36). KR 설비투자 계정 id 를 투자활동 꼬리 없이 읽어서 KR FCF 74,591 행이 전부 비어 있었습니다.
+
+**데이터셋** — analysis lake `statements.v1`
+- 파티션: `market=<M>/fiscal_year=<YYYY>`.
+- 긴 형식입니다. 한 행 = 한 기간 × 한 계정 × 한 개정.
+- 키와 기간:
+  - `instrument_id`, `market`, `fiscal_year`, `fiscal_quarter`(1–4, 연간 null).
+  - `period_start`·`period_end`(Date32). 기간 값이 아닌 잔액 행은 start 가 null 입니다.
+  - `fiscal_year` 는 `fundamental_periods`(PeriodRow) 와 같은 라벨입니다. DART `bsns_year` 그대로이고, SEC 는 `fy` 입니다.
+  - KR `period_end` = `stock_analysis::fiscal_calendar::period_end(market, fiscal_year, quarter, fiscal_month)`. 결산월은 RPT-FYE 입니다. 리포트·밸류에이션이 PeriodRow 와 맞추는 키가 이것입니다. 새로 계산하지 않고 같은 함수를 씁니다.
+  - US 는 사실의 start·end 그대로입니다.
+- `basis`:
+  - `FILED_ANNUAL` · `FILED_3M` · `FILED_YTD` · `BALANCE`
+  - `DERIVED_3M`: 손익 Q4, 현금흐름 Q2·Q3·Q4.
+- `scope`: `CFS` · `OFS` · `US_GAAP`.
+- 값: `line`(닫힌 코드 집합, 아래), `value`(Float64, 원·달러 원 단위), `currency`.
+- 출처:
+  - `source_account`: 쓴 계정 id. 코드 없는 행은 `name:<계정명>`, US 는 태그입니다.
+  - `source_revision`: rcept_no · accession.
+  - `derivation`: `DERIVED_3M` 일 때 `annual:<rcept>−ytd9m:<rcept>` 처럼 두 개정을 모두 적습니다.
+  - `restated`: 뒤 보고서의 비교 수치이면 true.
+  - `available_at_ns`: 그 보고서의 접수 시각.
+  - `computed_at_ns`.
+- 개정:
+  - 원 공시 값(thstrm, `restated=false`)과 다음 해 보고서의 재작성 비교 수치(`frmtrm`·`bfefrmtrm`, `restated=true`, 그 보고서의 접수 시각)를 둘 다 둡니다.
+  - 읽는 쪽은 자기 시각까지 공시된 것 가운데 최신 개정을 씁니다.
+  - 리포트(지금 시각)는 재작성 값을 쓰고 칸에 '재작성' 표지를 붙입니다. 밸류에이션 밴드·재생은 그날 시각 기준이라 원 공시 값입니다.
+- 규모: KR 약 2.6k 사 × 7년 × 5기간 × 30 계정 × 개정 ≈ 300만 행입니다. 사전 인코딩 열이라 작습니다.
+
+**파생 규칙**
+- 3개월(`DERIVED_3M`) = 누적(n) − 누적(n−1). 손익 Q4 = 연간 − 9개월 누적(`thstrm_add`). 현금흐름 Q2 = 반기 − 1Q, Q3 = 9M − 반기, Q4 = 연간 − 9M.
+- 짝을 맞추는 조건(모두 만족해야 합니다):
+  - 같은 회사, 같은 `scope`(CFS − OFS 는 Q4 가 아닙니다).
+  - 같은 계정 id.
+  - 같은 회계연도. KR 은 기수 라벨의 `제 N 기` 가 같아야 합니다. 비12월 결산은 연간과 3Q 의 `bsns_year` 가 다를 수 있어서(3월 결산 3Q = 12월) 연도로는 맞추지 않습니다. US 는 누적 사실의 start 가 연간 사실의 start 와 같아야 합니다(52/53주도 정확합니다).
+  - 그리고 앞 기간 끝 + 3개월 = 이 기간 끝(±7일)이어야 합니다.
+- 하나라도 없으면 행을 쓰지 않습니다. 읽는 쪽 사유가 어느 보고서가 빠졌는지 말합니다.
+- 부호: 유출 계정(설비투자·배당·자사주·상환)은 절대값입니다. 법인세·활동별 현금흐름은 공시 부호 그대로입니다(법인세 환급 100건 실측).
+
+**계정(line) 집합** — 리포트 빈 줄 27개와 valuation TTM·지배 기준.
+- 흐름:
+  - `revenue` · `cost_of_sales` · `sga` · `operating_profit`
+  - `interest_expense`: `InterestExpense`·이름 '이자비용'만 씁니다.
+  - `finance_costs`: 금융원가는 외환손실 등을 포함하므로 이자비용과 따로 둡니다. 리포트는 이자비용이 없으면 금융원가를 그 라벨로 냅니다.
+  - `pretax_income` · `income_tax`
+  - `net_income` · `net_income_controlling`: KR `ProfitLossAttributableToOwnersOfParent`, US `NetIncomeLoss`.
+  - `eps_basic`
+  - `depreciation` · `amortisation`: KR 은 현금흐름 조정 항목이고 약 20 % 회사만 공시합니다.
+  - `operating_cash_flow` · `investing_cash_flow` · `financing_cash_flow`
+  - `capex_ppe` · `capex_intangible` · `dividends_paid` · `buybacks`
+  - `borrowing_proceeds` · `borrowing_repayments`(조달·상환 17+ id). 순증감은 읽는 쪽이 계산합니다.
+- 잔액:
+  - `cash` · `receivables` · `inventory` · `current_assets` · `ppe`
+  - `intangibles`: 영업권 포함 여부를 `source_account` 로 남깁니다.
+  - `total_assets` · `payables` · `current_liabilities`
+  - `equity_total` · `equity_controlling`: KR `EquityAttributableToOwnersOfParent`, US `StockholdersEquity`.
+- 매핑 표는 하나(Rust 상수)입니다. 계정마다 순서 있는 id 목록을 두고, 코드 없는 행은 이름 완전일치로 찾되 재무제표 구분(`sj_div`)을 한정합니다. Python `account_value` 규칙과 같습니다.
+- 업종으로 '해당 없음'을 추정하지 않습니다(지주회사는 매출이 있기도 합니다). 없는 계정은 행을 쓰지 않고, 리포트가 `STATEMENT_LINE_NOT_FILED{line, 찾은 id 목록}` 을 씁니다. 0 으로 채우지 않습니다.
+
+**생산자** (Rust, 최종 빌드 전에 코드 전부 — US 포함)
+1. `stock-analysis statements --market KR|US`. 네트워크 없이 lake 만 읽습니다.
+   - KR: provider_cache 의 financial 버킷 1024 개를 한 번씩 읽습니다. CFS 를 쓰고, 없으면 OFS(scope 표기). 매핑 → 공시 행 → 파생 → 재작성 개정 순으로 만들고, 시장·연도 파티션마다 원자 커밋합니다.
+   - US: 아래 ③의 `sec_facts.v1` 을 읽습니다.
+2. `stock-filings dart-statements --env-file --max-calls N`
+   - 분기 보고서가 없는 (회사, 연도, 보고서)를 받아 provider_cache 에 같은 키로 `put` 합니다.
+   - 순서: 최근 8분기(TTM·YoY) → 2019 까지.
+   - 규모: 최근 8분기 ≈ 1,800 사 × 3 ≈ 5–14k 호출, 2019 까지 ≈ 38k 호출. 일 한도(20k) 안에서 커서로 며칠에 걸쳐 받습니다.
+   - 응답 013(자료 없음)도 기록해서 다시 묻지 않습니다.
+3. `stock-filings sec-facts --max-calls N`. 키 없이 SEC User-Agent 만 씁니다.
+   - companyfacts 에서 대상 태그의 사실만 열 지향 `sec_facts.v1` 에 둡니다. 열: cik · instrument_id · tag · unit · start · end · value · fy · fp · form · filed · accn. 파티션은 cik 버킷 64 개이고, filer 하나를 다시 받으면 그 파티션만 다시 씁니다.
+   - JSON 덩어리로는 두지 않습니다(provider_cache 기본 버킷 16 개로는 파티션 크기 계약도 깨집니다).
+   - 새 10-K/10-Q 접수가 있는 filer 만 다시 받습니다(SB-54 영수증). 전체 재구축은 ≈5.4k 요청, 초당 10 이하로 약 10 분입니다.
+
+**소비자**
+- 리포트 statements 절:
+  - 27 줄을 `statements.v1` 연간에서 채웁니다.
+  - 파생은 같은 행으로 계산합니다: 회전일수(DSO·DIO·DPO·운전자본), EBITDA = 영업이익 + D&A(D&A 공시 회사만), 순차입금/EBITDA, ROIC = 영업이익 × (1 − 실효세율) ÷ (자본 + 이자부 차입금 − 현금), 설비투자/감가상각, 차입 순증감.
+  - 칸 사유를 나눕니다:
+    - `STATEMENT_LINE_NOT_FILED{line, ids}`
+    - `STATEMENTS_QUARTER_NOT_FETCHED{periods}`: ② 실행 전 KR 분기
+    - `STATEMENTS_NOT_FETCHED{market=US}`: ③ 실행 전
+    - `STATEMENT_DERIVATION_UNPAIRED{line, missing=<보고서>}`
+  - 새 코드는 84 레지스트리에 등록합니다.
+- `stock_analysis::valuation::basis` 하나(G4):
+  - EPS = 최근 4분기 3개월 지배 순이익 합 ÷ 그날 주식수(TTM).
+  - 4분기가 다 없으면 최근 연간 지배 순이익이고, 기간 라벨로 밝힙니다.
+  - BPS = 최근 재무상태표 `equity_controlling` ÷ 주식수.
+  - EV/EBITDA 는 D&A 공시 회사만입니다.
+  - 1단(compute.rs)·심층·리포트·데스크가 같은 함수를 부르므로, 1단 작업도 `statements.v1` 을 한 번 읽습니다. 1단 PER·PBR 이 지배 기준으로 바뀌는 것은 G4 에 적은 의도된 변경입니다(재생 비교 목록).
+- 1단 `fundamental_periods` 는 그대로 둡니다. 스크리닝 스냅샷이고, FCF 고침만 들어갑니다.
+
+**fixture** — 실응답 표본, provider_cache 에서 추출합니다.
+- 12월 결산 CFS 제조업(1Q·반기·3Q·연간 다 있음 → Q2·Q3·Q4 파생)
+- OFS 만 있는 회사
+- 은행
+- 비12월 결산(기수 짝)
+- US 는 52/53주 filer(NVDA)와 6월 결산(MSFT)
+
+**순서**
+① KR 생산자·매핑 → ② 리포트·valuation 연결 → ③ DART 분기 받기 코드 → ④ SEC facts 받기 코드 + US 생산자.
+
+전부 최종 빌드 전입니다. 설치 때 실행할 것은 받기 두 개(키·네트워크)와 생산자 실행뿐입니다.
+
+**손대는 crate**:
+- stock-lake: `analysis_schema` 에 `statements.v1`·`sec_facts.v1`.
+- stock-analysis: 생산자·매핑·bin 하위 명령·valuation.
+- stock-filings: 받기 두 개.
+- stock-host: `Sources`·`Needs`·statements 절·valuation 절.
+
 ## 순서·완료
 
-1. G9(작은 고침, Python 한 곳) → 2. G4 밸류에이션 함수 + 1단·심층·리포트 연결 → 3. 빌더 내용 단계(R1 절을 배치로, `COMPANY-REPORT.md` §8 — 최종 빌드 전 필수)와 함께 G15 진입점·데스크 경로 → 4. G7 L2 생산자·요청 때 L3/L4·KSD 일정 → 5. G11 요지 상태(정지 표지 포함).
+1. G9(작은 고침, Python 한 곳) → 2. G4 밸류에이션 함수 + 1단·심층·리포트 연결 → 3. 빌더 내용 단계(R1 절을 배치로, `COMPANY-REPORT.md` §8 — 최종 빌드 전 필수)와 함께 G15 진입점·데스크 경로 → 4. G7 L2 생산자·요청 때 L3/L4·KSD 일정 → 5. G11 요지 상태(정지 표지 포함) → 6. RPT-N1 재무 전 계정(위 절의 ①–④).
 - 완료 = 005930·NVDA 고정 입력에서: 밸류에이션 값이 1단·심층·리포트·데스크 넷에서 같음 · NVDA·AAPL 연간 YoY 있음 · KR 달력에 확정/추정 표지 달린 실적일·배당 기준일·주총 · 공시 절 머리 요지 상태 한 줄 · `conform` 위반 0.
