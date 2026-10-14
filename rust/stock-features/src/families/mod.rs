@@ -9,6 +9,7 @@
 pub(crate) mod invalid;
 mod price;
 mod session;
+mod trend;
 mod volatility;
 pub mod volume;
 
@@ -80,6 +81,9 @@ pub(crate) fn make(name: &str, ctx: &Ctx<'_>, subjects: &[Subject]) -> Option<Ve
         "mark_raw" => price::mark_raw,
         "mark_actionable" => price::mark_actionable,
         "d1_close" => price::d1_close,
+        "ema10_d1" => trend::ema10_d1,
+        "ema20_d1" => trend::ema20_d1,
+        "ema21_d1" => trend::ema21_d1,
         "atr_14" => volatility::atr_14,
         "vwap_turnover_session" => session::vwap_turnover_session,
         "tick_rvol" => session::tick_rvol,
