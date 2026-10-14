@@ -11,7 +11,8 @@ use stock_analysis::staging::PeriodRow;
 use stock_domain::market::MarketId;
 
 use super::{
-    Quote, amount, currency, doc_array, doc_at, governance_none, num_of, price_decimals, str_of,
+    Quote, amount, currency, doc_array, doc_at, doc_path, governance_none, num_of, price_decimals,
+    str_of,
 };
 use crate::report::bundle::sources::{Sources, filed_instant_ns};
 use crate::report::bundle::{Builder, Num, cause, row, table};

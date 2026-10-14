@@ -11,6 +11,7 @@ use stock_analysis::staging::PeriodRow;
 use super::{
     amount, annual, computed_cell, currency, doc_array, doc_at, doc_number, num_of,
     period_available_ns, period_cell, period_label, price_decimals, prior_year, quarters, str_of,
+    unnumbered_quarters,
 };
 use crate::report::bundle::sources::Sources;
 use crate::report::bundle::{Builder, Num, cause, row, table};
@@ -179,6 +180,15 @@ fn results(b: &mut Builder, s: &Sources, periods: &[PeriodRow]) {
             })
             .collect();
         rows.push(row("eps_yoy", "EPS YoY", eps_yoy));
+        let mut note = "공시 재무(연결 우선), 금액은 기본 통화 단위로 환산, 비율은 코드 계산 · \
+                        전망(E) 열은 연도별 컨센서스(consensus.v1, N3) 뒤"
+            .to_owned();
+        let unnumbered = unnumbered_quarters(periods);
+        if input == "financials_quarterly" && unnumbered > 0 {
+            note.push_str(&format!(
+                " · 분기 번호 없는 분기 행 {unnumbered}개 제외(기간 계약 위반)"
+            ));
+        }
         b.table(table(
             id,
             "earnings",
@@ -186,11 +196,7 @@ fn results(b: &mut Builder, s: &Sources, periods: &[PeriodRow]) {
             &[input, "consensus"],
             columns,
             rows,
-            Some(
-                "공시 재무(연결 우선), 금액은 원 단위 환산, 비율은 코드 계산 · 전망(E) 열은 연도별 \
-                 컨센서스(consensus.v1, N3) 뒤"
-                    .into(),
-            ),
+            Some(note),
         ));
     }
 }

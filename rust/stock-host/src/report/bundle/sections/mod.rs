@@ -348,14 +348,24 @@ fn annual(periods: &[PeriodRow], n: usize) -> Vec<&PeriodRow> {
     out[from..].to_vec()
 }
 
+/// The last `n` quarters. A quarterly row states its quarter (the period contract); one that
+/// does not has no column id and is left out, counted by [`unnumbered_quarters`].
 fn quarters(periods: &[PeriodRow], n: usize) -> Vec<&PeriodRow> {
     let mut out: Vec<&PeriodRow> = periods
         .iter()
-        .filter(|p| p.period_type == "QUARTERLY")
+        .filter(|p| p.period_type == "QUARTERLY" && p.fiscal_quarter.is_some())
         .collect();
     out.sort_by_key(|p| (p.fiscal_year, p.fiscal_quarter));
     let from = out.len().saturating_sub(n);
     out[from..].to_vec()
+}
+
+/// Quarterly rows without a quarter number (a period-contract breach [`quarters`] leaves out).
+fn unnumbered_quarters(periods: &[PeriodRow]) -> usize {
+    periods
+        .iter()
+        .filter(|p| p.period_type == "QUARTERLY" && p.fiscal_quarter.is_none())
+        .count()
 }
 
 fn is_3m(p: &PeriodRow) -> bool {
