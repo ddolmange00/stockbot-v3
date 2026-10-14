@@ -1171,7 +1171,8 @@ fn pool<'a>(statements: &'a [&'a str], printed: &str, period: &str) -> Vec<&'a s
 
 /// The one party `statements` name with the share `printed` of `period` (module doc): a defined
 /// term's name, or a subject's when the sentence speaks of a customer or supplier
-/// ([`PARTY_CUES`]) or the name is an SEC filer's — never a region's or product line's share
+/// ([`PARTY_CUES`]) or the name is an SEC filer's by its exact key (not the normalized one: a
+/// region's name may meet some holding company's) — never a region's or product line's share
 /// that happens to equal it.
 fn name_one(statements: &[&str], printed: &str, period: &str, registry: &Registry) -> Naming {
     let mut names: Vec<(String, String)> = Vec::new();
@@ -1179,8 +1180,9 @@ fn name_one(statements: &[&str], printed: &str, period: &str, registry: &Registr
         let low = s.to_ascii_lowercase();
         let party_sentence = PARTY_CUES.iter().any(|c| low.contains(c));
         for (name, defined) in single_names(s, printed) {
-            let party =
-                defined || party_sentence || matches!(registry.resolve(&name), Resolved::Filer(..));
+            let party = defined
+                || party_sentence
+                || matches!(registry.resolve(&name), Resolved::Filer(_, _, by) if by == RESOLVED_EXACT);
             if party && !names.iter().any(|(n, _)| name_key(n) == name_key(&name)) {
                 names.push((name, s.to_owned()));
             }
