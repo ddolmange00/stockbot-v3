@@ -790,11 +790,12 @@ pub fn ownership_schema_v1() -> Schema {
 ///
 /// * `bond` (`CB` · `BW` · `EB`) and `series` (회차, as filed) name the series; `event` what the
 ///   filing records: `ISSUE` (the DS005 decision's terms), `REFIX` (a price adjustment),
-///   `EXERCISE` (claims and the balance after them).
+///   `EXERCISE` (claims and the balance after them), `ACQUIRE` (the issuer's acquisition before
+///   maturity and the face left after it).
 /// * `face_amount` (at issue), `outstanding` (not yet converted), `price`, `price_before` (a
 ///   refixing), `refix_floor`, `shares` (claimed; an issue's conversion shares),
-///   `convertible_shares` (after the filing), the conversion window, maturity and payment days,
-///   `text` the filing's words — NULL when not stated.
+///   `convertible_shares` (after the filing), `acquired_face` (an acquisition's), the conversion
+///   window, maturity and payment days, `text` the filing's words — NULL when not stated.
 /// * `event_date` the day the row is of, `filed_on` the receipt's day, `available_at_ns` the next
 ///   day's 00:00 UTC.
 pub fn dilution_schema_v1() -> Schema {
@@ -815,6 +816,7 @@ pub fn dilution_schema_v1() -> Schema {
         Field::new("refix_floor", DataType::Float64, true),
         Field::new("shares", DataType::Float64, true),
         Field::new("convertible_shares", DataType::Float64, true),
+        Field::new("acquired_face", DataType::Float64, true),
         Field::new("convertible_from", DataType::Date32, true),
         Field::new("convertible_to", DataType::Date32, true),
         Field::new("matures_on", DataType::Date32, true),

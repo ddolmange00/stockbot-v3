@@ -9,6 +9,7 @@ use chrono::{Datelike, Duration, NaiveDate};
 use serde_json::{Map, Value, json};
 use stock_analysis::consensus::ConsensusRow;
 use stock_analysis::daily_view::{ViewSeries, read_daily_panel, view_series};
+use stock_analysis::dilution::DilutionRow;
 use stock_analysis::ownership::OwnershipRow;
 use stock_analysis::report::contract::Cause;
 use stock_analysis::staging::{PeriodRow, ReferenceRow, reference_rows};
@@ -143,6 +144,9 @@ pub struct Sources {
     /// fetchers' scope), or why none; the section reads what is available at the bundle's
     /// instant.
     pub ownership: Result<Vec<OwnershipRow>, Cause>,
+    /// KR: the bonds' dilution ledger (`dilution.v1`, RPT-N4 — the instruments in the fetchers'
+    /// scope), or why none.
+    pub dilution: Result<Vec<DilutionRow>, Cause>,
 }
 
 /// The foreign fields of KIS's current-price answer (`FHKST01010100`) the open-data job keeps
@@ -496,6 +500,8 @@ pub struct Needs {
     pub foreign: bool,
     /// Who holds and trades the shares (`ownership.v1`).
     pub ownership: bool,
+    /// KR: the bonds' dilution ledger (`dilution.v1`).
+    pub dilution: bool,
 }
 
 impl Needs {
@@ -513,6 +519,7 @@ impl Needs {
         consensus: true,
         foreign: true,
         ownership: true,
+        dilution: true,
     };
 
     /// What `sections` read — each one's own sources and those of the facts it cites (the cover
@@ -531,6 +538,7 @@ impl Needs {
             consensus: false,
             foreign: false,
             ownership: false,
+            dilution: false,
         };
         for section in sections {
             match *section {
@@ -571,7 +579,11 @@ impl Needs {
                     needs.ksd = true;
                     needs.kr_earnings = true;
                 }
-                "dilution" => needs.ksd = true,
+                "dilution" => {
+                    needs.ksd = true;
+                    needs.shares = true;
+                    needs.dilution = true;
+                }
                 _ => {}
             }
         }
@@ -872,6 +884,14 @@ impl Sources {
             } else {
                 not_requested("지분 공시")
             },
+            dilution: match (needs.dilution, market_id) {
+                (false, _) => not_requested("희석 원장"),
+                (true, MarketId::Us) => Err(cause(
+                    "NOT_APPLICABLE",
+                    "미장은 KR 사채 희석 원장(dilution.v1) 대상이 아님",
+                )),
+                (true, MarketId::Kr) => read_dilution(&lake, symbol),
+            },
         })
     }
 }
@@ -1116,6 +1136,21 @@ fn read_ownership(lake: &Path, market: MarketId, symbol: &str) -> Result<Vec<Own
         Ok(_) => Err(cause(
             "OWNERSHIP_NOT_FETCHED",
             "지분 공시 원장(ownership.v1)에 이 종목이 없음 — 러너 관심 종목(보유·열린 후보)과 분석·리포트 요청 종목만 받으며, 요청 뒤 다음 수집에서 채워짐",
+        )),
+    }
+}
+
+/// The KR instrument's `dilution.v1` rows, or why none.
+fn read_dilution(lake: &Path, symbol: &str) -> Result<Vec<DilutionRow>, Cause> {
+    match stock_analysis::dilution::read(lake, symbol) {
+        Err(e) => Err(cause(
+            "DILUTION_UNREADABLE",
+            format!("dilution.v1 을 읽지 못함 — {e}"),
+        )),
+        Ok(Some(rows)) if !rows.is_empty() => Ok(rows),
+        Ok(_) => Err(cause(
+            "DILUTION_NOT_FETCHED",
+            "희석 원장(dilution.v1)에 이 종목의 사채 행이 없음 — 러너 관심 종목과 분석·리포트 요청 종목만 받으며(요청 뒤 다음 수집에서 채워짐), 2015년 이후 사채 발행 결정이 없는 종목도 행이 없음",
         )),
     }
 }
