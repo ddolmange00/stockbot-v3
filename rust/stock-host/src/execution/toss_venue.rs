@@ -1885,6 +1885,12 @@ impl TossLiveVenue {
                 ));
             }
         }
+        let withdrawn = self.withdraw_new_risk_when_off(now_ns);
+        if withdrawn > 0 {
+            poll.anomalies.push(format!(
+                "the account reads OFF: {withdrawn} working BUY order(s) are being cancelled"
+            ));
+        }
         if working
             && self
                 .lists_asked_ns
@@ -3101,31 +3107,57 @@ impl TossLiveVenue {
     /// none does. A BUY whose create is UNKNOWN (no order id) cannot be
     /// cancelled and does not hold the SELL: Toss's own refusal answers then.
     fn clear_working_buys(&mut self, sell: &OrderIntent, now_ns: i64) -> Option<String> {
-        let mut working: Vec<(String, String)> = Vec::new();
-        for (intent, live) in &self.orders {
-            if intent == sell.intent_id()
-                || live.instrument != *sell.instrument_id()
-                || live.side != Some(Side::Buy)
-            {
-                continue;
-            }
-            let Some(order_id) = &live.order_id else {
-                continue;
-            };
-            let works = self
-                .rows
-                .get(order_id)
-                .is_none_or(|row| row.status.is_working() != Some(false));
-            if works {
-                working.push((intent.clone(), order_id.clone()));
-            }
-        }
-        self.preempted
-            .retain(|intent, _| working.iter().any(|(held, _)| held == intent));
+        let working: Vec<(String, String)> = self
+            .working_buys()
+            .into_iter()
+            .filter(|(intent, _)| {
+                intent != sell.intent_id()
+                    && self
+                        .orders
+                        .get(intent)
+                        .is_some_and(|live| live.instrument == *sell.instrument_id())
+            })
+            .collect();
         if working.is_empty() {
             return None;
         }
-        for (intent, order_id) in &working {
+        self.cancel_buys_once(&working, now_ns);
+        Some(format!(
+            "{} BUY order(s) of the account work on {}: cancelled first, the SELL waits for \
+             their rows (CRIT-4)",
+            working.len(),
+            sell.instrument_id().as_str()
+        ))
+    }
+
+    /// The account's `BUY`s that may still work at Toss under a known order
+    /// id, as `(intent, order_id)`; a preemption whose `BUY` no longer works
+    /// is forgotten.
+    fn working_buys(&mut self) -> Vec<(String, String)> {
+        let working: Vec<(String, String)> = self
+            .orders
+            .iter()
+            .filter(|(_, live)| live.side == Some(Side::Buy))
+            .filter_map(|(intent, live)| {
+                let order_id = live.order_id.as_ref()?;
+                let works = self
+                    .rows
+                    .get(order_id)
+                    .is_none_or(|row| row.status.is_working() != Some(false));
+                works.then(|| (intent.clone(), order_id.clone()))
+            })
+            .collect();
+        self.preempted
+            .retain(|intent, _| working.iter().any(|(held, _)| held == intent));
+        working
+    }
+
+    /// Cancels each of `working` once (`cancelOrder`, the cancel's id chained
+    /// to the intent); one already cancelled — by us or by execd's own cancel —
+    /// is asked for its row again. Its `CANCELED` row restates the order in
+    /// execd's book (`check_working`, a row that ended it unasked).
+    fn cancel_buys_once(&mut self, working: &[(String, String)], now_ns: i64) {
+        for (intent, order_id) in working {
             if self.preempted.contains_key(intent) || self.cancels.contains_key(intent) {
                 self.ask_order(order_id, now_ns);
                 continue;
@@ -3139,12 +3171,23 @@ impl TossLiveVenue {
             }
             self.ask_order(order_id, now_ns);
         }
-        Some(format!(
-            "{} BUY order(s) of the account work on {}: cancelled first, the SELL waits for \
-             their rows (CRIT-4)",
-            working.len(),
-            sell.instrument_id().as_str()
-        ))
+    }
+
+    /// Safety audit MED: an account read OFF (`LIVE_DISABLE`, or an ON given
+    /// for another declaration) keeps no working new risk — its working
+    /// `BUY`s are cancelled, once each. Its `SELL`s (protection) are never
+    /// touched, and an approval that does not read cancels nothing (new risk
+    /// is refused at check 5 meanwhile). Returns how many are being cancelled.
+    fn withdraw_new_risk_when_off(&mut self, now_ns: i64) -> usize {
+        let read = self
+            .approval
+            .approval(&self.config.account_id, BrokerVenue::Toss);
+        if !matches!(read, LiveApprovalRead::Off { .. }) {
+            return 0;
+        }
+        let working = self.working_buys();
+        self.cancel_buys_once(&working, now_ns);
+        working.len()
     }
 
     /// One cancel try: the first sends `cancelOrder` (the answer is the new

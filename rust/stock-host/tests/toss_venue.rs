@@ -249,6 +249,25 @@ fn venue(io: &ScriptIo, cap: i64) -> TossLiveVenue {
 
 /// A venue with its per-order and daily new-risk caps.
 fn venue_caps(io: &ScriptIo, cap: i64, daily: i64) -> TossLiveVenue {
+    venue_with(io, cap, daily, Arc::new(Approval(true)))
+}
+
+/// The account ON while the switch is on, OFF (a `LIVE_DISABLE`) after.
+struct Switch(Arc<std::sync::atomic::AtomicBool>);
+
+impl LiveApprovalSource for Switch {
+    fn approval(&self, account_id: &str, venue: BrokerVenue) -> LiveApprovalRead {
+        Approval(self.0.load(std::sync::atomic::Ordering::SeqCst)).approval(account_id, venue)
+    }
+}
+
+/// A venue with its caps, its ON read from `approval`.
+fn venue_with(
+    io: &ScriptIo,
+    cap: i64,
+    daily: i64,
+    approval: Arc<dyn LiveApprovalSource>,
+) -> TossLiveVenue {
     let config = TossLiveVenueConfig {
         account_id: ACCOUNT_KR.to_string(),
         market: MarketId::Kr,
@@ -267,7 +286,7 @@ fn venue_caps(io: &ScriptIo, cap: i64, daily: i64) -> TossLiveVenue {
             .clone(),
         backup_stop_buffer_bp: 300,
     };
-    let mut venue = TossLiveVenue::new(config, Box::new(io.clone()), Arc::new(Approval(true)))
+    let mut venue = TossLiveVenue::new(config, Box::new(io.clone()), approval)
         .unwrap()
         .with_ownership(true);
     venue
@@ -897,6 +916,42 @@ fn the_daily_new_risk_counts_unknown_buys_and_survives_a_restart() {
             .admit(&order_of(&another, TimeInForce::Day), Purpose::Add)
             .is_ok()
     );
+}
+
+/// Safety audit MED: an account turned OFF keeps no working new risk — its
+/// working BUY is cancelled once at the next poll, and the cancel's row
+/// restates it in execd's book; while ON nothing is cancelled.
+#[test]
+fn an_account_turned_off_cancels_its_working_buys_once() {
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let on = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let mut venue = venue_with(
+        &io,
+        10_000_000,
+        50_000_000,
+        Arc::new(Switch(Arc::clone(&on))),
+    );
+    let _id = accepted_buy(&mut world, &io, &mut venue, "t-off");
+    let at = world.tick().unix_ns;
+    let _ = venue.poll(&book(&mut world), at);
+    assert!(io.with(|s| s.cancels.is_empty()), "ON: nothing cancelled");
+
+    on.store(false, std::sync::atomic::Ordering::SeqCst);
+    let at = world.tick().unix_ns;
+    let polled = venue.poll(&book(&mut world), at);
+    assert_eq!(io.with(|s| s.cancels.clone()), ["ord-1"]);
+    assert!(
+        polled
+            .anomalies
+            .iter()
+            .any(|line| line.contains("reads OFF")),
+        "{:?}",
+        polled.anomalies
+    );
+    let at = world.tick().unix_ns;
+    let _ = venue.poll(&book(&mut world), at);
+    assert_eq!(io.with(|s| s.cancels.len()), 1, "once");
 }
 
 // ── a SELL while a BUY works on the symbol (safety audit CRIT-4) ─────────────
