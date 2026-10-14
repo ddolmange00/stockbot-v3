@@ -4198,8 +4198,8 @@ impl ManageRuntime {
     /// (`PositionEvent::HumanAddRequested`) — the system's own sizing of its adds (×0.5 of the
     /// previous leg, at most three) does not apply; every safety line does: in profit (no
     /// 물타기, `AGENTS.md` §2) on the instrument's fresh bid ([`HumanAddRequest::mark`], fed to
-    /// the books first — audit #4 MED-1), one add at a time, the stop in force below the add's
-    /// price, and the
+    /// the books first — audit #4 MED-1), no breach of the stop armed (`PROTECTION_DUE`), one add
+    /// at a time, the stop in force below the add's price, and the
     /// frozen 1R the person chose at the entry, at the stop in force (`ADD_REFUSED: RISK_BUDGET:
     /// …`, the stop it must rise to first — [`ManageRuntime::on_human_stop_raise`]) — sent as a
     /// `LIMIT` `BUY` for their time in force, actor `HUMAN`, the popup's amount confirmation on
@@ -4207,7 +4207,8 @@ impl ManageRuntime {
     /// cancels an order for them: a
     /// lot whose entry, main entry or ladder legs still work, or whose sell works, refuses it, as
     /// does a live account's cap it does not fit whole, the account's free cash after the call's
-    /// buys, or a lot not open — [`HumanAddOutcome::Refused`], nothing changed. The account's
+    /// buys, or a lot not open — [`HumanAddOutcome::Refused`], nothing changed but the mark the
+    /// fresh bid set once the add reached it. The account's
     /// brakes and its link's room are the caller's to judge before it asks.
     #[allow(clippy::too_many_arguments)]
     pub fn on_human_add(
@@ -10868,6 +10869,18 @@ fn human_add(
         &[quote],
         &HoldPolicy,
     )?;
+    // A breached stop — the bid at or below it, or an earlier breach — has the lot's protection
+    // due: it is to be sold, not added to, whatever the average.
+    if lot.state.protection_due_ns().is_some() {
+        return refused(
+            "PROTECTION_DUE",
+            format!(
+                "{lot_id}'s stop {} is breached (the bid {}): its protection is due, no add",
+                lot.state.stop().map_or(0, |stop| stop.raw()),
+                request.mark.raw()
+            ),
+        );
+    }
     // A live account's caps: the person's shares fit whole or the add is refused — never cut.
     let spent = work
         .live_spent

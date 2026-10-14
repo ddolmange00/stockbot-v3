@@ -9137,7 +9137,8 @@ fn a_persons_add_is_refused_by_the_lots_own_lines_never_cut_or_cancelling() {
 /// never on a mark an earlier bar left (no 물타기, `AGENTS.md` §2). The lot's last mark is 1,560,
 /// above its 1,500 average, and the stop is where the add's 1R needs it; the bid now is 1,480:
 /// the add at 1,560 is refused `PYRAMID_WHILE_LOSING`, nothing sent, and the bid is the lot's
-/// mark. At a bid of 1,560 the same add goes.
+/// mark. At a bid of 1,560 the same add goes. A bid at or below a stop raised above the average
+/// has the lot's protection due: `PROTECTION_DUE`.
 #[test]
 fn a_persons_add_is_judged_in_profit_on_the_fresh_bid_not_a_stale_mark() {
     let (mut h, lot) = parity();
@@ -9165,6 +9166,19 @@ fn a_persons_add_is_judged_in_profit_on_the_fresh_bid_not_a_stale_mark() {
     assert_eq!(cause, Cause::HumanAdd);
     assert_eq!(order_of(&plan), (Side::Buy, 50, Some(1_560), Purpose::Add));
     assert_eq!(plan.intents[0].intent_id().as_str(), intent);
+
+    // The stop raised above the average to 1,550 and the bid at 1,540: in profit, but the stop
+    // is breached and the lot's protection due — refused, nothing sent.
+    let (mut h, lot) = parity();
+    open_gates(&mut h, INSTRUMENT);
+    let at = h.at(0, "10:00:00");
+    h.mark(INSTRUMENT, at, 1_560);
+    h.stop_raise(&lot, 1_550, at + NS);
+    let mut request = person_add(&lot, 50, 1_560);
+    request.mark = price(1_540);
+    let (batch, breached) = h.human_add(&request, at + 2 * NS);
+    assert!(plans(&batch).is_empty(), "nothing sent");
+    assert_eq!(refused_add(breached).0, "PROTECTION_DUE");
 }
 
 /// §9-3 U8 (lead 6e 10-15): a person's `STOP_RAISE` moves the lot's stop up to theirs, recorded
