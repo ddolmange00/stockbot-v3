@@ -48,6 +48,7 @@
 
 pub mod anchors;
 pub mod catalogue;
+pub mod disclosure_readings;
 mod families;
 pub mod kr_flow;
 pub mod lanes;
@@ -71,8 +72,8 @@ pub use plan::plan;
 pub use sources::{
     BookDepth, BookFlow, DesignationSource, DisclosureFeed, DisclosureSource, ExtendedMinute,
     ExtendedTape, FactSnapshot, FeatureAnswer, HeldBar, IndexLane, InvestorCell, InvestorFlow,
-    KrFlows, MarginBalances, MarginPoint, QuoteObservation, RankLine, RankState, RankUnknown,
-    RankView, RsInputs, SecReceipt, SectorIndexBook, SectorIndexRow, SectorIndexState,
+    KrFlows, ListReceipt, MarginBalances, MarginPoint, QuoteObservation, RankLine, RankState,
+    RankUnknown, RankView, RsInputs, SecReceipt, SectorIndexBook, SectorIndexRow, SectorIndexState,
     SectorIndexes, SectorPeers, SectorPick, SessionActivity, SessionFlow, Sources, TodBaseline,
     TruthStamp, ViObservation, ViObserved, ViSource,
 };

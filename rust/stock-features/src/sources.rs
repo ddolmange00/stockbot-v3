@@ -188,6 +188,21 @@ pub struct SecReceipt {
     pub knowable_ns: i64,
 }
 
+/// One DART day-list read (the host's `runner_inputs::ListReceipt`): the KST day whose list it
+/// read whole through its fetch — what states a KR decision day's filing list read
+/// (`disclosure_readings`, "Catalyst coverage").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListReceipt {
+    /// Immutable identity.
+    pub receipt_id: String,
+    /// The KST day whose list was read.
+    pub list_date: NaiveDate,
+    /// The first page's response: the read covers the list through it.
+    pub fetched_at_ns: i64,
+    /// Our commit of it: usable from then on.
+    pub knowable_ns: i64,
+}
+
 /// One extended-session minute (the host's `bars_rest_ext` / `bars_nxt` rows, the fields the low
 /// reads).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -598,6 +613,7 @@ pub struct Sources {
     sector_indexes: HashMap<MarketId, Arc<SectorIndexes>>,
     sector_picks: HashMap<(MarketId, String), Option<SectorPick>>,
     calendars: HashMap<MarketId, CalendarHandle>,
+    kr_list_receipts: Option<Arc<Vec<ListReceipt>>>,
 }
 
 impl Sources {
@@ -789,6 +805,12 @@ impl Sources {
             .insert((market, instrument.to_owned()), pick);
     }
 
+    /// The KR DART day-list receipts (market-wide, each with its receipt instants): what states a
+    /// decision day's filing list read whole.
+    pub fn set_kr_list_receipts(&mut self, receipts: Vec<ListReceipt>) {
+        self.kr_list_receipts = Some(Arc::new(receipts));
+    }
+
     /// The market's calendar (the host's boot calendar): the stale rule, today's session.
     pub fn set_calendar(&mut self, calendar: Arc<dyn MarketCalendar + Send + Sync>) {
         self.calendars
@@ -872,6 +894,7 @@ impl Sources {
                 .get(&market)
                 .map(|calendar| HashMap::from([(market, calendar.clone())]))
                 .unwrap_or_default(),
+            kr_list_receipts: self.kr_list_receipts.clone(),
         }
     }
 
