@@ -34,6 +34,13 @@
 //! `intent_id` = the add's intent — de 8ae0e5da4 — and `text` = `<from>-><to>` raw at that scale,
 //! `settled: true`) when there is one, else the requested one. Absent when the link states none.
 //!
+//! An order's `refusal` is its head as the runner reads it; `refusal_detail` is the venue's own
+//! code under that head when the desk words one ([`DETAIL_CODES`] — safety audit #6 LOW-2:
+//! `OPPOSITE_BUY_KEPT` under `OPPOSITE_ORDER_PENDING`, a SELL not sent for a BUY a person placed or
+//! one of unstated origin, which only the system's protective exit cancels). Then the block carries
+//! `kept_buys`: the account's BUYs on the pair the runtime holds not ended now (`human` = a
+//! person's, `working`, `cancelling`, price and shares) — the one to cancel for the SELL to go.
+//!
 //! A file before generation 26 has no `code` column: its rows read with `code` null (only
 //! protective handoffs then — no `ISSUED` or `REFUSED` row exists before it).
 
@@ -42,6 +49,7 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use stock_execution::{OrderEvent, OrderRecord};
+use stock_runtime::human::HumanSide;
 
 use super::blank;
 use super::runtime::read::{self, fixed};
@@ -210,7 +218,15 @@ fn read_handoff(
         "cause": cause,
         "resolved_at": rfc3339_micros(resolved_at_ns / 1_000),
         "reading": reading,
-        "order": order.as_ref().map(|o| order_value(o, &cause, ceiling, refusal.as_deref())),
+        "order": order.as_ref().map(|o| {
+            order_value(
+                o,
+                &cause,
+                ceiling,
+                refusal.as_ref().map(|(head, _)| head.as_str()),
+                refusal.as_ref().and_then(|(_, detail)| detail.as_deref()),
+            )
+        }),
         "order_blank_reason": order_blank,
     });
     // A lot command applied without an order: its raw `<from>-><to>` as decimals, `-` = no
@@ -240,6 +256,36 @@ fn read_handoff(
                     "옮긴 가격을 읽지 못함 — 원인 칸의 원 가격만 있음",
                     "명령 계좌의 시장 가격 자릿수",
                     "자릿수 또는 가격 없음",
+                );
+            }
+        }
+    }
+    // A SELL the venue did not send for a BUY it must not cancel (safety audit #6 LOW-2): the
+    // account's BUYs on the pair now, as the runtime holds them — the one the owner cancels.
+    if let (Some(o), Some((_, Some(detail)))) = (&order, &refusal)
+        && detail == crate::execution::toss_venue::OPPOSITE_BUY_KEPT
+    {
+        let intent = o.intent();
+        match crate::service::durable::control::human_orders(
+            conn,
+            intent.account_id(),
+            intent.instrument_id().as_str(),
+        ) {
+            Ok(rows) => {
+                block["kept_buys"] = Value::Array(
+                    rows.iter()
+                        .filter(|row| row.order.side == HumanSide::Buy)
+                        .map(kept_buy)
+                        .collect(),
+                );
+            }
+            Err(error) => {
+                block["kept_buys"] = Value::Null;
+                block["kept_buys_blank_reason"] = blank::error(
+                    "같은 종목에 걸린 매수를 읽지 못함",
+                    "runtime.sqlite execution_intents",
+                    &error.to_string(),
+                    None,
                 );
             }
         }
@@ -374,11 +420,19 @@ fn waiting(conn: &Connection, command_id: &str) -> rusqlite::Result<Option<Value
     }))
 }
 
+/// The venue's own codes under a refusal's head the desk words (module doc): a SELL not sent for a
+/// BUY it must not cancel (safety audit #6 LOW-2).
+const DETAIL_CODES: [&str; 1] = [crate::execution::toss_venue::OPPOSITE_BUY_KEPT];
+
 /// The last preflight denial or broker refusal recorded for `intent_id`, read as the runner reads
 /// it (`composition::manage::refusal_code`, de 1be10cb80): a deny's `reason`, a broker refusal of
 /// its own, a venue's own code under its class (`PERMANENT_REJECT: APBK0919`) — never the raw
-/// record, so the desk words it from the registry.
-fn refusal_of(conn: &Connection, intent_id: &str) -> rusqlite::Result<Option<String>> {
+/// record, so the desk words it from the registry — with the venue's detail code under it when
+/// the desk words one ([`refusal_detail`]).
+fn refusal_of(
+    conn: &Connection,
+    intent_id: &str,
+) -> rusqlite::Result<Option<(String, Option<String>)>> {
     let mut statement = conn.prepare(
         "SELECT event_json FROM execution_events WHERE intent_id = ?1 ORDER BY causal_seq",
     )?;
@@ -389,10 +443,39 @@ fn refusal_of(conn: &Connection, intent_id: &str) -> rusqlite::Result<Option<Str
             && let OrderEvent::PreflightDenied { reason, .. } | OrderEvent::Rejected { reason, .. } =
                 update.event
         {
-            last = Some(crate::composition::manage::refusal_code(&reason));
+            last = Some((
+                crate::composition::manage::refusal_code(&reason),
+                refusal_detail(&reason),
+            ));
         }
     }
     Ok(last)
+}
+
+/// The broker rejection record's `code` (`service::durable::chain::broker_rejection`) when it is
+/// one of [`DETAIL_CODES`]; a deny, a raw venue code and an unreadable record state none.
+fn refusal_detail(reason: &str) -> Option<String> {
+    let record: Value = serde_json::from_str(reason).ok()?;
+    let code = record.get("code")?.as_str()?;
+    DETAIL_CODES.contains(&code).then(|| code.to_owned())
+}
+
+/// One BUY of the pair a refused SELL names ([`DETAIL_CODES`]): as an `ORDER` command evaluates it.
+fn kept_buy(row: &crate::service::durable::control::HumanOrderRow) -> Value {
+    let order = &row.order;
+    let mut value = json!({
+        "intent_id": order.intent_id,
+        "human": order.human,
+        "limit_price": order.limit_price.map(fixed),
+        "qty": fixed(order.quantity),
+        "filled": fixed(order.filled),
+        "working": order.working,
+        "cancelling": row.cancelling,
+    });
+    blank::reason_nulls(&mut value, |_| {
+        blank::not_applicable("시장가 주문 — 지정가 없음")
+    });
+    value
 }
 
 /// The order a resolution names (`cause` = its intent id).
@@ -401,6 +484,7 @@ fn order_value(
     intent_id: &str,
     ceiling: bool,
     refusal: Option<&str>,
+    detail: Option<&str>,
 ) -> Value {
     let intent = order.intent();
     let limit = intent.limit_price();
@@ -416,9 +500,13 @@ fn order_value(
         "remaining": fixed(order.remaining()),
         "state": order.state().code(),
         "refusal": refusal,
+        "refusal_detail": detail,
     });
     blank::reason_nulls(&mut value, |key| match key {
         "limit_price" => blank::not_applicable("시장가 주문 — 지정가 없음"),
+        "refusal_detail" if refusal.is_some() => {
+            blank::not_applicable("데스크가 읽는 세부 코드 없음 — 거부 분류만")
+        }
         _ => blank::not_applicable("거부되지 않음 — 사전 검사 거부 · 증권사 거부 기록 없음"),
     });
     value
@@ -795,6 +883,53 @@ mod tests {
         let (block, _) = HandoffReader::open(&dir).handoff("desk-p", false, true, None);
         assert_eq!(block["reading"], "PROTECT_EXPIRED", "{block}");
         assert!(block["code"].is_null() && block["code_blank_reason"].is_object());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Safety audit #6 LOW-2: a SELL the venue kept back for a person's BUY reads its head as the
+    /// runner does with the venue's detail code beside it, and the block names the pair's BUYs —
+    /// here from a table without the columns the runtime's order read needs, so their reason. A
+    /// deny states no detail.
+    #[test]
+    fn a_sell_kept_back_for_a_persons_buy_names_the_detail_and_the_buys() {
+        let dir = temp("kept");
+        let conn = runtime(&dir, true);
+        intent_row(
+            &conn,
+            &order("i-sell"),
+            &[OrderEvent::Rejected {
+                reason: r#"{"venue":"TOSS","class":"OPPOSITE_ORDER_PENDING","refusal":"OPPOSITE_ORDER_PENDING","code":"OPPOSITE_BUY_KEPT","msg":"a person's SELL never cancels a BUY a person placed"}"#
+                    .to_string(),
+            }],
+        );
+        resolve(
+            &conn,
+            "desk-k",
+            "ISSUED",
+            "i-sell",
+            Some("HUMAN_ORDER_ISSUED"),
+        );
+        let (block, _) = HandoffReader::open(&dir).handoff("desk-k", false, false, None);
+        assert_eq!(block["reading"], "REJECTED", "{block}");
+        assert_eq!(
+            block["order"]["refusal"], "OPPOSITE_ORDER_PENDING",
+            "{block}"
+        );
+        assert_eq!(
+            block["order"]["refusal_detail"], "OPPOSITE_BUY_KEPT",
+            "{block}"
+        );
+        assert!(block["kept_buys"].is_null(), "{block}");
+        assert!(block["kept_buys_blank_reason"].is_object(), "{block}");
+
+        assert_eq!(
+            refusal_detail(r#"{"reason":"LIVE_OFF","detail":"KR-LIVE-1 was never turned ON"}"#),
+            None
+        );
+        assert_eq!(
+            refusal_detail(r#"{"refusal":"PERMANENT_REJECT","code":"APBK0919","msg":"x"}"#),
+            None
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -65,6 +65,10 @@
         if (takeProfit) return { text: '익절 주문 거둠 — 익절선은 남아 다음에 닿으면 다시 나감(멈추려면 익절선 해제)', warn: false, tip };
         return { text: `${replaced}주문 취소됨${o ? ` — ${o.filled}/${o.qty}주 체결 뒤` : ''}`, warn: false, tip };
       case 'REJECTED':
+        // 안전 감사 6차: 사람의 매수(또는 출처를 적지 않은 매수)를 지키느라 거래처가 매도를 보내지 않음 — 아래 줄이 그 매수.
+        if (o?.refusal_detail === 'OPPOSITE_BUY_KEPT') {
+          return { text: '매도를 보내지 않음 — 같은 종목에 사람이 낸(또는 출처를 적지 않은) 매수가 걸려 있음 · 그 매수를 취소하면 매도가 나감', warn: true, tip };
+        }
         return { text: `주문이 거부됨${why ? ` — ${why}` : ''}`, warn: true, tip };
       case 'CANCEL_SENT':
         if (takeProfit) return { text: '익절 주문 취소 요청이 나감 — 익절선은 남아 다음에 닿으면 다시 나감', warn: false, tip };
@@ -183,12 +187,26 @@
   {#if receipt.handoff}
     {@const h = handoffLine(receipt.handoff)}
     {@const budget = receipt.handoff.risk_budget}
+    {@const kept = receipt.handoff.kept_buys}
     <p class="line" class:refused={h.warn}><span use:tip={h.tip}>러너 — {h.text}</span>{#if receipt.handoff.resolved_at} · {kstStamp(receipt.handoff.resolved_at, now.ms)}{:else if receipt.handoff.since} · {kstStamp(receipt.handoff.since, now.ms)}부터{/if}</p>
     {#if budget}
       <p class="line">
         위험 예산 {budget.from} → {budget.to} — 사람의 추가 매수가 이 로트의 1R 을 늘림{#if budget.settled && budget.requested}
           (요청 {budget.requested} — 사지 못한 수량의 위험은 돌려받음){/if}
       </p>
+    {/if}
+    {#if receipt.handoff.order?.refusal_detail === 'OPPOSITE_BUY_KEPT'}
+      {#if kept === null}
+        <p class="line">걸린 매수 — {receipt.handoff.kept_buys_blank_reason ?? '읽지 못함'}</p>
+      {:else if kept.length === 0}
+        <p class="line">걸린 매수 — 지금은 없음(끝났으면 다시 매도할 수 있음)</p>
+      {:else}
+        {#each kept as b (b.intent_id)}
+          <p class="line" use:tip={b.intent_id}>
+            걸린 매수 — {b.human ? '사람이 낸 주문' : '시스템 · 출처를 적지 않은 주문'} · {b.limit_price ? `지정가 ${b.limit_price}` : '시장가'} · {b.filled}/{b.qty}주 체결{b.cancelling ? ' · 취소 중' : !b.working ? '' : b.human ? ' · 주문 창의 미체결 목록에서 취소' : ' · 사람 명령으로는 취소할 수 없는 주문 — 증권사 앱에서 취소하거나 끝나기를 기다림'}
+          </p>
+        {/each}
+      {/if}
     {/if}
   {/if}
   {#if note && resting}<p class="line note">{note}</p>{/if}
