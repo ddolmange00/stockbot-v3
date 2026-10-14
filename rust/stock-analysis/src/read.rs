@@ -762,6 +762,9 @@ fn document(
                     ("eps", f("eps")),
                 ],
             )?;
+            // The receipt is the valuation's provenance (it binds the price, its bar revision and
+            // every input; the stage-1 document pins both revisions in its own evidence below):
+            // the row's fundamentals revision names the receipt.
             if retained["quote"]["price"].as_f64() != close
                 || retained["quote"]["bar_revision"].as_str() != bar_revision.as_deref()
                 || retained["quote"]["currency"].as_str() != currency.as_deref()
@@ -770,29 +773,17 @@ fn document(
                     "valuation receipt quote differs from native row",
                 ));
             }
+            if s("valuation_fundamentals_revision").as_deref()
+                != Some(format!("valuation_inputs:{sha}").as_str())
+            {
+                return Err(crate::error::invalid(
+                    "valuation fundamentals revision does not name its receipt",
+                ));
+            }
             if f("bps").is_some() {
-                let shares = &retained["metrics"]["bps"]["inputs"][1];
-                // G4 (KR): the listed shares less the treasury count the receipt retains beside them.
-                let treasury = &retained["metrics"]["bps"]["inputs"][2];
-                let (count, basis) = if treasury["kind"] == "STATEMENTS_TREASURY_SHARES" {
-                    (
-                        shares["value"]
-                            .as_f64()
-                            .zip(treasury["value"].as_f64())
-                            .map(|(listed, held)| listed - held),
-                        Some("COMMON_LISTED_LESS_TREASURY"),
-                    )
-                } else {
-                    (
-                        shares["value"].as_f64(),
-                        shares["shares_basis"]
-                            .as_str()
-                            .or_else(|| shares["source_id"].as_str()),
-                    )
-                };
-                if shares["field"] != "listed_shares"
-                    || count != f("valuation_bps_shares")
-                    || basis != s("valuation_bps_shares_basis").as_deref()
+                let (count, basis) = crate::valuation_inputs::bps_denominator(&retained)?;
+                if Some(count) != f("valuation_bps_shares")
+                    || Some(basis.as_str()) != s("valuation_bps_shares_basis").as_deref()
                 {
                     return Err(crate::error::invalid(
                         "valuation share denominator differs from retained receipt",
