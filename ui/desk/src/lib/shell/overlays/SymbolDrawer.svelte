@@ -60,21 +60,21 @@
   let quick: Promise<typeof import('./SymbolQuick.svelte')> | null = null;
   const quickModule = () => (quick ??= import('./SymbolQuick.svelte'));
 
-  // [비교에 담기] — P-09 바구니는 시장 후보 스캔 행을 비교한다(행 키 = 시장:종목:순위). 드로어가 열린 동안 그 시장 후보 목록을
-  // 요구하고, 이 종목의 행이 있을 때만 담는다(행이 없으면 오늘 후보가 아니라는 사유 — 비교 행을 지어내지 않는다).
+  // [비교에 담기] — P-09 바구니는 시장 후보의 러너 후보를 비교한다(행 키 = 시장:러너 후보 id). 드로어가 열린 동안 그 시장 후보
+  // 목록을 요구하고, 이 종목의 러너 열린 후보가 있을 때만 담는다(여럿이면 서버 순서의 첫 후보 — 없으면 사유, 비교 행을 지어내지 않는다).
   const discoverTopic = $derived(market === 'KR' ? 'discoverKr' : market === 'US' ? 'discoverUs' : null);
   $effect(() => {
     const topic = discoverTopic;
     return topic ? demandTopics(`p01-compare-${entry.id}`, [topic]) : undefined;
   });
   const discoverEnv = $derived(market === 'KR' ? desk.discoverKr.env : market === 'US' ? desk.discoverUs.env : null);
-  const scanRow = $derived(discoverEnv?.data.rows?.find((r) => r.symbol === code) ?? null);
-  const compareKey = $derived(scanRow ? rowKey(scanRow) : null);
+  const runnerRow = $derived(discoverEnv?.data.runner.rows?.find((r) => r.symbol === code) ?? null);
+  const compareKey = $derived(runnerRow && (market === 'KR' || market === 'US') ? rowKey(market, runnerRow) : null);
   const inBasket = $derived(compareKey !== null && discoverState.compare.includes(compareKey));
   const compareBlocked = $derived.by(() => {
     if (discoverTopic === null) return `비교는 국장·미장 후보만 — 시장 ${market}`;
     if (discoverEnv === null) return '시장 후보 목록을 받는 중';
-    if (compareKey === null) return '비교는 시장 후보 목록의 종목만 — 이 종목은 지금 후보 목록에 없음';
+    if (compareKey === null) return '비교는 러너 후보만 — 이 종목은 지금 러너의 열린 후보 목록에 없음';
     if (!inBasket && discoverState.compare.length >= COMPARE_MAX) return `비교 바구니는 최대 ${COMPARE_MAX}종목`;
     return null;
   });

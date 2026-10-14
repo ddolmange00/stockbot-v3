@@ -9,7 +9,7 @@
  *   준 토큰(`X-Desk-Token`)이 필요하다.
  * - Worker 캐시를 거치지 않는다(요약 진행은 캐시 대상이 아니다).
  */
-import { parseScenarioRequest, type ScenarioRequestEnvelope } from './candidateDetail';
+import { parseScenarioRequest, type ScenarioRequestEnvelope } from './scenarioRequest';
 import {
   has,
   intOrNull,

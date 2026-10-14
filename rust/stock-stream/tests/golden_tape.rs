@@ -45,9 +45,10 @@ use stock_stream::rest_coverage::{
     RestCoverageWriter, read_committed_rest_coverage, received_through, rows_as_of,
 };
 use stock_stream::tape::{
-    AFTER_CLOSE_NS, BACKFILL_RESERVE, EXT_CALLS_PER_MINUTE, KR_BOOK_TR, KR_MINUTE_TR, LaneState,
-    QuoteApi, TAIL_WINDOW, TAPE_DATASET, TAPE_SOURCE_ID, Tape, TapeBatch, TapeTarget, TapeView,
-    US_MINUTE_TR, merge_views, parse_kr_book, parse_us_minutes, tape_key_of, targets_of_key,
+    AFTER_CLOSE_NS, BACKFILL_RESERVE, EXT_CALLS_PER_MINUTE, KR_BOOK_TR, KR_MAX_PAGES, KR_MINUTE_TR,
+    LaneState, QuoteApi, TAIL_WINDOW, TAPE_DATASET, TAPE_SOURCE_ID, Tape, TapeBatch, TapeTarget,
+    TapeView, US_MINUTE_TR, merge_views, parse_kr_book, parse_us_minutes, tape_key_of,
+    targets_of_key,
 };
 use tokio::sync::mpsc;
 
@@ -403,6 +404,93 @@ async fn a_midday_first_contact_pages_back_to_the_open_and_writes_in_order() {
     assert!(
         rows.iter()
             .all(|row| row.quality == "HEALTHY" && row.turnover == Some(1_000))
+    );
+}
+
+/// A live lane away longer than the page cap (14 KR pages; US 6 x 120
+/// minutes) did not page back to the newest minute it held: it writes no bar
+/// and states no coverage, pages on toward the open from the page it reached,
+/// and writes only once the minutes between are held — a bar proves every
+/// minute before it (`bars_rest_coverage`), so a newer bar past a gap would
+/// claim minutes nobody received.
+#[tokio::test]
+async fn a_live_lane_past_the_page_cap_pages_back_before_it_writes() {
+    let session = kr_session();
+    let mut tape = Tape::new(session.clone(), 16, false);
+    let row = |minute: i64| {
+        let label = format!("{:02}{:02}00", 9 + minute / 60, minute % 60);
+        kr_row(&label, [1000, 1000, 1000, 1000], 1, 1_000 * (minute + 1))
+    };
+
+    // 09:03:02 — a short page reaching the open: live, 09:00..09:02 written
+    // (09:03 forming).
+    let mut api = Scripted::new(at(&session, 9, 3, 2));
+    api.answer(KR_MINUTE_TR, page((0..=3).map(row).collect()));
+    let first = run_cycle(&mut tape, &mut api, &[target("000070", false)], false).await;
+    assert_eq!(tape.lane_state("000070"), Some(LaneState::Live));
+    assert_eq!(bars(&first).len(), 3);
+
+    // 14:20:02 — away since then: each of the 14 pages ends above 09:02, the
+    // newest minute held, so 09:03..13:49 were not received.
+    let mut api = Scripted::new(at(&session, 14, 20, 2));
+    for _ in 0..KR_MAX_PAGES {
+        api.answer(KR_MINUTE_TR, page((290..320).map(row).collect()));
+    }
+    let away = run_cycle(&mut tape, &mut api, &[target("000070", false)], false).await;
+    assert_eq!(api.calls.len(), KR_MAX_PAGES);
+    assert_eq!(tape.lane_state("000070"), Some(LaneState::Backfilling));
+    assert!(bars(&away).is_empty(), "no bar past the gap");
+    assert!(
+        away.iter().all(|batch| batch.coverage.is_empty()),
+        "no coverage past the gap"
+    );
+    // Its mark says so (the collector's health row, `lane_cause`): received from the open
+    // through 09:03, paged back to 13:50, and no "seen" minute — the rows it holds past the gap
+    // say nothing of the minutes between.
+    let mark = tape.view().lanes[0].clone();
+    assert_eq!(
+        (
+            mark.gap_after_ns,
+            mark.paged_back_to_ns,
+            mark.last_seen_end_ns
+        ),
+        (
+            Some(at(&session, 9, 3, 0)),
+            Some(at(&session, 13, 50, 0)),
+            None
+        )
+    );
+
+    // 14:21:02 — it resumes one minute below the page it reached and pages to
+    // the open (here one page down to 09:00): live again, 09:03..14:20 written
+    // in order, the gap included.
+    let mut api = Scripted::new(at(&session, 14, 21, 2));
+    api.answer(KR_MINUTE_TR, page((0..=321).map(row).collect()));
+    let back = run_cycle(&mut tape, &mut api, &[target("000070", false)], false).await;
+    assert_eq!(
+        api.param(0, "FID_INPUT_HOUR_1"),
+        "134900",
+        "below the page it reached"
+    );
+    assert_eq!(tape.lane_state("000070"), Some(LaneState::Live));
+    let rows = bars(&back);
+    assert_eq!(
+        rows.first().map(|row| row.ts_ns),
+        Some(at(&session, 9, 3, 0))
+    );
+    assert_eq!(rows.len(), 318, "09:03..14:20");
+    let mark = tape.view().lanes[0].clone();
+    assert_eq!(
+        (
+            mark.gap_after_ns,
+            mark.paged_back_to_ns,
+            mark.last_seen_end_ns
+        ),
+        (None, None, Some(at(&session, 14, 21, 0)))
+    );
+    assert!(
+        rows.windows(2)
+            .all(|pair| pair[1].ts_ns - pair[0].ts_ns == MINUTE)
     );
 }
 
