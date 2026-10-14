@@ -7,12 +7,14 @@
 
 use std::collections::BTreeMap;
 
-use stock_features::{Subject, SubjectAnchors};
-use stock_judge::machines::RungState;
+use stock_features::{Sources, Subject, SubjectAnchors};
+use stock_judge::columns::input_missing;
+use stock_judge::machines::{Ladder, RungState};
+use stock_judge::{Action, Machine, Outcome, decide_batch};
 use stock_position::{PositionPhase, RungKind, RungStatus};
 
-use super::super::{CancelReason, ManageError, ManagedLot};
-use super::{Family, Number, StateArm, Truth, truth};
+use super::super::{CancelReason, ManageError, ManagedLot, PmPackage};
+use super::{Family, Judgment, Number, StateArm, Truth, matrix, truth};
 
 /// Which rung a subject is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,6 +29,8 @@ pub(super) enum RungRef {
 pub(in crate::composition::manage) struct RungCtx<'a> {
     /// The lot.
     pub(super) lot: &'a ManagedLot,
+    /// Its package, when the event judges with it (a drain does not: its cancels need none).
+    package: Option<&'a PmPackage>,
     /// The rung.
     pub(super) rung: RungRef,
     /// A plan rung's kind; `None` for the entry.
@@ -57,8 +61,12 @@ pub(super) const fn rung_state(status: RungStatus) -> RungState {
     }
 }
 
-/// The rungs of `lot`'s plan in plan order, then its entry order, as subjects with their states.
-pub(super) fn rungs(lot: &ManagedLot) -> Vec<(RungCtx<'_>, RungState)> {
+/// The rungs of `lot`'s plan in plan order, then its entry order, as subjects with their states,
+/// judged with `package`.
+pub(super) fn rungs<'a>(
+    lot: &'a ManagedLot,
+    package: Option<&'a PmPackage>,
+) -> Vec<(RungCtx<'a>, RungState)> {
     let plan = lot
         .state
         .ladder()
@@ -69,6 +77,7 @@ pub(super) fn rungs(lot: &ManagedLot) -> Vec<(RungCtx<'_>, RungState)> {
             (
                 RungCtx {
                     lot,
+                    package,
                     rung: RungRef::Plan(index),
                     kind: Some(rung.kind()),
                 },
@@ -79,6 +88,7 @@ pub(super) fn rungs(lot: &ManagedLot) -> Vec<(RungCtx<'_>, RungState)> {
         (
             RungCtx {
                 lot,
+                package,
                 rung: RungRef::Entry,
                 kind: None,
             },
@@ -86,6 +96,67 @@ pub(super) fn rungs(lot: &ManagedLot) -> Vec<(RungCtx<'_>, RungState)> {
         )
     });
     plan.chain(entry).collect()
+}
+
+/// One rung's decided row and actions on an event.
+pub(super) struct RungActions {
+    /// The rung.
+    pub(super) rung: RungRef,
+    /// The intent id of its order, when one was sent.
+    pub(super) intent: Option<String>,
+    /// The row that decided.
+    pub(super) row: String,
+    /// Its actions.
+    pub(super) actions: Vec<Action>,
+}
+
+/// The ladder machine on `event` over `lot`'s rungs (`rungs`, judged with `package`) and `sources`
+/// (the event's lanes): each rung a row acts on, with its actions, in plan order then the entry.
+/// The ladder's rows read nothing unknown (the rungs' kinds and states, the lot's books, the
+/// package's axis): a rung left undecided refuses the call.
+pub(super) fn ladder_on(
+    judgment: &Judgment,
+    lot: &ManagedLot,
+    package: Option<&PmPackage>,
+    event: &'static str,
+    sources: Sources,
+    now: i64,
+) -> Result<Vec<RungActions>, ManageError> {
+    let (contexts, states): (Vec<RungCtx<'_>>, Vec<_>) = rungs(lot, package).into_iter().unzip();
+    if contexts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let subjects: Vec<stock_judge::Subject<Ladder>> = states
+        .into_iter()
+        .map(|state| stock_judge::Subject {
+            state,
+            event: Some(event.to_owned()),
+        })
+        .collect();
+    let judged = matrix(judgment, Ladder::ID, event, &contexts, sources, now)?;
+    let decided = decide_batch(&judgment.set().ladder, &subjects, &judged.atoms)?;
+    let mut acted = Vec::new();
+    for (ctx, decided) in contexts.iter().zip(decided) {
+        match decided.chain {
+            Outcome::Decided(decision) => {
+                if !decision.actions.is_empty() {
+                    acted.push(RungActions {
+                        rung: ctx.rung,
+                        intent: ctx.intent(),
+                        row: decision.row,
+                        actions: decision.actions,
+                    });
+                }
+            }
+            Outcome::Unjudged { row, .. } => {
+                return Err(ManageError::Judgment(format!(
+                    "ladder.{row} on `{event}` is undecided for a rung: its rows read nothing \
+                     unknown"
+                )));
+            }
+        }
+    }
+    Ok(acted)
 }
 
 /// The cancel reason a row's `cancel(CODE)` names.
@@ -107,6 +178,12 @@ impl Family for RungCtx<'_> {
             "rung_is_leg" => truth(|c, _| Ok(c.kind == Some(RungKind::Ladder))),
             "rung_is_main" => truth(|c, _| Ok(c.kind == Some(RungKind::Main))),
             // ── the lot ──
+            "x_model" => truth(|c, _| {
+                Ok(c.package
+                    .ok_or_else(|| input_missing("package"))?
+                    .invalidation
+                    .is_some())
+            }),
             "contradicted" => truth(|c, _| Ok(c.lot.memory.contradicted)),
             "unknown_recovery" => {
                 truth(|c, _| Ok(c.lot.state.phase() == PositionPhase::UnknownRecovery))

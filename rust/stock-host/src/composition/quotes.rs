@@ -277,6 +277,15 @@ impl QuoteSource for LakeQuotes {
         self.vi.vi(market, instrument, at_ns)
     }
 
+    fn vi_source(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        at_ns: i64,
+    ) -> stock_features::ViSource {
+        self.vi.vi_source(market, instrument, at_ns)
+    }
+
     fn broker_limits(
         &mut self,
         market: MarketId,

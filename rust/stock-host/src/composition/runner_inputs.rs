@@ -377,6 +377,14 @@ struct Polled {
     revision: u32,
 }
 
+/// Why no designation observation is read (`LakeInputs::designation_fields`).
+enum DesignationMiss {
+    /// No features lake, or no master id for the instrument.
+    NoSource(String),
+    /// No knowable observation since the session began.
+    NoObservation(String),
+}
+
 /// One SEC `submissions` read of a filer (`sec_fetch_receipts.v1`, SB-54): what it covered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SecReceipt {
@@ -1202,24 +1210,61 @@ impl LakeInputs {
         at_ns: i64,
         fresh_from: NaiveDate,
     ) -> DesignationReading {
+        match self.designation_fields(ticker, at_ns, fresh_from) {
+            Ok((values, observed_ns)) => DesignationReading::Decided {
+                designation: classify_features(values),
+                observed_ns,
+            },
+            Err(DesignationMiss::NoSource(why) | DesignationMiss::NoObservation(why)) => {
+                DesignationReading::Unknown(why)
+            }
+        }
+    }
+
+    /// [`LakeInputs::designation`]'s observation for the feature layer
+    /// (`stock_features::DesignationSource`): the five fields, in `REQUIRED_FIELDS` order;
+    /// `NoSource` without a features lake or a master id, `NoObservation` without a knowable
+    /// observation since `fresh_from`.
+    pub fn designation_source(
+        &self,
+        ticker: &str,
+        at_ns: i64,
+        fresh_from: NaiveDate,
+    ) -> stock_features::DesignationSource {
+        use stock_features::DesignationSource;
+        match self.designation_fields(ticker, at_ns, fresh_from) {
+            Ok((values, _)) => DesignationSource::Fields(values),
+            Err(DesignationMiss::NoSource(_)) => DesignationSource::NoSource,
+            Err(DesignationMiss::NoObservation(_)) => DesignationSource::NoObservation,
+        }
+    }
+
+    /// The five fields of `ticker`'s latest knowable `kr_status` observation made on or after
+    /// `fresh_from` and its instant (a field without a row there is missing), or why none.
+    fn designation_fields(
+        &self,
+        ticker: &str,
+        at_ns: i64,
+        fresh_from: NaiveDate,
+    ) -> Result<([Option<f64>; 5], i64), DesignationMiss> {
         if self.features.is_none() {
-            return DesignationReading::Unknown(
+            return Err(DesignationMiss::NoSource(
                 "no features lake is named — kr_status is not read".to_owned(),
-            );
+            ));
         }
         let Some(id) = self.master_id(MarketId::Kr, ticker, at_ns) else {
-            return DesignationReading::Unknown(format!(
+            return Err(DesignationMiss::NoSource(format!(
                 "the symbol master does not resolve {ticker} at {at_ns}"
-            ));
+            )));
         };
         let latest: Vec<Option<Observation>> = REQUIRED_FIELDS
             .iter()
             .map(|field| self.latest(MarketId::Kr, &id, &status_feature(field), at_ns, fresh_from))
             .collect();
         let Some(observed_ns) = latest.iter().flatten().map(|o| o.ts_ns).max() else {
-            return DesignationReading::Unknown(format!(
+            return Err(DesignationMiss::NoObservation(format!(
                 "no kr_status observation of {ticker} ({id}) knowable at {at_ns} since {fresh_from}"
-            ));
+            )));
         };
         let mut values = [None; 5];
         for (slot, observation) in values.iter_mut().zip(&latest) {
@@ -1227,10 +1272,7 @@ impl LakeInputs {
                 .filter(|o| o.ts_ns == observed_ns)
                 .and_then(|o| o.value);
         }
-        DesignationReading::Decided {
-            designation: classify_features(values),
-            observed_ns,
-        }
+        Ok((values, observed_ns))
     }
 
     /// The screener input tags of `ticker` in `market` at `at_ns`: each from

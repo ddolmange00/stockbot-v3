@@ -49,11 +49,14 @@ use stock_runtime::queue::PriorityClass;
 use stock_runtime::tape::NumericObservation;
 
 use super::super::{
-    AccountGates, Cause, Decision, HoldReason, InstrumentGates, IssueContext, ManageError,
-    ManageGates, ManageOutput, ManagedLot, Work, absorb, absorb_noting, arms, backoff_holds,
-    cancel_first, emit_exit, escalate, feed_price, hold, hold_with, reduce, withdrawable,
+    AccountGates, AddPrefix, Added, Cause, Decision, HoldEvidence, HoldReason, InstrumentGates,
+    IssueContext, LAST_MINUTE, ManageError, ManageGates, ManageOutput, ManagedLot, Work, absorb,
+    absorb_noting, arms, backoff_holds, cancel_first, emit_add, emit_exit, escalate, feed_price,
+    hold, hold_with, reduce, vi_add_hold, withdrawable,
 };
-use super::request::{RaiseRequest, Request, RequestCtx, SellClass, SellOrigin, SellRequest};
+use super::request::{
+    AddRequest, RaiseRequest, Request, RequestCtx, SellClass, SellOrigin, SellRequest,
+};
 use super::{Judgment, LotLanes, lot_sources, matrix};
 
 /// How a request's price reaches the reducer (module doc).
@@ -98,11 +101,33 @@ pub(super) struct Sell {
     pub(super) facts: Vec<EventId>,
     /// The source sequence of what caused it.
     pub(super) source_seq: u64,
-    /// The detail a hold of the gate records, by its reason (an extended session's window or
-    /// venue: `ext_step`'s text); a hold not named has none (a backoff's is its refusal).
-    pub(super) details: Vec<(HoldReason, String)>,
+    /// The detail a hold of the gate records, by the gate row that held it (an extended session's
+    /// window or venue: `ext_step`'s text); a hold not named has none (a backoff's is its
+    /// refusal).
+    pub(super) details: Vec<(&'static str, String)>,
     /// Who asked.
     pub(super) issuer: Issuer,
+}
+
+/// An add compose chose: a planned rung of the lot's plan (the main entry, a ladder leg).
+pub(super) struct Add<'d> {
+    /// The request.
+    pub(super) request: AddRequest,
+    /// The rung's index in the plan.
+    pub(super) index: usize,
+    /// Where its decision prefix comes from (the lot's PM link, the scan's trigger).
+    pub(super) prefix: AddPrefix<'d>,
+    /// Its intent id.
+    pub(super) intent_id: String,
+    /// Recorded on its link.
+    pub(super) evidence: Vec<NumericObservation>,
+    /// The facts it read.
+    pub(super) facts: Vec<EventId>,
+    /// The source sequence of what caused it.
+    pub(super) source_seq: u64,
+    /// The detail a hold of the gate records, by the gate row that held it (the block an add
+    /// block names: `add_gate`'s text).
+    pub(super) details: Vec<(&'static str, String)>,
 }
 
 /// A raise compose chose.
@@ -338,6 +363,98 @@ pub(super) fn raise(
     Ok(true)
 }
 
+/// Judges `add` through the gate table and, passed, sends it (`emit_add`: the reducer's dry run
+/// against what the frozen 1R has left, the account's free cash) — what became of it. A hold is
+/// the caller's to record (the main entry releases its trigger under it); no row an add reaches
+/// asks a working sell to cancel first (that is a protective request's, g17p).
+pub(super) fn add(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    judgment: &Judgment,
+    add: Add<'_>,
+    under: &Under<'_>,
+) -> Result<Added, ManageError> {
+    let (gated, unknowns) = gate(
+        work,
+        lot,
+        judgment,
+        Request::Add(add.request),
+        None,
+        (None, &add.details),
+        under,
+    )?;
+    match gated {
+        Gated::Held { reason, detail, .. } => {
+            return Ok(Added::Held(reason, detail, HoldEvidence::default()));
+        }
+        Gated::Wait => {
+            return Err(ManageError::Judgment(
+                "the gate waits an add on a sell's row".to_owned(),
+            ));
+        }
+        Gated::Pass => {}
+    }
+    record_unknowns(work, lot, add.request.cause, &unknowns);
+    let decision = Decision {
+        cause: add.request.cause,
+        actor: ActionActor::Auto,
+        facts: add.facts,
+        class: PriorityClass::Position,
+        source_seq: add.source_seq,
+        at_ns: under.now,
+        account: under.account,
+        context: under.context,
+    };
+    emit_add(
+        work,
+        lot,
+        &decision,
+        super::super::AddRequest::Planned(add.index),
+        add.prefix,
+        add.intent_id,
+        add.evidence,
+    )
+}
+
+/// The details the gate's add rows hold with, by row (`add_gate`'s texts): the unknown buys
+/// (g4), the add window's last minute while the session matches (g5a), the account's new-risk
+/// block (g8b), the lot's kill latch (g9l), the instrument's add blocks (g13*: the block named,
+/// the account the runner wrote of it), the VI hold (g16a, g16u).
+pub(super) fn add_details(
+    lot: &ManagedLot,
+    account: &AccountGates,
+    instrument: &InstrumentGates,
+    under: &Under<'_>,
+) -> Vec<(&'static str, String)> {
+    let mut details = Vec::new();
+    if lot.state.has_unknown_buy() {
+        let ids: Vec<&str> = lot
+            .state
+            .unknown_buys()
+            .iter()
+            .map(|id| id.as_str())
+            .collect();
+        details.push(("g4", format!("unknown buy order(s): {}", ids.join(", "))));
+    }
+    if under.manage_ok && under.matching_ok {
+        details.push(("g5a", LAST_MINUTE.to_owned()));
+    }
+    if let Some(why) = &account.new_risk_block {
+        details.push(("g8b", why.clone()));
+    }
+    details.push(("g9l", "the lot's kill latch is engaged".to_owned()));
+    if let Some(why) = account.add_blocks.get(lot.instrument()) {
+        for row in ["g13a", "g13b", "g13c", "g13d", "g13w", "g13p", "g13k"] {
+            details.push((row, why.clone()));
+        }
+    }
+    if let Some((_, Some(why))) = vi_add_hold(instrument.vi, under.now) {
+        details.push(("g16a", why.clone()));
+        details.push(("g16u", why));
+    }
+    details
+}
+
 /// One record per unknown cause a passed request went through (module doc).
 fn record_unknowns(work: &mut Work<'_>, lot: &ManagedLot, cause: Cause, unknowns: &[Unknown]) {
     for unknown in unknowns {
@@ -383,7 +500,7 @@ fn gate(
     judgment: &Judgment,
     request: Request,
     price: Option<DecisionPrice>,
-    (backoff, details): (Option<String>, &[(HoldReason, String)]),
+    (backoff, details): (Option<String>, &[(&'static str, String)]),
     under: &Under<'_>,
 ) -> Result<(Gated, Vec<Unknown>), ManageError> {
     let sell_working = work.sell_working(lot);
@@ -413,9 +530,8 @@ fn gate(
             view: None,
             bars: None,
             trigger_tf: work.package(lot)?.trigger_tf,
-            market_event_ns: under.instrument.market_event_ns,
+            sources: &under.account.sources,
             extended: None,
-            disclosures: None,
         };
         let sources = lot_sources(
             judgment,
@@ -464,6 +580,7 @@ fn gate(
     let cause = match request {
         Request::Sell(sell) => sell.cause,
         Request::Raise(raise) => raise.cause,
+        Request::Add(add) => add.cause,
     };
     if decided.independent.iter().any(|row| row.row == "g20x") {
         let ledger = under
@@ -531,7 +648,7 @@ fn gate(
             } else {
                 details
                     .iter()
-                    .find(|(held, _)| *held == reason)
+                    .find(|(row, _)| *row == decision.row)
                     .map(|(_, detail)| detail.clone())
             },
             cancel_first: first,

@@ -138,6 +138,7 @@ fn every_class_stops_at_its_gate_as_traced() {
         ("manage_window", pattern("TTTTTTTTF TTTTTTTT")),
         ("matching_window", pattern("TFTTTTTTT TTTTTTTT")),
         ("add_window_open", pattern("TTTTTTTTT TTTTTTTT")),
+        ("lot_open_or_reducing", pattern("TTTTTTTTT TTTTTTTT")),
         ("session_regular", pattern("TTTTTTTTT TTTTTTTT")),
         ("session_known", pattern("TTTTTTTTT TTTTTTTT")),
         ("decision_data_actionable", pattern("TTTTTTTTT TTTTTTTT")),

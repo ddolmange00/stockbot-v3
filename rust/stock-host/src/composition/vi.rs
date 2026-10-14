@@ -290,6 +290,37 @@ impl LakeVi {
         }
     }
 
+    /// The day's VI answers of `instrument` (KR) at `at_ns` as the feature layer reads them
+    /// (`stock_features::ViSource`): every held row of today's partition — the state each says,
+    /// when it became knowable, its revision — the state at the instant left to the layer's
+    /// `vi_state` (the rule of [`vi_state_at`]); `LakeUnreadable` when the partition cannot be
+    /// read.
+    pub fn vi_source(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        at_ns: i64,
+    ) -> stock_features::ViSource {
+        use stock_features::{ViObservation, ViObserved as Observed, ViSource};
+        match self.rows_at(market, instrument, at_ns) {
+            Some(rows) => ViSource::Rows(
+                rows.iter()
+                    .map(|row| ViObservation {
+                        ts_ns: row.ts_ns,
+                        available_ns: row.pit_available_at_ns,
+                        revision: row.revision,
+                        observed: match row.state {
+                            ViObserved::Active => Observed::Active,
+                            ViObserved::Clear => Observed::Clear,
+                            ViObserved::Unreadable => Observed::Unreadable,
+                        },
+                    })
+                    .collect(),
+            ),
+            None => ViSource::LakeUnreadable,
+        }
+    }
+
     /// The broker's own daily limits of `instrument` (KR) at `at_ns`
     /// (D-5-BAND-VI, evidence only): the 하한가 `stck_llam` and 상한가
     /// `stck_mxpr` of today's newest knowable row that states both as whole
