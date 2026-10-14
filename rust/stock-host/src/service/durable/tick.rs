@@ -43,12 +43,13 @@ use stock_runtime::tape::{
 use stock_strategy::lifecycle::{CandidateRecordWire, CandidateRegistry, FIRST_EPOCH};
 
 use super::chain::{cancel_attempts, refused_cancels, validate_cancel};
+use super::judge_view;
 use super::{DurableExecution, Link, MAX_UNACKED, record, stage};
 use crate::composition::scan::FamilyFact;
 use crate::execution::{
     self as chain, Admission, AllocationCommit, CancelRequest, CandidateCommit, Consumed,
-    CrashPoint, HumanResolution, HumanResolutionKind, IntentHandoff, PositionCommit, RunLink,
-    RunOpening, TickCommit, TickReceipt,
+    CrashPoint, HumanResolution, HumanResolutionKind, IntentHandoff, JudgeEntityKind,
+    JudgeViewSubject, PositionCommit, RunLink, RunOpening, TickCommit, TickReceipt,
 };
 use crate::service::{HostError, Result, Time, Wire};
 
@@ -232,6 +233,8 @@ struct Writes<'a> {
     human: Vec<(&'a HumanResolution, String)>,
     /// A person's order handoffs held back, each with its account.
     human_waits: Vec<(&'a crate::execution::HumanWait, String)>,
+    /// Entities whose `judge_view` rows the tick replaces, each with its rows encoded.
+    judge_view: Vec<(&'a JudgeViewSubject, Vec<judge_view::Encoded<'a>>)>,
 }
 
 impl Writes<'_> {
@@ -249,6 +252,7 @@ impl Writes<'_> {
             && self.holds.is_empty()
             && self.human.is_empty()
             && self.human_waits.is_empty()
+            && self.judge_view.is_empty()
     }
 }
 
@@ -680,6 +684,7 @@ fn judge<'a>(
         tick.cancels.len(),
         tick.human.len(),
         tick.human_waits.len(),
+        tick.judge_view.len(),
     ] {
         if len > MAX_TICK_ROWS {
             refuse!("a tick exceeds its bounded batch");
@@ -710,10 +715,80 @@ fn judge<'a>(
     let opened = judged!(judge_runs(conn, tick, &mut writes));
     judged!(judge_links(conn, tick, floor, &opened, tapes, &mut writes));
     judged!(judge_positions(conn, tick, &mut writes));
+    judged!(judge_judge_view(conn, tick, &mut writes));
     judged!(judge_orders(conn, tick, handoffs, now, &mut writes));
     judged!(judge_human(conn, tick, &mut writes));
     judged!(judge_human_waits(conn, tick, &mut writes));
     Ok(Ok(writes))
+}
+
+/// The judgment layer's display the tick states (generation 26 `judge_view`, design §14-2):
+/// each entity once, its rows its own and one per machine, each of the table's contract
+/// (`judge_view::encode` — a row the CHECKs would refuse is the tick's refusal, before its
+/// transaction); a lot's rows name a position stored or committed by this tick, with its account
+/// and instrument. An entity with no row is deleted (terminal, or no longer held).
+fn judge_judge_view<'a>(
+    conn: &Connection,
+    tick: &'a TickCommit,
+    writes: &mut Writes<'a>,
+) -> Verdict<()> {
+    let mut seen = BTreeSet::new();
+    let mut rows_total: usize = 0;
+    for subject in &tick.judge_view {
+        if !seen.insert((subject.entity_kind, subject.entity_id.as_str())) {
+            refuse!("an entity's judge_view rows appear twice in one tick");
+        }
+        rows_total = rows_total.saturating_add(subject.rows.len());
+        if rows_total > MAX_TICK_ROWS {
+            refuse!("a tick exceeds its bounded batch");
+        }
+        let held: Option<(String, String)> = if subject.entity_kind == JudgeEntityKind::Lot {
+            match tick
+                .positions
+                .iter()
+                .find(|commit| commit.position_id == subject.entity_id)
+            {
+                Some(commit) => Some((
+                    commit.account_id.clone(),
+                    commit.state.instrument_id().as_str().to_owned(),
+                )),
+                None => conn
+                    .query_row(
+                        "SELECT account_id, instrument_id FROM position_state WHERE position_id=?1",
+                        [&subject.entity_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?,
+            }
+        } else {
+            None
+        };
+        if subject.entity_kind == JudgeEntityKind::Lot && held.is_none() && !subject.rows.is_empty()
+        {
+            refuse!("a lot's judge_view rows name no position");
+        }
+        let mut machines = BTreeSet::new();
+        let mut encoded = Vec::with_capacity(subject.rows.len());
+        for row in &subject.rows {
+            if row.entity_kind != subject.entity_kind || row.entity_id != subject.entity_id {
+                refuse!("a judge_view row is another entity's");
+            }
+            if !machines.insert(row.machine.as_str()) {
+                refuse!("an entity's machine has two judge_view rows in one tick");
+            }
+            if let Some((account, instrument)) = &held
+                && (row.account_id != *account || row.instrument_id != *instrument)
+            {
+                refuse!("a lot's judge_view row names another account or instrument");
+            }
+            match judge_view::encode(row) {
+                Ok(row) => encoded.push(row),
+                Err(reason) => refuse!(reason),
+            }
+        }
+        writes.judge_view.push((subject, encoded));
+    }
+    Ok(Ok(()))
 }
 
 /// A person's order handoffs the tick holds back (lead 6e 10-15, generation 26
@@ -1837,6 +1912,10 @@ fn write_lifecycle(
                 }
             }
         }
+    }
+    // The judgment layer's display of what the tick changed, replaced entity by entity with it.
+    for (subject, rows) in &writes.judge_view {
+        judge_view::replace(tx, subject, rows)?;
     }
     Ok(journal)
 }

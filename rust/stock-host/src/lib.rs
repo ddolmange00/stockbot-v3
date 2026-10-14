@@ -11,6 +11,7 @@ pub mod legacy_import;
 pub mod live_config;
 pub mod live_on;
 pub mod local;
+pub mod lots;
 pub mod observability;
 pub mod packages;
 pub mod readiness_probe;

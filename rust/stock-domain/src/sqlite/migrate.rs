@@ -1147,13 +1147,16 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
     },
     // The handoff resolutions admit a person's issued and refused orders (§9-3): the table
     // rebuilt with its new CHECK and `code`, every row carried with none; its triggers and
-    // index from the live control DDL. The judgment layer's memory joins this step.
+    // index, and the handoff waits, from the live control DDL. The judgment layer's display
+    // (`judge_view`, design §14-2) joins this step: additive, empty, with no trigger — so the
+    // step's one RENAME and the 26 → 27 step's renames re-parse no trigger of it.
     Migration {
         from: 25,
         to: 26,
         steps: &[
             RUNTIME_HANDOFF_RESOLUTIONS_25_TO_26,
             super::RUNTIME_CONTROL_DDL,
+            super::JUDGE_VIEW_DDL,
         ],
     },
     // The runtime's second execution link (§9-5): both IPC tables rebuilt to

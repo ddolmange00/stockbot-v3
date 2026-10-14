@@ -434,9 +434,9 @@ use super::lake_tail::{LakeTailSource, TailPin, TailTape};
 use super::liquidity_floor::{self, KrFloorReading};
 use super::manage::{
     AccountGates, CandidateMove, Cause, EntryOpening, ExecutionFact, ExtendedMark, FocusNote,
-    HoldEvidence, HoldReason, InstrumentGates, LotSnapshot, ManageBatch, ManageError, ManageGates,
-    ManageOutput, ManageRuntime, ManageSnapshot, Mark, ProtectRequest, QuoteState, ViState,
-    ViUnknown, entry_atr, in_close_confirm_span, readable_bars,
+    HoldEvidence, HoldReason, InstrumentGates, LotFreeze, LotSnapshot, ManageBatch, ManageError,
+    ManageGates, ManageOutput, ManageRuntime, ManageSnapshot, Mark, ProtectRequest, QuoteState,
+    ViState, ViUnknown, entry_atr, in_close_confirm_span, readable_bars,
 };
 use super::plan::gate::{PLAN_GATE_DEFECT, entry_rejected, refused_this_session};
 use super::plan::{
@@ -473,7 +473,8 @@ use super::{
 use crate::execution::{
     AllocationCommit, CancelRequest, CandidateCommit, CapitalView, CrashPoint,
     ExecutionEventRecord, ExecutionPlan, HoldRecord, HumanResolution, HumanResolutionKind,
-    HumanWait, OpenLot, PositionCommit, RunLink, RunOpening, RunnerState, TickCommit, TickReceipt,
+    HumanWait, JudgeEntityKind, JudgeViewRow, JudgeViewSubject, OpenLot, PositionCommit, RunLink,
+    RunOpening, RunnerState, TickCommit, TickReceipt,
 };
 use crate::service::{Clock, HostError, HostService, ReadinessSource, Result, Time};
 use stock_data::screen::setups::Timing;
@@ -2512,6 +2513,9 @@ struct Gathered {
     /// What a person's held-back order handoffs wait on, where it changed this tick (lead 6e
     /// 10-15), written with its commit.
     human_waits: Vec<HumanWait>,
+    /// The held lots whose `judge_view` statement changed this tick (generation 26, design
+    /// §14-2), written with its commit ([`Runner::judge_view_changes`]).
+    judge_view: Vec<JudgeViewSubject>,
 }
 
 /// What became of a person's `NEW_ENTRY` at a deciding tick ([`Runner::place_entry`]).
@@ -2706,6 +2710,13 @@ pub struct Runner {
     committed: BTreeMap<String, CandidateRecordWire>,
     candidate_versions: BTreeMap<String, u64>,
     position_versions: BTreeMap<String, u64>,
+    /// Each held lot's `judge_view` rows as last committed (or read at boot), by position id
+    /// (generation 26, design §14-2): a tick writes a lot's rows only when what they state
+    /// changes ([`Runner::judge_view_changes`]).
+    judge_views: BTreeMap<String, Vec<JudgeViewRow>>,
+    /// The §7-1c warn freeze the latest gates read of each open lot, by position id
+    /// ([`Runner::gates`]): its `gate.freeze` row. Not carried: every tick reads it again.
+    lot_freezes: BTreeMap<String, LotFreeze>,
     execution_cursor: u64,
     runs: BTreeMap<String, RunState>,
     /// The latest Family per instrument, mirrored from what the scan took.
@@ -4388,6 +4399,8 @@ impl Runner {
             committed: committed_records(&state),
             candidate_versions: candidate_versions(&state),
             position_versions: position_versions(&state),
+            judge_views: judge_views_of(&state),
+            lot_freezes: BTreeMap::new(),
             execution_cursor,
             runs: BTreeMap::new(),
             families: families_of(&state),
@@ -6566,6 +6579,10 @@ impl Runner {
         let carry = self.carry_state(execution_cursor, &openings);
         let carry_value = serde_json::to_value(&carry)?;
         let (candidates, positions) = self.rows(&gathered)?;
+        // The judgment layer's display of the held lots whose statement changed (design §14-2),
+        // in the tick's own commit.
+        let judge_view = self.judge_view_changes(at.decision_at_ns(), &mut report);
+        gathered.judge_view.clone_from(&judge_view);
         let needed = step.is_some()
             || !self.pending_steps.is_empty()
             || carry_value != self.last_carry
@@ -6582,6 +6599,7 @@ impl Runner {
             || !gathered.cancels.is_empty()
             || !gathered.human.is_empty()
             || !gathered.human_waits.is_empty()
+            || !judge_view.is_empty()
             || !openings.is_empty();
         if needed {
             let mut journal = self.pending_steps.clone();
@@ -6621,6 +6639,7 @@ impl Runner {
                 Ok(receipt) => {
                     let committed_mono = clock.sample()?.monotonic_ns;
                     self.committed(tick_seq, &receipt, &candidates, &positions);
+                    self.judge_view_committed(judge_view);
                     self.execution_cursor = execution_cursor;
                     self.pending_steps.clear();
                     if decides {
@@ -13996,6 +14015,9 @@ impl Runner {
     ) -> Result<ManageGates> {
         let mut accounts = BTreeMap::new();
         let mut draining = false;
+        // Each open lot's `gate.freeze` row is this reading's, whole (every call reads every
+        // account's lots): a restarted runner states what a running one does.
+        self.lot_freezes.clear();
         // §9-5: the live execd's outbox takes no frame now — a live account's frames are held
         // (gate g4l) rather than one of them refusing the whole tick.
         let frames_held = self.frames_held(host)?;
@@ -14149,6 +14171,19 @@ impl Runner {
                         ),
                     );
                     warn_freeze = true;
+                    // The lot's `gate.freeze` row (design §14-2): frozen, by this filing since its
+                    // receipt.
+                    self.lot_freezes.insert(
+                        lot.position_id().to_owned(),
+                        LotFreeze {
+                            filing: hit.filing.clone(),
+                            receipt_date: hit.date,
+                            title: hit.title.clone(),
+                            category: hit.classification.category.to_owned(),
+                            severity: hit.classification.severity,
+                            source,
+                        },
+                    );
                 }
                 instruments.insert(
                     instrument.clone(),
@@ -14642,6 +14677,7 @@ impl Runner {
             holds: std::mem::take(&mut gathered.holds),
             human: std::mem::take(&mut gathered.human),
             human_waits: std::mem::take(&mut gathered.human_waits),
+            judge_view: std::mem::take(&mut gathered.judge_view),
         })
     }
 
@@ -14712,6 +14748,86 @@ impl Runner {
         })
     }
 
+    /// The held lots whose `judge_view` statement (generation 26, design §14-2) is not what was
+    /// last committed: every lot the runtime holds is stated again at `now_ns` — its machines'
+    /// part of the sidecar, its rungs, the warn freeze the gates read — and each row keeps the
+    /// instant it was last decided at while it states the same, so a lot is written only when
+    /// something it states changed (its memory, a rung, the freeze, a table). A closed lot, or one
+    /// the runtime no longer holds, goes with its rows. Lots in position-id order; rows in machine
+    /// order, their JSON with sorted keys: one state is one byte string (a replay compares rows).
+    ///
+    /// A lot whose rows cannot be stated (its memory does not split, a machine no loaded table
+    /// judges) keeps the rows last committed and is refused into the report
+    /// (`JUDGE_VIEW_UNSTATED`): no decision reads `judge_view`, so the display never holds the
+    /// tick — a lot's own sidecar write is the hard stop it always was (`rows`).
+    fn judge_view_changes(&self, now_ns: i64, report: &mut TickReport) -> Vec<JudgeViewSubject> {
+        let tables = self.manage.table_hashes();
+        let mut subjects = Vec::new();
+        let mut held = BTreeSet::new();
+        for lot in self.manage.lots() {
+            let id = lot.position_id();
+            held.insert(id);
+            let committed = self.judge_views.get(id);
+            let rows = if lot.state().phase().is_terminal() {
+                Vec::new()
+            } else {
+                let mut rows = match lot.judge_view(&tables, self.lot_freezes.get(id), now_ns) {
+                    Ok(rows) => rows,
+                    Err(error) => {
+                        report.refuse(
+                            "judge_view",
+                            "JUDGE_VIEW_UNSTATED",
+                            format!("{id}: {}: {error}", error.code()),
+                        );
+                        continue;
+                    }
+                };
+                if let Some(committed) = committed {
+                    for row in &mut rows {
+                        let before = committed
+                            .iter()
+                            .find(|before| before.machine == row.machine);
+                        if let Some(before) = before
+                            && before.same_statement(row)
+                        {
+                            row.decided_at_ns = before.decided_at_ns;
+                        }
+                    }
+                }
+                rows
+            };
+            if committed.map_or(rows.is_empty(), |committed| *committed == rows) {
+                continue;
+            }
+            subjects.push(JudgeViewSubject {
+                entity_kind: JudgeEntityKind::Lot,
+                entity_id: id.to_owned(),
+                rows,
+            });
+        }
+        for id in self.judge_views.keys() {
+            if !held.contains(id.as_str()) {
+                subjects.push(JudgeViewSubject {
+                    entity_kind: JudgeEntityKind::Lot,
+                    entity_id: id.clone(),
+                    rows: Vec::new(),
+                });
+            }
+        }
+        subjects
+    }
+
+    /// What a committed tick stated of the judgment layer is what the next compares with.
+    fn judge_view_committed(&mut self, subjects: Vec<JudgeViewSubject>) {
+        for subject in subjects {
+            if subject.rows.is_empty() {
+                self.judge_views.remove(&subject.entity_id);
+            } else {
+                self.judge_views.insert(subject.entity_id, subject.rows);
+            }
+        }
+    }
+
     /// A committed tick's bookkeeping.
     fn committed(
         &mut self,
@@ -14770,6 +14886,7 @@ impl Runner {
         self.committed = committed_records(&state);
         self.candidate_versions = candidate_versions(&state);
         self.position_versions = position_versions(&state);
+        self.judge_views = judge_views_of(&state);
         self.resync_due = false;
         Ok(())
     }
@@ -15446,6 +15563,22 @@ fn position_versions(state: &RunnerState) -> BTreeMap<String, u64> {
         .iter()
         .map(|stored| (stored.position_id.clone(), stored.row_version))
         .collect()
+}
+
+/// The held lots' `judge_view` rows as stored (generation 26), by position id: what the runner's
+/// next commit compares with ([`Runner::judge_view_changes`]). Only lots: the scan's and the
+/// planner's entities are theirs to state.
+fn judge_views_of(state: &RunnerState) -> BTreeMap<String, Vec<JudgeViewRow>> {
+    let mut views: BTreeMap<String, Vec<JudgeViewRow>> = BTreeMap::new();
+    for row in &state.judge_view {
+        if row.entity_kind == JudgeEntityKind::Lot {
+            views
+                .entry(row.entity_id.clone())
+                .or_default()
+                .push(row.clone());
+        }
+    }
+    views
 }
 
 fn opening_of(view: &CapitalView) -> Result<CapitalOpening> {

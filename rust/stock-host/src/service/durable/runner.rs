@@ -592,6 +592,9 @@ impl DurableExecution {
                 .transpose()?;
             let last_tick_seq =
                 super::tick::last_tick(conn)?.map_or(0, |(_, receipt)| receipt.tick_seq);
+            // What the last commits stated of the judgment layer (generation 26): the runner
+            // writes only what changes from it.
+            let judge_view = super::judge_view::read(conn, None)?;
             Ok(RunnerState {
                 issued_seq,
                 candidates,
@@ -600,6 +603,7 @@ impl DurableExecution {
                 open_runs,
                 last_journal_seq,
                 last_tick_seq,
+                judge_view,
             })
         })?)
     }

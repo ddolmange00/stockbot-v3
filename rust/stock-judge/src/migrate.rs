@@ -18,7 +18,7 @@
 //! | `zone.{broken, retested}` | `zone.support` | state Retested / Broken / None, args `broken` |
 //! | `zone.{pending_add, adds_at_pending}` | `zone.add` | state PendingBreakout / PendingRetest / None, args `adds_at_pending` |
 //! | `zone.take_profit` | `zone.tp` | state Pending / None |
-//! | `zone.{rev, cushion, last_m15_end_ns, last, m5_close_over_hi, noted, revision_link}` | `zone.resist` | values |
+//! | `zone.{rev, cushion, last_m15_end_ns, last, m5_close_over_hi, noted, revision_link, revise}` | `zone.resist` | values (`revise`: D3's holding revision whose new legs wait, cb2c6bad0) |
 //! | `invalid.{level, entry_bar_low, gap_mid}` | `invalid` | frozen |
 //! | `invalid.held` | `invalid` | recorded (the lot's codes, each its `at_ns` and `detail`); a raise's `raise_to` frozen as `brk_b2_raise` / `rev_r2_raise` (PB-MOM's is the frozen `entry_bar_low`) |
 //! | `ladder.{setup, horizon_ns, profile_leg_ttl_sessions}` | `ladder` | values |
@@ -108,7 +108,7 @@ const PM_VALUES: [&str; 16] = [
     "focus",
     "unjudged",
 ];
-const ZONE_VALUES: [&str; 7] = [
+const ZONE_VALUES: [&str; 8] = [
     "rev",
     "cushion",
     "last_m15_end_ns",
@@ -116,6 +116,7 @@ const ZONE_VALUES: [&str; 7] = [
     "m5_close_over_hi",
     "noted",
     "revision_link",
+    "revise",
 ];
 const LADDER_VALUES: [&str; 3] = ["setup", "horizon_ns", "profile_leg_ttl_sessions"];
 /// `Invalidation`'s order (stock-strategy playbook::pm): the order its conditions act in.

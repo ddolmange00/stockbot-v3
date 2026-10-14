@@ -1099,6 +1099,36 @@ fn the_starter_lot_freezes_the_whole_plan_and_one_r() {
     );
 }
 
+/// Design §14-2, appendix D: a starter lot's `judge_view` has one `ladder` row for the lot —
+/// each reducer rung in its arguments with the ladder table's spelling of its status — beside
+/// `ladder.rearm`, `On` while nothing turned re-arming off.
+#[test]
+fn a_starter_lots_judge_view_has_one_ladder_row_with_every_rung() {
+    let lot = Lot::open();
+    let managed = lot.manage.lot(&lot.position_id).expect("lot");
+    let rows = managed
+        .judge_view(&lot.manage.table_hashes(), None, kst(10, 0, 1))
+        .expect("rows");
+    let ladders: Vec<_> = rows.iter().filter(|row| row.machine == "ladder").collect();
+    let [ladder] = ladders.as_slice() else {
+        panic!("one ladder row: {rows:?}");
+    };
+    let rungs = ladder.state_args["rungs"].as_array().expect("rungs");
+    assert_eq!(rungs.len(), managed.state().ladder().rungs().len());
+    let main = rungs
+        .iter()
+        .find(|rung| rung["id"] == serde_json::json!("main"))
+        .expect("the main entry's rung");
+    assert_eq!(main["state"], "Planned");
+    assert_eq!(
+        rows.iter()
+            .find(|row| row.machine == "ladder.rearm")
+            .expect("the re-arm latch")
+            .state,
+        "On"
+    );
+}
+
 /// The price comes within 1 % above leg2 (9,850 × 1.01 = 9,948.5): leg2 rests
 /// at 9,850 for 111 shares, sized against what the starter left of 1R.
 #[test]

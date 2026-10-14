@@ -149,6 +149,8 @@ fn runner_world() -> (World, RuntimeConfig) {
         cancels: Vec::new(),
         holds: Vec::new(),
         human: Vec::new(),
+        human_waits: Vec::new(),
+        judge_view: Vec::new(),
     };
     world
         .runtime()
