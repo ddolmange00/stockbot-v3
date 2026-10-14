@@ -66,7 +66,7 @@ enum IdKind {
     DailyValue,
     /// `src:market:instrument:session:revision` (investor flows, regular-session values).
     SourceMarketInstrumentSession,
-    /// `market:instrument:session:r<revision>`.
+    /// `market:instrument:session:r<revision>` (volume profiles, break verdicts).
     VolumeProfile,
     /// `src:fact:<sha256 of the identity json>`.
     Fundamentals,
@@ -235,6 +235,36 @@ fn spec_of(dataset: &str) -> PyResult<Spec> {
             id_column: "row_id",
             sort: &["instrument_id", "session_date", "revision"],
         },
+        // `commit_break_verdicts.merge`: a verdict checked again with the same reading is not
+        // written again, a different reading is the next revision. The content is every column but
+        // the key and the lineage (`verdict_id`, `source_revision`, `ingested_at_ns`, `revision`,
+        // `supersedes`). The key's session names the partition, so this per-partition merge is the
+        // job's cross-partition one.
+        "break_verdicts" => Spec {
+            logical: &["market", "instrument_id", "session_date"],
+            order: Order::Arrival,
+            compare: Compare::Columns(&[
+                "ticker",
+                "id_resolved_at",
+                "verdict",
+                "evidence_url",
+                "evidence_kind",
+                "evidence_summary",
+                "confidence",
+                "checker",
+                "notes",
+                "source_id",
+                "checked_at_ns",
+                "available_at_ns",
+            ]),
+            reset_new: false,
+            held: None,
+            coarser: false,
+            refuse_restatement: false,
+            id: IdKind::VolumeProfile,
+            id_column: "verdict_id",
+            sort: &["session_date", "instrument_id", "revision"],
+        },
         "sec_fetch_receipts" | "dart_list_receipts" => Spec {
             logical: &["receipt_id"],
             order: Order::Arrival,
@@ -250,8 +280,8 @@ fn spec_of(dataset: &str) -> PyResult<Spec> {
         other => {
             return Err(PyValueError::new_err(format!(
                 "rows_snapshot_commit 은 {other} 의 병합 규칙을 갖지 않는다 (relations|fundamentals|\
-                 daily_values|investor_flows|volume_profiles|regular_session_values|sec_fetch_receipts|\
-                 dart_list_receipts)"
+                 daily_values|investor_flows|volume_profiles|regular_session_values|break_verdicts|\
+                 sec_fetch_receipts|dart_list_receipts)"
             )));
         }
     };
