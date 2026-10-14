@@ -98,6 +98,8 @@ pub(in crate::composition::manage) struct PlaybookFacts {
 
 /// What a bar's arms read beyond the lot (module doc, observe).
 pub(in crate::composition::manage) struct BarFacts {
+    /// The bar is in the manage window and actionable: the early exits may read it (S22, S23).
+    pub(super) judgeable: bool,
     /// The close is in the `X` focus zone, or the package watches no focus (the anticipatory
     /// stop may read it).
     pub(super) x_focus: bool,
@@ -596,6 +598,7 @@ pub(in crate::composition::manage) fn bar_tick(
     });
     let is_playbook = playbook.is_some();
     let facts = BarFacts {
+        judgeable: judge.session_ok && actionable(quality),
         x_focus,
         forecast,
         ladder: ladder.map(|(facts, _)| facts),

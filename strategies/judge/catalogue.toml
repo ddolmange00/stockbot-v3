@@ -382,6 +382,13 @@ owner = "8f"
 note = "kernel stock_data::confirm::failed_breakout == Confirmed"
 
 [[predicate]]
+name = "bar_judgeable"
+unknown = "skip"
+protective_skip_basis = "a bar outside the manage window, or one no decision may read, is not judged for the early exits - bar_step evaluated the failed breakout and the anticipatory stop only under session_ok and an actionable quality (S22, S23); the stop breach is x3's on every bar"
+owner = "de"
+note = "the bar is in the manage window and of a quality a decision may read (bar_step's judge.session_ok && actionable(quality), the guard of S22 / S23); false off a bar"
+
+[[predicate]]
 name = "failed_breakout_applies"
 unknown = "skip"
 protective_skip_basis = "without an invalidation model or a frozen breakout mark there is no failed-breakout judgement at all (bar_step S22 today)"

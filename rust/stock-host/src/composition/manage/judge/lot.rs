@@ -243,6 +243,7 @@ impl Family for LotCtx<'_> {
                 Ok(c.package.invalidation.is_some()
                     && c.lot.memory.breakout.is_some_and(|mark| mark.bar.is_some()))
             }),
+            "bar_judgeable" => truth(|c, _| Ok(c.bar()?.judgeable)),
             "x_focus" => truth(|c, _| Ok(c.bar()?.x_focus)),
             "x_known" => truth(|c, _| Ok(c.lot.memory.entry_structure_lo.is_some())),
             "below_streak_ge_confirm" => {

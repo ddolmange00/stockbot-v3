@@ -56,7 +56,7 @@ code = "PROTECTIVE_STOP"
 id = "x4"
 protective = true
 event = "bar"
-when = "failed_breakout_applies AND breakout_failed"
+when = "bar_judgeable AND failed_breakout_applies AND breakout_failed"
 do = ["sell.protective"]
 code = "FAILED_BREAKOUT"
 
@@ -67,7 +67,7 @@ id = "x5"
 independent = true
 state = ["Holding", "StarterExitWanted"]
 event = "bar"
-when = "NOT playbook_lot AND x_focus AND x_known AND below_streak_ge_confirm AND rvol_session_ge_anticipatory_min"
+when = "bar_judgeable AND NOT playbook_lot AND x_focus AND x_known AND below_streak_ge_confirm AND rvol_session_ge_anticipatory_min"
 do = ["sell.discretionary(THESIS_INVALIDATED)"]
 code = "ANTICIPATORY_STOP"
 
