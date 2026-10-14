@@ -460,10 +460,9 @@ use stock_strategy::registry::policy::{
 };
 use stock_strategy::registry::store::ActiveSet;
 use stock_strategy::swing_ladder::{
-    ApproachSide, InvalidationLadderInput, LadderGeometry, LadderRefusal, ProfileLadderInput,
-    SETUP_LADDER_PAIRS, SetupLadderInput, StarterGrade, StarterLadderInput, decide_starter_band,
-    main_leg_qty, plan_invalidation_ladder, plan_profile_ladder_on, plan_setup_ladder_on,
-    plan_starter_ladder,
+    InvalidationLadderInput, LadderGeometry, LadderRefusal, ProfileLadderInput, SETUP_LADDER_PAIRS,
+    SetupLadderInput, StarterGrade, StarterLadderInput, main_leg_qty, plan_invalidation_ladder,
+    plan_profile_ladder_on, plan_setup_ladder_on, plan_starter_ladder,
 };
 
 use super::disclosure::DisclosureGate;
@@ -2193,13 +2192,25 @@ pub fn plan(
     let mut outcomes = Vec::with_capacity(prepared.len());
     for entry in &prepared {
         // The gate table, then the sizing (module doc, "The table decides").
-        let outcome = gate::decide(entry, input, gates, base, &claimed, true)?;
-        if let Outcome::Request(_) = &outcome {
-            claimed.insert(
-                entry.instrument.as_str().to_string(),
-                entry.draft.candidate_id.clone(),
-            );
-        }
+        let request = gate::Request {
+            entry,
+            input,
+            claimed: &claimed,
+            kind: gate::Kind::Trigger,
+            standing: standing(entry, input.candidates, account, now),
+        };
+        let outcome = match gate::decide(request, gates, |usable, card| {
+            trigger_size(entry, usable, input, base, card)
+        })? {
+            gate::Decided::Sized(sized) => {
+                claimed.insert(
+                    entry.instrument.as_str().to_string(),
+                    entry.draft.candidate_id.clone(),
+                );
+                Outcome::Request(Box::new(sized))
+            }
+            gate::Decided::Stopped(outcome) => outcome,
+        };
         outcomes.push(outcome);
     }
 
@@ -2758,6 +2769,12 @@ const STALE_DRAFT: &str = "STALE_DRAFT";
 const ALREADY_ORDERED: &str = "ALREADY_ORDERED";
 /// A draft whose scenario expired (`g0c`).
 const EXPIRED_DRAFT: &str = "EXPIRED_DRAFT";
+/// A starter whose record is not a starter's to take (`g0s1`, [`starter_standing`]).
+const STARTER_STALE: &str = "STARTER_STALE";
+/// A starter outside its band (`g0s2`, `decide_starter_band`).
+const STARTER_INELIGIBLE: &str = "STARTER_INELIGIBLE";
+/// A starter refused at a gate: the record's reason and condition follow.
+const STARTER_REFUSED: &str = "STARTER_REFUSED";
 
 /// Whether the candidate's record is still the draft's trigger; `None` = it
 /// is, and the intent is not registered: plan it.
@@ -2987,12 +3004,51 @@ pub(crate) fn judge_one(
 ) -> Result<Result<Sized, Refusal>, PlanError> {
     let base = batch_checks(input)?;
     let entry = prepare(draft, input, seq)?;
-    match gate::decide(&entry, input, gates, base, claimed, false)? {
-        Outcome::Request(sized) => Ok(Ok(*sized)),
-        Outcome::Refused(refusal) | Outcome::Defect(refusal, _) => Ok(Err(refusal)),
-        Outcome::Skip(..) | Outcome::Registered | Outcome::Held(_) => Err(internal(
+    let request = gate::Request {
+        entry: &entry,
+        input,
+        claimed,
+        kind: gate::Kind::Trigger,
+        standing: None,
+    };
+    match gate::decide(request, gates, |usable, card| {
+        trigger_size(&entry, usable, input, base, card)
+    })? {
+        gate::Decided::Sized(sized) => Ok(Ok(sized)),
+        gate::Decided::Stopped(Outcome::Refused(refusal) | Outcome::Defect(refusal, _)) => {
+            Ok(Err(refusal))
+        }
+        gate::Decided::Stopped(
+            Outcome::Skip(..) | Outcome::Registered | Outcome::Held(_) | Outcome::Request(_),
+        ) => Err(internal(
             "a preview reads no standing and holds nothing, yet its draft was skipped or held",
         )),
+    }
+}
+
+/// Gates 4–5 of a trigger the gate rows passed (module doc, "Sizing"): a
+/// `RISK_BASED` draft by [`size`] with its playbook `card`, a `TARGET_WEIGHT`
+/// one by [`size_tranche_one`].
+fn trigger_size(
+    entry: &Prepared<'_>,
+    usable: &Usable<'_>,
+    input: &PlanInput<'_>,
+    base: i64,
+    card: Option<&PlaybookCard>,
+) -> Judged {
+    match usable.sizing {
+        Sizing::Risk { risk_bp } => {
+            let stop = entry
+                .draft
+                .scenario
+                .coordinates()
+                .stop()
+                .ok_or_else(|| internal("a RISK_BASED draft passed gate 3 without a stop"))?;
+            size(entry, usable, input, base, stop, risk_bp, card)
+        }
+        Sizing::TargetWeight { target_weight_bps } => {
+            size_tranche_one(entry, usable, input, base, target_weight_bps)
+        }
     }
 }
 
@@ -3254,35 +3310,6 @@ fn vi_refusal(
             NoTradeReason::SafetyDeny,
             hold.condition(now),
         )),
-    }
-}
-
-/// Gate 3's instrument rows of a starter: the checks a trigger's gate rows
-/// word from, in the gate table's order (until S6 E4b puts the starters on
-/// the table). `Ok` is the scenario's stop — required of `RISK_BASED`, absent
-/// from ACCUMULATE (§7-2 "stop 이 없으므로").
-fn instrument_gate(
-    entry: &Prepared<'_>,
-    usable: &Usable<'_>,
-    input: &PlanInput<'_>,
-    claimed: &BTreeMap<String, CandidateId>,
-) -> Result<Option<Price>, Refusal> {
-    let now = input.at.decision_at_ns();
-    let (account, facts) = (input.account, usable.facts);
-    let refused = session_refusal(entry, facts, now)
-        .or_else(|| truth_refusal(entry, account, now))
-        .or_else(|| held_refusal(entry, account))
-        .or_else(|| working_refusal(entry, account))
-        .or_else(|| taken_refusal(entry, claimed))
-        .or_else(|| stop_refusal(entry, usable))
-        .or_else(|| disclosure_refusal(entry, facts))
-        .or_else(|| designation_refusal(entry, facts, input.mode))
-        .or_else(|| event_refusal(facts, now))
-        .or_else(|| quote_refusal(facts, input, now))
-        .or_else(|| vi_refusal(entry, facts, input.mode, now));
-    match refused {
-        Some(refusal) => Err(refusal),
-        None => Ok(entry.draft.scenario.coordinates().stop()),
     }
 }
 
@@ -4871,6 +4898,10 @@ pub struct StarterDraft {
     pub draft: EntryIntentDraft,
     /// The observed price the starter decision read, on the price grid.
     pub price: Price,
+    /// That print's quality, as the view stated it (the feature layer's decision price).
+    pub price_quality: Quality,
+    /// That print's instant (its fact's `occurred_at_ns`), UTC ns.
+    pub price_at_ns: i64,
     /// Support levels below the price (raw, price scale) — today the key
     /// levels' `build_structures_below`; the ladder kernel takes any list.
     pub supports_below: Vec<i128>,
@@ -5054,6 +5085,9 @@ pub struct StarterBatch {
     /// Starters not planned, and why: ineligible (`STARTER_INELIGIBLE`), or
     /// refused at a gate (`STARTER_REFUSED`, the gate's reason and condition).
     pub skipped: Vec<SkippedDraft>,
+    /// The starters a defect of the gate refused (`PlanBatch::defects`): each
+    /// also skipped `STARTER_REFUSED`.
+    pub defects: Vec<(CandidateId, &'static str, String)>,
 }
 
 /// What a sized starter adds to a [`Sized`] request.
@@ -5074,7 +5108,8 @@ struct StarterSized {
 ///
 /// * the candidate is open, `WATCH` or `ARMED` on the starter's scenario,
 ///   before its expiry, and has had no starter ([`StarterInput::started`]);
-/// * [`decide_starter_band`] at [`starter_band_bp`] (정민님 2026-10-13 decision h: the
+/// * `swing_ladder::decide_starter_band` at [`starter_band_bp`] — the gate table's `g0s2`, the
+///   feature layer's `in_starter_band` (정민님 2026-10-13 decision h: the
 ///   starter's definition is the score card — [`below_threshold`] in sizing — and this band;
 ///   its confirmation the socket print the runner's draft read): below the trigger within the
 ///   draft's own chase cap. The §3-3 grade and the source are stamped on the
@@ -5092,8 +5127,14 @@ struct StarterSized {
 /// One arbitration over the granted requests on the account's snapshot, held
 /// to `frame_budget`. A refusal writes no no-trade row and moves no candidate
 /// — the candidate keeps waiting for its trigger; it is reported in
-/// [`StarterBatch::skipped`].
-pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterBatch, PlanError> {
+/// [`StarterBatch::skipped`]. The gates are the gate table's starter rows
+/// (`gates`, `gate`: `g0s1`, `g0s2`, then a trigger's own, the starters'
+/// `claimed` the batch's own).
+pub fn plan_starters(
+    input: &StarterInput<'_>,
+    gates: &GateInput<'_>,
+    seq: &mut u64,
+) -> Result<StarterBatch, PlanError> {
     let StarterInput {
         starters,
         candidates,
@@ -5161,10 +5202,6 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
     let mut claimed: BTreeMap<String, CandidateId> = BTreeMap::new();
     let mut sized: Vec<(usize, StarterSized)> = Vec::new();
     for (index, (starter, entry)) in prepared.iter().enumerate() {
-        if let Some(why) = starter_standing(entry, candidates, account, started, now) {
-            skip(&mut batch, entry, "STARTER_STALE", why);
-            continue;
-        }
         let candidate = &entry.draft.candidate_id;
         let family = entry
             .usable
@@ -5179,77 +5216,56 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
             .map_or(0, |member| {
                 starter_band_bp(&member.verified.compiled.frozen.ir, candidate, family)
             });
-        let decision = decide_starter_band(
-            i128::from(starter.price.raw()),
-            i128::from(entry.draft.scenario.coordinates().entry().raw()),
-            ApproachSide::Below,
-            band_bp,
-        );
-        if !decision.eligible {
-            skip(
-                &mut batch,
-                entry,
-                "STARTER_INELIGIBLE",
-                decision.reason.to_owned(),
-            );
-            continue;
-        }
-        if let Some(condition) = account.block().or_else(|| {
-            account.scope_block(
-                entry.draft.pin.management_owner_strategy(),
-                entry.instrument.as_str(),
-            )
-        }) {
-            skip(
-                &mut batch,
-                entry,
-                "STARTER_REFUSED",
-                format!("SAFETY_DENY: {condition}"),
-            );
-            continue;
-        }
-        let usable = match &entry.usable {
-            Ok(usable) => usable,
-            Err(unusable) => {
-                skip(
-                    &mut batch,
-                    entry,
-                    "STARTER_REFUSED",
-                    describe(&unusable.refusal),
-                );
-                continue;
-            }
+        let request = gate::Request {
+            entry,
+            input: &plan_input,
+            claimed: &claimed,
+            kind: gate::Kind::Starter { starter, band_bp },
+            standing: starter_standing(entry, candidates, account, started, now).map(|why| {
+                Standing::Skip(SkippedDraft {
+                    candidate: candidate.clone(),
+                    code: STARTER_STALE,
+                    detail: why,
+                })
+            }),
         };
-        let Sizing::Risk { risk_bp } = usable.sizing else {
-            skip(
-                &mut batch,
-                entry,
-                "STARTER_REFUSED",
-                "SAFETY_DENY: a starter is RISK_BASED".to_owned(),
-            );
-            continue;
-        };
-        let stop = match instrument_gate(entry, usable, &plan_input, &claimed) {
-            Ok(Some(stop)) => stop,
-            Ok(None) => {
-                return Err(internal(
-                    "a RISK_BASED starter passed gate 3 without a stop",
-                ));
+        let decided = gate::decide(request, gates, |usable, _| match usable.sizing {
+            Sizing::Risk { risk_bp } => {
+                let stop =
+                    entry.draft.scenario.coordinates().stop().ok_or_else(|| {
+                        internal("a RISK_BASED starter passed gate 3 without a stop")
+                    })?;
+                size_starter(entry, starter, usable, &plan_input, base, stop, risk_bp)
             }
-            Err(refusal) => {
-                skip(&mut batch, entry, "STARTER_REFUSED", describe(&refusal));
-                continue;
-            }
-        };
-        match size_starter(entry, starter, usable, &plan_input, base, stop, risk_bp)? {
-            Ok(result) => {
-                claimed.insert(
-                    entry.instrument.as_str().to_owned(),
-                    entry.draft.candidate_id.clone(),
-                );
+            // Unreachable from the runner (`plans_starter`): the tag's words, at the sizing.
+            Sizing::TargetWeight { .. } => Ok(Err(entry.refusal(
+                Gate::Size,
+                NoTradeReason::SafetyDeny,
+                "a starter is RISK_BASED".to_owned(),
+            ))),
+        })?;
+        match decided {
+            gate::Decided::Sized(result) => {
+                claimed.insert(entry.instrument.as_str().to_owned(), candidate.clone());
                 sized.push((index, result));
             }
-            Err(refusal) => skip(&mut batch, entry, "STARTER_REFUSED", describe(&refusal)),
+            gate::Decided::Stopped(Outcome::Skip(skipped, _)) => batch.skipped.push(skipped),
+            gate::Decided::Stopped(Outcome::Refused(refusal)) => {
+                skip(&mut batch, entry, STARTER_REFUSED, describe(&refusal));
+            }
+            gate::Decided::Stopped(Outcome::Defect(refusal, code)) => {
+                batch
+                    .defects
+                    .push((candidate.clone(), code, refusal.condition.clone()));
+                skip(&mut batch, entry, STARTER_REFUSED, describe(&refusal));
+            }
+            gate::Decided::Stopped(
+                Outcome::Registered | Outcome::Held(_) | Outcome::Request(_),
+            ) => {
+                return Err(internal(
+                    "a starter's gate registered, held or requested it",
+                ));
+            }
         }
     }
 
@@ -5285,7 +5301,7 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
             skip(
                 &mut batch,
                 entry,
-                "STARTER_REFUSED",
+                STARTER_REFUSED,
                 format!(
                     "SAFETY_DENY: OUTBOX_BACKPRESSURE: the outbox takes {frame_budget} more intents this tick"
                 ),
@@ -5312,7 +5328,7 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
             skip(
                 &mut batch,
                 entry,
-                "STARTER_REFUSED",
+                STARTER_REFUSED,
                 format!("CAPITAL_DENY: {}", denial.code()),
             );
             continue;

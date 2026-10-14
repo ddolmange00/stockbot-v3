@@ -2110,7 +2110,7 @@ note = "a trigger request of the same instrument is in this tick's batch (A7: on
 name = "instrument_claimed_earlier"
 unknown = "skip"
 owner = "de"
-note = "a request earlier in the capital order passed the gate on the same instrument (one position per instrument whatever pair or package, STR-31 2-1; plan.rs claimed)"
+note = "a request earlier in the capital order of its own side's batch passed the gate on the same instrument - a trigger's among the triggers, a starter's among the starters (one position per instrument whatever pair or package, STR-31 2-1; plan.rs claimed, plan_starters' own, the tag's gate 3); a starter against a trigger of the tick is the arbitration's a0"
 
 [[predicate]]
 name = "beyond_frame_budget"

@@ -23,9 +23,10 @@
 # Not here: the reducer's dry run of a leg or main add and the free cash it then needs
 # (emit_add - the effector maps the reducer's refusal to the same codes: NoAddQuantity writes a
 # leg off or releases the main MAIN_NO_BUDGET, another refusal or an off-scale limit holds
-# ADD_REFUSED, short cash CASH_SHORT or a profile leg's smaller re-request); a starter's
-# INSTRUMENT_TAKEN against a trigger (the arbitration machine, A7 - a trigger's own is g12t, the
-# tag's gate 3); the request's evidence
+# ADD_REFUSED, short cash CASH_SHORT or a profile leg's smaller re-request); a starter against a
+# trigger of the tick (the arbitration machine's a0, A7 - an entry taken earlier in its own side's
+# batch is g12t, the tag's gate 3, a trigger's among the triggers, a starter's among the starters);
+# the request's evidence
 # stamps (spread_unobserved, vi_unobserved, designation_unobserved, rr_below_floor,
 # spread_above_cap - the effector writes them on the request's link). A pyramid that reaches
 # g19w or passes fires the ladder's pyramid_armed (its plan leaves first).
@@ -42,7 +43,7 @@
 
 [table]
 machine = "gate"
-version = "gate.2026-10-14.2"
+version = "gate.2026-10-14.3"
 events = ["request", "entry_rejected"]
 params = ["market_stale_ns"]
 classes = ["class_protective", "class_discretionary", "class_reduce", "class_raise", "class_add", "class_pyramid", "class_entry", "class_starter"]
@@ -415,8 +416,8 @@ next = "Requested"
 do = ["record(TRUTH_NOT_FRESH)"]
 code = "TRUTH_NOT_FRESH"
 
-# ── 12 the instrument (E; a trigger taken earlier this tick here - the tag's gate 3 - a starter's
-# against a trigger the arbitration's a1) ───────────────────────────────────────
+# ── 12 the instrument (E; taken earlier in its own side's batch here - the tag's gate 3 - a
+# starter against a trigger the arbitration's a0) ───────────────────────────────
 
 [[row]]
 id = "g12a"
@@ -437,7 +438,7 @@ code = "INSTRUMENT_WORKING"
 [[row]]
 id = "g12t"
 event = "request"
-when = "class_entry AND NOT class_starter AND instrument_claimed_earlier"
+when = "class_entry AND instrument_claimed_earlier"
 next = "Requested"
 do = ["record(INSTRUMENT_TAKEN)"]
 code = "INSTRUMENT_TAKEN"
