@@ -17,7 +17,6 @@ from stockbot.shared.contracts.company_analysis import (
     CompanyAnalysisContractError,
     FinancialFlowReceipt,
     FinancialPeriod,
-    compute_valuation,
     prior_year_match,
 )
 from stockbot.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
@@ -174,17 +173,15 @@ def test_mutated_source_or_derived_receipts_are_rejected(change):
         FinancialFlowReceipt.from_dict(proof)
 
 
-def test_valuation_does_not_reintroduce_a_rejected_annual_cash_interest_ratio():
-    from tests.unit.test_company_analysis import _analysis, _completed
-
+def test_a_rejected_annual_cash_interest_ratio_stays_out_of_the_period():
+    """The producer's exact-duration guard leaves the ratio out; stage 1's valuation keeps a SEC
+    period's own value only and does not rebuild it from operating profit over interest paid
+    (Rust read::document — the Python valuation producer is gone, lead 6e 2026-10-14)."""
     analysis = flow_case("annual-duration-mismatch")
     annual = next(row for row in analysis.financial_periods if row.fiscal_year == 2025 and row.period_type == "ANNUAL")
     assert annual.operating_profit == 135e9 and annual.interest_paid == 8e9
     assert annual.interest_coverage is None
-    price = _completed(
-        replace(_analysis().market_snapshot, price_currency="USD"), market_code="US",
-    )
-    assert compute_valuation(price, (annual,)).interest_coverage is None
+    assert annual.flow_receipt is not None
 
 
 def test_new_receipt_preserves_legacy_financial_comparison_bytes():

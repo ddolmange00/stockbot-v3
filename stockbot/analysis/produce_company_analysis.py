@@ -32,7 +32,6 @@ from stockbot.shared.contracts.company_analysis import (
     ShortInterestSnapshot,
     SupplySnapshot,
     UpcomingEarningsEvent,
-    ValuationSnapshot,
 )
 from stockbot.shared.contracts.instrument_evidence import (
     EvidenceHealth,
@@ -314,12 +313,6 @@ def produce_company_analysis(
     us_research_loader: UsResearchLoader | None = None,
     benchmark_label: str | None = None,
     benchmark_closes: dict[str, float] | None = None,
-    valuation_builder: (
-        Callable[
-            [MarketSnapshot | None, tuple[FinancialPeriod, ...]], ValuationSnapshot | None
-        ]
-        | None
-    ) = None,
     concurrent_sections: bool = False,
 ) -> CompanyAnalysis:
     """Fetch configured sections once, isolate operational failures, and atomically save.
@@ -602,7 +595,6 @@ def produce_company_analysis(
         us_research=us_research,
         benchmark_label=benchmark_label,
         benchmark_closes=benchmark_closes,
-        valuation_builder=valuation_builder,
     )
     store.save(analysis)
     return analysis

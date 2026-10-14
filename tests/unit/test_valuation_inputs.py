@@ -39,11 +39,21 @@ def test_rejected_native_numbers_remain_none_in_typed_valuation(document):
     assert value.to_dict()["input_receipt"] == document["valuation"]["input_receipt"]
 
 
-def test_unretained_share_kind_is_not_accepted_as_a_verified_typed_basis():
-    # Native reference.v1 retains the actual source/count but lost its share-kind metadata.
-    # Do not weaken COMMON/WEIGHTED/OUTSTANDING invariants to make the full view parse.
+def test_unretained_share_kind_stays_the_source_id_never_a_typed_basis():
+    # Native reference.v1 retains the actual source/count but lost its share-kind metadata. Stage 1
+    # then states the source id as the basis — Rust valuation_inputs::bps_denominator accepts it
+    # only with shares_basis_state NOT_PRESERVED_BY_REFERENCE_V1 (the one check of a receipt-backed
+    # denominator, lead 6e 2026-10-14). The contract reads it as that source id and never as a
+    # COMMON/WEIGHTED/OUTSTANDING kind; a valuation without a receipt still needs a declared kind.
+    value = ValuationSnapshot.from_dict(DOCUMENTS[0]["valuation"])
+    node = value.input_receipt.value()["metrics"]["bps"]["inputs"][1]
+    assert node.get("shares_basis") is None
+    assert node["shares_basis_state"] == "NOT_PRESERVED_BY_REFERENCE_V1"
+    assert value.shares_basis == node["source_id"]
+    assert value.shares_basis not in {"COMMON_LISTED", "SEC_DILUTED_WAVG", "SEC_COMMON_OUTSTANDING"}
+    legacy = {k: v for k, v in DOCUMENTS[0]["valuation"].items() if k != "input_receipt"}
     with pytest.raises(CompanyAnalysisContractError, match="shares_basis"):
-        ValuationSnapshot.from_dict(DOCUMENTS[0]["valuation"])
+        ValuationSnapshot.from_dict(legacy)
 
 
 @pytest.mark.parametrize("change", ["hash", "source", "projection", "state", "bool"])

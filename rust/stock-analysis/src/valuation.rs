@@ -17,8 +17,8 @@
 //! zero.
 //!
 //! **The multiples' basis** ([`basis`], G4 2026-10-14): what PER, PBR and PSR divide — one definition
-//! that stage 1 (`compute`), the deep analysis (`stockcore.valuation_basis`), the report and the
-//! desk all read, each figure named with its period:
+//! that stage 1 (`compute`, the one producer of the valuation numbers), the report and the desk
+//! all read, each figure named with its period:
 //!
 //! | figure | definition |
 //! |---|---|

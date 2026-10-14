@@ -27,13 +27,16 @@
 //!   reaches is read as before the switch — the stored bars after the last stored KR break,
 //!   bit for bit; a US one whole. The cut date and ratio are columns, so a short window is
 //!   never presented as a whole one.
-//! * **Valuation.** KR: PER = market cap ÷ latest annual net income (`ProfitLoss`, incl.
-//!   non-controlling), PBR = market cap ÷ latest balance-sheet total equity; market cap =
-//!   close × KRX listed shares when both are known. Without statements the KIS master's
-//!   annualized E/P and back-solved B/P are inverted and labelled as such. US: PER = close ÷
-//!   latest annual EPS (`compute_valuation`'s rule), PBR = close ÷ (SEC latest equity ÷ shares);
-//!   without periods the SEC compact TTM net income and equity against the screener market cap.
-//!   Every value carries its `*_basis`; a non-positive denominator gives no value.
+//! * **Valuation** — the one producer of the valuation numbers (G4; lead 6e 2026-10-14: the deep
+//!   analysis writes none, the desk, the scores and the report read stage 1's through
+//!   `read::merge_deep`): [`crate::valuation::basis`] — PER = last completed close ÷ the TTM EPS of
+//!   the full statements, else the latest fiscal year's EPS; PBR = close ÷ BPS, the controlling
+//!   equity over the listed shares less the treasury count (KR) where the statements state them,
+//!   else the latest balance sheet's equity over the listed shares. Without periods the KIS
+//!   master's annualized E/P and back-solved B/P (KR) or the SEC compact TTM net income and book
+//!   against the screener market cap (US) stand, labelled as such. Every value carries its
+//!   `*_basis` and its original inputs ([`crate::valuation_inputs`]); a non-positive denominator
+//!   gives no value.
 //! * **Indicators** are the `stock_data` kernels the chart route and the Python producer use.
 //!   Supply zones and the value area are Python-only producers and are not computed here.
 
