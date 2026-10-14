@@ -11,6 +11,7 @@ use chrono::NaiveDate;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
+use stock_domain::quality::Quality;
 
 /// One subject of a tick: a held lot or a candidate, of one instrument.
 #[derive(Clone, Debug, PartialEq)]
@@ -95,11 +96,17 @@ pub struct SubjectAnchors {
     /// The entry's cushion `X − H`, raw at the price's scale (the zone machine's, else the entry
     /// structure low less the initial stop) — distinct from [`SubjectAnchors::scenario_atr`].
     pub cushion: Option<i64>,
-    /// PB-MOM: the low of the M1 bar the entry filled in (before it is frozen, the value now).
+    /// PB-MOM: the low of the M1 bar the entry filled in, as frozen (`None` before it is — the
+    /// `fill_bar_low` column is the value now).
     pub entry_bar_low: Option<Price>,
-    /// PB-EVT: the gap's midpoint `(prior close + gap open) / 2` (before it is frozen, the value
-    /// now).
+    /// PB-EVT: the gap's midpoint `(prior close + gap open) / 2`, as frozen (`None` before it is —
+    /// the `gap_midpoint` column is the value now).
     pub gap_mid: Option<Price>,
+    /// The price the decision event carries and its quality: a trade print's price, a completed
+    /// bar's close at the worse of its capability's and its own quality, an extended session's
+    /// low — one per event, so the host states it per subject (`mark`, `mark_raw`,
+    /// `mark_actionable`).
+    pub decision_price: Option<(Price, Quality)>,
     /// The setup rule the scenario stands on.
     pub rule: Option<String>,
     /// The scenario's confirmation timeframe.

@@ -7,6 +7,7 @@
 //! design §8).
 
 pub(crate) mod invalid;
+mod price;
 mod session;
 mod volatility;
 pub mod volume;
@@ -74,6 +75,10 @@ impl<'a> Ctx<'a> {
 /// The cells of column `name` over `subjects`; `None` when its family is not built yet.
 pub(crate) fn make(name: &str, ctx: &Ctx<'_>, subjects: &[Subject]) -> Option<Vec<Cell>> {
     let one: fn(&Ctx<'_>, usize, &Subject) -> Cell = match name {
+        "mark" => price::mark,
+        "mark_raw" => price::mark_raw,
+        "mark_actionable" => price::mark_actionable,
+        "d1_close" => price::d1_close,
         "atr_14" => volatility::atr_14,
         "vwap_turnover_session" => session::vwap_turnover_session,
         "tick_rvol" => session::tick_rvol,
