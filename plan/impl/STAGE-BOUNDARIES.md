@@ -102,6 +102,17 @@ stock-host     → 위 전부 (스케줄러·입출력·영속만)
 | J-S6-6 | 같은 체결가에서 시작 lot 무효화 매도(x6)·EXIT_BY_AVG 재시도(x8)가 사다리 철회(withdraw_losing_add·withdraw_held_entry)보다 먼저 판단. 매도가 진행 중 매수를 회수하는 결과는 같음 | 기계별 판단 → compose 순서 |
 | J-S6-7 | 조건이 바뀐 재발행 물러남을 lot 의 첫 보호 요청에서 해제(태그 = 앞 관문 통과 때만). 해제 조건은 같음 | backoff_holds 를 관문 입력으로 미리 읽음 |
 
+| F-1 | 입력 없음 → U + `INPUT_*` 원인(무효 조건 9·fill_bar_low·gap_midpoint·mark 3종·VWAP·RVOL·시장 사건 나이). 태그 = 조용히 거짓 | AGENTS §3·10-13 원인 명시 · [기록] 단 조건이 긍정형으로만 쓰일 때 — 부정형(`NOT cond`) 행은 태그에서 거짓→발화, 새로는 U→건너뜀이라 결정 열이 바뀜(de 전수 확인) |
+| F-2 | 창 부족 → 거짓 대신 U `FEATURE_WARMUP{have,need}`(P3 M15 2개 미만·R2 3세션 미만·M2·E2 체결 후 봉 없음) | 술어 표 §0 · [기록] |
+| F-3 | B2·M2 조건이 수준 입력 없이도 참, 수준(brk_b2_raise·entry_bar_low)만 U. 태그 = 수준 없으면 조건 자체 없음 | 값 = 특징 층, 수준 = 판단 층 · [결정 가능: cushion·체결 M1 봉 없는 lot] 수준 U 인 올림 행이 `_taken` 기억을 남기지 않아야 태그와 같음(de 확인) |
+| F-4 | mark·close_window_print·ext_low_session 의 거친 척도 값을 시장 척도로 올려 읽음. 태그 = lot 척도와 다르면 off_grid | MarketId::price_scale(올림만) · [결정 이론상] 태그 시세·봉 읽기도 이미 올려 읽어 off_grid 경로 없음 — 재생 off_grid 기록 0 이면 차이 0 |
+| F-5 | truth_state 창 판정 시각 = 공급 as_of. 태그 = capital view 를 읽은 커밋 시각(틱당 1회) | 공급은 as_of 하나 · de S6 이 as_of = 그 커밋 시각으로 넘김 → 차이 없음 |
+| F-6 | ext_low 분봉 = Sources 에 들어온 분봉을 as_of 까지. 태그 = 30초 재읽기 북(EXTENDED_REFRESH_NS)이라 최근 30초 커밋분이 빠질 수 있음 | **리드 결정: 도착 즉시 반영**(정민님 '판단 지연 0') — 연장 분봉이 스트림으로 오면 커밋 때 Sources 갱신, 연장 이탈 보호 매도가 최대 30초 빨라짐 [결정 — 보호 쪽으로만]. lake 재읽기만 가능하면 30초 북 유지(차이 없음) — de 가 어느 쪽인지 적음 |
+| V9 | vwap_turnover_session = 가격 척도 + 소수 6자리 Fixed(태그 f64 몫) | [결정 이론상] 종가가 VWAP 의 1e-6 틱 안쪽일 때만 M2 가 갈림 |
+| V11 | ema20_d1 늘 계산(태그 = 불타기 분기 안에서만), 값은 같음 | [기록] OverheatUnknown 등 기록 시점만 |
+| V10 | 연장 세션 판정은 아직 host 벽시계 판정 그대로 — 달력이 특징 층으로 올 때 적용 | 지금은 차이 없음 |
+
+- 차이 아님(8f 확인): VI 첫 CLEAR 60초 RESUMING(태그 vi_state_at·vi_hold 그대로) · d1_close 시장 척도(태그 lot 척도 = price_scale) · 재생 면제 quote·designation·vi(g15e1·g15p·g16e3·63c59ca06) · quote_state 5코드(runner 3상태의 세분).
 - **재생 비교의 열 구분**: 결정 열(주문 방향·수량·지정가·세션, 손절선, 불타기, 청산, 시한 무장, lot 상태) vs 기록 열(보류·거절 사유 코드와 그 시점). J-S6-* 와 '기록만 늘어남'·관문 합침은 기록 열 차이만 설명한다 — 결정 열 차이를 이 줄들로 설명하면 안 된다(J-S6-2 의 lot 상태 EXITING→OPEN 은 예외로 명시).
 - de 가 S6 에서 고친 표 초안 결함 3건(③ 0주·청산 중 lot 시한 무장, LIVE-12 의심 시세 때 ③·대체 매도, 세션 닫힘 vs 자료 불량 순서)은 태그대로 되돌린 것 — 재생 차이 없음.
 - designation: 63c59ca06 designation_unknown = UNKNOWN ∨ NO_SOURCE ∨ NO_OBSERVATION, designation_unobserved = NO_SOURCE ∨ NO_OBSERVATION(옛 DesignationGate::Unknown{observed:false}), g13d·g13ed 재생 면제 = plan.rs gate 3·runner 불타기 차단과 같음 — 차이 없음.
