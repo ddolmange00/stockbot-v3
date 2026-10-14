@@ -332,6 +332,89 @@ impl KrFlowBook {
     }
 }
 
+impl KrFlowBook {
+    /// What the book answers of `ticker` at `at_ns` in the feature layer's shape
+    /// ([`stock_features::KrFlows`], FEAT-SCORE-READINGS design §11 ①): the investor window's
+    /// newest covered session and the ticker's cell of it, the four feature rows as `inputs`
+    /// answers them (each with its row's `ts`), and every margin point read of it (each with its
+    /// receipt) — or the state that holds none. What the rows make of them is the layer's
+    /// (`stock_features::kr_flow`).
+    pub fn flows(&self, ticker: &str, inputs: &LakeInputs, at_ns: i64) -> stock_features::KrFlows {
+        use stock_features::{InvestorCell, InvestorFlow, MarginBalances};
+        let investor = match &self.held {
+            None => match (&self.root, &self.error) {
+                (None, _) => InvestorFlow::NoLake,
+                (_, Some(why)) => InvestorFlow::Unreadable(why.clone()),
+                _ => InvestorFlow::NotRead,
+            },
+            Some(held) => match held.window.complete_through() {
+                None => InvestorFlow::NotPublished {
+                    sessions: held.window.sessions.clone(),
+                },
+                Some(session) => {
+                    let cell = held
+                        .window
+                        .sessions
+                        .iter()
+                        .position(|s| *s == session)
+                        .and_then(|index| {
+                            held.window
+                                .cells
+                                .get(ticker)
+                                .and_then(|cells| cells.get(index))
+                        })
+                        .unwrap_or(&FlowCell::Unknown);
+                    let net = |flow: &FlowSession, group: &str| {
+                        flow.group(group).and_then(|group| group.net_value)
+                    };
+                    InvestorFlow::Session {
+                        session,
+                        cell: match cell {
+                            FlowCell::NoTrade => InvestorCell::NoTrade,
+                            FlowCell::Unknown => InvestorCell::Unknown,
+                            FlowCell::Flow(flow) => InvestorCell::Flow {
+                                foreign: net(flow, "foreign"),
+                                institution: net(flow, "institution"),
+                                individual: net(flow, "individual"),
+                            },
+                        },
+                    }
+                }
+            },
+        };
+        let margin = match &self.margin {
+            None => match (&self.root, &self.margin_error) {
+                (None, _) => MarginBalances::NoLake,
+                (_, Some(why)) => MarginBalances::Unreadable(why.clone()),
+                _ => MarginBalances::NotRead,
+            },
+            Some(held) => MarginBalances::Read {
+                sessions: held.sessions.clone(),
+                points: held
+                    .points
+                    .get(ticker)
+                    .into_iter()
+                    .flatten()
+                    .map(|point| stock_features::MarginPoint {
+                        deal_date: point.deal_date,
+                        revision: point.revision,
+                        available_ns: point.available_ns,
+                        balance_qty: point.balance_qty,
+                    })
+                    .collect(),
+            },
+        };
+        stock_features::KrFlows {
+            investor,
+            program_net: inputs.kr_feature(ticker, PROGRAM_NET_VALUE_FEATURE, at_ns),
+            program_traded: inputs.kr_feature(ticker, PROGRAM_TRADED_VALUE_FEATURE, at_ns),
+            short_qty: inputs.kr_feature(ticker, SHORT_QTY_FEATURE, at_ns),
+            short_volume: inputs.kr_feature(ticker, SHORT_VOLUME_FEATURE, at_ns),
+            margin,
+        }
+    }
+}
+
 /// `margin_balance_change_pct` of `ticker` at `at_ns` (module doc, "The rows", "Point in time").
 #[allow(clippy::cast_precision_loss)]
 fn margin_reading(ticker: &str, book: &KrFlowBook, at_ns: i64) -> Reading {

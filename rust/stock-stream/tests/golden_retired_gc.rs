@@ -317,3 +317,27 @@ fn without_an_authority_nothing_is_collected() {
     assert!(outcome.skipped.is_some(), "{outcome:?}");
     assert_eq!(generations(&lake, &parts[0]), [1, 2, 3]);
 }
+
+#[test]
+fn a_dataset_that_is_not_one_safe_component_is_refused_before_the_walk() {
+    let root = TempRoot::new("retired-gc-dataset");
+    let lake = root.path().join("lake");
+    std::fs::create_dir_all(&lake).expect("lake");
+    let outside = root.path().join("outside");
+    std::fs::create_dir_all(&outside).expect("outside");
+    let absolute = outside.display().to_string();
+    for bad in [
+        "..",
+        "../outside",
+        absolute.as_str(),
+        "bars/../..",
+        "",
+        r"a\b",
+    ] {
+        assert!(
+            retired_partitions(&lake, bad).is_err(),
+            "{bad:?} must be refused before any directory is listed"
+        );
+    }
+    assert!(retired_partitions(&lake, BARS_DATASET).is_ok());
+}

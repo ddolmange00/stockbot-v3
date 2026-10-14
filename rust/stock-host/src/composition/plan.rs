@@ -2829,14 +2829,7 @@ fn prepare<'a>(
     }
     // STR-32 §0-2: the playbook card, for a draft the planner can size.
     let card = match &usable {
-        Ok(usable) => card_of(
-            draft,
-            &compiled.frozen.ir,
-            input,
-            usable.facts,
-            sources,
-            now,
-        )?,
+        Ok(_) => card_of(draft, &compiled.frozen.ir, input, sources, now)?,
         Err(_) => None,
     };
     Ok(Prepared {
@@ -4338,9 +4331,11 @@ fn score_supply(draft: &EntryIntentDraft, facts: &InstrumentFacts) -> ScoreSuppl
 
 /// The draft's playbook score card (STR-32 §0-2): the feature layer's (`score_*`, one card a
 /// subject — the playbook its support's, else its pair's, PB-MOM for an intraday momentum
-/// package, a PB-BRK pair a D1 close confirmed on PB-BRK-PB's table; lead 6e F-8) over this
-/// host's [`ScoreSupply`]; `None` for a draft without a playbook, or one §0-2 has no table for
-/// (PB-RET, PB-EVT — the base risk).
+/// package, a PB-BRK pair a D1 close confirmed on PB-BRK-PB's table; lead 6e F-8) over the
+/// layer's score supply (`stock_features::score_supply`, FEAT-SCORE-READINGS design §11 ②) —
+/// read from the instrument's `sources` and the subject's anchors (`E` the entry, `H` the stop,
+/// the candidate's detection), the card's evidence from the same supply; `None` for a draft
+/// without a playbook, or one §0-2 has no table for (PB-RET, PB-EVT — the base risk).
 ///
 /// # Errors
 ///
@@ -4349,20 +4344,22 @@ fn card_of(
     draft: &EntryIntentDraft,
     ir: &NormalizedStrategyIr,
     input: &PlanInput<'_>,
-    facts: &InstrumentFacts,
     sources: &Sources,
     now: i64,
 ) -> Result<Option<PlaybookCard>, PlanError> {
-    let supply = score_supply(draft, facts);
     let candidate = &draft.candidate_id;
     let market = input.account.account.market();
     let coordinates = draft.scenario.coordinates();
-    let subject = Subject {
+    let sources = sources.subset(market, candidate.instrument_id());
+    let mut subject = Subject {
         market,
         instrument: candidate.instrument_id().to_owned(),
         session: None,
         anchors: SubjectAnchors {
             entry_e: Some(coordinates.entry()),
+            // `H`: the room to the next resistance in R, the half-width the zone at `E` is
+            // looked for in (`E` without one).
+            h: coordinates.stop(),
             // The candidate's detection: its record's creation (`after_breakout_now`); none
             // without the record, which keeps a PB-BRK pair on its own table.
             detected_ns: input
@@ -4377,9 +4374,11 @@ fn card_of(
             candidate.structural_scope(),
             Some(coordinates),
         )),
-        score: Some(supply.inputs.clone()),
+        score: None,
     };
-    let supplied = FeatureLayer::new(sources.subset(market, candidate.instrument_id()))
+    let supply = stock_features::score_supply(&sources, &subject, now);
+    subject.score = Some(supply.inputs.clone());
+    let supplied = FeatureLayer::new(sources)
         .supply(&["score_known"], &[subject], AsOf::at(now))
         .map_err(internal)?;
     let Some(card) = supplied
@@ -4457,15 +4456,20 @@ struct PlaybookCard {
 type StatedRecord = Result<f64, (&'static str, i64)>;
 
 impl PlaybookCard {
-    /// The feature layer's `card` with this host's evidence, the playbook-specific parts as the
-    /// card's playbook keeps them: which band `zone_hold_at_e` read for a table that reads it,
-    /// PB-BRK's sell depth for PB-BRK (`NOT_PB_BRK` for another).
-    fn of(card: ScoreCard, supply: ScoreSupply) -> PlaybookCard {
+    /// The feature layer's `card` with the evidence of its supply (each missing reading's cause
+    /// and number), the playbook-specific parts as the card's playbook keeps them: which band
+    /// `zone_hold_at_e` read for a table that reads it, PB-BRK's sell depth for PB-BRK
+    /// (`NOT_PB_BRK` for another — the supply does not know the card's playbook).
+    fn of(card: ScoreCard, supply: stock_features::ScoreSupply) -> PlaybookCard {
         let reads_hold =
             stock_strategy::playbook::score::table(card.playbook).is_some_and(|rows| {
                 rows.iter()
                     .any(|row| row.id == stock_strategy::playbook::score::ZONE_HOLD_AT_E)
             });
+        let causes = supply
+            .causes()
+            .map(|(id, why)| (id, (why.code, why.value)))
+            .collect();
         let records = supply
             .records
             .into_iter()
@@ -4473,13 +4477,13 @@ impl PlaybookCard {
                 if id == PIVOT_SELL_DEPTH && card.playbook != Playbook::Brk {
                     (id, scale, Err(("NOT_PB_BRK", 1)))
                 } else {
-                    (id, scale, reading)
+                    (id, scale, reading.map_err(|why| (why.code, why.value)))
                 }
             })
             .collect();
         PlaybookCard {
             card,
-            causes: supply.causes,
+            causes,
             regime: supply.regime,
             news_window: supply.news_window,
             rs_benchmark: supply.rs_benchmark,
@@ -5910,14 +5914,7 @@ fn prepare_starter<'a>(
     }
     // STR-32 §0-2: the playbook card, for a draft the planner can size.
     let card = match &usable {
-        Ok(usable) => card_of(
-            draft,
-            &compiled.frozen.ir,
-            input,
-            usable.facts,
-            sources,
-            now,
-        )?,
+        Ok(_) => card_of(draft, &compiled.frozen.ir, input, sources, now)?,
         Err(_) => None,
     };
     Ok(Prepared {

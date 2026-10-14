@@ -569,9 +569,17 @@ def us_collect(
     # 심층 분석 정본의 SEC 재무 기간(재고) — SEC 를 아직 받지 않은 종목의 기간으로 쓴다.
     fetched = {row[0] for row in conn.execute("SELECT symbol FROM sec_status WHERE status = 'OK'")}
     harvested = 0
-    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+    from stockbot.shared import analysis_lake
+    from stockbot.shared.paths import analysis_lake_dir
 
-    for symbol, text in CompanyAnalysisStore(data_root / "observe").texts("US"):
+    # A bucket's documents at a time (every current US document at once is 564 MB of text).
+    lake = analysis_lake_dir(data_root / "observe")
+    texts = (
+        item
+        for bucket in range(analysis_lake.deep_buckets())
+        for item in analysis_lake.deep_texts(lake, "US", bucket=bucket)
+    )
+    for symbol, text in texts:
         if symbol in fetched:
             continue
         try:
