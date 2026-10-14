@@ -118,6 +118,87 @@ pub struct Sources {
     pub pattern: Result<Value, Cause>,
 }
 
+/// What a build reads beyond the stored analysis and its filed periods (always read): every
+/// source for the report's bundle, only the requested sections' for the desk's report data
+/// ([`super::build_sections`], G15). A source left unread is a gap that says so
+/// (`NOT_REQUESTED`), in a table the answer then leaves out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Needs {
+    /// The D1 views (the quote, the returns, the bands, the beta) and the raw closes.
+    pub series: bool,
+    /// The listed shares' history.
+    pub shares: bool,
+    /// The risk-free rate.
+    pub risk_free: bool,
+    /// The sector peers.
+    pub peers: bool,
+    /// The cash dividends.
+    pub dividends: bool,
+    /// The desk pattern (the chart facts).
+    pub pattern: bool,
+}
+
+impl Needs {
+    /// Every source (the report's bundle).
+    pub const ALL: Needs = Needs {
+        series: true,
+        shares: true,
+        risk_free: true,
+        peers: true,
+        dividends: true,
+        pattern: true,
+    };
+
+    /// What `sections` read — each one's own sources and those of the facts it cites (the cover
+    /// cites the quote, the valuation and the dividend yield; the peers' first row the quote).
+    pub fn of(sections: &[&str]) -> Needs {
+        let mut needs = Needs {
+            series: false,
+            shares: false,
+            risk_free: false,
+            peers: false,
+            dividends: false,
+            pattern: false,
+        };
+        for section in sections {
+            match *section {
+                "cover" => {
+                    needs.series = true;
+                    needs.shares = true;
+                    needs.risk_free = true;
+                    needs.dividends = true;
+                }
+                "valuation" => {
+                    needs.series = true;
+                    needs.shares = true;
+                    needs.risk_free = true;
+                    needs.peers = true;
+                }
+                "shareholder" => {
+                    needs.series = true;
+                    needs.shares = true;
+                    needs.dividends = true;
+                }
+                "market" => {
+                    needs.series = true;
+                    needs.pattern = true;
+                }
+                "calendar" => needs.dividends = true,
+                _ => {}
+            }
+        }
+        needs
+    }
+}
+
+/// A source this build does not read ([`Needs`]).
+fn not_requested<T>(what: &str) -> Result<T, Cause> {
+    Err(cause(
+        "NOT_REQUESTED",
+        format!("{what} — 이 조회가 요청한 절이 쓰지 않아 읽지 않음"),
+    ))
+}
+
 /// The date a market's dividends are keyed by — the key `stock_data::adjust::dividend_events`
 /// groups on, so every grouped event has it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,59 +293,87 @@ impl Sources {
         symbol: &str,
         as_of_ns: i64,
         runtime: Option<&RuntimeConfig>,
+        needs: Needs,
     ) -> Result<Sources, String> {
         let market_id = MarketId::from_code(market).map_err(|e| e.to_string())?;
         let lake = analysis_lake(root);
         let (doc, doc_cutoff_ns, periods, snapshot) = read_document(&lake, market, symbol);
-        let mut refs = ReferenceBook::from_lake(lake.clone());
-        let _ = refs.refresh(&[market_id], as_of_ns);
-        let sector_key = match market_id {
-            MarketId::Kr => {
-                crate::composition::derive_grade::sector_code_of(&refs, market_id, symbol, as_of_ns)
-            }
-            MarketId::Us => {
-                crate::composition::derive_grade::sector_of(&refs, market_id, symbol, as_of_ns)
-            }
+        // The sector and the board: what the lanes and the peers are chosen by.
+        let (sector_key, board) = if needs.series || needs.peers {
+            let mut refs = ReferenceBook::from_lake(lake.clone());
+            let _ = refs.refresh(&[market_id], as_of_ns);
+            let sector_key = match market_id {
+                MarketId::Kr => crate::composition::derive_grade::sector_code_of(
+                    &refs, market_id, symbol, as_of_ns,
+                ),
+                MarketId::Us => {
+                    crate::composition::derive_grade::sector_of(&refs, market_id, symbol, as_of_ns)
+                }
+            };
+            let board =
+                crate::composition::derive_grade::board_of(&refs, market_id, symbol, as_of_ns);
+            (sector_key, board)
+        } else {
+            (None, None)
         };
-        let board = crate::composition::derive_grade::board_of(&refs, market_id, symbol, as_of_ns);
-        drop(refs);
         let market_index = match (market_id, board.as_deref()) {
             (MarketId::Kr, Some(b)) if b.eq_ignore_ascii_case("KOSDAQ") => "KOSDAQ",
             (MarketId::Kr, _) => "KOSPI",
             (MarketId::Us, _) => "SPY",
         }
         .to_owned();
-        let sector_index = pick_sector_index(root, market_id, sector_key.as_deref());
+        let sector_index = if needs.series {
+            pick_sector_index(root, market_id, sector_key.as_deref())
+        } else {
+            not_requested("업종 지수")
+        };
         let mut wanted: HashSet<String> = [symbol.to_owned(), market_index.clone()].into();
         if let Ok(index) = &sector_index {
             wanted.insert(index.clone());
         }
-        let (series, raw_close) =
+        let (series, raw_close) = if needs.series {
             match read_series(&canonical_lake(root), market_id, wanted, as_of_ns, symbol) {
                 Ok((series, raw_close)) => (Ok(series), raw_close),
                 Err(c) => (Err(c), BTreeMap::new()),
-            };
-        let shares = read_shares(&lake, market, symbol, as_of_ns);
-        let risk_free = read_risk_free(root, market_id, as_of_ns);
+            }
+        } else {
+            (not_requested("일봉"), BTreeMap::new())
+        };
+        let shares = if needs.shares {
+            read_shares(&lake, market, symbol, as_of_ns)
+        } else {
+            not_requested("상장주식수 이력")
+        };
+        let risk_free = if needs.risk_free {
+            read_risk_free(root, market_id, as_of_ns)
+        } else {
+            not_requested("무위험금리")
+        };
         let peers_as_of = snapshot.as_ref().map(|snapshot| snapshot.date.clone());
-        let peers = match (&snapshot, &sector_key) {
-            (Some(snapshot), Some(key)) => {
+        let peers = match (needs.peers, &snapshot, &sector_key) {
+            (false, _, _) => not_requested("피어"),
+            (true, Some(snapshot), Some(key)) => {
                 read_peers(&lake, market, symbol, key, snapshot, as_of_ns)
             }
-            (None, _) => Err(cause("PEER_UNIVERSE_MISSING", "1단 분석 스냅샷이 없음")),
-            (_, None) => Err(cause(
+            (true, None, _) => Err(cause("PEER_UNIVERSE_MISSING", "1단 분석 스냅샷이 없음")),
+            (true, _, None) => Err(cause(
                 "PEER_SECTOR_UNKNOWN",
                 "이 종목의 업종 분류가 기준 정보에 없음",
             )),
         };
-        let dividends = read_dividends(&canonical_lake(root), market_id, symbol, as_of_ns);
+        let dividends = if needs.dividends {
+            read_dividends(&canonical_lake(root), market_id, symbol, as_of_ns)
+        } else {
+            not_requested("현금배당")
+        };
         let pattern = match runtime {
+            _ if !needs.pattern => not_requested("데스크 패턴"),
             Some(config) if config.configured() => {
                 super::chart::desk_pattern(root, config, market_id, symbol, as_of_ns)
             }
             _ => Err(cause(
                 "DESK_PATTERN_NOT_CONFIGURED",
-                "리포트 워커에 러너 배포(--runtime-state)·배포 설정(--shadow-config) 경로가 없음",
+                "러너 배포(--runtime-state)·배포 설정(--shadow-config) 경로가 없음",
             )),
         };
         Ok(Sources {

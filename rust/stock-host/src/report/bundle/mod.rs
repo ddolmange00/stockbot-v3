@@ -281,13 +281,7 @@ impl Builder {
                 named.join(" · ")
             ));
         }
-        let content = json!({
-            "market": bundle.market, "symbol": bundle.symbol, "name": bundle.name,
-            "inputs": bundle.inputs, "evidence": bundle.evidence, "tables": bundle.tables,
-            "context": bundle.context, "builder_revision": BUILDER_REVISION,
-        });
-        let text = serde_json::to_string(&content).map_err(|e| e.to_string())?;
-        bundle.bundle_id = hex::encode(Sha256::digest(text.as_bytes()));
+        bundle.bundle_id = content_id(&bundle)?;
         if let Some(key) = forbidden_key(&serde_json::to_value(&bundle).unwrap_or_default()) {
             return Err(format!(
                 "묶음에 금지 키 {key:?} — 러너·계좌 상태는 보내지 않음"
@@ -295,6 +289,18 @@ impl Builder {
         }
         Ok(bundle)
     }
+}
+
+/// The id of `bundle`'s content: its instrument, inputs, evidence, tables and context under this
+/// builder (never its instant — the same content, the same id).
+fn content_id(bundle: &Bundle) -> Result<String, String> {
+    let content = json!({
+        "market": bundle.market, "symbol": bundle.symbol, "name": bundle.name,
+        "inputs": bundle.inputs, "evidence": bundle.evidence, "tables": bundle.tables,
+        "context": bundle.context, "builder_revision": BUILDER_REVISION,
+    });
+    let text = serde_json::to_string(&content).map_err(|e| e.to_string())?;
+    Ok(hex::encode(Sha256::digest(text.as_bytes())))
 }
 
 /// The first object key of `value` that names runner or account state ([`FORBIDDEN_KEYS`], as a
@@ -367,11 +373,90 @@ pub fn build(
     now_us: i64,
     runtime: Option<&RuntimeConfig>,
 ) -> Result<Bundle, String> {
+    assemble(root, market, symbol, now_us, runtime, sources::Needs::ALL)
+}
+
+/// `market:symbol`'s report data for `sections` as of `now_us` (`ui.company_report_data.v1`, G15 —
+/// the desk's '지금 값' of a section): the report's builder, reading only the sources those
+/// sections use, narrowed to their tables, the evidence those tables cite (and the facts under
+/// it) and the inputs they read — the same numbers the report's bundle states, without the LLM.
+pub fn build_sections(
+    root: &Path,
+    market: &str,
+    symbol: &str,
+    now_us: i64,
+    runtime: Option<&RuntimeConfig>,
+    sections: &[&str],
+) -> Result<Bundle, String> {
+    if sections.is_empty() {
+        return Err("절을 하나 이상 고를 것".to_owned());
+    }
+    if let Some(unknown) = sections
+        .iter()
+        .find(|id| stock_analysis::report::contract::section_title(id).is_none())
+    {
+        return Err(format!("모르는 절 {unknown:?}"));
+    }
+    let bundle = assemble(
+        root,
+        market,
+        symbol,
+        now_us,
+        runtime,
+        sources::Needs::of(sections),
+    )?;
+    select(bundle, sections)
+}
+
+fn assemble(
+    root: &Path,
+    market: &str,
+    symbol: &str,
+    now_us: i64,
+    runtime: Option<&RuntimeConfig>,
+    needs: sources::Needs,
+) -> Result<Bundle, String> {
     let as_of_ns = now_us.saturating_mul(1_000);
     let mut builder = Builder::new(market, symbol, as_of_ns);
-    let read = sources::Sources::read(root, market, symbol, as_of_ns, runtime)?;
+    let read = sources::Sources::read(root, market, symbol, as_of_ns, runtime, needs)?;
     sections::fill(&mut builder, &read, root);
     builder.finish()
+}
+
+/// `bundle` narrowed to `sections`: their tables, the evidence they cite and the facts under it
+/// (`DISC-<receipt>-TITLE-F0` under `DISC-<receipt>-TITLE`), the context of that evidence, the
+/// inputs the tables read; its id over that content.
+fn select(mut bundle: Bundle, sections: &[&str]) -> Result<Bundle, String> {
+    bundle
+        .tables
+        .retain(|table| sections.contains(&table.section.as_str()));
+    let cited: BTreeSet<String> = bundle
+        .tables
+        .iter()
+        .flat_map(|table| &table.rows)
+        .flat_map(|row| &row.cells)
+        .filter_map(|cell| match cell {
+            Cell::Evidence { evidence_id } => Some(evidence_id.clone()),
+            Cell::Blank { .. } => None,
+        })
+        .collect();
+    let under_cited = |id: &str| {
+        cited.contains(id)
+            || id
+                .rsplit_once('-')
+                .is_some_and(|(head, _)| cited.contains(head))
+    };
+    bundle.evidence.retain(|item| under_cited(&item.id));
+    let kept: BTreeSet<String> = bundle.evidence.iter().map(|item| item.id.clone()).collect();
+    bundle.context.retain(|item| kept.contains(&item.of));
+    let read: BTreeSet<String> = bundle
+        .tables
+        .iter()
+        .flat_map(|table| table.inputs.iter().cloned())
+        .collect();
+    bundle.inputs.retain(|input| read.contains(&input.id));
+    bundle.bundle_id = content_id(&bundle)?;
+    Ok(bundle)
 }
 
 /// Why a report as of `as_of` (RFC 3339) can be refreshed: the instrument's filings after it in
@@ -454,6 +539,77 @@ mod tests {
             forbidden_key(&json!({"planned_capex": 1, "explanation": 2})),
             None
         );
+    }
+
+    #[test]
+    fn every_source_is_read_by_some_section() {
+        let all: Vec<&str> = stock_analysis::report::contract::SECTIONS
+            .iter()
+            .map(|(id, _)| *id)
+            .collect();
+        assert_eq!(sources::Needs::of(&all), sources::Needs::ALL);
+        let earnings = sources::Needs::of(&["earnings"]);
+        assert!(!earnings.series && !earnings.peers && !earnings.pattern);
+        let cover = sources::Needs::of(&["cover"]);
+        assert!(cover.series && cover.dividends && !cover.peers && !cover.pattern);
+    }
+
+    #[test]
+    fn report_data_keeps_its_sections_tables_and_what_they_cite() {
+        let mut b = Builder::new("KR", "000001", 100_000);
+        for id in ["Q-CLOSE", "Q-CLOSE-AT", "Q-OTHER"] {
+            b.number(Num {
+                id: id.to_owned(),
+                input: "quote",
+                label: "종가".to_owned(),
+                value: 71_300.0,
+                unit: Unit::Krw,
+                decimals: 0,
+                grade: Grade::A,
+                source: "lake D1".to_owned(),
+                available_ns: 10,
+            });
+        }
+        b.ok("quote");
+        b.table(table(
+            "cover_snapshot",
+            "cover",
+            "주가 정보",
+            &["quote", "valuation", "dividends", "shorting"],
+            vec![("value".into(), "값".into())],
+            vec![row("price", "현재가", vec![Ok("Q-CLOSE".into())])],
+            None,
+        ));
+        let bundle = b.finish().expect("bundle");
+        let whole = bundle.bundle_id.clone();
+        let data = select(bundle, &["cover"]).expect("data");
+        assert_eq!(
+            data.tables
+                .iter()
+                .map(|t| t.id.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "cover_snapshot",
+                "cover_fair_value",
+                "valuation_assumptions"
+            ]
+        );
+        // The cited fact and the facts under it; nothing else.
+        assert_eq!(
+            data.evidence
+                .iter()
+                .map(|e| e.id.as_str())
+                .collect::<Vec<_>>(),
+            ["Q-CLOSE", "Q-CLOSE-AT"]
+        );
+        assert_eq!(
+            data.inputs
+                .iter()
+                .map(|i| i.id.as_str())
+                .collect::<Vec<_>>(),
+            ["quote"]
+        );
+        assert_ne!(data.bundle_id, whole, "the id is the narrowed content's");
     }
 
     #[test]

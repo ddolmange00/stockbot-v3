@@ -4,12 +4,16 @@
 //! |---|---|
 //! | `GET /api/v1/instrument/report?market=&symbol=[&report_id=]` | `ui.company_report.v1`: the engine's state and today's budget (from the worker's row and the usage ledger), the instrument's latest request (its stage, place in line, failure cause), the stored report (sections, tables, evidence, check, usage, whether it can be refreshed) and its earlier revisions |
 //! | `POST /api/v1/instrument/report` `{market, symbol}` | the same model after the request: `202` a new request (`CREATED`), `200` the active one (`MERGED`) |
+//! | `GET /api/v1/instrument/report-data?market=&symbol=&section=` | `ui.company_report_data.v1` (G15): a section's '지금 값' — the report's builder over the sections asked (`section`, comma-separated ids of the layout's ten), without the LLM: their tables in the layout, the evidence the tables cite, the inputs they read, as of the request |
 //!
-//! The desk only queues and reads: the report is written by the separate `stock-surface
+//! The desk queues the report and reads it: the report is written by the separate `stock-surface
 //! report-worker`, which holds the LLM key; this process holds none (AGENTS §4). The POST is
 //! guarded as the analysis request is (loopback `Host`, `Origin`, `application/json`, the per-process
 //! `X-Desk-Token`, a body bound, a rate and a queue bound). The report is LLM opinion and never an
-//! input of the runner (AGENTS §3); this route computes nothing — every value is the worker's.
+//! input of the runner (AGENTS §3); its route computes nothing — every value is the worker's. The
+//! report data runs the worker's own builder (`report::bundle::build_sections`, keyless: lake and
+//! read-model reads only), reading only the sources the sections asked use — one computation,
+//! never a second one of the same numbers.
 
 use std::cmp::Reverse;
 use std::collections::VecDeque;
@@ -38,6 +42,8 @@ use crate::report::queue::{self, DB_FILE, Enqueued};
 
 /// `ui.company_report.v1`.
 pub const MODEL: &str = "ui.company_report.v1";
+/// `ui.company_report_data.v1` (G15).
+pub const DATA_MODEL: &str = "ui.company_report_data.v1";
 /// The POST body bound.
 pub const BODY_MAX: usize = 512;
 /// POSTs per window at most.
@@ -394,12 +400,14 @@ impl Reports {
     }
 }
 
-/// The two routes, merged into the server's router.
+/// The report's and the report data's routes, merged into the server's router.
 pub fn routes() -> Router<AppState> {
-    Router::new().route(
-        "/api/v1/instrument/report",
-        get(status_route).post(post_route),
-    )
+    Router::new()
+        .route(
+            "/api/v1/instrument/report",
+            get(status_route).post(post_route),
+        )
+        .route("/api/v1/instrument/report-data", get(data_route))
 }
 
 fn no_store(mut response: Response) -> Response {
@@ -530,6 +538,107 @@ async fn status_route(
         &headers,
     )
     .await
+}
+
+async fn data_route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    query: QueryPairs,
+) -> Response {
+    let Ok(Query(pairs)) = query else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_QUERY",
+            "query string is not form-encoded",
+        );
+    };
+    let inst = match analysis::instrument(
+        analysis::last(&pairs, "market"),
+        analysis::last(&pairs, "symbol"),
+    ) {
+        Ok(inst) => inst,
+        Err(super::runtime::Refused::Invalid(code, message)) => {
+            return json_error(StatusCode::UNPROCESSABLE_ENTITY, code, &message);
+        }
+        Err(_) => {
+            return json_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "INVALID_SYMBOL",
+                "market·symbol 이 맞지 않음",
+            );
+        }
+    };
+    let sections: Vec<String> = analysis::last(&pairs, "section")
+        .unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if sections.is_empty()
+        || sections
+            .iter()
+            .any(|id| stock_analysis::report::contract::section_title(id).is_none())
+    {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "INVALID_SECTION",
+            "section 은 리포트 배치의 절 id(쉼표로 여럿): cover · earnings · statements · business · \
+             valuation · shareholder · dilution · market · calendar · risks",
+        );
+    }
+    let symbol = match requestable(inst.market, &inst.symbol) {
+        Ok((_, symbol)) => symbol,
+        Err(why) => return json_error(StatusCode::UNPROCESSABLE_ENTITY, "INVALID_SYMBOL", &why),
+    };
+    let root = state.company_reports.root.clone();
+    let runtime = state.store.runtime_config().clone();
+    let market = inst.market;
+    let built = tokio::task::spawn_blocking(move || {
+        let now = now_us();
+        let asked: Vec<&str> = sections.iter().map(String::as_str).collect();
+        crate::report::bundle::build_sections(&root, market, &symbol, now, Some(&runtime), &asked)
+            .map(|bundle| {
+                let data = json!({
+                    "schema": DATA_MODEL,
+                    "market": bundle.market,
+                    "symbol": bundle.symbol,
+                    "name": bundle.name,
+                    "as_of": bundle.as_of,
+                    "sections": asked,
+                    "layout_revision": stock_analysis::report::layout::LAYOUT_REVISION,
+                    "builder_revision": bundle.builder_revision,
+                    "data_id": bundle.bundle_id,
+                    "inputs": bundle.inputs,
+                    "evidence": bundle.evidence,
+                    "tables": bundle.tables,
+                    "context": bundle.context,
+                });
+                Published::build_kind(
+                    SOURCE_KIND,
+                    DATA_MODEL,
+                    &data,
+                    &[],
+                    now,
+                    String::new(),
+                    Effort::Dynamic,
+                )
+            })
+    })
+    .await;
+    match built {
+        Ok(Ok(published)) => no_store(respond(&published, &headers)),
+        Ok(Err(message)) => json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "REPORT_DATA_UNAVAILABLE",
+            &message,
+        ),
+        Err(_) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "REPORT_DATA_FAILED",
+            "리포트 데이터 작업이 끝나지 못함",
+        ),
+    }
 }
 
 /// A POST body.
