@@ -122,8 +122,9 @@ def test_the_request_peer_cache_scores_as_a_full_read_and_rereads_only_what_was_
         want_items, want_peers = full()
         assert items == want_items
         assert len(peers) == len(want_peers)
-        for name, raw in items:
-            assert analysis_scores.evaluate_metrics(raw, peers) == analysis_scores.evaluate_metrics(raw, want_peers), name
+        for item in items:
+            assert analysis_scores.evaluate_metrics(item.raw, peers) == analysis_scores.evaluate_metrics(
+                item.raw, want_peers), item.name
 
     cache = analysis_scores.PeerCache()
     same_as_full(cache)
@@ -135,7 +136,63 @@ def test_the_request_peer_cache_scores_as_a_full_read_and_rereads_only_what_was_
     same_as_full(cache)
     assert (cache.full_reads, cache.partial_reads) == (1, 1), "only what was written is read again"
     items, _ = cache.snapshot(tmp_path, "KR")
-    assert [name for name, _ in items] == ["KR_000660.json", "KR_005930.json", "KR_035420.json", "KR_051910.json", "KR_068270.json"]
+    assert [item.name for item in items] == ["KR_000660.json", "KR_005930.json", "KR_035420.json", "KR_051910.json", "KR_068270.json"]
+
+
+def test_scores_read_the_documents_laid_over_stage_1_and_a_new_stage_1_rereads_all(tmp_path, monkeypatch):
+    """채점 입력은 1단 위에 겹친 문서(``analysis_lake.merged_texts`` = ``stockcore.analysis_merged``)다: 점수 문서의
+    ``file_sha256`` 은 저장된 심층 원문의 지문(데스크 ``_source_document_sha256``), ``document_sha256`` 은 채점한 겹친
+    문서의 것. 1단 스냅숏 열쇠가 바뀌면 동료 캐시는 전체를 다시 읽고, 1단 행을 읽지 못한 종목은 사유와 함께 실패한다.
+    (겹치기 자체는 Rust ``read::merge_deep`` 의 시험 — 여기서는 그 결과를 표지로 흉내 낸다.)"""
+    import hashlib
+
+    from stockbot.shared import analysis_lake
+    from stockbot.shared.paths import analysis_lake_dir
+    from tests.unit._analysis_lake import store_raw_analysis
+
+    base = json.loads((_FIXTURE_ANALYSES / "KR_005930.json").read_bytes())
+    store_raw_analysis(tmp_path / "observe", "KR", "005930", base)
+    stage1 = {"key": "2026-10-13:1:1:1", "refuse": False}
+
+    def merged_texts(lake, market, texts):
+        rows = []
+        for symbol, text in texts:
+            if stage1["refuse"]:
+                rows.append((symbol, None, "1단 분석 행을 읽지 못함 — test"))
+                continue
+            doc = json.loads(text)
+            doc["missing_capabilities"] = [*doc.get("missing_capabilities", []), f"stage1:{stage1['key']}"]
+            rows.append((symbol, json.dumps(doc, ensure_ascii=False), None))
+        return stage1["key"], rows
+
+    monkeypatch.setattr(analysis_lake, "merged_texts", merged_texts)
+    monkeypatch.setattr(analysis_lake, "stage1_key", lambda lake, market: stage1["key"])
+    stored_text = analysis_lake.deep_texts(analysis_lake_dir(tmp_path / "observe"), "KR")[0][1]
+
+    [item] = analysis_scores.stored_analyses(tmp_path, "KR")
+    assert item.source_sha256 == hashlib.sha256(stored_text.encode("utf-8")).hexdigest()
+    assert "stage1:2026-10-13:1:1:1" in json.loads(item.raw)["missing_capabilities"]
+    document = analysis_scores.score_document(
+        item.raw, datetime(2026, 10, 14, tzinfo=UTC), "f", source_sha256=item.source_sha256)
+    assert document["analysis"]["file_sha256"] == item.source_sha256
+    assert document["analysis"]["document_sha256"] == hashlib.sha256(item.raw).hexdigest()
+
+    cache = analysis_scores.PeerCache()
+    cache.snapshot(tmp_path, "KR")
+    cache.snapshot(tmp_path, "KR")
+    assert (cache.full_reads, cache.partial_reads) == (1, 0)
+    stage1["key"] = "2026-10-14:1:1:1"  # a new stage-1 run: every merged document changed
+    [again], _ = cache.snapshot(tmp_path, "KR")
+    assert cache.full_reads == 2
+    assert "stage1:2026-10-14:1:1:1" in json.loads(again.raw)["missing_capabilities"]
+
+    moment = datetime(2026, 10, 14, tzinfo=UTC)
+    lines: list[str] = []
+    assert analysis_scores.score_symbols(tmp_path, "KR", ["005930"], now=moment, log=lines.append) == {"005930": "written"}
+    assert analysis_scores.score_symbols(tmp_path, "KR", ["005930"], now=moment, log=lines.append) == {"005930": "skipped"}
+    stage1["key"], stage1["refuse"] = "2026-10-15:1:1:1", True
+    assert analysis_scores.score_symbols(tmp_path, "KR", ["005930"], now=moment, log=lines.append) == {"005930": "failed"}
+    assert any("1단 위에 겹치지 못함 — 1단 분석 행을 읽지 못함" in line for line in lines)
 
 
 def _day(date: str, foreign: int, inst: int) -> dict:
