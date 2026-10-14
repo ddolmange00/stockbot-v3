@@ -533,10 +533,24 @@ pub fn get(
     Ok(best)
 }
 
-/// The current analysis of every instrument of a market, by instrument.
+/// The current analysis of every instrument of a market, by instrument — folded one bucket at a
+/// time, so only one bucket's revisions are held at once, never every revision of the market
+/// (memory inventory #8: the current generation keeps each instrument's earlier revisions too).
+/// The same rows in the same order meet the same strict newer-than rule as folding
+/// [`read_rows`], so the result is the same.
 pub fn latest(lake: &Path, market: &str) -> Result<BTreeMap<String, DeepRow>> {
+    check_market(market)?;
     let mut out: BTreeMap<String, DeepRow> = BTreeMap::new();
-    for row in read_rows(lake, market)? {
+    for bucket in 0..DEEP_BUCKETS {
+        fold_latest(&mut out, read_bucket(lake, market, bucket)?.1);
+    }
+    Ok(out)
+}
+
+/// Folds `rows` into `out` by instrument: a row replaces the one held only when it is strictly
+/// newer (equal clocks keep the first, as [`current_row`]).
+fn fold_latest(out: &mut BTreeMap<String, DeepRow>, rows: Vec<DeepRow>) {
+    for row in rows {
         match out.get(&row.instrument_id) {
             Some(held) if !row.newer_than(held) => {}
             _ => {
@@ -544,7 +558,6 @@ pub fn latest(lake: &Path, market: &str) -> Result<BTreeMap<String, DeepRow>> {
             }
         }
     }
-    Ok(out)
 }
 
 /// Parsed document of a deep row, or why not.
