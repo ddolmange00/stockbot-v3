@@ -598,10 +598,24 @@ impl DurableExecution {
 
     /// Execution frames the outbox still admits before `commit_tick` refuses a
     /// tick for backpressure: `MAX_UNACKED` less the frames no peer has
-    /// acknowledged yet, never below zero.
+    /// acknowledged yet, never below zero — the primary link's
+    /// ([`Self::live_outbox_room`] is the live link's, §9-5).
     pub fn outbox_room(&self) -> Result<u64> {
         self.runtime_seam()?;
-        Ok(super::MAX_UNACKED.saturating_sub(self.counts()?.1))
+        Ok(super::MAX_UNACKED.saturating_sub(self.unacked_on(super::Link::Primary)?))
+    }
+
+    /// [`Self::outbox_room`] of the live link (§9-5): a tick that carries a
+    /// live account's frame is refused whole while it has no room; `None`
+    /// while the live link is not open.
+    pub fn live_outbox_room(&self) -> Result<Option<u64>> {
+        self.runtime_seam()?;
+        if !self.has_live_link() {
+            return Ok(None);
+        }
+        Ok(Some(
+            super::MAX_UNACKED.saturating_sub(self.unacked_on(super::Link::Live)?),
+        ))
     }
 
     /// The active strategy set under `ctx`, every member's stored artifact

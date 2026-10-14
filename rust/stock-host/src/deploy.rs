@@ -190,7 +190,12 @@
 //! `isolated_service_identity = true` — the paper identity exemption never
 //! covers live keys. Declaring a live account turns nothing on: each stays
 //! `OFF` until 정민님's `LIVE_ENABLE`, and its execd must be the
-//! [`LIVE_EXECD_BUILD`] (warned on every generation).
+//! [`LIVE_EXECD_BUILD`] (warned on every generation). The Shadow `stockctl.toml`
+//! then also supervises the live execd (`[live_execd]`: `stock-execd-live.exe
+//! --execd-role live` in `<state_dir>/live-execd`, [`LIVE_EXECD_STATE_DIR`],
+//! on the pipe `<pipe_namespace>-live` under `identities.live_execd_sid`), and
+//! the runtime opens its second link to it (`--live-pipe`, `--live-execd-sid`).
+//! The first boot's file has neither.
 //!
 //! Nothing here starts a process, opens a socket or reads the collector's,
 //! the account reader's or a paper account's env file (their paths are passed
@@ -617,6 +622,11 @@ pub struct IdentitiesDecl {
     /// `--session`; absent = the services' default.
     #[serde(default)]
     pub session: Option<String>,
+    /// The live accounts' execd's Windows principal (`[[live]]`, the isolated
+    /// service account the install creates): its pipe's identity. Required
+    /// with `[[live]]`, distinct from the runtime's and execd's.
+    #[serde(default)]
+    pub live_execd_sid: Option<String>,
 }
 
 const fn execd_holds_credentials() -> bool {
@@ -2297,7 +2307,17 @@ struct StockctlToml {
     #[serde(skip_serializing_if = "Option::is_none")]
     broker_view: Option<CollectorToml>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    live_execd: Option<LiveExecdToml>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     log: Option<LogToml>,
+}
+
+/// `[live_execd]` (`supervisor::config::LiveExecdConfig`).
+#[derive(Serialize)]
+struct LiveExecdToml {
+    exe: PathBuf,
+    state_dir: PathBuf,
+    args: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -2377,7 +2397,56 @@ fn stockctl_files(
     let mut execd_args = common;
     let mut collector = None;
     let mut broker_view = None;
+    let mut live_execd = None;
     if let Some((path, sha256)) = shadow {
+        // The live accounts' execd and the runtime's second link to it
+        // (`[[live]]`, `live_identity` checked the identity before).
+        if let Some(live_sid) = ids
+            .live_execd_sid
+            .as_ref()
+            .filter(|_| !operator.live.is_empty())
+        {
+            let namespace = live_pipe_namespace(&ids.pipe_namespace);
+            runtime_args.extend([
+                "--live-pipe".to_owned(),
+                namespace.clone(),
+                "--live-execd-sid".to_owned(),
+                live_sid.clone(),
+            ]);
+            let state_dir = operator.paths.state_dir.join(LIVE_EXECD_STATE_DIR);
+            let session = ids
+                .session
+                .clone()
+                .unwrap_or_else(|| crate::local::DEFAULT_SESSION_ID.to_owned());
+            live_execd = Some(LiveExecdToml {
+                exe: bin(crate::cutover::LIVE_EXECD_IMAGE),
+                args: vec![
+                    "--deployment".to_owned(),
+                    text(deployment),
+                    // Its own authority root: the marker binds a root to one
+                    // state directory, and the runtime's root is the runtime's.
+                    "--authority-root".to_owned(),
+                    text(&state_dir),
+                    "--session".to_owned(),
+                    crate::live_config::live_session_id(&session),
+                    "--pipe".to_owned(),
+                    namespace,
+                    "--runtime-sid".to_owned(),
+                    ids.runtime_sid.clone(),
+                    "--execd-sid".to_owned(),
+                    live_sid.clone(),
+                    "--shadow-config".to_owned(),
+                    text(path),
+                    "--shadow-config-sha256".to_owned(),
+                    sha256.to_owned(),
+                    "--execd-role".to_owned(),
+                    "live".to_owned(),
+                    "--shared-state".to_owned(),
+                    text(&operator.paths.state_dir),
+                ],
+                state_dir,
+            });
+        }
         if let Some(reader) = &operator.broker_view {
             broker_view = Some(CollectorToml {
                 exe: bin("stock-broker-view.exe"),
@@ -2479,6 +2548,7 @@ fn stockctl_files(
         },
         collector,
         broker_view,
+        live_execd,
     };
     let body = toml::to_string(&document).map_err(|error| refuse(error.to_string()))?;
     Ok(format!(
@@ -3168,6 +3238,15 @@ pub const PAPER_EXECD_BUILD: &str =
 pub const LIVE_EXECD_BUILD: &str = "cargo build --release --locked -p stock-host --bin stock-execd \
      --features kis-paper-order,toss-live-order";
 
+/// The live execd's state directory under `paths.state_dir`: its own
+/// `execution.sqlite`, lock and `live_venue_status.json`.
+pub const LIVE_EXECD_STATE_DIR: &str = "live-execd";
+
+/// The live execd's pipe namespace: the deployment's with `-live`.
+fn live_pipe_namespace(namespace: &str) -> String {
+    format!("{namespace}-live")
+}
+
 /// `[[live]]` needs an execd declared to hold broker credentials under its own
 /// service identity; the paper identity exemption covers paper keys alone
 /// (module doc). Returns the warning a live deployment carries.
@@ -3185,18 +3264,48 @@ fn live_identity(operator: &OperatorFile) -> Result<Option<String>> {
              the live execd holds Toss credentials, which no exemption covers",
         ));
     }
+    let ids = &operator.identities;
+    let Some(live_sid) = &ids.live_execd_sid else {
+        return Err(refuse(
+            "[[live]] needs identities.live_execd_sid: the live execd's own Windows principal, \
+             its pipe's identity",
+        ));
+    };
+    if !numeric_sid(live_sid) {
+        return Err(refuse(format!(
+            "identities.live_execd_sid is not a numeric Windows SID: `{live_sid}`"
+        )));
+    }
+    if *live_sid == ids.runtime_sid || *live_sid == ids.execd_sid {
+        return Err(refuse(
+            "identities: the live execd's SID must differ from the runtime's and execd's",
+        ));
+    }
+    if live_pipe_namespace(&ids.pipe_namespace).len() > 64 {
+        return Err(refuse(
+            "identities.pipe_namespace leaves no room for the live pipe's `-live` (64 at most)",
+        ));
+    }
     let accounts: Vec<&str> = operator
         .live
         .iter()
         .map(|live| live.account_id.as_str())
         .collect();
     Ok(Some(format!(
-        "[[live]] declared ({}): every account stays OFF until 정민님's LIVE_ENABLE; its execd \
-         must be the toss-live-order build ({LIVE_EXECD_BUILD}) running the live role under its \
-         own service identity, the Toss env file readable by that identity alone — this \
-         generation supervises no live-role execd (STAGE-BOUNDARIES §9-5)",
+        "[[live]] declared ({}): every account stays OFF until 정민님's LIVE_ENABLE; \
+         stock-execd-live.exe must be a copy of the toss-live-order build ({LIVE_EXECD_BUILD}), \
+         and stockctl starts it as its own user — the isolated identity (identities.live_execd_sid) \
+         is the install's, as is a Toss env file readable by that identity alone \
+         (STAGE-BOUNDARIES §9-5)",
         accounts.join(", ")
     )))
+}
+
+/// Whether `sid` is a numeric Windows SID (`S-1-…`).
+fn numeric_sid(sid: &str) -> bool {
+    sid.strip_prefix("S-1-").is_some_and(|rest| {
+        !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+    })
 }
 
 #[allow(clippy::too_many_lines)]

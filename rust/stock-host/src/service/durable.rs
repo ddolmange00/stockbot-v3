@@ -24,6 +24,30 @@ mod truth_checkpoint;
 mod valuation;
 
 const CHANNEL: ipc::Channel = ipc::Channel::Execution;
+/// The runtime's second execution link's storage channel
+/// (`plan/impl/STAGE-BOUNDARIES.md` §9-5, `runtime.sqlite` generation 27).
+const LIVE_CHANNEL: ipc::Channel = ipc::Channel::ExecutionLive;
+
+/// Which execution link a frame travels: the one every service has, or the
+/// runtime's second — to the live accounts' execd (§9-5, `crate::live_config`).
+/// An execd has the primary alone, whichever accounts it owns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Link {
+    /// The execution link: the Shadow/paper execd's, or an execd's own.
+    Primary,
+    /// The runtime's link to the live execd.
+    Live,
+}
+
+impl Link {
+    /// The link's storage channel.
+    const fn channel(self) -> ipc::Channel {
+        match self {
+            Link::Primary => CHANNEL,
+            Link::Live => LIVE_CHANNEL,
+        }
+    }
+}
 const SCOPE: &str = "stock-host.reconcile.v1";
 /// How long an acknowledged outbox frame is kept (owner decision 2026-09-29: seven days).
 const OUTBOX_ACKED_RETENTION_NS: i64 = 7 * 86_400 * 1_000_000_000;
@@ -67,6 +91,9 @@ pub(super) struct DurableExecution {
     /// When (unix ns) acknowledged outbox frames were last pruned; `0` = not yet this process.
     last_prune_ns: i64,
     session: Session<Execution>,
+    /// Runtime: the live link's session ([`Self::open_live_link`]); `None`
+    /// until it is opened — every deployment without a live account.
+    live: Option<Session<Execution>>,
     kind: ServiceKind,
     /// The committed decision tape of each open run this process has added
     /// links to, so a tick's new links are proved against it without
@@ -249,6 +276,7 @@ impl DurableExecution {
             writer,
             last_prune_ns: 0,
             session,
+            live: None,
             kind,
             tapes: BTreeMap::new(),
             cancel_asked: BTreeMap::new(),
@@ -267,7 +295,7 @@ impl DurableExecution {
             live_accounts: BTreeSet::new(),
         };
         host.recover_chain(now)?;
-        if host.counts()?.1 > MAX_UNACKED {
+        if host.unacked_on(Link::Primary)? > MAX_UNACKED {
             return Err(HostError::Contract("recovered outbox exceeds host bound"));
         }
         trace("host_recover");
@@ -471,36 +499,190 @@ impl DurableExecution {
         self.session.disconnected(now_ns);
     }
 
+    /// Runtime: opens the live link's session (§9-5) — channel
+    /// `EXECUTION_LIVE`, session `<id>.live` (`live_config::live_session_id`),
+    /// initialised at zero the first time and restored as stored after. Once.
+    pub fn open_live_link(&mut self, now: Time) -> Result<()> {
+        if self.kind != ServiceKind::Runtime {
+            return Err(HostError::Contract(
+                "the live execution link is the runtime's",
+            ));
+        }
+        if self.live.is_some() {
+            return Err(HostError::Contract(
+                "the live execution link is already open",
+            ));
+        }
+        let id = crate::live_config::live_session_id(self.session.session_id());
+        // As at the open: the first checkpoint read walks the acknowledged
+        // frames under a read snapshot, so the write below reads the tail only.
+        self.writer
+            .read(|conn| ipc::load_session(conn, LIVE_CHANNEL).map(|_| ()))?;
+        let state = self
+            .writer
+            .write_transaction(|tx| ipc::initialize(tx, LIVE_CHANNEL, &id, now.unix_ns))?;
+        self.live = Some(Session::restore(SessionCheckpoint::new(
+            Channel::Execution,
+            state.session_id(),
+            state.last_sent_seq(),
+            state.last_acked_seq(),
+            state.peer_last_acked(),
+            state.last_received_seq(),
+        )?)?);
+        if self.unacked_on(Link::Live)? > MAX_UNACKED {
+            return Err(HostError::Contract(
+                "recovered live outbox exceeds host bound",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether the live link's session is open.
+    pub fn has_live_link(&self) -> bool {
+        self.live.is_some()
+    }
+
+    fn session_on(&self, link: Link) -> Result<&Session<Execution>> {
+        match link {
+            Link::Primary => Ok(&self.session),
+            Link::Live => self
+                .live
+                .as_ref()
+                .ok_or(HostError::Contract("no live execution link")),
+        }
+    }
+
+    fn adopt_on(&mut self, link: Link, staged: Session<Execution>) {
+        match link {
+            Link::Primary => self.session = staged,
+            Link::Live => self.live = Some(staged),
+        }
+    }
+
+    /// `link`'s session id.
+    pub fn session_id_on(&self, link: Link) -> Result<&str> {
+        Ok(self.session_on(link)?.session_id())
+    }
+
+    /// Whether `link`'s peer is connected; `false` for a link not open.
+    pub fn connected_on(&self, link: Link) -> bool {
+        self.session_on(link)
+            .is_ok_and(|session| session.health() == Health::Connected)
+    }
+
+    /// `link`'s handshake.
+    pub fn handshake_on(&self, link: Link) -> Result<Handshake> {
+        Ok(self.session_on(link)?.handshake())
+    }
+
+    /// `link`'s peer is gone.
+    pub fn disconnected_on(&mut self, link: Link, now_ns: i64) {
+        match link {
+            Link::Primary => self.session.disconnected(now_ns),
+            Link::Live => {
+                if let Some(live) = self.live.as_mut() {
+                    live.disconnected(now_ns);
+                }
+            }
+        }
+    }
+
     pub fn connect(&mut self, peer: &Handshake, now: Time) -> Result<()> {
-        let mut staged = self.session.clone();
+        self.connect_on(Link::Primary, peer, now)
+    }
+
+    /// [`Self::connect`] on `link`.
+    pub fn connect_on(&mut self, link: Link, peer: &Handshake, now: Time) -> Result<()> {
+        let mut staged = self.session_on(link)?.clone();
         staged.connect(peer)?;
         self.writer.write_transaction(|tx| {
             ipc::acknowledge_peer(
                 tx,
-                CHANNEL,
+                link.channel(),
                 staged.session_id(),
                 staged.peer_last_acked(),
                 now.unix_ns,
             )
         })?;
-        self.session = staged;
+        self.adopt_on(link, staged);
         // A new peer process may be on the other end: every pair's next
         // answer goes in full, and nothing renewed for the old one is sent.
-        self.held.clear();
-        self.renewals.clear();
-        self.renewals_since_mono = None;
+        // (Execd's own memory: the runtime's live link has none.)
+        if link == Link::Primary {
+            self.held.clear();
+            self.renewals.clear();
+            self.renewals_since_mono = None;
+        }
         Ok(())
     }
 
     pub fn acknowledge_peer(&mut self, seq: u64, now: Time) -> Result<()> {
-        let mut staged = self.session.clone();
+        self.acknowledge_peer_on(Link::Primary, seq, now)
+    }
+
+    /// [`Self::acknowledge_peer`] on `link`.
+    pub fn acknowledge_peer_on(&mut self, link: Link, seq: u64, now: Time) -> Result<()> {
+        let mut staged = self.session_on(link)?.clone();
         staged.acknowledge_peer(seq)?;
         self.writer.write_transaction(|tx| {
-            ipc::acknowledge_peer(tx, CHANNEL, staged.session_id(), seq, now.unix_ns)
+            ipc::acknowledge_peer(tx, link.channel(), staged.session_id(), seq, now.unix_ns)
         })?;
-        self.session = staged;
+        self.adopt_on(link, staged);
         self.prune_outbox(now)?;
         self.prune_receipts(now)
+    }
+
+    /// Runtime: the link `wire` travels (§9-5) — the live link for an intent,
+    /// a cancel or a human handoff of a declared live account while the live
+    /// link is open, the primary for everything else (an operator `Reconcile`
+    /// request included). An execd, and a runtime that declares no live
+    /// account, uses the primary alone.
+    ///
+    /// # Errors
+    ///
+    /// The intent a cancel names could not be read.
+    pub(super) fn link_of(&self, wire: &Wire) -> Result<Link> {
+        if self.kind != ServiceKind::Runtime || self.live_accounts.is_empty() {
+            return Ok(Link::Primary);
+        }
+        let account = match wire {
+            Wire::Intent { handoff } => handoff.order.account_id().to_owned(),
+            Wire::HumanHandoff { handoff } => handoff.account().as_str().to_owned(),
+            Wire::Cancel { intent_id, .. } => match self.intent_account(intent_id)? {
+                Some(account) => account,
+                None => return Ok(Link::Primary),
+            },
+            _ => return Ok(Link::Primary),
+        };
+        Ok(self.link_for_account(&account))
+    }
+
+    /// The link `account`'s frames travel: the live link for a declared live
+    /// account while it is open; otherwise the primary — a runtime without a
+    /// live link has one execd, which owns whatever venue the account has (the
+    /// goldens' single-execd world). In a deployment the two always come
+    /// together (`deploy`: `[[live]]` gives the runtime `--live-pipe`), and a
+    /// live account's frame that still reached the Shadow/paper execd finds no
+    /// venue there: the account is isolated and nothing is sent.
+    pub(super) fn link_for_account(&self, account: &str) -> Link {
+        if self.live.is_some() && self.live_accounts.contains(account) {
+            Link::Live
+        } else {
+            Link::Primary
+        }
+    }
+
+    /// The account of `intent_id` as this file holds it.
+    fn intent_account(&self, intent_id: &str) -> Result<Option<String>> {
+        Ok(self.writer.read(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT account_id FROM execution_intents WHERE intent_id=?1",
+                    [intent_id],
+                    |r| r.get(0),
+                )
+                .optional()?)
+        })?)
     }
 
     /// Restatement receipts past [`RECEIPT_RETENTION_NS`] are deleted, the
@@ -563,7 +745,7 @@ impl DurableExecution {
         {
             return Ok(());
         }
-        if self.counts()?.1 >= MAX_UNACKED {
+        if self.unacked_on(Link::Primary)? >= MAX_UNACKED {
             return Err(HostError::Contract("execution outbox backpressure"));
         }
         let mut staged = self.session.clone();
@@ -604,15 +786,21 @@ impl DurableExecution {
     }
 
     pub fn receive(&mut self, frame: Frame, now: Time) -> Result<u64> {
+        self.receive_on(Link::Primary, frame, now)
+    }
+
+    /// [`Self::receive`] on `link`.
+    pub fn receive_on(&mut self, link: Link, frame: Frame, now: Time) -> Result<u64> {
         let body = frame.payload().to_vec();
         let wire: Wire = serde_json::from_slice(&body)?;
         let request_id = Self::wire_identity(&wire)?;
         let canonical = serde_json::to_vec(&wire)?;
         let seq = frame.header().seq;
+        let acked_before = self.session_on(link)?.last_acked_seq();
         // A frame at or below the receive watermark is a replay: its effect
         // was counted when it first arrived.
-        let fresh = seq > self.session.last_acked_seq();
-        let mut staged = self.session.clone();
+        let fresh = seq > acked_before;
+        let mut staged = self.session_on(link)?.clone();
         if let SessionEvent::Reject(reason) = staged.receive(frame) {
             return Err(reason.into());
         }
@@ -620,7 +808,7 @@ impl DurableExecution {
         // repeat an effect: verify the durable logical key and request hash.
         staged.ack(staged.last_acked_seq().max(seq))?;
         let checkpoint = ipc::SessionState::new(
-            CHANNEL,
+            link.channel(),
             staged.session_id(),
             staged.last_sent_seq(),
             staged.last_acked_seq(),
@@ -634,16 +822,14 @@ impl DurableExecution {
         self.writer.write_transaction(|tx| {
             // A replay below the durable receive watermark must already have
             // its semantic receipt. Missing evidence is corruption, not a retry.
-            if seq <= self.session.last_acked_seq()
-                && !already_recorded(tx, &request_id, &canonical)?
-            {
+            if seq <= acked_before && !already_recorded(tx, &request_id, &canonical)? {
                 return Err(invalid("replayed sequence changed its logical identity"));
             }
             record(tx, &request_id, &canonical, now.unix_ns)?;
             Self::consume_wire(tx, self.kind, &wire, now)?;
             ipc::persist_inbound(tx, &checkpoint)
         })?;
-        self.session = staged;
+        self.adopt_on(link, staged);
         // Observation never fails the frame: it is committed, and a count
         // that could not be read back is a gap the sampler reports, never a
         // refused frame on the execution link.
@@ -654,7 +840,7 @@ impl DurableExecution {
         // little (the runtime, for execd's truths) would otherwise prune only
         // when one of its own rare frames is acknowledged.
         self.prune_receipts(now)?;
-        Ok(self.session.last_acked_seq())
+        Ok(self.session_on(link)?.last_acked_seq())
     }
 
     /// OPS-15 duplicate orders on the runtime's side: an execution event that
@@ -760,11 +946,17 @@ impl DurableExecution {
     }
 
     pub fn replay(&self) -> Result<Vec<Frame>> {
-        if !self.connected() {
+        self.replay_on(Link::Primary)
+    }
+
+    /// [`Self::replay`] on `link`.
+    pub fn replay_on(&self, link: Link) -> Result<Vec<Frame>> {
+        if !self.connected_on(link) {
             return Err(HostError::Contract("replay requires handshake"));
         }
+        let id = self.session_id_on(link)?;
         self.writer
-            .read(|conn| ipc::load_unacked(conn, CHANNEL, self.session_id()))?
+            .read(|conn| ipc::load_unacked(conn, link.channel(), id))?
             .into_iter()
             .map(|row| {
                 let header = FrameHeader::decode_exact(Channel::Execution, &row.frame)?;
@@ -787,9 +979,26 @@ impl DurableExecution {
                     conn.query_row("SELECT (SELECT count(*) FROM orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED')) + (SELECT count(*) FROM execution_reconcile WHERE resolved_at_ns IS NULL)", [], |r| r.get(0))?, 0),
                 ServiceKind::Surface => return Err(invalid("unsupported service")),
             };
-            let unacked: u32 = conn.query_row("SELECT count(*) FROM ipc_outbox WHERE channel='EXECUTION' AND acked_at_ns IS NULL", [], |r| r.get(0))?;
+            // Both execution links' (the runtime's live link, §9-5): a drain
+            // waits for every frame a peer still has to take.
+            let unacked: u32 = conn.query_row("SELECT count(*) FROM ipc_outbox WHERE channel IN ('EXECUTION','EXECUTION_LIVE') AND acked_at_ns IS NULL", [], |r| r.get(0))?;
             let requests: u32 = conn.query_row("SELECT count(*) FROM idempotency_keys WHERE scope=?1 AND outcome='RECONCILE_REQUESTED'", [SCOPE], |r| r.get(0))?;
             Ok((PendingWork::new(orders, reservations), u64::from(unacked), u64::from(requests)))
+        })?)
+    }
+
+    /// The frames `link`'s peer has not acknowledged: what that link's
+    /// backpressure counts — a live peer that is down never holds the
+    /// primary's frames back, nor the other way round.
+    pub fn unacked_on(&self, link: Link) -> Result<u64> {
+        let channel = link.channel().code();
+        Ok(self.writer.read(|conn| {
+            let unacked: u32 = conn.query_row(
+                "SELECT count(*) FROM ipc_outbox WHERE channel=?1 AND acked_at_ns IS NULL",
+                [channel],
+                |r| r.get(0),
+            )?;
+            Ok(u64::from(unacked))
         })?)
     }
 
@@ -914,7 +1123,8 @@ impl DurableExecution {
     pub fn unacked_beyond_truth(&self) -> Result<u64> {
         let frames: Vec<Vec<u8>> = self.writer.read(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT frame FROM ipc_outbox WHERE channel='EXECUTION' AND acked_at_ns IS NULL",
+                "SELECT frame FROM ipc_outbox WHERE channel IN ('EXECUTION','EXECUTION_LIVE') \
+                 AND acked_at_ns IS NULL",
             )?;
             let rows = stmt
                 .query_map([], |r| r.get::<_, Vec<u8>>(0))?

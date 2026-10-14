@@ -19,9 +19,18 @@ const ID: &str = "stable-session";
 
 fn wire_channel(channel: Channel) -> stock_ipc::Channel {
     match channel {
-        Channel::Execution => stock_ipc::Channel::Execution,
+        Channel::Execution | Channel::ExecutionLive => stock_ipc::Channel::Execution,
         Channel::Telemetry => stock_ipc::Channel::Telemetry,
     }
+}
+
+/// The channels `writer`'s file admits: the runtime's every one, execd's all
+/// but `EXECUTION_LIVE` (the runtime's second link; an execd holds one).
+fn channels(writer: WriterId) -> Vec<Channel> {
+    Channel::ALL
+        .into_iter()
+        .filter(|channel| writer == WriterId::StockRuntime || *channel != Channel::ExecutionLive)
+        .collect()
 }
 
 fn encoded(channel: Channel, seq: u64, payload: &[u8]) -> Vec<u8> {
@@ -129,7 +138,7 @@ fn initialization_is_zero_only_and_identity_is_stable_per_channel() {
         let scratch = Scratch::new();
         let mut db = scratch.open(writer);
         assert!(Channel::from_code("OTHER").is_err());
-        for channel in Channel::ALL {
+        for channel in channels(writer) {
             let nonzero = SessionState::new(channel, ID, 0, 1, 0, 1, 2).unwrap();
             assert!(
                 db.write_transaction(|tx| ipc::persist_inbound(tx, &nonzero))
@@ -168,7 +177,7 @@ fn enqueue_is_contiguous_unique_and_exact() {
     for writer in WRITERS {
         let scratch = Scratch::new();
         let mut db = scratch.open(writer);
-        for channel in Channel::ALL {
+        for channel in channels(writer) {
             initialize(&mut db, channel);
             for seq in [0, 2] {
                 assert!(
@@ -275,7 +284,7 @@ fn restart_reloads_committed_unacked_frames_byte_identically() {
         let scratch = Scratch::new();
         let mut db = scratch.open(writer);
         let mut expected = Vec::new();
-        for channel in Channel::ALL {
+        for channel in channels(writer) {
             initialize(&mut db, channel);
             let bytes = [
                 encoded(channel, 1, b""),
@@ -317,7 +326,9 @@ fn restart_reloads_committed_unacked_frames_byte_identically() {
             assert_eq!(checkpoint.last_sent_seq(), 3);
             assert_eq!(checkpoint.peer_last_acked(), 1);
             match channel {
-                Channel::Execution => replay_after_restart::<Execution>(&checkpoint, &replay),
+                Channel::Execution | Channel::ExecutionLive => {
+                    replay_after_restart::<Execution>(&checkpoint, &replay)
+                }
                 Channel::Telemetry => replay_after_restart::<Telemetry>(&checkpoint, &replay),
             }
         }
@@ -380,7 +391,7 @@ fn cumulative_ack_is_scoped_monotonic_idempotent_and_keeps_audit_rows() {
     for writer in WRITERS {
         let scratch = Scratch::new();
         let mut db = scratch.open(writer);
-        for channel in Channel::ALL {
+        for channel in channels(writer) {
             initialize(&mut db, channel);
             db.write_transaction(|tx| {
                 for seq in 1..=3 {
@@ -1440,4 +1451,71 @@ fn receipt_retention_upgrade_keeps_every_receipt_and_uses_a_bounded_seek() {
         })
         .unwrap();
     }
+}
+
+/// `EXECUTION_LIVE` (STAGE-BOUNDARIES §9-5) is the runtime's second execution
+/// link: its file keeps that session beside `EXECUTION`, each with its own
+/// sequence, and its frames are execution frames on the wire. An execd's file
+/// refuses it — an execd holds one link.
+#[test]
+fn the_live_link_is_the_runtimes_alone_and_its_own_session() {
+    let scratch = Scratch::new();
+    let mut db = scratch.open(WriterId::StockRuntime);
+    initialize(&mut db, Channel::Execution);
+    db.write_transaction(|tx| {
+        ipc::initialize(tx, Channel::ExecutionLive, "stable-session.live", 1)
+    })
+    .unwrap();
+    db.write_transaction(|tx| {
+        ipc::enqueue(
+            tx,
+            Channel::Execution,
+            ID,
+            1,
+            &encoded(Channel::Execution, 1, b"a"),
+            2,
+        )?;
+        ipc::enqueue(
+            tx,
+            Channel::ExecutionLive,
+            "stable-session.live",
+            1,
+            &encoded(Channel::ExecutionLive, 1, b"b"),
+            2,
+        )?;
+        ipc::enqueue(
+            tx,
+            Channel::ExecutionLive,
+            "stable-session.live",
+            2,
+            &encoded(Channel::ExecutionLive, 2, b"c"),
+            2,
+        )
+    })
+    .unwrap();
+    assert_eq!(state(&db, Channel::Execution).last_sent_seq(), 1);
+    let live = db
+        .read(|conn| ipc::load_session(conn, Channel::ExecutionLive))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (live.session_id(), live.last_sent_seq()),
+        ("stable-session.live", 2)
+    );
+    let frames = db
+        .read(|conn| ipc::load_unacked(conn, Channel::ExecutionLive, "stable-session.live"))
+        .unwrap();
+    assert_eq!(
+        frames.iter().map(|frame| frame.seq).collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert_eq!(pending(&db, Channel::Execution).len(), 1);
+
+    let scratch = Scratch::new();
+    let mut db = scratch.open(WriterId::StockExecd);
+    assert!(
+        db.write_transaction(|tx| ipc::initialize(tx, Channel::ExecutionLive, ID, 1))
+            .is_err(),
+        "an execd's file has no second link"
+    );
 }

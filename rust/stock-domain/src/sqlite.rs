@@ -153,6 +153,13 @@ pub const REGISTRY_DDL: &str = include_str!("../migrations/registry.sql");
 /// Transport checkpoint and outbox schema shared by both IPC peers.
 pub const IPC_DDL: &str = include_str!("../migrations/ipc.sql");
 
+/// The runtime's transport checkpoint and outbox (generation 27,
+/// `migrations/ipc_runtime.sql`): [`IPC_DDL`] with the `EXECUTION_LIVE`
+/// channel, the runtime's second execution link — to the live accounts' execd
+/// (`plan/impl/STAGE-BOUNDARIES.md` §9-5). `execution.sqlite` keeps
+/// [`IPC_DDL`]: an execd holds one link.
+pub const IPC_RUNTIME_DDL: &str = include_str!("../migrations/ipc_runtime.sql");
+
 /// Covering range index for bounded acknowledged-frame retention, shared by IPC peers.
 pub const IPC_RETENTION_DDL: &str = include_str!("../migrations/ipc_retention.sql");
 
@@ -249,7 +256,7 @@ pub const CANDIDATE_SUPERSESSION_DDL: &str =
 pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/runtime.sql"),
     include_str!("../migrations/registry.sql"),
-    include_str!("../migrations/ipc.sql"),
+    include_str!("../migrations/ipc_runtime.sql"),
     include_str!("../migrations/execution_chain.sql"),
     include_str!("../migrations/runtime_execution.sql"),
     include_str!("../migrations/runtime_control.sql"),
@@ -394,7 +401,14 @@ pub const RUNTIME_DDL: &str = concat!(
 /// revision + 1), and the replaced revision is appended to `candidate_scenario_history`. No row changes;
 /// the history starts empty. A generation-24 build refuses the file afterwards, so a binary
 /// rollback across it needs the pre-migration copy of `runtime.sqlite`.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 25;
+/// Generation 26 is the judgment layer's memory (another session's step, joined at merge).
+/// Generation 27 admits the runtime's second execution link (`plan/impl/STAGE-BOUNDARIES.md`
+/// §9-5): `ipc_session_state.channel` and `ipc_outbox.channel` gain `EXECUTION_LIVE`
+/// ([`IPC_RUNTIME_DDL`]) — the session and outbox of the live accounts' execd. Both tables are
+/// rebuilt, every row carried unchanged (`migrate::RUNTIME_MIGRATIONS` 26 → 27); no row is
+/// added until the runtime opens the live link. A generation-26 build refuses the file
+/// afterwards, so a binary rollback across it needs the pre-migration copy of `runtime.sqlite`.
+pub const RUNTIME_SCHEMA_VERSION: i64 = 27;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = concat!(

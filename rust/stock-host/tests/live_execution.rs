@@ -21,7 +21,7 @@ use stock_execution::{
 use stock_host::execution::{
     BrokerAdapter, BrokerCancelOutcome, BrokerSubmitOutcome, CrashPoint, VenueDeny,
 };
-use stock_host::service::HostError;
+use stock_host::service::{HostError, HostService};
 use stock_position::{FillId, OrderId, Purpose, Side};
 use stock_runtime::lifecycle::ServiceKind as K;
 use world::*;
@@ -474,4 +474,91 @@ fn off_refuses_new_risk_and_still_sends_a_held_live_lots_protective_sell() {
         passed.contains("LIVE_APPROVAL_RISK_REDUCING_ONLY"),
         "{passed}"
     );
+}
+
+// ── the runtime's second link (STAGE-BOUNDARIES §9-5) ───────────────────────
+
+/// With the live execd's link open, a declared live account's intent goes on
+/// that link alone — the live execd's own session and book — never to the
+/// Shadow/paper execd, and is acknowledged back on it; the primary link and the
+/// runtime's readiness are untouched, and a live link that drops leaves the
+/// primary connected.
+#[test]
+fn a_live_accounts_intent_goes_to_the_live_execd_alone() {
+    let mut world = World::new();
+    let live_dir = Temp::new();
+    let now = world.tick();
+    world.runtime().enable_live_link(now).unwrap();
+    assert!(world.runtime().enable_live_link(now).is_err(), "once");
+    let mut live = HostService::open(
+        &live_dir.0,
+        K::Execd,
+        "exec-session.live",
+        now,
+        world.lease,
+        8_000,
+    )
+    .unwrap();
+    let now = world.tick();
+    let hello_runtime = world.runtime().begin_live_connection(now).unwrap();
+    let hello_live = live.begin_connection(now).unwrap();
+    world.runtime().receive_live_frame(hello_live, now).unwrap();
+    live.receive_frame(hello_runtime, now).unwrap();
+    assert!(world.runtime().live_connected());
+    assert_eq!(
+        world.runtime().snapshot().live_execution_connected,
+        Some(true)
+    );
+    assert!(world.runtime().snapshot().execution_connected);
+
+    let id = live_buy(&mut world, "l-route", 10);
+    assert!(
+        world.execd().execution_order(&id).unwrap().is_none(),
+        "the Shadow/paper execd never holds a live account's intent"
+    );
+    let now = world.tick();
+    let frames = world.runtime().replay_live(now).unwrap();
+    assert_eq!(frames.len(), 1, "one intent on the live link");
+    for frame in frames {
+        let ack = live
+            .receive_frame(frame, now)
+            .unwrap()
+            .expect("the live execd acknowledges");
+        world.runtime().receive_live_frame(ack, now).unwrap();
+    }
+    let booked = live
+        .execution_order(&id)
+        .unwrap()
+        .expect("the live execd's");
+    assert_eq!(booked.handoff.order.account_id(), ACCOUNT_KR);
+    let now = world.tick();
+    assert!(
+        world.runtime().replay_live(now).unwrap().is_empty(),
+        "acknowledged on its own link"
+    );
+
+    // The live link drops: only it.
+    let now = world.tick();
+    world
+        .runtime()
+        .disconnect_live(now, "EXECUTION_PEER_UNAVAILABLE");
+    assert!(!world.runtime().live_connected());
+    assert_eq!(
+        world.runtime().live_fault(),
+        Some("EXECUTION_PEER_UNAVAILABLE")
+    );
+    assert!(world.runtime().snapshot().execution_connected);
+    drop(live);
+}
+
+/// Without a live link the runtime has one execd, which carries every account
+/// (the single-execd world above); a deployment pairs `[[live]]` with the link.
+#[test]
+fn without_a_live_link_the_primary_carries_every_account() {
+    let mut world = World::new();
+    assert!(!world.runtime().live_link_enabled());
+    assert_eq!(world.runtime().snapshot().live_execution_connected, None);
+    let id = live_buy(&mut world, "l-primary", 10);
+    assert!(world.execd().execution_order(&id).unwrap().is_some());
+    assert_eq!(world.runtime().live_outbox_room().unwrap(), None);
 }

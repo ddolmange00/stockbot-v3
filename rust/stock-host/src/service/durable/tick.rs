@@ -43,7 +43,7 @@ use stock_runtime::tape::{
 use stock_strategy::lifecycle::{CandidateRecordWire, CandidateRegistry, FIRST_EPOCH};
 
 use super::chain::{cancel_attempts, refused_cancels, validate_cancel};
-use super::{CHANNEL, DurableExecution, MAX_UNACKED, record, stage};
+use super::{DurableExecution, Link, MAX_UNACKED, record, stage};
 use crate::composition::scan::FamilyFact;
 use crate::execution::{
     self as chain, Admission, AllocationCommit, CancelRequest, CandidateCommit, Consumed,
@@ -357,12 +357,36 @@ impl DurableExecution {
             .read(|conn| judge(conn, tick, &handoffs, now.unix_ns, &self.tapes))?
             .map_err(HostError::Contract)?;
         let frames = writes.admit.len() + writes.cancels.len();
-        let unacked = self.counts()?.1;
-        if unacked
-            .checked_add(u64::try_from(frames).map_err(|_| HostError::Contract("tick too large"))?)
-            .is_none_or(|total| total > MAX_UNACKED)
-        {
-            return Err(HostError::Contract("execution outbox backpressure"));
+        // Each frame's link (§9-5): a declared live account's intents and
+        // cancels go to the live execd, everything else as before; each
+        // link's outbox is held to its own bound.
+        let mut links: Vec<Link> = Vec::with_capacity(frames);
+        for handoff in &writes.admit {
+            links.push(self.link_of(&Wire::Intent {
+                handoff: Box::new((*handoff).clone()),
+            })?);
+        }
+        for (cancel, attempt) in &writes.cancels {
+            links.push(self.link_of(&Wire::Cancel {
+                intent_id: cancel.intent_id.clone(),
+                reason: cancel.reason.clone(),
+                attempt: *attempt,
+            })?);
+        }
+        for link in [Link::Primary, Link::Live] {
+            let count = links.iter().filter(|held| **held == link).count();
+            if link == Link::Live && count == 0 {
+                continue;
+            }
+            if self
+                .unacked_on(link)?
+                .checked_add(
+                    u64::try_from(count).map_err(|_| HostError::Contract("tick too large"))?,
+                )
+                .is_none_or(|total| total > MAX_UNACKED)
+            {
+                return Err(HostError::Contract("execution outbox backpressure"));
+            }
         }
         let receipt = TickReceipt {
             tick_seq: tick.tick_seq,
@@ -373,14 +397,25 @@ impl DurableExecution {
             return Ok(receipt);
         }
         let mut staged = self.session.clone();
-        let mut outbox: Vec<(String, Vec<u8>, Frame)> = Vec::with_capacity(frames);
+        let mut staged_live = self.live.clone();
+        let mut outbox: Vec<(Link, String, Vec<u8>, Frame)> = Vec::with_capacity(frames);
+        let mut on = links.into_iter();
         for handoff in &writes.admit {
             let wire = Wire::Intent {
                 handoff: Box::new((*handoff).clone()),
             };
             let body = serde_json::to_vec(&wire)?;
-            let frame = stage(&mut staged, &body)?;
-            outbox.push((Self::wire_identity(&wire)?, body, frame));
+            let link = on.next().unwrap_or(Link::Primary);
+            let frame = match link {
+                Link::Primary => stage(&mut staged, &body)?,
+                Link::Live => stage(
+                    staged_live
+                        .as_mut()
+                        .ok_or(HostError::Contract("no live execution link"))?,
+                    &body,
+                )?,
+            };
+            outbox.push((link, Self::wire_identity(&wire)?, body, frame));
         }
         for (cancel, attempt) in &writes.cancels {
             let wire = Wire::Cancel {
@@ -389,9 +424,22 @@ impl DurableExecution {
                 attempt: *attempt,
             };
             let body = serde_json::to_vec(&wire)?;
-            let frame = stage(&mut staged, &body)?;
-            outbox.push((Self::wire_identity(&wire)?, body, frame));
+            let link = on.next().unwrap_or(Link::Primary);
+            let frame = match link {
+                Link::Primary => stage(&mut staged, &body)?,
+                Link::Live => stage(
+                    staged_live
+                        .as_mut()
+                        .ok_or(HostError::Contract("no live execution link"))?,
+                    &body,
+                )?,
+            };
+            outbox.push((link, Self::wire_identity(&wire)?, body, frame));
         }
+        let primary_id = staged.session_id().to_owned();
+        let live_id = staged_live
+            .as_ref()
+            .map(|session| session.session_id().to_owned());
         let tapes = std::mem::take(&mut writes.tapes);
         let receipt = self.writer.write_transaction(|tx| {
             let receipt = TickReceipt {
@@ -404,12 +452,21 @@ impl DurableExecution {
                 chain::reserve(tx, handoff, now.unix_ns, fault, *offset)?;
                 *offset += 1;
             }
-            for (id, body, frame) in &outbox {
+            for (link, id, body, frame) in &outbox {
                 record(tx, id, body, now.unix_ns)?;
+                let session_id = match link {
+                    Link::Primary => primary_id.as_str(),
+                    Link::Live => live_id
+                        .as_deref()
+                        .ok_or_else(|| DomainError::InvalidField {
+                            field: "durable execution".into(),
+                            reason: "no live execution link".into(),
+                        })?,
+                };
                 ipc::enqueue(
                     tx,
-                    CHANNEL,
-                    staged.session_id(),
+                    link.channel(),
+                    session_id,
                     frame.header().seq,
                     &stock_ipc::encode(frame),
                     now.unix_ns,
@@ -420,6 +477,9 @@ impl DurableExecution {
             Ok(receipt)
         })?;
         self.session = staged;
+        if staged_live.is_some() {
+            self.live = staged_live;
+        }
         self.tapes.extend(tapes);
         // OPS-15: what this commit decided, counted only now it is durable.
         self.tally.note_committed(

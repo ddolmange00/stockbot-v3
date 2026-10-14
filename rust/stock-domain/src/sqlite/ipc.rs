@@ -16,6 +16,11 @@ code_enum! {
         Execution => "EXECUTION",
         /// Telemetry traffic.
         Telemetry => "TELEMETRY",
+        /// The runtime's second execution link, to the live accounts' execd
+        /// (`plan/impl/STAGE-BOUNDARIES.md` §9-5): execution frames on the
+        /// wire, its own session and outbox here. `runtime.sqlite` only
+        /// (generation 27); `execution.sqlite` refuses it.
+        ExecutionLive => "EXECUTION_LIVE",
     }
 }
 
@@ -130,7 +135,7 @@ fn timestamp(now: i64) -> Result<(), DomainError> {
 // storage adds only the equality check against its unsigned sequence key.
 fn validate_frame(channel: Channel, seq: u64, bytes: &[u8]) -> Result<(), DomainError> {
     let wire_channel = match channel {
-        Channel::Execution => stock_ipc::Channel::Execution,
+        Channel::Execution | Channel::ExecutionLive => stock_ipc::Channel::Execution,
         Channel::Telemetry => stock_ipc::Channel::Telemetry,
     };
     let header = stock_ipc::FrameHeader::decode_exact(wire_channel, bytes)

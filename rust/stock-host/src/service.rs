@@ -23,7 +23,7 @@ use crate::execution::{
     TickCommit, TickReceipt, WorkingOrder,
 };
 use crate::safety::{Compatibility, HostObservation};
-use durable::DurableExecution;
+use durable::{DurableExecution, Link};
 
 #[derive(Debug, thiserror::Error)]
 pub enum HostError {
@@ -349,6 +349,23 @@ pub struct Snapshot {
     /// ([`HostService::note_driver_step`]); absent while the driver steps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub driver_stall: Option<DriverStall>,
+    /// Runtime: whether the live execd's link is connected
+    /// (`plan/impl/STAGE-BOUNDARIES.md` §9-5, [`HostService::enable_live_link`]);
+    /// absent without a live link — every deployment without a live account.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_execution_connected: Option<bool>,
+}
+
+/// The runtime's second execution connection (§9-5): to the live accounts'
+/// execd, on its own pipe and durable session. It answers for its own frames
+/// only — the runtime's readiness rests on the primary link alone, and a live
+/// link that is down holds back no frame of the primary's.
+#[derive(Debug, Default)]
+struct LiveLink {
+    connection_open: bool,
+    peer_seen_mono: Option<i64>,
+    /// Why the link last went down, while it is down.
+    fault: Option<&'static str>,
 }
 
 /// Execd's Shadow driver failing tick after tick (lead 46 2026-10-13).
@@ -448,6 +465,9 @@ pub struct HostService {
     /// Execd: the run of failed driver ticks in progress, with its first
     /// tick's monotonic instant ([`HostService::note_driver_step`]).
     driver_stall: Option<(i64, DriverStall)>,
+    /// Runtime: the live execd's link ([`HostService::enable_live_link`]);
+    /// `None` without one.
+    live_link: Option<LiveLink>,
 }
 
 impl HostService {
@@ -654,6 +674,7 @@ impl HostService {
             broker_write_open: false,
             driver_stall: None,
             broker_cash: std::collections::BTreeMap::new(),
+            live_link: None,
         };
         host.refresh_counts()?;
         host.observe(Vec::new(), now)?;
@@ -1143,6 +1164,10 @@ impl HostService {
             storage_integrity: self.storage_integrity(),
             duplicate_orders: self.durable.tally().duplicate_orders(),
             driver_stall: self.driver_stall.as_ref().map(|(_, stall)| stall.clone()),
+            live_execution_connected: self
+                .live_link
+                .as_ref()
+                .map(|_| !self.fenced && self.durable.connected_on(Link::Live)),
         }
     }
 
@@ -1250,6 +1275,16 @@ impl HostService {
         {
             self.disconnect(now, "EXECUTION_PEER_TIMEOUT")?;
         }
+        // The live execd's link (§9-5) times out on its own: only its own
+        // connection drops.
+        if self
+            .live_link
+            .as_ref()
+            .and_then(|link| link.peer_seen_mono)
+            .is_some_and(|seen| now.monotonic_ns - seen >= self.timeout_ns)
+        {
+            self.disconnect_live(now, "EXECUTION_PEER_TIMEOUT");
+        }
         // Also drives half-frame timeout when no bytes arrive.
         if self
             .decoder
@@ -1317,6 +1352,205 @@ impl HostService {
             session_id: self.durable.session_id().into(),
         }
         .control_frame()
+    }
+
+    /// Runtime: opens the live execd's link (`plan/impl/STAGE-BOUNDARIES.md`
+    /// §9-5) — its durable session (`EXECUTION_LIVE`, `<session>.live`) and
+    /// the connection state its pipe drives. Once, before its first
+    /// connection; a deployment declaring no live account never calls it.
+    pub fn enable_live_link(&mut self, now: Time) -> Result<()> {
+        self.guard(now)?;
+        if self.fsm.kind() != ServiceKind::Runtime {
+            return Err(HostError::Contract(
+                "the live execution link is the runtime's",
+            ));
+        }
+        if self.live_link.is_some() {
+            return Err(HostError::Contract(
+                "the live execution link is already open",
+            ));
+        }
+        let result = self.durable.open_live_link(now);
+        self.storage_result(result)?;
+        self.live_link = Some(LiveLink::default());
+        self.refresh_counts_or_fence()
+    }
+
+    /// Whether the live execd's link is open.
+    pub fn live_link_enabled(&self) -> bool {
+        self.live_link.is_some()
+    }
+
+    /// Whether the live execd is connected now.
+    pub fn live_connected(&self) -> bool {
+        self.live_link.is_some() && !self.fenced && self.durable.connected_on(Link::Live)
+    }
+
+    /// Why the live execd's link last went down, while it is down.
+    pub fn live_fault(&self) -> Option<&'static str> {
+        self.live_link.as_ref().and_then(|link| link.fault)
+    }
+
+    /// [`HostService::begin_connection`] for the live execd's newly
+    /// authenticated connection: its Hello.
+    pub fn begin_live_connection(&mut self, now: Time) -> Result<Frame> {
+        self.guard(now)?;
+        if self.live_link.is_none() {
+            return Err(HostError::Contract("no live execution link"));
+        }
+        self.disconnect_live(now, "AWAITING_EXECUTION_HANDSHAKE");
+        if let Some(link) = self.live_link.as_mut() {
+            link.connection_open = true;
+            link.peer_seen_mono = Some(now.monotonic_ns);
+        }
+        Wire::Hello {
+            service: self.fsm.kind(),
+            handshake: self.durable.handshake_on(Link::Live)?,
+            compatibility: self.selected.clone(),
+        }
+        .control_frame()
+    }
+
+    /// [`HostService::ping`] on the live link.
+    pub fn live_ping(&self) -> Result<Frame> {
+        Wire::Ping {
+            session_id: self.durable.session_id_on(Link::Live)?.into(),
+        }
+        .control_frame()
+    }
+
+    /// [`HostService::note_peer_traffic`] on the live link.
+    pub fn note_live_peer_traffic(&mut self, arrived_mono: i64) {
+        if let Some(link) = self.live_link.as_mut()
+            && link.connection_open
+            && let Some(seen) = link.peer_seen_mono
+        {
+            link.peer_seen_mono = Some(seen.max(arrived_mono));
+        }
+    }
+
+    /// [`HostService::receive_frame`] on the live link: the live execd's
+    /// Hello, acknowledgements, pings and execution frames (events, truths,
+    /// broker cash) — committed to the same book as the primary's, on the live
+    /// session. A refused frame drops the live connection alone.
+    pub fn receive_live_frame(&mut self, frame: Frame, now: Time) -> Result<Option<Frame>> {
+        self.guard(now)?;
+        if !self
+            .live_link
+            .as_ref()
+            .is_some_and(|link| link.connection_open)
+        {
+            return Err(HostError::Contract("live execution connection isolated"));
+        }
+        let result = self.receive_live_inner(frame, now);
+        if result.is_err() {
+            self.disconnect_live(now, "EXECUTION_PROTOCOL_REJECTED");
+        }
+        result
+    }
+
+    fn receive_live_inner(&mut self, frame: Frame, now: Time) -> Result<Option<Frame>> {
+        if frame.header().channel != Channel::Execution {
+            return Err(HostError::Contract("execution channel required"));
+        }
+        let check = |durable: &DurableExecution, id: &str| -> Result<()> {
+            if !durable.connected_on(Link::Live) || id != durable.session_id_on(Link::Live)? {
+                return Err(HostError::Contract("unconnected or mismatched session"));
+            }
+            Ok(())
+        };
+        let wire: Wire = serde_json::from_slice(frame.payload())?;
+        let reply = match wire {
+            Wire::Hello {
+                service,
+                handshake,
+                compatibility,
+            } => {
+                if service != ServiceKind::Execd {
+                    return Err(HostError::Contract("wrong execution peer role"));
+                }
+                if compatibility != self.selected {
+                    return Err(HostError::Contract(
+                        "execution peer ReleaseBundle/schema mismatch",
+                    ));
+                }
+                let result = self.durable.connect_on(Link::Live, &handshake, now);
+                self.storage_result(result)?;
+                if let Some(link) = self.live_link.as_mut() {
+                    link.fault = None;
+                }
+                None
+            }
+            Wire::Ack { session_id, seq } => {
+                check(&self.durable, &session_id)?;
+                let result = self.durable.acknowledge_peer_on(Link::Live, seq, now);
+                self.storage_result(result)?;
+                None
+            }
+            Wire::Ping { session_id } => {
+                check(&self.durable, &session_id)?;
+                Some(Wire::Pong { session_id }.control_frame()?)
+            }
+            Wire::Pong { session_id } => {
+                check(&self.durable, &session_id)?;
+                None
+            }
+            // The runtime consumes execution events and broker truth; the
+            // requests are its own to send.
+            Wire::Reconcile { .. }
+            | Wire::Intent { .. }
+            | Wire::HumanHandoff { .. }
+            | Wire::Cancel { .. } => {
+                return Err(HostError::Contract(
+                    "execution wire addressed to the other service",
+                ));
+            }
+            Wire::ExecutionUpdate { .. }
+            | Wire::ExecutionTruth { .. }
+            | Wire::ExecutionTruthRenewal { .. }
+            | Wire::BrokerCash { .. } => {
+                let result = self.durable.receive_on(Link::Live, frame, now);
+                let seq = self.storage_result(result)?;
+                if let Wire::BrokerCash { observation } = wire {
+                    self.note_broker_cash(*observation);
+                }
+                Some(
+                    Wire::Ack {
+                        session_id: self.durable.session_id_on(Link::Live)?.into(),
+                        seq,
+                    }
+                    .control_frame()?,
+                )
+            }
+        };
+        if let Some(link) = self.live_link.as_mut() {
+            link.peer_seen_mono = Some(now.monotonic_ns);
+        }
+        self.refresh_counts_or_fence()?;
+        Ok(reply)
+    }
+
+    /// [`HostService::replay`] on the live link.
+    pub fn replay_live(&mut self, now: Time) -> Result<Vec<Frame>> {
+        self.guard(now)?;
+        let result = self.durable.replay_on(Link::Live);
+        self.storage_result(result)
+    }
+
+    /// Drops the live execd's connection with `reason`; the primary and the
+    /// runtime's readiness are untouched.
+    pub fn disconnect_live(&mut self, now: Time, reason: &'static str) {
+        self.durable.disconnected_on(Link::Live, now.monotonic_ns);
+        if let Some(link) = self.live_link.as_mut() {
+            link.peer_seen_mono = None;
+            link.connection_open = false;
+            link.fault = Some(reason);
+        }
+    }
+
+    /// Frames the live link's outbox still admits (§9-5); `None` without one.
+    pub fn live_outbox_room(&self) -> Result<Option<u64>> {
+        self.durable.live_outbox_room()
     }
 
     /// The transport's evidence that the open connection is not silent: a
@@ -2300,6 +2534,8 @@ impl HostService {
         self.fenced = true;
         self.fault = Some(reason);
         self.durable.disconnected(self.last_time.monotonic_ns);
+        self.durable
+            .disconnected_on(Link::Live, self.last_time.monotonic_ns);
         if self.fsm.state().accepts_readiness_observation() {
             // Last accepted time cannot regress. No lease release on fencing.
             let _ = self.fsm.begin_drain(self.last_time.monotonic_ns);

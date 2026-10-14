@@ -713,6 +713,61 @@ DROP TABLE execution_broker_submits;
 ALTER TABLE execution_broker_submits_migrated RENAME TO execution_broker_submits;
 ";
 
+/// `ipc_session_state.channel` and `ipc_outbox.channel` admit `EXECUTION_LIVE`
+/// (generation 27, `plan/impl/STAGE-BOUNDARIES.md` §9-5): the runtime's second
+/// execution link, to the live accounts' execd.
+///
+/// SQLite cannot widen a CHECK in place, so both tables are rebuilt in the
+/// generation-27 shape (`migrations/ipc_runtime.sql`), every row copied as it
+/// is. [`migrate`] runs with `foreign_keys = OFF` and checks
+/// `PRAGMA foreign_key_check` before it commits: the outbox's foreign key names
+/// `ipc_session_state`, which is dropped and renamed into place under it. No
+/// trigger reads either table; the two indexes on `ipc_outbox` went with the
+/// old table and the step's DDL ([`super::IPC_RUNTIME_DDL`],
+/// [`super::IPC_RETENTION_DDL`]) creates them again.
+const RUNTIME_IPC_LIVE_26_TO_27: &str = "\
+CREATE TABLE ipc_session_state_migrated (
+  channel           TEXT NOT NULL PRIMARY KEY
+                      CHECK (channel IN ('EXECUTION', 'EXECUTION_LIVE', 'TELEMETRY')),
+  session_id        TEXT NOT NULL CHECK (length(trim(session_id)) > 0),
+  last_sent_seq     BLOB NOT NULL CHECK (length(last_sent_seq) = 8),
+  last_acked_seq    BLOB NOT NULL CHECK (length(last_acked_seq) = 8),
+  peer_last_acked   BLOB NOT NULL CHECK (length(peer_last_acked) = 8),
+  last_received_seq BLOB NOT NULL CHECK (length(last_received_seq) = 8),
+  updated_at_ns     INTEGER NOT NULL CHECK (updated_at_ns >= 0),
+  UNIQUE (channel, session_id),
+  CHECK (peer_last_acked <= last_sent_seq),
+  CHECK (last_acked_seq <= last_received_seq)
+) STRICT;
+INSERT INTO ipc_session_state_migrated
+  (channel, session_id, last_sent_seq, last_acked_seq, peer_last_acked, last_received_seq,
+   updated_at_ns)
+  SELECT channel, session_id, last_sent_seq, last_acked_seq, peer_last_acked, last_received_seq,
+         updated_at_ns
+  FROM ipc_session_state;
+
+CREATE TABLE ipc_outbox_migrated (
+  channel       TEXT NOT NULL
+                  CHECK (channel IN ('EXECUTION', 'EXECUTION_LIVE', 'TELEMETRY')),
+  session_id    TEXT NOT NULL CHECK (length(trim(session_id)) > 0),
+  seq           BLOB NOT NULL CHECK (length(seq) = 8 AND seq > X'0000000000000000'),
+  frame         BLOB NOT NULL,
+  created_at_ns INTEGER NOT NULL CHECK (created_at_ns >= 0),
+  acked_at_ns   INTEGER CHECK (acked_at_ns >= 0),
+  PRIMARY KEY (channel, session_id, seq),
+  FOREIGN KEY (channel, session_id) REFERENCES ipc_session_state (channel, session_id)
+) STRICT;
+INSERT INTO ipc_outbox_migrated
+  (channel, session_id, seq, frame, created_at_ns, acked_at_ns)
+  SELECT channel, session_id, seq, frame, created_at_ns, acked_at_ns
+  FROM ipc_outbox;
+
+DROP TABLE ipc_outbox;
+DROP TABLE ipc_session_state;
+ALTER TABLE ipc_session_state_migrated RENAME TO ipc_session_state;
+ALTER TABLE ipc_outbox_migrated RENAME TO ipc_outbox;
+";
+
 /// `runtime_heartbeat` gains `phase` (generation 10).
 ///
 /// Additive: the rows a generation-9 file could hold take the `'UNKNOWN'`
@@ -1047,6 +1102,19 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
         steps: &[
             RUNTIME_CANDIDATE_SCENARIO_RULE_24_TO_25,
             super::CANDIDATE_SCENARIO_HISTORY_DDL,
+        ],
+    },
+    // gen 26: judgment-layer memory (other session)
+    // The runtime's second execution link (§9-5): both IPC tables rebuilt to
+    // admit `EXECUTION_LIVE`, every row carried unchanged, then the indexes the
+    // rebuild dropped created again.
+    Migration {
+        from: 26,
+        to: 27,
+        steps: &[
+            RUNTIME_IPC_LIVE_26_TO_27,
+            super::IPC_RUNTIME_DDL,
+            super::IPC_RETENTION_DDL,
         ],
     },
 ];
