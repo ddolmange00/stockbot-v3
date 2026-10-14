@@ -75,6 +75,13 @@
 //!                        keep -> ownership.v1, one partition per instrument bucket, replaced whole;
 //!                        no network)
 //!
+//! stock-analysis relations --market KR --data-root <data> [--mode dry-run|commit] [--json <file>]
+//!                        [--lake-root <analysis>] [--ledger-root <canonical>]
+//!                        (RPT-N8: the KR customers and suppliers the companies' 사업보고서 name, of
+//!                        the sections stock-filings dart-business keeps -> canonical relations.v1
+//!                        source=dart_business_table, one partition per period year; an unchanged
+//!                        edge is not written again, a changed one is its next revision; no network)
+//!
 //! stock-analysis risk-factors --market KR|US --data-root <data> [--as-of-ns N]
 //!                        [--mode dry-run|commit] [--json <file>] [--lake-root <analysis>]
 //!                        (RPT-N6: what the company's own filings say could go wrong, of the
@@ -1839,6 +1846,71 @@ fn ownership(args: &Args) -> Result<(), (u8, String)> {
     Ok(())
 }
 
+/// `relations --market KR` (module doc): the kept 사업보고서 sections -> canonical `relations.v1`.
+fn relations(args: &Args) -> Result<(), (u8, String)> {
+    use stock_analysis::relations_kr;
+    if args.market != "KR" {
+        return Err((1, format!("relations --market {}: KR", args.market)));
+    }
+    let started = Instant::now();
+    let lake = args.lake();
+    let canonical = args
+        .ledger_root
+        .clone()
+        .unwrap_or_else(|| args.data_root.join(CANONICAL_LAKE));
+    let commit = args.mode == "commit";
+    let run = relations_kr::produce(&lake, &canonical, commit).map_err(|e| (2, e.to_string()))?;
+    log(&format!(
+        "relations KR mode={} rule={}",
+        args.mode,
+        relations_kr::PARSER_REVISION
+    ));
+    log(&format!(
+        "  documents={} unreadable={:?} filers_unresolved={} unrecognized={} skipped_columns={} \
+         own={} statuses={:?}",
+        run.documents,
+        run.unreadable,
+        run.filers_unresolved,
+        run.unrecognized,
+        run.skipped_columns,
+        run.own,
+        run.statuses
+    ));
+    for write in &run.writes {
+        log(&format!(
+            "  {} offered={} added={} revised={} held={} generation={}",
+            write.partition,
+            write.offered,
+            write.added,
+            write.revised,
+            write.held,
+            write.generation
+        ));
+    }
+    if let Some(path) = &args.json_out {
+        let doc = serde_json::json!({
+            "market": "KR",
+            "mode": args.mode,
+            "parser_revision": relations_kr::PARSER_REVISION,
+            "documents": run.documents,
+            "unreadable": run.unreadable,
+            "filers_unresolved": run.filers_unresolved,
+            "unrecognized": run.unrecognized,
+            "skipped_columns": run.skipped_columns,
+            "own": run.own,
+            "statuses": run.statuses,
+            "writes": run.writes.iter().map(|w| serde_json::json!({
+                "partition": w.partition, "offered": w.offered, "added": w.added,
+                "revised": w.revised, "held": w.held, "generation": w.generation,
+            })).collect::<Vec<_>>(),
+        });
+        let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| (2, e.to_string()))?;
+        std::fs::write(path, bytes).map_err(|e| (2, format!("{}: {e}", path.display())))?;
+    }
+    log(&format!("  done ({:.2}s)", started.elapsed().as_secs_f64()));
+    Ok(())
+}
+
 /// `risk-factors` (module doc): the kept filing sections -> `risk_factors.v1`.
 fn risk_factors(args: &Args) -> Result<(), (u8, String)> {
     use stock_analysis::risk_factors;
@@ -2443,6 +2515,7 @@ fn main() -> ExitCode {
         "ownership" => ownership(&args),
         "dilution" => dilution(&args),
         "risk-factors" => risk_factors(&args),
+        "relations" => relations(&args),
         _ => return usage(),
     };
     if let Some(peak) = peak_memory_mib() {

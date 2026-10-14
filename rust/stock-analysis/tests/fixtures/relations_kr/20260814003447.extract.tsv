@@ -1,0 +1,29 @@
+T	52
+C	SUPPLIER	유진기업㈜	False	CORP_MARK	3	1	주요매입처	-	-	-	3. 원재료 및 생산설비	HEAD	유진기업㈜, ㈜삼표산업
+C	SUPPLIER	㈜삼표산업	False	CORP_MARK	3	1	주요매입처	-	-	-	3. 원재료 및 생산설비	HEAD	유진기업㈜, ㈜삼표산업
+C	SUPPLIER	동국제강㈜	False	CORP_MARK	3	2	주요매입처	-	-	-	3. 원재료 및 생산설비	HEAD	동국제강㈜, 현대제철㈜
+C	SUPPLIER	현대제철㈜	False	CORP_MARK	3	2	주요매입처	-	-	-	3. 원재료 및 생산설비	HEAD	동국제강㈜, 현대제철㈜
+C	SUPPLIER	현대리바트㈜	False	CORP_MARK	3	3	주요매입처	9.6%	비율	71,217	3. 원재료 및 생산설비	HEAD	현대리바트㈜
+C	SUPPLIER	㈜삼표시멘트	False	CORP_MARK	3	4	주요매입처	2.4%	비율	18,245	3. 원재료 및 생산설비	HEAD	㈜삼표시멘트
+C	CUSTOMER	성남도시개발공사	False	PUBLIC_BODY	42	1	발주처	-	-	-	4. 매출 및 수주상황	HEAD	성남도시개발공사
+C	CUSTOMER	부산 촉진3구역 재개발 정비사업조합	False	PUBLIC_BODY	42	2	발주처	-	-	-	4. 매출 및 수주상황	HEAD	부산 촉진3구역 재개발 정비사업조합
+C	CUSTOMER	상대원2구역 주택재개발정비사업조합	False	PUBLIC_BODY	42	3	발주처	-	-	-	4. 매출 및 수주상황	HEAD	상대원2구역 주택재개발정비사업조합
+C	CUSTOMER	인천도시공사	False	PUBLIC_BODY	42	4	발주처	-	-	-	4. 매출 및 수주상황	HEAD	인천도시공사
+C	CUSTOMER	서초신동아 주택재건축 정비사업 조합	False	PUBLIC_BODY	42	5	발주처	-	-	-	4. 매출 및 수주상황	HEAD	서초신동아 주택재건축 정비사업 조합
+C	CUSTOMER	㈜숲이랑코퍼레이션	False	CORP_MARK	42	6	발주처	-	-	-	4. 매출 및 수주상황	HEAD	㈜숲이랑코퍼레이션
+C	CUSTOMER	도곡개포한신 주택재건축정비사업조합	False	PUBLIC_BODY	42	7	발주처	-	-	-	4. 매출 및 수주상황	HEAD	도곡개포한신 주택재건축정비사업조합
+C	CUSTOMER	도화1구역 주택재개발정비사업조합	False	PUBLIC_BODY	42	8	발주처	-	-	-	4. 매출 및 수주상황	HEAD	도화1구역 주택재개발정비사업조합
+C	CUSTOMER	한국수력원자력㈜	False	CORP_MARK	42	9	발주처	-	-	-	4. 매출 및 수주상황	HEAD	한국수력원자력㈜
+C	CUSTOMER	대전 삼성4구역 재개발정비사업조합	False	PUBLIC_BODY	42	10	발주처	-	-	-	4. 매출 및 수주상황	HEAD	대전 삼성4구역 재개발정비사업조합
+C	CUSTOMER	Golden Triangle Polymers Company LLC	False	CORP_MARK	45	1	발 주 처	-	-	-	4. 매출 및 수주상황	HEAD	Golden Triangle Polymers Company LLC
+C	CUSTOMER	China National Chemical Engineering No.7 Construction Co. Ltd	False	CORP_MARK	47	1	발 주 처	-	-	-	4. 매출 및 수주상황	HEAD	China National Chemical Engineering No.7 Construction Co. Ltd.
+C	CUSTOMER	China National Chemical Engineering No.7 Construction Co. Ltd	False	CORP_MARK	49	1	발 주 처	-	-	-	4. 매출 및 수주상황	HEAD	China National Chemical Engineering No.7 Construction Co. Ltd.
+C	CUSTOMER	한국토지주택공사대전충남지역본부	False	PUBLIC_BODY	51	1	발주처	-	-	-	4. 매출 및 수주상황	HEAD	한국토지주택공사대전충남지역본부
+C	CUSTOMER	한국토지주택공사경남지역본부	False	PUBLIC_BODY	51	2	발주처	-	-	-	4. 매출 및 수주상황	HEAD	한국토지주택공사경남지역본부
+C	CUSTOMER	금송구역주택재개발정비사업조합	False	PUBLIC_BODY	51	3	발주처	-	-	-	4. 매출 및 수주상황	HEAD	금송구역주택재개발정비사업조합
+C	CUSTOMER	전도관구역주택재개발정비사업조합	False	PUBLIC_BODY	51	4	발주처	-	-	-	4. 매출 및 수주상황	HEAD	전도관구역주택재개발정비사업조합
+U	SUPPLIER	유진기업
+U	SUPPLIER	현대제철
+U	SUPPLIER	동일양회
+U	SUPPLIER	현대리바트
+U	SUPPLIER	삼일씨엔에스
