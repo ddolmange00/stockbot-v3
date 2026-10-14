@@ -6,17 +6,21 @@
 //!   영업부문 note), US `source=sec_xbrl_segments` (the 10-K's segment, product and geography
 //!   facts), the partitions of this year's fiscal ends and the two before; fiscal-year rows only.
 //! * Relations: the `relations.v1` edges the instrument's own filings state
-//!   (`src_instrument_id`), KR `source=dart_business_table` (the 사업보고서's 매출·매입처 tables),
-//!   US `source=sampoq_sc` (Sampoq's language-model extraction of the 10-K — a third party's,
-//!   `DEGRADED`), the partitions of this year and the two before; the latest filing's edges.
+//!   (`src_instrument_id`), the partitions of this year and the two before, each source's latest
+//!   filing: KR `source=dart_business_table` (the 사업보고서's 매출·매입처 tables); US first
+//!   `source=sec_xbrl_concentration` (the 10-K's own tagged customer and supplier
+//!   concentration, its words quoted), then `source=sampoq_sc` (Sampoq's language-model
+//!   extraction of the 10-K — a third party's, `DEGRADED`) for the counterparties the filing
+//!   itself does not name (by resolved instrument, else by name key) — shown beside, never
+//!   merged.
 //! * Each logical row at its latest revision known at the instant: `EXACT` rows from their
 //!   `available_at_ns`, `NEXT_SESSION` rows from the UTC midnight after their date
 //!   ([`super::day_after_ns`]).
 //! * None: KR reads what stock-filings dart-business kept of the filer's latest 사업보고서
-//!   (`stock_analysis::relations_kr::Kept`, the filer by its `opendart_corp_code` reference) —
-//!   not reached yet, received after the instant, its sections not found, no tagged segment
-//!   table, or no named counterparty; US whether a 10-K of the instrument was read
-//!   (`risk_factors.v1` holds its Item 1A, cut from the same download as its segment facts).
+//!   (`stock_analysis::relations_kr::Kept`, the filer by its `opendart_corp_code` reference), US
+//!   the filer's last 10-K ask of stock-filings sec-10k (`tenkcik_<cik>`, the filer by its
+//!   `sec_company_tickers` CIK) — not reached yet, no report in the window, received after the
+//!   instant, its sections not found, no tagged segment table or fact, or no named counterparty.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -26,7 +30,6 @@ use chrono::{Datelike, NaiveDate};
 use serde_json::Value;
 use stock_analysis::relations_kr::Kept;
 use stock_analysis::report::contract::Cause;
-use stock_analysis::risk_factors::Kind;
 use stock_domain::canonical::{
     RELATIONS_DATASET, RelationRow, SEGMENTS_DATASET, visit_relation_rows, visit_segment_rows,
 };
@@ -42,6 +45,9 @@ use crate::report::bundle::cause;
 /// The fiscal-end (segments) or period (relations) years read: this one and the two before.
 const YEARS: i32 = 3;
 
+/// Sampoq's supply-chain extraction (`crate::surface_http::atlas::supply`).
+pub const SAMPOQ: &str = crate::surface_http::atlas::supply::SUPPLY_SOURCE;
+
 /// The `segments.v1` source of `market`.
 pub fn segment_source(market: MarketId) -> &'static str {
     match market {
@@ -50,11 +56,11 @@ pub fn segment_source(market: MarketId) -> &'static str {
     }
 }
 
-/// The `relations.v1` source of `market`.
-pub fn relation_source(market: MarketId) -> &'static str {
+/// The `relations.v1` sources of `market`, the first party first.
+pub fn relation_sources(market: MarketId) -> &'static [&'static str] {
     match market {
-        MarketId::Kr => stock_analysis::relations_kr::SOURCE_ID,
-        MarketId::Us => crate::surface_http::atlas::supply::SUPPLY_SOURCE,
+        MarketId::Kr => &[stock_analysis::relations_kr::SOURCE_ID],
+        MarketId::Us => &[stock_analysis::customers_us::SOURCE_ID, SAMPOQ],
     }
 }
 
@@ -91,21 +97,31 @@ pub struct SegmentFigure {
 /// One customer or supplier the instrument's own filing names.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RelationEdge {
+    /// The `relations.v1` source.
+    pub source_id: String,
+    /// The filer's node (`dart:<corp>`, `sec:<cik>`).
+    pub filer: String,
     /// `CUSTOMER` (the instrument sells to the counterparty) · `SUPPLIER` (it buys from it).
     pub kind: String,
-    /// The column head (KR) or token (US) the source states the relation by.
+    /// The column head (KR), concentration type or token (US) the source states the relation by.
     pub source_kind: Option<String>,
-    /// The counterparty's node (`dart:<corp>`, `name:<as written>`, `anonymous:<filer>/<as
-    /// written>`, Sampoq's).
+    /// The counterparty's node (`dart:<corp>`, `sec:<cik>`, `name:<as written>`,
+    /// `anonymous:<filer>/<as written>`, Sampoq's).
     pub counterparty: String,
+    /// The counterparty's symbol-master id, when resolved.
+    pub counterparty_id: Option<String>,
     /// Its name as written.
     pub name: String,
-    /// Its ticker, when the source resolved it to a listing.
+    /// Its ticker(s), when the source resolved it to a listing.
     pub ticker: Option<String>,
-    /// The filing does not name it (`A사`).
+    /// The filing does not name it (`A사`, `Customer A`).
     pub anonymous: bool,
-    /// The share of sales or purchases the filing states (12.3 = 12.3 %), when one.
+    /// The share the filing states (12.3 = 12.3 %), when one.
     pub share_pct: Option<f64>,
+    /// What the share is of (`REVENUE` · `PURCHASES`), when the source says.
+    pub share_basis: Option<String>,
+    /// The disclosure's own words about it (US first party: the sentence or table row).
+    pub quote: Option<String>,
     /// The period the edge is stated for.
     pub period: String,
     /// The filing (DART receipt number, SEC accession).
@@ -286,34 +302,43 @@ pub fn read_segments(
                 ),
             ),
         },
-        MarketId::Us => match latest_tenk(lake, symbol, as_of_ns) {
+        MarketId::Us => match tenk_ask(lake, symbol, as_of_ns, "SEGMENTS") {
             Err(why) => why,
-            Ok(Some(tenk)) => cause(
-                "SEGMENTS_UNTAGGED",
-                format!(
-                    "{tenk} — 사업 부문 · 제품 · 지역 축의 매출 · 이익 XBRL 값이 없음 (단일 부문이거나 축을 쓰지 않음)"
+            Ok(ask) => match ask["segment_facts"].as_u64() {
+                Some(0) => cause(
+                    "SEGMENTS_UNTAGGED",
+                    format!(
+                        "{} — 사업 부문 · 제품 · 지역 축의 매출 · 이익 XBRL 값이 없음 (단일 부문이거나 축을 쓰지 않음)",
+                        tenk_label(&ask)
+                    ),
                 ),
-            ),
-            Ok(None) => cause(
-                "SEGMENTS_NOT_FETCHED",
-                "10-K 는 러너 관심 종목과 분석·리포트 요청 종목만 받으며(요청 뒤 다음 수집에서 채워짐), 550일 안 10-K 가 없는 종목(20-F·40-F 제출사 포함)은 행이 없음",
-            ),
+                Some(n) => cause(
+                    "SEGMENTS_NOT_EXTRACTED",
+                    format!(
+                        "{} — 부문 XBRL 사실 {n}개를 받았으나 이 시점 segments.v1 에 행이 없음 (기간·단위가 맞지 않거나, 수집 직후 생산(segments --market US) 전)",
+                        tenk_label(&ask)
+                    ),
+                ),
+                None => cause(
+                    "SEGMENTS_NOT_EXTRACTED",
+                    format!(
+                        "{} — 이 10-K 의 부문 사실 수를 수집 기록이 적지 않음, segments.v1 에 행이 없음",
+                        tenk_label(&ask)
+                    ),
+                ),
+            },
         },
     })
 }
 
-/// `symbol`'s customers and suppliers its latest filing names, known at `as_of_ns` (module
-/// doc), or why none; `root` the data root, `lake` its analysis lake.
-pub fn read_relations(
-    root: &Path,
-    lake: &Path,
-    market: MarketId,
-    symbol: &str,
+/// One source's edges of `id`'s latest filing known at `as_of_ns`, each counterparty once (its
+/// latest period); none when the source states none.
+fn source_edges(
+    canonical: &Path,
+    source: &str,
+    id: &str,
     as_of_ns: i64,
 ) -> Result<Vec<RelationEdge>, Cause> {
-    let id = instrument_id(root, market, symbol, as_of_ns)?;
-    let canonical = canonical_lake(root);
-    let source = relation_source(market);
     let unreadable = |what: String| cause("RELATIONS_UNREADABLE", what);
     // Each claim's latest revision known at the instant (`None`: that revision is not one the
     // table can show).
@@ -322,11 +347,11 @@ pub fn read_relations(
         let partition =
             relations_partition_segment(source, year).map_err(|e| unreadable(e.to_string()))?;
         let batches = rows_of(
-            &canonical,
+            canonical,
             RELATIONS_DATASET,
             &partition,
             "src_instrument_id",
-            &id,
+            id,
         )
         .map_err(unreadable)?;
         for batch in &batches {
@@ -346,7 +371,7 @@ pub fn read_relations(
                 let attrs: Value = serde_json::from_str(row.attrs_json).unwrap_or(Value::Null);
                 latest.insert(
                     row.source_edge_id.to_owned(),
-                    (row.revision, edge_of(market, row, &attrs, available)),
+                    (row.revision, edge_of(row, &attrs, available)),
                 );
                 Ok(())
             })
@@ -359,31 +384,8 @@ pub fn read_relations(
         .map(|e| (e.stated_on.clone(), e.filing.clone()))
         .max()
     else {
-        return Err(match market {
-            MarketId::Kr => match kept_report(lake, symbol, as_of_ns, "RELATIONS") {
-                Err(why) => why,
-                Ok(kept) if !kept.business => cause(
-                    "RELATIONS_SECTION_NOT_FOUND",
-                    format!(
-                        "{} 에서 II. 사업의 내용 2–4절(주요 제품 · 원재료 · 매출 및 수주)을 찾지 못함",
-                        kept_label(&kept)
-                    ),
-                ),
-                Ok(kept) => cause(
-                    "RELATIONS_NONE_STATED",
-                    format!(
-                        "{} 의 원재료 · 매출 및 수주 절에 이름이 밝혀진 고객 · 공급사 표가 없음 (수집 직후 생산(relations --market KR) 전이면 다음 작업에서 채워짐)",
-                        kept_label(&kept)
-                    ),
-                ),
-            },
-            MarketId::Us => cause(
-                "RELATIONS_NOT_IN_SOURCE",
-                "제3자 공급망 데이터셋(Sampoq, 10-K 언어 모델 추출)에 이 회사가 밝힌 고객 · 공급사 행이 없음 — 10-K 를 직접 읽는 1차 공시 경로는 아직 없음",
-            ),
-        });
+        return Ok(Vec::new());
     };
-    // The latest filing's edges, each counterparty once (its latest period).
     let mut shown: BTreeMap<(String, String), RelationEdge> = BTreeMap::new();
     for edge in edges {
         if edge.stated_on != day || edge.filing != filing {
@@ -397,55 +399,182 @@ pub fn read_relations(
     Ok(shown.into_values().collect())
 }
 
-/// A relation row as the table shows it; `None` when it names no filing or day.
-fn edge_of(
+/// `symbol`'s customers and suppliers its own filings name, known at `as_of_ns` (module doc),
+/// the first party's first, or why none; `root` the data root, `lake` its analysis lake.
+pub fn read_relations(
+    root: &Path,
+    lake: &Path,
     market: MarketId,
-    row: &RelationRow<'_>,
-    attrs: &Value,
-    available: i64,
-) -> Option<RelationEdge> {
+    symbol: &str,
+    as_of_ns: i64,
+) -> Result<Vec<RelationEdge>, Cause> {
+    let id = instrument_id(root, market, symbol, as_of_ns)?;
+    let canonical = canonical_lake(root);
+    let mut shown: Vec<RelationEdge> = Vec::new();
+    for source in relation_sources(market) {
+        let edges = source_edges(&canonical, source, &id, as_of_ns)?;
+        if *source == SAMPOQ {
+            // A third party's claim only where the filing itself names no such counterparty.
+            let named = |e: &RelationEdge| {
+                shown.iter().any(|f| {
+                    f.kind == e.kind
+                        && ((f.counterparty_id.is_some() && f.counterparty_id == e.counterparty_id)
+                            || stock_analysis::customers_us::name_key(&f.name)
+                                == stock_analysis::customers_us::name_key(&e.name))
+                })
+            };
+            let extra: Vec<RelationEdge> = edges.into_iter().filter(|e| !named(e)).collect();
+            shown.extend(extra);
+        } else {
+            shown.extend(edges);
+        }
+    }
+    if !shown.is_empty() {
+        return Ok(shown);
+    }
+    Err(match market {
+        MarketId::Kr => match kept_report(lake, symbol, as_of_ns, "RELATIONS") {
+            Err(why) => why,
+            Ok(kept) if !kept.business => cause(
+                "RELATIONS_SECTION_NOT_FOUND",
+                format!(
+                    "{} 에서 II. 사업의 내용 2–4절(주요 제품 · 원재료 · 매출 및 수주)을 찾지 못함",
+                    kept_label(&kept)
+                ),
+            ),
+            Ok(kept) => cause(
+                "RELATIONS_NONE_STATED",
+                format!(
+                    "{} 의 원재료 · 매출 및 수주 절에 이름이 밝혀진 고객 · 공급사 표가 없음 (수집 직후 생산(relations --market KR) 전이면 다음 작업에서 채워짐)",
+                    kept_label(&kept)
+                ),
+            ),
+        },
+        MarketId::Us => match tenk_ask(lake, symbol, as_of_ns, "RELATIONS") {
+            Err(why) => why,
+            Ok(ask) => match ask["customer_facts"].as_u64() {
+                Some(0) => cause(
+                    "RELATIONS_NONE_STATED",
+                    format!(
+                        "{} 에 고객 · 공급사 집중 XBRL 공시가 없음 (매출 10% 이상 고객이 없거나 태그하지 않음) — Sampoq 제3자 추출에도 없음",
+                        tenk_label(&ask)
+                    ),
+                ),
+                Some(n) => cause(
+                    "RELATIONS_NONE_STATED",
+                    format!(
+                        "{} 의 집중 공시 {n}건이 모두 합계(상위 n개 고객 등)이거나 거래처가 아님 — Sampoq 제3자 추출에도 없음 (수집 직후 생산(relations --market US) 전이면 다음 작업에서 채워짐)",
+                        tenk_label(&ask)
+                    ),
+                ),
+                None => cause(
+                    "RELATIONS_NONE_STATED",
+                    format!(
+                        "{} — 집중 공시 수를 수집 기록이 적지 않음, relations.v1 에 행이 없음",
+                        tenk_label(&ask)
+                    ),
+                ),
+            },
+        },
+    })
+}
+
+/// A relation row as the table shows it (by its source's attrs); `None` when it names no filing
+/// or day.
+fn edge_of(row: &RelationRow<'_>, attrs: &Value, available: i64) -> Option<RelationEdge> {
     let text = |v: &Value| {
         v.as_str()
             .map(str::trim)
             .filter(|t| !t.is_empty())
             .map(str::to_owned)
     };
-    let (name, filing, stated_on, ticker, share_pct, attribution) = match market {
-        MarketId::Kr => (
-            text(&attrs["counterparty_as_written"]),
-            text(&attrs["filing"]["rcept_no"]),
-            text(&attrs["filing"]["receipt_date"]),
-            row.dst_instrument_id
-                .and(text(&attrs["resolution"]["stock_code"])),
-            if attrs["weight_unit"].as_str() == Some("PERCENT") {
-                scaled(row.weight_raw, row.weight_scale)
-            } else {
-                None
-            },
-            None,
-        ),
-        // Sampoq's row: the 10-K's accession, its filing day as the period; no share.
-        MarketId::Us => (
-            text(&attrs["related_name"]),
-            text(&attrs["filing_accession"]),
-            Some(row.period.to_owned()),
-            row.dst_instrument_id.and(text(&attrs["related_ticker"])),
-            None,
-            text(&attrs["attribution"]),
-        ),
+    let percent = || {
+        if attrs["weight_unit"].as_str() == Some("PERCENT") {
+            scaled(row.weight_raw, row.weight_scale)
+        } else {
+            None
+        }
     };
+    let (name, filing, stated_on, ticker, share_pct, share_basis, quote, attribution) =
+        match row.source_id {
+            s if s == stock_analysis::relations_kr::SOURCE_ID => (
+                text(&attrs["counterparty_as_written"]),
+                text(&attrs["filing"]["rcept_no"]),
+                text(&attrs["filing"]["receipt_date"]),
+                row.dst_instrument_id
+                    .and(text(&attrs["resolution"]["stock_code"])),
+                percent(),
+                None,
+                None,
+                None,
+            ),
+            s if s == stock_analysis::customers_us::SOURCE_ID => {
+                let tickers: Vec<&str> = attrs["resolution"]["tickers"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                let basis = text(&attrs["share_basis"]);
+                // The words of the fact the weight is (its basis), else the first.
+                let locators: Vec<&Value> =
+                    attrs["locators"].as_array().into_iter().flatten().collect();
+                let locator = locators
+                    .iter()
+                    .copied()
+                    .find(|l| basis.is_some() && l["basis"].as_str() == basis.as_deref())
+                    .or_else(|| locators.first().copied());
+                let quote = locator.and_then(|l| {
+                    text(&l["quote"]).or_else(|| {
+                        l["row"].as_array().map(|cells| {
+                            cells
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(" | ")
+                        })
+                    })
+                });
+                (
+                    text(&attrs["counterparty_as_written"]),
+                    text(&attrs["filing"]["accession"]),
+                    text(&attrs["filing"]["filed"]),
+                    (!tickers.is_empty()).then(|| tickers.join("/")),
+                    percent(),
+                    basis,
+                    quote,
+                    None,
+                )
+            }
+            // Sampoq's row: the 10-K's accession, its filing day as the period; no share.
+            _ => (
+                text(&attrs["related_name"]),
+                text(&attrs["filing_accession"]),
+                Some(row.period.to_owned()),
+                row.dst_instrument_id.and(text(&attrs["related_ticker"])),
+                None,
+                None,
+                None,
+                text(&attrs["attribution"]),
+            ),
+        };
     let as_written = row
         .dst_node
         .split_once(':')
         .map_or(row.dst_node, |(_, rest)| rest);
     Some(RelationEdge {
+        source_id: row.source_id.to_owned(),
+        filer: row.src_node.to_owned(),
         kind: row.relation_kind.to_owned(),
         source_kind: row.source_relation_kind.map(str::to_owned),
         counterparty: row.dst_node.to_owned(),
+        counterparty_id: row.dst_instrument_id.map(str::to_owned),
         name: name.unwrap_or_else(|| as_written.to_owned()),
         ticker,
         anonymous: row.dst_node.starts_with("anonymous:"),
         share_pct,
+        share_basis,
+        quote,
         period: row.period.to_owned(),
         filing: filing?,
         stated_on: stated_on?,
@@ -455,9 +584,16 @@ fn edge_of(
     })
 }
 
-/// `symbol`'s DART corp code as the `opendart_corp_code` reference rows of this month (else the
-/// last one) known at `as_of_ns` state it.
-fn corp_code(lake: &Path, symbol: &str, as_of_ns: i64) -> Result<Option<String>, String> {
+/// `symbol`'s issuer code in `market`'s reference rows of `source` (KR `opendart_corp_code` the
+/// DART corp code, US `sec_company_tickers` the SEC CIK) of this month (else the last one) known
+/// at `as_of_ns`.
+fn issuer_code(
+    lake: &Path,
+    market: MarketId,
+    source: &str,
+    symbol: &str,
+    as_of_ns: i64,
+) -> Result<Option<String>, String> {
     let today = date_of_ns(as_of_ns);
     let mut best: Option<(i32, u32, String)> = None;
     for back in 0..2 {
@@ -467,7 +603,7 @@ fn corp_code(lake: &Path, symbol: &str, as_of_ns: i64) -> Result<Option<String>,
         else {
             continue;
         };
-        let partition = format!("market=KR/period={}", month.format("%Y-%m"));
+        let partition = format!("market={}/period={}", market.code(), month.format("%Y-%m"));
         let only = StringEq {
             column: "instrument_id",
             value: symbol,
@@ -494,12 +630,16 @@ fn corp_code(lake: &Path, symbol: &str, as_of_ns: i64) -> Result<Option<String>,
             let rows = stock_analysis::staging::reference_rows(batch)
                 .map_err(|e| format!("{partition}: {e}"))?;
             for row in rows {
-                if row.source_id != "opendart_corp_code"
+                if row.source_id != source
                     || row.available_at_ns.unwrap_or(row.ingested_at_ns) > as_of_ns
                 {
                     continue;
                 }
-                let Some(code) = row.text("issuer_code") else {
+                let Some(code) = row
+                    .text("issuer_code")
+                    .map(str::trim)
+                    .filter(|c| !c.is_empty())
+                else {
                     continue;
                 };
                 if best
@@ -522,12 +662,13 @@ fn corp_code(lake: &Path, symbol: &str, as_of_ns: i64) -> Result<Option<String>,
 /// (received after the instant — the fetcher keeps the latest only), `<prefix>_UNREADABLE`.
 fn kept_report(lake: &Path, symbol: &str, as_of_ns: i64, prefix: &str) -> Result<Kept, Cause> {
     let code = |suffix: &str| format!("{prefix}_{suffix}");
-    let corp = corp_code(lake, symbol, as_of_ns).map_err(|e| {
-        cause(
-            &code("UNREADABLE"),
-            format!("기준 정보(opendart_corp_code) — {e}"),
-        )
-    })?;
+    let corp =
+        issuer_code(lake, MarketId::Kr, "opendart_corp_code", symbol, as_of_ns).map_err(|e| {
+            cause(
+                &code("UNREADABLE"),
+                format!("기준 정보(opendart_corp_code) — {e}"),
+            )
+        })?;
     let Some(corp) = corp else {
         return Err(cause(
             &code("NOT_FETCHED"),
@@ -573,29 +714,102 @@ fn kept_label(kept: &Kept) -> String {
     format!("{} {day} ({})", kept.report_nm, kept.rcept_no)
 }
 
-/// The latest 10-K of `symbol` whose Item 1A `risk_factors.v1` holds at `as_of_ns` (`10-K
-/// <filed> (<accession>)`), or none.
-fn latest_tenk(lake: &Path, symbol: &str, as_of_ns: i64) -> Result<Option<String>, Cause> {
-    let rows = stock_analysis::risk_factors::read(lake, "US", symbol)
-        .map_err(|e| cause("SEGMENTS_UNREADABLE", format!("risk_factors.v1 — {e}")))?
-        .unwrap_or_default();
-    Ok(rows
-        .iter()
-        .filter(|r| r.kind == Kind::TenKRiskFactor && r.available_at_ns <= as_of_ns)
-        .max_by(|x, y| (x.filed_on, &x.receipt_no).cmp(&(y.filed_on, &y.receipt_no)))
-        .map(|r| {
+/// When a 10-K ask's filing became public: its acceptance, else the UTC midnight after its day.
+fn tenk_available_ns(ask: &Value) -> Option<i64> {
+    ask["accepted"]
+        .as_str()
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .and_then(|t| t.timestamp_nanos_opt())
+        .or_else(|| {
+            ask["filed"]
+                .as_str()
+                .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+                .map(|d| day_after_ns(stock_analysis::time::date32(d)))
+        })
+}
+
+/// sec-10k's last ask of `symbol`'s filer, its 10-K public at `as_of_ns`, or the blank's cause:
+/// `<prefix>_NOT_FETCHED` (no CIK, not reached, no 10-K in the window), `<prefix>_NOT_AVAILABLE`
+/// (the kept 10-K accepted after the instant), `<prefix>_UNREADABLE`.
+fn tenk_ask(lake: &Path, symbol: &str, as_of_ns: i64, prefix: &str) -> Result<Value, Cause> {
+    let code = |suffix: &str| format!("{prefix}_{suffix}");
+    let cik = issuer_code(
+        lake,
+        MarketId::Us,
+        stock_analysis::statements::us::CIK_SOURCE,
+        symbol,
+        as_of_ns,
+    )
+    .map_err(|e| {
+        cause(
+            &code("UNREADABLE"),
+            format!("기준 정보(sec_company_tickers) — {e}"),
+        )
+    })?
+    .and_then(|code| code.parse::<i64>().ok());
+    let Some(cik) = cik else {
+        return Err(cause(
+            &code("NOT_FETCHED"),
+            "기준 정보에 이 종목의 SEC CIK(sec_company_tickers)가 없어 10-K 를 받지 않음",
+        ));
+    };
+    let ask = stock_analysis::customers_us::asked(lake, cik).map_err(|e| {
+        cause(
+            &code("UNREADABLE"),
+            format!("10-K 수집 기록(tenkcik_{cik}) — {e}"),
+        )
+    })?;
+    let Some(ask) = ask else {
+        return Err(cause(
+            &code("NOT_FETCHED"),
+            "시장 전체 10-K 수집(sec-10k --all, 실행마다 호출 · 용량 상한)이 이 회사에 아직 닿지 않음",
+        ));
+    };
+    match ask["outcome"].as_str() {
+        Some("NONE") => {
+            return Err(cause(
+                &code("NOT_FETCHED"),
+                "550일 안 10-K 가 없음 (20-F · 40-F 를 내는 외국 발행사 포함)",
+            ));
+        }
+        Some("NO_CONTENT") => {
+            return Err(cause(
+                &code("NOT_FETCHED"),
+                format!(
+                    "{} 까지 최근 10-K 들에 Item 1A · 부문 · 고객 사실이 없음 (Part III 정정만)",
+                    tenk_label(&ask)
+                ),
+            ));
+        }
+        _ => {}
+    }
+    if tenk_available_ns(&ask).is_none_or(|at| at > as_of_ns) {
+        return Err(cause(
+            &code("NOT_AVAILABLE"),
             format!(
-                "{} {} ({})",
-                r.document,
-                stock_analysis::time::date_label(r.filed_on),
-                r.receipt_no
-            )
-        }))
+                "받아 둔 최신 10-K({})는 이 시점에 아직 공개 전 — 수집은 제출사마다 최신 10-K 만 받음",
+                tenk_label(&ask)
+            ),
+        ));
+    }
+    Ok(ask)
+}
+
+/// `10-K 2025-10-31 (0000320193-25-000079)`.
+fn tenk_label(ask: &Value) -> String {
+    format!(
+        "{} {} ({})",
+        ask["form"].as_str().unwrap_or("10-K"),
+        ask["filed"].as_str().unwrap_or("날짜 미표기"),
+        ask["accession"].as_str().unwrap_or("접수번호 미표기")
+    )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{available_ns, scaled};
+    use serde_json::json;
+
+    use super::{available_ns, scaled, tenk_available_ns, tenk_label};
 
     /// A date-only row is knowable from the UTC midnight after its date; an exact one from its
     /// instant; amounts keep their scale.
@@ -610,5 +824,16 @@ mod tests {
             Some(1_233_042_647_000.0)
         );
         assert_eq!(scaled(None, Some(0)), None);
+    }
+
+    /// A 10-K ask is public at its acceptance, else the day after its filing.
+    #[test]
+    fn a_10k_ask_is_public_at_its_acceptance() {
+        let ask = json!({"form": "10-K", "filed": "2025-10-31", "accession": "0000320193-25-000079",
+            "accepted": "2025-10-31T06:01:26.000Z"});
+        assert_eq!(tenk_available_ns(&ask), Some(1_761_890_486_000_000_000));
+        assert_eq!(tenk_label(&ask), "10-K 2025-10-31 (0000320193-25-000079)");
+        let filed_only = json!({"filed": "1970-01-01"});
+        assert_eq!(tenk_available_ns(&filed_only), Some(86_400_000_000_000));
     }
 }

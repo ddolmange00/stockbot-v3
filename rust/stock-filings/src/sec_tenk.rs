@@ -73,7 +73,7 @@ pub fn key(cik: i64, accession: &str) -> String {
 
 /// The cache key of a filer's last ask (module doc).
 pub fn asked_key(cik: i64) -> String {
-    format!("tenkcik_{cik}")
+    stock_analysis::customers_us::asked_key(cik)
 }
 
 /// What the cache holds: the kept 10-Ks' keys, and each filer's last ask.

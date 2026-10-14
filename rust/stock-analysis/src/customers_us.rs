@@ -605,11 +605,12 @@ pub fn name_key(name: &str) -> String {
     words.concat()
 }
 
-/// The SEC filers by name key ([`name_key`]), and each filer's instruments.
+/// The SEC filers by name key ([`name_key`]), and each filer's instruments and tickers.
 #[derive(Clone, Debug, Default)]
 pub struct Registry {
     by_key: HashMap<String, Vec<i64>>,
     instruments: HashMap<i64, Vec<String>>,
+    tickers: HashMap<i64, Vec<String>>,
 }
 
 /// How a named counterparty resolved.
@@ -627,8 +628,24 @@ impl Registry {
     /// A registry of `(name, cik, instrument)` rows (an instrument = the filer's symbol-master
     /// id).
     pub fn new(rows: impl IntoIterator<Item = (String, i64, Option<String>)>) -> Registry {
+        Registry::with_tickers(
+            rows.into_iter()
+                .map(|(name, cik, instrument)| (name, cik, instrument, None)),
+        )
+    }
+
+    /// A registry of `(name, cik, instrument, ticker)` rows.
+    pub fn with_tickers(
+        rows: impl IntoIterator<Item = (String, i64, Option<String>, Option<String>)>,
+    ) -> Registry {
         let mut registry = Registry::default();
-        for (name, cik, instrument) in rows {
+        for (name, cik, instrument, ticker) in rows {
+            if let Some(ticker) = ticker {
+                let held = registry.tickers.entry(cik).or_default();
+                if !held.contains(&ticker) {
+                    held.push(ticker);
+                }
+            }
             let key = name_key(&name);
             if !key.is_empty() {
                 let ciks = registry.by_key.entry(key).or_default();
@@ -644,6 +661,14 @@ impl Registry {
             }
         }
         registry
+    }
+
+    /// A filer's tickers.
+    pub fn tickers(&self, cik: i64) -> &[String] {
+        self.tickers
+            .get(&cik)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
     }
 
     /// `name`'s filer (module doc).
@@ -862,6 +887,7 @@ pub fn drafts(
             "resolution": {
                 "status": status,
                 "cik": dst_cik,
+                "tickers": dst_cik.map(|cik| registry.tickers(cik)),
                 "reason": reason,
             },
             "weight_unit": weight.map(|_| "PERCENT"),
@@ -896,6 +922,31 @@ pub fn drafts(
         }
     }
     (out, skipped)
+}
+
+/// The cache key of a US filer's last 10-K ask (`stock-filings sec-10k`: the day, the outcome
+/// `KEPT` · `HELD` · `NONE` · `NO_CONTENT`, the latest 10-K's `accession`, `form`, `filed`,
+/// `accepted`, `item_1a`, `segment_facts` and `customer_facts` counts).
+pub fn asked_key(cik: i64) -> String {
+    format!("tenkcik_{cik}")
+}
+
+/// `cik`'s last 10-K ask in the analysis lake `lake`, or `None` when it was never asked (one
+/// cache bucket read).
+///
+/// # Errors
+///
+/// A partition that cannot be read, or a record that does not parse.
+pub fn asked(lake: &Path, cik: i64) -> Result<Option<Value>> {
+    let key = asked_key(cik);
+    let Some(row) =
+        crate::provider_cache::get(lake, "sec", std::slice::from_ref(&key))?.remove(&key)
+    else {
+        return Ok(None);
+    };
+    serde_json::from_str(&row.record)
+        .map(Some)
+        .map_err(|e| invalid(format!("{key}: {e}")))
 }
 
 /// What [`produce`] did.
@@ -985,9 +1036,9 @@ pub fn produce(
         if let Some(id) = &instrument {
             of_cik.entry(cik).or_default().push(id.clone());
         }
-        rows.push((name, cik, instrument));
+        rows.push((name, cik, instrument, Some(ticker)));
     }
-    let registry = Registry::new(rows);
+    let registry = Registry::with_tickers(rows);
     let mut run = CustomersRun::default();
     let mut edges = Vec::new();
     for entry in crate::provider_cache::entries(analysis, "sec", "tenk") {
