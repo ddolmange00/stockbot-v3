@@ -1343,7 +1343,9 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             // Declared is not held (item A, the live execd's HIGH-1 rule): where the
             // deployment declares the isolated service identity, a paper venue opens
             // only if this process runs as execd's own declared principal - never as
-            // the runtime's, which stockctl's spawn gives it.
+            // the runtime's - and its command line names the principals
+            // host_deployment.json pins (owner decision 7: its task starts it as that
+            // account, stockctl adopts it).
             let paper_identity =
                 (paper_permitted && deployment.paper_identity_required()).then(|| {
                     crate::shadow_config::paper_identity(
@@ -1351,6 +1353,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                         paper_sids
                             .as_ref()
                             .map(|(_, runtime_sid)| runtime_sid.as_str()),
+                        deployment.paper_identity_pin(),
                     )
                 });
             if let Some(Err(why)) = &paper_identity {
