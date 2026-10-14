@@ -78,3 +78,36 @@ def test_a_cache_write_failure_stops_before_producing(job):
     codes["dart-ownership"] = 3
     assert module.main([*argv, "--market", "KR", "--symbol", "005930"]) == module.rd.EXIT_WRITE
     assert [c[1] for c in calls] == ["dart-ownership"]
+
+
+def test_an_answered_request_runs_the_ownership_job_for_its_symbol(tmp_path, monkeypatch):
+    """``analysis_requests.fetch_ownership``: ``ownership.py --symbol`` with the request's market, the
+    env file and data root, the market's call budget; no env file = skipped; a failure is logged."""
+    spec = importlib.util.spec_from_file_location(
+        "data_job_analysis_requests", _JOB.parent / "analysis_requests.py"
+    )
+    assert spec is not None and spec.loader is not None
+    requests = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(requests)
+    calls: list[list[str]] = []
+    lines: list[str] = []
+
+    def fake_run(command, **_kwargs):
+        calls.append(list(command))
+        return subprocess.CompletedProcess(command, 2, stdout="", stderr="")
+
+    monkeypatch.setattr(requests.subprocess, "run", fake_run)
+    requests.fetch_ownership("KR", "005930", "env/x.env", tmp_path, lines.append)
+    assert calls[0][1] == str(_JOB)
+    assert calls[0][2:] == ["--market", "KR", "--symbol", "005930", "--env-file", "env/x.env",
+                            "--data-root", str(tmp_path), "--max-calls", "50"]  # fmt: skip
+    assert lines[-1].endswith("KR:005930 ownership exit=2")
+    requests.fetch_ownership("US", "AAPL", None, tmp_path, lines.append)
+    assert len(calls) == 1 and "skipped" in lines[-1]
+
+    def timeout(command, **_kwargs):
+        raise subprocess.TimeoutExpired(command, 1)
+
+    monkeypatch.setattr(requests.subprocess, "run", timeout)
+    requests.fetch_ownership("US", "AAPL", "e", tmp_path, lines.append)
+    assert lines[-1].endswith("ownership not fetched — TimeoutExpired")

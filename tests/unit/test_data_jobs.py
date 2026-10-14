@@ -1255,8 +1255,11 @@ def test_analysis_requests_answer_one_request_and_score_that_instrument(in_proce
 
         return analyze
 
-    assert module.main(argv, now_fn=lambda: _NOW, analyzer_for=analyzer_for) == _common.EXIT_OK
+    fetched: list[tuple[str, str]] = []
+    assert module.main(argv, now_fn=lambda: _NOW, analyzer_for=analyzer_for,
+                       ownership_for=lambda market, symbol: fetched.append((market, symbol))) == _common.EXIT_OK
     assert built == ["US"]
+    assert fetched == [("US", "NVDA")]  # the answered instrument's ownership filings (RPT-N5)
     rows = _rows(module, state)
     assert rows[nvda][:2] == ("DONE", None) and rows[nvda][2] == "analysis-us-nvda-1"
     assert rows[nvda][3] == _us(_NOW) and rows[nvda][4] == _us(_NOW)
@@ -1289,7 +1292,10 @@ def test_analysis_requests_record_the_failure_reason_once(in_process):
 
         return analyze
 
-    assert module.main(argv, now_fn=lambda: _NOW, analyzer_for=analyzer_for) == _common.EXIT_PROVIDER
+    fetched: list[tuple[str, str]] = []
+    assert module.main(argv, now_fn=lambda: _NOW, analyzer_for=analyzer_for,
+                       ownership_for=lambda market, symbol: fetched.append((market, symbol))) == _common.EXIT_PROVIDER
+    assert fetched == []  # a failed request fetches nothing
     rows = _rows(module, state)
     assert rows[kr][:2] == ("FAILED", "원천 조회·저장 중 멈춤(RuntimeError)")
     assert rows[us][:2] == ("FAILED", "시세 조회 자격증명(계좌 없는 KIS_QUOTE)이 설정되지 않음")
