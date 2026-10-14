@@ -36,7 +36,8 @@ pub fn buckets_of(kind: &str) -> u32 {
     match kind {
         "financial" | "bizdoc" | "tenk" => 1024,
         "governance" | "disclosures" | "treasury" | "riskdoc" => 256,
-        "structured" => 64,
+        // `tenkcik`: one small ask record per US filer (~6 thousand), rewritten as asked.
+        "structured" | "tenkcik" => 64,
         "corp_codes" => 1,
         _ => 16,
     }

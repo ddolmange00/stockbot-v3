@@ -232,3 +232,117 @@ pub fn commit(
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use stock_domain::canonical::{RELATIONS_DATASET, visit_relation_rows};
+
+    use super::{RelationDraft, commit, edge_id};
+    use crate::ingest::read_committed;
+
+    struct TempDir(std::path::PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A US first-party edge (exact acceptance) and a KR one (the receipt day).
+    fn drafts() -> Vec<RelationDraft> {
+        vec![
+            RelationDraft {
+                source_id: "sec_xbrl_concentration",
+                source_edge_id: "0001604778-26-000020:US-000000001:CUSTOMER:2026-03-28:sec:320193"
+                    .to_owned(),
+                relation_kind: "CUSTOMER",
+                source_relation_kind: Some("us-gaap:CustomerConcentrationRiskMember".to_owned()),
+                src_node: "sec:1604778".to_owned(),
+                src_instrument_id: Some("US-000000001".to_owned()),
+                dst_node: "sec:320193".to_owned(),
+                dst_instrument_id: Some("US-000000010".to_owned()),
+                period: "2026-03-28".to_owned(),
+                weight: Some((50, 0)),
+                available_at_ns: Some(1_779_309_065_000_000_000),
+                available_date: None,
+                availability_policy: "EXACT",
+                ingested_at_ns: 1_779_309_065_000_000_001,
+                attrs_json: "{\"basis\":\"XBRL_CONCENTRATION\"}".to_owned(),
+            },
+            RelationDraft {
+                source_id: "dart_business_table",
+                source_edge_id: "20260311000100:SUPPLIER:2025-12-31:anonymous:00126380/A사"
+                    .to_owned(),
+                relation_kind: "SUPPLIER",
+                source_relation_kind: Some("매입처".to_owned()),
+                src_node: "dart:00126380".to_owned(),
+                src_instrument_id: Some("KR-000000001".to_owned()),
+                dst_node: "anonymous:00126380/A사".to_owned(),
+                dst_instrument_id: None,
+                period: "2025-12-31".to_owned(),
+                weight: Some((2157, 2)),
+                available_at_ns: None,
+                available_date: Some(20_523),
+                availability_policy: "NEXT_SESSION",
+                ingested_at_ns: 1_773_300_000_000_000_000,
+                attrs_json: "{}".to_owned(),
+            },
+        ]
+    }
+
+    /// Both markets' edges commit onto their own source partitions, read back with their ids and
+    /// availability; offered again, nothing is written.
+    #[test]
+    fn edges_commit_once_per_source() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let tmp = TempDir(
+            std::env::temp_dir().join(format!("sa-relations-{}-{nanos}", std::process::id())),
+        );
+        std::fs::create_dir_all(&tmp.0).expect("temp dir");
+        let revisions = ["test".to_owned()];
+        let first = commit(&tmp.0, &drafts(), "test", &revisions, false).expect("commit");
+        assert_eq!(
+            first
+                .iter()
+                .map(|w| (w.partition.as_str(), w.added, w.generation > 0))
+                .collect::<Vec<_>>(),
+            [
+                ("source=dart_business_table/period=2025", 1, true),
+                ("source=sec_xbrl_concentration/period=2026", 1, true),
+            ]
+        );
+        let (_, batches) = read_committed(
+            &tmp.0,
+            RELATIONS_DATASET,
+            "source=sec_xbrl_concentration/period=2026",
+        )
+        .expect("read")
+        .expect("committed");
+        let mut rows = Vec::new();
+        for batch in &batches {
+            visit_relation_rows(batch, |row| {
+                rows.push((
+                    row.edge_id.to_owned(),
+                    row.available_at_ns,
+                    row.weight_raw,
+                    row.revision,
+                ));
+                Ok(())
+            })
+            .expect("rows");
+        }
+        assert_eq!(
+            rows,
+            [(
+                edge_id("sec_xbrl_concentration", &drafts()[0].source_edge_id, 0),
+                Some(1_779_309_065_000_000_000),
+                Some(50),
+                0
+            )]
+        );
+        let again = commit(&tmp.0, &drafts(), "test", &revisions, false).expect("again");
+        assert!(again.iter().all(|w| w.held == 1 && w.generation == 0));
+    }
+}
