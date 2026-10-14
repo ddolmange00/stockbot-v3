@@ -45,8 +45,9 @@ export const SCOPES = ['MARKET', 'PLATFORM'] as const;
 export const LANES = ['SHADOW', 'PAPER', 'LIVE'] as const;
 export const ORDER_VENUES = ['SHADOW', 'KIS_PAPER', 'TOSS'] as const;
 /**
- * §9-6 주문 명령(서버 `order_fields` 가 칸을 받는 종류와 켜기 · 끄기 · 취소). 서버 `OFFERED` 에 들어가기 전까지는 보낼 수 없다 —
- * 계좌 줄의 `commands` 가 비어 있고 그 까닭이 `commands_blank_reason` 이다.
+ * §9-6 주문 명령(서버 `order_fields` 가 칸을 받는 종류와 켜기 · 끄기 · 취소). 실거래 켜기 · 끄기(`LIVE_ENABLE` · `LIVE_DISABLE`, §9-2)는
+ * 서버 `OFFERED` 에 있어 실거래(LIVE) 계좌 줄의 `commands` 에 서버 판정과 함께 온다. 나머지는 `OFFERED` 에 들어가기 전까지 보낼 수 없다 —
+ * 계좌 줄의 `commands` 에 없고 그 까닭이 `commands_blank_reason` 이다.
  */
 export const ORDER_KINDS = ['NEW_ENTRY', 'ADD', 'REDUCE', 'EXIT', 'ORDER_MODIFY', 'ORDER_CANCEL', 'LIVE_ENABLE', 'LIVE_DISABLE'] as const;
 export type OrderKind = (typeof ORDER_KINDS)[number];

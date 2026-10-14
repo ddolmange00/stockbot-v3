@@ -1911,6 +1911,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     REQUEST_RECONCILE: '장부 대사 요청',
     DRAIN: '봇 정상 종료(DRAIN)',
     STOP: '봇 종료(STOP)',
+    // §9-2 실거래 계좌의 켜기 · 끄기(자동매매 실거래 패널).
+    LIVE_ENABLE: '실거래 켜기',
+    LIVE_DISABLE: '실거래 끄기',
   },
   /** 영수증 `phase` — 컨트롤 손잡이가 따라가는 서버 상태. */
   commandPhase: {
@@ -2976,6 +2979,8 @@ export const COMMAND_EFFECT: Readonly<Record<string, string>> = {
   REQUEST_RECONCILE: '실행기(execd)에 장부 대사를 요청 · 주문 없음 · 매매 상태는 그대로',
   DRAIN: '신규 위험을 멈추고 정리 절차로 들어간다 · 감독기가 따라 스택을 내린다 · 다시 켜기는 커맨더 센터',
   STOP: 'DRAIN 과 같은 정리 절차 뒤 프로세스를 내리고 상태 폴더를 놓는다(즉시 끊기 아님) · 다시 켜기는 커맨더 센터',
+  LIVE_ENABLE: '이 계좌로 자동매매 실주문이 나간다 · 끌 때까지, 재시작에도 켜진 채 남는다 · 실거래 계좌 선언(시드 · 상한)이 바뀌면 다시 켜야 한다',
+  LIVE_DISABLE: '이 계좌의 신규 위험을 멈춘다 · 보유의 보호 매도는 계속 · 화면의 revision 이 바뀌어도 통과(위험 축소)',
 };
 
 export interface Term {

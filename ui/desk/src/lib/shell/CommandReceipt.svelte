@@ -8,11 +8,23 @@
   import { reasonText } from '../blank';
   import { say } from '../glossary';
   import { now } from '../now.svelte';
+  import { conditionView } from '../reasons.svelte';
+  import { tip } from './tooltip.svelte';
 
   let { receipt, compact = false }: { receipt: Receipt; compact?: boolean } = $props();
 
   const stale = $derived(receipt.ledger?.stale_observed ?? []);
   const waiting = $derived(!receipt.in_flight && (receipt.phase === 'RECEIVED' || receipt.phase === 'DISPATCHED'));
+  /**
+   * 거부 설명 — 런타임이 `코드: 설명` 으로 적은 것(실거래 켜기 거부 · 집행이 넘긴 막힘 코드)은 사전 말로 쓰고 원문은 툴팁.
+   * 사전에 없는 코드나 그냥 문장은 원문 그대로.
+   */
+  const refusal = $derived.by(() => {
+    const detail = receipt.ledger?.rejection?.detail ?? null;
+    if (detail === null) return null;
+    const view = conditionView(detail, ['exec']);
+    return view.known ? { text: view.text, tip: view.tip } : { text: detail, tip: null };
+  });
 </script>
 
 <div class="receipt" class:compact data-phase={receipt.phase}>
@@ -28,7 +40,7 @@
   {#if receipt.ledger}
     {#if !compact}<p class="line">원장 판정 — {say('commandIntake', receipt.ledger.intake)}{#if receipt.ledger.applied_at} · 적용 {kstStamp(receipt.ledger.applied_at, now.ms)}{/if}</p>{/if}
     {#if receipt.ledger.rejection}
-      <p class="line refused">거부 — {say('rejectReason', receipt.ledger.rejection.reason)} · {receipt.ledger.rejection.detail}</p>
+      <p class="line refused">거부 — {say('rejectReason', receipt.ledger.rejection.reason)} · <span use:tip={refusal?.tip ?? null}>{refusal?.text ?? receipt.ledger.rejection.detail}</span></p>
     {/if}
   {:else if (!compact || receipt.phase === 'UNKNOWN') && receipt.ledger_blank_reason}
     <p class="line dim">{receipt.ledger_blank_reason}</p>

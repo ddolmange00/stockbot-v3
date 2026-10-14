@@ -876,7 +876,7 @@ name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) �
 [[reason]]
 code = "LIVE_VENUE_UNDECLARED"
 ko = "실거래 계좌로 선언되지 않음"
-detail = "운영자 설정의 실거래 목록에 이 계좌가 없음"
+detail = "운영자 설정의 실거래 목록에 이 계좌가 없음 — 실거래 집행의 상태 파일에 이 계좌가 없을 때 런타임도 같은 말로 켜기를 거부한다"
 kind = "refuse"
 severity = "notice"
 measure = ["ops_alert"]
@@ -968,3 +968,62 @@ severity = "notice"
 measure = ["ops_alert"]
 args = { detail = "text?" }
 name_exempt = "실거래 집행 쪽 철자(실거래 안전 수정 wk/6e-livex → 1987fa490) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+# 런타임이 실거래 켜기(LIVE_ENABLE)를 거부한 사유(f2f55d9ab — stock-host live_on 이 실거래 집행의 상태 파일을 거부 전용으로 읽음:
+# 파일은 켜기를 막을 수만 있고 허락하지 못한다). 파일이 거래처를 열지 않은 까닭 코드나 첫 켜기 막힘 코드를 적었으면 그 코드가
+# 그대로 넘어온다(위의 집행 코드). 실거래 계좌로 선언되지 않음은 위 항목과 같은 철자다. 영수증 거부 설명 = "코드: 설명".
+
+[[reason]]
+code = "LIVE_ACCOUNT_UNDECLARED"
+ko = "러너가 실거래 계좌로 받지 않은 계좌"
+detail = "배포 설정의 실거래 선언에 없거나 러너가 실거래 연결을 열지 않은 계좌 — 켜기를 받지 않는다"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "런타임 실거래 켜기 거부 철자(stock-host live_on · stock-runtime human · f2f55d9ab) — 형제 LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_STATUS_ABSENT"
+ko = "실거래 집행 상태 파일 없음 — 집행이 돌지 않음"
+detail = "실거래 집행이 돌지 않거나 아직 상태를 쓰지 않았다 — 집행이 돌며 상태를 쓸 때만 켤 수 있다"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "런타임 실거래 켜기 거부 철자(stock-host live_on · stock-runtime human · f2f55d9ab) — 형제 LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_STATUS_UNREADABLE"
+ko = "실거래 집행 상태 파일을 읽지 못함"
+detail = "파일을 읽지 못했거나, 형식이 다르거나, 켜기를 판정할 칸이 없다 — 읽지 못한 상태로는 켜지 않는다"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "런타임 실거래 켜기 거부 철자(stock-host live_on · stock-runtime human · f2f55d9ab) — 형제 LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_STATUS_STALE"
+ko = "실거래 집행 상태가 오래됨"
+detail = "집행은 상태를 30초마다 다시 쓴다 — 계좌의 현금 유효 시간 안에 다시 쓰지 않았거나 시각이 지금보다 뒤면 켜지 않는다"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "런타임 실거래 켜기 거부 철자(stock-host live_on · stock-runtime human · f2f55d9ab) — 형제 LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_VENUE_DISABLED"
+ko = "실거래 거래처가 열리지 않음"
+detail = "실거래 집행이 이 계좌의 거래처를 열지 않았고 그 까닭 코드를 적지 않았다"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "런타임 실거래 켜기 거부 철자(stock-host live_on · stock-runtime human · f2f55d9ab) — 형제 LIVE_* 와 같은 이름 규칙"
