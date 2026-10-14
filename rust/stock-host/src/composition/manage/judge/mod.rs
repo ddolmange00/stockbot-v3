@@ -33,6 +33,7 @@ mod clock;
 mod close;
 mod effect;
 mod ext;
+mod human;
 mod levels;
 mod lot;
 mod mark;
@@ -60,12 +61,21 @@ pub(super) use bar::bar_tick;
 pub(super) use clock::clock_tick;
 pub(super) use close::close_tick;
 pub(super) use ext::ext_tick;
+pub(super) use human::human_tick;
 pub(super) use mark::mark_tick;
 
 /// The events of the exit table the host judges on so far (S6 slices: a print, a bar, the
-/// clock, the close window, the judged day's settled close and an extended session's
-/// observation).
-const EXIT_EVENTS: [&str; 6] = ["mark", "bar", "clock", "close_window", "d1_settled", "ext"];
+/// clock, the close window, the judged day's settled close, an extended session's observation
+/// and a human command).
+const EXIT_EVENTS: [&str; 7] = [
+    "mark",
+    "bar",
+    "clock",
+    "close_window",
+    "d1_settled",
+    "ext",
+    "human",
+];
 
 /// The events of the extended table (an extended session's observation, the first regular print
 /// after a breach the account could not order in - D6).

@@ -18,7 +18,7 @@ use super::super::{
     Cause, InstrumentGates, Judge, ManageError, ManageGates, ManagedLot, Work, deadline_passed,
     gates_of, tape_error,
 };
-use super::effect::{self, Feed, Sell, Under};
+use super::effect::{self, Feed, Issuer, Sell, Under};
 use super::lot::LotCtx;
 use super::memory::{exit_state, set_exit_state};
 use super::request::{SellClass, SellOrigin, SellRequest};
@@ -69,6 +69,7 @@ pub(in crate::composition::manage) fn clock_tick(
         facts,
         source_seq: 0,
         details: Vec::new(),
+        issuer: Issuer::Machine,
     };
 
     if !deadline_passed(lot, now) {
@@ -103,6 +104,7 @@ pub(in crate::composition::manage) fn clock_tick(
             bar: None,
             close: None,
             ext: None,
+            command: None,
             now,
         };
         let lanes = LotLanes {

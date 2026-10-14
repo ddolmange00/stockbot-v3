@@ -221,7 +221,7 @@ code = "DATA_NOT_ACTIONABLE"
 [[row]]
 id = "g7"
 event = "request"
-when = "(class_protective OR class_discretionary OR class_reduce) AND sell_ceiling_zero"
+when = "(class_protective OR class_discretionary OR class_reduce) AND sell_ceiling_zero AND NOT request_binds_exit"
 do = ["hold(CORPORATE_ACTION_PENDING)"]
 code = "CORPORATE_ACTION_PENDING"
 
@@ -626,7 +626,7 @@ code = "VI_UNKNOWN"
 [[row]]
 id = "g17p"
 event = "request"
-when = "class_protective AND sell_working AND NOT (request_human AND lot_exiting)"
+when = "class_protective AND sell_working AND NOT request_binds_exit"
 do = ["cancel(PROTECT_CANCEL_FIRST)", "hold(EXIT_WORKING)"]
 code = "EXIT_WORKING"
 
@@ -642,7 +642,7 @@ code = "EXIT_WORKING"
 [[row]]
 id = "g18"
 event = "request"
-when = "class_protective AND reissue_backoff_holds"
+when = "class_protective AND reissue_backoff_holds AND NOT request_binds_exit"
 do = ["hold(REISSUE_BACKOFF)"]
 code = "REISSUE_BACKOFF"
 
@@ -745,14 +745,14 @@ code = "DATA_NOT_READY"
 id = "g20x"
 independent = true
 event = "request"
-when = "(class_protective OR class_discretionary OR class_reduce) AND ledger_lt_qty"
+when = "(class_protective OR class_discretionary OR class_reduce) AND ledger_lt_qty AND NOT request_binds_exit"
 do = ["escalate(LEDGER_BEHIND)"]
 code = "LEDGER_BEHIND"
 
 [[row]]
 id = "g20p"
 event = "request"
-when = "class_protective AND ledger_le_zero"
+when = "class_protective AND ledger_le_zero AND NOT request_binds_exit"
 
 [[row]]
 id = "g20d"

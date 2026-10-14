@@ -34,7 +34,7 @@ use super::super::{
     ManagedLot, Mark, Work, actionable, before_rebase, deadline_passed, fact_event_id, gates_of,
     hold, note_session, observe_focus, suspect_unrebased, tape_error,
 };
-use super::effect::{self, Feed, Sell, Under};
+use super::effect::{self, Feed, Issuer, Sell, Under};
 use super::lot::LotCtx;
 use super::memory::{exit_state, extended_state, set_exit_state, set_extended_state};
 use super::request::{SellClass, SellOrigin, SellRequest};
@@ -136,6 +136,7 @@ pub(in crate::composition::manage) fn mark_tick(
             bar: None,
             close: None,
             ext: None,
+            command: None,
             now,
         };
         let lanes = LotLanes {
@@ -306,6 +307,7 @@ pub(in crate::composition::manage) fn mark_tick(
         facts,
         source_seq,
         details: Vec::new(),
+        issuer: Issuer::Machine,
     };
     let under = Under {
         gates,

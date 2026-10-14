@@ -19,6 +19,15 @@
 //! An early exit of a lot holding nothing yet only withdraws its working buys: a cancel adds no
 //! risk, so the session is the only gate it passes (`early_exit`).
 //!
+//! # Who asked
+//!
+//! A machine's sell is the lot's position decision (`AUTO`, the position class). A human command
+//! (`HUMAN`, the safety class, its reducer event `protect:<command>`) is answered once: by the
+//! sell it issues — a partial one registered `REDUCE` — or, for a lot already leaving under a
+//! full exit, by that sell (bound once the lot's books and the session pass: `protect_step`); a
+//! sell that ends unfilled opens it again (`exit_cancelled`). An adverse filing's sell (`AUTO`,
+//! the safety class, `disclosure:<lot>:<filing>`) names the filing.
+//!
 //! # An unknown a sell went through (property 12)
 //!
 //! A gate atom a sell reads as false for want of its input (`skip+note`) does not hold the sell;
@@ -34,7 +43,7 @@ use stock_domain::quality::Quality;
 use stock_features::DecisionPrice;
 use stock_judge::machines::{Gate, GateState};
 use stock_judge::{Machine, Outcome, Subject, Verb, decide_batch};
-use stock_position::{ExitReason, HoldPolicy, PositionEvent};
+use stock_position::{ExitReason, HoldPolicy, PositionEvent, PositionPhase, Purpose};
 use stock_runtime::event::EventId;
 use stock_runtime::queue::PriorityClass;
 use stock_runtime::tape::NumericObservation;
@@ -42,7 +51,7 @@ use stock_runtime::tape::NumericObservation;
 use super::super::{
     AccountGates, Cause, Decision, HoldReason, InstrumentGates, IssueContext, ManageError,
     ManageGates, ManageOutput, ManagedLot, Work, absorb, absorb_noting, arms, backoff_holds,
-    cancel_first, escalate, feed_price, hold, hold_with, reduce, withdrawable,
+    cancel_first, emit_exit, escalate, feed_price, hold, hold_with, reduce, withdrawable,
 };
 use super::request::{RaiseRequest, Request, RequestCtx, SellClass, SellOrigin, SellRequest};
 use super::{Judgment, LotLanes, lot_sources, matrix};
@@ -59,6 +68,16 @@ pub(super) enum Feed {
     Extended,
     /// A bar's request, an early exit: fed where an order could have gone.
     Always,
+}
+
+/// Who asked for a sell (module doc).
+pub(super) enum Issuer {
+    /// The lot's machines.
+    Machine,
+    /// A human protective command, by its id.
+    Human(String),
+    /// An adverse filing, by its id (DART `rcept_no`).
+    Filing(String),
 }
 
 /// A sell compose chose, with what it read.
@@ -82,6 +101,8 @@ pub(super) struct Sell {
     /// The detail a hold of the gate records, by its reason (an extended session's window or
     /// venue: `ext_step`'s text); a hold not named has none (a backoff's is its refusal).
     pub(super) details: Vec<(HoldReason, String)>,
+    /// Who asked.
+    pub(super) issuer: Issuer,
 }
 
 /// A raise compose chose.
@@ -237,6 +258,12 @@ pub(super) fn sell(
         }
         Gated::Pass => {
             record_unknowns(work, lot, cause, &unknowns);
+            if let Issuer::Human(command) = &sell.issuer
+                && lot.state.phase() == PositionPhase::Exiting
+            {
+                bind(lot, command);
+                return Ok(true);
+            }
             if sell.feed != Feed::None {
                 feed(work, lot, sell.price, sell.structure_low, sell, under.now)?;
             }
@@ -563,8 +590,29 @@ fn feed(
     Ok(())
 }
 
+/// A human command for a lot already leaving is answered by the full exit working for it, as
+/// long as it works (`protect_step`).
+fn bind(lot: &mut ManagedLot, command: &str) {
+    let leaving = lot
+        .memory
+        .exits
+        .iter()
+        .find(|(_, ticket)| {
+            ticket.order.working()
+                && matches!(ticket.registered, Purpose::Exit | Purpose::ProtectiveExit)
+        })
+        .map(|(intent_id, _)| intent_id.clone());
+    if let Some(intent_id) = leaving {
+        lot.memory
+            .protect_commands
+            .insert(command.to_owned(), intent_id);
+    }
+}
+
 /// The sell goes: the deadline's through the clock (the reducer's own fallback, `fallback_in`),
-/// every other a full exit with its reason.
+/// a human command's partial one as a protective sell registered `REDUCE`, every other a full
+/// exit with its reason. A human command is answered by the sell it issued — or, for a lot with
+/// no share, by the withdrawal alone (module doc).
 fn exit(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
@@ -573,40 +621,63 @@ fn exit(
 ) -> Result<(), ManageError> {
     let cause = sell.request.cause;
     lot.memory.last_hold = None;
+    let (actor, class) = match sell.issuer {
+        Issuer::Machine => (ActionActor::Auto, PriorityClass::Position),
+        Issuer::Human(_) => (ActionActor::Human, PriorityClass::Safety),
+        Issuer::Filing(_) => (ActionActor::Auto, PriorityClass::Safety),
+    };
     let decision = Decision {
         cause,
-        actor: if sell.request.human {
-            ActionActor::Human
-        } else {
-            ActionActor::Auto
-        },
+        actor,
         facts: sell.facts.clone(),
-        class: if sell.request.human {
-            PriorityClass::Safety
-        } else {
-            PriorityClass::Position
-        },
+        class,
         source_seq: sell.source_seq,
         at_ns: under.now,
         account: under.account,
         context: under.context,
     };
+    let answered_by = decision.id(lot);
     let now = under.now;
-    let event = if sell.request.origin == SellOrigin::Fallback {
-        PositionEvent::Clock {
-            ordering: work.key(PriorityClass::Position, 0, format!("clock:{now}"))?,
-            now_ns: now,
-        }
-    } else {
-        PositionEvent::ExitRequested {
-            ordering: work.key(
-                decision.class,
-                sell.source_seq,
-                format!("{}:{}:{now}", cause.code(), lot.lot_id.as_str()),
-            )?,
-            reason: sell.reason,
-        }
+    let stable_id = match &sell.issuer {
+        Issuer::Machine => format!("{}:{}:{now}", cause.code(), lot.lot_id.as_str()),
+        Issuer::Human(command) => format!("protect:{command}"),
+        Issuer::Filing(filing) => format!("disclosure:{}:{filing}", lot.lot_id.as_str()),
     };
-    let transition = reduce(lot, &event, Quality::Healthy, &HoldPolicy)?;
-    absorb(work, lot, &decision, &transition)
+    if let Some(qty) = sell.request.qty {
+        emit_exit(
+            work,
+            lot,
+            &decision,
+            &super::super::Sell {
+                qty,
+                limit: None,
+                purpose: Purpose::ProtectiveExit,
+                registered: Purpose::Reduce,
+                stop_to: None,
+            },
+        )?;
+    } else {
+        let event = if sell.request.origin == SellOrigin::Fallback {
+            PositionEvent::Clock {
+                ordering: work.key(PriorityClass::Position, 0, format!("clock:{now}"))?,
+                now_ns: now,
+            }
+        } else {
+            PositionEvent::ExitRequested {
+                ordering: work.key(class, sell.source_seq, stable_id)?,
+                reason: sell.reason,
+            }
+        };
+        let transition = reduce(lot, &event, Quality::Healthy, &HoldPolicy)?;
+        absorb(work, lot, &decision, &transition)?;
+    }
+    if let Issuer::Human(command) = &sell.issuer {
+        let answer = if lot.memory.exits.contains_key(&answered_by) {
+            answered_by
+        } else {
+            String::new()
+        };
+        lot.memory.protect_commands.insert(command.clone(), answer);
+    }
+    Ok(())
 }

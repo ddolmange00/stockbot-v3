@@ -175,8 +175,10 @@ impl Family for RequestCtx<'_> {
                     Request::Sell(_) | Request::Raise(_) => Ok(false),
                 })
             }
-            "request_human" => truth(|c, _| match &c.request {
-                Request::Sell(sell) => Ok(sell.human),
+            "request_binds_exit" => truth(|c, _| match &c.request {
+                Request::Sell(sell) => {
+                    Ok(sell.human && c.lot.state.phase() == PositionPhase::Exiting)
+                }
                 Request::Raise(_) => Ok(false),
             }),
             "request_extended" => truth(|c, _| match &c.request {
@@ -192,7 +194,6 @@ impl Family for RequestCtx<'_> {
             "unknown_recovery" => {
                 truth(|c, _| Ok(c.lot.state.phase() == PositionPhase::UnknownRecovery))
             }
-            "lot_exiting" => truth(|c, _| Ok(c.lot.state.phase() == PositionPhase::Exiting)),
             "x_exit_decided" => truth(|c, _| Ok(c.lot.memory.x_exit.is_some())),
             "sell_working" => truth(|c, _| Ok(c.sell_working)),
             "reissue_backoff_holds" => truth(|c, _| Ok(c.backoff.is_some())),

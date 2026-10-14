@@ -34,7 +34,7 @@ use super::super::{
     Cause, EXT_BREACH_ATR_PPM, ExtendedMark, Grid, HoldReason, InstrumentGates, Judge, ManageError,
     ManageGates, ManagedLot, Work, ext_session_of, gates_of, hold, hold_with, tape_error,
 };
-use super::effect::{self, Feed, Sell, Under, hold_reason};
+use super::effect::{self, Feed, Issuer, Sell, Under, hold_reason};
 use super::lot::{ExtFacts, LotCtx};
 use super::memory::{exit_state, extended_state, set_exit_state, set_extended_state};
 use super::request::{SellClass, SellOrigin, SellRequest};
@@ -109,6 +109,7 @@ pub(in crate::composition::manage) fn ext_tick(
             bar: None,
             close: None,
             ext: Some(&facts),
+            command: None,
             now,
         };
         let lanes = LotLanes {
@@ -311,6 +312,7 @@ pub(in crate::composition::manage) fn ext_tick(
         facts: read,
         source_seq: 0,
         details: vec![(HoldReason::ExtSessionOrderUnsupported, closed)],
+        issuer: Issuer::Machine,
     };
     let under = Under {
         gates,

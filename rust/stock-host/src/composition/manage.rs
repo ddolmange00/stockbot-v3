@@ -3988,7 +3988,7 @@ impl ManageRuntime {
             let cause = protect_cause(request, &lot);
             let result = contained(work, &mut lot, cause, &what, |work, lot| {
                 same_market(calendar, lot.market())?;
-                protect_step(work, lot, request, session, gates, at, calendar)
+                judge::human_tick(work, lot, request, session, gates, at, calendar)
             });
             work.put(lot);
             result
@@ -11889,132 +11889,6 @@ fn protect_cause(request: &ProtectRequest, lot: &ManagedLot) -> Cause {
     } else {
         Cause::HumanReduce
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn protect_step(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    request: &ProtectRequest,
-    session: Option<SessionState>,
-    gates: &ManageGates,
-    at: Pit4,
-    calendar: &dyn MarketCalendar,
-) -> Result<(), ManageError> {
-    let now = at.decision_at_ns();
-    if now > request.expires_at_ns
-        || lot
-            .memory
-            .protect_commands
-            .contains_key(&request.command_id)
-        || lot.state.phase().is_terminal()
-    {
-        return Ok(());
-    }
-    let account = gates_of(gates, lot)?;
-    let judge = Judge::new(gates, account, lot, session, now, calendar);
-    let cause = protect_cause(request, lot);
-    let full = cause == Cause::HumanProtect;
-    if lot.memory.contradicted {
-        hold(work, lot, cause, HoldReason::LotContradiction);
-        return Ok(());
-    }
-    if !judge.matching_ok {
-        hold(work, lot, cause, HoldReason::SessionClosed);
-        return Ok(());
-    }
-    if lot.state.phase() == PositionPhase::UnknownRecovery {
-        hold(work, lot, cause, HoldReason::UnknownRecovery);
-        return Ok(());
-    }
-    if lot.state.phase() == PositionPhase::Exiting {
-        // The lot is already leaving under a full exit: the command is
-        // answered by that sell, for as long as it works.
-        let leaving = lot
-            .memory
-            .exits
-            .iter()
-            .find(|(_, ticket)| {
-                ticket.order.working()
-                    && matches!(ticket.registered, Purpose::Exit | Purpose::ProtectiveExit)
-            })
-            .map(|(intent_id, _)| intent_id.clone());
-        if let Some(intent_id) = leaving {
-            lot.memory
-                .protect_commands
-                .insert(request.command_id.clone(), intent_id);
-        }
-        return Ok(());
-    }
-    if work.sell_working(lot) {
-        cancel_first(work, lot)?;
-        hold(work, lot, cause, HoldReason::ExitWorking);
-        return Ok(());
-    }
-    let context = judge.context();
-    if let Some(refusal) = backoff_holds(lot, &context, now) {
-        hold_with(work, lot, cause, HoldReason::ReissueBackoff, Some(refusal));
-        return Ok(());
-    }
-    // A lot that holds shares sells what the durable ledger lets it; one that
-    // holds none only withdraws its working buys.
-    if lot.state.qty().raw() > 0 && ledger_check(work, lot, account, cause) <= 0 {
-        return Ok(());
-    }
-    lot.memory.last_hold = None;
-    let decision = Decision {
-        cause,
-        actor: ActionActor::Human,
-        facts: Vec::new(),
-        class: PriorityClass::Safety,
-        source_seq: 0,
-        at_ns: now,
-        account,
-        context,
-    };
-    let answered_by = decision.id(lot);
-    if full {
-        let ordering = work.key(
-            PriorityClass::Safety,
-            0,
-            format!("protect:{}", request.command_id),
-        )?;
-        let transition = reduce(
-            lot,
-            &PositionEvent::ExitRequested {
-                ordering,
-                reason: ExitReason::Protective,
-            },
-            Quality::Healthy,
-            &HoldPolicy,
-        )?;
-        absorb(work, lot, &decision, &transition)?;
-    } else {
-        emit_exit(
-            work,
-            lot,
-            &decision,
-            &Sell {
-                qty: request.quantity,
-                limit: None,
-                purpose: Purpose::ProtectiveExit,
-                registered: Purpose::Reduce,
-                stop_to: None,
-            },
-        )?;
-    }
-    // The command is answered by the sell it issued — or, for a lot with no
-    // share, by the withdrawal alone. A sell that ends unfilled opens it
-    // again (`exit_cancelled`).
-    let answer = if lot.memory.exits.contains_key(&answered_by) {
-        answered_by
-    } else {
-        String::new()
-    };
-    lot.memory
-        .protect_commands
-        .insert(request.command_id.clone(), answer);
-    Ok(())
 }
 
 /// [`ManageRuntime::on_disclosure`] for one lot: the protective column of the

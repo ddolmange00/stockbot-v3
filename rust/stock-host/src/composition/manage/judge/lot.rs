@@ -25,8 +25,9 @@ use stock_position::{PositionError, PositionPhase, Sleeve, StrategyParams};
 use stock_strategy::playbook::pm::{AddTrigger, MovingAverage};
 
 use super::super::{
-    EXT_BREACH_ATR_PPM, Grid, InstrumentGates, ManagedLot, PmPackage, before_rebase,
-    deadline_passed, fixed_statistic, ladder_legs_done, lot_playbook, playbook_risk, x_judged_on,
+    EXT_BREACH_ATR_PPM, Grid, InstrumentGates, ManagedLot, PmPackage, ProtectRequest,
+    before_rebase, deadline_passed, fixed_statistic, ladder_legs_done, lot_playbook, playbook_risk,
+    x_judged_on,
 };
 use super::bar::{BarFacts, EMPTY_LADDER_FACTS};
 use super::close::CloseFacts;
@@ -51,6 +52,8 @@ pub(in crate::composition::manage) struct LotCtx<'a> {
     pub(super) close: Option<&'a CloseFacts>,
     /// The extended session observed, on an extended observation.
     pub(super) ext: Option<&'a ExtFacts>,
+    /// The human protective command, on a command.
+    pub(super) command: Option<&'a ProtectRequest>,
     /// The decision instant.
     pub(super) now: i64,
 }
@@ -311,6 +314,15 @@ impl Family for LotCtx<'_> {
                 }))
             }),
             "x_close_to_record" => truth(|c, _| Ok(c.close()?.x_close_to_record)),
+            // ── exit on a human command: the whole lot or more protects it, less reduces it ──
+            "human_protect_full" => truth(|c, _| {
+                let command = c.command.ok_or_else(|| input_missing("command"))?;
+                Ok(command.quantity.raw() >= c.lot.state.qty().raw())
+            }),
+            "human_protect_partial" => truth(|c, _| {
+                let command = c.command.ok_or_else(|| input_missing("command"))?;
+                Ok(command.quantity.raw() < c.lot.state.qty().raw())
+            }),
             // ── extended: an extended session's observation (ext_step) ──
             "atr_at_entry_known" => truth(|c, _| Ok(c.ext_atr().is_some())),
             "ext_session_known" => truth(|c, _| Ok(c.ext()?.session.is_some())),

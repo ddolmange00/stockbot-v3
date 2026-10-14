@@ -41,7 +41,7 @@ use super::super::{
     moves_candidate, observation, planned, pm_link, session_interval, tape_error, trading_date,
     us_judgement_minute, x_broken, x_judged_on,
 };
-use super::effect::{self, Feed, Sell, Under};
+use super::effect::{self, Feed, Issuer, Sell, Under};
 use super::lot::LotCtx;
 use super::memory::{exit_state, set_exit_state};
 use super::request::{SellClass, SellOrigin, SellRequest};
@@ -217,6 +217,7 @@ pub(in crate::composition::manage) fn close_tick(
             bar: None,
             close: Some(&facts),
             ext: None,
+            command: None,
             now,
         };
         let lanes = LotLanes {
@@ -400,6 +401,7 @@ pub(in crate::composition::manage) fn close_tick(
         facts: read,
         source_seq,
         details: Vec::new(),
+        issuer: Issuer::Machine,
     };
     effect::sell(work, lot, judgment, &sell, &under).map(|_| ())
 }
