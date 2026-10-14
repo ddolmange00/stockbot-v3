@@ -328,6 +328,14 @@ pub const CATALOGUE: &[ColumnSpec] = &[
         "the extended session has a traded minute",
     ),
     col(
+        "ext_low_ns",
+        Number(Nanos),
+        Anchored,
+        "bars_ext",
+        &[],
+        "the start of the minute that set ext_low_session (the earliest of equal lows)",
+    ),
+    col(
         "tick_rvol",
         Number(Decimals(4)),
         Value,

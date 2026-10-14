@@ -100,6 +100,7 @@ pub(crate) fn make(name: &str, ctx: &Ctx<'_>, subjects: &[Subject]) -> Option<Ve
         "market_event_age_ns" => session::market_event_age_ns,
         "ext_low_session" => extended::ext_low_session,
         "ext_low_present" => extended::ext_low_present,
+        "ext_low_ns" => extended::ext_low_ns,
         "fill_bar_low" => invalid::fill_bar_low,
         "gap_midpoint" => invalid::gap_midpoint,
         "invalid_brk_b2_condition" => invalid::brk_b2,
