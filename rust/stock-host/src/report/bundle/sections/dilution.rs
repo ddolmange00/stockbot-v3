@@ -2,16 +2,22 @@
 //! offerings and the lockup releases (layout `overhang`, `convertibles`, `equity_issues`,
 //! `lockups`).
 //!
-//! The issue decisions are read (KR DART 주요사항보고서 in the stored analysis); what is still
-//! outstanding — conversions, refixings, the convertible-from dates, the lockup releases — is
-//! the dilution ledger's (`dilution.v1`, N4), blank with that cause until it is produced: a sum
-//! of decisions would overstate the overhang, so none is shown. US states its potential shares
-//! as filed — the diluted EPS denominator's increment over the basic one (SEC companyfacts) — a
-//! different measure, labelled as what it is. KR lockup releases are the depository's schedule
-//! (KSD 의무예치, [`super::ksd`]): the lockups table and the overhang's next release.
+//! KR bonds: the dilution ledger (`dilution.v1`, RPT-N4) — per series (bond × 회차) its issue
+//! decision's terms and its latest later filing's state (a refixing, claims, an acquisition before
+//! maturity): the outstanding face, the current price, the shares it converts into; the overhang
+//! sums the live series (maturity not past, face left). An instrument the ledger does not hold
+//! keeps the stored analysis's issue decisions, its outstanding cells blank with the ledger's
+//! cause (a sum of decisions would overstate the overhang, so none is shown). US states its
+//! potential shares as filed — the diluted EPS denominator's increment over the basic one (SEC
+//! companyfacts) — a different measure, labelled as what it is. KR lockup releases are the
+//! depository's schedule (KSD 의무예치, [`super::ksd`]): the lockups table and the overhang's
+//! next release.
+
+use std::collections::BTreeMap;
 
 use serde_json::Value;
-use stock_analysis::report::contract::{Cause, Grade, Unit};
+use stock_analysis::dilution::{Bond, DilutionRow, Event};
+use stock_analysis::report::contract::{Cause, Grade, Row, Unit};
 use stock_domain::market::MarketId;
 
 use super::{
@@ -20,24 +26,364 @@ use super::{
 use crate::report::bundle::sources::{Sources, filed_instant_ns};
 use crate::report::bundle::{Builder, Num, cause, row, table};
 
-fn ledger(what: &str) -> Cause {
-    cause(
-        "DILUTION_LEDGER_NOT_PRODUCED",
-        format!("{what} — 전환·리픽싱·전환 가능일 추적(dilution.v1, N4)이 아직 없음"),
-    )
+/// Why a ledger cell is blank: KR the ledger's own cause (not fetched yet, unreadable), US that the
+/// ledger is KR's.
+fn ledger(s: &Sources, what: &str) -> Cause {
+    match &s.dilution {
+        Err(c) if s.market == MarketId::Kr => cause(&c.code, format!("{what} — {}", c.detail)),
+        _ => cause(
+            "DILUTION_LEDGER_NOT_PRODUCED",
+            format!("{what} — 미장은 KR 사채 희석 원장(dilution.v1) 대상이 아님"),
+        ),
+    }
+}
+
+/// One series as known at the bundle's instant: its issue decision and its latest later filing.
+struct Series<'a> {
+    bond: Bond,
+    series: &'a str,
+    issue: Option<&'a DilutionRow>,
+    last: Option<&'a DilutionRow>,
+}
+
+impl Series<'_> {
+    /// The face not yet converted: the latest filing's, else the issue's face.
+    fn outstanding(&self) -> Option<f64> {
+        self.last
+            .and_then(|row| row.outstanding)
+            .or_else(|| self.issue.and_then(|row| row.face_amount))
+    }
+
+    /// The face at issue.
+    fn face(&self) -> Option<f64> {
+        self.issue
+            .and_then(|row| row.face_amount)
+            .or_else(|| self.last.and_then(|row| row.face_amount))
+    }
+
+    /// The current price: the latest filing's, else the issue's.
+    fn price(&self) -> Option<f64> {
+        self.last
+            .and_then(|row| row.price)
+            .or_else(|| self.issue.and_then(|row| row.price))
+    }
+
+    /// The shares the outstanding face converts into (and whether computed as face ÷ price): the
+    /// latest filing's as stated, else its face over its price (an acquisition states no count),
+    /// else the issue's.
+    fn convertible(&self) -> Option<(f64, bool)> {
+        match self.last {
+            Some(row) => row.convertible_shares.map(|n| (n, false)).or_else(|| {
+                row.outstanding
+                    .zip(row.price)
+                    .filter(|(_, price)| *price > 0.0)
+                    .map(|(face, price)| ((face / price).floor(), true))
+            }),
+            None => self.issue.and_then(|row| row.shares).map(|n| (n, false)),
+        }
+    }
+
+    /// Live on `today` (Date32): the maturity not past (or unstated) and a face left.
+    fn live(&self, today: i32) -> bool {
+        self.issue
+            .and_then(|row| row.matures_on)
+            .is_none_or(|matures| matures >= today)
+            && self.outstanding().is_none_or(|face| face > 0.0)
+    }
+
+    /// The decision's day (the latest filing's when no decision is held).
+    fn decided(&self) -> i32 {
+        self.issue
+            .or(self.last)
+            .map_or(0, |row| row.event_date.unwrap_or(row.filed_on))
+    }
+}
+
+/// The ledger's series known at `as_of_ns`.
+fn series_of(rows: &[DilutionRow], as_of_ns: i64) -> Vec<Series<'_>> {
+    let order = |row: &DilutionRow| {
+        (
+            row.event_date.unwrap_or(row.filed_on),
+            row.filed_on,
+            row.receipt_no.clone(),
+        )
+    };
+    let mut by: BTreeMap<(Bond, &str), Series<'_>> = BTreeMap::new();
+    for row in rows.iter().filter(|row| row.available_at_ns <= as_of_ns) {
+        let entry = by.entry((row.bond, row.series.as_str())).or_insert(Series {
+            bond: row.bond,
+            series: &row.series,
+            issue: None,
+            last: None,
+        });
+        let slot = if row.event == Event::Issue {
+            &mut entry.issue
+        } else {
+            &mut entry.last
+        };
+        if slot.is_none_or(|held| order(row) > order(held)) {
+            *slot = Some(row);
+        }
+    }
+    by.into_values().collect()
+}
+
+/// The listed shares on `today` (the PIT history), for a dilution share.
+fn listed(s: &Sources, today: chrono::NaiveDate) -> Option<f64> {
+    s.shares
+        .as_ref()
+        .ok()?
+        .iter()
+        .rev()
+        .find(|(day, shares)| *day <= today && *shares > 0.0)
+        .map(|(_, shares)| *shares)
+}
+
+fn bond_name(bond: Bond) -> &'static str {
+    match bond {
+        Bond::Cb => "CB (전환사채)",
+        Bond::Bw => "BW (신주인수권부사채)",
+        Bond::Eb => "EB (교환사채)",
+    }
+}
+
+/// The KR convertibles from the ledger (module doc): live series first, then the newest decision.
+#[allow(clippy::too_many_lines)]
+fn convertibles_kr(b: &mut Builder, s: &Sources, all: &[Series<'_>]) -> Vec<Row> {
+    let today = local_today(s);
+    let today32 = stock_analysis::time::date32(today);
+    let shares_now = listed(s, today);
+    let unit = currency(s.market);
+    let mut series: Vec<&Series<'_>> = all.iter().collect();
+    series.sort_by_key(|one| (!one.live(today32), std::cmp::Reverse(one.decided())));
+    let mut rows = Vec::new();
+    for one in series.into_iter().take(12) {
+        let Some(anchor) = one.issue.or(one.last) else {
+            continue;
+        };
+        let receipt = anchor.receipt_no.as_str();
+        let id = |col: &str| format!("DIL-{receipt}-{}", col.to_ascii_uppercase());
+        let name = format!("{} 제{}회", bond_name(one.bond), one.series);
+        let issue_source = one
+            .issue
+            .map(|row| format!("DART 주요사항보고서 {}", row.receipt_no));
+        let last_source = one.last.map(|row| {
+            format!(
+                "{} {}",
+                row.text.as_deref().unwrap_or("거래소공시"),
+                row.receipt_no
+            )
+        });
+        let text = |b: &mut Builder,
+                    col: &str,
+                    label: String,
+                    value: Option<String>,
+                    unit: Unit,
+                    from: Option<&DilutionRow>,
+                    source: &Option<String>| {
+            match (value, from, source) {
+                (Some(value), Some(row), Some(source)) => b
+                    .text(
+                        id(col),
+                        "dilution",
+                        format!("{name} {label}"),
+                        &value,
+                        unit,
+                        Grade::A,
+                        source.clone(),
+                        None,
+                        row.available_at_ns,
+                    )
+                    .ok_or_else(|| cause("NOT_COMPUTABLE", label)),
+                _ => Err(cause("NOT_STATED", format!("공시에 {label} 없음"))),
+            }
+        };
+        let number = |b: &mut Builder,
+                      col: &str,
+                      label: String,
+                      value: Option<f64>,
+                      unit: Unit,
+                      decimals: u32,
+                      from: Option<&DilutionRow>,
+                      source: &Option<String>| {
+            match (value, from, source) {
+                (Some(value), Some(row), Some(source)) => b
+                    .number(Num {
+                        id: id(col),
+                        input: "dilution",
+                        label: format!("{name} {label}"),
+                        value,
+                        unit,
+                        decimals,
+                        grade: Grade::A,
+                        source: source.clone(),
+                        available_ns: row.available_at_ns,
+                    })
+                    .ok_or_else(|| cause("NOT_COMPUTABLE", label)),
+                _ => Err(cause("NOT_STATED", format!("공시에 {label} 없음"))),
+            }
+        };
+        let day = |value: Option<i32>| value.map(stock_analysis::time::date_label);
+        let (state, state_source, stated) = match one.last {
+            Some(row) => (
+                Some(row),
+                &last_source,
+                format!(
+                    "{} 공시 기준",
+                    stock_analysis::time::date_label(row.event_date.unwrap_or(row.filed_on))
+                ),
+            ),
+            None => (
+                one.issue,
+                &issue_source,
+                "발행 때 — 이후 조정·청구·만기전취득 공시 없음".to_owned(),
+            ),
+        };
+        let issued = one.issue.and_then(|row| {
+            row.paid_on
+                .map(|d| (d, "납입일"))
+                .or(row.event_date.map(|d| (d, "결정일")))
+        });
+        let outstanding = match (one.outstanding(), one.face()) {
+            (Some(left), Some(face)) if left > face + 0.5 => Err(cause(
+                "DILUTION_BALANCE_INCONSISTENT",
+                format!(
+                    "미전환 잔액 {left:.0} 이 발행 권면총액 {face:.0} 보다 큼 — 공시 누락·정정 의심"
+                ),
+            )),
+            (left, _) => number(
+                b,
+                "outstanding",
+                format!("미전환 잔액 ({stated})"),
+                left,
+                unit,
+                0,
+                state,
+                state_source,
+            ),
+        };
+        let convertible = one.convertible();
+        let cells = vec![
+            text(
+                b,
+                "instrument",
+                "종류".to_owned(),
+                Some(bond_name(one.bond).to_owned()),
+                Unit::Text,
+                Some(anchor),
+                if one.issue.is_some() {
+                    &issue_source
+                } else {
+                    &last_source
+                },
+            ),
+            text(
+                b,
+                "issued_on",
+                issued.map_or_else(
+                    || "발행일".to_owned(),
+                    |(_, what)| format!("발행일 ({what})"),
+                ),
+                day(issued.map(|(d, _)| d)),
+                Unit::Date,
+                one.issue,
+                &issue_source,
+            ),
+            outstanding,
+            number(
+                b,
+                "conversion_price",
+                format!("현 전환·행사가 ({stated})"),
+                one.price(),
+                unit,
+                price_decimals(s.market),
+                state,
+                state_source,
+            ),
+            number(
+                b,
+                "refix_floor",
+                "리픽싱 하한 (발행 결정)".to_owned(),
+                one.issue.and_then(|row| row.refix_floor),
+                unit,
+                price_decimals(s.market),
+                one.issue,
+                &issue_source,
+            ),
+            text(
+                b,
+                "convertible_from",
+                "전환·행사 청구 시작일".to_owned(),
+                day(one.issue.and_then(|row| row.convertible_from)),
+                Unit::Date,
+                one.issue,
+                &issue_source,
+            ),
+            text(
+                b,
+                "matures_on",
+                "만기".to_owned(),
+                day(one.issue.and_then(|row| row.matures_on)),
+                Unit::Date,
+                one.issue,
+                &issue_source,
+            ),
+            number(
+                b,
+                "shares_if_converted",
+                match convertible {
+                    Some((_, true)) => {
+                        format!("전환 시 주식 수 — 잔액 ÷ 전환가, 코드 계산 ({stated})")
+                    }
+                    _ => format!("전환 시 주식 수 ({stated})"),
+                },
+                convertible.map(|(n, _)| n),
+                Unit::Shares,
+                0,
+                state,
+                state_source,
+            ),
+            match (convertible, shares_now) {
+                (Some((n, _)), Some(listed)) => number(
+                    b,
+                    "dilution",
+                    format!("희석률 — 전환 시 주식 수 ÷ 상장주식수 ({stated})"),
+                    Some(n / listed * 100.0),
+                    Unit::Pct,
+                    1,
+                    state,
+                    state_source,
+                ),
+                (None, _) => Err(cause("NOT_STATED", "전환 시 주식 수 없음")),
+                (_, None) => Err(cause("SHARES_HISTORY_MISSING", "상장주식수 없음")),
+            },
+        ];
+        rows.push(row(receipt, &name, cells));
+    }
+    rows
 }
 
 pub(super) fn fill(b: &mut Builder, s: &Sources) {
-    b.missing(
-        "dilution",
-        "DILUTION_LEDGER_NOT_PRODUCED",
-        "희석 원장(dilution.v1, N4)이 아직 생산되지 않음 — 발행 결정·예탁원 의무예치만 읽음",
-    );
+    let ledger_rows: Option<Vec<Series<'_>>> = match (s.market, &s.dilution) {
+        (MarketId::Kr, Ok(rows)) => Some(series_of(rows, s.as_of_ns)),
+        _ => None,
+    };
+    match (&ledger_rows, &s.dilution) {
+        (Some(_), _) => b.ok("dilution"),
+        (None, Err(c)) if s.market == MarketId::Kr => {
+            b.missing("dilution", &c.code, c.detail.clone());
+        }
+        (None, _) => b.missing(
+            "dilution",
+            "DILUTION_LEDGER_NOT_PRODUCED",
+            "미장은 KR 사채 희석 원장(dilution.v1) 대상이 아님 — 잠재 주식은 SEC companyfacts 희석 EPS 분모",
+        ),
+    }
     if s.market == MarketId::Kr {
         let today = local_today(s);
         let schedule = ksd::schedule(b, s, today);
         lockups_kr(b, &schedule);
-        overhang_kr(b, &schedule);
+        overhang_kr(b, s, &schedule, ledger_rows.as_deref());
     } else {
         let mut t = table(
             "lockups",
@@ -53,6 +399,34 @@ pub(super) fn fill(b: &mut Builder, s: &Sources) {
             "US 보호예수(lock-up) 해제일은 읽는 원천이 없음",
         ));
         b.table(t);
+    }
+    let columns = || -> Vec<(String, String)> {
+        vec![
+            ("instrument".into(), "종류 (CB / BW / EB)".into()),
+            ("issued_on".into(), "발행일".into()),
+            ("outstanding".into(), "미전환 잔액".into()),
+            ("conversion_price".into(), "현 전환가".into()),
+            ("refix_floor".into(), "리픽싱 하한".into()),
+            ("convertible_from".into(), "전환 가능일".into()),
+            ("matures_on".into(), "만기".into()),
+            ("shares_if_converted".into(), "전환 시 주식 수".into()),
+            ("dilution".into(), "희석률".into()),
+        ]
+    };
+    if let Some(series) = &ledger_rows {
+        let rows = convertibles_kr(b, s, series);
+        b.table(table(
+            "convertibles",
+            "dilution",
+            "전환사채 · 신주인수권부사채 · 교환사채",
+            &["dilution"],
+            columns(),
+            rows,
+            Some(
+                "살아 있는 회차 먼저 · 회차마다 발행 결정과 최근 조정·청구·만기전취득 공시의 상태 (dilution.v1). 만기전 취득 사채의 재매각(자율공시)은 다음 조정·청구 공시 전까지 잔액에 없음"
+                    .into(),
+            ),
+        ));
     }
     let Ok(doc) = &s.doc else {
         return;
@@ -82,6 +456,12 @@ pub(super) fn fill(b: &mut Builder, s: &Sources) {
     let unit = currency(s.market);
     let mut bond_rows = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
+    // With the ledger, its table stands; the stored analysis's decisions are the fallback.
+    let bonds = if ledger_rows.is_some() {
+        Vec::new()
+    } else {
+        bonds
+    };
     for e in bonds {
         let receipt = str_of(e, "receipt_no");
         if receipt.is_empty() || !seen.insert(receipt) {
@@ -131,8 +511,8 @@ pub(super) fn fill(b: &mut Builder, s: &Sources) {
             };
         let cells = vec![
             text(b, "instrument", "종류", instrument, Unit::Text),
-            Err(ledger("발행(납입)일 — 결정일은 공시 표")),
-            Err(ledger("미전환 잔액")),
+            Err(ledger(s, "발행(납입)일 — 결정일은 공시 표")),
+            Err(ledger(s, "미전환 잔액")),
             number(
                 b,
                 "conversion_price",
@@ -149,8 +529,8 @@ pub(super) fn fill(b: &mut Builder, s: &Sources) {
                 unit,
                 price_decimals(s.market),
             ),
-            Err(ledger("전환 가능일")),
-            Err(ledger("만기")),
+            Err(ledger(s, "전환 가능일")),
+            Err(ledger(s, "만기")),
             number(
                 b,
                 "shares_if_converted",
@@ -170,29 +550,24 @@ pub(super) fn fill(b: &mut Builder, s: &Sources) {
         ];
         bond_rows.push(row(receipt, instrument, cells));
     }
-    let mut t = table(
-        "convertibles",
-        "dilution",
-        "전환사채 · 신주인수권부사채 · 교환사채",
-        &["dilution"],
-        vec![
-            ("instrument".into(), "종류 (CB / BW / EB)".into()),
-            ("issued_on".into(), "발행일".into()),
-            ("outstanding".into(), "미전환 잔액".into()),
-            ("conversion_price".into(), "현 전환가".into()),
-            ("refix_floor".into(), "리픽싱 하한".into()),
-            ("convertible_from".into(), "전환 가능일".into()),
-            ("matures_on".into(), "만기".into()),
-            ("shares_if_converted".into(), "전환 시 주식 수".into()),
-            ("dilution".into(), "희석률".into()),
-        ],
-        bond_rows,
-        Some("발행 결정 공시의 값 — 이후 전환·리픽싱은 희석 원장(N4) 뒤".into()),
-    );
-    if t.rows.is_empty() {
-        t.blank = Some(governance_none(doc, "dilution_events", "CB·BW 발행 결정"));
+    if ledger_rows.is_none() {
+        let mut t = table(
+            "convertibles",
+            "dilution",
+            "전환사채 · 신주인수권부사채 · 교환사채",
+            &["dilution"],
+            columns(),
+            bond_rows,
+            Some("발행 결정 공시의 값 (저장 분석) — 이 종목은 희석 원장에 아직 없음".into()),
+        );
+        if t.rows.is_empty() {
+            t.blank = Some(match (s.market, &s.dilution) {
+                (MarketId::Kr, Err(c)) => cause(&c.code, c.detail.clone()),
+                _ => governance_none(doc, "dilution_events", "CB·BW 발행 결정"),
+            });
+        }
+        b.table(t);
     }
-    b.table(t);
     let mut issue_rows = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for e in issues {
@@ -370,6 +745,7 @@ fn overhang_us(b: &mut Builder, s: &Sources, doc: &serde_json::Map<String, Value
             "next_conversion_on",
             "다음 전환 가능일",
             vec![Err(ledger(
+                s,
                 "다음 전환 가능일 — US 전환증권 조건은 공시 주석 원문",
             ))],
         ),
@@ -439,9 +815,15 @@ fn lockups_kr(b: &mut Builder, schedule: &Result<ksd::Schedule, Cause>) {
     b.table(t);
 }
 
-/// KR: the overhang — the potential shares and the next conversion are the ledger's (N4), the
-/// next lockup release the depository's.
-fn overhang_kr(b: &mut Builder, schedule: &Result<ksd::Schedule, Cause>) {
+/// KR: the overhang — the live series' potential shares, their share of the listed shares and the
+/// next conversion window's start (the ledger's), the next lockup release (the depository's).
+#[allow(clippy::too_many_lines)]
+fn overhang_kr(
+    b: &mut Builder,
+    s: &Sources,
+    schedule: &Result<ksd::Schedule, Cause>,
+    series: Option<&[Series<'_>]>,
+) {
     let next_lockup = match schedule {
         Ok(schedule) => schedule
             .releases
@@ -455,22 +837,111 @@ fn overhang_kr(b: &mut Builder, schedule: &Result<ksd::Schedule, Cause>) {
             }),
         Err(c) => Err(c.clone()),
     };
+    let today = local_today(s);
+    let today32 = stock_analysis::time::date32(today);
+    let (potential, share, next) = match series {
+        None => (
+            Err(ledger(s, "미전환 잔량에서 나오는 잠재 주식")),
+            Err(ledger(s, "잠재 희석률")),
+            Err(ledger(s, "다음 전환 가능일")),
+        ),
+        Some(series) => {
+            let live: Vec<&Series<'_>> = series.iter().filter(|one| one.live(today32)).collect();
+            let when = live
+                .iter()
+                .flat_map(|one| one.issue.into_iter().chain(one.last))
+                .map(|row| row.available_at_ns)
+                .max()
+                .unwrap_or(0);
+            let counts: Option<Vec<f64>> = live
+                .iter()
+                .map(|one| one.convertible().map(|(n, _)| n))
+                .collect();
+            let source = "희석 원장 (dilution.v1 — 발행 결정·조정·청구·만기전취득 공시)";
+            let potential = match &counts {
+                Some(counts) => b
+                    .number(Num {
+                        id: "DIL-OVERHANG-SHARES".into(),
+                        input: "dilution",
+                        label: format!(
+                            "잠재 주식 수 합계 — 살아 있는 {}개 회차의 전환 시 주식 수",
+                            counts.len()
+                        ),
+                        value: counts.iter().sum(),
+                        unit: Unit::Shares,
+                        decimals: 0,
+                        grade: Grade::A,
+                        source: source.into(),
+                        available_ns: when,
+                    })
+                    .ok_or_else(|| cause("NOT_COMPUTABLE", "잠재 주식 수")),
+                None => Err(cause(
+                    "NOT_STATED",
+                    "살아 있는 회차 중 전환 시 주식 수를 모르는 회차가 있음",
+                )),
+            };
+            let share = match (&counts, listed(s, today)) {
+                (Some(counts), Some(listed)) => b
+                    .number(Num {
+                        id: "DIL-OVERHANG-PCT".into(),
+                        input: "dilution",
+                        label: "잠재 희석률 — 잠재 주식 수 ÷ 상장주식수".into(),
+                        value: counts.iter().sum::<f64>() / listed * 100.0,
+                        unit: Unit::Pct,
+                        decimals: 1,
+                        grade: Grade::A,
+                        source: source.into(),
+                        available_ns: when,
+                    })
+                    .ok_or_else(|| cause("NOT_COMPUTABLE", "잠재 희석률")),
+                (None, _) => Err(cause("NOT_STATED", "잠재 주식 수 없음")),
+                (_, None) => Err(cause("SHARES_HISTORY_MISSING", "상장주식수 없음")),
+            };
+            let starts: Vec<i32> = live
+                .iter()
+                .filter_map(|one| one.issue.and_then(|row| row.convertible_from))
+                .collect();
+            let ahead = starts.iter().copied().filter(|day| *day > today32).min();
+            let next = match (ahead, starts.iter().copied().min()) {
+                (Some(day), _) => b
+                    .text(
+                        "DIL-OVERHANG-NEXT".into(),
+                        "dilution",
+                        "다음 전환·행사 청구 시작일".into(),
+                        &stock_analysis::time::date_label(day),
+                        Unit::Date,
+                        Grade::A,
+                        source.into(),
+                        None,
+                        when,
+                    )
+                    .ok_or_else(|| cause("NOT_COMPUTABLE", "다음 전환 가능일")),
+                (None, Some(day)) => b
+                    .text(
+                        "DIL-OVERHANG-NEXT".into(),
+                        "dilution",
+                        "이미 전환·행사 청구 기간 — 가장 이른 시작일".into(),
+                        &stock_analysis::time::date_label(day),
+                        Unit::Date,
+                        Grade::A,
+                        source.into(),
+                        None,
+                        when,
+                    )
+                    .ok_or_else(|| cause("NOT_COMPUTABLE", "다음 전환 가능일")),
+                (None, None) if live.is_empty() => Err(cause(
+                    "NONE_OUTSTANDING",
+                    "살아 있는 사채 회차 없음 (만기 지났거나 잔액 0)",
+                )),
+                (None, None) => Err(cause("NOT_STATED", "발행 결정에 청구 기간 시작일 없음")),
+            };
+            (potential, share, next)
+        }
+    };
     let rows = vec![
-        row(
-            "potential_shares",
-            "잠재 주식",
-            vec![Err(ledger("미전환 잔량에서 나오는 잠재 주식"))],
-        ),
-        row(
-            "potential_dilution",
-            "잠재 희석률",
-            vec![Err(ledger("잠재 희석률"))],
-        ),
-        row(
-            "next_conversion_on",
-            "다음 전환 가능일",
-            vec![Err(ledger("다음 전환 가능일"))],
-        ),
+        row("potential_shares", "잠재 주식", vec![potential]),
+        row("potential_dilution", "잠재 희석률", vec![share]),
+        row("next_conversion_on", "다음 전환 가능일", vec![next]),
         row("next_lockup_on", "다음 보호예수 해제일", vec![next_lockup]),
     ];
     b.table(table(
