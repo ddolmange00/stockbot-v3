@@ -361,10 +361,10 @@ protective_skip_basis = "an unknown mark is a mark that cannot be acted on"
 owner = "8f"
 
 [[predicate]]
-name = "pm_inputs_ready"
-unknown = "hold"
+name = "pm_no_positive_r"
+unknown = "skip+note"
 owner = "de"
-note = "the lot can be judged at the decision price: live, qty > 0, a stop and an initial stop, risk > 0 (stock_position LotGeometry::of)"
+note = "the lattice cannot act on the stop breach at the decision price: no positive R (a cost at or below the initial stop - stock_position LotGeometry::of answers none); the breach waits for the deadline. Unknown (no price, an overflow) does not hold a protective sell: it passes, the cause noted (lead 6e: no unknown holds protection the tag let go)"
 
 [[predicate]]
 name = "price_suspected"
@@ -1622,6 +1622,7 @@ note = "the reduce's quantity is over the durable lot ledger"
 name = "truth_fresh"
 definition = "truth_state == 'MATCHED'"
 unknown = "hold"
+exit_hold_basis = "the tag held a discretionary sell or a reduce whose broker truth was not MATCHED and valid - an unread truth included (Judge::hold TRUTH_NOT_FRESH); protective sells never read it"
 owner = "8f"
 note = "broker truth MATCHED and valid now; unread rows leave the gate undecided (held, the cause kept)"
 
@@ -1773,6 +1774,7 @@ note = "no VI recorded at all (a replay passes it, vi_unobserved)"
 name = "market_fresh"
 definition = "market_event_age_ns < market_stale_ns"
 unknown = "hold"
+exit_hold_basis = "the tag held a discretionary sell or a reduce with no market event, or one from the future, as stale (Judge::hold STALE_ESCALATION); protective sells never read it"
 owner = "de"
 note = "the last material market event younger than the request's class threshold; none or from the future = undecided (held, the cause kept)"
 

@@ -362,38 +362,74 @@ fn a_draft_that_no_longer_stands_is_skipped_first() {
 /// cannot act on (no positive R) waits - each with the price fed to the reducer, which arms the
 /// deadline - and a deadline's sell reads no print.
 ///
-/// | # | request | matching | print actionable | inputs ready | row |
+/// | # | request | matching | print actionable | no positive R | row |
 /// |---|---|---|---|---|---|
-/// | 0 | stop breach | T | F | T | g6p: DATA_NOT_ACTIONABLE |
-/// | 1 | stop breach | F | F | T | g5o: SESSION_CLOSED |
-/// | 2 | stop breach | T | T | F | g20i: waits |
-/// | 3 | deadline | T | F | F | passes |
-/// | 4 | stop breach | T | T | T | passes |
+/// | 0 | stop breach | T | F | F | g6p: DATA_NOT_ACTIONABLE |
+/// | 1 | stop breach | F | F | F | g5o: SESSION_CLOSED |
+/// | 2 | stop breach | T | T | T | g20i: waits |
+/// | 3 | deadline | T | F | T | passes |
+/// | 4 | stop breach | T | T | F | passes |
+/// | 5 | stop breach | T | T | unknown | passes, the unknown noted (no unknown holds protection) |
 #[test]
 fn the_stop_breach_request_holds_its_print_after_the_session_and_waits_without_an_r() {
     let catalogue = catalogue();
     let gate = Table::<Gate>::load(GATE, &catalogue, &Spelled).expect("gate");
-    let subjects = (0..5)
+    let subjects = (0..6)
         .map(|_| Subject {
             state: GateState::Requested,
             event: Some("request".to_owned()),
         })
         .collect::<Vec<_>>();
     let columns = vec![
-        ("class_protective", pattern("TTTTT")),
-        ("request_stop_breach", pattern("TTTFT")),
-        ("matching_window", pattern("TFTTT")),
-        ("decision_data_actionable", pattern("FFTFT")),
-        ("pm_inputs_ready", pattern("TTFFT")),
+        ("class_protective", pattern("TTTTTT")),
+        ("request_stop_breach", pattern("TTTFTT")),
+        ("matching_window", pattern("TFTTTT")),
+        ("decision_data_actionable", pattern("FFTFTT")),
+        ("pm_no_positive_r", pattern("FFTTF-")),
     ];
     let input = MatrixInput {
-        columns: ColumnInput::new(5, columns).expect("columns"),
+        columns: ColumnInput::new(6, columns).expect("columns"),
         causes: BTreeMap::new(),
     };
     let atoms = AtomMatrix::build(&catalogue, &input, &gate.predicates()).expect("atoms");
     let out = decide_batch(&gate, &subjects, &atoms).expect("decided");
     let rows: Vec<String> = out.iter().map(chain_row).collect();
-    assert_eq!(rows, ["g6p", "g5o", "g20i", "default", "default"]);
+    assert_eq!(
+        rows,
+        ["g6p", "g5o", "g20i", "default", "default", "default"]
+    );
+    assert!(
+        atoms
+            .noted()
+            .any(|(name, subject)| name == "pm_no_positive_r" && *subject == 5)
+    );
     assert_eq!(decision_actions(&out[0]), ["Hold(DATA_NOT_ACTIONABLE)"]);
     assert!(decision_actions(&out[2]).is_empty());
+}
+
+/// Property 12 (lead 6e): a row a sell class reaches may hold on an unknown only with the
+/// predicate's exit hold basis — the shipped gate's sell rows read truth_fresh and market_fresh
+/// (the tag held those sells too) and nothing else that holds; a row reaching a sell class
+/// through an unbased hold atom refuses the table, one reached by new risk alone does not.
+#[test]
+fn property_12_refuses_a_sell_held_by_an_unknown_the_tag_let_pass() {
+    let catalogue = catalogue();
+    let table = |when: &str| {
+        format!(
+            "[table]\nmachine = \"gate\"\nversion = \"t\"\nevents = [\"request\"]\n\
+             classes = [\"class_protective\", \"class_add\"]\n\
+             sell_classes = [\"class_protective\"]\n\n\
+             [[row]]\nid = \"h\"\nevent = \"request\"\nwhen = \"{when}\"\n\n\
+             [[row]]\nid = \"default\"\nwhen = \"TRUE\"\n"
+        )
+    };
+    let refused = Table::<Gate>::load(
+        &table("class_protective AND price_le_stop"),
+        &catalogue,
+        &Spelled,
+    )
+    .expect_err("an unbased hold atom on a protective sell");
+    assert!(refused.to_string().contains("property 12"), "{refused}");
+    Table::<Gate>::load(&table("class_add AND price_le_stop"), &catalogue, &Spelled)
+        .expect("new risk may wait on an unknown");
 }

@@ -13,6 +13,9 @@
 //! | 9 | a protective row's U touches no other protective row | by construction: protective rows are independent ([`crate::decide`]) |
 //! | 10 | an acting row (actions or a next state) that reads a `skip` atom under `NOT` - where an unknown read as false becomes true - names why that is safe (the predicate's `under_not`) | here — a refusal |
 //! | 11 | a refusal-coded atom is read positively (the gate forces it true and names its first false one) | here — a refusal |
+//! | 12 | a sell request is never held by an unknown the tag let pass: every row a sell class can reach (that class true, the table's other classes false, every other atom unknown) reads a `hold` atom only with the predicate's `exit_hold_basis` (lead 6e 2026-10-14; AGENTS §2 — no block of new risk may stop a protective exit) | here — a refusal |
+
+use stock_strategy::eval::{Column, ColumnInput, Kleene};
 
 use crate::catalogue::{Catalogue, UnknownMeaning};
 use crate::error::JudgeError;
@@ -104,6 +107,31 @@ pub fn findings<M: Machine>(table: &Table<M>, catalogue: &Catalogue) -> Vec<Find
             }
         }
     }
+    for class in table.sell_classes() {
+        for row in table.rows() {
+            if !reachable(row, table.classes(), class) {
+                continue;
+            }
+            for atom in row.condition.inputs() {
+                let Some(predicate) = catalogue.predicate(atom) else {
+                    continue;
+                };
+                if predicate.unknown() == UnknownMeaning::Hold
+                    && predicate.exit_hold_basis().is_none()
+                {
+                    found.push(Finding {
+                        number: 12,
+                        severity: Severity::Refusal,
+                        row: row.id.clone(),
+                        detail: format!(
+                            "`{class}` reaches the row and `{atom}` holds it unknown without an \
+                             exit hold basis: a sell would wait on an unknown"
+                        ),
+                    });
+                }
+            }
+        }
+    }
     let rows = table.rows();
     for (index, row) in rows.iter().enumerate() {
         if row.independent || row.is_default() {
@@ -146,6 +174,28 @@ pub(crate) fn check_load<M: Machine>(
 }
 
 /// Whether `earlier` is unconditional (`TRUE`) wherever `later` applies.
+/// Whether `class` can reach `row`: its condition is not false with `class` true, the table's
+/// other classes false and every other atom unknown.
+fn reachable<M: Machine>(row: &Row<M>, classes: &[String], class: &str) -> bool {
+    let columns = row.condition.inputs().iter().map(|atom| {
+        let mut lane = Kleene::<u64>::all_unknown();
+        if classes.contains(atom) {
+            if atom == class {
+                lane.t = 1;
+            } else {
+                lane.f = 1;
+            }
+        }
+        (atom.clone(), Column::Bool(vec![lane]))
+    });
+    let Ok(input) = ColumnInput::new(1, columns) else {
+        return true;
+    };
+    row.condition
+        .evaluate_columns(&input)
+        .map_or(true, |lanes| Kleene::lane(&lanes, 0) != Some(false))
+}
+
 fn covers<M: Machine>(earlier: &Row<M>, later: &Row<M>) -> bool {
     let unconditional = earlier
         .condition
