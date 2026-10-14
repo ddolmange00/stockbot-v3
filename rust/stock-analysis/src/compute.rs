@@ -693,7 +693,9 @@ fn valuation(
     let Some(close) = close else {
         let why = "가격(lake D1) 없음 — 밸류에이션 산출 불가".to_string();
         v.per_reason = Some(why.clone());
-        v.pbr_reason = Some(why);
+        v.pbr_reason = Some(why.clone());
+        v.eps_reason = Some(why.clone());
+        v.bps_reason = Some(why);
         return v;
     };
     let reference = |name| id.valuation_refs.get(name).cloned().unwrap_or(Value::Null);
@@ -923,6 +925,7 @@ fn valuation(
         v.bps = None;
         v.shares_used = None;
         v.pbr_reason = Some("SEC 자본·시가총액 원천 통화 미확인 또는 가격 통화와 불일치".into());
+        v.bps_reason = v.pbr_reason.clone();
     }
     let future_reference = |name| {
         id.valuation_refs
@@ -939,6 +942,7 @@ fn valuation(
         v.bps = None;
         v.shares_used = None;
         v.pbr_reason = Some("자본·주식수 원 기준일이 판단 기준일 이후 — 계산 보류".into());
+        v.bps_reason = v.pbr_reason.clone();
     }
     // The listed shares a book per share divides by were stated after the judging day (the PER
     // reads no shares: the price over the EPS).
@@ -949,25 +953,27 @@ fn valuation(
         v.pbr_reason = Some("주식수 원 기준일이 판단 기준일 이후 — 계산 보류".into());
         v.bps_reason = v.pbr_reason.clone();
     }
+    // A blank figure without its own reason: the basis's gap, or — a reference approximation
+    // tried (its trace) — its inputs' range.
+    let blank = |name: &str, gap: Option<&crate::valuation::Gap>, traced: bool| match gap {
+        Some(gap) if !traced => gap.detail.clone(),
+        _ => format!("{name} 필수 입력·분모 또는 산술 범위 확인 필요"),
+    };
     if v.per.is_none() && v.per_reason.is_none() {
-        v.per_reason = Some(
-            if v.traces.contains_key("per") {
-                "PER 필수 입력·분모 또는 산술 범위 확인 필요"
-            } else {
-                "재무 없음 — PER 산출 불가"
-            }
-            .into(),
-        );
+        let traced = v.traces.contains_key("per");
+        v.per_reason = Some(blank("PER", basis.per.as_ref().err(), traced));
     }
     if v.pbr.is_none() && v.pbr_reason.is_none() {
-        v.pbr_reason = Some(
-            if v.traces.contains_key("pbr") {
-                "PBR 필수 입력·분모 또는 산술 범위 확인 필요"
-            } else {
-                "재무 없음 — PBR 산출 불가"
-            }
-            .into(),
-        );
+        let traced = v.traces.contains_key("pbr");
+        v.pbr_reason = Some(blank("PBR", basis.pbr.as_ref().err(), traced));
+    }
+    if v.eps.is_none() && v.eps_reason.is_none() {
+        let traced = v.traces.contains_key("eps");
+        v.eps_reason = Some(blank("EPS", basis.eps.as_ref().err(), traced));
+    }
+    if v.bps.is_none() && v.bps_reason.is_none() {
+        let traced = v.traces.contains_key("bps");
+        v.bps_reason = Some(blank("BPS", basis.bps.as_ref().err(), traced));
     }
     v
 }
@@ -1672,21 +1678,13 @@ pub fn compute_with(inputs: &Inputs<'_>, basis: &MarketBasis) -> Result<Output> 
                     "bps",
                     val.bps,
                     val.traces.get("bps").cloned(),
-                    val.bps.is_none().then(|| {
-                        val.bps_reason.clone().unwrap_or_else(|| {
-                            "유효한 자본·주식수·통화 또는 산술 범위 확인 필요".into()
-                        })
-                    }),
+                    val.bps_reason.clone().filter(|_| val.bps.is_none()),
                 ),
                 (
                     "eps",
                     val.eps,
                     val.traces.get("eps").cloned(),
-                    val.eps.is_none().then(|| {
-                        val.eps_reason
-                            .clone()
-                            .unwrap_or_else(|| "연간 EPS 입력 없음".into())
-                    }),
+                    val.eps_reason.clone().filter(|_| val.eps.is_none()),
                 ),
             ],
         )?;
