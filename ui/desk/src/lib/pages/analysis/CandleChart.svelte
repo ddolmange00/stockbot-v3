@@ -36,6 +36,8 @@
     id: string;
     date: string;
     label: string;
+    /** 러너 공시 규칙이 이 공시로 신규 매수 차단 · 보유 청산 · 불타기 동결을 건다(G12) — 핀이 경고색. */
+    hard?: boolean;
   }
 
   /** 겹침 토글 — 켠 것만 그린다(값은 서버 `overlays`). */
@@ -739,15 +741,17 @@
       if (!firstOfDate.has(b.date)) firstOfDate.set(b.date, i);
     });
     // 같은 날 공시가 여럿이면 핀 하나 + 건수(핀이 봉 위로 기둥처럼 쌓여 차트를 가리지 않게) — 누르면 그날 첫 공시.
-    const byDate = new Map<string, { id: string; n: number }>();
+    const byDate = new Map<string, { id: string; n: number; hard: boolean }>();
     for (const m of marks) {
       const seen = byDate.get(m.date);
-      if (seen) seen.n += 1;
-      else byDate.set(m.date, { id: m.id, n: 1 });
+      if (seen) {
+        seen.n += 1;
+        seen.hard ||= m.hard === true;
+      } else byDate.set(m.date, { id: m.id, n: 1, hard: m.hard === true });
     }
     for (const [date, g] of byDate) {
       const i = firstOfDate.get(date);
-      if (i !== undefined) out.push({ time: t[i], position: 'aboveBar', shape: 'arrowDown', color: c.accent, size: 1, id: `mark:${g.id}`, ...(g.n > 1 ? { text: String(g.n) } : {}) });
+      if (i !== undefined) out.push({ time: t[i], position: 'aboveBar', shape: 'arrowDown', color: g.hard ? c.warn : c.accent, size: 1, id: `mark:${g.id}`, ...(g.n > 1 ? { text: String(g.n) } : {}) });
     }
     // 확정 스윙 고저 — 서버 봉 이름표(일봉 "YYYY-MM-DD" · 분봉 "YYYY-MM-DD HH:MM")로 붙인다.
     const sw = show.swings ? overlays?.swings : null;

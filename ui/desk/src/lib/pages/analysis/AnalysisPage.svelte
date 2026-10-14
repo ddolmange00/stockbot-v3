@@ -336,7 +336,17 @@
   const runnerZone = $derived(botData?.structure_zone ?? null);
   const planZones = $derived([...runnerZoneBox(runnerZone, panel.env?.data.bars ?? []), ...planBoxes(planData, panel.env?.data.bars ?? [])]);
   const marks = $derived(
-    tf === 'D1' ? (overviewBody?.disclosure_marks.filter((m) => m.date !== null).map((m) => ({ id: m.id, date: m.date as string, label: m.title ?? m.id })) ?? []) : [],
+    tf === 'D1'
+      ? (overviewBody?.disclosure_marks
+          .filter((m) => m.date !== null)
+          .map((m) => ({
+            id: m.id,
+            date: m.date as string,
+            label: m.title ?? m.id,
+            // 러너 공시 규칙의 강한 효과(G12 — 목록 칩과 같은 값).
+            hard: (m.kernel?.effects ?? []).some((e) => e === 'BLOCKS_ENTRY' || e === 'EXITS' || e === 'FREEZES'),
+          })) ?? [])
+      : [],
   );
   let activeSlot = $state<string | null>(null);
 

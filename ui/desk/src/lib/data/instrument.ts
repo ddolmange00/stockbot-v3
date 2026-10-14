@@ -538,7 +538,8 @@ export interface OverviewBody {
   business_summary: { text: string | null; source_url: string | null; blank_reason: string | null };
   latest_disclosures: EventRow[];
   disclosure_total: number;
-  disclosure_marks: { id: string; date: string | null; title: string | null; risk_level: string | null }[];
+  /** 차트 공시 핀 — `kernel` = 러너 공시 규칙이 제목을 읽은 결과(G12, 목록 행과 같은 값; 칸이 없는 옛 응답 = null). */
+  disclosure_marks: { id: string; date: string | null; title: string | null; risk_level: string | null; kernel: { category: string; effects: string[] } | null }[];
   gaps: Gap[];
   /** 계약 c 관측 태그 · tag edge 측정(가중 0) — 서버가 블록을 내지 않는 판본이면 null. */
   observed_tags: ObservedTags | null;
@@ -667,6 +668,10 @@ function parseSectionBody(section: InstrumentSection, value: unknown, path: stri
               date: dateOrNull(has(m, 'date', mp), `${mp}.date`),
               title: strOrNull(has(m, 'title', mp), `${mp}.title`),
               risk_level: strOrNull(has(m, 'risk_level', mp), `${mp}.risk_level`),
+              kernel: nullableObj(opt(m, 'kernel'), `${mp}.kernel`, (k, kp) => ({
+                category: str(has(k, 'category', kp), `${kp}.category`),
+                effects: list(has(k, 'effects', kp), `${kp}.effects`, (v, vp) => str(v, vp)),
+              })),
             };
           }),
           gaps: parseGaps(has(o, 'gaps', path), `${path}.gaps`),

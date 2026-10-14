@@ -1727,6 +1727,8 @@ fn overview_body(
                 "date": item["date"],
                 "title": item["title"],
                 "risk_level": item["classification"]["risk_level"],
+                // The runner's disclosure kernel on the title (G12) — the chart pin's tone.
+                "kernel": item["kernel"],
             });
             // A mark is its item's cells: the item's own reasons.
             reason_row(&mut mark, |_, key| {
