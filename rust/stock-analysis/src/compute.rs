@@ -1063,7 +1063,7 @@ pub fn known_day(tz: chrono_tz::Tz, as_of: i32, computed_at_ns: i64) -> i32 {
 pub struct Output {
     /// Session date analysed.
     pub as_of_date: i32,
-    /// `analysis_universe.v3` rows.
+    /// `analysis_universe.v4` rows.
     pub universe: RecordBatch,
     /// `analysis_evaluations.v1` rows.
     pub evaluations: RecordBatch,

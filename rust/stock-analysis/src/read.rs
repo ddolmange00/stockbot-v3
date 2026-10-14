@@ -206,11 +206,11 @@ pub fn periods_for(
     Ok(Some((generation, out)))
 }
 
-/// The fiscal year's last month of `instruments` (`None` = every instrument) as known at
-/// `as_of_ns`, by stage 1's rule ([`crate::fiscal_calendar::fiscal_month_of`]): the KIS master's
-/// 결산월 of the latest reference row known by then (KR), else the annual periods' SEC receipts
-/// known by then (US) — the light read of the desk's KR earnings calendar. An instrument with
-/// neither is absent.
+/// The fiscal year's last month of `instruments` (`None` = every instrument) as a stage-1 run at
+/// `as_of_ns` states it ([`crate::fiscal_calendar::fiscal_month_of`], stage 1's admission: the
+/// reference rows dated by the run's market date — the KIS master's 결산월 of the latest, KR —
+/// and the periods [`select_periods_for`] admits then — their annual SEC receipts, US) — the
+/// light read of the desk's KR earnings calendar. An instrument with neither is absent.
 pub fn fiscal_months_for(
     root: &Path,
     market: &str,
@@ -227,7 +227,6 @@ pub fn fiscal_months_for(
     for row in crate::compute::read_references(root, market, &months)? {
         if row.source_id != "kis_value_master"
             || row.as_of_date > day
-            || row.available_at_ns.is_some_and(|at| at > as_of_ns)
             || !wanted(row.instrument_id.as_str())
         {
             continue;
@@ -249,15 +248,11 @@ pub fn fiscal_months_for(
     ids.extend(periods.keys());
     let mut out = HashMap::new();
     for id in ids {
-        let known: Vec<&PeriodRow> = periods
+        let rows: Vec<&PeriodRow> = periods
             .get(id)
-            .map(|rows| {
-                rows.iter()
-                    .filter(|p| p.available_ns() <= as_of_ns)
-                    .collect()
-            })
+            .map(|rows| rows.iter().collect())
             .unwrap_or_default();
-        let selected = select_periods_for(&known, day);
+        let selected = select_periods_for(&rows, day);
         let month = stated.get(id).and_then(|held| held.2);
         if let Some(month) = crate::fiscal_calendar::fiscal_month_of(month, &selected) {
             out.insert(id.clone(), month);
