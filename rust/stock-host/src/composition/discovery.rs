@@ -134,7 +134,8 @@
 //! the rule counting its `breakout_detector`, `setup_pair_live` of the scope's
 //! pair — under the registry's recording rule above), then each open candidate
 //! (`i1` / `i2` an intraday candidate's end, `c1`–`c4` the composition's
-//! attach or close; the default row, a ready candidate's revision below); one
+//! attach or close; the default row, a ready candidate's revision — the scenario
+//! machine's, [`scenario`]); one
 //! more over the momentum rule's identities (`momentum_ready`: its rank book's)
 //! and observing candidates. The readers, `intraday_end`, the compositions and
 //! the factories are its inputs; its rows decide, and their effects keep the
@@ -252,7 +253,7 @@ use stock_strategy::lifecycle::{
     trigger_level,
 };
 use stock_strategy::lifecycle::{
-    LegPlan, MomAtrSource, MomEntry, MomStop, MomentumAnchor, PlaybookScenario, next_support_v2,
+    LegPlan, MomAtrSource, MomEntry, MomStop, MomentumAnchor, PlaybookScenario,
 };
 use stock_strategy::registry::capability::CapabilityId;
 use stock_strategy::registry::policy::{DiscoveryKind, DiscoveryRule};
@@ -272,6 +273,7 @@ use crate::service::HostError;
 use candidate::{DiscoveryCtx, IntradayEnd};
 
 pub(in crate::composition) mod candidate;
+pub(in crate::composition) mod scenario;
 
 /// The instrument's daily breakout (`registry::capability`) and its keys.
 const BREAKOUT: &str = "STRUCTURE.BREAKOUT";
@@ -398,7 +400,7 @@ pub struct DiscoveryPlan {
     /// What the V2 factory decided for each scenario it made.
     pub scenario_notes: Vec<ScenarioNote>,
     /// The next revision of a `SCENARIO_READY` candidate's scenario (TRADING-PIPELINE
-    /// §7-3, [`revise_setup`]), with the instant it applies at.
+    /// §7-3, the scenario machine's rows: [`scenario`]), with the instant it applies at.
     pub scenario_revisions: Vec<(CandidateId, ScenarioFacts, Pit4)>,
 }
 
@@ -1003,8 +1005,28 @@ enum Judging<'r> {
         record: &'r CandidateRecord,
         end: Option<(CandidateTerminalReason, String)>,
         step: Option<Step>,
-        revision: Option<(ScenarioFacts, ScenarioNote)>,
+        /// Its revision's place among the view's revisable candidates (`scenario`).
+        revision: Option<usize>,
     },
+}
+
+/// The setup package a ready candidate's revision is judged under (TRADING-PIPELINE §7-3): its
+/// own package's setup rule, on a D1 scope.
+fn revising<'p, 's>(
+    record: &CandidateRecord,
+    packages: &'p [Discovering<'s>],
+) -> Option<&'p Discovering<'s>> {
+    let id = record.id();
+    let scope = id.structural_scope();
+    if record.state() != CandidateState::ScenarioReady || DiscoveryRule::is_m15_scope(scope) {
+        return None;
+    }
+    packages.iter().find(|package| {
+        package.strategy_id == id.strategy_id()
+            && package.ir.identity.version == id.strategy_version()
+            && package.rule.owns_scope(scope)
+            && package.rule.kind() == DiscoveryKind::Setups
+    })
 }
 
 /// The subjects of one matrix: what the effector needs, the host's arms, the table's states.
@@ -1174,6 +1196,27 @@ fn decide_instrument(
         }
     }
     let identities = subjects.judging.len();
+    // A ready setup candidate's revisions are the scenario machine's (`scenario`): the feature
+    // layer's breakout and break over the view's D1 lane first, the factories then in registry
+    // order below.
+    let revised: Vec<(&CandidateRecord, &Discovering<'_>)> = registry
+        .open_for_instrument(instrument)
+        .into_iter()
+        .filter_map(|record| revising(record, packages).map(|package| (record, package)))
+        .collect();
+    let mut revisable = scenario::Revisable::supply(
+        scan.judgment(),
+        revised.iter().map(|(record, _)| *record).collect(),
+        view,
+        &revised
+            .iter()
+            .map(|(_, package)| *package)
+            .collect::<Vec<_>>(),
+        bars,
+        now,
+    )
+    .map_err(DiscoveryError::Judgment)?;
+    let mut revised_at = 0;
     // 2. The open candidates in registry order, each computed where the planner always did:
     // an intraday one's end first, then a ready one's revision, an observing one's composition.
     let mut faults = Vec::new();
@@ -1206,14 +1249,11 @@ fn decide_instrument(
         let mut step = None;
         if end.is_none() && state == CandidateState::ScenarioReady {
             // TRADING-PIPELINE §7-3: a ready setup candidate's scenario may need its next
-            // revision (the BRK pair after its breakout).
-            if let Some(package) = packages.iter().find(|package| {
-                owns(package)
-                    && package.rule.kind() == DiscoveryKind::Setups
-                    && !DiscoveryRule::is_m15_scope(scope)
-            }) {
-                revision = revise_setup(record, package, view, bars, at, &mut faults)
-                    .or_else(|| revise_to_support(record, package, view, bars, at, &mut faults));
+            // revision (the BRK pair after its breakout, the next support).
+            if let Some(package) = revising(record, packages) {
+                revisable.judge(revised_at, package, view, bars, at, &mut faults);
+                revision = Some(revised_at);
+                revised_at += 1;
             }
         } else if end.is_none()
             && state == CandidateState::Observing
@@ -1270,8 +1310,19 @@ fn decide_instrument(
             revision,
         });
     }
+    let revisions = revisable
+        .decide(scan.judgment())
+        .map_err(DiscoveryError::Judgment)?;
     let sources = candidate::sources(view, &[BREAKOUT, SETUPS, SETUPS_M15]);
-    settle(scan, subjects, identities, faults, sources, at, plan)
+    settle(
+        scan,
+        subjects,
+        identities,
+        (faults, revisions),
+        sources,
+        at,
+        plan,
+    )
 }
 
 /// Decides `subjects` and applies the rows (module doc, "The candidate machine"): the first
@@ -1281,7 +1332,7 @@ fn settle(
     scan: &ScanRuntime,
     subjects: Subjects<'_>,
     identities: usize,
-    faults: Vec<PlanFault>,
+    (faults, mut revisions): (Vec<PlanFault>, Vec<Option<scenario::Revision>>),
     sources: stock_features::Sources,
     at: Pit4,
     plan: &mut DiscoveryPlan,
@@ -1375,10 +1426,23 @@ fn settle(
                     (row, ..) if candidate::CLOSES.contains(&row) => {
                         return Err(defect("a close without the composition's"));
                     }
-                    // The default row: a ready candidate's revision, if the planner made one.
-                    (_, _, _, Some((facts, note))) => {
-                        plan.scenario_revisions.push((id, facts, at));
-                        plan.scenario_notes.push(note);
+                    // The default row: a ready candidate's revision, as the scenario machine
+                    // decided it.
+                    (_, _, _, Some(index)) => {
+                        match revisions.get_mut(index).and_then(Option::take) {
+                            Some(scenario::Revision::Revise(facts, note)) => {
+                                plan.scenario_revisions.push((id, facts, at));
+                                plan.scenario_notes.push(note);
+                            }
+                            Some(scenario::Revision::Close(why, code)) => {
+                                plan.closes.push(PlannedClose {
+                                    candidate: id,
+                                    why,
+                                    code,
+                                });
+                            }
+                            None => {}
+                        }
                     }
                     _ => {}
                 }
@@ -1767,209 +1831,6 @@ fn compose_setup(
     }
 }
 
-/// The next revision of a `SCENARIO_READY` setup candidate's scenario, when one is due
-/// (TRADING-PIPELINE §7-3, lead 46 2026-10-13; SB-74): a PB-BRK pair at `WATCH` or `ARMED`
-/// whose breakout a completed D1 close confirmed after its scenario was attached
-/// (`scan::after_breakout` from the detection, and not already from the bars that ended by
-/// `ready_at_ns` — a scenario composed after the breakout is the band's from its first
-/// revision) and that is still on its first revision is recomposed by the V2 factory at
-/// `SetupStage::AfterBreakout` — `E` as frozen, `X` the breakout band's under the buffer,
-/// `H` under it — on the latest price close, the D1 ATR and the bands of `at`. The note
-/// says the revision and its cause (`BRK_TO_BRK_PB`). `None`: nothing due, or an input
-/// missing (the next view decides again), or a factory refusal (recorded as a fault — the
-/// candidate keeps the scenario it has).
-fn revise_setup(
-    record: &CandidateRecord,
-    package: &Discovering<'_>,
-    view: &TruthView,
-    bars: &BarStore,
-    at: Pit4,
-    faults: &mut Vec<PlanFault>,
-) -> Option<(ScenarioFacts, ScenarioNote)> {
-    use stock_domain::entry::EntryState;
-    use stock_strategy::playbook::Playbook;
-    if !matches!(record.entry(), Some(EntryState::Watch | EntryState::Armed)) {
-        return None;
-    }
-    let ir = package.ir;
-    if ScenarioFactory::of(ir) != Ok(ScenarioFactory::SetupV2) {
-        return None;
-    }
-    let scenario = record.scenario()?;
-    if scenario.revision() != stock_strategy::lifecycle::FIRST_SCENARIO_REVISION {
-        return None;
-    }
-    // A support scenario is no breakout to confirm (TRADING-PIPELINE §7-3).
-    if scenario.coordinates().support().is_some() {
-        return None;
-    }
-    let (setup, timing) = package.rule.pair_of_scope(record.id().structural_scope())?;
-    let coordinates = scenario.coordinates();
-    let instrument = view.instrument.as_str();
-    let now = at.decision_at_ns();
-    let held: Vec<(Bar, i64)> = bars
-        .completed(instrument, Timeframe::D1)
-        .filter(|bar| bar.provenance.available_at_ns <= now)
-        .map(|bar| (*bar.bar, bar.provenance.occurred_at_ns))
-        .collect();
-    let d1: Vec<Bar> = held.iter().map(|(bar, _)| *bar).collect();
-    let detected = record.created().occurred_at_ns();
-    if !super::scan::after_breakout(setup, timing, coordinates.entry(), detected, &d1) {
-        return None;
-    }
-    let ready = record.ready_at_ns()?;
-    let at_attach: Vec<Bar> = held
-        .iter()
-        .filter(|(_, end)| *end <= ready)
-        .map(|(bar, _)| *bar)
-        .collect();
-    if super::scan::after_breakout(setup, timing, coordinates.entry(), detected, &at_attach) {
-        return None;
-    }
-    let calendar = bars.calendar(view.market)?;
-    let daily = bars.latest_completed(instrument, Timeframe::D1)?;
-    let atr = read_atr(view, daily.bar.close().scale(), faults)?;
-    let last = bars.latest_completed(instrument, ir.entry.price_timeframe())?;
-    let inputs = V2Inputs {
-        market: view.market,
-        last_price: last.bar.close(),
-        atr_14: atr,
-        source: V2Source::Setup {
-            entry: coordinates.entry(),
-            invalidation: coordinates.structure_floor()?,
-            detected_at_ns: detected,
-            timing,
-            stage: SetupStage::AfterBreakout,
-        },
-        levels: confluence_bands(view, faults),
-    };
-    match setup_scenario_v2(ir, record, &inputs, calendar) {
-        Ok(v2) if v2.playbook == Playbook::BrkPb => {
-            let mut note = scenario_note(record, view.market, &v2);
-            note.detail.push_str(&format!(
-                " revision={} cause=BRK_TO_BRK_PB",
-                scenario.revision() + 1
-            ));
-            Some((v2.scenario.facts, note))
-        }
-        Ok(_) => None,
-        Err(FactoryRefusal::CalendarUnknown { .. }) => None,
-        Err(refusal) => {
-            faults.push(PlanFault {
-                scope: instrument.to_owned(),
-                code: "SCENARIO_REVISION_REFUSED",
-                detail: format!("{}: {}", record.id(), refusal.code()),
-            });
-            None
-        }
-    }
-}
-
-/// Lead 46 L2 (TRADING-PIPELINE §7-3, decision d, approved 2026-10-13): a `WATCH`/`ARMED` setup
-/// candidate of a playbook package whose `X` broke on a completed D1 close since it was ready —
-/// the scan's own break (`setup_entry::x_broken`'s close leg: `close < X × (1 − b)`) — is revised
-/// to the next support band under the old `X` and the latest close (`next_support_v2`), before
-/// the scan judges it in the same tick: the new `X` lies under every close since ready. Its card is
-/// the support playbook's, scored again; its queue expiry counts from now. No band that fits: no
-/// revision — the scan's invalidation closes the candidate, as before.
-fn revise_to_support(
-    record: &CandidateRecord,
-    package: &Discovering<'_>,
-    view: &TruthView,
-    bars: &BarStore,
-    at: Pit4,
-    faults: &mut Vec<PlanFault>,
-) -> Option<(ScenarioFacts, ScenarioNote)> {
-    use stock_domain::entry::EntryState;
-    if !matches!(record.entry(), Some(EntryState::Watch | EntryState::Armed)) {
-        return None;
-    }
-    let ir = package.ir;
-    if ScenarioFactory::of(ir) != Ok(ScenarioFactory::SetupV2) {
-        return None;
-    }
-    let scenario = record.scenario()?;
-    let coordinates = scenario.coordinates();
-    let x = coordinates.structure_floor()?;
-    let buffer_bps = stock_strategy::position_policy_params(ir)
-        .ok()?
-        .invalidation_model()?
-        .invalidation_confirm_buffer_bps();
-    let (_, timing) = package.rule.pair_of_scope(record.id().structural_scope())?;
-    let instrument = view.instrument.as_str();
-    let now = at.decision_at_ns();
-    let ready = record.ready_at_ns()?;
-    let since: Vec<Bar> = bars
-        .completed(instrument, Timeframe::D1)
-        // The scan's own window: the D1 bars that began at or after ready (`x_broken`).
-        .filter(|bar| bar.provenance.available_at_ns <= now && bar.bar.ts_ns() >= ready)
-        .map(|bar| *bar.bar)
-        .collect();
-    let under = |close: Price| {
-        close.scale() == x.scale()
-            && i128::from(close.raw()) * 10_000
-                < i128::from(x.raw()) * (10_000 - i128::from(buffer_bps))
-    };
-    let last_close = since.last()?.close();
-    if !since.iter().any(|bar| under(bar.close())) {
-        return None;
-    }
-    let ceiling = if last_close.raw() < x.raw() {
-        last_close
-    } else {
-        x
-    };
-    let calendar = bars.calendar(view.market)?;
-    let daily = bars.latest_completed(instrument, Timeframe::D1)?;
-    let atr = read_atr(view, daily.bar.close().scale(), faults)?;
-    // The last price only records staleness and reach: before the session's first bar on the
-    // price lane, the break's own D1 close stands for it — the revision must not wait for a
-    // bar while the scan, in the same tick, would close the candidate on the break, nor read
-    // an earlier session's last bar, older than the break.
-    let last_price = bars
-        .latest_completed(instrument, ir.entry.price_timeframe())
-        .filter(|last| last.provenance.occurred_at_ns > daily.provenance.occurred_at_ns)
-        .map_or_else(|| daily.bar.close(), |last| last.bar.close());
-    let inputs = V2Inputs {
-        market: view.market,
-        last_price,
-        atr_14: atr,
-        source: V2Source::Setup {
-            entry: coordinates.entry(),
-            invalidation: x,
-            detected_at_ns: record.created().occurred_at_ns(),
-            timing,
-            stage: SetupStage::First,
-        },
-        levels: confluence_bands(view, faults),
-    };
-    let (from_entry, depth) = match coordinates.support() {
-        Some(support) => (support.from_entry, support.depth.saturating_add(1)),
-        None => (coordinates.entry(), 1),
-    };
-    match next_support_v2(
-        ir, record, &inputs, ceiling, from_entry, depth, now, calendar,
-    ) {
-        Ok(Some(v2)) => {
-            let mut note = scenario_note(record, view.market, &v2);
-            note.detail.push_str(&format!(
-                " revision={} cause=SCENARIO_NEXT_SUPPORT depth={depth}",
-                scenario.revision() + 1
-            ));
-            Some((v2.scenario.facts, note))
-        }
-        Ok(None) | Err(FactoryRefusal::CalendarUnknown { .. }) => None,
-        Err(refusal) => {
-            faults.push(PlanFault {
-                scope: instrument.to_owned(),
-                code: "SCENARIO_REVISION_REFUSED",
-                detail: format!("{}: {}", record.id(), refusal.code()),
-            });
-            None
-        }
-    }
-}
-
 /// `STRUCTURE.CONFLUENCE` (af's level engine, contract 221b3f23) as the V2
 /// factory reads it: the support bands `sup1`…`sup5` under `conf_anchor`,
 /// nearest first. A band whose keys are not all there is skipped (the fact
@@ -2220,7 +2081,7 @@ fn momentum(
         scan,
         subjects,
         identities,
-        faults,
+        (faults, Vec::new()),
         stock_features::Sources::default(),
         at,
         plan,

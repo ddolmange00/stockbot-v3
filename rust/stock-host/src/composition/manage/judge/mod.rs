@@ -322,6 +322,23 @@ impl Judgment {
             (Scenario::ID, crate::composition::scan::scenario::ENTRY_WAIT),
             read,
         );
+        // ... and on discovery's pass (`discovery::scenario`).
+        let predicates = set
+            .scenario
+            .predicates_for(Some(crate::composition::discovery::scenario::DISCOVERY));
+        let read = resolve::<crate::composition::discovery::scenario::RevisionCtx>(
+            catalogue,
+            Scenario::ID,
+            crate::composition::discovery::scenario::DISCOVERY,
+            predicates,
+        )?;
+        reads.insert(
+            (
+                Scenario::ID,
+                crate::composition::discovery::scenario::DISCOVERY,
+            ),
+            read,
+        );
         let predicates = set.gate.predicates_for(Some("request"));
         let read =
             resolve::<request::RequestCtx<'static>>(catalogue, Gate::ID, "request", predicates)?;
