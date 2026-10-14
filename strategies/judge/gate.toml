@@ -43,7 +43,7 @@
 
 [table]
 machine = "gate"
-version = "gate.2026-10-14.4"
+version = "gate.2026-10-15.1"
 events = ["request", "entry_rejected"]
 params = ["market_stale_ns"]
 classes = ["class_protective", "class_discretionary", "class_reduce", "class_raise", "class_add", "class_pyramid", "class_entry", "class_starter"]
@@ -693,25 +693,24 @@ when = "class_protective AND sell_working AND NOT request_binds_exit"
 do = ["cancel(PROTECT_CANCEL_FIRST)", "hold(EXIT_WORKING)"]
 code = "EXIT_WORKING"
 
-# A non-protective sell beside a person's resting take-profit (STAGE-BOUNDARIES §9-3 U9, lead 6e
-# 10-15): the working reduce limits of the account and instrument are asked to cancel first
-# (EXIT_CANCEL_FIRST), as g17p asks them for a protective one (PROTECT_CANCEL_FIRST), and the
-# sell waits for the acknowledgement - it would
-# otherwise hold behind the take-profit, or Toss would refuse it the shares the take-profit
-# holds.
+# A machine's buy beside a person's resting sell of the pair (STAGE-BOUNDARIES §9-3, audit #5
+# HIGH-2, lead 6e 10-15): Toss refuses (409) every buy of the pair beside it, and the system
+# never cancels a person's sell to make room - the buy holds until it ends. A person's own buy
+# waits for it before the gate (human_add, the runner's place_entry).
 [[row]]
-id = "g17t"
+id = "g17h"
 event = "request"
-when = "(class_discretionary OR class_reduce) AND human_tp_working"
-do = ["cancel(EXIT_CANCEL_FIRST)", "hold(EXIT_WORKING)"]
-code = "EXIT_WORKING"
+when = "class_add AND human_sell_resting"
+do = ["hold(HUMAN_SELL_RESTING)"]
+code = "HUMAN_SELL_RESTING"
 
-# Any other working sell holds. A person's take-profit alone holds no pyramid here: the buy rule
-# stands it down at the add (emit_add, HUMAN_TP_YIELDING).
+# Any other request waits for the working sell. A person's take-profit touch order works only
+# while the bid touches its line (STAGE-BOUNDARIES §9-3, audit #5 HIGH-2), so nothing waits
+# behind it for a session.
 [[row]]
 id = "g17"
 event = "request"
-when = "(class_discretionary OR class_reduce OR class_pyramid) AND other_sell_working"
+when = "(class_discretionary OR class_reduce OR class_pyramid) AND sell_working"
 do = ["hold(EXIT_WORKING)"]
 code = "EXIT_WORKING"
 

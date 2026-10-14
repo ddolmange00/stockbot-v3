@@ -923,17 +923,6 @@ family = "cancel"
 legacy = true
 
 [[reason]]
-code = "EXIT_CANCEL_FIRST"
-same_as = "ladder:EXIT_CANCEL_FIRST"
-ko = "청산 매도 전에 걸려 있는 사람의 익절 주문 취소를 먼저 기다림"
-detail = "관문의 보호 아닌 매도(무효화 청산·종가 판정·익절 규칙)가 걸려 있는 사람의 익절 주문에 막힐 때 그 주문 취소를 먼저 낸다 — §9-3 U9 g17t"
-kind = "decision"
-severity = "notice"
-measure = ["pm_events"]
-family = "cancel"
-name_exempt = "취소 사유 철자(de U9 · 리드 10-15) — 형제 PROTECT_CANCEL_FIRST 와 같은 이름 규칙"
-
-[[reason]]
 code = "EXT_SESSION_ORDER_UNSUPPORTED"
 same_as = "extended:EXT_SESSION_ORDER_UNSUPPORTED"
 ko = "연장 세션이지만 브로커가 주문을 받는 창 밖 — 보호 시한을 걸고 대기"
@@ -1021,34 +1010,23 @@ name_exempt = "de 진입 관문(wk/de-judge 722b6ad7d)이 이 철자로 낸다 �
 [[reason]]
 code = "LIVE_OUTBOX_FULL"
 ko = "실거래 송신함이 가득 차 이 계좌의 주문 요청을 보류 — 보호 매도 포함"
-detail = "보내도 전달되지 않고, 보내면 모든 계좌의 그 판단 회차가 거부된다. 손절선을 깨면 보호 마감 시각을 걸어 두고 자리가 나는 첫 회차에 매도가 나가며, 마감 시각의 매도까지 보류되면 근거와 함께 한 번 상향 보고한다. 그동안 증권사 쪽 예비 손절이 선다"
+detail = "보내도 전달되지 않고, 보내면 모든 계좌의 그 판단 회차가 거부된다. 손절선을 깨면 보호 마감 시각을 걸어 두고 자리가 나는 첫 회차에 매도가 나가며, 마감 시각의 매도까지 보류되면 근거와 함께 한 번 상향 보고한다. 그동안 증권사 쪽 예비 손절이 선다 — 사람이 걸어 둔 매도가 있으면 그 수량만큼 줄어든다"
 kind = "wait"
 severity = "warn"
 measure = ["pm_events", "ops_alert"]
 family = "protective"
 name_exempt = "판단 층 관문 표 g4l 의 보류 철자(de 3a255c673) — 형제 보류 코드와 같은 이름 규칙"
 
-# 사람의 익절 주문(U9)과 같은 종목의 매수 — 증권사는 같은 종목에 반대 방향 주문이 걸려 있으면 매수를 받지 않는다.
+# 사람이 걸어 둔 매도(감사 #5 HIGH-2 · 리드 10-15): 그 종목의 매수를 토스가 거절하므로 시스템 매수는 보류하고 사람 매수는 기다린다.
 
 [[reason]]
-code = "HUMAN_TP_YIELDING"
-ko = "걸린 사람의 익절 주문을 먼저 거두는 중 — 매수 대기"
-detail = "익절 주문 취소가 확인되면 산다 — 매수가 끝나면 그때 로트 수량으로 익절을 다시 건다"
+code = "HUMAN_SELL_RESTING"
+ko = "사람이 걸어 둔 같은 종목 매도가 진행 중이라 매수 보류"
+detail = "증권사가 매도가 걸린 종목의 매수를 거절하고, 시스템은 사람의 매도를 취소하지 않는다. 그 매도가 끝나면 매수가 나간다"
 kind = "wait"
 severity = "notice"
 measure = ["pm_events"]
-args = { detail = "text?" }
-name_exempt = "보유분 매수 보류 철자(composition::manage HoldReason · de U9 6ed0d7416 · 383c359f0 · 리드 10-15) — 형제 ADD_REFUSED · CASH_SHORT 와 같은 이름 규칙"
-
-[[reason]]
-code = "HUMAN_TP_HOLDS"
-ko = "이 장에 익절 주문을 거둘 수 있는 횟수(6번)를 다 써 매수를 보류함"
-detail = "걸린 사람의 익절 주문이 그대로 남는다 — 익절선을 해제하거나 다음 장에 다시"
-kind = "wait"
-severity = "notice"
-measure = ["pm_events"]
-args = { detail = "text?" }
-name_exempt = "보유분 매수 보류 철자(composition::manage HoldReason · de U9 6ed0d7416 · 383c359f0 · 리드 10-15) — 형제 ADD_REFUSED · CASH_SHORT 와 같은 이름 규칙"
+name_exempt = "관리 보류 철자(de 감사 #5 HIGH-2 · 리드 10-15) — 형제 보류 코드와 같은 이름 규칙"
 
 # 보호 시한 초과(감사 #5 HIGH-3 · 리드 10-15 — 관문 표 g17d): 보호 매도가 시한을 넘기도록 앞선 매도에 막혀 있음.
 

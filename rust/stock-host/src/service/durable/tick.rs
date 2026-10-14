@@ -754,7 +754,7 @@ fn judge_human_waits<'a>(
         };
         if !matches!(
             kind.as_deref(),
-            Some("Entry" | "Add" | "Cancel" | "Modify" | "StopRaise")
+            Some("Entry" | "Add" | "Cancel" | "Modify" | "StopRaise" | "TpLine")
         ) {
             refuse!("a tick holds back a person's order handoffs only");
         }
@@ -810,14 +810,15 @@ fn judge_human<'a>(
         };
         if !matches!(
             kind.as_deref(),
-            Some("Entry" | "Add" | "Cancel" | "Modify" | "StopRaise")
+            Some("Entry" | "Add" | "Cancel" | "Modify" | "StopRaise" | "TpLine")
         ) {
             refuse!("a tick resolves a person's order handoffs only");
         }
-        // APPLIED is what a command that sends no order resolves as — a stop raise, and a
-        // person's correction of their take-profit that moved its line (§9-3 U9, lead 6e 10-15).
+        // APPLIED is what a command that sends no order resolves as — a stop raise, a
+        // take-profit line, and a person's correction of their take-profit's touch order that
+        // moved its line (§9-3, audit #5 HIGH-2).
         let applies = match kind.as_deref() {
-            Some("StopRaise") => !matches!(
+            Some("StopRaise" | "TpLine") => !matches!(
                 resolution.resolution,
                 HumanResolutionKind::Refused | HumanResolutionKind::Expiry
             ),
@@ -828,8 +829,8 @@ fn judge_human<'a>(
         };
         if (resolution.resolution == HumanResolutionKind::Applied) != applies {
             refuse!(
-                "a stop raise resolves APPLIED, REFUSED or EXPIRY, a take-profit's move \
-                 APPLIED HUMAN_TP_MOVED, and nothing else does APPLIED"
+                "a stop raise and a take-profit line resolve APPLIED, REFUSED or EXPIRY, a \
+                 take-profit's correction APPLIED HUMAN_TP_MOVED, and nothing else does APPLIED"
             );
         }
         if resolved {

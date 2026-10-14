@@ -2382,3 +2382,65 @@ fn a_stop_raise_is_handed_to_the_runner_at_a_moved_revision() {
         "nothing more handed off"
     );
 }
+
+/// §9-3 (audit #5 HIGH-2, lead 6e 10-15): a person's `TP_LINE` of a held lot is a `TpLine`
+/// handoff — the lot as read and the line, or none to retire it — taken at a moved revision as
+/// every reduction is, and it moves no account control row. A line that is not positive or a key
+/// beside `tp` is refused, nothing handed off.
+#[test]
+fn a_tp_line_is_handed_to_the_runner_at_a_moved_revision() {
+    let tp_line = |id: &str, revision: u64, entries: &[(&str, PayloadValue)]| {
+        let mut req = request(id, "KR", reducing(RiskReducing::TpLine), revision);
+        req.command = HumanCommand::new(
+            req.command.command_id().clone(),
+            auth().actor().clone(),
+            reducing(RiskReducing::TpLine),
+            EntityRef::new(EntityKind::Position, EntityId::new("lot").unwrap()).unwrap(),
+            revision,
+            now(1).unix_ns,
+            now(100).unix_ns,
+            payload(entries),
+        )
+        .unwrap();
+        req
+    };
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    seed_position(&temp.db("runtime.sqlite"));
+    // The lot is at revision 1; the person's screen read 0.
+    let set = tp_line("set", 0, &[("tp", amount(11_000))]);
+    let receipt = applied(&mut surface, &mut runtime, &set, 3);
+    let Ok(HumanEffect::Handoff(HumanHandoff::TpLine { position, line, .. })) = &receipt.result
+    else {
+        panic!("a TpLine handoff: {receipt:?}");
+    };
+    assert_eq!(position.position_id, "lot");
+    assert_eq!(*line, Some(Fixed::new(11_000, 0).unwrap()));
+    assert_eq!(receipt.control_after, None, "no control row moves");
+
+    let retire = tp_line("retire", 1, &[]);
+    let receipt = applied(&mut surface, &mut runtime, &retire, 4);
+    let Ok(HumanEffect::Handoff(HumanHandoff::TpLine { line, .. })) = &receipt.result else {
+        panic!("a TpLine handoff: {receipt:?}");
+    };
+    assert_eq!(*line, None, "no line retires it");
+    let runtime_db = temp.db("runtime.sqlite");
+    assert_eq!(count(&runtime_db, "human_execution_handoffs"), 2);
+    assert_eq!(count(&runtime_db, "human_account_control"), 0);
+
+    for (id, entries) in [
+        ("zero", vec![("tp", amount(0))]),
+        ("beside", vec![("tp", amount(11_000)), ("qty", amount(1))]),
+    ] {
+        let req = tp_line(id, 1, &entries);
+        let receipt = applied(&mut surface, &mut runtime, &req, 5);
+        let rejection = receipt.result.expect_err(id);
+        assert_eq!(rejection.reason(), RejectReason::RuntimeRefused, "{id}");
+    }
+    assert_eq!(
+        count(&runtime_db, "human_execution_handoffs"),
+        2,
+        "nothing more handed off"
+    );
+}

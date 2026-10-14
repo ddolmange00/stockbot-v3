@@ -105,10 +105,17 @@ pub const HUMAN_ORDER_BLOCKED: &str = "HUMAN_ORDER_BLOCKED";
 pub const HUMAN_ORDER_UNPLACEABLE: &str = "HUMAN_ORDER_UNPLACEABLE";
 /// `APPLIED`: a person's stop raise moved the lot's stop (cause = `<from>-><to>`, lead 6e 10-15).
 pub const HUMAN_STOP_RAISED: &str = "HUMAN_STOP_RAISED";
-/// `APPLIED`: a person's correction of their take-profit moved its line (cause = `<from>-><to>`,
-/// §9-3 U9, lead 6e 10-15); the old order's cancel and the new one's placing follow as
-/// management's own steps.
+/// `APPLIED`: a person's `TP_LINE`, or correction of their take-profit's touch order, set or moved
+/// its line (cause = `<from>-><to>`, `-` for none; §9-3, audit #5 HIGH-2); a touch order at the
+/// old line is withdrawn as management's own step and the new line is watched.
 pub const HUMAN_TP_MOVED: &str = "HUMAN_TP_MOVED";
+/// `APPLIED`: a person's `TP_LINE` without a line retired their take-profit (cause = `<from>->-`;
+/// §9-3, audit #5 HIGH-2): nothing is watched any more, a touch order at it is withdrawn.
+pub const TP_RETIRED: &str = "TP_RETIRED";
+/// `REFUSED`: a person's `TP_LINE` left the lot's take-profit as it was (cause = `<CODE>:
+/// <detail>` — `TP_UNCHANGED`, `TP_NONE`, `TP_OFF_TICK`, `PRICE_SCALE`, `LOT_UNKNOWN`,
+/// `LOT_CLOSED`, …).
+pub const HUMAN_TP_REFUSED: &str = "HUMAN_TP_REFUSED";
 /// `REFUSED`: a person's stop raise left the lot's stop as it was (cause = `<CODE>: <detail>` —
 /// `STOP_NOT_ABOVE` (raise-only), `LOT_UNKNOWN`, `LOT_NOT_OPEN`, …).
 pub const HUMAN_STOP_REFUSED: &str = "HUMAN_STOP_REFUSED";

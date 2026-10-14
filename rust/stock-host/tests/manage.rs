@@ -71,9 +71,8 @@ use stock_host::composition::manage::{
     CORPORATE_ACTION_UNRESOLVED, CorporateFacts, CorporateWatch, LotActionRequest, SUSPECT_WAIT_NS,
 };
 use stock_host::composition::manage::{
-    HUMAN_TP_YIELDS_PER_SESSION, HumanAddOutcome, HumanAddRequest, HumanCancelMark,
-    HumanCancelOutcome, LotOrigin, StopRaiseOutcome, StopRaiseRequest, TpMoveOutcome,
-    is_take_profit_intent,
+    HumanAddOutcome, HumanAddRequest, HumanCancelMark, HumanCancelOutcome, LotOrigin,
+    StopRaiseOutcome, StopRaiseRequest, TpLineOutcome, is_take_profit_intent,
 };
 use stock_host::composition::plan::LiveCaps;
 use stock_host::composition::scan::EntryIntentDraft;
@@ -9018,7 +9017,6 @@ fn person_add(lot: &Lot, qty: i64, limit: i64) -> HumanAddRequest {
         limit: price(limit),
         tif: TimeInForce::Day,
         confirm_high_value: false,
-        expires_at_ns: i64::MAX,
         mark: price(limit),
         evidence: Vec::new(),
     }
@@ -9543,27 +9541,44 @@ fn take_profits(batch: &ManageBatch) -> Vec<ExecutionPlan> {
         .collect()
 }
 
-/// §9-3 U9 (lead 6e 10-14, 10-15): a person's take-profit line rests as one `LIMIT` `DAY` `REDUCE`
-/// of the lot's whole quantity at the line, actor `HUMAN`, under `HUMAN_TP` — not while the
-/// lot's entry still works (no sell beside a buy of the pair), and once: the next clock call
-/// sends nothing beside it. Its `DAY` end returns the shares and the next session's clock places
-/// it again; refused by the venue, it waits out that session and is placed in the next, the
-/// lot's protection never backed off for it.
+/// The instrument's top of book the next call reads: `bid` / `ask`, usable.
+fn quote_at(h: &mut Harness, bid: i64, ask: i64) {
+    let instrument = h.instrument(INSTRUMENT);
+    instrument.quote = QuoteState::Usable;
+    instrument.book = Some(book(bid, ask));
+}
+
+/// §9-3 (audit #5 HIGH-2, lead 6e 10-15): a person's take-profit line is watched, never an order
+/// resting at the broker. While the bid is under it nothing is sent; on the clock call whose bid
+/// touches it, one `LIMIT` `DAY` `REDUCE` of the lot's whole quantity at the line goes through the
+/// gate, actor `HUMAN`, under `HUMAN_TP` — not while the lot's entry still works, and once while
+/// it works. The bid back under the line withdraws it (`HUMAN_TP_UNTOUCHED`); acknowledged, the
+/// line is watched again and the next touch sends it again. Refused by the venue, it is not sent
+/// again that session, and the lot's protection is never backed off for it.
 #[test]
-fn a_persons_take_profit_rests_once_the_lot_holds_shares_and_again_each_session() {
+fn a_persons_take_profit_line_is_watched_and_its_order_rests_only_while_the_bid_touches_it() {
     let mut h = Harness::new(&CANONICAL);
     h.take_profit = Some(1_700);
     let lot = h.open(&CANONICAL, Open::parity("TP"));
     assert_eq!(h.lot(&lot).memory().human_tp(), Some(price(1_700)));
     let at = h.at(0, "10:00:00");
     h.submit(&lot.entry, at);
+    quote_at(&mut h, 1_700, 1_701);
     assert!(
         take_profits(&h.clock(at + NS)).is_empty(),
         "no sell beside the working entry"
     );
 
     h.fill(&lot.entry, "fill-tp-entry", 100, 1_500, at + 2 * NS);
-    let placed = take_profits(&h.clock(at + 3 * NS));
+    quote_at(&mut h, 1_690, 1_691);
+    let under = h.clock(at + 3 * NS);
+    assert!(
+        take_profits(&under).is_empty() && cancels(&under).is_empty(),
+        "the bid under the line: watched, nothing sent"
+    );
+
+    quote_at(&mut h, 1_700, 1_701);
+    let placed = take_profits(&h.clock(at + 4 * NS));
     assert_eq!(placed.len(), 1, "{placed:?}");
     let plan = &placed[0];
     assert_eq!(sell(plan), (Purpose::Reduce, 100, Some(1_700)));
@@ -9574,44 +9589,45 @@ fn a_persons_take_profit_rests_once_the_lot_holds_shares_and_again_each_session(
             .map(|provenance| provenance.actor),
         Some(ActionActor::Human)
     );
-    let resting = intent_of(plan);
-    h.submit(&resting, at + 4 * NS);
+    let touch = intent_of(plan);
+    assert!(is_take_profit_intent(&touch), "{touch}");
+    h.submit(&touch, at + 5 * NS);
+    let still = h.clock(at + 6 * NS);
     assert!(
-        take_profits(&h.clock(at + 5 * NS)).is_empty(),
-        "one at a time"
+        take_profits(&still).is_empty() && cancels(&still).is_empty(),
+        "one at a time, resting while the bid touches the line"
     );
 
-    // The session ends with it unfilled: its shares come back, and the next session places it.
-    let close = h.at(0, "15:31:00");
-    let facts = [h.fact(
-        &resting,
-        OrderEvent::CancelAck {
-            cancelled_qty: shares(100),
-        },
-        close,
-    )];
-    h.exec(&facts);
-    let next = h.at(1, "09:10:00");
-    let again = take_profits(&h.clock(next));
-    assert_eq!(again.len(), 1, "placed again the next session: {again:?}");
+    // The bid leaves the line: the touch order is withdrawn and the line watched again.
+    quote_at(&mut h, 1_690, 1_691);
+    let left = h.clock(at + 7 * NS);
+    assert_eq!(
+        cancels(&left),
+        vec![(touch.clone(), CancelReason::HumanTpUntouched)]
+    );
+    take_profit_cancelled(&mut h, &touch, at + 8 * NS);
+    assert!(take_profits(&h.clock(at + 9 * NS)).is_empty());
+    quote_at(&mut h, 1_710, 1_711);
+    let again = take_profits(&h.clock(at + 10 * NS));
+    assert_eq!(again.len(), 1, "touched again: {again:?}");
     assert_eq!(sell(&again[0]), (Purpose::Reduce, 100, Some(1_700)));
 
     // Refused by the venue: not again this session, and no backoff for the lot's protection.
     let refused = intent_of(&again[0]);
-    h.submit(&refused, next + NS);
+    h.submit(&refused, at + 11 * NS);
     let facts = [h.fact(
         &refused,
         OrderEvent::Rejected {
             reason: "PRICE_BAND".to_owned(),
         },
-        next + 2 * NS,
+        at + 12 * NS,
     )];
     h.exec(&facts);
     assert!(
-        take_profits(&h.clock(next + 3 * NS)).is_empty(),
+        take_profits(&h.clock(at + 13 * NS)).is_empty(),
         "refused: not again this session"
     );
-    let breach = h.mark(INSTRUMENT, next + 4 * NS, 1_390);
+    let breach = h.mark(INSTRUMENT, at + 14 * NS, 1_390);
     assert_eq!(
         sell(&only_plan(&breach).1),
         (Purpose::ProtectiveExit, 100, None),
@@ -9619,7 +9635,7 @@ fn a_persons_take_profit_rests_once_the_lot_holds_shares_and_again_each_session(
     );
 }
 
-/// §9-3 U9: a take-profit line at or under what the lot pays is refused at the opening.
+/// §9-3: a take-profit line at or under what the lot pays is refused at the opening.
 #[test]
 fn a_take_profit_line_not_above_the_entry_is_refused_at_the_opening() {
     let mut h = Harness::new(&CANONICAL);
@@ -9635,167 +9651,112 @@ fn waiting_add(outcome: &HumanAddOutcome) -> &str {
     }
 }
 
-/// A lot with a person's take-profit at 1,700, its entry of 100 at 1,500 filled at 09:00:02 and
-/// the take-profit resting from 09:01 — the harness, the lot and the take-profit's intent.
-fn resting_take_profit(tag: &'static str) -> (Harness, Lot, String) {
+/// A lot with a person's take-profit at 1,700, its entry of 100 at 1,500 filled at 09:00:02, the
+/// bid touching the line at 09:01 and the touch order resting from then — the harness, the lot
+/// and the touch order's intent.
+fn touching_take_profit(tag: &'static str) -> (Harness, Lot, String) {
     let mut h = Harness::new(&CANONICAL);
     h.take_profit = Some(1_700);
     let lot = h.open(&CANONICAL, Open::parity(tag));
     h.fill_entry(&lot);
+    quote_at(&mut h, 1_700, 1_701);
     let at = h.open_at(0, 60);
     let placed = take_profits(&h.clock(at));
     assert_eq!(placed.len(), 1, "{placed:?}");
-    let resting = intent_of(&placed[0]);
-    h.submit(&resting, at + NS);
-    (h, lot, resting)
+    let touch = intent_of(&placed[0]);
+    h.submit(&touch, at + NS);
+    (h, lot, touch)
 }
 
-/// §9-3 U9's buy rule (lead 6e 10-15): a person's add of the lot stands its resting take-profit
-/// down first — the cancel asked (`HUMAN_TP_YIELDS`), nothing bought, the add waiting
-/// (`HUMAN_TP_YIELDING`). Acknowledged, it is not placed again while the add's claim stands; the
-/// add then goes, the take-profit stays down while it works, and comes back for the lot's 150
-/// once it filled.
+/// §9-3 (audit #5 HIGH-2): a person's add beside their own resting sell — the take-profit's touch
+/// order here — waits `HUMAN_SELL_RESTING`: nothing bought, nothing cancelled (Toss refuses a buy
+/// beside a resting sell, and the system never cancels a person's sell for one). Once the sell
+/// ended the add goes.
 #[test]
-fn a_buy_of_the_pair_stands_a_persons_take_profit_down_and_it_comes_back_when_the_buy_ends() {
-    let (mut h, lot, resting) = resting_take_profit("TP_ADD");
+fn a_persons_add_waits_for_their_resting_sell_and_never_cancels_it() {
+    let (mut h, lot, touch) = touching_take_profit("TP_ADD");
     open_gates(&mut h, INSTRUMENT);
+    quote_at(&mut h, 1_700, 1_701);
     let at = h.at(0, "10:00:00");
     h.mark(INSTRUMENT, at, 1_560);
     h.stop_raise(&lot, 1_460, at + NS);
-    let mut add = person_add(&lot, 50, 1_560);
-    add.expires_at_ns = at + MINUTE;
+    let add = person_add(&lot, 50, 1_560);
 
     let (batch, waits) = h.human_add(&add, at + 2 * NS);
-    assert_eq!(waiting_add(&waits), "HUMAN_TP_YIELDING");
-    assert!(plans(&batch).is_empty(), "no buy beside the take-profit");
-    assert_eq!(
-        cancels(&batch),
-        vec![(resting.clone(), CancelReason::HumanTpYields)]
-    );
-
-    let t = at + 3 * NS;
-    let facts = [
-        h.fact(&resting, OrderEvent::CancelRequested, t),
-        h.fact(
-            &resting,
-            OrderEvent::CancelAck {
-                cancelled_qty: shares(100),
-            },
-            t,
-        ),
-    ];
-    h.exec(&facts);
+    assert_eq!(waiting_add(&waits), "HUMAN_SELL_RESTING");
+    assert!(plans(&batch).is_empty(), "no buy beside the resting sell");
     assert!(
-        take_profits(&h.clock(at + 4 * NS)).is_empty(),
-        "the add's claim stands"
+        cancels(&batch).is_empty(),
+        "a person's sell is never cancelled for a buy"
     );
 
+    quote_at(&mut h, 1_690, 1_691);
+    let left = h.clock(at + 3 * NS);
+    assert_eq!(
+        cancels(&left),
+        vec![(touch.clone(), CancelReason::HumanTpUntouched)]
+    );
+    take_profit_cancelled(&mut h, &touch, at + 4 * NS);
     let (batch, sent) = h.human_add(&add, at + 5 * NS);
-    let intent = sent_add(sent);
+    sent_add(sent);
     assert_eq!(
         order_of(&only_plan(&batch).1),
         (Side::Buy, 50, Some(1_560), Purpose::Add)
     );
-    h.submit(&intent, at + 6 * NS);
+}
+
+/// §9-3 (audit #5 HIGH-2, gate `g17h`): the system's buy of a pair a person's sell rests on holds
+/// `HUMAN_SELL_RESTING` — here a pyramid add of a machine lot whose person set a take-profit line
+/// (`TP_LINE`) the bid touches — and nothing of the person's is cancelled.
+#[test]
+fn the_systems_buy_holds_beside_a_persons_resting_sell() {
+    let (mut h, lot) = pyramid_lot();
+    take_tp1(&mut h);
+    let at = h.at(0, "09:31:00");
+    let (_, set) = tp_line(&mut h, &lot, Some(1_700), at);
+    assert_eq!(set, TpLineOutcome::Set { to: price(1_700) });
+    quote_at(&mut h, 1_700, 1_701);
+    let placed = take_profits(&h.clock(at + NS));
+    assert_eq!(placed.len(), 1, "{placed:?}");
+    assert_eq!(sell(&placed[0]), (Purpose::Reduce, 60, Some(1_700)));
+    h.submit(&intent_of(&placed[0]), at + 2 * NS);
+
+    let add = h.bar_with(strong(0, 2, [1_610, 1_655, 1_605, 1_650]));
+    assert!(plans(&add).is_empty(), "no buy beside the person's sell");
     assert!(
-        take_profits(&h.clock(at + 7 * NS)).is_empty(),
-        "no take-profit beside the working add"
+        cancels(&add).is_empty(),
+        "nothing of the person's is cancelled"
     );
-    h.fill(&intent, "fill-tp-add", 50, 1_560, at + 8 * NS);
-    let back = take_profits(&h.clock(at + 9 * NS));
-    assert_eq!(back.len(), 1, "{back:?}");
-    assert_eq!(sell(&back[0]), (Purpose::Reduce, 150, Some(1_700)));
-}
-
-/// The flicker cap (lead 6e 10-15): a person's take-profit stands down for buys of its pair
-/// `HUMAN_TP_YIELDS_PER_SESSION` times a session; the next buy finds it holding
-/// (`HUMAN_TP_HOLDS`), nothing cancelled.
-#[test]
-fn a_persons_take_profit_stands_down_six_times_a_session_then_holds() {
-    let (mut h, lot, first) = resting_take_profit("TP_CAP");
-    open_gates(&mut h, INSTRUMENT);
-    let mut t = h.at(0, "10:00:00");
-    let mut resting = Some(first);
-    for round in 0..=HUMAN_TP_YIELDS_PER_SESSION {
-        let tp = match resting.take() {
-            Some(tp) => tp,
-            None => {
-                let placed = take_profits(&h.clock(t));
-                assert_eq!(placed.len(), 1, "round {round}: {placed:?}");
-                let tp = intent_of(&placed[0]);
-                h.submit(&tp, t + NS);
-                tp
-            }
-        };
-        let mut add = person_add(&lot, 50, 1_560);
-        add.command_id = format!("cmd-add-{round}");
-        add.expires_at_ns = t + 3 * NS;
-        let (batch, waits) = h.human_add(&add, t + 2 * NS);
-        if round < HUMAN_TP_YIELDS_PER_SESSION {
-            assert_eq!(waiting_add(&waits), "HUMAN_TP_YIELDING", "round {round}");
-            assert_eq!(
-                cancels(&batch),
-                vec![(tp.clone(), CancelReason::HumanTpYields)]
-            );
-            let facts = [
-                h.fact(&tp, OrderEvent::CancelRequested, t + 3 * NS),
-                h.fact(
-                    &tp,
-                    OrderEvent::CancelAck {
-                        cancelled_qty: shares(100),
-                    },
-                    t + 3 * NS,
-                ),
-            ];
-            h.exec(&facts);
-            // The add's claim lapses with its command.
-            t += 4 * NS;
-        } else {
-            assert_eq!(waiting_add(&waits), "HUMAN_TP_HOLDS", "round {round}");
-            assert!(
-                cancels(&batch).is_empty(),
-                "over the cap the take-profit holds"
-            );
-        }
-    }
-}
-
-/// §9-3 U9 (lead 6e 10-15): a non-protective sell beside a person's resting take-profit — the
-/// package's own take-profit rule here — asks it to cancel first and waits (`g17t`); acknowledged,
-/// the take-profit is not placed again before that sell's next decision, which goes.
-#[test]
-fn a_non_protective_sell_cancels_a_persons_take_profit_first_and_goes() {
-    let (mut h, _lot, resting) = resting_take_profit("TP_EXIT");
-    let held = h.bar(0, 1, TP1_BAR);
     assert!(
-        plans(&held).is_empty(),
-        "the take-profit rule waits: {:?}",
-        plans(&held)
+        held(&add).contains(&(
+            lot.position_id.clone(),
+            Cause::Rule(Rule::Pyramid),
+            HoldReason::HumanSellResting
+        )),
+        "{:?}",
+        add.outputs
+    );
+}
+
+/// §9-3 (audit #5 HIGH-2): a protective sell asks a person's resting take-profit touch order to
+/// cancel first, as any working reduce (`g17p`), and waits for the acknowledgement.
+#[test]
+fn a_breach_cancels_a_persons_take_profit_touch_order_first() {
+    let (mut h, lot, touch) = touching_take_profit("TP_BREACH");
+    let breach = h.mark(INSTRUMENT, h.at(0, "10:00:00"), 1_390);
+    assert!(plans(&breach).is_empty(), "no sell beside the resting one");
+    assert_eq!(
+        cancels(&breach),
+        vec![(touch, CancelReason::ProtectCancelFirst)]
     );
     assert_eq!(
-        cancels(&held),
-        vec![(resting.clone(), CancelReason::ExitCancelFirst)]
+        held(&breach),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Rule(Rule::ProtectiveStop),
+            HoldReason::ExitWorking
+        )]
     );
-    let t = h.at(0, "09:30:01");
-    let facts = [
-        h.fact(&resting, OrderEvent::CancelRequested, t),
-        h.fact(
-            &resting,
-            OrderEvent::CancelAck {
-                cancelled_qty: shares(100),
-            },
-            t,
-        ),
-    ];
-    h.exec(&facts);
-    assert!(
-        take_profits(&h.clock(h.at(0, "09:31:00"))).is_empty(),
-        "not placed again before the sell's next decision"
-    );
-    let goes = h.bar(0, 2, TP1_BAR);
-    let (cause, plan) = only_plan(&goes);
-    assert_eq!(cause, Cause::Rule(Rule::TakeProfit1));
-    assert_eq!(plan.purpose, Purpose::Reduce);
 }
 
 /// The take-profit's cancel acknowledged at `at`: its 100 shares back to the lot.
@@ -9813,72 +9774,108 @@ fn take_profit_cancelled(h: &mut Harness, intent: &str, at: i64) {
     h.exec(&facts);
 }
 
-/// §9-3 U9 (lead 6e 10-15): a person's `ORDER_CANCEL` of their take-profit cancels it and retires
-/// its line — acknowledged, it is not placed again, that session nor the next; a correction of
-/// the retired line is refused `TP_RETIRED`.
+/// A person's `TP_LINE` on `lot` at `at` (`ManageRuntime::on_human_tp_line`), its batch absorbed.
+fn tp_line(h: &mut Harness, lot: &Lot, line: Option<i64>, at: i64) -> (ManageBatch, TpLineOutcome) {
+    h.refresh(at);
+    let (batch, outcome) = h
+        .manage
+        .on_human_tp_line(&lot.position_id, line.map(price), &mut h.seq, pit(at))
+        .expect("on_human_tp_line");
+    h.absorb(&batch);
+    (batch, outcome)
+}
+
+/// §9-3 (audit #5 HIGH-2): a person's `ORDER_CANCEL` of their take-profit's touch order withdraws
+/// that order alone — the line stays, and the bid still touching it sends a new touch order.
 #[test]
-fn a_persons_cancel_of_their_take_profit_retires_its_line() {
-    let (mut h, lot, resting) = resting_take_profit("TP_RETIRE");
+fn a_persons_cancel_of_their_take_profits_touch_order_leaves_the_line_watched() {
+    let (mut h, lot, touch) = touching_take_profit("TP_CANCEL");
     let at = h.at(0, "10:00:00");
-    let (batch, asked) = h.human_cancel("cmd-tp-cancel", &resting, false, at);
+    let (batch, asked) = h.human_cancel("cmd-tp-cancel", &touch, false, at);
     assert_eq!(asked, HumanCancelOutcome::Asked);
     assert_eq!(
         cancels(&batch),
-        vec![(resting.clone(), CancelReason::HumanCancel)]
+        vec![(touch.clone(), CancelReason::HumanCancel)]
     );
-    assert_eq!(h.lot(&lot).memory().human_tp(), None, "the line is retired");
-    take_profit_cancelled(&mut h, &resting, at + NS);
-    assert!(take_profits(&h.clock(at + 2 * NS)).is_empty());
-    assert!(
-        take_profits(&h.clock(h.at(1, "09:10:00"))).is_empty(),
-        "nor the next session"
-    );
-    let (_, retired) = h
-        .manage
-        .on_human_tp_move(&resting, price(1_750), &mut h.seq, pit(at + 3 * NS))
-        .expect("on_human_tp_move");
-    assert!(
-        matches!(&retired, TpMoveOutcome::Refused { code, .. } if code == "TP_RETIRED"),
-        "{retired:?}"
-    );
+    assert_eq!(h.lot(&lot).memory().human_tp(), Some(price(1_700)));
+    take_profit_cancelled(&mut h, &touch, at + NS);
+    let again = take_profits(&h.clock(at + 2 * NS));
+    assert_eq!(again.len(), 1, "the line is still watched: {again:?}");
+    assert_ne!(intent_of(&again[0]), touch, "a new touch order");
 }
 
-/// §9-3 U9 (lead 6e 10-15): a person's `ORDER_MODIFY` of their take-profit moves its line — the
-/// order at the old line asked to cancel (`HUMAN_TP_MOVED`), the line 1,750 at once — and once
-/// acknowledged the clock places it at the new line for the lot's 100. The line it already is
-/// is refused `TP_UNCHANGED`, nothing asked.
+/// §9-3 (audit #5 HIGH-2): a person's `TP_LINE` sets, moves and retires their line. Moving it
+/// withdraws the touch order at the old line (`HUMAN_TP_MOVED`) and the new line is watched; the
+/// line it already is is refused `TP_UNCHANGED`, nothing asked; retiring it withdraws its touch
+/// order (`HUMAN_TP_RETIRED`) and nothing is watched any more — retiring none is refused
+/// `TP_NONE`, and a lot management does not hold `LOT_UNKNOWN`.
 #[test]
-fn a_persons_correction_of_their_take_profit_moves_its_line() {
-    let (mut h, lot, resting) = resting_take_profit("TP_MOVE");
+fn a_persons_tp_line_sets_moves_and_retires_their_take_profit() {
+    let (mut h, lot, touch) = touching_take_profit("TP_LINE");
     let at = h.at(0, "10:00:00");
-    h.refresh(at);
-    let (batch, moved) = h
-        .manage
-        .on_human_tp_move(&resting, price(1_750), &mut h.seq, pit(at))
-        .expect("on_human_tp_move");
-    h.absorb(&batch);
-    assert_eq!(moved, TpMoveOutcome::Moved { from: price(1_700) });
+    let (batch, moved) = tp_line(&mut h, &lot, Some(1_750), at);
+    assert_eq!(
+        moved,
+        TpLineOutcome::Moved {
+            from: price(1_700),
+            to: price(1_750)
+        }
+    );
     assert_eq!(
         cancels(&batch),
-        vec![(resting.clone(), CancelReason::HumanTpMoved)]
+        vec![(touch.clone(), CancelReason::HumanTpMoved)]
     );
     assert_eq!(h.lot(&lot).memory().human_tp(), Some(price(1_750)));
-    take_profit_cancelled(&mut h, &resting, at + NS);
-    let placed = take_profits(&h.clock(at + 2 * NS));
+    take_profit_cancelled(&mut h, &touch, at + NS);
+    assert!(
+        take_profits(&h.clock(at + 2 * NS)).is_empty(),
+        "the bid 1,700 under the new line"
+    );
+    quote_at(&mut h, 1_750, 1_751);
+    let placed = take_profits(&h.clock(at + 3 * NS));
     assert_eq!(placed.len(), 1, "{placed:?}");
     assert_eq!(sell(&placed[0]), (Purpose::Reduce, 100, Some(1_750)));
-    let moved_again = intent_of(&placed[0]);
-    assert!(is_take_profit_intent(&moved_again), "{moved_again}");
+    let touch = intent_of(&placed[0]);
+    h.submit(&touch, at + 4 * NS);
 
-    let (batch, unchanged) = h
-        .manage
-        .on_human_tp_move(&moved_again, price(1_750), &mut h.seq, pit(at + 3 * NS))
-        .expect("on_human_tp_move");
+    let (batch, unchanged) = tp_line(&mut h, &lot, Some(1_750), at + 5 * NS);
     assert!(
-        matches!(&unchanged, TpMoveOutcome::Refused { code, .. } if code == "TP_UNCHANGED"),
+        matches!(&unchanged, TpLineOutcome::Refused { code, .. } if code == "TP_UNCHANGED"),
         "{unchanged:?}"
     );
     assert!(cancels(&batch).is_empty(), "nothing asked");
+
+    let (batch, retired) = tp_line(&mut h, &lot, None, at + 6 * NS);
+    assert_eq!(retired, TpLineOutcome::Retired { from: price(1_750) });
+    assert_eq!(
+        cancels(&batch),
+        vec![(touch.clone(), CancelReason::HumanTpRetired)]
+    );
+    assert_eq!(h.lot(&lot).memory().human_tp(), None);
+    take_profit_cancelled(&mut h, &touch, at + 7 * NS);
+    quote_at(&mut h, 1_800, 1_801);
+    assert!(
+        take_profits(&h.clock(at + 8 * NS)).is_empty(),
+        "nothing is watched any more"
+    );
+    let (_, none) = tp_line(&mut h, &lot, None, at + 9 * NS);
+    assert!(
+        matches!(&none, TpLineOutcome::Refused { code, .. } if code == "TP_NONE"),
+        "{none:?}"
+    );
+    let (_, unknown) = h
+        .manage
+        .on_human_tp_line(
+            "KR-1:nobody",
+            Some(price(1_800)),
+            &mut h.seq,
+            pit(at + 10 * NS),
+        )
+        .expect("on_human_tp_line");
+    assert!(
+        matches!(&unknown, TpLineOutcome::Refused { code, .. } if code == "LOT_UNKNOWN"),
+        "{unknown:?}"
+    );
 }
 
 /// A take-profit's intent is the decision's own spelling, `pm:<lot>:HUMAN_TP:<ns>`: what the host's
