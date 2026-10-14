@@ -15,7 +15,7 @@
 //! | piece | stated from |
 //! |---|---|
 //! | `enable_trading` | the account is a declared `[[live]]` account of an execd built with the live order sender (the venue's own `declared`) |
-//! | `confirm_live` | this ledger reads ON for the account, on the account's venue, for the `[[live]]` declaration this execd runs (`declaration_sha256`; another reads OFF, `LIVE_APPROVAL_DECLARATION_CHANGED`) |
+//! | `confirm_live` | this ledger reads ON for the account, on the account's venue, for the `[[live]]` declaration this execd runs (`declaration_sha256`; another reads OFF, `LIVE_APPROVAL_DECLARATION_CHANGED`), under the credential that ON was first used with ([`CredentialBoundApproval`]; another reads OFF, `LIVE_CREDENTIAL_CHANGED`, re-audit 6c) |
 //! | `approved_by` | the ON row's actor |
 //! | account scope | the account the read was for — evidence never covers another |
 //!
@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use stock_execution::{ApprovalEvidence, BrokerVenue};
 
 /// The fault code an approval ledger that does not read is stated under.
@@ -371,6 +371,223 @@ impl LiveApprovalSource for HumanApprovalReader {
     }
 }
 
+/// The file under the live execd's own state directory that binds each
+/// account's ON to the credential it was first used under (re-audit 6c,
+/// [`CredentialBoundApproval`]).
+pub const CREDENTIAL_BINDINGS_FILE: &str = "live_credential_bindings.json";
+/// [`CREDENTIAL_BINDINGS_FILE`]'s schema.
+pub const CREDENTIAL_BINDINGS_SCHEMA: &str = "live_credential_bindings.v1";
+
+/// One binding: the ON of `command_id` for `account_id` was first used under
+/// the credential whose client-id fingerprint is `client_fingerprint` (the
+/// non-secret `fp16` its token cache file is named by).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialBinding {
+    /// The account.
+    pub account_id: String,
+    /// The `LIVE_ENABLE` command the ON rests on.
+    pub command_id: String,
+    /// The credential's client-id fingerprint.
+    pub client_fingerprint: String,
+    /// When the binding was recorded, Unix ns.
+    pub bound_at_ns: i64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BindingsDocument {
+    schema: String,
+    bindings: Vec<CredentialBinding>,
+}
+
+/// (account, command) → (fingerprint, when bound).
+type Bindings = std::collections::BTreeMap<(String, String), (String, i64)>;
+
+/// The bindings at `path`: none when the file does not exist.
+fn read_bindings(path: &Path) -> Result<Bindings, String> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Bindings::new()),
+        Err(error) => return Err(format!("{} does not read: {error}", path.display())),
+    };
+    let document: BindingsDocument = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("{} does not parse: {error}", path.display()))?;
+    if document.schema != CREDENTIAL_BINDINGS_SCHEMA {
+        return Err(format!("{} is not {CREDENTIAL_BINDINGS_SCHEMA}", path.display()));
+    }
+    let mut bindings = Bindings::new();
+    for binding in document.bindings {
+        let key = (binding.account_id, binding.command_id);
+        let value = (binding.client_fingerprint, binding.bound_at_ns);
+        if bindings.insert(key, value.clone()).is_some_and(|held| held.0 != value.0) {
+            return Err(format!("{} binds one ON to two credentials", path.display()));
+        }
+    }
+    Ok(bindings)
+}
+
+/// Writes `bindings` to `path` whole: a staging file synced, then renamed over.
+fn write_bindings(path: &Path, bindings: &Bindings) -> std::io::Result<()> {
+    use std::io::Write;
+    let document = BindingsDocument {
+        schema: CREDENTIAL_BINDINGS_SCHEMA.to_string(),
+        bindings: bindings
+            .iter()
+            .map(|((account_id, command_id), (fingerprint, at))| CredentialBinding {
+                account_id: account_id.clone(),
+                command_id: command_id.clone(),
+                client_fingerprint: fingerprint.clone(),
+                bound_at_ns: *at,
+            })
+            .collect(),
+    };
+    let bytes = serde_json::to_vec_pretty(&document).map_err(std::io::Error::other)?;
+    let staging = path.with_extension(format!("json.tmp-{}", std::process::id()));
+    {
+        let mut file = std::fs::File::create(&staging)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+    }
+    let mut last = None;
+    for attempt in 0..3_u64 {
+        match std::fs::rename(&staging, path) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                last = Some(error);
+                std::thread::sleep(std::time::Duration::from_millis(20 * (attempt + 1)));
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&staging);
+    Err(last.unwrap_or_else(|| std::io::Error::other("rename failed")))
+}
+
+/// An account's ON bound to the credential it was first used under
+/// (re-audit 6c): the `[[live]]` declaration digest names the env file's path,
+/// never its content, so a credential swapped into the same file kept the ON.
+/// The first time the venue reads an ON under a `LIVE_ENABLE` command, this
+/// source records (account, command → the credential's client-id fingerprint)
+/// in the live execd's own state directory ([`CREDENTIAL_BINDINGS_FILE`]);
+/// a later read of that ON under another credential reads OFF with
+/// [`crate::live_config::LIVE_CREDENTIAL_CHANGED`] until the owner turns the
+/// account OFF and ON again (a new command, bound afresh). Nothing secret is
+/// recorded, and the runtime's digest still never needs the Toss env file.
+/// A binding that cannot be read or recorded reads `UNREADABLE`: not ON.
+pub struct CredentialBoundApproval {
+    inner: std::sync::Arc<dyn LiveApprovalSource>,
+    path: PathBuf,
+    fingerprint: String,
+    /// The bindings as last read or written; `Err` while the file does not read.
+    bound: Mutex<Result<Bindings, String>>,
+}
+
+impl std::fmt::Debug for CredentialBoundApproval {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CredentialBoundApproval")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
+impl CredentialBoundApproval {
+    /// `inner`'s ON bound to the credential of client-id fingerprint
+    /// `fingerprint`, its bindings in `state_dir` (the live execd's own).
+    pub fn new(
+        inner: std::sync::Arc<dyn LiveApprovalSource>,
+        state_dir: &Path,
+        fingerprint: impl Into<String>,
+    ) -> CredentialBoundApproval {
+        let path = state_dir.join(CREDENTIAL_BINDINGS_FILE);
+        let bound = read_bindings(&path);
+        CredentialBoundApproval {
+            inner,
+            path,
+            fingerprint: fingerprint.into(),
+            bound: Mutex::new(bound),
+        }
+    }
+
+    /// What an ON of `command_id` reads under this credential, given
+    /// `bindings` (the read `on` itself when bound to it).
+    fn judged(
+        &self,
+        on: LiveApprovalRead,
+        bindings: &Bindings,
+        key: &(String, String),
+    ) -> LiveApprovalRead {
+        match bindings.get(key) {
+            Some((fingerprint, _)) if *fingerprint == self.fingerprint => on,
+            Some(_) => LiveApprovalRead::Off {
+                command_id: Some(key.1.clone()),
+                revoked_at_ns: None,
+                code: Some(crate::live_config::LIVE_CREDENTIAL_CHANGED),
+            },
+            None => on,
+        }
+    }
+}
+
+impl LiveApprovalSource for CredentialBoundApproval {
+    fn approval(&self, account_id: &str, venue: BrokerVenue) -> LiveApprovalRead {
+        let read = self.inner.approval(account_id, venue);
+        let LiveApprovalRead::On { command_id, .. } = &read else {
+            return read;
+        };
+        let key = (account_id.to_string(), command_id.clone());
+        let Ok(mut held) = self.bound.lock() else {
+            return LiveApprovalRead::Unreadable {
+                reason: "the credential binding's lock is poisoned".to_string(),
+            };
+        };
+        if let Ok(bindings) = held.as_ref()
+            && bindings.contains_key(&key)
+        {
+            return self.judged(read, bindings, &key);
+        }
+        // Not bound yet as far as this process knows: the file first (another
+        // account's venue, or a binding that did not read before), then bound
+        // here — before the ON is ever used under this credential.
+        let mut bindings = match read_bindings(&self.path) {
+            Ok(bindings) => bindings,
+            Err(why) => {
+                *held = Err(why.clone());
+                return LiveApprovalRead::Unreadable {
+                    reason: format!("the credential binding of the ON does not read: {why}"),
+                };
+            }
+        };
+        if bindings.contains_key(&key) {
+            let judged = self.judged(read, &bindings, &key);
+            *held = Ok(bindings);
+            return judged;
+        }
+        let now_ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|since| i64::try_from(since.as_nanos()).ok())
+            .unwrap_or(0);
+        bindings.insert(key, (self.fingerprint.clone(), now_ns));
+        match write_bindings(&self.path, &bindings) {
+            Ok(()) => {
+                *held = Ok(bindings);
+                read
+            }
+            Err(error) => LiveApprovalRead::Unreadable {
+                reason: format!(
+                    "the ON of {account_id} could not be bound to its credential in {}: {error} - \
+                     not ON until it is",
+                    self.path.display()
+                ),
+            },
+        }
+    }
+
+    fn unreadable(&self) -> Option<String> {
+        self.inner.unreadable()
+    }
+}
+
 /// Why an account cannot be turned ON now — the exact codes a `LIVE_ENABLE`
 /// is refused with (`STAGE-BOUNDARIES.md` §9-2 "ON 거부 사유를 정확히"). The live
 /// venue states the ones that hold in its status ([`crate::execution::toss_venue`]),
@@ -638,6 +855,57 @@ mod tests {
         let reader = reader(&scratch);
         assert_eq!(
             reader.approval(ACCOUNT, BrokerVenue::KisPaper).code(),
+            "UNREADABLE"
+        );
+    }
+
+    /// Re-audit 6c: an ON is bound to the credential it was first used under
+    /// (its client-id fingerprint, recorded in the live execd's own state
+    /// directory). Read again under that credential — a restart included — it
+    /// stays ON; under another it reads OFF with its own code until a new
+    /// `LIVE_ENABLE` (a new command, bound afresh). OFF binds nothing.
+    #[test]
+    fn an_on_first_used_under_another_credential_reads_off() {
+        let scratch = Scratch::new("credential");
+        let state = Scratch::new("credential-state");
+        let conn = scratch.ledger(4);
+        let ledger: std::sync::Arc<dyn LiveApprovalSource> = std::sync::Arc::new(reader(&scratch));
+        // OFF: nothing bound.
+        let first = CredentialBoundApproval::new(std::sync::Arc::clone(&ledger), &state.0, "aaaa");
+        assert_eq!(first.approval(ACCOUNT, BrokerVenue::Toss).code(), "OFF");
+        assert!(!state.0.join(CREDENTIAL_BINDINGS_FILE).exists());
+        // The first ON read binds it to this credential.
+        command(&conn, "CMD-ON", "LIVE_ENABLE", "APPLIED");
+        row(&conn, ACCOUNT, "CMD-ON", "LIVE_ENABLE", 100);
+        assert!(first.approval(ACCOUNT, BrokerVenue::Toss).is_on());
+        assert!(state.0.join(CREDENTIAL_BINDINGS_FILE).exists());
+        // A restart under the same credential: ON.
+        let again = CredentialBoundApproval::new(std::sync::Arc::clone(&ledger), &state.0, "aaaa");
+        assert!(again.approval(ACCOUNT, BrokerVenue::Toss).is_on());
+        // A restart under a swapped credential: OFF, its own code.
+        let swapped = CredentialBoundApproval::new(std::sync::Arc::clone(&ledger), &state.0, "bbbb");
+        let read = swapped.approval(ACCOUNT, BrokerVenue::Toss);
+        assert_eq!(
+            read,
+            LiveApprovalRead::Off {
+                command_id: Some("CMD-ON".to_owned()),
+                revoked_at_ns: None,
+                code: Some(crate::live_config::LIVE_CREDENTIAL_CHANGED),
+            }
+        );
+        assert!(!read.evidence(ACCOUNT, true).confirm_live());
+        // OFF then ON again: a new command, bound to the credential in use.
+        command(&conn, "CMD-OFF", "LIVE_DISABLE", "APPLIED");
+        row(&conn, ACCOUNT, "CMD-OFF", "LIVE_DISABLE", 200);
+        command(&conn, "CMD-ON-2", "LIVE_ENABLE", "APPLIED");
+        row(&conn, ACCOUNT, "CMD-ON-2", "LIVE_ENABLE", 300);
+        assert!(swapped.approval(ACCOUNT, BrokerVenue::Toss).is_on());
+        // A bindings file that does not parse is not ON.
+        std::fs::write(state.0.join(CREDENTIAL_BINDINGS_FILE), b"not json")
+            .expect("bindings written");
+        let broken = CredentialBoundApproval::new(ledger, &state.0, "bbbb");
+        assert_eq!(
+            broken.approval(ACCOUNT, BrokerVenue::Toss).code(),
             "UNREADABLE"
         );
     }

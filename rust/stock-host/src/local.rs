@@ -1140,6 +1140,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                     runtime_sid: deployment
                         .live_identity_pin()
                         .map(|pin| pin.runtime_sid.clone()),
+                    state_dir: Some(options.directory.clone()),
                 },
             );
             // An ON is ON for the declaration it was given for (safety audit

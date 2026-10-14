@@ -79,7 +79,12 @@
 //! reads an env file only when no principal but its own, `SYSTEM` and
 //! `Administrators` may read or write it or re-grant itself access
 //! ([`LIVE_ENV_EXPOSED`]). Its pipe admits the runtime's principal alone, and
-//! the runtime's end admits the live execd's alone (`local.rs`).
+//! the runtime's end admits the live execd's alone (`local.rs`). An account's
+//! ON is bound to the credential it was first used under — its client-id
+//! fingerprint, per `LIVE_ENABLE` command, in this execd's own state
+//! directory — and reads OFF under another ([`LIVE_CREDENTIAL_CHANGED`],
+//! `live_approval::CredentialBoundApproval`, re-audit 6c): the declaration
+//! digest covers the env file's path, never its content.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -130,6 +135,11 @@ pub const LIVE_INPUT_WRITABLE: &str = "LIVE_INPUT_WRITABLE";
 /// this execd runs (`LiveVenueDecl::declaration_sha256`): it reads OFF until a
 /// new `LIVE_ENABLE` names this one (safety audit MED).
 pub const LIVE_APPROVAL_DECLARATION_CHANGED: &str = "LIVE_APPROVAL_DECLARATION_CHANGED";
+/// An account's ON was first used under another Toss credential than the one
+/// this execd opened (its client-id fingerprint, bound per `LIVE_ENABLE`
+/// command — `live_approval::CredentialBoundApproval`, re-audit 6c): it reads
+/// OFF until the owner turns the account OFF and ON again.
+pub const LIVE_CREDENTIAL_CHANGED: &str = "LIVE_CREDENTIAL_CHANGED";
 /// The token cache directory of a live account may be written by a principal
 /// other than the live execd's, the runtime's (which runs the broker view),
 /// `SYSTEM` and `Administrators`, or its security cannot be read: whoever may
@@ -377,6 +387,22 @@ pub trait LiveBrokerOpener {
         &mut self,
         declared: &LiveVenueDecl,
     ) -> std::result::Result<Box<dyn TossBrokerIo + Send>, LiveOpenRefused>;
+
+    /// The ON source the venue `declared` (just opened) reads: `approval` as it
+    /// is, unless the opener binds an account's ON to the credential it opened
+    /// it with ([`TossLiveOpener`], re-audit 6c).
+    ///
+    /// # Errors
+    ///
+    /// Why the venue may not open.
+    fn approval_for(
+        &mut self,
+        declared: &LiveVenueDecl,
+        approval: &Arc<dyn LiveApprovalSource>,
+    ) -> std::result::Result<Arc<dyn LiveApprovalSource>, LiveOpenRefused> {
+        let _ = declared;
+        Ok(Arc::clone(approval))
+    }
 }
 
 /// The opener of a build or a deployment that may not open a live venue:
@@ -419,6 +445,9 @@ pub struct LiveOpenerContext {
     /// broker view runs as it and shares the live accounts' token cache
     /// directory, so it may write that directory (re-audit 3).
     pub runtime_sid: Option<String>,
+    /// The live execd's own state directory: each account's ON is bound to
+    /// the credential it was first used under there (re-audit 6c).
+    pub state_dir: Option<PathBuf>,
 }
 
 /// The production opener: `toss_venue::api::TossService` over the account's
@@ -480,6 +509,33 @@ impl LiveBrokerOpener for TossLiveOpener {
             (fingerprint, declared.token_cache_dir.clone()),
         );
         Ok(Box::new(service))
+    }
+
+    /// Re-audit 6c: the account's ON bound to the credential just opened (its
+    /// client-id fingerprint), in the live execd's own state directory.
+    fn approval_for(
+        &mut self,
+        declared: &LiveVenueDecl,
+        approval: &Arc<dyn LiveApprovalSource>,
+    ) -> std::result::Result<Arc<dyn LiveApprovalSource>, LiveOpenRefused> {
+        let Some((fingerprint, _)) = self.opened.get(&declared.account_id) else {
+            return Err(LiveOpenRefused::new(
+                LIVE_VENUE_REFUSED,
+                "the account's credential was not opened by this opener",
+            ));
+        };
+        let Some(state_dir) = self.context.state_dir.as_deref() else {
+            return Err(LiveOpenRefused::new(
+                LIVE_VENUE_REFUSED,
+                "no state directory to bind the account's ON to its credential in",
+            ));
+        };
+        let bound = crate::execution::live_approval::CredentialBoundApproval::new(
+            Arc::clone(approval),
+            state_dir,
+            fingerprint.clone(),
+        );
+        Ok(Arc::new(bound))
     }
 }
 
@@ -1053,7 +1109,10 @@ pub fn open_live_venues(
                 let config = venue_config(live, inputs.fees, inputs.lot_size)
                     .map_err(|error| LiveOpenRefused::new(LIVE_VENUE_REFUSED, error.to_string()))?;
                 let io = opener.open(live)?;
-                let mut venue = TossLiveVenue::new(config, io, Arc::clone(approval))
+                // Re-audit 6c: the ON this venue reads is bound to the
+                // credential just opened.
+                let bound = opener.approval_for(live, approval)?;
+                let mut venue = TossLiveVenue::new(config, io, bound)
                     .map_err(|error| LiveOpenRefused::new(LIVE_VENUE_REFUSED, error.to_string()))?
                     .with_ownership(ownership_ok);
                 for (instrument, symbol) in inputs.symbols {
@@ -1901,7 +1960,10 @@ mod tests {
         });
         let fingerprint = "0123456789abcdef";
         let mut opened = BTreeMap::new();
-        opened.insert("KR-LIVE-1".to_string(), (fingerprint.to_string(), Some(shared.clone())));
+        opened.insert(
+            "KR-LIVE-1".to_string(),
+            (fingerprint.to_string(), Some(shared.clone())),
+        );
         let us = |token_cache_dir: Option<PathBuf>| LiveVenueDecl {
             account_id: "US-LIVE-1".to_string(),
             market: MarketId::Us,
@@ -1909,14 +1971,20 @@ mod tests {
             token_cache_dir,
             ..decl()
         };
-        assert_eq!(token_cache_split(&opened, &us(Some(shared.clone())), fingerprint), Ok(()));
+        assert_eq!(
+            token_cache_split(&opened, &us(Some(shared.clone())), fingerprint),
+            Ok(())
+        );
         let split = token_cache_split(&opened, &us(Some(shared.join("other"))), fingerprint)
             .unwrap_err();
         assert_eq!(split.code, LIVE_TOKEN_CACHE_SPLIT);
         assert!(split.detail.contains("KR-LIVE-1"), "{split:?}");
         assert!(token_cache_split(&opened, &us(None), fingerprint).is_err());
         // Another client id: nothing is shared.
-        assert_eq!(token_cache_split(&opened, &us(None), "fedcba9876543210"), Ok(()));
+        assert_eq!(
+            token_cache_split(&opened, &us(None), "fedcba9876543210"),
+            Ok(())
+        );
     }
 
     /// Re-audit 3: a token cache directory another principal may write is

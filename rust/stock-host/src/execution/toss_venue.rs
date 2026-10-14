@@ -1228,8 +1228,9 @@ pub struct LiveVenueStatus {
     pub approval: &'static str,
     /// Why it does not read ON, when a code says so
     /// (`LiveApprovalRead::reason_code`: `LIVE_APPROVAL_DECLARATION_CHANGED`,
-    /// `LIVE_APPROVAL_UNREADABLE`); `None` when ON and for a plain OFF. The
-    /// desk reads it as `approval_reason_code`.
+    /// `LIVE_CREDENTIAL_CHANGED` (re-audit 6c), `LIVE_APPROVAL_UNREADABLE`);
+    /// `None` when ON and for a plain OFF. The desk reads it as
+    /// `approval_reason_code`.
     pub approval_code: Option<&'static str>,
     /// The `LIVE_ENABLE` / `LIVE_DISABLE` command the ON as read rests on;
     /// `None` when no command ever set it (OFF by default) or it is unreadable.
@@ -2646,11 +2647,19 @@ impl TossLiveVenue {
             ..
         } = &read
         {
-            degraded.push(format!(
-                "{code}: the ON of command {} was given for another [[live]] declaration - \
-                 OFF until a LIVE_ENABLE names this one",
-                command_id.as_deref().unwrap_or("-")
-            ));
+            let command = command_id.as_deref().unwrap_or("-");
+            degraded.push(if *code == crate::live_config::LIVE_CREDENTIAL_CHANGED {
+                format!(
+                    "{code}: the ON of command {command} was first used under another Toss \
+                     credential than the one this execd opened - OFF until the owner turns the \
+                     account OFF and ON again (re-audit 6c)"
+                )
+            } else {
+                format!(
+                    "{code}: the ON of command {command} was given for another [[live]] \
+                     declaration - OFF until a LIVE_ENABLE names this one"
+                )
+            });
         }
         let (approval_command_id, approval_since_ns) = match &read {
             LiveApprovalRead::On {
