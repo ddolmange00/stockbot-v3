@@ -2520,6 +2520,181 @@ fn a_link_back_inside_the_lease_leaves_the_touch_order_and_no_other_sell_is_leas
     assert_eq!(io.with(|s| s.cancels.clone()), ["ord-tp".to_string()]);
 }
 
+/// A `LIMIT` `BUY` of 5 (`intent`) sent straight to the venue and accepted as
+/// `order_id`, its plan's origin noted `origin` as the driver notes it before
+/// a drive.
+fn working_buy(
+    venue: &mut TossLiveVenue,
+    io: &ScriptIo,
+    intent: &str,
+    order_id: &str,
+    origin: stock_host::execution::toss_venue::OrderOrigin,
+    seq: u64,
+) {
+    let buy = order_of(
+        &limit_plan(intent, "lot-2", Side::Buy, 5, Purpose::Add, 0, seq),
+        TimeInForce::Day,
+    );
+    venue.note_origin(intent, origin);
+    io.with(|s| s.create_answers = vec![TossSend::Accepted(order_id.to_string())]);
+    assert!(matches!(
+        venue.submit(&buy, WALL_NS),
+        BrokerSubmitOutcome::Accepted { .. }
+    ));
+}
+
+/// The refusal a `SELL` beside a `BUY` it must not cancel meets (safety audit
+/// #6 LOW-2): `OPPOSITE_ORDER_PENDING` under `OPPOSITE_BUY_KEPT`, its message
+/// the reason.
+fn refused_beside_a_kept_buy(outcome: BrokerSubmitOutcome) -> String {
+    match outcome {
+        BrokerSubmitOutcome::Refused { refusal, code, msg } => {
+            assert_eq!(refusal, BrokerRefusal::OppositeOrderPending);
+            assert_eq!(code, stock_host::execution::toss_venue::OPPOSITE_BUY_KEPT);
+            msg
+        }
+        other => panic!("expected OPPOSITE_BUY_KEPT, got {other:?}"),
+    }
+}
+
+/// Safety audit #6 LOW-2 (§9-3: a person's order never cancels another order):
+/// a person's priced `EXIT` beside a `BUY` a person placed — or one whose plan
+/// states no origin — is not sent and cancels nothing: refused
+/// `OPPOSITE_ORDER_PENDING` under `OPPOSITE_BUY_KEPT`, naming the `BUY`. The
+/// system's protective exit beside the same `BUY` still cancels it first.
+#[test]
+fn a_persons_sell_never_cancels_a_persons_buy_and_a_protective_exit_still_does() {
+    use stock_host::execution::toss_venue::OrderOrigin;
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    working_buy(
+        &mut venue,
+        &io,
+        "t-buy-person",
+        "ord-1",
+        OrderOrigin::Human,
+        40,
+    );
+    let sent = io.with(|s| s.creates.len());
+    for (tag, origin, seq) in [
+        ("t-exit-person", OrderOrigin::Human, 41),
+        ("t-exit-unstated", OrderOrigin::Unstated, 42),
+    ] {
+        venue.note_origin("t-buy-person", origin);
+        let exit = person_sell(tag, "lot-1", 5, seq);
+        venue.note_origin(exit.intent_id(), OrderOrigin::Human);
+        let why = refused_beside_a_kept_buy(venue.submit(&exit, WALL_NS + 1));
+        assert!(
+            why.contains("t-buy-person") && why.contains("ord-1"),
+            "{tag}: {why}"
+        );
+    }
+    assert!(io.with(|s| s.cancels.is_empty()), "nothing cancelled");
+    assert_eq!(io.with(|s| s.creates.len()), sent, "nothing sent");
+    // The system's protective exit beside the person's BUY: cancelled first.
+    venue.note_origin("t-buy-person", OrderOrigin::Human);
+    let protect = exit_order("t-protect-beside", 5, 43);
+    venue.note_origin(protect.intent_id(), OrderOrigin::Auto);
+    assert!(matches!(
+        venue.submit(&protect, WALL_NS + 2),
+        BrokerSubmitOutcome::Withdrawn { .. }
+    ));
+    assert_eq!(io.with(|s| s.cancels.clone()), ["ord-1".to_string()]);
+}
+
+/// Safety audit #6 LOW-2: a system `BUY` found beside a person's `SELL` (the
+/// runtime holds one there, `HUMAN_SELL_RESTING`) is cancelled for it — the
+/// person's `SELL` waits for its row, then goes. With a person's `BUY` there
+/// as well, the `SELL` is refused and neither `BUY` is cancelled.
+#[test]
+fn a_persons_sell_cancels_only_a_system_buy_found_beside_it() {
+    use stock_host::execution::toss_venue::OrderOrigin;
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    working_buy(
+        &mut venue,
+        &io,
+        "t-buy-system",
+        "ord-1",
+        OrderOrigin::Auto,
+        50,
+    );
+    let exit = person_sell("t-exit-beside-system", "lot-1", 5, 51);
+    venue.note_origin(exit.intent_id(), OrderOrigin::Human);
+    assert!(matches!(
+        venue.submit(&exit, WALL_NS + 1),
+        BrokerSubmitOutcome::Withdrawn { .. }
+    ));
+    assert_eq!(io.with(|s| s.cancels.clone()), ["ord-1".to_string()]);
+    io.with(|s| {
+        s.rows.push(row(
+            "ord-1",
+            TossOrderStatus::Canceled,
+            0,
+            WALL_NS + 2,
+            false,
+        ))
+    });
+    venue.poll(&[], WALL_NS + 2);
+    io.with(|s| s.create_answers = vec![TossSend::Accepted("ord-exit".to_string())]);
+    assert!(matches!(
+        venue.submit(&exit, WALL_NS + 3),
+        BrokerSubmitOutcome::Accepted { .. }
+    ));
+
+    // A system BUY and a person's BUY: refused, neither cancelled.
+    working_buy(
+        &mut venue,
+        &io,
+        "t-buy-system-2",
+        "ord-2",
+        OrderOrigin::Auto,
+        52,
+    );
+    working_buy(
+        &mut venue,
+        &io,
+        "t-buy-person-2",
+        "ord-3",
+        OrderOrigin::Human,
+        53,
+    );
+    let both = person_sell("t-exit-beside-both", "lot-1", 5, 54);
+    venue.note_origin(both.intent_id(), OrderOrigin::Human);
+    let why = refused_beside_a_kept_buy(venue.submit(&both, WALL_NS + 4));
+    assert!(
+        why.contains("t-buy-person-2") && !why.contains("t-buy-system-2"),
+        "{why}"
+    );
+    assert_eq!(io.with(|s| s.cancels.len()), 1, "nothing more cancelled");
+}
+
+/// Safety audit #6 LOW-2: a take-profit touch order never cancels a `BUY` —
+/// not even the system's. Management never sends one beside a working `BUY`;
+/// found so anyway, it is refused under `OPPOSITE_BUY_KEPT`, and nothing is
+/// cancelled or sent.
+#[test]
+fn a_take_profit_touch_order_never_cancels_a_buy() {
+    use stock_host::execution::toss_venue::OrderOrigin;
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    working_buy(
+        &mut venue,
+        &io,
+        "t-buy-beside-tp",
+        "ord-1",
+        OrderOrigin::Auto,
+        60,
+    );
+    let sent = io.with(|s| s.creates.len());
+    let touch = touch_order("lot-1", 5, 61);
+    venue.note_origin(touch.intent_id(), OrderOrigin::Human);
+    let why = refused_beside_a_kept_buy(venue.submit(&touch, WALL_NS + 1));
+    assert!(why.contains("t-buy-beside-tp"), "{why}");
+    assert!(io.with(|s| s.cancels.is_empty()), "nothing cancelled");
+    assert_eq!(io.with(|s| s.creates.len()), sent, "nothing sent");
+}
+
 /// One day, ns.
 const DAY_NS: i64 = 86_400 * 1_000_000_000;
 /// 2026-09-20 00:00 UTC, a wall instant the expiry dates are judged from.

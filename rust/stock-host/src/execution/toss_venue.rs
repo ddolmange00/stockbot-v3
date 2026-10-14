@@ -190,6 +190,14 @@ pub const OPPOSITE_PENDING_ORDER_EXISTS: &str = "opposite-pending-order-exists";
 /// The prefix of an escalation for a `SELL` Toss refused while a `BUY` of the
 /// account worked on the symbol (safety audit CRIT-4).
 pub const OPPOSITE_ORDER_PENDING: &str = "OPPOSITE_ORDER_PENDING";
+/// The code of a `SELL` this venue did not send because a `BUY` it must not
+/// cancel works on the symbol (safety audit #6 LOW-2, `STAGE-BOUNDARIES.md`
+/// §9-3): a person's `REDUCE` / `EXIT` beside a `BUY` a person placed (or one
+/// whose plan states no origin) — a person's order never cancels another
+/// order — or a person's take-profit touch order beside any `BUY`. Refused
+/// under [`BrokerRefusal::OppositeOrderPending`], the refusal Toss itself
+/// answers there (`409`), its message naming the `BUY`; nothing is sent.
+pub const OPPOSITE_BUY_KEPT: &str = "OPPOSITE_BUY_KEPT";
 /// Toss's `error.code` of an order over its per-order maximum (`422`; spec,
 /// `OrderModifyRequest.confirmHighValueOrder`: "30억원 이상의 주문은 본 플래그와
 /// 무관하게 `422 max-order-amount-exceeded`").
@@ -3435,20 +3443,35 @@ impl BrokerAdapter for TossLiveVenue {
             return BrokerSubmitOutcome::NotSent { reason };
         }
         // CRIT-4: Toss refuses a SELL while a BUY of the account works on the
-        // symbol. The account's own working BUYs there are cancelled first and
-        // the SELL waits, proven unsent (`Withdrawn`), until their rows say
-        // they ended — the protective exit is never refused for a BUY that
-        // could have been cancelled.
-        if order.side() == Side::Sell
-            && let Some(reason) = self.clear_working_buys(order, now_ns)
-        {
-            self.unsent
-                .entry(order.intent_id().to_string())
-                .or_insert(now_ns);
-            self.sell_withheld
-                .entry(order.intent_id().to_string())
-                .or_insert_with(|| (order.instrument_id().as_str().to_string(), now_ns));
-            return BrokerSubmitOutcome::Withdrawn { reason };
+        // symbol. The working BUYs there this SELL may cancel are cancelled
+        // first and the SELL waits, proven unsent (`Withdrawn`), until their
+        // rows say they ended — the system's protective exit is never refused
+        // for a BUY that could have been cancelled. A person's SELL never
+        // cancels a BUY a person placed, and a take-profit touch order no BUY
+        // at all (safety audit #6 LOW-2, §9-3): beside one, the SELL is not
+        // sent and says which BUY holds it.
+        if order.side() == Side::Sell {
+            match self.clear_working_buys(order, now_ns) {
+                SellGate::Clear => {}
+                SellGate::Wait(reason) => {
+                    self.unsent
+                        .entry(order.intent_id().to_string())
+                        .or_insert(now_ns);
+                    self.sell_withheld
+                        .entry(order.intent_id().to_string())
+                        .or_insert_with(|| (order.instrument_id().as_str().to_string(), now_ns));
+                    return BrokerSubmitOutcome::Withdrawn { reason };
+                }
+                SellGate::Refuse(why) => {
+                    self.unsent.remove(order.intent_id());
+                    self.sell_withheld.remove(order.intent_id());
+                    return BrokerSubmitOutcome::Refused {
+                        refusal: BrokerRefusal::OppositeOrderPending,
+                        code: OPPOSITE_BUY_KEPT.to_string(),
+                        msg: why,
+                    };
+                }
+            }
         }
         self.sell_withheld.remove(order.intent_id());
         // CRIT-1 / CRIT-4: the symbol's backup conditional is reduced to what
@@ -3528,21 +3551,26 @@ impl BrokerAdapter for TossLiveVenue {
             },
             // CRIT-4: a BUY worked on the symbol after all (one the venue did
             // not know, or a race): never a silent reject — its own class, an
-            // operator told, the account's BUYs there cancelled for the next
-            // exit, which goes as a new intent.
+            // operator told, the BUYs there this SELL may cancel (audit #6
+            // LOW-2) cancelled for the next exit, which goes as a new intent.
             TossSend::Refused {
                 status: 409,
                 code,
                 message,
             } if code == OPPOSITE_PENDING_ORDER_EXISTS => {
                 if order.side() == Side::Sell {
-                    let _ = self.clear_working_buys(order, now_ns);
+                    let buys = match self.clear_working_buys(order, now_ns) {
+                        SellGate::Refuse(why) => format!("nothing is cancelled for it: {why}"),
+                        SellGate::Clear | SellGate::Wait(_) => {
+                            "the account's BUYs there this SELL may cancel are being cancelled"
+                                .to_string()
+                        }
+                    };
                     self.escalate(
                         order.intent_id(),
                         &format!(
                             "{OPPOSITE_ORDER_PENDING}: Toss refused the SELL of {} while a BUY \
-                             works on it - the account's BUYs there are being cancelled; the \
-                             exit must go again as a new intent",
+                             works on it - {buys}; the exit must go again as a new intent",
                             order.instrument_id().as_str()
                         ),
                     );
@@ -3642,14 +3670,64 @@ impl BrokerAdapter for TossLiveVenue {
     }
 }
 
+/// Whose `SELL` it is, as far as the account's `BUY`s working on its symbol
+/// go (safety audit #6 LOW-2, `STAGE-BOUNDARIES.md` §9-3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Seller {
+    /// The system's own — a protective exit above all — or one whose plan
+    /// states no origin: every working `BUY` there is cancelled first
+    /// (CRIT-4).
+    System,
+    /// A person's `REDUCE` / `EXIT`: a person's order never cancels another
+    /// order. Only a system `BUY` — which the runtime holds beside a person's
+    /// sell (`HUMAN_SELL_RESTING`) — is cancelled for it; a `BUY` a person
+    /// placed, or one whose plan states no origin, holds it back unsent.
+    Person,
+    /// A person's take-profit touch order (`pm:<lot>:HUMAN_TP:<ns>`): it
+    /// cancels no `BUY` at all — management never sends it beside one.
+    TakeProfit,
+}
+
+/// What the account's `BUY`s working on a `SELL`'s symbol ask of it now
+/// (`TossLiveVenue::clear_working_buys`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SellGate {
+    /// None works there: the `SELL` may go.
+    Clear,
+    /// Only `BUY`s this `SELL` may cancel work there: each is asked to cancel
+    /// once, and the `SELL` waits for their rows (`Withdrawn`) — why.
+    Wait(String),
+    /// A `BUY` this `SELL` must not cancel works there: the `SELL` is not sent
+    /// ([`OPPOSITE_BUY_KEPT`]) and nothing is cancelled for it — why, naming
+    /// that `BUY`.
+    Refuse(String),
+}
+
 impl TossLiveVenue {
-    /// The account's BUYs working at the broker on `sell`'s instrument (CRIT-4):
-    /// each asked to cancel once — its row then ends it in execd's book
-    /// ([`TossLiveVenue::check_working`], a seal without a cancel episode of
-    /// the runner's). `Some(why)` while any of them still works; `None` once
-    /// none does. A BUY whose create is UNKNOWN (no order id) cannot be
-    /// cancelled and does not hold the SELL: Toss's own refusal answers then.
-    fn clear_working_buys(&mut self, sell: &OrderIntent, now_ns: i64) -> Option<String> {
+    /// Whose `SELL` `sell` is ([`Seller`]): a take-profit touch order by its
+    /// intent's spelling (`composition::manage::is_take_profit_intent`), a
+    /// person's by its plan's origin as noted ([`OrderOrigin::Human`]), the
+    /// system's otherwise.
+    fn seller(&self, sell: &OrderIntent) -> Seller {
+        if crate::composition::manage::is_take_profit_intent(sell.intent_id()) {
+            Seller::TakeProfit
+        } else if self.origins.get(sell.intent_id()) == Some(&OrderOrigin::Human) {
+            Seller::Person
+        } else {
+            Seller::System
+        }
+    }
+
+    /// The account's BUYs working at the broker on `sell`'s instrument
+    /// (CRIT-4), judged by who sells ([`Seller`], safety audit #6 LOW-2). The
+    /// ones the `SELL` may cancel are each asked to cancel once — its row then
+    /// ends it in execd's book ([`TossLiveVenue::check_working`], a seal
+    /// without a cancel episode of the runner's) — and the `SELL` waits while
+    /// any works ([`SellGate::Wait`]); one it must not cancel refuses it, and
+    /// then nothing is cancelled ([`SellGate::Refuse`]). A BUY whose create is
+    /// UNKNOWN (no order id) cannot be cancelled and does not hold the SELL:
+    /// Toss's own refusal answers then.
+    fn clear_working_buys(&mut self, sell: &OrderIntent, now_ns: i64) -> SellGate {
         let working: Vec<(String, String)> = self
             .working_buys()
             .into_iter()
@@ -3662,13 +3740,46 @@ impl TossLiveVenue {
             })
             .collect();
         if working.is_empty() {
-            return None;
+            return SellGate::Clear;
         }
-        self.cancel_buys_once(&working, now_ns);
-        Some(format!(
+        let seller = self.seller(sell);
+        let (cancellable, kept): (Vec<(String, String)>, Vec<(String, String)>) =
+            working.into_iter().partition(|(intent, _)| match seller {
+                Seller::System => true,
+                Seller::Person => self.origins.get(intent) == Some(&OrderOrigin::Auto),
+                Seller::TakeProfit => false,
+            });
+        if !kept.is_empty() {
+            let named = kept
+                .iter()
+                .map(|(intent, order_id)| {
+                    let origin = match self.origins.get(intent) {
+                        Some(OrderOrigin::Human) => "a person's",
+                        Some(OrderOrigin::Auto) => "the system's",
+                        Some(OrderOrigin::Unstated) | None => "its origin unstated",
+                    };
+                    format!("{intent} (toss:{order_id}, {origin})")
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let rule = match seller {
+                Seller::TakeProfit => "a take-profit touch order never cancels a BUY",
+                Seller::Person | Seller::System => {
+                    "a person's SELL never cancels a BUY a person placed or one of unstated \
+                     origin (§9-3)"
+                }
+            };
+            return SellGate::Refuse(format!(
+                "{rule}: BUY {named} works on {} - nothing was sent and nothing cancelled; the \
+                 SELL may go once that BUY has ended",
+                sell.instrument_id().as_str()
+            ));
+        }
+        self.cancel_buys_once(&cancellable, now_ns);
+        SellGate::Wait(format!(
             "{} BUY order(s) of the account work on {}: cancelled first, the SELL waits for \
              their rows (CRIT-4)",
-            working.len(),
+            cancellable.len(),
             sell.instrument_id().as_str()
         ))
     }
