@@ -663,7 +663,9 @@ fn the_symbol_master_dataset_is_registered() {
             // RPT-N1: the full financial statements.
             "statements",
             // RPT-N1: the SEC XBRL facts the US statements are made from.
-            "sec_facts"
+            "sec_facts",
+            // RPT-N3: the analysts' consensus.
+            "consensus"
         ]
     );
     schema::check_schema_version("symbol_master", schema::SYMBOL_MASTER_V1)

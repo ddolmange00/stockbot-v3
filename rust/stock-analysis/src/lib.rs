@@ -29,6 +29,7 @@ pub mod bars;
 pub mod capture;
 pub mod charts;
 pub mod compute;
+pub mod consensus;
 pub mod core_screen;
 pub mod daily_view;
 pub mod deep;
