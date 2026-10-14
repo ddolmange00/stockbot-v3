@@ -13,7 +13,9 @@ use stock_judge::machines::{Ladder, RungState};
 use stock_judge::{Action, Machine, Outcome, decide_batch};
 use stock_position::{PositionPhase, RungKind, RungStatus};
 
-use super::super::{CancelReason, ManageError, ManagedLot, PmPackage};
+use super::super::{
+    CancelReason, ENTRY_UNFILLED_CANCEL_NS, InstrumentGates, ManageError, ManagedLot, PmPackage,
+};
 use super::{Family, Judgment, Number, StateArm, Truth, matrix, truth};
 
 /// Which rung a subject is.
@@ -25,12 +27,26 @@ pub(super) enum RungRef {
     Entry,
 }
 
+/// What an event judges a lot's rungs with beyond the lot.
+#[derive(Clone, Copy)]
+pub(super) struct RungScope<'a> {
+    /// The lot's package, when the event judges with it (a drain does not: its cancels need
+    /// none).
+    pub(super) package: Option<&'a PmPackage>,
+    /// The instrument's gates, when the event reads them (the clock's withdrawals).
+    pub(super) instrument: Option<&'a InstrumentGates>,
+    /// The regular session's add window is open (`add_window_open`), when the event reads it.
+    pub(super) add_window: Option<bool>,
+    /// The decision instant.
+    pub(super) now: i64,
+}
+
 /// One rung of one lot judged on one event.
 pub(in crate::composition::manage) struct RungCtx<'a> {
     /// The lot.
     pub(super) lot: &'a ManagedLot,
-    /// Its package, when the event judges with it (a drain does not: its cancels need none).
-    package: Option<&'a PmPackage>,
+    /// What the event judges with.
+    scope: RungScope<'a>,
     /// The rung.
     pub(super) rung: RungRef,
     /// A plan rung's kind; `None` for the entry.
@@ -62,10 +78,10 @@ pub(super) const fn rung_state(status: RungStatus) -> RungState {
 }
 
 /// The rungs of `lot`'s plan in plan order, then its entry order, as subjects with their states,
-/// judged with `package`.
+/// judged with `scope`.
 pub(super) fn rungs<'a>(
     lot: &'a ManagedLot,
-    package: Option<&'a PmPackage>,
+    scope: RungScope<'a>,
 ) -> Vec<(RungCtx<'a>, RungState)> {
     let plan = lot
         .state
@@ -77,7 +93,7 @@ pub(super) fn rungs<'a>(
             (
                 RungCtx {
                     lot,
-                    package,
+                    scope,
                     rung: RungRef::Plan(index),
                     kind: Some(rung.kind()),
                 },
@@ -88,7 +104,7 @@ pub(super) fn rungs<'a>(
         (
             RungCtx {
                 lot,
-                package,
+                scope,
                 rung: RungRef::Entry,
                 kind: None,
             },
@@ -110,19 +126,18 @@ pub(super) struct RungActions {
     pub(super) actions: Vec<Action>,
 }
 
-/// The ladder machine on `event` over `lot`'s rungs (`rungs`, judged with `package`) and `sources`
+/// The ladder machine on `event` over `lot`'s rungs (`rungs`, judged with `scope`) and `sources`
 /// (the event's lanes): each rung a row acts on, with its actions, in plan order then the entry.
-/// The ladder's rows read nothing unknown (the rungs' kinds and states, the lot's books, the
-/// package's axis): a rung left undecided refuses the call.
+/// A rung its rows leave undecided refuses the call.
 pub(super) fn ladder_on(
     judgment: &Judgment,
     lot: &ManagedLot,
-    package: Option<&PmPackage>,
+    scope: RungScope<'_>,
     event: &'static str,
     sources: Sources,
-    now: i64,
 ) -> Result<Vec<RungActions>, ManageError> {
-    let (contexts, states): (Vec<RungCtx<'_>>, Vec<_>) = rungs(lot, package).into_iter().unzip();
+    let now = scope.now;
+    let (contexts, states): (Vec<RungCtx<'_>>, Vec<_>) = rungs(lot, scope).into_iter().unzip();
     if contexts.is_empty() {
         return Ok(Vec::new());
     }
@@ -177,9 +192,35 @@ impl Family for RungCtx<'_> {
             // ── the rung ──
             "rung_is_leg" => truth(|c, _| Ok(c.kind == Some(RungKind::Ladder))),
             "rung_is_main" => truth(|c, _| Ok(c.kind == Some(RungKind::Main))),
+            "rung_is_pyramid" => truth(|c, _| Ok(c.kind == Some(RungKind::Pyramid))),
+            "rung_is_entry" => truth(|c, _| Ok(c.rung == RungRef::Entry)),
+            // WP8: a trigger entry (the entry, the main) still unfilled its window after it went
+            // out.
+            "entry_unfilled_window_passed" => truth(|c, _| {
+                Ok(c.intent().is_some_and(|intent| {
+                    c.lot
+                        .memory
+                        .trigger_entries
+                        .get(&intent)
+                        .is_some_and(|sent| {
+                            c.scope.now.saturating_sub(*sent) >= ENTRY_UNFILLED_CANCEL_NS
+                        })
+                }))
+            }),
+            // ── the instrument and the session ──
+            "warn_freeze" => truth(|c, _| {
+                Ok(c.scope
+                    .instrument
+                    .ok_or_else(|| input_missing("instrument"))?
+                    .warn_freeze)
+            }),
+            "add_window_open" => {
+                truth(|c, _| c.scope.add_window.ok_or_else(|| input_missing("calendar")))
+            }
             // ── the lot ──
             "x_model" => truth(|c, _| {
-                Ok(c.package
+                Ok(c.scope
+                    .package
                     .ok_or_else(|| input_missing("package"))?
                     .invalidation
                     .is_some())

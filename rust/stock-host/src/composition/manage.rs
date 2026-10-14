@@ -3802,23 +3802,28 @@ impl ManageRuntime {
             })
             .map(|lot| lot.position_id.clone())
             .collect();
-        // The resting buys that may no longer wait (module doc, "Withdrawals").
+        // The resting buys that may no longer wait (module doc, "Withdrawals"; `judge::withdraw`):
+        // the lots with a working buy.
         let window = add_window_open(calendar, now);
-        let withdrawals: Vec<(String, Vec<(String, CancelReason)>)> = self
+        let working = |status: RungStatus| status == RungStatus::Working;
+        let withdrawing: Vec<String> = self
             .book
             .lots
             .values()
-            .filter(|lot| lot.market() == market)
-            .filter_map(|lot| {
-                let instrument = gates
-                    .accounts
-                    .get(lot.account.account_id())
-                    .and_then(|account| account.instruments.get(lot.instrument()))
-                    .copied()
-                    .unwrap_or(InstrumentGates::UNKNOWN);
-                let orders = resting_withdrawals(lot, &instrument, window, now);
-                (!orders.is_empty()).then(|| (lot.position_id.clone(), orders))
+            .filter(|lot| {
+                lot.market() == market
+                    && (lot
+                        .state
+                        .entry()
+                        .is_some_and(|entry| working(entry.status()))
+                        || lot
+                            .state
+                            .ladder()
+                            .rungs()
+                            .iter()
+                            .any(|rung| working(rung.status())))
             })
+            .map(|lot| lot.position_id.clone())
             .collect();
         let what = format!("CLOCK at {now}");
         self.run(seq, Some(at.decision_at_ns()), |work| {
@@ -3834,9 +3839,9 @@ impl ManageRuntime {
                 work.put(lot);
                 result?;
             }
-            for (id, orders) in &withdrawals {
+            for id in &withdrawing {
                 let mut lot = work.take(id)?;
-                let result = withdraw(work, &mut lot, orders);
+                let result = judge::withdraw_tick(work, &mut lot, gates, window, now);
                 work.put(lot);
                 result?;
             }
@@ -11452,83 +11457,6 @@ fn withdraw_losing_add(
         return Ok(());
     }
     withdraw_working_adds(work, lot, CancelReason::AddOutOfProfit)
-}
-
-/// The resting buys of `lot` the clock withdraws now, each with its reason
-/// (module doc, "Withdrawals"): the lot's own entry and the main entry before
-/// the closing call auction or in a VI call in force, a working ⑥.5 add
-/// before the closing call or while the VI state is not clear, and every
-/// working rung — a ladder leg, the main entry, a ⑥.5 add — under a §7-1c
-/// warn filing.
-fn resting_withdrawals(
-    lot: &ManagedLot,
-    instrument: &InstrumentGates,
-    window: bool,
-    now: i64,
-) -> Vec<(String, CancelReason)> {
-    let vi_held = vi_hold(instrument.vi, now).is_some();
-    // An entry leaves for a call that would fill it: the closing call (C2),
-    // a VI in force (C3) — not the resume minute nor an unknown state, which
-    // hold new sends only.
-    let entry_reason = if !window {
-        Some(CancelReason::EntryWindowClosed)
-    } else if matches!(instrument.vi, ViState::Active) {
-        Some(CancelReason::EntryViHalt)
-    } else {
-        None
-    };
-    // WP8: a trigger entry still unfilled its window after it went out.
-    let unfilled = |intent: &str| {
-        lot.memory
-            .trigger_entries
-            .get(intent)
-            .is_some_and(|sent| now.saturating_sub(*sent) >= ENTRY_UNFILLED_CANCEL_NS)
-            .then_some(CancelReason::EntryUnfilledCancelled)
-    };
-    let entry = lot
-        .state
-        .entry()
-        .filter(|entry| entry.status() == RungStatus::Working)
-        .and_then(|entry| {
-            let intent = entry.order_id().as_str().to_owned();
-            entry_reason
-                .or_else(|| unfilled(&intent))
-                .map(|reason| (intent, reason))
-        });
-    let rungs = lot
-        .state
-        .ladder()
-        .rungs()
-        .iter()
-        .filter(|rung| rung.status() == RungStatus::Working)
-        .filter_map(|rung| {
-            let reason = match rung.kind() {
-                _ if instrument.warn_freeze => CancelReason::DisclosureWarnFreeze,
-                RungKind::Pyramid if !window => CancelReason::AddWindowClosed,
-                RungKind::Pyramid if vi_held => CancelReason::AddViHalt,
-                RungKind::Main => entry_reason.or_else(|| {
-                    rung.order()
-                        .and_then(|order| unfilled(order.order_id().as_str()))
-                })?,
-                RungKind::Ladder if !window => CancelReason::LegWindowClosed,
-                _ => return None,
-            };
-            rung.order()
-                .map(|order| (order.order_id().as_str().to_owned(), reason))
-        });
-    entry.into_iter().chain(rungs).collect()
-}
-
-/// Asks each of `orders` of `lot` to cancel under its reason.
-fn withdraw(
-    work: &mut Work<'_>,
-    lot: &mut ManagedLot,
-    orders: &[(String, CancelReason)],
-) -> Result<(), ManageError> {
-    for (intent, reason) in orders {
-        want_cancel(work, lot, intent, *reason)?;
-    }
-    Ok(())
 }
 
 /// A statistic as a tape number: six decimals, rounded half away from zero.

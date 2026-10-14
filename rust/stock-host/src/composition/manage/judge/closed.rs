@@ -26,7 +26,7 @@ use super::effect::{self, Feed, Issuer, Sell, Under};
 use super::lot::LotCtx;
 use super::memory::{exit_state, rearm_state, set_exit_state, set_rearm_state};
 use super::request::{SellClass, SellOrigin, SellRequest};
-use super::rung::{RungRef, ladder_on};
+use super::rung::{RungRef, RungScope, ladder_on};
 use super::{LotLanes, hold_unjudged, lot_sources, matrix};
 
 const EVENT: &str = "candidate_closed";
@@ -120,7 +120,13 @@ pub(in crate::composition::manage) fn closed_tick(
         // The ladder: one subject per rung, its write-offs its own.
         let sources = lot_sources(judgment, Ladder::ID, EVENT, &lanes, calendar, now)?;
         let mut discards = Vec::new();
-        for acted in ladder_on(judgment, lot, Some(package), EVENT, sources, now)? {
+        let scope = RungScope {
+            package: Some(package),
+            instrument: None,
+            add_window: None,
+            now,
+        };
+        for acted in ladder_on(judgment, lot, scope, EVENT, sources)? {
             for action in &acted.actions {
                 match (action.verb, acted.rung) {
                     (Verb::DiscardRung, RungRef::Plan(index)) => discards.push(index),

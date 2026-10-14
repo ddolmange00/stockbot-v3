@@ -9,7 +9,7 @@ use stock_judge::{Machine, Verb};
 
 use super::super::{ManageError, ManagedLot, Work, want_cancel};
 use super::lanes_unread;
-use super::rung::{cancel_reason, ladder_on};
+use super::rung::{RungScope, cancel_reason, ladder_on};
 
 const EVENT: &str = "drain";
 
@@ -22,7 +22,13 @@ pub(in crate::composition::manage) fn drain_tick(
     let judgment = work.judgment;
     let sources = lanes_unread(judgment, Ladder::ID, EVENT)?;
     let mut cancels = Vec::new();
-    for acted in ladder_on(judgment, lot, None, EVENT, sources, now)? {
+    let scope = RungScope {
+        package: None,
+        instrument: None,
+        add_window: None,
+        now,
+    };
+    for acted in ladder_on(judgment, lot, scope, EVENT, sources)? {
         for action in &acted.actions {
             match action.verb {
                 Verb::Cancel => {
