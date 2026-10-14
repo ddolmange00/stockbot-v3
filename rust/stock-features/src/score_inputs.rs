@@ -57,14 +57,17 @@
 //! is read on completed sessions — the stock that has led its sector, the swing reading of
 //! "섹터 대장".
 
+use chrono::NaiveDate;
 use stock_data::bar::{Bar, to_f64};
-use stock_data::intraday_levels::session_vwap;
+use stock_data::calendar::{local_datetime, market_tz};
+use stock_data::intraday_levels::{rvol_time_of_day, session_vwap};
 use stock_data::screen::patterns::bases_v2;
 use stock_data::screen::pyf::ohlcv_of;
 use stock_data::structure::level_engine::hold_score;
 use stock_data::structure::swings::{
     PivotTimeframe, SwingKind, detect_confirmed_swings, pivot_params,
 };
+use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
 use stock_domain::quality::Quality;
 use stock_strategy::playbook::score::{
@@ -75,10 +78,13 @@ use stock_strategy::playbook::score::{
 };
 use stock_strategy::policy_params::PPM;
 
+use crate::regular_sessions::BASELINE_SESSIONS;
 use crate::score_geometry::{
     NO_BAND_ABOVE, NO_BAND_AT_E, ZoneBand, hh_hl, next_resistance_r, tiers_alignment_rank, zone_at,
 };
-use crate::sources::{BookDepth, FactSnapshot, RankState, RankUnknown, RankView, SessionFlow};
+use crate::sources::{
+    BookDepth, FactSnapshot, RankState, RankUnknown, RankView, SessionFlow, TodBaseline,
+};
 
 /// Rule version of this module (bump on any change of a definition or a window).
 pub const SCORE_INPUTS_RULE: &str = "score-inputs.2026-10-13.4";
@@ -986,6 +992,118 @@ pub fn draft_bands(
     }
 }
 
+// ── the time-of-day RVOL (FEAT-SCORE-READINGS ③) ─────────────────────────────────────────────
+
+/// The session's accumulation fact (the host's `derive::SESSION_ACTIVITY`).
+pub const SESSION_ACTIVITY_FACT: &str = "SESSION.ACTIVITY";
+/// `SESSION.ACTIVITY`'s regular volume so far (the host's `derive::SESSION_VOLUME`).
+pub const SESSION_VOLUME: &str = "session_volume";
+/// `SESSION.ACTIVITY`'s session start (the host's `derive::SESSION_START_NS`).
+pub const SESSION_START_NS: &str = "session_start_ns";
+/// The opening minutes in which the time-of-day RVOL states nothing: the opening range's five
+/// minutes (`[U]`, STR-32 §2 ORB width; the host's runner `RVOL_TOD_OPENING_FLOOR_NS`).
+pub const RVOL_TOD_OPENING_FLOOR_NS: i64 = 5 * 60 * 1_000_000_000;
+
+/// `rvol_tod` (STR-32 §0-2; the host's runner `rvol_tod`): the session's regular volume so far —
+/// the instrument's `SESSION.ACTIVITY` fact, read only when its capability is `HEALTHY` and of
+/// the decision's local date — over the mean cumulative regular volume at the same offset of its
+/// newest [`BASELINE_SESSIONS`] known sessions as knowable at the session's regular open
+/// (`session_open` of its date; the host's book answer, [`TodBaseline`], read only when it was
+/// asked at this session, cutoff and offset); `stock_data::intraday_levels::rvol_time_of_day`,
+/// nothing stated in the first [`RVOL_TOD_OPENING_FLOOR_NS`]. A baseline the host did not hand
+/// is `RVOL_TOD_BASELINE_NOT_SUPPLIED`, one asked at another instant
+/// `RVOL_TOD_BASELINE_NOT_AT_INSTANT` — the layer's own causes for its fill.
+pub fn rvol_tod(
+    market: MarketId,
+    instrument: &str,
+    activity: Option<&FactSnapshot>,
+    session_open: impl Fn(NaiveDate) -> Option<i64>,
+    baseline: Option<&TodBaseline>,
+    now_ns: i64,
+) -> Reading {
+    let missing = |code: &'static str, detail: String| -> Reading {
+        Err(Missing {
+            code,
+            value: 1,
+            detail,
+        })
+    };
+    let Some(fact) = activity else {
+        return missing("NO_SESSION_ACTIVITY", format!("{instrument}: no fact"));
+    };
+    if fact.capability_quality != Quality::Healthy {
+        return missing(
+            "SESSION_ACTIVITY_NOT_HEALTHY",
+            format!("{instrument}: {:?}", Some(fact.capability_quality)),
+        );
+    }
+    let (Some(volume), Some(start)) = (
+        fact.values.get(SESSION_VOLUME).copied(),
+        fact.values.get(SESSION_START_NS).copied(),
+    ) else {
+        return missing(
+            "NO_SESSION_ACTIVITY",
+            format!("{instrument}: no {SESSION_VOLUME} / {SESSION_START_NS}"),
+        );
+    };
+    let tz = market_tz(market);
+    let date = local_datetime(start.raw(), tz).date_naive();
+    if date != local_datetime(now_ns, tz).date_naive() {
+        return missing(
+            "NO_SESSION_ACTIVITY",
+            format!("{instrument}: the activity is of {date}"),
+        );
+    }
+    let Some(cutoff) = session_open(date) else {
+        return missing("CALENDAR_UNKNOWN", format!("{date}"));
+    };
+    let elapsed = now_ns.saturating_sub(start.raw());
+    let Some(baseline) = baseline else {
+        return missing(
+            "RVOL_TOD_BASELINE_NOT_SUPPLIED",
+            format!("{instrument}: no baseline of {date} handed"),
+        );
+    };
+    if (baseline.session, baseline.cutoff_ns, baseline.elapsed_ns) != (date, cutoff, elapsed) {
+        return missing(
+            "RVOL_TOD_BASELINE_NOT_AT_INSTANT",
+            format!(
+                "{instrument}: the baseline is of {} as of {} at {} ns, the reading of {date} as \
+                 of {cutoff} at {elapsed} ns",
+                baseline.session, baseline.cutoff_ns, baseline.elapsed_ns
+            ),
+        );
+    }
+    let past = match &baseline.past {
+        Ok(past) => past,
+        Err((code, value, why)) => {
+            return Err(Missing {
+                code: *code,
+                value: *value,
+                detail: why.clone(),
+            });
+        }
+    };
+    match rvol_time_of_day(
+        volume.raw(),
+        past,
+        elapsed,
+        RVOL_TOD_OPENING_FLOOR_NS,
+        BASELINE_SESSIONS,
+    ) {
+        Ok(Some(rvol)) => Ok(to_f64(rvol)),
+        Ok(None) if elapsed < RVOL_TOD_OPENING_FLOOR_NS => missing(
+            "RVOL_TOD_OPENING_FLOOR",
+            format!("{} s into the session", elapsed / 1_000_000_000),
+        ),
+        Ok(None) => missing(
+            "RVOL_TOD_ZERO_BASELINE",
+            format!("no volume at this offset in the {BASELINE_SESSIONS} past sessions"),
+        ),
+        Err(error) => missing("RVOL_TOD_UNREADABLE", error.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1405,5 +1523,113 @@ mod tests {
         assert_eq!(unlisted_rank(&book), 121);
         let readings = intraday_readings("005930", &[], 0, M1_NS, Some(100.0), &book);
         assert_eq!(readings[0], (INTRADAY_RANK, Ok(121.0)));
+    }
+
+    /// `rvol_tod` (the host had no golden): the session's volume over the book's baseline at the
+    /// same offset — 3,000 over twenty sessions of 1,000 is 3.0 — and each cause: a fact below
+    /// `HEALTHY`, an activity of another day, no session that day, the opening five minutes, the
+    /// book's own refusal with its number, and a baseline not handed or asked at another offset.
+    #[test]
+    fn the_time_of_day_rvol_reads_the_books_baseline_at_its_own_offset() {
+        let day = NaiveDate::from_ymd_opt(2026, 10, 5).expect("a date");
+        // 09:00 KST.
+        let open = day
+            .and_hms_opt(0, 0, 0)
+            .expect("midnight UTC")
+            .and_utc()
+            .timestamp_nanos_opt()
+            .expect("ns");
+        let minute = 60 * 1_000_000_000;
+        let activity = |quality, start: i64| {
+            snapshot(
+                quality,
+                &[(SESSION_VOLUME, 3_000, 0), (SESSION_START_NS, start, 0)],
+                &[],
+            )
+        };
+        let healthy = activity(Quality::Healthy, open);
+        let baseline = |elapsed: i64, past| TodBaseline {
+            session: day,
+            cutoff_ns: open,
+            elapsed_ns: elapsed,
+            past,
+        };
+        let at = |fact: &FactSnapshot, baseline: Option<&TodBaseline>, now: i64| {
+            rvol_tod(
+                MarketId::Kr,
+                "KRX:005930",
+                Some(fact),
+                |date| (date == day).then_some(open),
+                baseline,
+                now,
+            )
+        };
+        let twenty = baseline(30 * minute, Ok(vec![1_000; 20]));
+        assert_eq!(at(&healthy, Some(&twenty), open + 30 * minute), Ok(3.0));
+        let code = |reading: Reading| reading.expect_err("no reading").code;
+        assert_eq!(
+            code(at(
+                &activity(Quality::Degraded, open),
+                Some(&twenty),
+                open + 30 * minute
+            )),
+            "SESSION_ACTIVITY_NOT_HEALTHY"
+        );
+        assert_eq!(
+            code(at(
+                &activity(Quality::Healthy, open - 24 * 60 * minute),
+                Some(&twenty),
+                open + 30 * minute
+            )),
+            "NO_SESSION_ACTIVITY"
+        );
+        let early = baseline(2 * minute, Ok(vec![1_000; 20]));
+        assert_eq!(
+            code(at(&healthy, Some(&early), open + 2 * minute)),
+            "RVOL_TOD_OPENING_FLOOR"
+        );
+        let short = baseline(
+            30 * minute,
+            Err((
+                "RVOL_TOD_BASELINE_SHORT",
+                12,
+                "12 known sessions".to_owned(),
+            )),
+        );
+        let refused = at(&healthy, Some(&short), open + 30 * minute).expect_err("short");
+        assert_eq!(
+            (refused.code, refused.value),
+            ("RVOL_TOD_BASELINE_SHORT", 12)
+        );
+        assert_eq!(
+            code(at(&healthy, None, open + 30 * minute)),
+            "RVOL_TOD_BASELINE_NOT_SUPPLIED"
+        );
+        assert_eq!(
+            code(at(&healthy, Some(&twenty), open + 31 * minute)),
+            "RVOL_TOD_BASELINE_NOT_AT_INSTANT"
+        );
+        assert_eq!(
+            code(rvol_tod(
+                MarketId::Kr,
+                "KRX:005930",
+                Some(&healthy),
+                |_| None,
+                Some(&twenty),
+                open + 30 * minute
+            )),
+            "CALENDAR_UNKNOWN"
+        );
+        assert_eq!(
+            code(rvol_tod(
+                MarketId::Kr,
+                "KRX:005930",
+                None,
+                |_| Some(open),
+                None,
+                open
+            )),
+            "NO_SESSION_ACTIVITY"
+        );
     }
 }

@@ -419,6 +419,24 @@ pub enum MarginBalances {
     },
 }
 
+/// The time-of-day baseline the host's regular-session book answered for an instrument
+/// ([`crate::regular_sessions::RegularSessionBook::tod_baseline_on`] as it answers it, de
+/// 2026-10-15): the session, the cutoff and the offset it was asked at — `rvol_tod` reads it only
+/// at its own — and the answer: the past sessions' cumulative regular volumes at that offset on
+/// the session's share count, or `(cause, number, why)` (the book's refusals, and
+/// `RVOL_TOD_SHARE_ACTIONS_UNREADABLE` when the share ledger could not be read).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TodBaseline {
+    /// The session (its market-local date).
+    pub session: NaiveDate,
+    /// The cutoff the book was read as of: the session's regular open.
+    pub cutoff_ns: i64,
+    /// The offset into the session the volumes are at.
+    pub elapsed_ns: i64,
+    /// The book's answer.
+    pub past: Result<Vec<i64>, (&'static str, i64, String)>,
+}
+
 /// What the host's KR flow books answer of an instrument (shapes agreed with de 2026-10-15).
 #[derive(Clone, Debug, PartialEq)]
 pub struct KrFlows {
@@ -457,6 +475,7 @@ pub struct Sources {
     asks: HashMap<(MarketId, String), Price>,
     sector_members: HashMap<MarketId, Arc<Vec<SectorMember>>>,
     kr_flows: HashMap<(MarketId, String), KrFlows>,
+    tod_baselines: HashMap<(MarketId, String), TodBaseline>,
 }
 
 impl Sources {
@@ -618,6 +637,13 @@ impl Sources {
         self.kr_flows.insert((market, instrument.to_owned()), flows);
     }
 
+    /// The time-of-day baseline the host's regular-session book answered for the instrument (its
+    /// session, cutoff and offset with it).
+    pub fn set_tod_baseline(&mut self, market: MarketId, instrument: &str, baseline: TodBaseline) {
+        self.tod_baselines
+            .insert((market, instrument.to_owned()), baseline);
+    }
+
     /// The market's universe as sector heat reads it: each member's atlas sector, cap, change
     /// today, sector-return window and whether a fresh list names it (the host's rows,
     /// `score_inputs::SectorMember`).
@@ -682,6 +708,7 @@ impl Sources {
                 .map(|members| HashMap::from([(market, Arc::clone(members))]))
                 .unwrap_or_default(),
             kr_flows: one(&self.kr_flows, &key),
+            tod_baselines: one(&self.tod_baselines, &key),
         }
     }
 

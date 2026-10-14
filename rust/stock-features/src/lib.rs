@@ -70,8 +70,8 @@ pub use sources::{
     BookDepth, BookFlow, DesignationSource, DisclosureFeed, DisclosureSource, ExtendedMinute,
     ExtendedTape, FactSnapshot, FeatureAnswer, HeldBar, InvestorCell, InvestorFlow, KrFlows,
     MarginBalances, MarginPoint, QuoteObservation, RankLine, RankState, RankUnknown, RankView,
-    SecReceipt, SessionActivity, SessionFlow, Sources, TruthStamp, ViObservation, ViObserved,
-    ViSource,
+    SecReceipt, SessionActivity, SessionFlow, Sources, TodBaseline, TruthStamp, ViObservation,
+    ViObserved, ViSource,
 };
 pub use supply::{
     AsOf, DesignationExplanation, DisclosureExplanation, FeatureError, FeatureLayer,
