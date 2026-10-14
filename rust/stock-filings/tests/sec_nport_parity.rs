@@ -854,3 +854,99 @@ fn the_sector_positioning_sums_the_pythons_rows() {
         "not knowable before its instant"
     );
 }
+
+/// `tests/fixtures/sec_nport/golden/<name>.json`: written when `STOCK_FILINGS_UPDATE_GOLDEN` is
+/// set (scope it to the test's name), compared otherwise.
+fn golden(name: &str, actual: &Value) {
+    let path = fixture("golden").join(format!("{name}.json"));
+    if std::env::var_os("STOCK_FILINGS_UPDATE_GOLDEN").is_some() {
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("golden directory");
+        std::fs::write(
+            &path,
+            serde_json::to_string_pretty(actual).expect("json") + "\n",
+        )
+        .expect("golden written");
+        return;
+    }
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| {
+        panic!(
+            "missing golden {} — run with STOCK_FILINGS_UPDATE_GOLDEN=1 and review it",
+            path.display()
+        )
+    });
+    let expected: Value = serde_json::from_str(&text).expect("golden json");
+    assert_eq!(actual, &expected, "golden {name} differs");
+}
+
+/// The four desk responses' `data` over the fixture lake (the desk's parser fixtures, 84): the
+/// stock holders of AVGO, the fund view of IPYSX, IPYSX × UCAGX, the sector positioning with
+/// AVGO in TECH — each as of the data set's availability.
+#[test]
+fn the_desk_goldens_are_the_models_answers() {
+    let (staged, ..) = staged();
+    let lake = Scratch::new("nport-golden");
+    let revision = release_revision(DATA_SET, "8cf6c45c44fe80feaaaa");
+    commit(&lake.0, &staged, &revision, |_| {});
+    stage_resolution(&staged.db, &staged.holdings).expect("resolution");
+    commit_contributions(&lake.0, DATA_SET, &revision, stamps(), false, |sink| {
+        contributions(&staged.db, DATA_SET, DATA_SET, sink).map(|_| ())
+    })
+    .expect("parts");
+    let at = stamps().available_at_ns;
+    let tickers = |id: &str| -> Option<String> {
+        id.strip_prefix("US-FUND-")
+            .or_else(|| id.strip_prefix("US-"))
+            .map(str::to_string)
+    };
+    let analysis = lake.0.join("analysis");
+    let lakes = Lakes {
+        canonical: &lake.0,
+        analysis: &analysis,
+    };
+    let holders =
+        load_stock_holders(lakes, "US-AVGO", Some("AVGO"), &tickers, at, 100).expect("stock");
+    golden(
+        "stock_holders_avgo",
+        &serde_json::to_value(&holders).expect("json"),
+    );
+    let fund = load_fund_view(&lake.0, "US-FUND-IPYSX", &tickers, at, 25).expect("fund");
+    golden("fund_ipysx", &serde_json::to_value(&fund).expect("json"));
+    let overlap = load_overlap(
+        &lake.0,
+        ("US-FUND-IPYSX", "US-FUND-UCAGX"),
+        &tickers,
+        at,
+        25,
+    )
+    .expect("pair");
+    golden(
+        "fund_overlap_ipysx_ucagx",
+        &serde_json::to_value(&overlap).expect("json"),
+    );
+    let taxonomy = Taxonomy {
+        schema: "atlas_taxonomy.v1".to_string(),
+        version: "test".to_string(),
+        sectors: vec![SectorDecl {
+            id: "TECH".to_string(),
+            name: "정보기술".to_string(),
+            us_sector: Some("Technology".to_string()),
+        }],
+    };
+    let sectors: HashMap<String, String> = [("AVGO".to_string(), "TECH".to_string())].into();
+    let scratch = lake.0.join("scratch");
+    let computation = compute(
+        &SectorInputs {
+            canonical: &lake.0,
+            taxonomy: &taxonomy,
+            sectors: &sectors,
+            tickers: &tickers,
+            scratch: &scratch,
+        },
+        Some(at),
+        1,
+    )
+    .expect("compute")
+    .expect("filings");
+    let flow = stock_analysis::nport_sector::sector_flow(&computation.rows, at);
+    golden("sector_flow", &serde_json::to_value(&flow).expect("json"));
+}

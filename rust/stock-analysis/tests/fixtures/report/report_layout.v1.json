@@ -22,7 +22,7 @@
     "rows": "r-2 … r0 … r+2"
   },
   "keyed_row_id": "the item's own identity (ticker, receipt number, holder), else its ordinal in the order the bundle states",
-  "layout_revision": "report-layout.2026-10-15.1",
+  "layout_revision": "report-layout.2026-10-15.2",
   "period_columns": {
     "ANNUAL": "<YYYY>A reported, then <YYYY>E consensus; oldest first",
     "QUARTERS": "<YYYY>Q<n> reported, then <YYYY>Q<n>E consensus; oldest first"
@@ -1697,6 +1697,69 @@
           },
           "section": "shareholder",
           "title": "기관 보유 (13F)"
+        },
+        {
+          "columns": {
+            "columns": [
+              {
+                "id": "shares",
+                "kind": "shares",
+                "label": "보유 주식 수",
+                "markets": "BOTH"
+              },
+              {
+                "id": "stake",
+                "kind": "pct",
+                "label": "지분율",
+                "markets": "BOTH"
+              },
+              {
+                "id": "change_shares",
+                "kind": "shares",
+                "label": "직전 보고 대비",
+                "markets": "BOTH"
+              },
+              {
+                "id": "weight_in_fund",
+                "kind": "pct",
+                "label": "펀드 내 비중",
+                "markets": "BOTH"
+              },
+              {
+                "id": "value",
+                "kind": "money",
+                "label": "평가액",
+                "markets": "BOTH"
+              },
+              {
+                "id": "status",
+                "kind": "text",
+                "label": "변화",
+                "markets": "BOTH"
+              },
+              {
+                "id": "reported_for",
+                "kind": "date",
+                "label": "보고일",
+                "markets": "BOTH"
+              }
+            ],
+            "kind": "FIXED"
+          },
+          "id": "fund_holders",
+          "inputs": [
+            "nport"
+          ],
+          "kind": null,
+          "markets": "US",
+          "render": "LIST",
+          "rows": {
+            "key": "holder",
+            "kind": "KEYED",
+            "max": 15
+          },
+          "section": "shareholder",
+          "title": "펀드 보유 (N-PORT)"
         }
       ],
       "title": "주주환원·지배구조"
