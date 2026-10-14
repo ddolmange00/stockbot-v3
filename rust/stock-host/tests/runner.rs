@@ -6070,12 +6070,18 @@ impl Rig {
 /// `DAY` buy of [`PERSON_SHARES`] at [`PERSON_LIMIT`] with the stop line
 /// [`PERSON_STOP`], no take-profit, no playbook, open until `expires_at_ns`.
 fn person_entry(rig: &Rig, command: &str, expires_at_ns: i64) {
+    person_entry_on(rig, ACCOUNT, command, expires_at_ns);
+}
+
+/// [`person_entry`] on `account`: the handoff, its receipt and its row all
+/// name it.
+fn person_entry_on(rig: &Rig, account: &str, command: &str, expires_at_ns: i64) {
     use stock_runtime::human::{HumanHandoff, HumanOrder, HumanOrderType, HumanTif};
     use stock_surface::{AccountId, CommandId};
 
     let handoff = HumanHandoff::Entry {
         command_id: CommandId::new(command).expect("command id"),
-        account: AccountId::new(ACCOUNT).expect("account id"),
+        account: AccountId::new(account).expect("account id"),
         instrument_id: INSTRUMENT.to_owned(),
         quantity: fixed(PERSON_SHARES),
         order: HumanOrder {
@@ -6093,13 +6099,13 @@ fn person_entry(rig: &Rig, command: &str, expires_at_ns: i64) {
     let db = rig.db("runtime.sqlite");
     db.execute(
         "INSERT INTO human_runtime_receipts VALUES (?1, ?2, '{}', '{}')",
-        [command, ACCOUNT],
+        [command, account],
     )
     .expect("the receipt");
     db.execute(
         "INSERT INTO human_execution_handoffs (command_id, account_id, handoff_json) \
          VALUES (?1, ?2, ?3)",
-        [command, ACCOUNT, handoff.as_str()],
+        [command, account, handoff.as_str()],
     )
     .expect("the handoff");
 }
@@ -6365,4 +6371,197 @@ fn a_persons_limit_entry_is_placed_in_the_tick_and_its_handoff_resolved_with_it(
         0,
         "the kill issues no order of a person's"
     );
+}
+
+/// Lead 6e 10-15 (the brake split): a person's `NEW_ENTRY` on an account whose
+/// new risk is not ready for a reason that clears by itself — the paper
+/// account, its instrument on its list, with no broker cash stated
+/// (`BROKER_CASH_ABSENT`), not `LIVE_OFF` — is not resolved by a deciding
+/// tick. The tick states what it waits on instead (`human_handoff_waits`:
+/// `HUMAN_ORDER_BLOCKED`, `NEW_RISK_NOT_READY: …`), and a later deciding tick
+/// held back by the same brake restates nothing. The first tick past its TTL,
+/// still waiting, resolves it `REFUSED` with that code and cause — never
+/// `EXPIRY` — on the lot its placing would have opened; the wait is gone and
+/// no order of the person's went out.
+#[test]
+fn a_persons_entry_waits_on_new_risk_not_ready_and_its_ttl_refuses_it_with_that_cause() {
+    use stock_host::composition::human::{HUMAN_ORDER_BLOCKED, NEW_RISK_NOT_READY, entry_position};
+
+    const WAITING: &str = "cmd_person_wait";
+    let expires_at = day(9, 10, 0);
+    // What the paper account's new risk waits on (`paper_cash`), and the
+    // refusal the entry would be.
+    let why = "BROKER_CASH_ABSENT: execd has sent no broker cash for the account";
+    let cause = format!("{NEW_RISK_NOT_READY}: {why}");
+    let waits = |rig: &Rig| -> Vec<(String, String, String, i64, i64)> {
+        let db = rig.db("runtime.sqlite");
+        let mut stmt = db
+            .prepare(
+                "SELECT account_id, code, cause, since_ns, updated_at_ns \
+                 FROM human_handoff_waits WHERE command_id = ?1",
+            )
+            .unwrap();
+        stmt.query_map([WAITING], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+    };
+    let resolutions = |rig: &Rig| {
+        rig.count(&format!(
+            "SELECT count(*) FROM human_handoff_resolutions WHERE command_id = '{WAITING}'"
+        ))
+    };
+    let persons_orders = |rig: &Rig| {
+        rig.count(
+            "SELECT count(*) FROM execution_intents \
+             WHERE instr(intent_id, ':HUMAN_MANUAL@') > 0",
+        )
+    };
+
+    // HUMAN_MANUAL active, and the paper account planned beside the Shadow
+    // one as `Rig::with_paper` plans it; no broker cash is ever stated.
+    let lake = lake();
+    let mut rig = Rig::with_human(&lake.0);
+    rig.runtime()
+        .initialize_execution_account(
+            &paper_key(),
+            Money::new(OPENING, 0).unwrap(),
+            time(day(8, 50, 0)),
+        )
+        .expect("the paper ledger opens");
+    rig.paper = vec![RunnerPaperAccount {
+        key: paper_key(),
+        fees: fees(),
+        tradable: on_the_list(),
+    }];
+    rig.boot(day(8, 55, 0));
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        rig.tick(at);
+    }
+
+    // 09:05, a deciding tick: the paper account's entry waits.
+    let waits_at = day(9, 5, 0);
+    person_entry_on(&rig, PAPER, WAITING, expires_at);
+    rig.reconcile(0, Vec::new(), waits_at - NS / 2);
+    rig.reconcile_account(PAPER, 0, Vec::new(), waits_at - NS / 2);
+    let report = rig.tick(waits_at);
+    assert!(
+        report.refused.is_none(),
+        "{:?}\n{}",
+        report.refused,
+        explain(&rig)
+    );
+    assert!(
+        !report.exits_first && !report.catching_up,
+        "a deciding tick: {report:?}"
+    );
+    assert_eq!(
+        report.paper_not_ready.get(PAPER).map(String::as_str),
+        Some(why),
+        "the paper account's new risk is NOT_READY, and not LIVE_OFF"
+    );
+    assert_eq!(resolutions(&rig), 0, "not resolved: {report:?}");
+    assert_eq!(
+        waits(&rig),
+        [(
+            PAPER.to_owned(),
+            HUMAN_ORDER_BLOCKED.to_owned(),
+            cause.clone(),
+            waits_at,
+            waits_at
+        )],
+        "the tick states what the handoff waits on\n{}",
+        explain(&rig)
+    );
+    let read = rig
+        .runtime()
+        .human_handoff_waits()
+        .expect("the waits are read");
+    assert_eq!(read.len(), 1, "{read:?}");
+    let wait = read.get(WAITING).expect("the service reads the wait");
+    assert_eq!(
+        (wait.code.as_str(), wait.cause.as_str()),
+        (HUMAN_ORDER_BLOCKED, cause.as_str())
+    );
+    assert_eq!(
+        rig.runtime()
+            .unresolved_order_handoffs()
+            .expect("the handoffs are read")
+            .len(),
+        1,
+        "the handoff is still open"
+    );
+    assert_eq!(persons_orders(&rig), 0, "nothing is issued while it waits");
+
+    // 09:08, deciding again under the same brake: nothing restated.
+    let report = rig.tick(day(9, 8, 0));
+    assert!(report.refused.is_none(), "{:?}", report.refused);
+    assert!(!report.exits_first && !report.catching_up, "{report:?}");
+    assert_eq!(resolutions(&rig), 0, "still waiting: {report:?}");
+    assert_eq!(
+        waits(&rig),
+        [(
+            PAPER.to_owned(),
+            HUMAN_ORDER_BLOCKED.to_owned(),
+            cause.clone(),
+            waits_at,
+            waits_at
+        )],
+        "the same brake is not restated"
+    );
+
+    // 09:10:01, past its TTL and still waiting: that brake's refusal.
+    let lapsed_at = day(9, 10, 1);
+    let report = rig.tick(lapsed_at);
+    assert!(
+        report.refused.is_none(),
+        "{:?}\n{}",
+        report.refused,
+        explain(&rig)
+    );
+    let refused = resolved(&rig, WAITING);
+    assert_ne!(refused.resolution, "EXPIRY", "never EXPIRY: {refused:?}");
+    assert_eq!(
+        (
+            refused.account_id.as_str(),
+            refused.resolution.as_str(),
+            refused.cause.as_str(),
+            refused.code.as_deref(),
+            refused.resolved_at_ns
+        ),
+        (
+            PAPER,
+            "REFUSED",
+            cause.as_str(),
+            Some(HUMAN_ORDER_BLOCKED),
+            lapsed_at
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.position_id,
+        entry_position(PAPER, INSTRUMENT, "1.0.0", WAITING, lapsed_at),
+        "the lot its placing would have opened"
+    );
+    assert_eq!(
+        rig.count("SELECT count(*) FROM human_handoff_waits"),
+        0,
+        "a resolved handoff waits on nothing"
+    );
+    assert!(
+        rig.runtime()
+            .human_handoff_waits()
+            .expect("the waits are read")
+            .is_empty()
+    );
+    assert!(
+        rig.runtime()
+            .unresolved_order_handoffs()
+            .expect("the handoffs are read")
+            .is_empty(),
+        "nothing is left to resolve"
+    );
+    assert_eq!(persons_orders(&rig), 0, "the refusal issues nothing");
 }
