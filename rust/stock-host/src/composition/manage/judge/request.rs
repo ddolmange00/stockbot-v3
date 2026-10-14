@@ -1,0 +1,283 @@
+//! A request through the `gate` table (preservation map I: one chain, the request's class
+//! decides which rows apply): a held lot's sell — and, as the S6 slices land, its raise, its add,
+//! an entry. A predicate only another class's rows read answers false for a request of this
+//! one (its rows are guarded by their class atom); a lot's or instrument's own fact answers what
+//! it is. Every arm matches every kind of request, no wildcard: a new kind is answered on purpose.
+
+use std::collections::BTreeMap;
+
+use stock_data::calendar::{MarketCalendar, SessionState};
+use stock_domain::numeric::{Fixed, Qty};
+use stock_execution::ESCALATE_TIER_NS;
+use stock_features::{DecisionPrice, Subject, SubjectAnchors};
+use stock_judge::columns::{input_missing, input_unsupported};
+use stock_position::policies::LotGeometry;
+use stock_position::{PositionPhase, Rule};
+
+use super::super::{
+    AccountGates, Cause, InstrumentGates, ManagedLot, actionable, add_window_open, manage_window,
+    matching_window,
+};
+use super::{Family, Number, StateArm, Truth, number, truth};
+
+/// The class of a sell request (the gate's P, D, R).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SellClass {
+    /// A protective full sell: a stop breach, the deadline fallback, a protective trigger, a
+    /// human protective command.
+    Protective,
+    /// A discretionary `MARKET` full sell.
+    Discretionary,
+    /// A `LIMIT` reduce or a human reduce.
+    Reduce,
+}
+
+/// A sell a lot's machines decided.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SellRequest {
+    /// What decided it.
+    pub(super) cause: Cause,
+    /// Its class.
+    pub(super) class: SellClass,
+    /// A human command's.
+    pub(super) human: bool,
+    /// A reduce's quantity.
+    pub(super) qty: Option<Qty>,
+}
+
+/// What goes through the gate.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Request {
+    /// A held lot's sell.
+    Sell(SellRequest),
+}
+
+/// One request judged at one instant: the lot it is of, the account's and the instrument's
+/// gates, and the facts the effector read for it before the gate (another sell of the
+/// instrument working, the protective backoff still running).
+pub(in crate::composition::manage) struct RequestCtx<'a> {
+    /// The lot.
+    pub(super) lot: &'a ManagedLot,
+    /// The account's gates.
+    pub(super) account: &'a AccountGates,
+    /// The instrument's gates.
+    pub(super) instrument: &'a InstrumentGates,
+    /// The host is draining.
+    pub(super) draining: bool,
+    /// The session at the instant.
+    pub(super) session: Option<SessionState>,
+    /// The market's calendar.
+    pub(super) calendar: &'a dyn MarketCalendar,
+    /// The decision instant.
+    pub(super) now: i64,
+    /// The price the decision read, when it read one.
+    pub(super) price: Option<DecisionPrice>,
+    /// A sell of the lot's account and instrument is working (`Work::sell_working`).
+    pub(super) sell_working: bool,
+    /// The refusal a running protective backoff still holds a sell back for
+    /// (`backoff_holds`, read before the gate: it drops a backoff whose context changed).
+    pub(super) backoff: Option<String>,
+    /// The request.
+    pub(super) request: Request,
+}
+
+impl RequestCtx<'_> {
+    fn sell(&self) -> &SellRequest {
+        match &self.request {
+            Request::Sell(sell) => sell,
+        }
+    }
+
+    /// The durable lot ledger's quantity (`AccountGates::ledger_qty`); a lot not listed has
+    /// nothing the host lets it sell.
+    fn ledger(&self) -> i64 {
+        self.account
+            .ledger_qty
+            .get(self.lot.lot_id.as_str())
+            .map_or(0, |ledger| ledger.raw())
+    }
+}
+
+/// Whether a sell of `cause` decides on the print it read: the stop breach, the closing
+/// judgement's retry, the early exits of a bar. A deadline, a command, a filing, a scenario's
+/// end read none.
+fn reads_print(cause: Cause) -> bool {
+    matches!(
+        cause,
+        Cause::Rule(_)
+            | Cause::ExitByAvgStopLoss
+            | Cause::ExitByAvgTakeProfit
+            | Cause::AnticipatoryStop
+            | Cause::FailedBreakout
+            | Cause::ZoneRejectTakeProfit
+            | Cause::AfterHoursBreach
+    )
+}
+
+/// Whether a protective sell of `cause` answers a stop breach on a print (exit x3, extended e3).
+fn stop_breach(cause: Cause) -> bool {
+    matches!(
+        cause,
+        Cause::Rule(Rule::ProtectiveStop) | Cause::AfterHoursBreach
+    )
+}
+
+impl Family for RequestCtx<'_> {
+    const FEATURES: &'static [&'static str] = &[];
+
+    #[allow(clippy::too_many_lines)]
+    fn supplied(name: &str) -> Option<Truth<Self>> {
+        match name {
+            // ── the request's class ──
+            "class_protective" => truth(|c, _| Ok(c.sell().class == SellClass::Protective)),
+            "class_discretionary" => truth(|c, _| Ok(c.sell().class == SellClass::Discretionary)),
+            "class_reduce" => truth(|c, _| Ok(c.sell().class == SellClass::Reduce)),
+            "class_raise" | "class_add" | "class_pyramid" | "class_entry" | "class_starter" => {
+                truth(|c, _| match &c.request {
+                    Request::Sell(_) => Ok(false),
+                })
+            }
+            "request_human" => truth(|c, _| Ok(c.sell().human)),
+            "request_extended" => truth(|c, _| match &c.request {
+                Request::Sell(_) => Ok(false),
+            }),
+            "request_stop_breach" => truth(|c, _| Ok(stop_breach(c.sell().cause))),
+            // ── the lot ──
+            "contradicted" => truth(|c, _| Ok(c.lot.memory.contradicted)),
+            "unknown_recovery" => {
+                truth(|c, _| Ok(c.lot.state.phase() == PositionPhase::UnknownRecovery))
+            }
+            "lot_exiting" => truth(|c, _| Ok(c.lot.state.phase() == PositionPhase::Exiting)),
+            "x_exit_decided" => truth(|c, _| Ok(c.lot.memory.x_exit.is_some())),
+            "sell_working" => truth(|c, _| Ok(c.sell_working)),
+            "reissue_backoff_holds" => truth(|c, _| Ok(c.backoff.is_some())),
+            "sell_ceiling_zero" => truth(|c, _| {
+                Ok(c.account
+                    .sell_ceilings
+                    .get(c.lot.lot_id.as_str())
+                    .is_some_and(|ceiling| ceiling.raw() <= 0))
+            }),
+            "ledger_lt_qty" => truth(|c, _| Ok(c.lot.state.qty().raw() > c.ledger())),
+            "ledger_le_zero" => truth(|c, _| Ok(c.lot.state.qty().raw() > 0 && c.ledger() <= 0)),
+            "reduce_qty_gt_ledger" => {
+                truth(|c, _| Ok(c.sell().qty.is_some_and(|qty| qty.raw() > c.ledger())))
+            }
+            "pm_inputs_ready" => truth(|c, _| {
+                let Some(price) = c.price else {
+                    return Err(input_missing("quote"));
+                };
+                LotGeometry::of(
+                    &c.lot.state,
+                    price.price,
+                    c.lot.memory.high_water,
+                    c.lot.memory.risk_anchor,
+                )
+                .map(|geometry| geometry.is_some())
+                .map_err(|_| input_unsupported("quote"))
+            }),
+            "decision_data_actionable" => truth(|c, _| {
+                if !reads_print(c.sell().cause) {
+                    return Ok(true);
+                }
+                Ok(c.price.is_some_and(|price| actionable(price.quality)))
+            }),
+            // ── the session ──
+            "manage_window" => truth(|c, _| Ok(manage_window(c.lot.market(), c.session))),
+            "matching_window" => truth(|c, _| {
+                Ok(matching_window(
+                    c.lot.market(),
+                    c.session,
+                    c.now,
+                    c.calendar,
+                ))
+            }),
+            "ext_order_window" => truth(|c, _| match &c.request {
+                Request::Sell(_) => Ok(false),
+            }),
+            "session_known" => truth(|c, _| Ok(c.session.is_some())),
+            "session_regular" => truth(|c, _| Ok(c.session == Some(SessionState::Regular))),
+            "add_window_open" => truth(|c, _| {
+                Ok(c.session == Some(SessionState::Regular) && add_window_open(c.calendar, c.now))
+            }),
+            // ── the account and the instrument ──
+            "draining" => truth(|c, _| Ok(c.draining)),
+            "new_risk_blocked" => truth(|c, _| Ok(c.account.new_risk_block.is_some())),
+            "replay_mode" | "unquoted_adds" => truth(|c, _| Ok(c.account.unquoted_adds)),
+            "warn_freeze" => truth(|c, _| Ok(c.instrument.warn_freeze)),
+            // ── another class's questions: an add's, an entry's ──
+            "accumulation_plan_unsupported"
+            | "add_limit_off_scale"
+            | "add_live"
+            | "ca_unresolved"
+            | "capital_policy_unsupported"
+            | "disclosure_blocked"
+            | "disclosure_unknown"
+            | "draft_already_ordered"
+            | "draft_expired"
+            | "draft_stale"
+            | "entry_hold_window_open"
+            | "entry_score_below_threshold"
+            | "entry_score_coverage_low"
+            | "entry_size_capital_deny"
+            | "entry_size_data_not_ready"
+            | "entry_size_liquidity_deny"
+            | "entry_size_safety_deny"
+            | "facts_adv_negative"
+            | "facts_market_mismatch"
+            | "facts_missing"
+            | "facts_scale_mismatch"
+            | "instrument_held"
+            | "instrument_working"
+            | "intent_registered"
+            | "kill_scope_engaged"
+            | "lot_kill_engaged"
+            | "paper_not_tradable"
+            | "plan_rungs_open"
+            | "pyramid_cash_short"
+            | "pyramid_size_liquidity"
+            | "pyramid_size_notional_cap"
+            | "refused_today"
+            | "risk_budget_unsupported"
+            | "risk_sizing"
+            | "scenario_has_stop"
+            | "starter_stale"
+            | "unknown_buy" => truth(|c, _| match &c.request {
+                Request::Sell(_) => Ok(false),
+            }),
+            _ => None,
+        }
+    }
+
+    fn state(_name: &str) -> Option<StateArm<Self>> {
+        None
+    }
+
+    fn param(name: &str) -> Option<Number<Self>> {
+        match name {
+            // The market event's age a request stops at, by class (map A1.7): a sell's
+            // 30 minutes (ESCALATE_TIER_NS); new risk's 15 (ENTRY_BLOCK_TIER_NS) with its slice.
+            "market_stale_ns" => number(|c, _| match &c.request {
+                Request::Sell(_) => {
+                    Fixed::new(ESCALATE_TIER_NS, 0).map_err(|_| input_unsupported("market_event"))
+                }
+            }),
+            _ => None,
+        }
+    }
+
+    fn subject(&self) -> Subject {
+        Subject {
+            market: self.lot.market(),
+            instrument: self.lot.instrument().to_owned(),
+            session: None,
+            anchors: SubjectAnchors {
+                first_fill_ns: self.lot.memory.first_fill_ns,
+                stop: self.lot.state.stop(),
+                avg_price: Some(self.lot.state.avg_price()),
+                decision_price: self.price,
+                ..SubjectAnchors::default()
+            },
+            params: BTreeMap::new(),
+        }
+    }
+}
