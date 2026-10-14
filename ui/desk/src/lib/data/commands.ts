@@ -181,8 +181,11 @@ export interface ReceiptHandoff {
   since: string | null;
   /** 주문 없이 로트에 적용(APPLIED — 손절 올림 · 익절선)의 전 · 후 가격(서버가 시장 자릿수로 바꾼 10진, 선이 없었거나 해제면 그쪽 null). */
   moved: { from: string | null; to: string | null } | null;
-  /** 사람의 추가 매수가 늘린 로트의 위험 예산(1R) 전 · 후(de f29b8c378 — 그 PM 링크의 기록). 추가 매수가 아니거나 기록이 없으면 null. */
-  risk_budget: { from: string; to: string } | null;
+  /**
+   * 사람의 추가 매수가 늘린 로트의 위험 예산(1R) 전 · 후(de f29b8c378 — 그 PM 링크의 기록). 산 만큼만 늘어(de 8d380f734) 주문이 덜 사고
+   * 끝났으면 to = 정산된 값(settled), requested = 처음 요청한 값. 추가 매수가 아니거나 기록이 없으면 null.
+   */
+  risk_budget: { from: string; to: string; requested: string | null; settled: boolean } | null;
   updated_at: string | null;
   order: {
     intent_id: string;
@@ -414,7 +417,12 @@ function parseHandoff(value: unknown, path: string): ReceiptHandoff | null {
       const r = opt(o, 'risk_budget');
       if (r === null || r === undefined) return null;
       const ro = obj(r, `${path}.risk_budget`);
-      return { from: str(has(ro, 'from', `${path}.risk_budget`), `${path}.risk_budget.from`), to: str(has(ro, 'to', `${path}.risk_budget`), `${path}.risk_budget.to`) };
+      return {
+        from: str(has(ro, 'from', `${path}.risk_budget`), `${path}.risk_budget.from`),
+        to: str(has(ro, 'to', `${path}.risk_budget`), `${path}.risk_budget.to`),
+        requested: strOrNull(opt(ro, 'requested') ?? null, `${path}.risk_budget.requested`),
+        settled: opt(ro, 'settled') === true,
+      };
     })(),
     order:
       order === null

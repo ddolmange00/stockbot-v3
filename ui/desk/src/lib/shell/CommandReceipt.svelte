@@ -184,7 +184,12 @@
     {@const h = handoffLine(receipt.handoff)}
     {@const budget = receipt.handoff.risk_budget}
     <p class="line" class:refused={h.warn}><span use:tip={h.tip}>러너 — {h.text}</span>{#if receipt.handoff.resolved_at} · {kstStamp(receipt.handoff.resolved_at, now.ms)}{:else if receipt.handoff.since} · {kstStamp(receipt.handoff.since, now.ms)}부터{/if}</p>
-    {#if budget}<p class="line">위험 예산 {budget.from} → {budget.to} — 사람의 추가 매수가 이 로트의 1R 을 늘림</p>{/if}
+    {#if budget}
+      <p class="line">
+        위험 예산 {budget.from} → {budget.to} — 사람의 추가 매수가 이 로트의 1R 을 늘림{#if budget.settled && budget.requested}
+          (요청 {budget.requested} — 사지 못한 수량의 위험은 돌려받음){/if}
+      </p>
+    {/if}
   {/if}
   {#if note && resting}<p class="line note">{note}</p>{/if}
   {#if receipt.door_error}<p class="line refused">전달 — {receipt.door_error}</p>{/if}
