@@ -1611,6 +1611,80 @@ unknown = "skip"
 owner = "de"
 note = "the package allows only some families, the family is not known now and UNRESOLVED is not among them (family_refusal: DATA_NOT_READY family=UNRESOLVED)"
 
+# ── scenario (design appendix E, map F9-F12, E15) ───────────────────────────────
+
+[[predicate]]
+name = "revisable_setup"
+unknown = "skip"
+owner = "de"
+note = "a WATCH or ARMED candidate of a SetupV2 package on a D1 scope (revise_setup / revise_to_support)"
+
+[[predicate]]
+name = "first_revision"
+unknown = "skip"
+owner = "de"
+note = "the scenario is at its first revision (FIRST_SCENARIO_REVISION)"
+
+[[predicate]]
+name = "has_support"
+unknown = "skip"
+owner = "de"
+note = "the scenario is a support scenario (coordinates.support)"
+
+[[predicate]]
+name = "structure_floor_known"
+unknown = "skip"
+owner = "de"
+note = "the scenario's X (structure floor) is known"
+
+[[predicate]]
+name = "after_breakout_now"
+unknown = "skip"
+owner = "8f"
+note = "scan::after_breakout over the D1 bars available now (the pair's setup and timing, E, the detection instant)"
+
+[[predicate]]
+name = "after_breakout_at_ready"
+unknown = "skip"
+owner = "8f"
+note = "scan::after_breakout over the D1 bars ended by the ready instant (anchor ready_ns)"
+
+[[predicate]]
+name = "x_close_broken_since_ready"
+unknown = "skip"
+owner = "8f"
+note = "a completed D1 close since ready under X x (1 - b): setup_entry::x_broken's close leg (anchors x, ready_ns; b = the invalidation model's confirm buffer; no model = not known)"
+
+[[predicate]]
+name = "brkpb_revision_ok"
+unknown = "skip"
+owner = "de"
+note = "setup_scenario_v2 at AfterBreakout answers a PB-BRK-PB scenario (the factory, kept as computation)"
+
+[[predicate]]
+name = "brkpb_revision_refused"
+unknown = "skip"
+owner = "de"
+note = "setup_scenario_v2 at AfterBreakout refuses (any refusal but CalendarUnknown)"
+
+[[predicate]]
+name = "next_support_found"
+unknown = "skip"
+owner = "de"
+note = "next_support_v2 finds the next support band under min(X, the latest close), depth + 1 (the factory)"
+
+[[predicate]]
+name = "next_support_refused"
+unknown = "skip"
+owner = "de"
+note = "next_support_v2 refuses (any refusal but CalendarUnknown)"
+
+[[predicate]]
+name = "trigger_break_first"
+unknown = "skip"
+owner = "8f"
+note = "the trigger lane's latest completed bar closes under the trigger's break line and the bars before it did not, the touch since ready known (scan weakened_link, breakout_geometry)"
+
 # ── level functions (design 7-2) ──────────────────────────────────────────────
 # A level a freeze action names reads its frozen value once frozen (the machine's memory);
 # before that it prices as it does now.
@@ -1654,3 +1728,7 @@ note = "PB-BRK B2: the breakout band floor pivot - ceil(0.5 D1 ATR) - the cushio
 [[level]]
 name = "gap_mid"
 note = "PB-EVT: the gap midpoint (prior close + gap open) / 2 (invalid::gap_midpoint); frozen by invalid.freeze_gap_mid"
+
+[[level]]
+name = "revised_legs"
+note = "D3: a held lot's new E and legs under the band the zone broke, priced by the playbook axis and sized within the remaining risk budget and the instrument's 30 % cap (stock-position LadderRevised checks them again)"

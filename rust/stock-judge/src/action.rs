@@ -2,10 +2,11 @@
 //! arguments it takes, checked when the table loads — a level function the catalogue does not
 //! provide, or a reason code the registry does not hold, refuses the table.
 //!
-//! An action is written `verb` or `verb(arg, …)`. Scenario revisions (`revise.*`) are not
-//! written in rows: `compose` derives them from the zone machine's transitions, so one machine
-//! writes the scenario (design §4). A core invalidation's withdrawal revises nothing today; its
-//! record names the support revision's cause (`SCENARIO_NEXT_SUPPORT`, the effector's detail).
+//! An action is written `verb` or `verb(arg, …)`. Only the scenario machine writes `revise`
+//! (refused in any other table): one writer of the scenario (design §4). The zone machine's
+//! breakout and acted rejections reach it through `compose`, which derives the revision kind
+//! from their transitions. A core invalidation's withdrawal revises nothing today; its record
+//! names the support revision's cause (`SCENARIO_NEXT_SUPPORT`, the effector's detail).
 
 use crate::catalogue::{Catalogue, CodeCatalogue};
 use crate::error::JudgeError;
@@ -79,11 +80,13 @@ pub enum Verb {
     LadderRevise,
     /// Write off the unsent main and ladder rungs.
     LadderDiscardUnsent,
+    /// Revise the scenario, with the kind: the scenario machine's alone (one writer, design §4).
+    Revise,
 }
 
 impl Verb {
     /// Every verb.
-    pub const ALL: [Verb; 22] = [
+    pub const ALL: [Verb; 23] = [
         Verb::RaiseStop,
         Verb::SetX,
         Verb::SellProtective,
@@ -106,6 +109,7 @@ impl Verb {
         Verb::CandidateInvalidate,
         Verb::LadderRevise,
         Verb::LadderDiscardUnsent,
+        Verb::Revise,
     ];
 
     /// The table spelling.
@@ -133,6 +137,7 @@ impl Verb {
             Verb::CandidateInvalidate => "candidate.invalidate",
             Verb::LadderRevise => "ladder.revise",
             Verb::LadderDiscardUnsent => "ladder.discard_unsent",
+            Verb::Revise => "revise",
         }
     }
 
@@ -159,6 +164,9 @@ impl Verb {
             | Verb::CandidateClose => Args::Code,
             Verb::Emit => Args::Observation,
             Verb::Set => Args::MachineState,
+            Verb::Revise => {
+                Args::OneOf(&["BRK_TO_BRK_PB", "NEXT_SUPPORT", "STRENGTHENED", "WEAKENED"])
+            }
         }
     }
 
@@ -207,6 +215,9 @@ impl Action {
             }
         };
         let verb = Verb::named(name).ok_or_else(|| refuse("no such verb"))?;
+        if verb == Verb::Revise && owner != "scenario" {
+            return Err(refuse("only the scenario machine revises the scenario"));
+        }
         if args.iter().any(String::is_empty) {
             return Err(refuse("an argument is empty"));
         }
