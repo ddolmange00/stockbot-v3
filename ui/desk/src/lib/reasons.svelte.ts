@@ -288,7 +288,7 @@ const ARG_LABEL: Readonly<Record<string, string>> = {
  */
 const ARG_VALUE: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   // 진입 관문 동등성 결함이 가리키는 계획기 확인 칸(de plan/gate.rs `Column`, PLAN_GATE_PARITY{check=…}).
-  check: { Truth: '브로커 대조', Disclosure: '공시 차단', Designation: '종목 지정', Event: '시장 사건 나이', Quote: '호가', Vi: '변동성 완화 장치' },
+  check: { Truth: '브로커 대조', Disclosure: '공시 차단', Designation: '종목 지정', Event: '시장 사건 나이', Quote: '호가', Vi: '변동성 완화 장치', Band: '스타터 밴드' },
 };
 
 function valueWord(name: string, value: unknown): string | null {
