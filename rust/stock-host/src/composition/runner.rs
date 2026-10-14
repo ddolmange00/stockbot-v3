@@ -8270,7 +8270,10 @@ impl Runner {
     ///   correction never puts back what the system pulled), one another person's command
     ///   cancels or corrects (`CANCEL_PENDING: …`), or a buy no person's entry or add placed and
     ///   an order no record holds (`ORDER_UNKNOWN: …`) — nothing is cancelled for a replacement
-    ///   that could not be formed.
+    ///   that could not be formed. A buy's correction meets the account's brakes first
+    ///   ([`human_brake`]): one a person must lift — a kill, a pause, a drain, `LIVE_OFF` — refuses
+    ///   it with its code, the order standing; one that clears by itself holds the cancel back,
+    ///   its wait stated, its TTL permitting.
     /// * Asked: followed on the order's record in management — the venue refused the cancel,
     ///   `REFUSED` `MODIFY_CANCEL_REFUSED`, the order's intent the cause (it stands, not asked
     ///   again); filled, `FILL` `MODIFY_FILLED_NO_REPLACE`; rejected, or cancelled before its
@@ -8348,6 +8351,22 @@ impl Runner {
                         report.refuse("human_orders", "HUMAN_ORDER_NOT_READ", &error);
                         return Ok(None);
                     }
+                }
+                // The account's brakes before anything is cancelled (84 10-15): one a person
+                // must lift refuses the correction, the order standing; one that clears by
+                // itself holds its cancel back, its TTL permitting.
+                if let Some((block, waits)) = human_brake(read, &order.instrument_id, now_ns) {
+                    return Ok(Some(if waits {
+                        Placing::Waits(block)
+                    } else {
+                        Placing::Resolved(HumanResolution {
+                            command_id: command_id.as_str().to_owned(),
+                            position_id: order.position_id.clone(),
+                            resolution: HumanResolutionKind::Refused,
+                            cause: block.cause,
+                            code: Some(block.code.to_owned()),
+                        })
+                    }));
                 }
             }
             let mut seq = self.seq;
