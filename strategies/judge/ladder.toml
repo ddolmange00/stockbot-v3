@@ -14,9 +14,11 @@
 # contradicted lot, the effector's cancel of each working buy - map C10.1); its re-arm latch is
 # ladder.rearm. A cancel keeps the first reason asked (want_cancel).
 #
-# Not ported: the X-model leg expiry in ladder_step (TTL / Horizon) - in the tag it cannot fire:
-# ladder_step returns on qty <= 0 before it computes holding = qty > 0, and expired needs NOT
-# holding (manage.rs 11726-11733, 11760-11765; map J).
+# Removed on purpose (lead 10-14, 정민님 10-06 "no holding time, managed by structure"): the
+# X-model leg expiry in ladder_step (TTL / Horizon), which in the tag cannot fire - ladder_step
+# returns on qty <= 0 before it computes holding = qty > 0, and expired needs NOT holding
+# (manage.rs 11726-11733, 11760-11765; map J). Before the first fill the candidate's
+# HorizonExpired bounds the plan; once holding, legs leave by structure only.
 
 [table]
 machine = "ladder"
