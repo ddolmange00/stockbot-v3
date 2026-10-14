@@ -128,13 +128,14 @@
 //! # What it received (`bars_rest_coverage`)
 //!
 //! A no-trade minute writes no bar, so `bars_rest` alone cannot tell "nobody
-//! traded" from "not received yet". Every answered poll of a live lane (held
-//! from the open, its minutes contiguous: the paging floor above) states how
-//! far it has received — the end of its newest complete minute, a no-trade one
-//! included, stamped with the page's receipt — in the same [`TapeBatch`] as
-//! the poll's bars ([`TapeBatch::coverage`]); the collector commits it after
-//! them (`crate::rest_coverage`, lead 6e 2026-10-14). A lane still paging back
-//! to the open states nothing.
+//! traded" from "not received yet". An answered poll of a live lane (held from
+//! the open, its minutes contiguous: the paging floor above) whose newest
+//! complete minute ends past its newest bar — a zero-volume tail — states how
+//! far it has received (that end, stamped with the page's receipt) in the same
+//! [`TapeBatch`] as the poll's bars ([`TapeBatch::coverage`]); the collector
+//! commits it after them (`crate::rest_coverage`, lead 6e 2026-10-14). A bar
+//! proves its own minute and every one before it, so a poll ending on a traded
+//! minute states nothing, nor does a lane still paging back to the open.
 //!
 //! # The REST book
 //!
@@ -827,6 +828,13 @@ impl Lane {
             .range(..=complete_before)
             .next_back()
             .map(|(start, _)| start + MINUTE_NS)
+    }
+
+    /// The end of the newest bar this lane wrote, regular or extended-session.
+    fn bar_end(&self) -> Option<i64> {
+        self.last_written_ns
+            .max(self.ext_last_written_ns)
+            .map(|start| start + MINUTE_NS)
     }
 
     /// The bars this lane's rows now make, regular and extended-session apart:
@@ -1585,17 +1593,25 @@ impl Tape {
                 (Vec::new(), Vec::new(), false)
             }
         };
-        // What the live lane has received, from the open through its newest complete minute
-        // (module doc, "What it received"): an answered poll's statement, the page's receipt.
+        // What the live lane has received past its newest bar, from the open through its newest
+        // complete minute (module doc, "What it received"): an answered poll's statement, the
+        // page's receipt — only a zero-volume tail; a bar already proves its minute.
         let coverage = self
             .lanes
             .get(&target.instrument_id)
             .filter(|lane| answered && lane.state == LaneState::Live)
             .and_then(|lane| {
+                let through_end_ns = lane.seen_end()?;
+                if lane
+                    .bar_end()
+                    .is_some_and(|bar_end| through_end_ns <= bar_end)
+                {
+                    return None;
+                }
                 Some(crate::rest_coverage::RestCoverage {
                     instrument_id: target.instrument_id.clone(),
                     market: self.session.market().code().to_string(),
-                    through_end_ns: lane.seen_end()?,
+                    through_end_ns,
                     received_ns: lane.last_ok_ns?,
                 })
             });

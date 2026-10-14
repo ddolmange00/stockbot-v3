@@ -18,17 +18,27 @@
 //!   received, every minute from the session's regular open through it
 //!   received: a first contact pages back to the open before it goes live, and
 //!   a live lane pages back to the newest minute it holds (`crate::tape`, the
-//!   paging floor), so a live lane's minutes are contiguous. A minute ending at
-//!   or before `through_end_ns` with no `bars_rest` / `bars_rest_ext` row was
-//!   received and nobody traded; a minute after it was not received yet. Only
-//!   a live lane (held from the open) states coverage; an instrument with no
-//!   row has none stated — never "no trade".
+//!   paging floor), so a live lane's minutes are contiguous. It is stated only
+//!   when it passes the lane's newest bar end — a zero-volume tail (lead 6e
+//!   2026-10-14): a bar already proves its own minute and every one before it
+//!   received, so a liquid instrument writes almost no row and the live lane's
+//!   lake writes do not double. Only a live lane (held from the open) states
+//!   coverage.
 //! * `pit_available_at_ns` / `ingested_at_ns` — the receipt of the page that
 //!   proved it: the clock of the `bars.v2` rows of the same page.
 //! * `revision` — each later `through_end_ns` of the instrument is the next;
 //!   the same or an earlier one is no statement. A reader at decision time `t`
 //!   takes, per instrument, the highest revision with `pit_available_at_ns <=
 //!   t` ([`rows_as_of`]).
+//!
+//! # Reading it
+//!
+//! Received through at decision time `t` ([`received_through`]) = the later of
+//! the instrument's newest `bars_rest` / `bars_rest_ext` bar end and its newest
+//! statement's `through_end_ns` ([`rows_as_of`]), each received by `t`
+//! (`pit_available_at_ns <= t`). A minute ending at or before it with no bar
+//! was received and nobody traded; a minute after it was not received yet. An
+//! instrument with neither has nothing received stated — never "no trade".
 //!
 //! # Where and when
 //!
@@ -163,6 +173,16 @@ pub fn rows_as_of(rows: &[RestCoverageRow], decision_ns: i64) -> BTreeMap<String
         }
     }
     latest
+}
+
+/// Received through (module doc, "Reading it"): the later of the instrument's
+/// newest bar end and its newest coverage statement, both already filtered to
+/// what was received by the decision; `None` = nothing received stated.
+pub fn received_through(
+    newest_bar_end_ns: Option<i64>,
+    coverage: Option<&RestCoverageRow>,
+) -> Option<i64> {
+    newest_bar_end_ns.max(coverage.map(|row| row.through_end_ns))
 }
 
 fn rows_to_batch<'a>(
@@ -430,6 +450,22 @@ mod tests {
         assert!(!at.contains_key("B"), "B was received after the instant");
         let earlier = rows_as_of(&rows, 6 * MINUTE);
         assert_eq!(earlier["A"].through_end_ns, 5 * MINUTE);
+    }
+
+    #[test]
+    fn received_through_is_the_later_of_the_bars_and_the_coverage() {
+        let tail = row("A", 7 * MINUTE, 7 * MINUTE + 2, 0);
+        assert_eq!(
+            received_through(Some(5 * MINUTE), Some(&tail)),
+            Some(7 * MINUTE)
+        );
+        assert_eq!(
+            received_through(Some(8 * MINUTE), Some(&tail)),
+            Some(8 * MINUTE)
+        );
+        assert_eq!(received_through(Some(5 * MINUTE), None), Some(5 * MINUTE));
+        assert_eq!(received_through(None, Some(&tail)), Some(7 * MINUTE));
+        assert_eq!(received_through(None, None), None);
     }
 
     #[test]

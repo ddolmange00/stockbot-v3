@@ -19,10 +19,10 @@
 //! cycle, the rest resuming where it stopped, a lot's US first contact paged
 //! back to the pre-market's open, an answer without an extended minute
 //! counted; the collector's tiers count every demand as socket, REST or
-//! unfed; and what a live lane received (`bars_rest_coverage`) rides in the
-//! same batch as its bars, never past the page's complete minutes, committed
-//! after them — a no-trade minute covered, the next poll's statement the next
-//! revision, a restarted writer continuing.
+//! unfed; and what a live lane received past its bars (`bars_rest_coverage`,
+//! a zero-volume tail only) rides in the same batch as its bars, never past
+//! the page's complete minutes, committed after them — received through the
+//! later of the newest bar and the coverage, a restarted writer continuing.
 
 mod common;
 
@@ -42,7 +42,7 @@ use stock_stream::hot::{HotConfig, HotSet, UsVenue};
 use stock_stream::pipeline::{BARS_DATASET, BarRow, LakeWriter, read_committed_bars_in};
 use stock_stream::rest::RestStats;
 use stock_stream::rest_coverage::{
-    BARS_REST_COVERAGE_DATASET, RestCoverageWriter, read_committed_rest_coverage, rows_as_of,
+    RestCoverageWriter, read_committed_rest_coverage, received_through, rows_as_of,
 };
 use stock_stream::tape::{
     AFTER_CLOSE_NS, BACKFILL_RESERVE, EXT_CALLS_PER_MINUTE, KR_BOOK_TR, KR_MINUTE_TR, LaneState,
@@ -1000,56 +1000,18 @@ async fn rows_land_in_their_own_dataset_and_a_restart_continues() {
     assert_eq!(restarted.promotions(), 0);
 }
 
-/// `bars_rest_coverage` (lead 6e 2026-10-14): a live lane's poll states, in the same batch as its
-/// bars and the bars' partition path, how far it has received — the end of its newest complete
-/// minute, a no-trade minute included, never past the page (the forming minute and the settle
-/// excluded), stamped with the page's receipt. The collector commits it after the bars; a poll
-/// that only covers a no-trade minute states coverage with no bar; the next statement is the next
-/// revision; a restarted writer re-stating the same coverage appends nothing.
+/// `bars_rest_coverage` (lead 6e 2026-10-14): a live lane's poll whose newest complete minute is a
+/// zero-volume tail past its newest bar states, in the same batch as the poll's bars and on their
+/// partition path, how far it has received — never past the page (the forming minute and the
+/// settle excluded), stamped with the page's receipt; a poll ending on a traded minute states
+/// nothing (the bar proves it). The collector commits it after the bars; received through =
+/// max(newest bar end, newest coverage), each received by the decision; the next statement is the
+/// next revision; a restarted writer re-stating it appends nothing.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_live_lanes_coverage_rides_with_its_bars_and_never_passes_the_page() {
+async fn coverage_states_only_a_zero_volume_tail_and_the_reader_takes_the_later() {
     let root = common::TempRoot::new("tape-coverage");
     let session = kr_session();
     let mut tape = Tape::new(session.clone(), 16, false);
-    let mut api = Scripted::new(at(&session, 9, 3, 2));
-    api.answer(
-        KR_MINUTE_TR,
-        page(vec![
-            kr_row("090000", [1000, 1000, 1000, 1000], 1, 1_000),
-            // No trade: no bar, but received.
-            kr_row("090100", [1000, 1000, 1000, 1000], 0, 1_000),
-            kr_row("090200", [1000, 1000, 1000, 1000], 1, 2_000),
-            // Forming at the receipt: neither a bar nor coverage.
-            kr_row("090300", [1000, 1000, 1000, 1000], 1, 3_000),
-        ]),
-    );
-    let first = run_cycle(&mut tape, &mut api, &[target("000070", false)], false).await;
-    assert_eq!(first.len(), 1);
-    let batch = &first[0];
-    assert_eq!(tape.lane_state("000070"), Some(LaneState::Live));
-    assert_eq!(batch.bars.len(), 1);
-    assert_eq!(batch.coverage.len(), 1);
-    // The same partition path as the bars of the page.
-    assert_eq!(batch.coverage[0].partition, batch.bars[0].partition);
-    let statement = &batch.coverage[0].statements[0];
-    assert_eq!(statement.instrument_id, "000070");
-    assert_eq!(statement.market, "KR");
-    assert_eq!(statement.through_end_ns, at(&session, 9, 3, 0));
-    let received = at(&session, 9, 3, 2) + SECOND / 10;
-    assert_eq!(statement.received_ns, received);
-    // Never past the page's complete minutes: the newest bar's end at most, the settle kept.
-    let newest_bar_end = batch.bars[0]
-        .rows
-        .iter()
-        .map(|row| row.ts_ns + MINUTE)
-        .max()
-        .unwrap();
-    assert!(statement.through_end_ns >= newest_bar_end);
-    assert!(statement.through_end_ns <= received - SECOND);
-    // 09:01 is covered and has no bar: received, nobody traded.
-    let minutes: Vec<i64> = batch.bars[0].rows.iter().map(|row| row.ts_ns).collect();
-    assert_eq!(minutes, [at(&session, 9, 0, 0), at(&session, 9, 2, 0)]);
-
     let mut bars_writer = LakeWriter::for_dataset(
         root.path(),
         "golden-tape",
@@ -1057,46 +1019,51 @@ async fn a_live_lanes_coverage_rides_with_its_bars_and_never_passes_the_page() {
         stock_domain::arrow_schema::Timeframe::M1,
     );
     let mut coverage_writer = RestCoverageWriter::new(root.path(), "golden-tape-coverage");
-    let committed = commit_tape_batch(
-        TapeWriters {
-            bars: Some(&mut bars_writer),
-            ext_bars: None,
-            nxt_bars: None,
-            coverage: Some(&mut coverage_writer),
-            quotes: None,
-        },
-        false,
-        batch,
-    )
-    .expect("commit");
-    assert_eq!((committed.bars, committed.coverage), (2, 1));
-    let partition = batch.coverage[0].partition.clone();
-    let (_, rows) = read_committed_rest_coverage(root.path(), &partition)
-        .expect("read")
-        .expect("committed");
-    assert_eq!(rows.len(), 1);
-    assert_eq!(
-        (
-            rows[0].through_end_ns,
-            rows[0].pit_available_at_ns,
-            rows[0].revision
-        ),
-        (at(&session, 9, 3, 0), received, 0)
+    let mut commit = |batch: &TapeBatch| {
+        commit_tape_batch(
+            TapeWriters {
+                bars: Some(&mut bars_writer),
+                ext_bars: None,
+                nxt_bars: None,
+                coverage: Some(&mut coverage_writer),
+                quotes: None,
+            },
+            false,
+            batch,
+        )
+        .expect("commit")
+    };
+
+    // 09:03:02 — 09:00 traded, 09:01 no trade, 09:02 traded (09:03 forming): the newest bar
+    // ends where the lane's received minutes end, so no coverage row; 09:01 is still covered
+    // (a bar after it).
+    let mut api = Scripted::new(at(&session, 9, 3, 2));
+    api.answer(
+        KR_MINUTE_TR,
+        page(vec![
+            kr_row("090000", [1000, 1000, 1000, 1000], 1, 1_000),
+            kr_row("090100", [1000, 1000, 1000, 1000], 0, 1_000),
+            kr_row("090200", [1000, 1000, 1000, 1000], 1, 2_000),
+            kr_row("090300", [1000, 1000, 1000, 1000], 1, 3_000),
+        ]),
     );
+    let first = run_cycle(&mut tape, &mut api, &[target("000070", false)], false).await;
+    assert_eq!(tape.lane_state("000070"), Some(LaneState::Live));
+    let batch = &first[0];
+    let minutes: Vec<i64> = batch.bars[0].rows.iter().map(|row| row.ts_ns).collect();
+    assert_eq!(minutes, [at(&session, 9, 0, 0), at(&session, 9, 2, 0)]);
+    assert!(batch.coverage.is_empty(), "the bar proves its minute");
+    let committed = commit(batch);
+    assert_eq!((committed.bars, committed.coverage), (2, 0));
+    let partition = batch.bars[0].partition.clone();
     assert!(
-        rows_as_of(&rows, received - 1).is_empty(),
-        "not before its receipt"
-    );
-    assert_eq!(
-        rows_as_of(&rows, received)["000070"].through_end_ns,
-        at(&session, 9, 3, 0)
-    );
-    assert!(
-        root.path().join(BARS_REST_COVERAGE_DATASET).is_dir(),
-        "its own dataset"
+        read_committed_rest_coverage(root.path(), &partition)
+            .expect("read")
+            .is_none()
     );
 
-    // 09:04:02: 09:03 had no trade — coverage moves with no bar; the next revision.
+    // 09:04:02 — 09:03 had no trade: a zero-volume tail past the newest bar (09:03:00), stated
+    // in the batch on the bars' partition path, never past the page.
     let mut api = Scripted::new(at(&session, 9, 4, 2));
     api.answer(
         KR_MINUTE_TR,
@@ -1109,35 +1076,75 @@ async fn a_live_lanes_coverage_rides_with_its_bars_and_never_passes_the_page() {
     let second = run_cycle(&mut tape, &mut api, &[target("000070", false)], false).await;
     let batch = &second[0];
     assert!(batch.bars.is_empty(), "no trade, no bar");
+    assert_eq!(batch.coverage.len(), 1);
     assert_eq!(
-        batch.coverage[0].statements[0].through_end_ns,
-        at(&session, 9, 4, 0)
+        batch.coverage[0].partition, partition,
+        "the bars' partition path"
     );
-    commit_tape_batch(
-        TapeWriters {
-            bars: Some(&mut bars_writer),
-            ext_bars: None,
-            nxt_bars: None,
-            coverage: Some(&mut coverage_writer),
-            quotes: None,
-        },
-        false,
-        batch,
-    )
-    .expect("commit");
+    let statement = &batch.coverage[0].statements[0];
+    let received = at(&session, 9, 4, 2) + SECOND / 10;
+    assert_eq!(
+        (statement.through_end_ns, statement.received_ns),
+        (at(&session, 9, 4, 0), received)
+    );
+    assert!(statement.through_end_ns <= received - SECOND);
+    let committed = commit(batch);
+    assert_eq!((committed.bars, committed.coverage), (0, 1));
     let (_, rows) = read_committed_rest_coverage(root.path(), &partition)
         .expect("read")
         .expect("committed");
-    assert_eq!(rows.len(), 2);
-    let newest = &rows_as_of(&rows, i64::MAX)["000070"];
+    assert_eq!(rows.len(), 1);
     assert_eq!(
-        (newest.through_end_ns, newest.revision),
-        (at(&session, 9, 4, 0), 1)
+        (
+            rows[0].through_end_ns,
+            rows[0].pit_available_at_ns,
+            rows[0].revision
+        ),
+        (at(&session, 9, 4, 0), received, 0)
+    );
+    // Received through = the later of the newest bar end and the coverage, each by the decision.
+    let bar_end = Some(at(&session, 9, 3, 0));
+    assert_eq!(
+        received_through(bar_end, rows_as_of(&rows, received - 1).get("000070")),
+        bar_end,
+        "before the tail's receipt: the bar alone"
+    );
+    assert_eq!(
+        received_through(bar_end, rows_as_of(&rows, received).get("000070")),
+        Some(at(&session, 9, 4, 0))
     );
 
-    // A restarted writer re-stating the same coverage appends nothing.
+    // 09:05:02 — 09:04 traded: the bar ends where the received minutes end again, no row; the
+    // reader takes the bar (09:05:00) over the older coverage (09:04:00).
+    let mut api = Scripted::new(at(&session, 9, 5, 2));
+    api.answer(
+        KR_MINUTE_TR,
+        page(vec![
+            kr_row("090300", [1000, 1000, 1000, 1000], 0, 2_000),
+            kr_row("090400", [1000, 1000, 1000, 1000], 1, 3_000),
+            kr_row("090500", [1000, 1000, 1000, 1000], 1, 4_000),
+        ]),
+    );
+    let third = run_cycle(&mut tape, &mut api, &[target("000070", false)], false).await;
+    let batch = &third[0];
+    assert_eq!(batch.bars[0].rows[0].ts_ns, at(&session, 9, 4, 0));
+    assert!(batch.coverage.is_empty());
+    commit(batch);
+    let (_, rows) = read_committed_rest_coverage(root.path(), &partition)
+        .expect("read")
+        .expect("committed");
+    assert_eq!(rows.len(), 1, "no new row");
+    assert_eq!(
+        received_through(
+            Some(at(&session, 9, 5, 0)),
+            rows_as_of(&rows, i64::MAX).get("000070")
+        ),
+        Some(at(&session, 9, 5, 0))
+    );
+
+    // A restarted writer re-stating the tail appends nothing.
     let mut restarted = RestCoverageWriter::new(root.path(), "golden-tape-coverage-2");
-    assert_eq!(restarted.commit(&batch.coverage[0]).expect("commit"), 0);
+    assert_eq!(restarted.commit(&second[0].coverage[0]).expect("commit"), 0);
 }
 
 fn line(id: &str, wire: Option<&str>, status: &'static str) -> DemandLine {

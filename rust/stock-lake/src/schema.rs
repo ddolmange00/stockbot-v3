@@ -333,9 +333,10 @@ pub const BARS_REST_DATASET: &str = "bars_rest";
 pub const BARS_REST_EXT_DATASET: &str = "bars_rest_ext";
 /// Dataset of the REST minute tape's NXT minutes (`stock_stream::tape`, module doc "NXT minutes").
 pub const BARS_NXT_DATASET: &str = "bars_nxt";
-/// Dataset of what the REST minute tape received (`stock_stream::rest_coverage`): per instrument,
-/// how far every minute from the open was received — a `bars_rest` minute with no row at or before
-/// it was received and nobody traded, one after it was not received yet.
+/// Dataset of what the REST minute tape received past its bars (`stock_stream::rest_coverage`):
+/// per instrument, a zero-volume tail's end — with the instrument's newest bar end, how far every
+/// minute from the open was received (a minute with no row at or before it: nobody traded; after
+/// it: not received yet).
 pub const BARS_REST_COVERAGE_DATASET: &str = "bars_rest_coverage";
 /// One row per statement of one instrument's REST tape lane, first contract.
 pub const BARS_REST_COVERAGE_V1: &str = "bars_rest_coverage.v1";
@@ -675,10 +676,14 @@ pub fn stream_coverage_schema_v1() -> Schema {
 ///
 /// * `through_end_ns` — the end of the newest complete minute the lane has
 ///   received, every minute from the session's regular open through it
-///   received (a live lane pages back to the newest minute it holds). A minute
-///   ending at or before it with no `bars_rest` / `bars_rest_ext` row was
-///   received with no trade; one after it was not received yet. Only a lane
-///   held from the open states one.
+///   received (a live lane pages back to the newest minute it holds), stated
+///   only when it passes the instrument's newest bar end (a zero-volume tail):
+///   a bar already says its minute and everything before it were received.
+///   Received through = max(the instrument's newest `bars_rest` /
+///   `bars_rest_ext` bar end, its newest `through_end_ns`), both received by
+///   the decision; a minute ending at or before that with no bar was received
+///   with no trade, one after it not yet. Only a lane held from the open
+///   states one.
 /// * `pit_available_at_ns` / `ingested_at_ns` — the receipt of the page that
 ///   proved it, the clock of the `bars.v2` rows of the same page.
 /// * `revision` — each later `through_end_ns` of the instrument is the next;
