@@ -49,6 +49,7 @@
 pub mod anchors;
 pub mod catalogue;
 mod families;
+pub mod kr_flow;
 pub mod lanes;
 pub mod plan;
 pub mod regular_sessions;
@@ -67,9 +68,10 @@ pub use families::volume;
 pub use plan::plan;
 pub use sources::{
     BookDepth, BookFlow, DesignationSource, DisclosureFeed, DisclosureSource, ExtendedMinute,
-    ExtendedTape, FactSnapshot, HeldBar, QuoteObservation, RankLine, RankState, RankUnknown,
-    RankView, SecReceipt, SessionActivity, SessionFlow, Sources, TruthStamp, ViObservation,
-    ViObserved, ViSource,
+    ExtendedTape, FactSnapshot, FeatureAnswer, HeldBar, InvestorCell, InvestorFlow, KrFlows,
+    MarginBalances, MarginPoint, QuoteObservation, RankLine, RankState, RankUnknown, RankView,
+    SecReceipt, SessionActivity, SessionFlow, Sources, TruthStamp, ViObservation, ViObserved,
+    ViSource,
 };
 pub use supply::{
     AsOf, DesignationExplanation, DisclosureExplanation, FeatureError, FeatureLayer,

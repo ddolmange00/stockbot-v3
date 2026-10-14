@@ -151,10 +151,10 @@
 
 | 이름 (키) | 위치 | 입력 | 출력·반올림 | warmup → 모자람 | 소비 | 중복(차이) |
 |---|---|---|---|---|---|---|
-| `foreign_net_value`·`institution_net_value`·`retail_net_value`·`foreign_net_ratio`·`institution_net_ratio` | SH:kr_flow.rs:investor_rows:464 | `investor_flows`(Live 읽기, 마지막 3 중 가장 새로 덮인 세션), 비율은 D1 봉 거래대금 대비 | f64 | `FLOW_NO_TRADE`·`FLOW_NOT_INGESTED` | 점수 기록 행(가중 0) | — |
-| `program_net_value`·`program_net_ratio` | SH:kr_flow.rs:560 | `kr_pgm_stk` 특징 | f64 | 없음 → 원인 | 기록 행 | — |
-| `short_volume_ratio` | SH:kr_flow.rs:589 | `kr_ssts` | f64 | — | 기록 행 | — |
-| `margin_balance_change_pct` | SH:kr_flow.rs:margin_reading:337 | 신용 잔고, available ≤ at 인 최고 revision, 가장 새 거래일 2 | f64 % | `MARGIN_STALE` | 기록 행 | — |
+| `foreign_net_value`·`institution_net_value`·`retail_net_value`·`foreign_net_ratio`·`institution_net_ratio` | SH:kr_flow.rs:investor_rows:464 | `investor_flows`(Live 읽기, 마지막 3 중 가장 새로 덮인 세션), 비율은 D1 봉 거래대금 대비 | f64 | `FLOW_NO_TRADE`·`FLOW_NOT_INGESTED` | 점수 기록 행(가중 0) | — · **FEAT-SCORE-READINGS ③-ii: `stock_features::kr_flow` 로 옮김(행·창·원인·시험 그대로), 원천 = Sources `set_kr_flows`(창의 가장 새 덮인 세션·칸, 특징 행 답, 신용 잔고 수신점 — de 합의 10-15), host 채움은 뒤** |
+| `program_net_value`·`program_net_ratio` | SH:kr_flow.rs:560 | `kr_pgm_stk` 특징 | f64 | 없음 → 원인 | 기록 행 | — · **FEAT-SCORE-READINGS ③-ii: `stock_features::kr_flow` 로 옮김(행·창·원인·시험 그대로), 원천 = Sources `set_kr_flows`(창의 가장 새 덮인 세션·칸, 특징 행 답, 신용 잔고 수신점 — de 합의 10-15), host 채움은 뒤** |
+| `short_volume_ratio` | SH:kr_flow.rs:589 | `kr_ssts` | f64 | — | 기록 행 | — · **FEAT-SCORE-READINGS ③-ii: `stock_features::kr_flow` 로 옮김(행·창·원인·시험 그대로), 원천 = Sources `set_kr_flows`(창의 가장 새 덮인 세션·칸, 특징 행 답, 신용 잔고 수신점 — de 합의 10-15), host 채움은 뒤** |
+| `margin_balance_change_pct` | SH:kr_flow.rs:margin_reading:337 | 신용 잔고, available ≤ at 인 최고 revision, 가장 새 거래일 2 | f64 % | `MARGIN_STALE` | 기록 행 | — · **FEAT-SCORE-READINGS ③-ii: `stock_features::kr_flow` 로 옮김(행·창·원인·시험 그대로), 원천 = Sources `set_kr_flows`(창의 가장 새 덮인 세션·칸, 특징 행 답, 신용 잔고 수신점 — de 합의 10-15), host 채움은 뒤** |
 | 시장 수급 z (`foreign_net_z20`·`inst_net_z20`·`foreign_cum5_krw`·`foreign_cum20_krw`, FlowState) | SD:regime.rs:compute_kr_flow_state:1305(z ddof 1, 20) | 시장 순매수 | f64 | 20 | **composition 소비 없음**(예보는 수급 축 없음) | — |
 | 수급·공매도 태그 (FOREIGN_INST_STREAK ≥ 3, ACCELERATING, SHORT_COVER −30 %, SHORT_SURGE +30 %, SHORT_SURGE_PROXY ≥ 0.15) | SD:screen/inputs.rs:326·352·396–439·542 | 호출자가 PIT 로 고른 행 | TagVerdict | stale 6/12 일 | 스크리너 | — |
 | 체결 흐름 (`flow_cttr_last` 척도 2, `flow_cttr_m1_mean` HE 척도 2, `flow_buy_vol_m1`, `flow_sell_vol_m1`, `flow_buy_ratio_session` HE 척도 6, `flow_side_from_delta`, `flow_age_ms`) | SH:quotes.rs:session_flow:382, SH:score_inputs.rs:book_flow_readings:200 | `trade_flow` 행, pit ≤ at, 초마다 최고 revision, 마지막 완료 분 | Fixed | `FLOW_*` | 점수 기록 행 | — · **FEAT-SCORE-READINGS ③-i: 점수 읽음 커널은 `stock_features::score_inputs` 로 옮김(정의·시험 그대로), 원천 = Sources `set_ranks`·`set_book_flow`·`set_quote_ask`·`set_sector_members`(de 합의 10-15), 지수판·host 채움은 뒤** |

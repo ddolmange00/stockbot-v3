@@ -341,6 +341,101 @@ pub struct BookFlow {
     pub flow: Result<Option<SessionFlow>, String>,
 }
 
+/// A KR feature row's answer (the host's `LakeInputs::kr_feature`): the newest knowable value and
+/// its row's `ts`, or the reader's cause code and words.
+pub type FeatureAnswer = Result<(f64, i64), (&'static str, String)>;
+
+/// The flows window's answer for an instrument (the host's `kr_flow::KrFlowBook`, as the rows read
+/// it — [`crate::kr_flow`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InvestorFlow {
+    /// No canonical lake named.
+    NoLake,
+    /// The window could not be read: the reader's words.
+    Unreadable(String),
+    /// The window was not read yet.
+    NotRead,
+    /// None of the window's sessions is covered by a knowable acquisition.
+    NotPublished {
+        /// The window's sessions, ascending.
+        sessions: Vec<NaiveDate>,
+    },
+    /// The newest covered session and the instrument's cell of it.
+    Session {
+        /// The session.
+        session: NaiveDate,
+        /// The instrument's cell.
+        cell: InvestorCell,
+    },
+}
+
+/// An instrument's cell of a covered session (`stock_lake::investor_flows::FlowCell`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InvestorCell {
+    /// The session is covered and has no row of it: it did not trade.
+    NoTrade,
+    /// No row of it knowable (not asked, or not yet).
+    Unknown,
+    /// Its row's net KRW of the three groups the rows read (`None` = the group states none).
+    Flow {
+        /// `foreign`'s net value.
+        foreign: Option<i64>,
+        /// `institution`'s net value.
+        institution: Option<i64>,
+        /// `individual`'s net value.
+        individual: Option<i64>,
+    },
+}
+
+/// One trade date's margin loan balance of one revision (the host's `kr_flow::MarginPoint`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MarginPoint {
+    /// The trade date.
+    pub deal_date: NaiveDate,
+    /// The revision.
+    pub revision: u32,
+    /// When it was received (knowable from then).
+    pub available_ns: i64,
+    /// Outstanding shares; `None` = the source left it blank.
+    pub balance_qty: Option<i64>,
+}
+
+/// The margin balances' answer for an instrument (the host's `kr_flow::KrFlowBook`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MarginBalances {
+    /// No canonical lake named.
+    NoLake,
+    /// They could not be read: the reader's words.
+    Unreadable(String),
+    /// They were not read yet.
+    NotRead,
+    /// What was read: the sessions they were read for ([`crate::kr_flow::FLOW_READ_SESSIONS`])
+    /// and every revision of the instrument's trade dates, each with its receipt.
+    Read {
+        /// The sessions, ascending.
+        sessions: Vec<NaiveDate>,
+        /// The instrument's points.
+        points: Vec<MarginPoint>,
+    },
+}
+
+/// What the host's KR flow books answer of an instrument (shapes agreed with de 2026-10-15).
+#[derive(Clone, Debug, PartialEq)]
+pub struct KrFlows {
+    /// The investor flows window.
+    pub investor: InvestorFlow,
+    /// `kr_pgm_stk`'s net traded value row.
+    pub program_net: FeatureAnswer,
+    /// `kr_pgm_stk`'s session traded value row.
+    pub program_traded: FeatureAnswer,
+    /// `kr_ssts`'s short-sale shares row.
+    pub short_qty: FeatureAnswer,
+    /// `kr_ssts`'s session volume row.
+    pub short_volume: FeatureAnswer,
+    /// The margin balances.
+    pub margin: MarginBalances,
+}
+
 /// The lanes and facts of one supply (module doc).
 #[derive(Clone, Debug, Default)]
 pub struct Sources {
@@ -361,6 +456,7 @@ pub struct Sources {
     book_flow: HashMap<(MarketId, String), BookFlow>,
     asks: HashMap<(MarketId, String), Price>,
     sector_members: HashMap<MarketId, Arc<Vec<SectorMember>>>,
+    kr_flows: HashMap<(MarketId, String), KrFlows>,
 }
 
 impl Sources {
@@ -516,6 +612,12 @@ impl Sources {
         self.asks.insert((market, instrument.to_owned()), ask);
     }
 
+    /// What the host's KR flow books answer of the instrument (each answer with its own as-of:
+    /// the covered session, the rows' `ts`, the margin points' receipts).
+    pub fn set_kr_flows(&mut self, market: MarketId, instrument: &str, flows: KrFlows) {
+        self.kr_flows.insert((market, instrument.to_owned()), flows);
+    }
+
     /// The market's universe as sector heat reads it: each member's atlas sector, cap, change
     /// today, sector-return window and whether a fresh list names it (the host's rows,
     /// `score_inputs::SectorMember`).
@@ -579,6 +681,7 @@ impl Sources {
                 .get(&market)
                 .map(|members| HashMap::from([(market, Arc::clone(members))]))
                 .unwrap_or_default(),
+            kr_flows: one(&self.kr_flows, &key),
         }
     }
 
