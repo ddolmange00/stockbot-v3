@@ -671,7 +671,9 @@ fn the_symbol_master_dataset_is_registered() {
             // RPT-N5: who holds and trades the shares.
             "ownership",
             // RPT-N4: the KR bonds' dilution ledger.
-            "dilution"
+            "dilution",
+            // RPT-N6: what the company's own filings say could go wrong.
+            "risk_factors"
         ]
     );
     schema::check_schema_version("symbol_master", schema::SYMBOL_MASTER_V1)
