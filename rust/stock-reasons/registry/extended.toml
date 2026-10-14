@@ -17,6 +17,7 @@ legacy = true
 
 [[reason]]
 code = "EXT_SESSION_ORDER_UNSUPPORTED"
+same_as = "gate:EXT_SESSION_ORDER_UNSUPPORTED"
 ko = "연장 세션 이탈이지만 브로커가 주문을 받는 창 밖 — 보호 시한을 걸고 대기"
 detail = "다음 주문 창이나 다음 정규장 개장이 답한다(미장 애프터마켓 끝 이후 · 프리마켓 전 공백)"
 kind = "wait"

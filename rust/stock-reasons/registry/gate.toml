@@ -852,3 +852,122 @@ family = "input_state"
 input_state = "UNREADABLE"
 input = "vi_state"
 legacy = true
+
+# ── 진입 요청 거절(de gate 표 fff395fe8 · 10-14) — plan.rs instrument_gate · usability 의 자유 문장을 코드로.
+# 미진입 기록의 분류(no_trade)는 detail 에 적었다: 세션 · 가격 손절 없음 = 안전 거부, 시장 사실 없음 · ADV 음수 = 데이터 준비 안 됨.
+
+[[reason]]
+code = "SESSION_NOT_REGULAR"
+ko = "정규장이 아니라 신규 진입 안 함 — 지금 세션 {session}"
+detail = "신규 위험은 정규장에서만 연다(보호 매도는 세션과 무관). 미진입 기록 분류 = 안전 거부"
+kind = "refuse"
+severity = "info"
+measure = ["no_trade", "entry_funnel"]
+family = "session_window"
+args = { session = "text?" }
+name_exempt = "de 판단 층 gate 표 철자(10-14) — 옛 자유 문장 session X: new risk only in REGULAR 를 대신함"
+
+[[reason]]
+code = "SESSION_UNKNOWN"
+ko = "달력에 이 시각의 세션 판정이 없어 신규 진입 안 함"
+detail = "거래 달력이 세션을 정하지 못하면 진입을 열지 않는다. 미진입 기록 분류 = 안전 거부"
+kind = "refuse"
+severity = "warn"
+measure = ["no_trade", "entry_funnel", "data_health"]
+family = "session_window"
+name_exempt = "de 판단 층 gate 표 철자(10-14) — 옛 자유 문장 calendar has no session verdict 를 대신함"
+
+[[reason]]
+code = "NO_PRICE_STOP"
+ko = "시나리오에 가격 손절선이 없어 진입 안 함"
+detail = "손절 가격 없는 진입은 하드 관문에서 막는다. 미진입 기록 분류 = 안전 거부"
+kind = "refuse"
+severity = "warn"
+measure = ["no_trade", "entry_funnel"]
+name_exempt = "de 판단 층 gate 표 철자(10-14) — 옛 자유 문장 scenario has no price stop (HARD_GATE) 를 대신함"
+
+[[reason]]
+code = "FACTS_MISSING"
+ko = "이 종목의 시장 사실이 없어 진입 안 함"
+detail = "진입 크기를 정할 시장 사실(시세 · 거래대금 · 변동폭)이 이번 판단에 없다. 미진입 기록 분류 = 데이터 준비 안 됨"
+kind = "refuse"
+severity = "notice"
+measure = ["no_trade", "entry_funnel", "data_health"]
+args = { detail = "text?" }
+name_exempt = "de 판단 층 gate 표 철자(10-14) — 옛 자유 문장 no market facts for … 를 대신함"
+
+[[reason]]
+code = "ADV_NEGATIVE"
+ko = "평균 거래대금이 음수로 들어와 진입 안 함"
+detail = "원천 값끼리 어긋난 입력(값 상태 = 원천끼리 어긋남). 미진입 기록 분류 = 데이터 준비 안 됨"
+kind = "refuse"
+severity = "warn"
+measure = ["no_trade", "entry_funnel", "data_health"]
+args = { adv = "dec?" }
+name_exempt = "de 판단 층 gate 표 철자(10-14) — 옛 자유 문장 ADV … is negative 를 대신함"
+
+# ── 다른 소유와 같은 뜻으로 쓰는 철자(관문 사슬 하나, 대응표 §I).
+
+[[reason]]
+code = "PROTECT_CANCEL_FIRST"
+same_as = "ladder:PROTECT_CANCEL_FIRST"
+ko = "보호 매도 전에 대기 중인 익절 주문 취소를 먼저 기다림"
+detail = "관문의 보호 요청이 일하는 매도 주문에 막힐 때 그 주문 취소를 먼저 낸다"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+family = "cancel"
+legacy = true
+
+[[reason]]
+code = "EXT_SESSION_ORDER_UNSUPPORTED"
+same_as = "extended:EXT_SESSION_ORDER_UNSUPPORTED"
+ko = "연장 세션이지만 브로커가 주문을 받는 창 밖 — 보호 시한을 걸고 대기"
+kind = "wait"
+severity = "notice"
+measure = ["exit_attribution"]
+legacy = true
+
+[[reason]]
+code = "SAFETY_DENY"
+same_as = "no_trade:SAFETY_DENY"
+ko = "안전 거부"
+detail = "진입 크기 거절 가족(M19) — 조건 문자열(손절 폭 초과 등)은 세부로 온다"
+kind = "refuse"
+severity = "warn"
+measure = ["no_trade", "entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "CAPITAL_DENY"
+same_as = "no_trade:CAPITAL_DENY"
+ko = "자본 거부"
+detail = "진입 크기 거절 가족(M19) — 계좌가 줄 자본이 없음"
+kind = "refuse"
+severity = "notice"
+measure = ["no_trade", "entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "LIQUIDITY_DENY"
+same_as = "no_trade:LIQUIDITY_DENY"
+ko = "유동성 거부"
+detail = "진입 크기 거절 가족(M19) — 유동성 · 호가 간격 때문에 의도한 수량을 매매할 수 없음"
+kind = "refuse"
+severity = "notice"
+measure = ["no_trade", "entry_funnel"]
+args = { detail = "text?" }
+legacy = true
+
+[[reason]]
+code = "DATA_NOT_READY"
+same_as = "no_trade:DATA_NOT_READY"
+ko = "데이터 준비 안 됨"
+detail = "진입 크기 거절 가족(M19) — 판단에 쓸 데이터가 늦거나 없거나 어긋남"
+kind = "refuse"
+severity = "notice"
+measure = ["no_trade", "entry_funnel", "data_health"]
+args = { detail = "text?" }
+legacy = true
