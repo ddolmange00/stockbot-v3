@@ -140,6 +140,13 @@ pub const LIVE_APPROVAL_DECLARATION_CHANGED: &str = "LIVE_APPROVAL_DECLARATION_C
 /// command — `live_approval::CredentialBoundApproval`, re-audit 6c): it reads
 /// OFF until the owner turns the account OFF and ON again.
 pub const LIVE_CREDENTIAL_CHANGED: &str = "LIVE_CREDENTIAL_CHANGED";
+/// An account's ON has no credential binding in the live execd's own state
+/// directory — the bindings file is gone, or holds no entry for that ON — and
+/// was given before this execd opened the account's credential, so it may have
+/// been used under another (`live_approval::CredentialBoundApproval`, safety
+/// audit 3 LOW-2): it reads OFF until the owner turns the account OFF and ON
+/// again (a new command, bound afresh). Never bound silently.
+pub const LIVE_CREDENTIAL_BINDING_LOST: &str = "LIVE_CREDENTIAL_BINDING_LOST";
 /// The token cache directory of a live account may be written by a principal
 /// other than the live execd's, the runtime's (which runs the broker view),
 /// `SYSTEM` and `Administrators`, or its security cannot be read: whoever may

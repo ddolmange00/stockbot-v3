@@ -21,12 +21,15 @@
 //! `LIVE_ALREADY_ON` ([`already_on`]): no second row restarts the ON's "since". An ON for a
 //! changed declaration — which execd reads as not approved — is a re-approval and is taken; so
 //! is one while the status file states the account's ON was given under another credential
-//! (`approval_code` = [`LIVE_CREDENTIAL_CHANGED`], execd's `CredentialBoundApproval`) — the one
+//! (`approval_code` = [`LIVE_CREDENTIAL_CHANGED`], execd's `CredentialBoundApproval`) or has lost
+//! its credential binding ([`LIVE_CREDENTIAL_BINDING_LOST`], safety audit 3 LOW-2) — the one
 //! thing the file may make pass, and only past the five axes the command needs anyway.
 
 use std::path::Path;
 
-use crate::live_config::{LIVE_CREDENTIAL_CHANGED, LIVE_STATUS_FILE, LIVE_STATUS_SCHEMA};
+use crate::live_config::{
+    LIVE_CREDENTIAL_BINDING_LOST, LIVE_CREDENTIAL_CHANGED, LIVE_STATUS_FILE, LIVE_STATUS_SCHEMA,
+};
 
 /// The prefix of a live account's new risk not ready because it is not ON (audit #3 LOW-4,
 /// [`off_reason`]): the runner plans no new risk of it, and says so in the tick's plan notes.
@@ -54,9 +57,10 @@ pub const LIVE_ALREADY_ON: &str = "LIVE_ALREADY_ON";
 /// (`execution::live_approval::HumanApprovalReader`), so the runtime and execd never disagree on
 /// what is ON. `None` otherwise: OFF, no row, an ON given for another declaration (a
 /// re-approval — how the owner accepts a changed declaration), an ON the live execd's status
-/// file states was given under another credential ([`credential_changed`]: execd reads it
-/// OFF, `LIVE_CREDENTIAL_CHANGED`, so the owner's next ON re-approves it — lead 6e 10-14), or a
-/// ledger that does not read (never a refusal on a guess).
+/// file states was given under another credential or has lost its credential binding
+/// ([`credential_lost`]: execd reads it OFF, `LIVE_CREDENTIAL_CHANGED` /
+/// `LIVE_CREDENTIAL_BINDING_LOST`, so the owner's next ON re-approves it — lead 6e 10-14, 10-15),
+/// or a ledger that does not read (never a refusal on a guess).
 pub fn already_on(state_dir: &Path, account: &str, declared: &LiveDeclared) -> Option<String> {
     use crate::execution::live_approval::{
         HumanApprovalReader, LiveApprovalRead, LiveApprovalSource,
@@ -65,7 +69,11 @@ pub fn already_on(state_dir: &Path, account: &str, declared: &LiveDeclared) -> O
         .with_declarations([(account.to_owned(), declared.declaration_sha256.clone())])
         .approval(account, stock_execution::BrokerVenue::Toss);
     match read {
-        LiveApprovalRead::On { .. } if credential_changed(&status_file(state_dir), account) => None,
+        LiveApprovalRead::On { .. }
+            if credential_lost(&status_file(state_dir), account).is_some() =>
+        {
+            None
+        }
         LiveApprovalRead::On {
             command_id,
             approved_at_ns,
@@ -78,29 +86,30 @@ pub fn already_on(state_dir: &Path, account: &str, declared: &LiveDeclared) -> O
     }
 }
 
-/// Whether the status file at `path` states `account`'s ON was given under another credential
-/// than the live execd now holds (its entry's `approval_code` = [`LIVE_CREDENTIAL_CHANGED`]).
-/// A file that does not read, or states anything else, says no: only [`already_on`] asks, and
+/// The code under which the status file at `path` states `account`'s ON no longer stands for the
+/// credential the live execd holds: given under another one ([`LIVE_CREDENTIAL_CHANGED`]) or with
+/// its binding lost ([`LIVE_CREDENTIAL_BINDING_LOST`]) — its entry's `approval_code`. A file that
+/// does not read, or states anything else, says `None`: [`already_on`] and [`off_reason`] ask, and
 /// [`refusal`] judges the file's freshness and blockers after it.
-fn credential_changed(path: &Path, account: &str) -> bool {
-    let Ok(bytes) = std::fs::read(path) else {
-        return false;
-    };
-    let Ok(document) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return false;
-    };
-    document.get("schema").and_then(serde_json::Value::as_str) == Some(LIVE_STATUS_SCHEMA)
-        && document
-            .get("venues")
-            .and_then(serde_json::Value::as_array)
-            .and_then(|venues| {
-                venues.iter().find(|entry| {
-                    entry.get("account_id").and_then(serde_json::Value::as_str) == Some(account)
-                })
+fn credential_lost(path: &Path, account: &str) -> Option<&'static str> {
+    let bytes = std::fs::read(path).ok()?;
+    let document = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
+    if document.get("schema").and_then(serde_json::Value::as_str) != Some(LIVE_STATUS_SCHEMA) {
+        return None;
+    }
+    let code = document
+        .get("venues")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|venues| {
+            venues.iter().find(|entry| {
+                entry.get("account_id").and_then(serde_json::Value::as_str) == Some(account)
             })
-            .and_then(|entry| entry.get("approval_code"))
-            .and_then(serde_json::Value::as_str)
-            == Some(LIVE_CREDENTIAL_CHANGED)
+        })
+        .and_then(|entry| entry.get("approval_code"))
+        .and_then(serde_json::Value::as_str)?;
+    [LIVE_CREDENTIAL_CHANGED, LIVE_CREDENTIAL_BINDING_LOST]
+        .into_iter()
+        .find(|lost| *lost == code)
 }
 
 /// What the runtime knows of one declared live account (`[[live]]`) when it evaluates its ON.
@@ -336,8 +345,9 @@ mod tests {
 /// Why `account` is not ON now, read as the live execd reads it (audit #3 LOW-4): `source`'s
 /// read of it on `declared`'s venue — the ledger against that declaration
 /// (`execution::live_approval::HumanApprovalReader`; an ON for another declaration reads OFF) —
-/// and an ON the status file beside `state_dir` states was given under another credential reading
-/// OFF too (`LIVE_CREDENTIAL_CHANGED`, execd's `CredentialBoundApproval`). `LIVE_OFF: …` with why;
+/// and an ON the status file beside `state_dir` states was given under another credential, or
+/// lost its binding, reading OFF too (`LIVE_CREDENTIAL_CHANGED`, `LIVE_CREDENTIAL_BINDING_LOST`,
+/// execd's `CredentialBoundApproval`). `LIVE_OFF: …` with why;
 /// `None` when ON. A ledger that does not read is not ON (fail-closed, as check 5).
 pub fn off_reason(
     source: &dyn crate::execution::live_approval::LiveApprovalSource,
@@ -356,15 +366,14 @@ pub fn off_reason(
         ));
     };
     match source.approval(account, venue) {
-        LiveApprovalRead::On { command_id, .. }
-            if credential_changed(&status_file(state_dir), account) =>
-        {
-            Some(format!(
-                "{LIVE_OFF}: {LIVE_CREDENTIAL_CHANGED}: {account}'s ON ({command_id}) was given \
-                 under another credential than the live execd holds"
-            ))
+        LiveApprovalRead::On { command_id, .. } => {
+            credential_lost(&status_file(state_dir), account).map(|code| {
+                format!(
+                    "{LIVE_OFF}: {code}: {account}'s ON ({command_id}) does not stand for the \
+                     credential the live execd holds"
+                )
+            })
         }
-        LiveApprovalRead::On { .. } => None,
         LiveApprovalRead::Off {
             command_id,
             revoked_at_ns,

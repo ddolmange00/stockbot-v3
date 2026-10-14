@@ -210,6 +210,11 @@ pub struct TickCommit {
     /// its bytes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub human: Vec<HumanResolution>,
+    /// A person's order handoffs the tick holds back, and on what ([`HumanWait`], generation
+    /// 26): stated or restated when what holds one changes. Absent while empty, so every tick
+    /// authored before keeps its bytes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub human_waits: Vec<HumanWait>,
 }
 
 /// What resolved one of a person's order handoffs (`human_handoff_resolutions.resolution`,
@@ -261,6 +266,22 @@ pub struct HumanResolution {
     /// `REFUSED` one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
+}
+
+/// A person's order handoff a tick holds back, its TTL permitting, for a brake that clears by
+/// itself (`human_handoff_waits`, runtime.sqlite generation 26; `plan/impl/STAGE-BOUNDARIES.md`
+/// §9-3, lead 6e 10-15): the clock blocking new risk, the account's new risk not ready, its link
+/// taking no frame. The refusal it would be were its TTL to run out still waiting — the tick
+/// that then resolves it writes that, `REFUSED`, never `EXPIRY`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct HumanWait {
+    /// The command whose handoff waits.
+    pub command_id: String,
+    /// The registered code it would be refused under (`composition::human`).
+    pub code: String,
+    /// What holds it, as that refusal's cause states it (`CLOCK_BLOCKS_NEW_RISK`,
+    /// `NEW_RISK_NOT_READY: …`, `OUTBOX_BACKPRESSURE: …`).
+    pub cause: String,
 }
 
 /// What one committed tick wrote.

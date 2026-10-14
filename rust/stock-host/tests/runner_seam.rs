@@ -28,8 +28,8 @@ use stock_execution::{AccountKey, LotId, OrderEvent};
 use stock_host::composition::scan::FamilyFact;
 use stock_host::execution::{
     AllocationCommit, CancelRequest, CandidateCommit, CapitalView, CrashPoint, ExecutionPlan,
-    HoldRecord, HumanResolution, HumanResolutionKind, KillView, ObservedOrder, PositionCommit,
-    RunLink, RunOpening, RunnerState, StoredCandidate, TickCommit, TickReceipt,
+    HoldRecord, HumanResolution, HumanResolutionKind, HumanWait, KillView, ObservedOrder,
+    PositionCommit, RunLink, RunOpening, RunnerState, StoredCandidate, TickCommit, TickReceipt,
 };
 use stock_host::human::HumanStore;
 use stock_host::service::{HostError, Request};
@@ -3371,4 +3371,119 @@ fn a_tick_resolves_a_persons_order_handoffs_with_the_order_it_issues() {
         commit(&mut world, again).is_err(),
         "a resolved handoff is resolved once"
     );
+}
+
+/// Lead 6e 10-15: a tick states what a person's held-back handoff waits on (`human_handoff_waits`)
+/// — restated when it changes, its first instant kept — and the tick that resolves the handoff
+/// deletes it, in its own transaction. A wait of no handoff, of the host's, twice in a tick, of
+/// one the same tick resolves, or without its code refuses the whole tick: nothing written.
+#[test]
+fn a_tick_states_what_a_persons_handoff_waits_on_until_one_resolves_it() {
+    let mut world = World::new();
+    world.initialize(&kr());
+    person_handoff(&world, "cmd-wait", "Entry");
+    person_handoff(&world, "cmd-protect", "Protect");
+    let wait = |command: &str, code: &str, cause: &str| HumanWait {
+        command_id: command.to_owned(),
+        code: code.to_owned(),
+        cause: cause.to_owned(),
+    };
+    let clock = || wait("cmd-wait", "HUMAN_ORDER_BLOCKED", "CLOCK_BLOCKS_NEW_RISK");
+    let stated = |world: &World| -> Vec<(String, String, i64, i64)> {
+        let db = world.db(K::Runtime);
+        let mut stmt = db
+            .prepare("SELECT code, cause, since_ns, updated_at_ns FROM human_handoff_waits")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let tick = |human: Vec<HumanResolution>, human_waits: Vec<HumanWait>| TickCommit {
+        human,
+        human_waits,
+        ..TickCommit::default()
+    };
+
+    for (why, attempt) in [
+        (
+            "no handoff",
+            tick(Vec::new(), vec![wait("cmd-nobody", "X", "Y")]),
+        ),
+        (
+            "the host's",
+            tick(
+                Vec::new(),
+                vec![wait("cmd-protect", "HUMAN_ORDER_BLOCKED", "Y")],
+            ),
+        ),
+        ("twice", tick(Vec::new(), vec![clock(), clock()])),
+        (
+            "no code",
+            tick(
+                Vec::new(),
+                vec![wait("cmd-wait", " ", "CLOCK_BLOCKS_NEW_RISK")],
+            ),
+        ),
+        (
+            "resolved in the same tick",
+            tick(
+                vec![resolved(
+                    "cmd-wait",
+                    HumanResolutionKind::Expiry,
+                    "cmd-wait",
+                    None,
+                )],
+                vec![clock()],
+            ),
+        ),
+    ] {
+        let refusal = commit(&mut world, attempt).expect_err(why);
+        assert!(
+            matches!(refusal, HostError::Contract(_)),
+            "{why}: {refusal:?}"
+        );
+        assert!(stated(&world).is_empty(), "{why}: nothing written");
+    }
+
+    commit(&mut world, tick(Vec::new(), vec![clock()])).expect("the wait");
+    let first = stated(&world);
+    assert_eq!(first.len(), 1);
+    assert_eq!(
+        (first[0].0.as_str(), first[0].1.as_str()),
+        ("HUMAN_ORDER_BLOCKED", "CLOCK_BLOCKS_NEW_RISK")
+    );
+    let read = world.runtime().human_handoff_waits().unwrap();
+    assert_eq!(read.get("cmd-wait"), Some(&clock()));
+
+    let cash = wait(
+        "cmd-wait",
+        "HUMAN_ORDER_BLOCKED",
+        "NEW_RISK_NOT_READY: BROKER_CASH_ABSENT: execd has sent no broker cash for the account",
+    );
+    commit(&mut world, tick(Vec::new(), vec![cash.clone()])).expect("restated");
+    let second = stated(&world);
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].1, cash.cause);
+    assert_eq!(second[0].2, first[0].2, "its first instant kept");
+    assert!(second[0].3 >= first[0].3);
+
+    commit(
+        &mut world,
+        tick(
+            vec![resolved(
+                "cmd-wait",
+                HumanResolutionKind::Refused,
+                &cash.cause,
+                Some("HUMAN_ORDER_BLOCKED"),
+            )],
+            Vec::new(),
+        ),
+    )
+    .expect("resolved with the brake's refusal");
+    assert!(
+        stated(&world).is_empty(),
+        "a resolved handoff waits on nothing"
+    );
+    assert!(world.runtime().human_handoff_waits().unwrap().is_empty());
 }

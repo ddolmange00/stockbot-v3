@@ -2018,6 +2018,14 @@ impl HostService {
         self.durable.unresolved_order_handoffs()
     }
 
+    /// What a person's held-back order handoffs wait on now, by command (lead 6e 10-15,
+    /// `human_handoff_waits`), read-only.
+    pub fn human_handoff_waits(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, crate::execution::HumanWait>> {
+        self.durable.human_handoff_waits()
+    }
+
     /// Runtime: every human protective handoff whose own `expires_at_ns` has passed at
     /// `now` stops holding its lot — the durable `EXPIRY` resolution the account's next
     /// protective command would write — in one write transaction; how many it resolved.

@@ -729,6 +729,21 @@ pub struct ConfluenceBand {
     pub tfs: String,
 }
 
+/// The zone a person's playbook runs on as a `STRUCTURE.CONFLUENCE` fact states it
+/// (`plan/impl/STAGE-BOUNDARIES.md` §9-3 X3, the runner's rule, `composition::human::band_of_fact`):
+/// the band holding the price (`in_*`), else the nearest support below it (`sup1_*`). Its `X` is
+/// `lo` on the tick grid (`composition::human::playbook_x`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlaybookZone {
+    /// The band's lower edge.
+    pub lo: Fixed,
+    /// The band's upper edge.
+    pub hi: Fixed,
+    /// The band holds the price (`in_*`); `false` = the support below it (`sup1_*`).
+    pub holds_price: bool,
+}
+
 /// One `runtime.sqlite` `runner_structure_confluence.confluence_json` document (generation 23,
 /// SB-55): an instrument's latest `STRUCTURE.CONFLUENCE` fact with the support bands the runner's
 /// factory reads from it, so the desk's pattern scenario draws on the runner's own levels.
@@ -765,6 +780,11 @@ pub struct RunnerConfluenceDoc {
     pub unreadable: Vec<String>,
     /// When the runner published it.
     pub published_at_ns: i64,
+    /// The zone a person's playbook would run on, as the fact states it ([`PlaybookZone`],
+    /// whatever its quality — a reader holds a `HEALTHY` one only, as the runner does); `None`
+    /// when it states neither band. Absent in a document written before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playbook_zone: Option<PlaybookZone>,
 }
 
 impl RunnerConfluenceDoc {
@@ -779,7 +799,8 @@ impl RunnerConfluenceDoc {
             || self.capability != CONFLUENCE_CAPABILITY
         {
             return Err(
-                "runner_structure_confluence: a runner_structure_confluence.v1 document of                  STRUCTURE.CONFLUENCE",
+                "runner_structure_confluence: a runner_structure_confluence.v1 document of \
+                 STRUCTURE.CONFLUENCE",
             );
         }
         if self.instrument_id.is_empty() || !matches!(self.market.as_str(), "KR" | "US") {
@@ -812,6 +833,18 @@ impl RunnerConfluenceDoc {
             }
             if crate::lifecycle::BandState::parse(&band.state).is_none() {
                 return Err("runner_structure_confluence: a band state of the level engine");
+            }
+        }
+        if let Some(zone) = &self.playbook_zone {
+            let scale = zone.lo.scale().max(zone.hi.scale());
+            let (Ok(lo), Ok(hi)) = (zone.lo.normalize_to(scale), zone.hi.normalize_to(scale))
+            else {
+                return Err("runner_structure_confluence: the playbook zone's edges share a grid");
+            };
+            if lo.raw() <= 0 || lo.raw() > hi.raw() {
+                return Err(
+                    "runner_structure_confluence: the playbook zone is positive, not inverted",
+                );
             }
         }
         Ok(())
@@ -884,6 +917,7 @@ mod confluence_tests {
             ],
             unreadable: Vec::new(),
             published_at_ns: 12,
+            playbook_zone: None,
         }
     }
 
