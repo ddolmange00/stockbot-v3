@@ -427,3 +427,33 @@ fn a_playbooks_zone_is_the_band_holding_the_price_else_the_support_below() {
     silent.capabilities.clear();
     assert_eq!(human::playbook_band(&silent), None);
 }
+
+/// X3, for the desk's preview (84): the zone the runner publishes in its confluence document
+/// (`runner_facts::confluence_doc`) reads back (`playbook_band_of`) as the zone the runner reads
+/// from its view, by the one rule — the band holding the price, else the support below it — and
+/// none from a fact below `HEALTHY` or one stating neither.
+#[test]
+fn the_desk_reads_the_runners_playbook_zone_from_its_published_confluence() {
+    use stock_host::composition::runner_facts::confluence_doc;
+    let both = [("in", 6_900_000, 7_100_000), ("sup1", 6_600_000, 6_700_000)];
+    let published = |quality: Quality, bands: &[(&str, i64, i64)]| {
+        let view = confluence_view(quality, bands);
+        let fact = view
+            .facts
+            .get(&CapabilityId("STRUCTURE.CONFLUENCE".to_owned()))
+            .expect("the fact")
+            .clone();
+        (
+            human::playbook_band_of(&confluence_doc(&fact, quality, T0 + 1)),
+            human::playbook_band(&view).flatten(),
+        )
+    };
+    let (desk, runner) = published(Quality::Healthy, &both);
+    assert!(desk.is_some_and(|band| band.holds_price));
+    assert_eq!(desk, runner);
+    let (desk, runner) = published(Quality::Healthy, &both[1..]);
+    assert!(desk.is_some_and(|band| !band.holds_price));
+    assert_eq!(desk, runner);
+    assert_eq!(published(Quality::Degraded, &both), (None, None));
+    assert_eq!(published(Quality::Healthy, &[]), (None, None));
+}

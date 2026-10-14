@@ -61,6 +61,8 @@ use stock_strategy::ir::{CompiledPackage, NormalizedStrategyIr, RuntimeState};
 use stock_strategy::playbook::Playbook;
 use stock_strategy::registry::capability::CapabilityId;
 use stock_strategy::registry::store;
+use stock_strategy::runner_facts::{PlaybookZone, RunnerConfluenceDoc};
+use stock_stream::facts::NormalizedFact;
 
 use super::plan::{entry_intent_id, entry_lot_id, fee_budget};
 use super::scan::{DraftSource, EntryIntentDraft, draft_from};
@@ -414,9 +416,15 @@ pub fn playbook_band(view: &TruthView) -> Option<Option<PlaybookBand>> {
         .capabilities
         .get(&id)
         .is_some_and(|state| state.quality == Quality::Healthy);
-    if !healthy {
-        return Some(None);
-    }
+    Some(healthy.then(|| band_of_fact(fact)).flatten())
+}
+
+/// The zone a `STRUCTURE.CONFLUENCE` `fact` states, whatever its quality (the caller judges it):
+/// the band holding the price (`in_lo`, `in_hi`), else the nearest support below it (`sup1_lo`,
+/// `sup1_hi`), its low positive; `None` when it states neither. The one rule of the runner's read
+/// ([`playbook_band`]) and of the zone it publishes for the desk
+/// (`runner_facts::confluence_doc`, [`playbook_band_of`]).
+pub fn band_of_fact(fact: &NormalizedFact) -> Option<PlaybookBand> {
     let band = |prefix: &str| {
         let lo = fact.values.get(&format!("{prefix}_lo")).copied()?;
         let hi = fact.values.get(&format!("{prefix}_hi")).copied()?;
@@ -425,15 +433,47 @@ pub fn playbook_band(view: &TruthView) -> Option<Option<PlaybookBand>> {
     let (lo, hi, holds_price) = match (band("in"), band("sup1")) {
         (Some((lo, hi)), _) => (lo, hi, true),
         (None, Some((lo, hi))) => (lo, hi, false),
-        (None, None) => return Some(None),
+        (None, None) => return None,
     };
-    Some(Some(PlaybookBand {
-        market: view.market,
+    Some(PlaybookBand {
+        market: fact.market,
         lo,
         hi,
         holds_price,
         observed_at_ns: fact.occurred_at_ns,
-    }))
+    })
+}
+
+/// The zone the runner published for `doc`'s instrument, as the runner reads it — for a reader
+/// out of the runner's process (the desk's order preview, 84): `doc.playbook_zone` when the fact
+/// was `HEALTHY`, `None` otherwise or when it states no band. With [`playbook_x`] it gives the
+/// `X` the runner would draw — an estimate: the runner judges again on its own view when it
+/// places the order.
+pub fn playbook_band_of(doc: &RunnerConfluenceDoc) -> Option<PlaybookBand> {
+    if doc.quality != Quality::Healthy.code() {
+        return None;
+    }
+    let PlaybookZone {
+        lo,
+        hi,
+        holds_price,
+    } = doc.playbook_zone?;
+    Some(PlaybookBand {
+        market: MarketId::from_code(&doc.market).ok()?,
+        lo,
+        hi,
+        holds_price,
+        observed_at_ns: doc.occurred_at_ns,
+    })
+}
+
+/// The document's [`PlaybookZone`] of `band` (`runner_facts::confluence_doc`).
+pub const fn playbook_zone(band: &PlaybookBand) -> PlaybookZone {
+    PlaybookZone {
+        lo: band.lo,
+        hi: band.hi,
+        holds_price: band.holds_price,
+    }
 }
 
 /// A person's playbook's `X` at `instrument` (§9-3 X3): `band`'s low floored onto its market's
